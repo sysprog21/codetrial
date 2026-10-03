@@ -172,10 +172,9 @@ impl Candidate {
             }
             let response = self
                 .client
-                .post(format!(
-                    "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent",
-                    self.model
-                ))
+                // Through the base the interviewer uses, so the shim plays the
+                // candidates too and a local run sends its key nowhere else.
+                .post(codetrial::gemini::gemini_generate_content_url(&self.model))
                 .header("x-goog-api-key", &self.key)
                 .json(&json!({
                     "systemInstruction": { "parts": [{ "text": self.system }] },

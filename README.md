@@ -393,6 +393,13 @@ Gemini. Any base other than Google's gets longer report deadlines, 45 seconds
 a call and 250 in all instead of 20 and 125, since a 12B model on one 16 GB GPU
 takes 14 to 32 seconds per report.
 
+The shim carries function calls too, so the interviewer behavior check in
+[docs/development.md](docs/development.md#checks-outside-the-gate) runs against
+the same base. With Gemma 4, start it with `--thinking off`. That check names no
+thinking budget, and with thinking on gemma-4-12b sometimes repeated itself to
+the output limit or put its reasoning in the reply. With it off, the misses
+seen were a second hint request answered without calling `log_hint`.
+
 ## Recording
 
 Recording is off by default. Enabling it requires a separate LiveKit project,

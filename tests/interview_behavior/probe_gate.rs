@@ -31,9 +31,7 @@ pub(crate) async fn judge_text(
         .filter(|model| !model.is_empty())
         .unwrap_or_else(|| codetrial::config::DEFAULT_GEMINI_REPORT_MODEL.to_string());
     let response: Value = live_client()
-        .post(format!(
-            "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-        ))
+        .post(codetrial::gemini::gemini_generate_content_url(&model))
         .header("x-goog-api-key", gemini_key())
         .json(&json!({
             "systemInstruction": { "parts": [{ "text": phase_judge_system_instruction() }] },

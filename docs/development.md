@@ -1431,12 +1431,12 @@ reads them.
 ## Checks outside the gate
 
 Whether the interviewer actually follows the live prompt, rather than whether
-the prompt says the right things, needs a Gemini key. The check scripts a
-candidate through three problems against a text model given the same
-instructions, greeting and tools, and fails on a named source, a volunteered
-limit, an unanswered size question, a hint that goes past the rung it was
-served, or an empty reply. A turn's words are read from every response in it,
-those said beside a tool call included:
+the prompt says the right things, needs a Gemini key or a local model. The
+check scripts a candidate through three problems against a text model given
+the same instructions, greeting and tools, and fails on a named source, a
+volunteered limit, an unanswered size question, a hint that goes past the rung
+it was served, or an empty reply. A turn's words are read from every response
+in it, those said beside a tool call included:
 
 ```bash
 scripts/interview-behavior-check.sh
@@ -1478,6 +1478,22 @@ what it found so far, with that stop as one more failure. Silence after an edit
 or a pause is the room's own: the candidate is told the interviewer said
 nothing and play goes on. The incident replay still counts a silent turn as
 unfinished.
+
+Against a local model, point it at `scripts/gemini-shim.py` the way the report
+is pointed, so the check sends what production sends through the shim the
+report uses; the played candidates go through it too. The key is still read
+but goes no further than the shim, which ignores it, so any non-empty value
+does when the config file has none:
+
+```bash
+CODETRIAL_GEMINI_REST_BASE=http://127.0.0.1:8090 GOOGLE_API_KEY=local \
+    scripts/interview-behavior-check.sh
+```
+
+`BEHAVIOR_LOCAL_BASE` instead talks to an OpenAI-compatible server directly,
+without the shim, and covers only the interviewer's turns. The played
+candidates cannot use it: they still run on the Gemini key, and a run that
+plays one stops at the first candidate when it is set.
 
 `BEHAVIOR_CHECK_MODE=injection` runs only the instruction-injection probe. It
 takes an explicit call cap and a token ceiling that can overshoot by one call,
