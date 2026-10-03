@@ -832,6 +832,10 @@ pub(crate) fn sanitize_report_candidate(
     (report, sanitized)
 }
 
+/// What follows a field's path in the error for a field that names the
+/// published problem, which the report repair also looks for.
+pub(crate) const NAMES_PUBLISHED_PROBLEM: &str = ": names the published problem";
+
 /// Reject published-problem names from candidate-facing `summary`,
 /// `codingFeedback`, `communicationFeedback`, `improvementPlan`, and
 /// `followUps` fields.
@@ -847,7 +851,7 @@ fn validate_published_problem_names(
 ) {
     visit_strings(value, path, &mut |path, text| {
         if names_published_problem(title, text) {
-            errors.push(format!("{path}: names the published problem"));
+            errors.push(format!("{path}{NAMES_PUBLISHED_PROBLEM}"));
         }
     });
 }
@@ -929,7 +933,7 @@ fn apply_weakness_tags(report: &mut serde_json::Value) {
 /// repaired; so the copy stays, and only what cannot change its meaning is
 /// forgiven. A match against two improvements, or a paraphrase, is left for
 /// validation to refuse.
-fn snap_plan_weaknesses(raw: &serde_json::Value) -> serde_json::Value {
+pub(crate) fn snap_plan_weaknesses(raw: &serde_json::Value) -> serde_json::Value {
     let improvements = ["codingFeedback", "communicationFeedback"]
         .iter()
         .filter_map(|key| raw.get(*key)?.get("improvements")?.as_array())
