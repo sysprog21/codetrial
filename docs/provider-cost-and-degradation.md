@@ -377,6 +377,8 @@ and so does an accepted request, so keys another interview sent back to quota du
 answer `early` rather than spend the regeneration on a call that cannot start. It
 reuses the frozen assessment, has its own five-call pool and 125-second
 deadline, and therefore bounds final reporting at ten HTTP calls per interview.
+With `CODETRIAL_GEMINI_REST_BASE` set to anything but Google, each call gets 45
+seconds instead of 20 and each deadline 250 seconds instead of 125.
 Report calls are seeded, so with the first seed the frozen prompt answers a
 regeneration exactly as it answered the first time. When the first generation
 had an answer refused, whether it then ran out of repairs, lost its repair call
@@ -401,10 +403,11 @@ answers each request on the control topic, `report_retry` with status
 `accepted` or `early` (with the seconds still to wait, which does not spend the
 regeneration), and announces `closed` at expiry or when no key can ever answer;
 a duplicate request during
-regeneration gets no answer. The browser waits at most 175 seconds from its
-request or the acceptance, whichever came last. This covers the configured
-generation deadline, one final rejoin grace and every delivery attempt. This
-browser bound does not bound arbitrary SDK publish or host scheduling stalls.
+regeneration gets no answer. The browser waits at most 175 seconds, 125 more
+with a non-default base, from its request or the acceptance, whichever came
+last. This covers the configured generation deadline, one final rejoin grace
+and every delivery attempt. This browser bound does not bound arbitrary SDK
+publish or host scheduling stalls.
 The terminal failure determines eligibility, so a transient burst followed by
 a schema failure regenerates as a schema failure. Reloads and process
 restarts cannot recover the inputs.
@@ -586,7 +589,7 @@ separate waits, so this does not establish an end-to-report latency bound.
 | Cold retry and notices, `livekit::retry_cold_open` | Ordinary backoff is two seconds. Its wait notice has a one-second limit overlapping that wait; a shorter remaining cooldown can therefore stretch to the notice limit; the subsequent attempt notice runs alongside the open and is joined before returning. | Each permitted retry is charged before its wait. Retryable failures consume the same consecutive restart budget as the initial replacement. |
 | Exhausted quota rotation, `gemini::credentials` and `livekit::retry_cold_open` | Wait until the earliest eligible quota deadline, normally at most the remaining 60-second cooldown when selected. Other interviews can extend shared cooldowns before the next selection. | A quota-only exhausted rotation can wait under the restart budget. A sole key's quota failure uses the ordinary retry path. Invalid, refused and billing credentials do not become quota-only waits. |
 | Replacement commit, `livekit::replace_gemini_session` | Reconnected notice has no local timeout. Briefing/listening context and a cold whiteboard resend use the five-second established-write limit per write. | Every successful setup is recorded before installation and advances the physical socket counter, including a socket later discarded on end. Prepared inputs settle only the editor/debt snapshots they carried. Newly received obligations are drained before installation. Failed briefing retains the required cold brief or reply debt. |
-| Failure exit, `livekit::end_without_interviewer` | Clearing the reconnect notice has no local timeout. Ending can first settle phase judgment within a shared five-second result-wait window and apply its model update, then flush transcripts and settle final board evidence. Report generation has its own 125-second limit. Farewell, delivery and teardown are separate operations; 125 seconds does not bound the whole ending. | Exhausted recovery reports from the evidence already held. Billing leaves without a report; those HTTP calls could not be paid for either. |
+| Failure exit, `livekit::end_without_interviewer` | Clearing the reconnect notice has no local timeout. Ending can first settle phase judgment within a shared five-second result-wait window and apply its model update, then flush transcripts and settle final board evidence. Report generation has its own 125-second limit, 250 seconds with a non-default `CODETRIAL_GEMINI_REST_BASE`. Farewell, delivery and teardown are separate operations; that limit does not bound the whole ending. | Exhausted recovery reports from the evidence already held. Billing leaves without a report; those HTTP calls could not be paid for either. |
 | Billing or absence leave, `livekit::leave_room` | `RoomLink::close` has no caller-supplied local timeout. | Ends the agent participant without a report; it does not delete the candidate's room. |
 
 The consecutive restart limit is eight charges, not eight sockets over an
@@ -756,8 +759,9 @@ fill the slots with rooms it never enters (the log line reads
 that ended, stops counting. Task completion and panic release slots. A report
 recovery window keeps its slot and LiveKit connection until expiry or 30 seconds
 after candidate departure, at most five minutes plus a 125-second regeneration
-and a 30-second rejoin. Provider outages can therefore fill the slots with
-completed interviews awaiting recovery; admission still refuses excess
+(250 seconds with a non-default base) and a 30-second rejoin. Provider outages
+can therefore fill the slots with completed interviews awaiting recovery;
+admission still refuses excess
 starts rather than exceeding this bound. A fixed local room refuses a new
 start while its existing agent is finalizing or awaiting report recovery, as
 `dispatch_refused ... reason=finalizing` rather than `at_capacity`; it cannot

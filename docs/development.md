@@ -1714,8 +1714,9 @@ A long interview's wall windows are separate and sit outside the selected
 duration: 300 seconds of setup, 300 of end and report, 60 of teardown, so
 `outer_wall_cap_s` is `selected_duration_s` plus 660 and `cleanup_reserve_s` is
 360. These are harness ceilings, not production latency guarantees, and the
-report generator's own 125 second limit bounds one step of the end window, not
-evidence settlement, the farewell, delivery or cleanup.
+report generator's own 125 second limit (250 seconds with a non-default
+`CODETRIAL_GEMINI_REST_BASE`) bounds one step of the end window, not evidence
+settlement, the farewell, delivery or cleanup.
 `scripts/long-interview-timing.cjs` names three moments that must not be read
 as one: the last-stimulus boundary (the duration less a 120 second reserve, the
 90 seconds of serial handover and progress grace the harness already allows
