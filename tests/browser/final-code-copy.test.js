@@ -6,6 +6,7 @@ import {
   reportMarkdown,
   mountFinalCodeCopy,
 } from "../../web/render.js";
+import { mountCopyButton } from "../../web/copy.js";
 import { base, browserSuite, it, openPage } from "./suite.js";
 
 browserSuite();
@@ -208,4 +209,102 @@ test("a pending copy ignores duplicate clicks", async (t) => {
   finish();
   await copying;
   assert.equal(view.status.textContent, "Copied!");
+});
+
+for (const newFirst of [false, true]) {
+  for (const rejectOld of [false, true]) {
+    for (const rejectNew of [false, true]) {
+      test(`only the latest copy controls feedback when the ${newFirst ? "new" : "old"} write is ready first (old fails: ${rejectOld}, new fails: ${rejectNew})`, async (t) => {
+        t.mock.timers.enable({ apis: ["setTimeout"] });
+        const view = controls();
+        const writes = [];
+        const oldReady = Promise.withResolvers();
+        const newReady = Promise.withResolvers();
+        let text = "old results";
+        const invalidate = mountCopyButton(
+          view.button,
+          view.status,
+          () => text,
+          "Copy failed.",
+          {
+            async writeText(value) {
+              writes.push(value);
+              const ready = value === "old results" ? oldReady : newReady;
+              if (await ready.promise) throw new Error("write denied");
+            },
+          },
+        );
+        const oldCopy = view.button.click();
+        await view.button.click();
+        assert.deepEqual(writes, ["old results"]);
+        invalidate();
+        assert.equal(view.status.textContent, "");
+        assert.equal(view.attributes.has("aria-disabled"), false);
+        text = "new results";
+        const newCopy = view.button.click();
+        text = "later filter state";
+        assert.deepEqual(writes, ["old results", "new results"]);
+        assert.equal(view.status.textContent, "Copying...");
+        assert.equal(view.attributes.get("aria-disabled"), "true");
+        await view.button.click();
+        assert.equal(writes.length, 2);
+        if (newFirst) {
+          newReady.resolve(rejectNew);
+          await newCopy;
+          assert.equal(
+            view.status.textContent,
+            rejectNew ? "Copy failed." : "Copied!",
+          );
+          assert.equal(view.attributes.has("aria-disabled"), false);
+        }
+        oldReady.resolve(rejectOld);
+        await oldCopy;
+        if (!newFirst) {
+          assert.equal(view.status.textContent, "Copying...");
+          assert.equal(view.attributes.get("aria-disabled"), "true");
+          newReady.resolve(rejectNew);
+          await newCopy;
+        }
+        const expected = rejectNew ? "Copy failed." : "Copied!";
+        assert.equal(view.status.textContent, expected);
+        assert.equal(view.attributes.has("aria-disabled"), false);
+        t.mock.timers.tick(1999);
+        assert.equal(view.status.textContent, expected);
+        t.mock.timers.tick(1);
+        assert.equal(view.status.textContent, rejectNew ? expected : "");
+      });
+    }
+  }
+}
+
+test("a superseded results write cannot replace final code or announce failure", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const results = controls();
+  const report = controls();
+  const first = Promise.withResolvers();
+  let committed;
+  // WebKit rejects the pending write when a new clipboard write starts.
+  const clipboard = {
+    async writeText(value) {
+      if (value === "results") await first.promise;
+      else first.reject(new DOMException("Superseded", "AbortError"));
+      committed = value;
+    },
+  };
+  const invalidate = mountCopyButton(
+    results.button,
+    results.status,
+    () => "results",
+    "Copy failed.",
+    clipboard,
+  );
+  mountFinalCodeCopy(report.root, "code", clipboard);
+  const oldCopy = results.button.click();
+  invalidate();
+  const newCopy = report.button.click();
+  assert.equal(committed, "code");
+  await Promise.all([oldCopy, newCopy]);
+  assert.equal(committed, "code");
+  assert.equal(results.status.textContent, "");
+  assert.equal(report.status.textContent, "Copied!");
 });
