@@ -1435,18 +1435,16 @@ p {
    so a pill with its own look (the turn button, a danger pill, a pressed
    toggle) keeps it without being listed here. */
 :where(
-  .pill-button:not(:disabled),
-  .tab-button:not(.selected),
-  .font-size-button:not(:disabled):not([aria-disabled="true"])
+  :is(.pill-button, .font-size-button):not(:disabled):not([aria-disabled="true"]),
+  .tab-button:not(.selected)
 ):hover {
   border-color: var(--control-border);
   color: var(--ink);
 }
 
 :where(
-  .pill-button:not(:disabled),
-  .tab-button,
-  .font-size-button:not(:disabled):not([aria-disabled="true"])
+  :is(.pill-button, .font-size-button):not(:disabled):not([aria-disabled="true"]),
+  .tab-button
 ):active {
   background: var(--selected-surface);
 }
@@ -1901,6 +1899,10 @@ html {
   overflow-y: auto;
   border-top: 1px solid var(--hairline);
   background: var(--surface);
+}
+
+.test-drawer [data-copy-results] {
+  border-color: var(--control-border);
 }
 
 .test-drawer:has(#results-body[hidden]) {
@@ -2555,7 +2557,8 @@ table.phase-scores {
 
 /* Saving and copying both keep their controls visibly waiting. */
 .report-actions button:disabled,
-.final-code button[aria-disabled="true"] {
+.final-code button[aria-disabled="true"],
+.results-copy-actions button[aria-disabled="true"] {
   opacity: 0.55;
   cursor: progress;
 }
@@ -3860,7 +3863,8 @@ body:not([data-recording]) .replay-detail > :not(header) {
   resize: vertical;
 }
 
-.candidate-case-actions {
+.candidate-case-actions,
+.results-copy-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 0.5rem;

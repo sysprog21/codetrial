@@ -16,8 +16,13 @@ import {
 } from "./workspace.js";
 import { downloadText } from "./download.js";
 import { loadProblem } from "./problem-data.js";
+import { ALL_LANGUAGES } from "./compiler-explorer.js";
 import { runBrowserTests } from "./runners.js";
-import { problemMarkup, finalRunnerStatus } from "./render.js";
+import {
+  problemMarkup,
+  finalRunnerStatus,
+  mountResultsCopy,
+} from "./render.js";
 const byId = (id) => document.getElementById(id);
 const id = new URLSearchParams(location.search).get("session");
 const base = `/api/peer/sessions/${encodeURIComponent(id ?? "")}`;
@@ -29,6 +34,11 @@ const nodes = {
   resultsContent: byId("peer-results"),
   resultsLabel: byId("peer-results-label"),
 };
+const updateResultsCopy = mountResultsCopy(
+  nodes.resultsContent.parentElement,
+  nodes.resultsContent,
+  nodes.resultsLabel,
+);
 let state;
 let round = -1;
 let roundLoaded = false;
@@ -48,6 +58,7 @@ let snapshotRequest = 0;
 let language = "python";
 let problem;
 let tests = null;
+let runningRound = null;
 let testStatus = null;
 let dirty = false;
 // The snapshot write in flight, or null.
@@ -89,10 +100,19 @@ function error(error) {
 function clearResults() {
   tests = null;
   nodes.resultsLabel.textContent = "Tests";
-  byId("peer-results").textContent = "Run your code to see results.";
+  updateResultsCopy(null);
+  nodes.resultsContent.textContent = "Run your code to see results.";
 }
 function roundPath() {
   return `${base}/rounds/${round}`;
+}
+function showAcceptedResults() {
+  if (tests) renderResults(finalRunnerStatus(tests, null));
+  else clearResults();
+}
+function renderResults(status) {
+  renderWorkspaceResults(nodes, tests, { status });
+  updateResultsCopy(tests);
 }
 const workspace = mountWorkspace({
   nodes,
@@ -122,25 +142,35 @@ const workspace = mountWorkspace({
       lease === runLease &&
       nodes.editor.value === runCode &&
       state.currentRound?.status === "active";
+    runningRound = runRound;
     testStatus = firstWorkspaceRunnerStatus(language);
     renderWorkspaceStatus(nodes, testStatus);
-    const result = await runBrowserTests(
-      problem.page,
-      nodes.editor.value,
-      language,
-      {
-        onStatus(status) {
-          if (!currentRun()) return;
-          testStatus = status;
-          renderWorkspaceStatus(nodes, status);
+    updateResultsCopy(null);
+    let result;
+    try {
+      result = await runBrowserTests(
+        problem.page,
+        nodes.editor.value,
+        language,
+        {
+          onStatus(status) {
+            if (!currentRun()) return;
+            testStatus = status;
+            renderWorkspaceStatus(nodes, status);
+          },
         },
-      },
-    );
-    if (!currentRun()) return;
+      );
+    } finally {
+      if (runningRound === runRound) runningRound = null;
+    }
+    if (!currentRun()) {
+      if (!stopped && round === runRound) showAcceptedResults();
+      return;
+    }
     tests = result;
     testVersion++;
     testStatus = finalRunnerStatus(tests, testStatus);
-    renderWorkspaceResults(nodes, tests, { status: testStatus });
+    renderResults(testStatus);
     dirty = true;
     // The write reports its own failure; the run is over either way.
     if (!leaving) await save(false).catch(() => {});
@@ -328,14 +358,13 @@ async function loadSnapshot(signal) {
     snapshot.revision === 0
       ? (problem?.starterCode?.[savedLanguage] ?? "")
       : (snapshot.code ?? "");
-  // Keep the live preview until a newer save or the end of the round. One at
-  // the same revision that shows the saved code gives way, so the saved
-  // results are shown; one typed on a later save never does.
+  // At the same revision, restore saved results only when both the code
+  // and language match the preview. A newer save or round end takes over.
   if (
     state.currentRound?.status === "active" &&
     (previewRevision > snapshot.revision ||
       (previewRevision === snapshot.revision &&
-        nodes.editor.value !== savedCode))
+        (nodes.editor.value !== savedCode || language !== savedLanguage)))
   )
     return;
   previewRevision = -1;
@@ -343,11 +372,8 @@ async function loadSnapshot(signal) {
   tests = snapshot.tests;
   workspace.setLanguage(language);
   workspace.setValue(savedCode);
-  if (tests)
-    renderWorkspaceResults(nodes, tests, {
-      status: finalRunnerStatus(tests, null),
-    });
-  else clearResults();
+  if (runningRound === round) return;
+  showAcceptedResults();
 }
 async function recoverWriter() {
   const recoveringRound = round;
@@ -391,9 +417,10 @@ async function loadRound(nextRound) {
   problem = null;
   byId("peer-notes").value = "";
   clearResults();
+  // A preview can set the language while the problem is loading.
+  language = state.settings?.language || language;
   const info = await peerApi(`${roundPath()}/problem`);
   problem = await loadProblem(info.page);
-  language = state.settings?.language || language;
   byId("peer-problem-title").textContent = info.title;
   byId("peer-problem").innerHTML = problemMarkup(problem, { guidance: false });
   byId("peer-guide-panel").hidden = peerRole(state) !== "interviewer";
@@ -653,10 +680,16 @@ async function connect() {
           if (
             packet.kind === "preview" &&
             typeof packet.code === "string" &&
+            ALL_LANGUAGES.includes(packet.language) &&
             packet.revision >= revision
           ) {
-            if (packet.code !== nodes.editor.value) clearResults();
-            workspace.setLanguage(packet.language);
+            if (
+              packet.code !== nodes.editor.value ||
+              packet.language !== language
+            )
+              clearResults();
+            language = packet.language;
+            workspace.setLanguage(language);
             workspace.setValue(packet.code);
             previewRevision = packet.revision;
           } else void loadSnapshot().catch(error);
