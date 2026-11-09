@@ -7,6 +7,7 @@ import {
   mountFinalCodeCopy,
 } from "../../web/render.js";
 import { launchChromium, startStaticServer } from "./source.js";
+import { mountCopyButton } from "../../web/copy.js";
 
 const session = (code) => ({
   report: { incomplete: true, summary: "Interview ended.", hintsUsed: 0 },
@@ -215,5 +216,103 @@ test("a pending copy ignores duplicate clicks", async (t) => {
   assert.equal(calls, 1);
   finish();
   await copying;
+  assert.equal(view.status.textContent, "Copied!");
+});
+
+for (const newFirst of [false, true]) {
+  for (const rejectOld of [false, true]) {
+    for (const rejectNew of [false, true]) {
+      test(`copy commits in click order when the ${newFirst ? "new" : "old"} write is ready first (old fails: ${rejectOld}, new fails: ${rejectNew})`, async (t) => {
+        t.mock.timers.enable({ apis: ["setTimeout"] });
+        const view = controls();
+        const writes = [];
+        const oldReady = Promise.withResolvers();
+        const newReady = Promise.withResolvers();
+        let committed = "initial";
+        let text = "old results";
+        const invalidate = mountCopyButton(
+          view.button,
+          view.status,
+          () => text,
+          "Copy failed.",
+          {
+            async writeText(value) {
+              writes.push(value);
+              const ready = value === "old results" ? oldReady : newReady;
+              if (await ready.promise) throw new Error("write denied");
+              committed = value;
+            },
+          },
+        );
+        const oldCopy = view.button.click();
+        await view.button.click();
+        assert.deepEqual(writes, ["old results"]);
+        invalidate();
+        assert.equal(view.status.textContent, "");
+        assert.equal(view.attributes.has("aria-disabled"), false);
+        text = "new results";
+        const newCopy = view.button.click();
+        text = "later filter state";
+        if (newFirst) {
+          newReady.resolve(rejectNew);
+          await Promise.resolve();
+        }
+        assert.equal(view.status.textContent, "Copying...");
+        assert.equal(view.attributes.get("aria-disabled"), "true");
+        await view.button.click();
+        oldReady.resolve(rejectOld);
+        await oldCopy;
+        if (!newFirst) {
+          assert.equal(view.status.textContent, "Copying...");
+          assert.equal(view.attributes.get("aria-disabled"), "true");
+          newReady.resolve(rejectNew);
+        }
+        await newCopy;
+        assert.equal(
+          committed,
+          rejectNew ? (rejectOld ? "initial" : "old results") : "new results",
+        );
+        assert.deepEqual(writes, ["old results", "new results"]);
+        const expected = rejectNew ? "Copy failed." : "Copied!";
+        assert.equal(view.status.textContent, expected);
+        assert.equal(view.attributes.has("aria-disabled"), false);
+        t.mock.timers.tick(1999);
+        assert.equal(view.status.textContent, expected);
+        t.mock.timers.tick(1);
+        assert.equal(view.status.textContent, rejectNew ? expected : "");
+      });
+    }
+  }
+}
+
+test("a queued copy invalidated before its turn never reaches the clipboard", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const view = controls();
+  const first = Promise.withResolvers();
+  const writes = [];
+  let text = "A";
+  const invalidate = mountCopyButton(
+    view.button,
+    view.status,
+    () => text,
+    "Copy failed.",
+    {
+      async writeText(value) {
+        writes.push(value);
+        if (value === "A") await first.promise;
+      },
+    },
+  );
+  const a = view.button.click();
+  invalidate();
+  text = "B";
+  const b = view.button.click();
+  invalidate();
+  text = "C";
+  const c = view.button.click();
+  assert.deepEqual(writes, ["A"]);
+  first.resolve();
+  await Promise.all([a, b, c]);
+  assert.deepEqual(writes, ["A", "C"]);
   assert.equal(view.status.textContent, "Copied!");
 });

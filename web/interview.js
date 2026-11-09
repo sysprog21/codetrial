@@ -93,6 +93,7 @@ import {
   reportMarkdown,
   reportMarkup,
   mountFinalCodeCopy,
+  mountResultsCopy,
   reportSaveStatus,
 } from "./render.js";
 import { loadOriginalProblem } from "./report-original-problem.js";
@@ -806,6 +807,12 @@ const nodes = {
   moveStage: document.querySelector("#move-stage"),
   jimAvatarStatus: document.querySelector("#jim-avatar-status"),
 };
+
+const { update: updateResultsCopy } = mountResultsCopy(
+  nodes.resultsBody,
+  nodes.resultsContent,
+  nodes.resultsToggle,
+);
 
 // Jim's audio element. Named because setSinkId needs a stable target and the
 // avatar analyser will need the same one; an anonymous appendChild left neither
@@ -4537,6 +4544,7 @@ async function addCandidateCaseNow() {
 }
 
 function invalidateCandidateCaseResults() {
+  updateResultsCopy(null);
   state.latestSummary = null;
   state.latestRunSnapshot = null;
   state.testStatus = "done";
@@ -4840,6 +4848,7 @@ function firstRunnerStatus(language) {
 }
 
 function setTestStatus(status) {
+  updateResultsCopy(null);
   state.testStatus = status;
   renderWorkspaceStatus(nodes, status);
 }
@@ -4851,6 +4860,7 @@ function renderResults(summary, contentOnly = false) {
     diagnostics: diagnosticContext(summary, state.latestRunSnapshot),
     contentOnly,
   });
+  if (!contentOnly) updateResultsCopy(summary);
 }
 
 function diagnosticContext(summary, snapshot) {
@@ -5395,6 +5405,7 @@ function syncPracticeFocusButtons() {
 }
 
 function renderReport() {
+  updateResultsCopy(null);
   if (strict) updateRunAvailability();
   // The interview is over. Both report paths, agent-sent and offline, land
   // here, so this is the one place that has to stop the render loop and the
