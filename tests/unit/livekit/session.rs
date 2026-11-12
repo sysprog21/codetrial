@@ -4946,7 +4946,7 @@ async fn the_room_link_carries_what_the_handlers_send() {
         Some("3000"),
         "the state is merged into the attributes already set: {latest:?}"
     );
-    assert_eq!(latest.len(), 2, "{latest:?}");
+    assert_eq!(latest.len(), 4, "with the two report waits: {latest:?}");
     let attributes = harness
         .sent
         .take()
