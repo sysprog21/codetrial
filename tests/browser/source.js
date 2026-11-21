@@ -30,7 +30,15 @@ import {
   parseCompilerResults,
   MAX_QUAD_TREE_NODES,
 } from "../../web/compiler-explorer.js";
-import { pythonDriver, runnerSpec } from "../../web/runners.js";
+import {
+  EMPTY_ERROR,
+  ERROR_LENGTH,
+  ERROR_NAME_WIDTH,
+  clipName,
+  cutText,
+  pythonDriver,
+  runnerSpec,
+} from "../../web/runners.js";
 
 export { runnerSpec };
 
@@ -69,14 +77,28 @@ export function jsWorkerSource() {
   const stop = runners.indexOf("\n  `;\n", start);
   assert.notEqual(stop, -1, "JS_RUNNER_SOURCE has no closing delimiter");
   const source = runners.slice(start, stop + "\n  `;".length);
+  // The names runners.js splices into the worker, given the same values here.
+  const spliced = {
+    MAX_QUAD_TREE_NODES,
+    ERROR_LENGTH,
+    ERROR_NAME_WIDTH,
+    EMPTY_ERROR,
+    clipName,
+    cutText,
+  };
+  const known = Object.keys(spliced).reduce(
+    (text, name) =>
+      text
+        .replaceAll(`\${${name}}`, "")
+        .replaceAll(`\${JSON.stringify(${name})}`, ""),
+    source,
+  );
   assert.doesNotMatch(
-    source.replaceAll("${MAX_QUAD_TREE_NODES}", ""),
+    known,
     /\$\{/,
     "an interpolation here would read from a scope it no longer has",
   );
-  return runInNewContext(source + "\nJS_RUNNER_SOURCE;", {
-    MAX_QUAD_TREE_NODES,
-  });
+  return runInNewContext(source + "\nJS_RUNNER_SOURCE;", spliced);
 }
 
 export function runJsWorker(code, spec) {
@@ -198,6 +220,47 @@ with contextlib.redirect_stdout(sys.stderr):
     reply = eval(compile(ast.Expression(last.value), "<driver>", "eval"), scope)
 print(reply)
 `;
+
+/// The driver run once per code, in one interpreter and one set of globals,
+/// as the Pyodide worker keeps both across the runs of an interview.
+const pythonHostRuns = `
+import ast, contextlib, json, sys
+request = json.load(sys.stdin)
+module = ast.parse(request["driver"])
+last = module.body.pop()
+scope = {"_CODETRIAL_SPEC": request["spec"]}
+replies = []
+with contextlib.redirect_stdout(sys.stderr):
+    for code in request["codes"]:
+        scope["_CODETRIAL_CODE"] = code
+        exec(compile(module, "<driver>", "exec"), scope)
+        replies.append(eval(compile(ast.Expression(last.value), "<driver>", "eval"), scope))
+print("\\n".join(replies))
+`;
+
+export function runPythonDriverRuns(codes, spec) {
+  const command = pythonCommand();
+  const result = spawnSync(
+    command,
+    ["-I", "-X", "utf8", "-c", pythonHostRuns],
+    {
+      input: JSON.stringify({
+        driver: pythonDriver,
+        codes,
+        spec: JSON.stringify(runnerSpec(spec)),
+      }),
+      encoding: "utf8",
+      timeout: 10000,
+    },
+  );
+  assert.equal(result.status, 0, result.error?.message ?? result.stderr);
+  // One reply a line: the host joins the driver's own JSON rather than parse
+  // it, since json reads the builtins a run may have rebound.
+  return result.stdout
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+}
 
 export function runPythonDriver(code, spec) {
   const command = pythonCommand();
