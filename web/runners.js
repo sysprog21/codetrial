@@ -20,6 +20,10 @@ import { DIAGNOSTIC, checkAnswer, renderValue } from "./lib.js";
 /// How long candidate code may run locally, in either Worker. This bounds
 /// execution, so it is the one number an infinite loop is measured against.
 const testTimeoutMs = 5000;
+/// How much of a name an error may spend before it is shortened, the same in
+/// the JavaScript worker, its top-level path and the Python driver, so a long
+/// type or function name cannot crowd the message out of the 400 characters.
+const ERROR_NAME_WIDTH = 60;
 /// A remote compile is not a local execution and needs its own, much larger
 /// number: Compiler Explorer takes about six seconds to compile a harness it has
 /// not seen (a few hundred milliseconds once it caches it), so sharing the 5s
@@ -651,7 +655,59 @@ const JS_RUNNER_SOURCE = `
     self.onmessage = (event) => {
       // \`name\` is the one \`runWorker\` checked and bound in the prelude, sent
       // rather than re-derived so the message names what was looked up.
-      const { spec, name } = event.data;
+      const { spec, name, lines, showLine, nameWidth } = event.data;
+      // The candidate's code opens this worker's script, so a frame in it at or
+      // above the code's last line is the candidate's, and an editor line
+      // unless showLine says the code holds a break the editor does not draw.
+      // Frames come innermost first. The runner's own checks below that code
+      // name no such frame and keep their bare message, so the type and the
+      // line come together. A stack is recorded where the Error is built, not
+      // where it is thrown, so an Error made in one place and thrown in another
+      // names where it was made; JavaScript keeps no record of the throw. The
+      // candidate controls the value thrown, and one whose \`toString\` or
+      // \`stack\` throws, or that has no text at all, must still fail its own
+      // case with a reason and not the whole run.
+      // Cuts at end, one unit short when end would split a surrogate pair: a
+      // lone surrogate makes the agent drop the whole test-results packet.
+      // runWorker's cutText is the same rule on the page side.
+      const cut = (text, end) => {
+        const unit = text.charCodeAt(end - 1);
+        return text.slice(0, unit >= 0xd800 && unit <= 0xdbff ? end - 1 : end);
+      };
+      const candidateError = (error) => {
+        const message = () => {
+          let text;
+          try {
+            text = String((error && error.message) || error);
+          } catch {
+            return "The code threw a value that cannot be shown.";
+          }
+          return text ? cut(text, 400) : "The code threw an empty value.";
+        };
+        // The name is the candidate's to choose, so a long one is cut to the
+        // width runWorker sends, the one the Python driver cuts names to.
+        const shown = (text) => {
+          const name = String(error.name);
+          if (nameWidth && name.length > nameWidth && text.startsWith(name))
+            text = cut(name, nameWidth - 3) + "..." + text.slice(name.length);
+          return text || "The code threw an empty value.";
+        };
+        try {
+          const here = self.location && self.location.href;
+          const stack = error instanceof Error && typeof error.stack === "string" ? error.stack : "";
+          for (const frame of here && lines ? stack.split("\\n") : []) {
+            const at = frame.indexOf(here + ":");
+            const line = at === -1 ? NaN : Number.parseInt(frame.slice(at + here.length + 1), 10);
+            if (line >= 1 && line <= lines) {
+              const suffix = showLine ? " (line " + line + ")" : "";
+              return cut(shown(String(error)), 400 - suffix.length) + suffix;
+            }
+          }
+        } catch {
+          // Falls back to the message alone, as before the line was read.
+        }
+        return message();
+      };
       const sanitize = (value) => {
         const normalized = value === undefined ? null : value;
         try { return JSON.parse(JSON.stringify(normalized)); } catch { return String(normalized); }
@@ -896,6 +952,14 @@ const JS_RUNNER_SOURCE = `
       }
       const results = [];
       for (const testCase of spec.cases) {
+        // A stack is what names the line, and the code may have taken it away
+        // at its top level or in an earlier case, as Python code may set
+        // sys.tracebacklimit. Each case starts with one; a setting the code
+        // locked stays locked and only costs the line.
+        try {
+          if (!(Error.stackTraceLimit >= 10)) Error.stackTraceLimit = 10;
+          delete Error.prepareStackTrace;
+        } catch {}
         let started = performance.now();
         let elapsed;
         try {
@@ -955,7 +1019,7 @@ const JS_RUNNER_SOURCE = `
           }
           results.push({ actual: sanitize(actual), timeMs: elapsed ?? performance.now() - started });
         } catch (error) {
-          results.push({ error: String((error && error.message) || error).slice(0, 400), timeMs: elapsed ?? performance.now() - started });
+          results.push({ error: candidateError(error), timeMs: elapsed ?? performance.now() - started });
         }
       }
       self.postMessage({ results });
@@ -1021,17 +1085,57 @@ function runWorker(code, spec) {
       URL.revokeObjectURL(url);
       resolve(event.data);
     };
+    // What reaches onerror is what the script itself left uncaught: a syntax
+    // error or a throw at the candidate's top level, since the runner below it
+    // catches every case. Its line is an editor line while it falls inside the
+    // code, and the browser's "Uncaught " says nothing the type does not. The
+    // runner parses on its own, so a syntax error past the code is the code
+    // running on into it: something it left open, named at its last line
+    // rather than by a word of the runner's. The engine also breaks lines at
+    // U+2028 and U+2029, which the editor does not, so the code's length is
+    // counted the engine's way to tell its frames from the runner's, and code
+    // holding one shows no line at all rather than one that is off.
+    const lines = code.split(/\r\n|[\n\r\u2028\u2029]/).length;
+    const showLine = !/[\u2028\u2029]/.test(code);
+    // The worker's cut, on this side: never end between a surrogate pair.
+    const cutText = (text, end) => {
+      const unit = text.charCodeAt(end - 1);
+      return text.slice(0, unit >= 0xd800 && unit <= 0xdbff ? end - 1 : end);
+    };
     worker.onerror = (event) => {
       clearTimeout(timer);
       worker.terminate();
       URL.revokeObjectURL(url);
-      const error = new Error(
-        event.message || "Worker crashed while running your code.",
-      );
+      let message = event.message
+        ? event.message.replace(/^Uncaught /, "")
+        : "Worker crashed while running your code.";
+      // The name before the first ": " is the candidate's, cut as
+      // candidateError cuts it inside a case. onerror gets text, not the thrown
+      // value, so a name is told from a sentence by having no whitespace.
+      const colon = message.indexOf(": ");
+      if (colon > ERROR_NAME_WIDTH && !/\s/.test(message.slice(0, colon)))
+        message =
+          cutText(message, ERROR_NAME_WIDTH - 3) + "..." + message.slice(colon);
+      let lineno = event.lineno;
+      if (/^SyntaxError\b/.test(message) && lineno > lines) {
+        message =
+          "SyntaxError: the code ends before a block, string, comment or statement is finished";
+        lineno = Math.max(1, code.trimEnd().split("\n").length);
+      }
+      const line =
+        showLine && lineno >= 1 && lineno <= lines ? ` (line ${lineno})` : "";
+      // Cut to the 400 characters runBrowserTests keeps, leaving the line.
+      const error = new Error(cutText(message, 400 - line.length) + line);
       error.runnerUnavailable = false;
       reject(error);
     };
-    worker.postMessage({ spec, name });
+    worker.postMessage({
+      spec,
+      name,
+      lines,
+      showLine,
+      nameWidth: ERROR_NAME_WIDTH,
+    });
   });
 }
 
@@ -1307,14 +1411,63 @@ def _prepare_args(case, spec, arg_types=None):
             args.append(value)
     return args
 
+# The candidate's code is compiled as <candidate>, so its frames are the ones the
+# editor shows; a check of this driver's own raises with none, and keeps its text.
+# The frames are walked through tb_next rather than traceback.extract_tb, which
+# honours a sys.tracebacklimit the code may have set, and a frame with no line
+# to name, as code stripped of its line table has, gives way to its caller. A SyntaxError's own text
+# names the file it parsed, so only its message is kept: its line when that file
+# is the candidate's and the line is a positive int, else the frame that raised
+# it. The candidate chooses the exception and the function name, so an exception
+# whose text raises still fails only its case, one with no text is named by its
+# type, and a long name cannot crowd the message out of the 400 characters the
+# page keeps. The type's name is read from the type itself, and it, the message
+# and the function name are each copied to a plain str before they are measured
+# or formatted, so neither a metaclass nor a str subclass can refuse any of them. An exception object raised in one case and again
+# in a later one keeps its old frames at the end of its traceback, so they are
+# dropped once read and the later case names its own raise; one raised and
+# caught earlier in the same case, or before the cases ran, still names that
+# first raise. Its traceback is read and cleared through BaseException itself
+# so an exception's own __setattr__ or __getattribute__ cannot refuse; an
+# attribute it refuses all the same costs the line, never the run.
+def _clip(text, width=${ERROR_NAME_WIDTH}):
+    return text if len(text) <= width else text[: width - 3] + "..."
+
+def _candidate_error(exc, limit=400):
+    is_syntax = issubclass(type(exc), SyntaxError)
+    kind = _clip(str.__str__(type.__dict__["__name__"].__get__(type(exc))))
+    try:
+        message = str.__str__(str(exc.msg or exc) if is_syntax else str(exc))
+        text = f"{kind}: {message}" if message else kind
+    except Exception:
+        text = f"{kind}: the message cannot be shown"
+    where = None
+    try:
+        if is_syntax and exc.filename == "<candidate>" and type(exc.lineno) is int and exc.lineno > 0:
+            where = f"line {exc.lineno}"
+        if where is None:
+            tb, last = BaseException.__traceback__.__get__(exc), None
+            while tb is not None:
+                if tb.tb_frame.f_code.co_filename == "<candidate>" and type(tb.tb_lineno) is int and tb.tb_lineno > 0:
+                    last = tb
+                tb = tb.tb_next
+            if last is not None:
+                name = _clip(str.__str__(last.tb_frame.f_code.co_name))
+                where = f"line {last.tb_lineno}" if name == "<module>" else f"line {last.tb_lineno}, in {name}"
+    except Exception:
+        where = None
+    BaseException.with_traceback(exc, None)
+    suffix = f" ({where})" if where else ""
+    return text[: max(0, limit - len(suffix))] + suffix
+
 def _codetrial_run(user_code, spec_json):
     spec = json.loads(spec_json)
     node_class = QuadNode if spec.get("outputType") == "quadTree" else (GraphNode if "graphNode" in (spec.get("argTypes") or []) or spec.get("outputType") == "graphNode" else (NextNode if "nextTree" in (spec.get("argTypes") or []) or spec.get("outputType") == "nextTree" else Node))
     ns = {"ListNode": ListNode, "TreeNode": TreeNode, "Node": node_class, "List": List, "Optional": Optional}
     try:
-        exec(user_code, ns)
+        exec(compile(user_code, "<candidate>", "exec"), ns)
     except Exception as exc:
-        return json.dumps({"setupError": f"{type(exc).__name__}: {exc}"})
+        return json.dumps({"setupError": _candidate_error(exc)})
 
     try:
         if spec["kind"] == "class":
@@ -1403,7 +1556,7 @@ def _codetrial_run(user_code, spec_json):
                 actual = repr(actual)
             results.append({"actual": actual, "timeMs": elapsed if elapsed is not None else (time.perf_counter() - t0) * 1000})
         except Exception as exc:
-            results.append({"error": f"{type(exc).__name__}: {exc}"[:400], "timeMs": elapsed if elapsed is not None else (time.perf_counter() - t0) * 1000})
+            results.append({"error": _candidate_error(exc), "timeMs": elapsed if elapsed is not None else (time.perf_counter() - t0) * 1000})
     return json.dumps({"results": results})
 
 _codetrial_run(_CODETRIAL_CODE, _CODETRIAL_SPEC)
