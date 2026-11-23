@@ -44,6 +44,7 @@ from problem_bank.rules import (  # noqa: E402, F401 -- read by main, the tests 
     check_c_return_size_ownership,
     check_one_question,
     check_private_names,
+    check_judge_case_bounds,
     check_judge_case_coverage,
     check_judge_case_gaps,
     check_labels,

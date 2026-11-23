@@ -9,6 +9,7 @@ import io
 import json
 import re
 import tokenize
+from itertools import zip_longest
 
 from .bank import (
     GUIDE_SOURCE,
@@ -263,6 +264,17 @@ def check_labels(problem_id: str, judge: dict) -> None:
             raise RuntimeError(f"{problem_id}: case label {label!r} gives it away")
 
 
+# By the codec the runners build an argument with (`argTypes`,
+# `constructorArgTypes`) or the type a judge declares (`paramTypes`). A
+# `randomList` holds one `[val, random]` pair per node, and a `graphNode` one
+# list of neighbors. The bare type `Node` is left out: it names a tree, a list
+# or a graph node, which count differently, so only `boundary_value`, which asks
+# whether an input is small, accepts it.
+TREE_TYPES = {"binarytree", "nexttree", "treenode"}
+LIST_TYPES = {"linkedlist", "listnode", "randomlist"}
+GRAPH_TYPES = {"graphnode"}
+
+
 def boundary_value(value: object, type_name: str) -> bool:
     """Whether a value is small at the domain its declared type admits.
 
@@ -292,14 +304,7 @@ def boundary_value(value: object, type_name: str) -> bool:
         return value in {0, 1}
     if type_name in {"string", "character"}:
         return isinstance(value, str) and len(value) <= 1
-    if type_name.lower() in {
-        "linkedlist",
-        "tree",
-        "binarytree",
-        "listnode",
-        "treenode",
-        "node",
-    }:
+    if type_name.lower() in TREE_TYPES | LIST_TYPES | {"tree", "node"}:
         return value is None or (isinstance(value, list) and len(value) <= 2)
     return False
 
@@ -355,6 +360,207 @@ def check_judge_case_coverage(problem_id: str, judge: dict) -> None:
         raise RuntimeError(f"{problem_id}: judge needs at least five cases")
     if not has_boundary_case(judge):
         raise RuntimeError(f"{problem_id}: judge needs a boundary case")
+
+
+# A constraint that is nothing but a lower bound on parameters, on their
+# lengths, on the node count or on each list's length, with any upper bounds
+# after it, written as the bank writes them: "1 <= n <= 8", "-2^31 <= n",
+# "-3 * 10^4 <= x <= 3 * 10^4", "1 <= haystack.length, needle.length <= 10^4",
+# "1 <= number of nodes <= 10^5", "1 <= list length <= 100". An element may
+# stand beside a name, as in "-10^4 <= nums[i], target <= 10^4", and is not read.
+NUMBER = r"-?\d+(?:\^\d+)?(?: \* \d+(?:\^\d+)?)?"
+SUBJECT = r"[A-Za-z_]\w*(?:\.length)?"
+# Only elements may come before the first name, so a list matches in one way.
+ELEMENT = r"[A-Za-z_]\w*(?:\[\w+\])+(?:\.length)?"
+SUBJECTS = (
+    rf"(?:{ELEMENT}, )*{SUBJECT}(?:, (?:{SUBJECT}|{ELEMENT}))*"
+    "|number of nodes|list length"
+)
+LOWER_BOUND = re.compile(
+    rf"{NUMBER} <= (?:{SUBJECTS})(?: <=? (?:{NUMBER}(?: - \d+)?|{SUBJECTS}))*"
+)
+
+
+def bound_value(text: str) -> int:
+    """The integer a bound such as `-3 * 10^4` or `-2^31` writes."""
+    sign = -1 if text.startswith("-") else 1
+    value = 1
+    for factor in text.removeprefix("-").split(" * "):
+        base, _, power = factor.partition("^")
+        value *= int(base) ** int(power or 1)
+    return sign * value
+
+
+def tree_size(values: list | None) -> int:
+    """The nodes the runners build from a level-order array.
+
+    A value whose parent is null is never read, so `[1, null, null, 2]` is a
+    single node and `[null, 1]` none.
+    """
+    if not values or values[0] is None:
+        return 0
+    size = parents = 1
+    index = 1
+    while parents and index < len(values):
+        children = sum(
+            value is not None for value in values[index : index + 2 * parents]
+        )
+        index += 2 * parents
+        size += children
+        parents = children
+    return size
+
+
+def bound_size(subject: str, kind: str, value: object) -> object:
+    """What a lower bound on `subject` is compared with for one argument.
+
+    A package gives no type to a case's values, so one may have the wrong
+    shape, such as "3" for an integer or an object for a list, whose own
+    length says nothing. Those raise `TypeError`.
+    """
+    if subject in ("number of nodes", "list length"):
+        shapes = (list,)
+    elif not subject.endswith(".length"):
+        if value is not None and type(value) not in (int, float):
+            raise TypeError(f"expected a number, not {type(value).__name__}")
+        return value
+    elif kind == "string":
+        shapes = (str,)
+    elif kind.endswith("[]") or kind.startswith("list<"):
+        shapes = (list,)
+    else:
+        shapes = (list, str)
+    if value is None:
+        # A null array counts as empty.
+        return 0
+    if not isinstance(value, shapes):
+        wanted = " or ".join(shape.__name__ for shape in shapes)
+        raise TypeError(f"expected {wanted}, not {type(value).__name__}")
+    return tree_size(value) if kind in TREE_TYPES else len(value)
+
+
+def case_arguments(judge: dict, case: dict) -> list:
+    """The values a case passes: a class case's are its constructor's."""
+    if judge["kind"] == "class":
+        arguments = case["input"][1]
+        return arguments[0] if arguments else []
+    return case["input"]
+
+
+def argument_types(judge: dict) -> list[str]:
+    """The type of each value `case_arguments` returns, lower-cased.
+
+    A class case's values are its constructor's, typed by
+    `constructorArgTypes` alone. A function's are typed by the codec the
+    runners build them with where `argTypes` names one, else by `paramTypes`.
+    """
+    if judge["kind"] == "class":
+        return [(kind or "").lower() for kind in judge.get("constructorArgTypes", [])]
+    return [
+        (codec or declared or "").lower()
+        for codec, declared in zip_longest(
+            judge.get("argTypes", []), judge.get("paramTypes", [])
+        )
+    ]
+
+
+def bounded_indices(
+    subject: str, names: list[str], nodes: list[int], lists: list[int]
+) -> list[int]:
+    """The argument positions a lower bound on `subject` applies to."""
+    if subject == "number of nodes":
+        # With two trees the count could be either one's, or their sum.
+        return nodes if len(nodes) == 1 else []
+    if subject == "list length":
+        # Each list's own length, unlike a node count over two inputs.
+        return lists
+    name = subject.removesuffix(".length")
+    return [names.index(name)] if name in names else []
+
+
+def is_whole(subject: str, names: list[str], types: list[str]) -> bool:
+    """Whether `subject` is known to be a whole number.
+
+    A package's types are free text and may be absent, so a parameter counts
+    only when it is typed `integer`.
+    """
+    if subject in ("number of nodes", "list length") or subject.endswith(".length"):
+        return True
+    return (subject, "integer") in zip(names, types)
+
+
+def lower_bounds(
+    constraint: str, names: list[str], types: list[str]
+) -> list[tuple[str, int]]:
+    """Each subject a constraint bounds from below, with its minimum.
+
+    A name further along the chain is at least the minimum too, and one more
+    when it is a whole number after a `<`: in `1 <= k < nums.length`, the
+    length is at least 2. An element is left out, and raises nothing after it,
+    since an empty array has none.
+    """
+    if not LOWER_BOUND.fullmatch(constraint):
+        return []
+    minimum, *steps = re.split(r" (<=?) ", constraint)
+    lowest = bound_value(minimum)
+    bounds = []
+    for operator, subjects in zip(steps[::2], steps[1::2]):
+        step = [
+            (subject, lowest + (operator == "<" and is_whole(subject, names, types)))
+            for subject in subjects.split(", ")
+            if "[" not in subject
+        ]
+        bounds += step
+        lowest = max(least for _, least in step)
+    return bounds
+
+
+def check_judge_case_bounds(problem: dict, judge: dict) -> None:
+    """No judge case falls below a lower bound the constraints state.
+
+    The interviewer gives those bounds when asked, so a case below one fails a
+    candidate who relied on the answer. A class judge's cases pass constructor
+    values, and it names no constructor parameter (`paramNames` names a
+    method's), so a bound on a name, such as `1 <= capacity`, is not checked on
+    it; a node count or list length is, by `constructorArgTypes`.
+
+    A constraint with anything past its bounds, such as `or n == 0` or
+    `and value != -1`, is skipped, since that text may allow a value below
+    the minimum. So are a bound on elements alone (`nums[i]`), on a sum of
+    lengths, on a matrix dimension through an alias (`m == matrix.length`), one
+    with an equality in its chain (`1 <= a.length == b.length`), and a minimum
+    that is a decimal or strict (`-100.0 < x`).
+    """
+    names = [] if judge["kind"] == "class" else judge.get("paramNames", [])
+    types = argument_types(judge)
+    nodes = [
+        index
+        for index, kind in enumerate(types)
+        if kind in TREE_TYPES | LIST_TYPES | GRAPH_TYPES
+    ]
+    lists = [index for index, kind in enumerate(types) if kind in LIST_TYPES]
+    for constraint in problem.get("constraints", []):
+        for subject, lowest in lower_bounds(constraint, names, types):
+            for index in bounded_indices(subject, names, nodes, lists):
+                # A judge may name a parameter without typing it.
+                kind = types[index] if index < len(types) else ""
+                for case in judge["cases"]:
+                    arguments = case_arguments(judge, case)
+                    # A Python task package may leave a defaulted argument out.
+                    if index >= len(arguments):
+                        continue
+                    try:
+                        size = bound_size(subject, kind, arguments[index])
+                        # A null count is below any bound, and is reported as one.
+                        below = size is None or size < lowest
+                    except TypeError as error:
+                        raise RuntimeError(
+                            f"{problem['id']}: case {case['label']!r} cannot be held to {constraint!r}: {error}"
+                        ) from None
+                    if below:
+                        raise RuntimeError(
+                            f"{problem['id']}: case {case['label']!r} is below {constraint!r}"
+                        )
 
 
 JUDGE_CASE_GAPS_SOURCE = ROOT / "problem-bank" / "judge-case-gaps.txt"
@@ -1244,6 +1450,10 @@ def validated_variants(problems: list[dict], judges: dict, variants: object) -> 
         }
         # After the shape checks, so a malformed variant gets their message.
         check_one_question(problem["id"], variant)
+        # Here and in `load_bank` rather than in `validated_variant`, which
+        # also opens a set already built: a built version is never
+        # overwritten, so a case it holds below a bound stays openable.
+        check_judge_case_bounds(problem, judge)
     check_page_names([variant["title"] for variant in variants.values()], ids)
     return validated
 

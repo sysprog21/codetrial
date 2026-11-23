@@ -217,7 +217,10 @@ packaging additionally refuses unknown judge/case fields, unsupported checkers
 or languages, missing Python starters, text over 32 KiB, and a case input
 holding NUL or a surrogate with no partner, which C and C++ cannot pass on as
 typed. CodeTrial's reader refuses both as well: the first by name, the second
-by refusing to read the package. The instructor's
+by refusing to read the package. Every command that loads the bank also
+refuses a case below a lower bound its constraints state, in the form
+[adding-a-problem.md](adding-a-problem.md#validation-messages) gives; a set
+already built still opens. The instructor's
 `render-prompt --language` previews the prompt in any of a task's languages,
 the first by default. Custom records
 declare `origin: "original"` and omit published `title` and `examples`; the
