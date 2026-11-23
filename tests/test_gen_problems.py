@@ -1,6 +1,7 @@
 import importlib.util
 import io
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -578,6 +579,167 @@ class VariantValidationTests(unittest.TestCase):
             ):
                 with self.assertRaisesRegex(RuntimeError, "now passes"):
                     GEN.check_judge_case_gaps({"coin-change": accepted})
+
+    def check_bound(self, constraint, fields, arguments):
+        """Check one case against one constraint.
+
+        `arguments` are a function's, or a class's constructor's.
+        """
+        judge = {"kind": "function", **fields}
+        given = arguments
+        if judge["kind"] == "class":
+            given = [["Judged", "next"], [arguments, []]]
+        judge["cases"] = [{"label": "given", "input": given}]
+        GEN.check_judge_case_bounds({"id": "p", "constraints": [constraint]}, judge)
+
+    def test_a_case_below_a_stated_lower_bound_is_refused(self):
+        number = {"paramNames": ["x"], "paramTypes": ["integer"]}
+        text = {"paramNames": ["s"], "paramTypes": ["string"]}
+        texts = {"paramNames": ["s", "t"], "paramTypes": ["string", "string"]}
+        tree = {"paramNames": ["root"], "paramTypes": ["TreeNode"]}
+        trees = {"paramNames": ["p", "q"], "paramTypes": ["TreeNode", "TreeNode"]}
+        mixed = {
+            "paramNames": ["nums", "root"],
+            "paramTypes": ["integer[]", "TreeNode"],
+        }
+        node_list = {"paramNames": ["head"], "paramTypes": ["ListNode"]}
+        lists = {"paramNames": ["a", "b"], "argTypes": ["linkedList", "linkedList"]}
+        random_list = {"paramTypes": ["Node"], "argTypes": ["randomList"]}
+        iterator = {"kind": "class", "constructorArgTypes": ["binaryTree"]}
+        # (constraint, judge fields, accepted arguments, refused arguments)
+        for constraint, fields, accepted, refused in (
+            # A Python task package may leave a defaulted argument out; a null
+            # count is below any bound.
+            ("1 <= x <= 8", number, [[1], []], [[0], [None]]),
+            ("1 <= x", number, [[1]], [[0]]),
+            # A judge may name a parameter without typing it.
+            ("1 <= x", {"paramNames": ["x"]}, [[1]], [[0]]),
+            ("-200 <= x <= 200", number, [[-200]], [[-201]]),
+            ("-10^9 <= x <= 10^9", number, [[-(10**9)]], [[-(10**9) - 1]]),
+            ("-2^31 <= x", number, [[-(2**31)]], [[-(2**31) - 1]]),
+            ("-3 * 10^4 <= x <= 3 * 10^4", number, [[-30000]], [[-30001]]),
+            ("0 <= x <= 2^31 - 1", number, [[0]], [[-1]]),
+            # Text past the bounds may allow a value below the minimum.
+            ("1 <= x <= 8 or x == 0", number, [[0]], []),
+            ("1 <= s.length <= 9", text, [["a"]], [[""], [None]]),
+            # Every name in a chain is at least the minimum, not only the first.
+            (
+                "1 <= x <= s.length <= 9",
+                {"paramNames": ["x", "s"], "paramTypes": ["integer", "string"]},
+                [[1, "a"]],
+                [[1, ""], [0, "a"]],
+            ),
+            (
+                "1 <= x <= number of nodes <= 9",
+                {"paramNames": ["root", "x"], "paramTypes": ["TreeNode", "integer"]},
+                [[[1], 1]],
+                [[[], 1], [[1], 0]],
+            ),
+            (
+                "1 <= s.length, t.length <= 9",
+                texts,
+                [["a", "b"]],
+                [["", "b"], ["a", ""]],
+            ),
+            # Only what the runners build counts: nothing under a null parent.
+            ("1 <= number of nodes <= 9", tree, [[[1]]], [[[]], [[None]], [[None, 1]]]),
+            (
+                "2 <= number of nodes",
+                mixed,
+                [[[], [1, None, 2]]],
+                [[[1, 2], [1, None, None, 2]]],
+            ),
+            # 2 has no children, so 4 and 5 are both under 3: five nodes.
+            ("5 <= number of nodes", tree, [[[1, 2, 3, None, None, 4, 5]]], []),
+            ("6 <= number of nodes", tree, [], [[[1, 2, 3, None, None, 4, 5]]]),
+            # Over two trees the count could be either one's, or their sum.
+            ("1 <= number of nodes", trees, [[[1], []]], []),
+            # `paramTypes` may be absent, and a codec wins over it.
+            ("1 <= number of nodes", {"argTypes": ["binaryTree"]}, [[[1]]], [[[]]]),
+            (
+                "2 <= number of nodes",
+                {
+                    **mixed,
+                    "argTypes": [None, "nextTree"],
+                    "paramTypes": ["integer[]", "integer[]"],
+                },
+                [[[], [1, 2]]],
+                [[[], [1, None, None, 2]]],
+            ),
+            ("1 <= number of nodes", node_list, [[[1]]], [[[]]]),
+            ("1 <= number of nodes", random_list, [[[[7, None]]]], [[[]]]),
+            ("1 <= list length <= 9", lists, [[[1], [2]]], [[[], [2]], [[1], []]]),
+            # A class's values are its constructor's; `paramNames` and
+            # `paramTypes` describe a method.
+            (
+                "1 <= number of nodes",
+                {**iterator, "paramTypes": ["integer"]},
+                [[[1]]],
+                [[[]]],
+            ),
+            (
+                "1 <= number of nodes",
+                {"kind": "class", "paramTypes": ["TreeNode"]},
+                [[[]]],
+                [],
+            ),
+            ("10 <= key <= 100", {"kind": "class", "paramNames": ["key"]}, [[1]], []),
+        ):
+            for arguments in accepted:
+                with self.subTest(constraint, accepted=arguments, fields=fields):
+                    self.check_bound(constraint, fields, arguments)
+            for arguments in refused:
+                with (
+                    self.subTest(constraint, refused=arguments, fields=fields),
+                    self.assertRaisesRegex(
+                        RuntimeError,
+                        re.escape(f"p: case 'given' is below {constraint!r}"),
+                    ),
+                ):
+                    self.check_bound(constraint, fields, arguments)
+        # A value of the wrong shape is refused by name, not by a bare
+        # TypeError from the comparison.
+        for constraint, fields, arguments in (
+            ("1 <= x <= 8", number, ["3"]),
+            ("1 <= nums.length", {"paramNames": ["nums"]}, [5]),
+            ("1 <= number of nodes", tree, [5]),
+        ):
+            with (
+                self.subTest(constraint, refused=arguments),
+                self.assertRaisesRegex(
+                    RuntimeError,
+                    re.escape(f"p: case 'given' cannot be held to {constraint!r}: "),
+                ),
+            ):
+                self.check_bound(constraint, fields, arguments)
+
+    def test_the_bank_check_refuses_a_case_below_a_bound(self):
+        # `--check` refuses such a case, while the variant check alone, which
+        # also opens a built set, does not.
+        bounded = {
+            **self.problem,
+            "constraints": ["1 <= coins.length <= 12", "1 <= amount <= 10^4"],
+        }
+        zero_amount = {"label": "zero amount", "input": [[1], 0], "expected": 0}
+        below = {**self.judge, "cases": [*self.judge["cases"], zero_amount]}
+        GEN.validated_variant(bounded, below, self.variant)
+        with tempfile.TemporaryDirectory() as temporary:
+            gaps = Path(temporary) / "judge-case-gaps.txt"
+            gaps.write_text("# GAPS: 1\ncoin-change\n")
+            with patch.dict(
+                GEN.check_judge_case_gaps.__globals__, {"JUDGE_CASE_GAPS_SOURCE": gaps}
+            ):
+                GEN.validated_variants(
+                    [bounded],
+                    {"coin-change": self.judge},
+                    {"coin-change": self.variant},
+                )
+                with self.assertRaisesRegex(
+                    RuntimeError, "case 'zero amount' is below '1 <= amount"
+                ):
+                    GEN.validated_variants(
+                        [bounded], {"coin-change": below}, {"coin-change": self.variant}
+                    )
 
     def test_the_source_title_and_site_stay_out_of_what_the_candidate_reads(self):
         self.rejects("names the source title", title="Coin Change Kiosk")
