@@ -9,8 +9,8 @@
   ],
   "examples": [
     {
-      "input": "[\"OrderedCursor\",\"next\",\"next\",\"next\",\"hasNext\"]\n[[[3,2,null,1]],[],[],[],[]]",
-      "output": "[null,1,2,3,false]"
+      "input": "[\"OrderedCursor\",\"hasNext\",\"next\",\"hasNext\",\"next\",\"hasNext\",\"next\",\"hasNext\"]\n[[[3,2,null,1]],[],[],[],[],[],[],[]]",
+      "output": "[null,true,1,true,2,true,3,false]"
     }
   ],
   "starterCode": {

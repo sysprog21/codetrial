@@ -3509,7 +3509,7 @@ function startCompilerExplorerMock() {
         ].every((pattern) => source.includes(pattern))
       ) {
         stdout =
-          '{"results":[{"actual":[null,3,7,true,9,true,15,true,20,false],"timeMs":1},{"actual":[null,true,1,false],"timeMs":1},{"actual":[null,1,2,3,false],"timeMs":1},{"actual":[null],"timeMs":1},{"actual":[null,1,2,false],"timeMs":1}]}';
+          '{"results":[{"actual":[null,true,3,true,7,true,9,true,15,true,20,false],"timeMs":1},{"actual":[null,true,1,false],"timeMs":1},{"actual":[null,true,1,true,2,true,3,false],"timeMs":1},{"actual":[null,true,true,0,true,2,true,4,true,8,true,10,true,12,true,14,false],"timeMs":1},{"actual":[null,true,1,true,2,false],"timeMs":1}]}';
       } else {
         response.writeHead(400, headers);
         response.end(
