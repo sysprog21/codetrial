@@ -15939,6 +15939,24 @@
           "aaba"
         ],
         "expected": true
+      },
+      {
+        "label": "second source repeats the first letter",
+        "input": [
+          "ab",
+          "a",
+          "aba"
+        ],
+        "expected": true
+      },
+      {
+        "label": "second source twice as long",
+        "input": [
+          "ab",
+          "abaa",
+          "abaaba"
+        ],
+        "expected": true
       }
     ],
     "paramNames": [

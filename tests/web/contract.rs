@@ -1028,6 +1028,10 @@ fn static_problem_bank_and_judges_cover_each_problem() {
             "longest-palindromic-substring",
             "two equal characters: s=\"aa\"",
         ),
+        (
+            "interleaving-string",
+            "second source repeats the first letter",
+        ),
     ] {
         let labels = judges[id]["cases"]
             .as_array()
