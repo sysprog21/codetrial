@@ -1345,6 +1345,7 @@ class ReferenceTests(unittest.TestCase):
             "game-of-life",
             "gas-station",
             "happy-number",
+            "house-robber",
             "merge-sorted-array",
             "minimum-genetic-mutation",
             "minimum-number-of-arrows-to-burst-balloons",
