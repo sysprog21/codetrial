@@ -14,6 +14,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { compilerType, generateHarness } from "../web/compiler-explorer.js";
+import { runnerSpec } from "../web/runners.js";
 
 const webFile = (path) => new URL(`../web/${path}`, import.meta.url);
 const MARKER = "CODETRIAL_CANDIDATE_CODE";
@@ -45,7 +46,9 @@ export function loadJudges() {
     judges = Object.fromEntries(
       Object.entries(pages).map(([id, { page }]) => [
         id,
-        JSON.parse(readFileSync(webFile(`judges/${page}.json`), "utf8")),
+        runnerSpec(
+          JSON.parse(readFileSync(webFile(`judges/${page}.json`), "utf8")),
+        ),
       ]),
     );
   }

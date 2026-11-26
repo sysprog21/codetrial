@@ -462,13 +462,41 @@ ${spec.cases.map((testCase, index) => cCase(spec, testCase, index)).join("\n")}
 }`;
 }
 
+export const ORIGINAL_TREE_NODE_ERROR =
+  "Returned ancestor must be an original input node.";
+
+export function requiresOriginalTreeNode(spec) {
+  return (
+    spec.outputType === "binaryTree" && spec.argTypes?.includes("treeNodeValue")
+  );
+}
+
+function originalTreeRoot(spec) {
+  const index = spec.nodeRefRootParam ?? 0;
+  return { index, name: spec.paramNames[index] };
+}
+
 function cCase(spec, testCase, index) {
+  const originalRoot = originalTreeRoot(spec);
   const declarations = spec.paramTypes
     .map((type, paramIndex) => cDeclaration(spec, testCase, type, paramIndex))
     .join("\n");
   return `  ${index ? 'printf(",");' : ""}
   {
 ${declarations}
+    ${
+      spec.originalTreeNodeError
+        ? `int originalTreeSize = 0;
+    struct TreeNode** originalTreeNodes = calloc(${Math.max(1, testCase.input[originalRoot.index].length)}, sizeof(*originalTreeNodes));
+    if (!originalTreeNodes) exit(EXIT_FAILURE);
+    if (${originalRoot.name}) originalTreeNodes[originalTreeSize++] = ${originalRoot.name};
+    for (int i = 0; i < originalTreeSize; i++) {
+      struct TreeNode* node = originalTreeNodes[i];
+      if (node->left) originalTreeNodes[originalTreeSize++] = node->left;
+      if (node->right) originalTreeNodes[originalTreeSize++] = node->right;
+    }`
+        : ""
+    }
     int returnSize = 0;
     int* returnColumnSizes = NULL;
     clock_t start = clock();
@@ -525,7 +553,15 @@ function cPrintActual(spec) {
     return `if (actualSize < 0 || actualSize > ${prefixName}Size) { printf("null,\\"error\\":"); json_string(stdout, "Return value must be an integer length for the kept prefix."); } else { json_int_array(stdout, ${prefixName}, actualSize); }`;
   }
   if (spec.outputType === "linkedList") return `json_list(stdout, ${name});`;
-  if (spec.outputType === "binaryTree") return `json_tree(stdout, ${name});`;
+  if (spec.outputType === "binaryTree") {
+    if (spec.originalTreeNodeError)
+      return `bool original = false;
+    for (int i = 0; i < originalTreeSize; i++) if (originalTreeNodes[i] == ${name}) { original = true; break; }
+    free(originalTreeNodes);
+    if (${name} && !original) { printf("null,\\\"error\\\":"); json_string(stdout, ${JSON.stringify(spec.originalTreeNodeError)}); }
+    else json_tree(stdout, ${name});`;
+    return `json_tree(stdout, ${name});`;
+  }
   if (spec.outputType === "randomList")
     return `json_random_list(stdout, ${name});`;
   if (spec.outputType === "graphNode") return `json_graph(stdout, ${name});`;
@@ -628,6 +664,7 @@ ${spec.cases.map((testCase) => cppClassCase(spec, testCase)).join("\n")}
 }
 
 function cppCase(spec, testCase) {
+  const originalRoot = originalTreeRoot(spec);
   const declarations = spec.paramTypes
     .map((type, paramIndex) => cppDeclaration(spec, testCase, type, paramIndex))
     .join("\n");
@@ -640,10 +677,30 @@ function cppCase(spec, testCase) {
       : `auto actual = solution.${spec.entry}(${callArgs});`;
   return `  try {
 ${declarations}
+    ${
+      spec.originalTreeNodeError
+        ? `std::vector<TreeNode*> originalTreeNodes;
+    if (${originalRoot.name}) originalTreeNodes.push_back(${originalRoot.name});
+    for (size_t i = 0; i < originalTreeNodes.size(); i++) {
+      auto* node = originalTreeNodes[i];
+      if (node->left) originalTreeNodes.push_back(node->left);
+      if (node->right) originalTreeNodes.push_back(node->right);
+    }`
+        : ""
+    }
     Solution solution;
     auto start = chrono::steady_clock::now();
     ${call}
     auto elapsed = chrono::duration<double, milli>(chrono::steady_clock::now() - start).count();
+    ${
+      spec.originalTreeNodeError
+        ? `bool original = false;
+    for (size_t i = 0; i < originalTreeNodes.size(); i++) {
+      if (originalTreeNodes[i] == actual) { original = true; break; }
+    }
+    if (actual && !original) throw runtime_error(${JSON.stringify(spec.originalTreeNodeError)});`
+        : ""
+    }
     results.push_back("{\\"actual\\":" + ${cppJsonExpression(spec, "actual")} + ",\\"timeMs\\":" + toJson(elapsed) + "}");
   } catch (const exception& error) {
     results.push_back("{\\"error\\":" + jsonEscape(error.what()) + ",\\"timeMs\\":0}");
@@ -818,6 +875,7 @@ ${spec.cases.map((testCase) => javaClassCase(spec, testCase)).join("\n")}
 }
 
 function javaCase(spec, testCase) {
+  const originalRoot = originalTreeRoot(spec);
   const declarations = spec.paramTypes
     .map((type, paramIndex) =>
       javaDeclaration(spec, testCase, type, paramIndex),
@@ -831,10 +889,30 @@ function javaCase(spec, testCase) {
       : `Object actual = solution.${spec.entry}(${callArgs});`;
   return `    try {
 ${declarations}
+      ${
+        spec.originalTreeNodeError
+          ? `java.util.ArrayList<TreeNode> originalTreeNodes = new java.util.ArrayList<>();
+      if (${originalRoot.name} != null) originalTreeNodes.add(${originalRoot.name});
+      for (int i = 0; i < originalTreeNodes.size(); i++) {
+        TreeNode node = originalTreeNodes.get(i);
+        if (node.left != null) originalTreeNodes.add(node.left);
+        if (node.right != null) originalTreeNodes.add(node.right);
+      }`
+          : ""
+      }
       Solution solution = new Solution();
       long start = System.nanoTime();
       ${call}
       double elapsed = (System.nanoTime() - start) / 1000000.0;
+      ${
+        spec.originalTreeNodeError
+          ? `boolean original = false;
+      for (int i = 0; i < originalTreeNodes.size(); i++) {
+        if (originalTreeNodes.get(i) == actual) { original = true; break; }
+      }
+      if (actual != null && !original) throw new IllegalArgumentException(${JSON.stringify(spec.originalTreeNodeError)});`
+          : ""
+      }
       results.add("{\\"actual\\":" + ${javaJsonExpression(spec, "actual")} + ",\\"timeMs\\":" + json(elapsed) + "}");
     } catch (Throwable error) {
       results.add("{\\"error\\":" + json(error.toString()) + ",\\"timeMs\\":0}");
@@ -957,7 +1035,7 @@ function cppDeclaration(spec, testCase, type, index) {
   if (argType === "nextTree")
     return `    Node* ${name} = nextTree(vector<optional<int>>{${(value || []).map((item) => (item === null ? "nullopt" : String(item))).join(", ")}});`;
   if (argType === "treeNodeValue") {
-    const root = spec.paramNames[spec.nodeRefRootParam ?? 0];
+    const root = originalTreeRoot(spec).name;
     return `    TreeNode* ${name} = findTreeNode(${root}, ${nativeLiteral(value, "integer", "cpp")});`;
   }
   return `    ${compilerType(type, "cpp")} ${name} = ${nativeLiteral(value, type, "cpp")};`;
@@ -984,7 +1062,7 @@ function javaDeclaration(spec, testCase, type, index) {
   if (argType === "nextTree")
     return `      Node ${name} = nextTree(new Integer[]{${(value || []).map((item) => (item === null ? "null" : String(item))).join(", ")}});`;
   if (argType === "treeNodeValue") {
-    const root = spec.paramNames[spec.nodeRefRootParam ?? 0];
+    const root = originalTreeRoot(spec).name;
     return `      TreeNode ${name} = findTreeNode(${root}, ${nativeLiteral(value, "integer", "java")});`;
   }
   return `      ${compilerType(type, "java")} ${name} = ${nativeLiteral(value, type, "java")};`;
@@ -1010,7 +1088,7 @@ function cDeclaration(spec, testCase, type, index) {
   if (argType === "nextTree")
     return cTreeDeclaration(name, value, "nextTree", "struct Node*");
   if (argType === "treeNodeValue") {
-    const root = spec.paramNames[spec.nodeRefRootParam ?? 0];
+    const root = originalTreeRoot(spec).name;
     return `    struct TreeNode* ${name} = findTreeNode(${root}, ${nativeLiteral(value, "integer", "c")});`;
   }
   if (argType === "randomList") return cRandomListDeclaration(name, value);

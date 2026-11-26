@@ -30,7 +30,9 @@ import {
   parseCompilerResults,
   MAX_QUAD_TREE_NODES,
 } from "../../web/compiler-explorer.js";
-import { pythonDriver } from "../../web/runners.js";
+import { pythonDriver, runnerSpec } from "../../web/runners.js";
+
+export { runnerSpec };
 
 export const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -120,7 +122,12 @@ export function compiledSkip(language) {
 
 const runProcess = promisify(execFile);
 
-export async function runCompiled(language, spec, code, { flags = [] } = {}) {
+export async function runCompiled(
+  language,
+  spec,
+  code,
+  { flags = [], transformHarness = (source) => source } = {},
+) {
   for (const probe of compiledProbes(language)) {
     assert.equal(probe.skip, false, probe.skip);
     assert.equal(probe.failure, undefined, probe.failure);
@@ -133,7 +140,10 @@ export async function runCompiled(language, spec, code, { flags = [] } = {}) {
       dir,
       process.platform === "win32" ? "candidate.exe" : "candidate",
     );
-    writeFileSync(source, generateHarness(language, spec, code));
+    writeFileSync(
+      source,
+      transformHarness(generateHarness(language, runnerSpec(spec), code)),
+    );
     await runProcess(
       config.compiler,
       language === "java"
@@ -194,7 +204,7 @@ export function runPythonDriver(code, spec) {
     input: JSON.stringify({
       driver: pythonDriver,
       code,
-      spec: JSON.stringify(spec),
+      spec: JSON.stringify(runnerSpec(spec)),
     }),
     encoding: "utf8",
     timeout: 10000,

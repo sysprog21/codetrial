@@ -12,6 +12,8 @@ import {
   harnessLineOffset,
   mapCompilerResponse,
   MAX_QUAD_TREE_NODES,
+  ORIGINAL_TREE_NODE_ERROR,
+  requiresOriginalTreeNode,
 } from "./compiler-explorer.js";
 import { DIAGNOSTIC, checkAnswer, renderValue } from "./lib.js";
 
@@ -396,6 +398,21 @@ function outage(setupError) {
   return { runnerUnavailable: true, setupError };
 }
 
+/// The contract and case labels every runner receives, without mutating judge data.
+export function runnerSpec(spec, candidateCases = []) {
+  const candidates = candidateCases.map((testCase, index) => ({
+    ...testCase,
+    label: testCase.label || `Your case ${index + 1}`,
+  }));
+  return {
+    ...spec,
+    cases: [...spec.cases, ...candidates],
+    originalTreeNodeError: requiresOriginalTreeNode(spec)
+      ? ORIGINAL_TREE_NODE_ERROR
+      : null,
+  };
+}
+
 export async function runBrowserTests(
   problemId,
   code,
@@ -436,11 +453,7 @@ export async function runBrowserTests(
       ...empty,
       ...outage("No test cases are defined for this problem."),
     };
-  const candidates = candidateCases.map((testCase, index) => ({
-    ...testCase,
-    label: testCase.label || `Your case ${index + 1}`,
-  }));
-  const runnable = { ...spec, cases: [...spec.cases, ...candidates] };
+  const runnable = runnerSpec(spec, candidateCases);
   const base = { ...empty, total: spec.cases.length };
   // Task mode alone reads a harness gap or a runner that threw as an outage.
   // The interview contract counts a harness the case cannot be built into as
@@ -883,7 +896,8 @@ const JS_RUNNER_SOURCE = `
       }
       const results = [];
       for (const testCase of spec.cases) {
-        const started = performance.now();
+        let started = performance.now();
+        let elapsed;
         try {
           let actual;
           if (spec.kind === "class") {
@@ -896,7 +910,34 @@ const JS_RUNNER_SOURCE = `
             }
           } else {
             const args = prepareArgs(testCase);
-            const returned = entry(...args);
+            const requiresOriginal = spec.originalTreeNodeError;
+            const originalTreeNodes = [];
+            if (requiresOriginal) {
+              const root = args[spec.nodeRefRootParam ?? 0];
+              if (root) originalTreeNodes[0] = root;
+              for (let i = 0; i < originalTreeNodes.length; i++) {
+                const node = originalTreeNodes[i];
+                if (node.left) originalTreeNodes[originalTreeNodes.length] = node.left;
+                if (node.right) originalTreeNodes[originalTreeNodes.length] = node.right;
+              }
+            }
+            started = performance.now();
+            let returned;
+            try {
+              returned = entry(...args);
+            } finally {
+              elapsed = performance.now() - started;
+            }
+            if (requiresOriginal && returned !== null && returned !== undefined) {
+              let isOriginal = false;
+              for (let i = 0; i < originalTreeNodes.length; i++) {
+                if (returned === originalTreeNodes[i]) {
+                  isOriginal = true;
+                  break;
+                }
+              }
+              if (!isOriginal) throw new TypeError(spec.originalTreeNodeError);
+            }
             if (Number.isInteger(spec.outputPrefixParam)) {
               if (!Number.isInteger(returned) || returned < 0 || returned > args[spec.outputPrefixParam].length) {
                 throw new TypeError("Return value must be an integer length for the kept prefix.");
@@ -912,9 +953,9 @@ const JS_RUNNER_SOURCE = `
               if (spec.outputType === "quadTree") actual = quadTreeToPreorder(actual);
             }
           }
-          results.push({ actual: sanitize(actual), timeMs: performance.now() - started });
+          results.push({ actual: sanitize(actual), timeMs: elapsed ?? performance.now() - started });
         } catch (error) {
-          results.push({ error: String((error && error.message) || error).slice(0, 400), timeMs: performance.now() - started });
+          results.push({ error: String((error && error.message) || error).slice(0, 400), timeMs: elapsed ?? performance.now() - started });
         }
       }
       self.postMessage({ results });
@@ -1300,6 +1341,7 @@ def _codetrial_run(user_code, spec_json):
     void_methods = {name for name, kind in (spec.get("methodReturnTypes") or {}).items() if kind == "void"}
     for case in spec["cases"]:
         t0 = time.perf_counter()
+        elapsed = None
         try:
             if spec["kind"] == "class":
                 methods, args_list = case["input"]
@@ -1311,7 +1353,28 @@ def _codetrial_run(user_code, spec_json):
                     actual.append(None if method in void_methods else returned)
             else:
                 args = _prepare_args(case, spec)
-                returned = target(*args)
+                requires_original = spec.get("originalTreeNodeError")
+                original_tree_nodes = []
+                if requires_original:
+                    root = args[spec.get("nodeRefRootParam", 0)]
+                    if root is not None:
+                        original_tree_nodes.append(root)
+                    for node in original_tree_nodes:
+                        if node.left is not None:
+                            original_tree_nodes.append(node.left)
+                        if node.right is not None:
+                            original_tree_nodes.append(node.right)
+                t0 = time.perf_counter()
+                try:
+                    returned = target(*args)
+                finally:
+                    elapsed = (time.perf_counter() - t0) * 1000
+                if requires_original and returned is not None:
+                    for node in original_tree_nodes:
+                        if returned is node:
+                            break
+                    else:
+                        raise TypeError(spec["originalTreeNodeError"])
                 output_prefix_param = spec.get("outputPrefixParam")
                 output_param = spec.get("outputParam")
                 if isinstance(output_prefix_param, int):
@@ -1338,9 +1401,9 @@ def _codetrial_run(user_code, spec_json):
                 actual = converted
             except (TypeError, ValueError, RecursionError):
                 actual = repr(actual)
-            results.append({"actual": actual, "timeMs": (time.perf_counter() - t0) * 1000})
+            results.append({"actual": actual, "timeMs": elapsed if elapsed is not None else (time.perf_counter() - t0) * 1000})
         except Exception as exc:
-            results.append({"error": f"{type(exc).__name__}: {exc}"[:400], "timeMs": (time.perf_counter() - t0) * 1000})
+            results.append({"error": f"{type(exc).__name__}: {exc}"[:400], "timeMs": elapsed if elapsed is not None else (time.perf_counter() - t0) * 1000})
     return json.dumps({"results": results})
 
 _codetrial_run(_CODETRIAL_CODE, _CODETRIAL_SPEC)
