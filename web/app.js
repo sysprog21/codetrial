@@ -129,11 +129,11 @@ let historyLoad = 0;
 // Initial history may arrive after a manual pick. Later account refreshes must
 // finish before that pick can start, even if an older load completes first.
 let historyRefreshing = false;
-let loginPending = false;
+let pendingLogin = null;
 let logoutPending = false;
 // Successful and uncertain POSTs need an account check before another login.
 // Null means no check is owed; otherwise this is "recorded" or "unknown", or
-// "unchecked" for a session check that failed where storage is blocked, which
+// "unchecked" for a failed session check that must be retried, which
 // holds Start and is retried the same way but has no POST behind it.
 let loginResult = null;
 // This tab's session store, or null where site data is blocked. The block lifts
@@ -200,6 +200,7 @@ const nodes = {
   githubLogin: document.querySelector("#github-login"),
   loginLink: document.querySelector("#login-link"),
   logout: document.querySelector("#logout"),
+  peerPractice: document.querySelector("#peer-practice"),
   sessionHeading: document.querySelector("#session-heading"),
   recordingHistory: document.querySelector("#recording-history"),
   historyHeader: document.querySelector("#history-header"),
@@ -1480,7 +1481,8 @@ nodes.githubLogin.addEventListener("keydown", (event) => {
 
 nodes.loginLink.addEventListener("click", async () => {
   if (starting || nodes.loginLink.hidden || nodes.loginLink.disabled) return;
-  loginPending = true;
+  const login = Symbol();
+  pendingLogin = login;
   syncLobbyControls();
   try {
     // Retrying an account check must not create another recorded session.
@@ -1490,8 +1492,10 @@ nodes.loginLink.addEventListener("click", async () => {
     }
     await refreshHistory();
   } finally {
-    loginPending = false;
-    syncLobbyControls();
+    if (pendingLogin === login) {
+      pendingLogin = null;
+      syncLobbyControls();
+    }
   }
 });
 
@@ -1512,7 +1516,7 @@ function syncLobbyControls() {
   selection.disabled = starting;
   nodes.loginLink.disabled =
     starting ||
-    loginPending ||
+    pendingLogin !== null ||
     logoutPending ||
     historyRefreshing ||
     deletingReports;
@@ -1532,7 +1536,11 @@ function syncLobbyControls() {
     !historyReady || starting || accountBusy || deletingReports;
   nodes.siblingSuggestionPick.disabled = nodes.sequelSuggestionPick.disabled;
   syncPresetControls();
-  nodes.logout.disabled = logoutPending;
+  nodes.logout.disabled = starting || logoutPending || deletingReports;
+  if (nodes.peerPractice) {
+    if (logoutPending) moveFocusOut(nodes.sessionHeading, nodes.peerPractice);
+    nodes.peerPractice.inert = logoutPending;
+  }
   if (nodes.recordingHistory) {
     const recordingBlocked = deletingReports || logoutPending;
     if (recordingBlocked)
@@ -1550,7 +1558,10 @@ function syncLobbyControls() {
 
 function accountUpdatePending() {
   return (
-    loginPending || loginResult !== null || logoutPending || historyRefreshing
+    pendingLogin !== null ||
+    loginResult !== null ||
+    logoutPending ||
+    historyRefreshing
   );
 }
 
@@ -1575,13 +1586,51 @@ function setStartGate(blocked) {
 }
 
 nodes.logout.addEventListener("click", async () => {
-  if (logoutPending) return;
+  if (nodes.logout.hidden || nodes.logout.disabled) return;
+  // Neither a session read nor a report read started before sign-out is current.
+  historyLoad += 1;
+  // Sign-out supersedes the sign-in even if its reports are still loading.
+  pendingLogin = null;
+  loginResult = null;
   logoutPending = true;
+  nodes.accountStatus.textContent = "Signing out...";
   syncLobbyControls();
-  // A fresh session decides what to show even if the logout response was lost.
-  await fetch("/api/logout", { method: "POST" }).catch(() => {});
-  window.location.reload();
+  try {
+    const response = await fetch("/api/logout", {
+      method: "POST",
+      signal: AbortSignal.timeout(requestTimeoutMs),
+    });
+    if (response.ok) {
+      window.location.reload();
+      return;
+    }
+  } catch {
+    // The server may have ended the session without the browser receiving
+    // the cookie update. A new sign-out request can still clear the cookie.
+  }
+  await refreshHistory({ afterLogout: true });
 });
+
+function finishLogoutRecovery() {
+  if (!logoutPending) return;
+  logoutPending = false;
+  syncLobbyControls();
+  restoreLogoutFocus();
+}
+
+function restoreLogoutFocus() {
+  if (
+    document.activeElement === document.body ||
+    (nodes.logout.hidden && document.activeElement === nodes.logout)
+  ) {
+    const retry = !nodes.logout.hidden
+      ? nodes.logout
+      : !nodes.githubLogin.hidden
+        ? nodes.githubLogin
+        : nodes.loginLink;
+    retry.focus();
+  }
+}
 
 applyDifficulties();
 // Nothing is recommended before the reports arrive, because they choose the
@@ -1592,7 +1641,8 @@ applyDifficulties();
 // for good.
 refreshHistory();
 
-function refreshHistory() {
+function refreshHistory({ afterLogout = false } = {}) {
+  if (logoutPending && !afterLogout) return;
   renderProblemAttempts([]);
   const generation = ++historyLoad;
   historyRefreshing = generation > 1;
@@ -1602,12 +1652,19 @@ function refreshHistory() {
   // A cached page may retain its selection while its account is unknown.
   start.disabled = true;
   // A restored page can start a second load before the first one finishes.
-  return loadAccount(generation).finally(() => {
-    if (generation === historyLoad) {
-      historyRefreshing = false;
-      settle();
-    }
-  });
+  let recheckDisplacedFocus = false;
+  return loadAccount(generation, afterLogout)
+    .then((displaced) => {
+      recheckDisplacedFocus = displaced;
+    })
+    .finally(() => {
+      if (generation === historyLoad) {
+        historyRefreshing = false;
+        settle();
+        if (afterLogout) finishLogoutRecovery();
+        if (recheckDisplacedFocus) restoreLogoutFocus();
+      }
+    });
 }
 
 /// What the lobby settles into once it knows the candidate's history: the level
@@ -1646,6 +1703,12 @@ function settle() {
   if (focusedCard?.button.hidden) focusProblemPicker();
 }
 
+function setPeerPracticeAvailable(available) {
+  if (!nodes.peerPractice) return;
+  if (!available) moveFocusOut(nodes.sessionHeading, nodes.peerPractice);
+  nodes.peerPractice.hidden = !available;
+}
+
 function setRecordingHistoryAvailable(available) {
   if (!nodes.recordingHistory) return;
   if (!available) moveFocusOut(nodes.sessionHeading, nodes.recordingHistory);
@@ -1653,7 +1716,11 @@ function setRecordingHistoryAvailable(available) {
   nodes.historyHeader.hidden = !available && nodes.deleteReports.hidden;
 }
 
-async function loadAccount(generation) {
+async function loadAccount(
+  generation,
+  afterLogout,
+  recheckReports401 = afterLogout,
+) {
   accountHistory = null;
   let signedOutMessage = "Signed out";
   try {
@@ -1690,13 +1757,11 @@ async function loadAccount(generation) {
       Number.isFinite(session.maxDurationMin) &&
       session.maxDurationMin !== durationCeiling;
     if (operatorDuration) defaultDuration = session.defaultDurationMin;
-    const peerLink = document.getElementById("peer-practice");
-    if (peerLink)
-      peerLink.hidden = !(
-        session.peerEnabled &&
+    setPeerPracticeAvailable(
+      session.peerEnabled &&
         session.signedIn &&
-        (session.identityVerified ?? session.user?.identityVerified)
-      );
+        (session.identityVerified ?? session.user?.identityVerified),
+    );
     applyDurationCeiling(session.maxDurationMin);
     // Not under a start already on its way: it took the length on screen, and
     // moving the row now would show one interview and run another.
@@ -1723,13 +1788,16 @@ async function loadAccount(generation) {
       loginResult = null;
       accountHistory = true;
       nodes.loginLink.textContent = "Use GitHub";
-      nodes.accountStatus.textContent = `Signed in as ${session.user.login}`;
+      nodes.accountStatus.textContent = afterLogout
+        ? "Could not confirm sign-out. Try signing out again."
+        : `Signed in as ${session.user.login}`;
       nodes.githubLogin.hidden = true;
       nodes.loginLink.hidden = true;
       nodes.logout.hidden = false;
       setStartGate(false);
-      await renderServerHistory(generation);
-      return;
+      // A confirmed session enables another sign-out even while reports load.
+      if (afterLogout) finishLogoutRecovery();
+      return await renderServerHistory(generation, recheckReports401);
     }
     const unconfirmedLogin =
       loginResult === "recorded" || loginResult === "unknown";
@@ -1762,14 +1830,15 @@ async function loadAccount(generation) {
     // stays enabled, and an interview started now may still be.
     if (generation === historyLoad) {
       setRecordingHistoryAvailable(false);
+      setPeerPracticeAvailable(false);
       candidateVideo = null;
       applyCostNote();
     }
   }
   if (generation !== historyLoad) return;
-  // Not waved through as the catch above says: with storage blocked, a server
-  // that requires sign-in would send the candidate straight back. Retry is GET.
-  if (accountHistory === null && tabStorageBlocked) {
+  // After sign-out, or with storage blocked, an unknown session needs an
+  // explicit account check before Start can proceed. Retry is GET.
+  if (accountHistory === null && (tabStorageBlocked || afterLogout)) {
     loginResult ??= "unchecked";
     // A restored page may still be labelled for the start that left it.
     setStartGate(signInFirst);
@@ -1838,7 +1907,7 @@ async function recordGitHubLogin() {
   }
 }
 
-async function renderServerHistory(generation) {
+async function renderServerHistory(generation, recheckReports401) {
   try {
     const data = await fetchJson("/api/reports");
     if (generation !== historyLoad) return;
@@ -1848,8 +1917,14 @@ async function renderServerHistory(generation) {
     const rows = withLocalCode(data.reports);
     reports = rows.map(pickerEntry);
     showProgress(rows, "saved to your account");
-  } catch {
+  } catch (error) {
     if (generation !== historyLoad) return;
+    if (recheckReports401 && error.status === 401) {
+      // The session may have ended between the recovery check and this read.
+      const logoutHadFocus = document.activeElement === nodes.logout;
+      await loadAccount(generation, true, false);
+      return logoutHadFocus && nodes.logout.hidden;
+    }
     showProgressError("Could not load saved account progress.");
   }
 }
@@ -3485,7 +3560,10 @@ async function fetchJson(url) {
   const response = await fetch(url, {
     signal: AbortSignal.timeout(requestTimeoutMs),
   });
-  if (!response.ok) throw new Error(`${url} returned ${response.status}`);
+  if (!response.ok)
+    throw Object.assign(new Error(`${url} returned ${response.status}`), {
+      status: response.status,
+    });
   return response.json();
 }
 
