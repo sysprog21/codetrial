@@ -12,10 +12,76 @@ reproducible bundle sources.
 ## Status
 
 Shipping. The renderer, behavior mapping, and fallback are in the repo. The
-model is not: it is fetched by the browser from a pinned upstream URL and the
-repo carries only its hash and its license record.
+models are not: the browser fetches the selected model from its commit-pinned
+URL. The repo carries a closed registry of IDs, labels, URL/hash pairs and
+license records in `web/avatar/model.js`.
 
-## Model
+### Supported appearances
+
+The preflight offers `jim` (Jim's original Seed-san appearance, the default)
+and `jim-business-male-04` (Rocketbox-derived Jim). Both represent the same
+interviewer. The labels describe a younger engineer (default) and a middle-aged
+senior engineer. Appearance and voice remain independent. A hint below
+the appearance selector suggests Puck for the original appearance and Charon
+for Rocketbox. Changing appearance updates this advice only; it never changes
+the voice selection, including Default or Random, or the operator's configured
+voice.
+
+Opening the audio check fetches the selected model's bytes and renderer module
+in parallel when CSS permits the avatar to be shown. After the bytes pass their
+SHA-256 check, it builds WebGL, parses the model and draws one covered warmup
+frame. The warmup uses zero animation delta without starting the live renderer
+clock. There is no continuous render loop during preflight. Preparation and startup
+share `avatarDisplayable()` in `web/avatar/stage.js`, so a hidden compact layout
+starts neither download nor renderer. Changing appearance while displayable
+cancels the old preparation and starts the new one; a completed download remains
+eligible for the supported-model cache. During preflight, the stage's existing
+width observer also watches this CSS display state: becoming displayable
+prepares the current choice, and becoming hidden releases its download and
+model without deleting supported cache entries. Start
+unsubscribes before recording setup and preserves its selected preparation; a
+failed setup resumes observation. After setup it rechecks CSS display before
+committing the model to the live stage. If hidden, it aborts any unconsumed
+prefetch, releases its bytes and disposes the preflight model; an unfinished
+parse is disposed when it settles. If Start commits a choice without a matching
+prefetch while hidden, widening later loads it through the ordinary byte loader.
+Start reuses the selected model or its pending preparation without downloading,
+parsing or constructing a second context, even when cache storage is unavailable
+or its write is still pending. Parsed source bytes are released. A slow or
+failed download does not hold up the room join; the interview continues by
+voice while the avatar loads or falls back to the neutral panel.
+Changing models waits for the cancelled load to settle and dispose its context
+before building the latest choice. A late result cannot replace the current
+model. A first-draw failure releases the model and leaves the neutral fallback.
+An import cannot be cancelled, and the browser's glTF parser cannot be forced to
+settle. Replaced parses are therefore allowed to finish and disposed before a
+replacement allocates WebGL. Start never waits for that work to join the room.
+
+The Start action commits and locks the appearance before awaiting local
+recording setup. A setup failure that returns to preflight unlocks the choice.
+Hide/Show and a stage that becomes wide enough later retain the committed ID.
+There is no in-interview model switch, upload or caller-provided URL.
+
+The registry owns the URL and SHA-256 as one immutable descriptor. Only an ID
+crosses the replay boundary; an unknown ID is not a model source. Neither
+model selection nor model loading changes Gemini input, voice, assessment or
+the token endpoint's metadata.
+
+The Rocketbox model is VRM 1.0, 3,524,024 bytes, 6,147 triangles, two materials
+and two embedded 1024x1024 PNGs. It uses only `VRMC_vrm` and
+`KHR_materials_specular`, with no compression or runtime physics. Its SHA-256
+is `d78146bc5edb21fce98d31d17127a2199a276f6f60396242dd432501fd922aef`.
+The source is Microsoft Rocketbox revision
+`0943055db6ec570bcef9f2c8b41c9e5467c808f9`, `Business_Male_04`; the model
+license record preserves all seven source hashes, the full MIT notice and
+the actual embedded VRM metadata. Geometry cropping, texture/material work
+and the `aa` deformation were completed offline before publishing the VRM.
+The v3 artifact retains ten morph targets. Its `relaxed`/`happy` presets bind
+mouth corners, cheeks and outer brows together, with reduced listening eyelid
+droop; the existing state weights scale those bindings. The jaw/blink shapes
+and global mouth-amplitude mapping are unchanged by this asset update.
+
+## Original model
 
 | Field | Value |
 |---|---|
@@ -44,6 +110,9 @@ becomes a problem, measure it first.
 
 Budget for a commissioned replacement: upper body only, 1 to 3 materials, 512
 to 1024 px textures, minimal physics, 5 to 15 MB.
+
+Only the 15 MB ceiling is enforced. The 5 MB planning figure is not a minimum;
+the supported Rocketbox appearance is smaller.
 
 The size half of that budget is enforced rather than advisory. `MODEL_MAX_BYTES`
 in `web/avatar/model.js` is the 15 MB top of this range, and the fetch refuses a
@@ -115,28 +184,47 @@ degrades to the panel rather than to an empty box.
 
 Every failure lands on `unavailable`: an unreachable model, a browser with no
 WebGL, bytes that miss the pin, a corrupt model, and a host that accepts the
-connection and then hangs are one path, not five. The load timeout is
-`LOAD_TIMEOUT_MS`, 60000 ms, and it covers the download as well as the parse.
+connection and then hangs are one path, not five. `LOAD_TIMEOUT_MS` is 60000 ms.
+Each network load uses it as an abort deadline, shared by its first attempt and
+ordinary retry; that retry cannot renew the deadline.
 
-Two timers rather than one, because the race in `web/avatar/avatar.js` decides
-when the panel appears and cannot cancel what it stopped waiting for.
-`web/avatar/model.js` imports that same constant and hands it to the fetch as an
-`AbortSignal`, rather than keeping a second copy of the number: a panel that
-gives up while the socket is still open is how a hung host used to keep a
-buffer, a reader and a retry alive for the rest of the page's life, and the two
-timers only agree if they are one number. The deadline covers the retry as well
-as the first attempt, being created once per load, so a transient failure cannot
-buy a second 60 seconds.
+Each model construction has two bounded phases, starting during preflight when
+the stage is displayable. Byte preparation
+has `prepareTimeoutMs`, by default twice `timeoutMs` (120000 ms): enough for the
+remaining prefetch and one recovery load, while also bounding stalled cache
+operations. Once verified bytes are available, a separate `timeoutMs` (60000 ms)
+starts before renderer setup. It covers any unfinished module import, WebGL
+setup and parsing. An attempt therefore has a configured budget of up to
+180000 ms. A ready preflight model has no load timer left running. Start keeps
+the deadlines of a preparation already in progress rather than rebuilding it.
+A transient byte failure is retained during preflight and permits one new live
+attempt at Start, including if the failure arrives after Start. That new attempt
+gets its own preparation and rendering timers. The previous 180000 ms total
+from Start is not an aggregate cap across both attempts: an initial preparation
+still pending at Start can use up to its remaining 120000 ms before a recovery
+attempt's 180000 ms. These timers bound waiting, not an uncooperative parser's
+cleanup; replacement still waits for the previous context to be released.
+
+A timeout aborts the stage's load signal; Hide and leaving do the same. A loader
+without a separate preparation callback, including the recording page, keeps
+the single 60000 ms timer over its entire download and render operation.
 
 ## How the model gets there
 
-`web/avatar/model.js` owns both halves of the pin, the URL and the hash, and
-downloads it only when a visible avatar starts.
+`web/avatar/model.js` owns both halves of every supported pin, the URL and the
+hash. The interview builds the selected model during the audio check and hands
+that instance to the live stage at Start. Without preflight preparation, including on the
+recording page, the loader downloads the selected model when rendering starts.
+If byte prefetching fails because of a dropped connection or an expired deadline,
+Start permits one fresh load, including when the failure arrives while Start
+is waiting. Cancellation, HTTP errors, digest mismatches and other refusals
+do not trigger this recovery. Each load keeps its existing retry and timeout
+limits; the fresh load still verifies every byte before rendering.
 That is a separate file from the renderer on purpose: none of it touches
 Three.js, `web/avatar/vrm.js` is the one file that does, and the split is what
 lets `node --test` drive the cache branches and the pin without a browser.
 
-Every byte handed to the loader is checked against `MODEL_SHA256` there first,
+Every byte handed to the loader is checked against its descriptor's SHA-256 first,
 on the cache path as much as the network path: a cached entry is only as
 trustworthy as whatever last wrote to the origin's storage, and re-hashing
 11 MB costs tens of milliseconds against a download that costs seconds. Bytes
@@ -144,18 +232,15 @@ that miss the pin are never rendered, and a cached entry that misses it is
 deleted and re-fetched. The renderer is handed the verified `ArrayBuffer`
 through `GLTFLoader.parseAsync`, so no URL it could re-fetch ever reaches it.
 
-The bytes come first, before the renderer bundle and before the WebGL context.
+Verified bytes come before the WebGL context. The interview warms the renderer
+bundle during a displayable preflight, even if the model later fails to
+download, to take that import off the post-Start path. The recording page and
+other non-prefetched loads still fetch bytes before importing the renderer.
 
-Before the bundle, because both orders are serial and cost the same when the
-model is reachable, while only this one avoids paying 730 KB of Three.js for an
-avatar that was never going to render. `stage.js` and `recording.js` import
-`model.js`, which is 3 KB from this origin, and only reach for `vrm.js` once
-they are holding verified bytes.
-
-Before the context, because `createAvatar` can time out a stalled fetch but
-cannot cancel it. A context allocated in front of that await is one of the
-browser's ~16 held for the rest of the interview, under a neutral panel whose
-whole claim is that no canvas exists. A load that completes late is disposed by
+Before the context, because a timeout can request cancellation but cannot force
+a stalled storage operation or an uncooperative loader to settle. A context
+allocated before that await could hold one of the browser's ~16 contexts under
+a neutral panel whose whole claim is that no canvas exists. A load that completes late is disposed by
 `createAvatar`; one that never completes is not. `loadVrm` takes bytes rather
 than a URL, so this ordering is a property of its signature and not of the
 order somebody wrote two statements in.
@@ -172,23 +257,29 @@ private browsing and `cache.put` rejects once 11 MB will not fit, and both of
 those describe a browser that can still download and render the model
 perfectly. Those failures are swallowed and cost a download next time. The
 cache is named after the hash, so a model swap can never read a stale entry,
-and opening it deletes any superseded cache under the same prefix.
+and opening it deletes superseded caches under the same prefix. All currently
+supported hashes are retained, so selecting another supported model does not
+evict the first one's cache.
 
 The pinned URL is `raw.githubusercontent.com`, which is a git host and not a
 CDN. It is rate limited, it answers `cache-control: max-age=300`, and a
 commit-pinned path survives a force-push but not a repo rename or deletion. In
 exchange the release binary is 11 MB smaller and the bytes are never
 redistributed by this project. A deployment that cannot accept a third-party
-runtime dependency during an interview should serve the model from its own
-origin and change `MODEL_URL` and `MODEL_SHA256` in `web/avatar/model.js` and
-`AVATAR_MODEL_ORIGIN` in `src/web/policy.rs` together. Two tests in
-`tests/browser/avatar-model.test.js` hold that URL down, and both are in the
-`node --test` lane rather than the Rust one: one asserts it sits under the
-origin the CSP permits, because that drift is otherwise invisible, the download
-being blocked and the avatar showing the same neutral panel every other failure
-shows; the other asserts the path names a full commit sha, because the
-force-push sentence above is a claim about a commit-pinned path and says nothing
-about a branch.
+runtime dependency during an interview should serve every supported model from
+its own origin. Update every `url` in `SUPPORTED_MODELS` in `web/avatar/model.js`
+and `AVATAR_MODEL_ORIGIN` in `src/web/policy.rs` together; changing `MODEL_URL`
+alone moves only the original appearance. The current CSP permits one avatar
+origin, so all descriptors must use that origin. Serving models from several
+origins would also require listing each origin in the CSP.
+
+Keep each `sha256` paired with the bytes served at its URL, including the
+original model's `MODEL_SHA256`; moving an unchanged file does not change its
+digest. Update the model license record with the new artifact locations and
+preserve the upstream source and license evidence. Two tests in
+`tests/browser/avatar-model.test.js` check the registry: one compares every
+descriptor's origin with the actual CSP setting, and the other checks full
+commit pins for the shipped GitHub URLs. Both run in the `node --test` lane.
 
 ## Behavior
 
@@ -253,7 +344,7 @@ decoration.
 
 ## Interfaces
 
-`createAvatar({ mount, loadModel, now, timeoutMs, reducedMotion, onState })`
+`createAvatar({ mount, loadModel, prepareModel, now, timeoutMs, prepareTimeoutMs, reducedMotion, onState })`
 exposes four behavior calls, `setMouth(value)`, `setGaze(target)`,
 `setExpression(state)`, and `setSpeaking(value)`, plus `frame(at)`,
 `destroy()`, `ready`, `state()`, and `frames()` for lifecycle. There is no
@@ -269,7 +360,20 @@ gaze from the state table, which silently discarded every `setGaze`.
 the `ready` promise, which resolves a microtask later and still fires after a
 `destroy()`.
 
-`loadModel` resolves to `{ apply(pose), dispose(), frames() }`. One `apply` per
+`onState(next, error)` includes the load failure only for `unavailable`, so the
+stage can distinguish a recoverable preflight download from other failures.
+
+The optional `prepareModel(signal)` returns the verified bytes under the
+preparation deadline. `loadModel(signal, bytes)` then runs under the rendering
+deadline. Without `prepareModel`, `loadModel(signal)` runs under the single load
+deadline. The live stage supplies the selected prefetch's preparation and render
+callbacks; the recording page uses the single loader.
+
+`loadModel` resolves to `{ apply(pose), warmup(pose), dispose(), frames() }`.
+`warmup` is optional for injected models; the VRM renderer draws it with zero
+animation delta. `createAvatar.warmup(at)` uses that draw without starting the
+live clock, while `frame(at)` keeps the ordinary live update.
+One `apply` per
 frame with the whole pose beats eight setters: the frame reaches the renderer
 atomically, and a test can assert it by value. The pose is
 `{ mouth, blink, gaze: {x, y}, headTilt: {x, y}, breath, expression, agentState }`,
@@ -291,6 +395,14 @@ a page gets about 16.
 imports it, the node tests stop being able to run at all.
 
 ## Placement and pose
+
+Each descriptor in `web/avatar/model.js` owns `framingDropM`, the vertical
+distance below the head bone that the camera aims at. Original Jim keeps
+0.08 m; Rocketbox uses 0 m to leave room above its crown. Camera distance
+remains 1.0 m and vertical field of view remains 28 degrees for both. The
+ordinary and preflight loaders pass the selected descriptor's value to
+`loadVrm`, including the recording page's ordinary load. Replay events carry
+only the supported model ID, never caller-provided camera settings.
 
 The avatar floats over the editor's top-right (`#jim-stage`, fixed), not in the
 sidebar. The sidebar already carries the problem, timer, status pill, captions,
@@ -500,7 +612,9 @@ too, and moves focus from it to the stage the same way.
 
 The render loop stops scheduling frames while the document is hidden, the stage
 is compact (below the breakpoint, beside a narrow editor panel, or over an
-expanded Example drawing), or the preflight overlay covers it. It starts
+expanded Example drawing), or the preflight overlay covers it. One covered
+warmup draw is allowed once the selected model is ready; it is not charged to
+the live render budget. It starts
 again on `visibilitychange`, when a `ResizeObserver` on the mount sees it widen,
 and when the page reports the preflight closed (`setStageCovered(false)`). The
 stage is `inert` while covered, so nothing on it can be reached by keyboard
@@ -517,6 +631,16 @@ The media contract is unchanged by any of this. No first-party script captures a
 canvas stream, the only tracks published are the candidate's microphone and
 camera, and the recording template renders the same avatar from the same
 vendored bundle rather than subscribing to a second one.
+
+Every replay `stage` payload includes the committed `avatarId`, including
+clock updates, because each stage snapshot replaces its predecessor. The
+recording template waits for its first stage row before downloading a model;
+a valid but empty first replay snapshot does not imply the original model.
+Legacy stage rows without the field select the original Jim. An unsupported
+ID leaves the voice-only fallback. The first stage commits the recording's
+choice, and subsequent stage rows never trigger another model load. If replay
+is unavailable, camera and audio recording proceed under the existing
+readiness rules without guessing an appearance.
 
 ### Rendering under load
 

@@ -32,12 +32,15 @@ let nodes = null;
 /// The candidate's own Hide never calls it: they know what they pressed.
 let onRetired = () => {};
 
-/// The model loader. `deps.loadModel` replaces it for the stage test only,
-/// which has no WebGL; the page passes nothing.
-let loadModel = async (mount, signal) => {
+/// The stage's default loader. The interview supplies its selected prefetch,
+/// and stage tests supply a loader without WebGL.
+let loadModel = async (mount, signal, modelId) => {
   const { loadAvatarModel } = await import("./model.js");
-  return loadAvatarModel(mount, signal);
+  return loadAvatarModel(mount, signal, modelId);
 };
+let prepareModel;
+let previewModel;
+let canRetryModel = () => false;
 
 /// Once per page. A second call would add a second click listener and could
 /// swap the loader under a model already in flight.
@@ -46,6 +49,9 @@ export function initAvatarStage(deps) {
   ({ nodes } = deps);
   if (deps.onRetired) onRetired = deps.onRetired;
   if (deps.loadModel) loadModel = deps.loadModel;
+  if (deps.prepareModel) prepareModel = deps.prepareModel;
+  if (deps.previewModel) previewModel = deps.previewModel;
+  if (deps.canRetryModel) canRetryModel = deps.canRetryModel;
   nodes.hideAvatar.addEventListener("click", () =>
     avatarHidden ? showAvatar() : disableAvatar(null),
   );
@@ -70,8 +76,11 @@ export function initAvatarStage(deps) {
 let avatarWanted = false;
 /// The mount's width as last observed. Zero while the stage is compact.
 let stageWidth = 0;
+const displayObservers = new Set();
 
 function onStageWidth(width) {
+  // Initial layout can change CSS display without changing the cached width.
+  for (const notify of displayObservers) notify();
   // The observer also reports height-only changes, every frame of a drag.
   if (width === stageWidth) return;
   stageWidth = width;
@@ -79,13 +88,13 @@ function onStageWidth(width) {
   // Before a model exists this builds one; after, it restarts a loop that
   // paused because the stage went narrow.
   if (avatar) resumeAvatar();
-  else startAvatar();
+  else buildAvatar();
 }
 
 /// The page covers the stage with its preflight and uncovers it after. Told
 /// rather than read, so the stage does not depend on another component's DOM.
-/// Covered, nothing is drawn behind the overlay: its level meter and face
-/// detector need the main thread more than a face nobody can see does. Whether
+/// Covered, only one warmup frame is drawn: its level meter and face detector
+/// need the main thread more than a continuous hidden render loop. Whether
 /// the stage can be reached by keyboard is the page's dialogs' business, not
 /// this module's, so it is decided in one place.
 let stageCovered = false;
@@ -127,8 +136,62 @@ let jimParticipant = null;
 let jimAnalyserContext = null;
 const jimAnalyserPeaks = [];
 
-export function startAvatar() {
+let selectedModelId;
+let avatarCommitted = false;
+let preflightLoad = false;
+let lastLoadError = null;
+let preflightFrameDrawn = false;
+
+/// Whether CSS permits the avatar to be shown. The preflight can share this
+/// without treating its temporary cover as a hidden layout.
+export function avatarDisplayable() {
+  return Boolean(
+    nodes?.jimAvatar &&
+    window.getComputedStyle(nodes.jimAvatar).display !== "none",
+  );
+}
+
+/// Report the current CSS display state and later transitions through the
+/// stage's existing width observer. Unsubscribe when preflight commits so a
+/// later resize cannot cancel the download handed to the renderer.
+export function observeAvatarDisplay(listener) {
+  let previous;
+  const notify = () => {
+    const displayable = avatarDisplayable();
+    if (displayable === previous) return;
+    previous = displayable;
+    listener(displayable);
+  };
+  displayObservers.add(notify);
+  notify();
+  return () => displayObservers.delete(notify);
+}
+
+export function startAvatar(modelId = selectedModelId) {
+  avatarCommitted = true;
+  if (
+    avatar?.state() === "unavailable" &&
+    preflightLoad &&
+    canRetryModel(lastLoadError)
+  )
+    resetAvatar();
+  buildAvatar(modelId);
+}
+
+export function preloadAvatar(modelId) {
+  if (avatarCommitted) return;
+  if (avatar && modelId !== selectedModelId) resetAvatar();
+  selectedModelId = modelId;
+  buildAvatar(modelId);
+}
+
+export function stopPreloadAvatar() {
+  if (!avatarCommitted) stopAvatar();
+}
+
+function buildAvatar(modelId = selectedModelId) {
   if (avatar || avatarRetired || avatarHidden) return;
+  selectedModelId = modelId;
   // Below the breakpoint the stage is hidden and nothing is built, but the
   // candidate can cross it at any time by widening the window or undocking
   // devtools. The width observer retries while this is wanted, so an interview
@@ -139,11 +202,7 @@ export function startAvatar() {
   // page's ~16 WebGL contexts and a 60 Hz loop drawing into a 1x1 canvas. The
   // computed style is asked rather than the breakpoint restated, so the CSS
   // stays the only place that decides where the avatar is shown.
-  if (
-    !nodes.jimAvatar ||
-    window.getComputedStyle(nodes.jimAvatar).display === "none"
-  )
-    return;
+  if (!avatarDisplayable()) return;
   // A model Hide gave up on may still be parsing: the abort reaches the
   // download and the renderer import, but `loadVrm` has already built its
   // WebGL context and awaits the parse without the signal. Building another
@@ -155,14 +214,20 @@ export function startAvatar() {
   // the `avatar` guard above keeps a second waiter from building twice.
   if (modelLoad) {
     void modelLoad.then(() => {
-      if (avatarWanted) startAvatar();
+      if (avatarWanted) buildAvatar();
     });
     return;
   }
   const reducedMotion =
     window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches === true;
+  const provisional = !avatarCommitted;
+  const prepare = provisional && previewModel ? previewModel : prepareModel;
+  lastLoadError = null;
+  preflightLoad = provisional;
+  preflightFrameDrawn = false;
   avatar = createAvatar({
     mount: nodes.jimAvatar,
+    prepareModel: prepare ? (signal) => prepare(signal, modelId) : undefined,
     reducedMotion,
     // Hide is offered while there is something to hide, and Show after the
     // candidate's own Hide. This decides the button on every change of state;
@@ -170,7 +235,8 @@ export function startAvatar() {
     // either one there is no model left to report a state. Both remove the
     // box, so the panel only ever explains `unavailable`: a Hide is announced
     // by the status region and a retirement by the presence banner.
-    onState: (next) => {
+    onState: (next, error) => {
+      if (next === "unavailable") lastLoadError = error ?? lastLoadError;
       const offered =
         next === "loading" ||
         next === "ready" ||
@@ -183,9 +249,11 @@ export function startAvatar() {
       nodes.jimAvatarNote.textContent =
         "Jim is here by voice; his avatar is unavailable in this browser.";
     },
-    loadModel: (signal) => loadModel(nodes.jimAvatar, signal),
+    loadModel: (signal, bytes) =>
+      loadModel(nodes.jimAvatar, signal, modelId, bytes),
   });
-  const { settled } = avatar;
+  const building = avatar;
+  const { settled } = building;
   modelLoad = settled;
   // Registered before any waiter, so a waiter woken by this model already sees
   // it gone and builds rather than waiting on it again.
@@ -197,8 +265,15 @@ export function startAvatar() {
   // Started only once something can actually render. Pumping regardless meant
   // every session without a model, which is all of them today, ran a 60 Hz
   // loop that read the analyser and threw the result away.
-  void avatar.ready.then((rendered) => {
-    if (!rendered) return;
+  void building.ready.then((rendered) => {
+    if (avatar !== building) return;
+    if (!rendered) {
+      if (provisional && avatarCommitted && canRetryModel(lastLoadError)) {
+        resetAvatar();
+        buildAvatar();
+      }
+      return;
+    }
     // Read by the avatar browser check, which has no other way to tell a
     // running render loop from a canvas that was created once and abandoned.
     window.__codetrialAvatarFrames = () => avatar?.frames() ?? 0;
@@ -230,7 +305,7 @@ export function pumpAvatar(at) {
   // docking devtools, or covered by the preflight overlay, whose level meter
   // and face detector need the main thread more than a face behind it does.
   // The width cannot see the overlay, because an element under it still has
-  // its width. Loading early is the point; drawing early is not. The width
+  // its width. After the single warmup draw no loop runs under it. The width
   // observer brings the loop back, and so does the end of the preflight.
   if (document.hidden) {
     pauseAvatar();
@@ -296,6 +371,11 @@ function resumeAvatar() {
     pauseAvatar();
     return;
   }
+  if (stageCovered) {
+    warmAvatar();
+    pauseAvatar();
+    return;
+  }
   // No budget reset here. This also runs while the loop is going, on every
   // width change, and a reset then cleared an overloaded streak; a loop that
   // is not going stopped through `pauseAvatar`, which already reset it.
@@ -305,6 +385,25 @@ function resumeAvatar() {
   // loop that poses nothing sixty times a second.
   if (!avatar || avatar.state() !== "ready" || avatarFrame !== null) return;
   pumpAvatar();
+}
+
+function warmAvatar() {
+  if (
+    avatarCommitted ||
+    preflightFrameDrawn ||
+    !avatarDisplayable() ||
+    avatar?.state() !== "ready"
+  )
+    return;
+  try {
+    // One covered draw prepares shaders without running a hidden frame loop.
+    avatar.warmup(performance.now());
+    preflightFrameDrawn = true;
+  } catch (error) {
+    lastLoadError = error;
+    console.warn("codetrial avatar_unavailable", error);
+    avatar.destroy("unavailable");
+  }
 }
 
 document.addEventListener("visibilitychange", resumeAvatar);
@@ -497,11 +596,15 @@ export function jimAmplitude() {
 /// A load still running is aborted there, before the renderer is imported or a
 /// context is built: hiding is how a candidate under load asks for their CPU
 /// back, and a load that ran to the end only to be disposed spent it anyway.
-export function stopAvatar(final, preserveTrack = false) {
-  avatarWanted = false;
+function resetAvatar(final) {
   pauseAvatar();
   avatar?.destroy(final);
   avatar = null;
+}
+
+export function stopAvatar(final, preserveTrack = false) {
+  avatarWanted = false;
+  resetAvatar(final);
   if (!preserveTrack) {
     avatarHidden = false;
     nodes.hideAvatar.hidden = true;

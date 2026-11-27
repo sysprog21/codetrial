@@ -1,8 +1,8 @@
 // The only file in the repo that touches Three.js. It exists so avatar.js can
 // stay testable in plain node: everything here is behind the injected
-// `loadModel`, and nothing imports this module until an interview is running.
+// `loadModel`. Preflight can prepare it without running an animation loop.
 //
-// The contract back to avatar.js is two methods, `apply(pose)` and `dispose()`.
+// The driver applies live poses, warms one frame, and disposes the model.
 // Any failure here -- no WebGL, no reachable model, bytes that miss the pin, a
 // corrupt file -- throws, and avatar.js renders the neutral panel instead.
 
@@ -25,17 +25,11 @@ import { EXPRESSION_NAMES } from "./avatar.js";
 // frame, which is also why the model budget in docs/avatar-contract.md never
 // pays for a lower body.
 //
-// The distance is set by arithmetic, not taste. At FIELD_OF_VIEW_DEG vertical
-// the visible height at the subject plane is 2 * d * tan(fov/2), so d = 1.0
-// gives 0.50 m, a 0.25 m half-height. A VRM head bone sits at the top of the
-// neck with roughly 0.12 to 0.15 m of skull above it, so the crown lands well
-// inside the frame. An earlier 0.62 m gave a 0.155 m half-height and cropped
-// the top of the head off.
+// At this vertical field of view, 1.0 m gives roughly 0.50 m of visible height.
+// Rigs differ in head-to-crown height, so the model descriptor sets how far
+// below its head bone to aim, without changing another model's framing.
 const FIELD_OF_VIEW_DEG = 28;
 const FRAMING_DISTANCE_M = 1.0;
-// The subject sits above center, so aim below the head rather than lowering
-// the camera, which is what put the crown even closer to the top edge.
-const FRAMING_DROP_M = 0.08;
 
 // How far the eyes' look-at target travels for a full-bound gaze. Gaze arrives
 // in radians; the target is a point in front of the face, so this converts.
@@ -54,7 +48,7 @@ const ARM_REST_ROTATION_Z = 1.2;
 /// they arrive: `createAvatar` can time out a stalled fetch but cannot cancel
 /// it, and a context allocated in front of that await would be held for the
 /// rest of the interview.
-export async function loadVrm({ mount, bytes }) {
+export async function loadVrm({ mount, bytes, framingDropM }) {
   const canvas = mount.ownerDocument.createElement("canvas");
   canvas.className = "jim-avatar-canvas";
   // A canvas is a graphic with no text alternative, so it gets one. `img` and
@@ -147,7 +141,7 @@ export async function loadVrm({ mount, bytes }) {
     );
     camera.lookAt(
       headPosition.x,
-      headPosition.y - FRAMING_DROP_M,
+      headPosition.y - framingDropM,
       headPosition.z,
     );
     if (vrm.lookAt) vrm.lookAt.target = lookTarget;
@@ -186,7 +180,7 @@ export async function loadVrm({ mount, bytes }) {
       camera.updateProjectionMatrix();
     }
 
-    function apply(pose) {
+    function apply(pose, delta = clock.getDelta()) {
       if (needsResize) {
         needsResize = false;
         resize();
@@ -221,7 +215,7 @@ export async function loadVrm({ mount, bytes }) {
         head.rotation.y = restHeadRotation.y + pose.headTilt.x;
       }
 
-      vrm.update(clock.getDelta());
+      vrm.update(delta);
       renderer.render(scene, camera);
       frames += 1;
     }
@@ -240,7 +234,11 @@ export async function loadVrm({ mount, bytes }) {
     // frames() exists for the browser check: counting real render calls is the
     // only way to prove from outside that the loop is running, short of reading
     // pixels back, which needs preserveDrawingBuffer and is slower.
-    return { apply, dispose, frames: () => frames };
+    // A covered first draw must not start the live animation clock.
+    function warmup(pose) {
+      apply(pose, 0);
+    }
+    return { apply, warmup, dispose, frames: () => frames };
   } catch (error) {
     resizeObserver?.disconnect();
     renderer.dispose();

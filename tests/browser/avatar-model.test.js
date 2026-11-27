@@ -26,6 +26,105 @@ import {
 } from "../../web/avatar/model.js";
 import { LOAD_TIMEOUT_MS } from "../../web/avatar/avatar.js";
 import { failFetchWith, read } from "./source.js";
+import * as avatarModels from "../../web/avatar/model.js";
+
+const COMMIT_PIN_PATH = /^\/[^/]+\/[^/]+\/[0-9a-f]{40}\/.+\.vrm$/;
+
+test("framing preserves original Jim and gives Rocketbox its own headroom", () => {
+  assert.equal(avatarModels.getAvatarModel("jim").framingDropM, 0.08);
+  assert.equal(
+    avatarModels.getAvatarModel("jim-business-male-04").framingDropM,
+    0,
+  );
+  for (const model of avatarModels.SUPPORTED_MODELS)
+    assert.ok(Number.isFinite(model.framingDropM));
+});
+
+test("the supported-model registry binds immutable pins and rejects external input", async () => {
+  assert.equal(avatarModels.SUPPORTED_MODELS?.length, 2);
+  const original = avatarModels.getAvatarModel();
+  assert.equal(original.id, "jim");
+  assert.equal(original.url, MODEL_URL);
+  assert.equal(original.sha256, MODEL_SHA256);
+  const candidate = avatarModels.getAvatarModel("jim-business-male-04");
+  assert.equal(
+    candidate.sha256,
+    "d78146bc5edb21fce98d31d17127a2199a276f6f60396242dd432501fd922aef",
+  );
+  assert.ok(candidate.url.endsWith("/jim-business-male-04-upperbody-v3.vrm"));
+  assert.ok(Object.isFrozen(candidate));
+  assert.ok(Object.isFrozen(avatarModels.SUPPORTED_MODELS));
+  for (const model of avatarModels.SUPPORTED_MODELS) {
+    assert.match(
+      new URL(model.url).pathname,
+      COMMIT_PIN_PATH,
+      `${model.id} needs a full source commit pin`,
+    );
+    assert.match(model.sha256, /^[0-9a-f]{64}$/);
+    assert.ok(read(model.license).includes(model.sha256));
+  }
+  for (const value of [
+    null,
+    "",
+    "unknown",
+    "https://example.com/model.vrm",
+    { url: MODEL_URL },
+  ]) {
+    assert.throws(
+      () => avatarModels.getAvatarModel(value),
+      /unsupported avatar/,
+    );
+    await withFetch(
+      () => {
+        throw new Error("invalid IDs must never fetch");
+      },
+      async () => {
+        await assert.rejects(
+          () => loadModelBytes(undefined, value),
+          /unsupported avatar/,
+        );
+      },
+    );
+  }
+});
+
+test("commit pins require the revision immediately after the owner and repository", () => {
+  const commit = "a".repeat(40);
+  for (const path of [
+    `/owner/repo/${commit}/model.vrm`,
+    `/owner/repo/${commit}/samples/model.vrm`,
+  ]) {
+    assert.match(path, COMMIT_PIN_PATH);
+  }
+  for (const path of [
+    `/owner/repo/main/${commit}/model.vrm`,
+    `/owner/repo/v1.0/${commit}/model.vrm`,
+    `/extra/owner/repo/${commit}/model.vrm`,
+    `/owner/${commit}/model.vrm`,
+    `/owner/repo/${commit.slice(0, 7)}/model.vrm`,
+  ]) {
+    assert.doesNotMatch(path, COMMIT_PIN_PATH, path);
+  }
+});
+
+test("both supported caches survive cleanup and selected cache uses its own hash", async () => {
+  assert.ok(avatarModels.SUPPORTED_MODELS);
+  const supported = avatarModels.SUPPORTED_MODELS.map(
+    (entry) => `codetrial-avatar-${entry.sha256}`,
+  );
+  const retired = `codetrial-avatar-${"a".repeat(64)}`;
+  const deleted = [];
+  await evictSuperseded({
+    keys: async () => [...supported, retired, "another-app"],
+    delete: async (name) => deleted.push(name),
+  });
+  assert.deepEqual(deleted, [retired]);
+  const opened = await openModelCache(
+    { open: async (name) => ({ name }), keys: async () => [] },
+    "jim-business-male-04",
+  );
+  assert.equal(opened.name, supported[1]);
+});
 
 const MODEL = new TextEncoder().encode("stand-in for 11 MB of Seed-san").buffer;
 const IMPOSTOR = new TextEncoder().encode("something else entirely").buffer;
@@ -155,10 +254,13 @@ test("the CSP names the origin the model is actually fetched from", () => {
     origin,
     "src/web/policy.rs must keep naming the avatar model origin",
   );
-  assert.ok(
-    MODEL_URL.startsWith(`${origin}/`),
-    `MODEL_URL ${MODEL_URL} is not under the CSP-permitted origin ${origin}`,
-  );
+  for (const model of avatarModels.SUPPORTED_MODELS) {
+    assert.equal(
+      new URL(model.url).origin,
+      origin,
+      `${model.id} is outside the CSP-permitted origin ${origin}`,
+    );
+  }
 });
 
 test("a cold load fetches, verifies, stores, and returns the bytes", async () => {
