@@ -28,6 +28,8 @@ export const FINAL_CODE_NOT_SAVED = "(final code was not saved)";
 const BOARD_STEPS = frameworkChecklist("coding", [], "whiteboard").steps;
 
 const ROUND_BUDGETS_LABEL = "Round budgets";
+const TOUCH_DRAG_PX = 4;
+const WHEEL_LINE_PX = 16;
 
 /// Whether a report is of a whiteboard interview.
 ///
@@ -1321,10 +1323,13 @@ function frameworkEvidenceMarkup(items, atBoard) {
 /// away from the end stops it, and scrolling back resumes it. A hidden panel
 /// has no range, so nothing done to it while the Problem tab is open changes
 /// the follow; `reveal` shows the end when the tab opens again, if following.
-export function createTranscriptView(document, panel) {
+export function createTranscriptView(document, panel, jumpToLatest = null) {
   const rows = [];
   const rowOf = new Map();
   let following = false;
+  let jumpFrame = null;
+  let jumpTouch = null;
+  let suppressJumpClick = false;
   // Where the panel was last seen resting, so a move since then that its
   // geometry cannot explain is the candidate's.
   let seenTop = 0;
@@ -1338,11 +1343,171 @@ export function createTranscriptView(document, panel) {
   }
   setFollowing(true);
 
+  function updateJump() {
+    if (!jumpToLatest) return;
+    const hidden = panel.hidden || !rows.length || atScrollEnd(panel);
+    // A keyboard activation hides its own control. Keep focus in the panel
+    // before hiding it, without scrolling the page to that focus target.
+    if (hidden && document.activeElement === jumpToLatest)
+      panel.focus({ preventScroll: true });
+    jumpToLatest.hidden = hidden;
+  }
+
   function trackCandidateScroll() {
-    if (scrolledByCandidate(panel, seenTop)) setFollowing(atScrollEnd(panel));
+    if (jumpFrame !== null) {
+      seenTop = panel.scrollTop;
+      updateJump();
+      return;
+    }
+    if (scrolledByCandidate(panel, seenTop)) {
+      setFollowing(atScrollEnd(panel));
+    }
     seenTop = panel.scrollTop;
+    updateJump();
   }
   panel.addEventListener("scroll", trackCandidateScroll);
+  panel.addEventListener(
+    "wheel",
+    (event) => {
+      if (!event.ctrlKey && event.deltaY !== 0) interruptJump();
+    },
+    { passive: true },
+  );
+  panel.addEventListener("pointerdown", interruptJump);
+  panel.addEventListener("keydown", (event) => {
+    if (
+      [
+        "ArrowUp",
+        "ArrowDown",
+        "PageUp",
+        "PageDown",
+        "Home",
+        "End",
+        " ",
+      ].includes(event.key)
+    )
+      interruptJump();
+  });
+  if (jumpToLatest) {
+    jumpToLatest.addEventListener("click", () => {
+      if (suppressJumpClick) {
+        suppressJumpClick = false;
+        return;
+      }
+      stopJump();
+      setFollowing(true);
+      if (document.activeElement === jumpToLatest)
+        panel.focus({ preventScroll: true });
+      if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        follow();
+        return;
+      }
+      const from = panel.scrollTop;
+      // A scroll queued before activation belongs to the previous position.
+      seenTop = from;
+      let started = null;
+      // Bound the return regardless of transcript length. Programmatic steps
+      // record their own position, just as follow() does, so a real scroll
+      // can still interrupt the animation instead of being pulled back.
+      function step(now) {
+        started ??= now;
+        const progress = Math.min((now - started) / 200, 1);
+        const bottom = panel.scrollHeight - panel.clientHeight;
+        const next = from + (bottom - from) * (1 - (1 - progress) ** 3);
+        panel.scrollTop = Math.max(panel.scrollTop, next);
+        seenTop = panel.scrollTop;
+        updateJump();
+        if (progress < 1) jumpFrame = requestAnimationFrame(step);
+        else {
+          jumpFrame = null;
+          follow();
+        }
+      }
+      jumpFrame = requestAnimationFrame(step);
+    });
+
+    function scrollPanelBy(deltaY) {
+      const from = panel.scrollTop;
+      const bottom = panel.scrollHeight - panel.clientHeight;
+      const next = Math.min(Math.max(from + deltaY, 0), bottom);
+      if (next === from) return false;
+      if (jumpFrame !== null) interruptJump();
+      panel.scrollTop = next;
+      seenTop = panel.scrollTop;
+      setFollowing(atScrollEnd(panel));
+      updateJump();
+      return true;
+    }
+
+    jumpToLatest.addEventListener(
+      "wheel",
+      (event) => {
+        if (event.ctrlKey || event.deltaY === 0) return;
+        const scale =
+          event.deltaMode === 1
+            ? WHEEL_LINE_PX
+            : event.deltaMode === 2
+              ? panel.clientHeight
+              : 1;
+        if (!scrollPanelBy(event.deltaY * scale)) return;
+        event.preventDefault();
+      },
+      { passive: false },
+    );
+    jumpToLatest.addEventListener("touchstart", (event) => {
+      if (event.touches.length !== 1) {
+        jumpTouch = null;
+        return;
+      }
+      const touch = event.touches[0];
+      jumpTouch = {
+        id: touch.identifier,
+        originY: touch.clientY,
+        previousY: touch.clientY,
+        moved: false,
+      };
+    });
+    jumpToLatest.addEventListener(
+      "touchmove",
+      (event) => {
+        if (!jumpTouch) return;
+        const touch = Array.from(event.changedTouches).find(
+          ({ identifier }) => identifier === jumpTouch.id,
+        );
+        if (!touch) return;
+        const distance = jumpTouch.originY - touch.clientY;
+        if (!jumpTouch.moved && Math.abs(distance) < TOUCH_DRAG_PX) return;
+        const deltaY = jumpTouch.previousY - touch.clientY;
+        jumpTouch.moved = true;
+        jumpTouch.previousY = touch.clientY;
+        // A gesture the page already scrolls stays with the page. One this
+        // handler claimed stays with the transcript, even past its edge.
+        if (event.cancelable && scrollPanelBy(deltaY)) event.preventDefault();
+      },
+      { passive: false },
+    );
+    const finishTouch = (event) => {
+      if (
+        !jumpTouch ||
+        !Array.from(event.changedTouches).some(
+          ({ identifier }) => identifier === jumpTouch.id,
+        )
+      )
+        return;
+      const { moved } = jumpTouch;
+      jumpTouch = null;
+      if (!moved) return;
+      // A completed touch drag can synthesize a compatibility click after
+      // touchend. Ignore it without taking the next deliberate tap.
+      suppressJumpClick = true;
+      setTimeout(() => {
+        suppressJumpClick = false;
+      });
+    };
+    jumpToLatest.addEventListener("touchend", finishTouch);
+    jumpToLatest.addEventListener("touchcancel", finishTouch);
+    updateJump();
+  }
   // A resize moves the end without a scroll event; Node has no observer.
   if (globalThis.ResizeObserver)
     new ResizeObserver(() => {
@@ -1353,10 +1518,24 @@ export function createTranscriptView(document, panel) {
   function follow() {
     // panel.scrollTop, not scrollIntoView: below the 1024px breakpoint the
     // page scrolls too, and the candidate's place in it is not ours to move.
-    if (following) panel.scrollTop = panel.scrollHeight;
+    if (following && jumpFrame === null) panel.scrollTop = panel.scrollHeight;
     // The follow and the clamp from new text both queue an event that is not
     // the candidate's.
     seenTop = panel.scrollTop;
+    updateJump();
+  }
+
+  function stopJump() {
+    if (jumpFrame !== null) cancelAnimationFrame(jumpFrame);
+    jumpFrame = null;
+  }
+
+  function interruptJump() {
+    if (jumpFrame === null) return;
+    stopJump();
+    setFollowing(atScrollEnd(panel));
+    seenTop = panel.scrollTop;
+    updateJump();
   }
 
   function render(row) {
@@ -1392,6 +1571,11 @@ export function createTranscriptView(document, panel) {
     /// the candidate. Before the first turn the empty state stays put.
     reveal() {
       if (rows.length) follow();
+      else updateJump();
+    },
+    conceal() {
+      stopJump();
+      updateJump();
     },
     upsert(id, speaker, text, final, at = Date.now()) {
       let row = rowOf.get(id);

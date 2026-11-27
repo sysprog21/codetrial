@@ -332,6 +332,395 @@ test("scrolling back to where the last follow started is the candidate's", () =>
   assert.equal(panel.scrollTop, before);
 });
 
+// Keep the click clock and frame timestamps separate: the first frame can
+// predate the click, or arrive late on a busy runner.
+function transcriptJump(t) {
+  const frames = new Map();
+  let nextFrame = 0;
+  const globals = {
+    requestAnimationFrame: (callback) => {
+      frames.set(++nextFrame, callback);
+      return nextFrame;
+    },
+    cancelAnimationFrame: (id) => frames.delete(id),
+    matchMedia: () => ({ matches: false }),
+  };
+  for (const [name, value] of Object.entries(globals)) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { configurable: true, value });
+    t.after(() => {
+      if (previous) Object.defineProperty(globalThis, name, previous);
+      else delete globalThis[name];
+    });
+  }
+  t.mock.method(performance, "now", () => 1000);
+  const panel = new LaidOutPanel();
+  const document = { ...stubDocument, activeElement: null };
+  panel.focus = (options) => {
+    panel.focusOptions = options;
+    document.activeElement = panel;
+  };
+  const panelListeners = new Map();
+  const addPanelListener = panel.addEventListener.bind(panel);
+  panel.addEventListener = (type, listener) => {
+    addPanelListener(type, listener);
+    if (type !== "scroll") panelListeners.set(type, listener);
+  };
+  const button = new StubElement("button");
+  const listeners = new Map();
+  button.addEventListener = (type, listener) => listeners.set(type, listener);
+  const view = createTranscriptView(document, panel, button);
+  addTurns(view, 0, 20);
+  panel.flush();
+  panel.scrollTo(40);
+  return {
+    panel,
+    button,
+    view,
+    frames,
+    document,
+    click: () => listeners.get("click")(),
+    focusButton() {
+      document.activeElement = button;
+    },
+    buttonEvent: (type, event = {}) => listeners.get(type)(event),
+    panelEvent: (type, event = {}) => panelListeners.get(type)(event),
+    wheel(deltaY, { deltaMode = 0, ctrlKey = false, deltaX = 0 } = {}) {
+      let prevented = false;
+      listeners.get("wheel")({
+        deltaX,
+        deltaY,
+        deltaMode,
+        ctrlKey,
+        preventDefault: () => (prevented = true),
+      });
+      panel.flush();
+      return prevented;
+    },
+    frame(now) {
+      const pending = [...frames];
+      frames.clear();
+      for (const [, callback] of pending) callback(now);
+      panel.flush();
+    },
+  };
+}
+
+for (const firstFrame of [999, 1500]) {
+  test(`a transcript return starts at its first frame (${firstFrame})`, (t) => {
+    const jump = transcriptJump(t);
+    jump.click();
+    jump.frame(firstFrame);
+    assert.equal(jump.panel.scrollTop, 40, "the first frame stays in place");
+    jump.frame(firstFrame + 100);
+    assert.ok(jump.panel.scrollTop > 40 && !atEnd(jump.panel));
+    jump.frame(firstFrame + 200);
+    assert.ok(atEnd(jump.panel));
+    assert.equal(jump.button.hidden, true);
+    assert.equal(jump.frames.size, 0);
+  });
+}
+
+test("starting a second return cancels the first animation", (t) => {
+  const jump = transcriptJump(t);
+  jump.click();
+  const firstFrame = [...jump.frames.keys()][0];
+
+  jump.click();
+
+  assert.equal(jump.frames.size, 1, "only the replacement frame remains");
+  assert.notEqual(
+    [...jump.frames.keys()][0],
+    firstFrame,
+    "the first animation frame was cancelled",
+  );
+  jump.frame(1000);
+  jump.frame(1100);
+  jump.frame(1200);
+  assert.ok(atEnd(jump.panel));
+});
+
+test("a growing transcript cannot move an active return backward", (t) => {
+  const jump = transcriptJump(t);
+  jump.click();
+  jump.frame(1000);
+  const body = jump.panel.children[0].children[0].children[1];
+  const targetBottom = 840;
+  const bottom = jump.panel.scrollHeight - jump.panel.clientHeight;
+  body.text += "x".repeat(targetBottom - bottom);
+  jump.panel.top = 800; // Browser scroll anchoring moved with the growing row.
+
+  jump.frame(1110);
+
+  assert.ok(jump.panel.scrollTop >= 800, "the return remains monotonic");
+});
+
+test("a new turn cannot skip an active return animation", (t) => {
+  const jump = transcriptJump(t);
+  jump.click();
+  jump.frame(1000);
+  const before = jump.panel.scrollTop;
+
+  addTurns(jump.view, 20, 1);
+  jump.panel.flush();
+
+  assert.equal(
+    jump.panel.scrollTop,
+    before,
+    "the new turn does not jump ahead",
+  );
+  assert.equal(jump.frames.size, 1, "the return remains scheduled");
+  assert.ok(!atEnd(jump.panel));
+  jump.frame(1100);
+  jump.frame(1200);
+  assert.ok(atEnd(jump.panel));
+});
+
+test("a layout scroll event cannot cancel an active return", (t) => {
+  const jump = transcriptJump(t);
+  jump.click();
+  jump.frame(1000);
+  jump.panel.top = 200;
+  jump.panel.pending = true;
+  jump.panel.flush();
+
+  assert.equal(jump.frames.size, 1, "the return is still scheduled");
+  jump.frame(1100);
+  jump.frame(1200);
+  assert.ok(atEnd(jump.panel));
+});
+
+test("a wheel over the return button scrolls the transcript when possible", (t) => {
+  const jump = transcriptJump(t);
+  assert.equal(jump.wheel(140), true);
+  assert.equal(jump.panel.scrollTop, 180);
+  jump.panel.scrollTo(0);
+  assert.equal(jump.wheel(-140), false, "the page may scroll at the top");
+  assert.equal(jump.panel.scrollTop, 0);
+});
+
+test("a wheel over the button that reaches the end resumes following", (t) => {
+  const jump = transcriptJump(t);
+  const bottom = jump.panel.scrollHeight - jump.panel.clientHeight;
+  jump.panel.scrollTo(bottom - 5);
+
+  assert.equal(jump.button.hidden, false);
+  assert.equal(jump.wheel(140), true);
+  assert.ok(atEnd(jump.panel), "the wheel clamps to the end");
+  assert.equal(jump.button.hidden, true);
+  assert.ok(jump.panel.classList.contains("following"));
+
+  addTurns(jump.view, 20, 1);
+  jump.panel.flush();
+  assert.ok(atEnd(jump.panel), "new turns follow after the handoff");
+});
+
+test("wheel delta modes are converted before scrolling the transcript", (t) => {
+  const jump = transcriptJump(t);
+  assert.equal(jump.wheel(3, { deltaMode: 1 }), true);
+  assert.equal(
+    jump.panel.scrollTop,
+    88,
+    "three lines move by three line steps",
+  );
+  jump.panel.scrollTo(40);
+  assert.equal(jump.wheel(1, { deltaMode: 2 }), true);
+  assert.equal(jump.panel.scrollTop, 240, "one page moves by the panel height");
+});
+
+test("a modified wheel remains available to browser zoom", (t) => {
+  const jump = transcriptJump(t);
+  jump.click();
+  jump.frame(1000);
+  const before = jump.panel.scrollTop;
+
+  assert.equal(jump.wheel(140, { ctrlKey: true }), false);
+  assert.equal(jump.panel.scrollTop, before);
+  assert.equal(jump.frames.size, 1, "zoom does not interrupt the return");
+});
+
+test("a modified wheel over the panel does not interrupt browser zoom", (t) => {
+  const jump = transcriptJump(t);
+  jump.click();
+  jump.frame(1000);
+  const before = jump.panel.scrollTop;
+
+  jump.panelEvent("wheel", { ctrlKey: true, deltaY: 140 });
+
+  assert.equal(jump.panel.scrollTop, before);
+  assert.equal(jump.frames.size, 1, "zoom does not interrupt the return");
+});
+
+test("a horizontal wheel over the panel does not interrupt a return", (t) => {
+  const jump = transcriptJump(t);
+  jump.click();
+  jump.frame(1000);
+  const before = jump.panel.scrollTop;
+
+  jump.panelEvent("wheel", { ctrlKey: false, deltaX: 140, deltaY: 0 });
+
+  assert.equal(jump.panel.scrollTop, before);
+  assert.equal(
+    jump.frames.size,
+    1,
+    "horizontal reading does not interrupt the return",
+  );
+});
+
+test("a horizontal wheel over the return button does not interrupt a return", (t) => {
+  const jump = transcriptJump(t);
+  jump.click();
+  jump.frame(1000);
+  const before = jump.panel.scrollTop;
+
+  assert.equal(jump.wheel(0, { deltaX: 140 }), false);
+
+  assert.equal(jump.panel.scrollTop, before);
+  assert.equal(
+    jump.frames.size,
+    1,
+    "horizontal reading does not interrupt the return",
+  );
+});
+
+test("a wheel over the button interrupts an active return", (t) => {
+  const jump = transcriptJump(t);
+  jump.click();
+  jump.frame(1000);
+  assert.equal(jump.wheel(140), true);
+
+  assert.equal(jump.frames.size, 0, "the return is no longer scheduled");
+  assert.equal(jump.panel.scrollTop, 180);
+  addTurns(jump.view, 20, 1);
+  jump.panel.flush();
+  assert.equal(
+    jump.panel.scrollTop,
+    180,
+    "new turns preserve the reader's place",
+  );
+});
+
+test("a touch drag over the return button scrolls the transcript", (t) => {
+  const jump = transcriptJump(t);
+  jump.click();
+  jump.frame(1000);
+  const start = { identifier: 1, clientY: 140 };
+  jump.buttonEvent("touchstart", { touches: [start] });
+  let prevented = false;
+  jump.buttonEvent("touchmove", {
+    cancelable: true,
+    changedTouches: [{ identifier: 1, clientY: 80 }],
+    preventDefault: () => (prevented = true),
+  });
+
+  assert.equal(prevented, true);
+  assert.equal(jump.panel.scrollTop, 100);
+  assert.equal(jump.frames.size, 0, "the drag interrupts the return");
+  jump.buttonEvent("touchend", { changedTouches: [start] });
+  jump.click();
+  assert.equal(jump.frames.size, 0, "the drag's synthetic click is ignored");
+});
+
+test("a touch tap still activates the return button", (t) => {
+  const jump = transcriptJump(t);
+  const touch = { identifier: 1, clientY: 100 };
+  jump.buttonEvent("touchstart", { touches: [touch] });
+  jump.buttonEvent("touchend", { changedTouches: [touch] });
+  jump.click();
+
+  assert.equal(jump.frames.size, 1, "a tap starts the return");
+});
+
+test("a touch drag owned by the page never moves the transcript", (t) => {
+  const jump = transcriptJump(t);
+  jump.panel.scrollTo(0);
+  const touch = { identifier: 1, clientY: 100 };
+  jump.buttonEvent("touchstart", { touches: [touch] });
+  let prevented = false;
+  jump.buttonEvent("touchmove", {
+    cancelable: true,
+    changedTouches: [{ identifier: 1, clientY: 160 }],
+    preventDefault: () => (prevented = true),
+  });
+
+  jump.buttonEvent("touchmove", {
+    cancelable: false,
+    changedTouches: [{ identifier: 1, clientY: 40 }],
+    preventDefault: () => (prevented = true),
+  });
+
+  assert.equal(jump.panel.scrollTop, 0);
+  assert.equal(prevented, false, "the browser keeps its gesture");
+});
+
+test("keyboard activation hands focus to the transcript before returning", (t) => {
+  const jump = transcriptJump(t);
+  jump.focusButton();
+
+  jump.click();
+
+  assert.equal(jump.document.activeElement, jump.panel);
+  assert.deepEqual(jump.panel.focusOptions, { preventScroll: true });
+  assert.equal(jump.frames.size, 1);
+  jump.panelEvent("keydown", { key: "Home" });
+  assert.equal(
+    jump.frames.size,
+    0,
+    "the focused panel can interrupt the return",
+  );
+});
+
+for (const [name, type, event] of [
+  ["pointer input", "pointerdown", {}],
+  ...["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].map(
+    (key) => [
+      key === " " ? "the Space key" : `the ${key} key`,
+      "keydown",
+      { key },
+    ],
+  ),
+]) {
+  test(`${name} interrupts an active transcript return`, (t) => {
+    const jump = transcriptJump(t);
+    jump.click();
+    jump.frame(1000);
+    const before = jump.panel.scrollTop;
+
+    jump.panelEvent(type, event);
+
+    assert.equal(jump.frames.size, 0, "the return is no longer scheduled");
+    addTurns(jump.view, 20, 1);
+    jump.panel.flush();
+    assert.equal(
+      jump.panel.scrollTop,
+      before,
+      "new turns preserve the reader's place",
+    );
+  });
+}
+
+test("hiding the transcript cancels a return without scrolling the hidden panel", (t) => {
+  const jump = transcriptJump(t);
+  jump.click();
+  jump.frame(1000);
+  jump.frame(1100);
+  const before = jump.panel.scrollTop;
+  jump.panel.hidden = true;
+  jump.view.conceal();
+  assert.equal(jump.panel.scrollTop, before);
+  assert.equal(jump.frames.size, 0);
+  assert.equal(jump.button.hidden, true);
+  const oldBottom = jump.panel.scrollHeight - jump.panel.clientHeight;
+  addTurns(jump.view, 20, 1);
+  jump.panel.hidden = false;
+  jump.view.reveal();
+  assert.ok(
+    jump.panel.scrollHeight - jump.panel.clientHeight > oldBottom,
+    "a hidden turn extends the transcript",
+  );
+  assert.ok(atEnd(jump.panel), "reopening retains the follow");
+});
+
 test("results markup reports counts and marks each case", () => {
   const { label, body } = resultsMarkup({
     passed: 1,
