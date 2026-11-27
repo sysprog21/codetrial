@@ -7488,7 +7488,7 @@ async function assertRecordingClickStaysInLobby(page, link) {
 }
 
 lobbyTest(
-  "recording history waits for account and device report deletion",
+  "recording history and sign-out wait for account and device report deletion",
   async (page) => {
     session.recordingAvailable = true;
     const report = savedAttempt(EASY[0]);
@@ -7555,6 +7555,7 @@ lobbyTest(
       ]);
 
       assert.equal(await link.getAttribute("inert"), "");
+      assert.equal(await page.locator("#logout").isDisabled(), true);
       assert.ok(
         (await opacity()) < enabledOpacity,
         "the pending link is visibly dimmed",
@@ -7578,6 +7579,7 @@ lobbyTest(
       .getByText("Saved reports and progress were deleted.")
       .waitFor();
     assert.deepEqual(await deviceCopies(), [[], []]);
+    assert.equal(await page.locator("#logout").isEnabled(), true);
     assert.equal(await isFocused(status), true);
     await page.getByRole("link", { name: "Your recordings" }).click();
     await page.waitForURL(`${base}/replay.html`);
@@ -9533,6 +9535,8 @@ async function stallTimedRequest(
           );
         }
         return new Promise((resolve, reject) => {
+          window.stalledRequest.respond = (data) =>
+            resolve(Response.json(data));
           onAbort(reject);
         });
       };
@@ -9558,6 +9562,577 @@ async function expireStalledRequest(page) {
     await page.evaluate(() => window.stalledRequest.aborted),
     true,
     "the pending request did not observe the timeout",
+  );
+}
+
+// Chromium can retain focus on a disabled button until it blurs.
+async function signOutByKeyboard(page, { blur = false } = {}) {
+  const logout = page.locator("#logout");
+  await logout.focus();
+  await page.keyboard.press("Enter");
+  if (blur) {
+    await logout.blur();
+    assert.equal(
+      await page.evaluate(() => document.activeElement === document.body),
+      true,
+    );
+  }
+}
+
+for (const failure of ["timeout", 502, 503, 504, "connection loss"]) {
+  const stalled = failure === "timeout";
+  const scenario = Number.isInteger(failure) ? `HTTP ${failure}` : failure;
+  lobbyTest(
+    `sign-out holds account actions after ${scenario}`,
+    async (page) => {
+      Object.assign(session, {
+        recordingAvailable: true,
+        peerEnabled: true,
+        identityVerified: true,
+      });
+      if (stalled) await stallTimedRequest(page, { url: "/api/logout" });
+      let logoutPosts = 0;
+      await page.route("**/api/logout", async (route) => {
+        assert.equal(route.request().method(), "POST");
+        logoutPosts += 1;
+        if (!stalled && logoutPosts === 1) {
+          if (failure === "connection loss")
+            await route.abort("connectionreset");
+          else await route.fulfill({ status: failure });
+          return;
+        }
+        if (failure === 502 && logoutPosts === 2) {
+          await route.fulfill({ status: 403 });
+          return;
+        }
+        session = { signedIn: false };
+        await route.fulfill({ json: { ok: true } });
+      });
+      reports = [savedAttempt(EASY[0])];
+      await lobby(page);
+      const release = holdHistory();
+      try {
+        await restore(page);
+        assert.equal(await page.locator("#start").isDisabled(), true);
+        assert.equal(await page.locator("#logout").isEnabled(), true);
+      } finally {
+        release();
+      }
+      await awaitReady(page);
+      const controls = ["#logout", "#start", "#delete-reports"];
+      for (const selector of controls)
+        assert.equal(await page.locator(selector).isEnabled(), true, selector);
+
+      const peer = page.locator("#peer-practice");
+      assert.equal(await peer.isVisible(), true);
+      const recordings = page.locator("#recording-history");
+      reports = [savedAttempt(EASY[0]), savedAttempt(EASY[1])];
+      const releaseRecoveryReports = holdHistory();
+      try {
+        await signOutByKeyboard(page, { blur: stalled });
+        if (stalled) {
+          assert.equal(
+            await page.locator("#account-status").textContent(),
+            "Signing out...",
+          );
+          for (const selector of controls)
+            assert.equal(
+              await page.locator(selector).isDisabled(),
+              true,
+              selector,
+            );
+          assert.equal(await recordings.isVisible(), true);
+          assert.equal(await recordings.evaluate((link) => link.inert), true);
+          assert.equal(await peer.evaluate((link) => link.inert), true);
+          await expireStalledRequest(page);
+        }
+        await page.waitForFunction(() =>
+          document
+            .querySelector("#account-status")
+            .textContent.includes("Could not confirm sign-out"),
+        );
+        assert.equal(await page.locator("#logout").isEnabled(), true);
+        assert.equal(await page.locator("#start").isDisabled(), true);
+        assert.equal(await page.locator("#delete-reports").isDisabled(), true);
+      } finally {
+        releaseRecoveryReports();
+      }
+      await page
+        .locator("#progress-summary")
+        .filter({ hasText: "2 of 2 attempts" })
+        .waitFor();
+      for (const selector of ["#start", "#delete-reports"])
+        assert.equal(await page.locator(selector).isDisabled(), true, selector);
+      if (stalled) {
+        assert.equal(await recordings.isVisible(), true);
+        assert.equal(await recordings.evaluate((link) => link.inert), false);
+        assert.equal(await peer.isVisible(), true);
+        assert.equal(await peer.evaluate((link) => link.inert), true);
+        assert.equal(
+          await page.evaluate(() => document.activeElement.id),
+          "logout",
+        );
+      }
+
+      if (stalled) {
+        const signedIn = session;
+        await page.reload({ waitUntil: "domcontentloaded" });
+        await page
+          .getByText(/Interviews are paused until sign-out is confirmed/)
+          .waitFor();
+        await page
+          .locator("#progress-summary")
+          .filter({ hasText: "2 of 2 attempts" })
+          .waitFor();
+        assert.equal(await page.locator("#start").isDisabled(), true);
+        assert.equal(await page.locator("#delete-reports").isDisabled(), true);
+        assert.equal(await peer.isVisible(), true);
+        assert.equal(await peer.evaluate((link) => link.inert), true);
+        assert.equal(await page.locator("#logout").isEnabled(), true);
+        session = { signedIn: false, loginRequired: true };
+        await restore(page);
+        await page.getByText("Enter your GitHub username to start.").waitFor();
+        assert.equal(await page.locator("#logout").isHidden(), true);
+        assert.equal(
+          await page.locator("#start").textContent(),
+          "Use GitHub to start",
+        );
+        session = signedIn;
+        await page.reload({ waitUntil: "domcontentloaded" });
+        await awaitReady(page);
+        assert.equal(await peer.evaluate((link) => link.inert), false);
+        return;
+      }
+
+      if (failure === 502) {
+        await page.click("#logout");
+        await page.getByText(/Sign out again to continue/).waitFor();
+        assert.equal(logoutPosts, 2);
+        for (const selector of ["#start", "#delete-reports"])
+          assert.equal(
+            await page.locator(selector).isDisabled(),
+            true,
+            selector,
+          );
+        assert.equal(await peer.isVisible(), true);
+        assert.equal(await peer.evaluate((link) => link.inert), true);
+        assert.equal(await page.locator("#logout").isEnabled(), true);
+      }
+
+      const reloaded = page.waitForEvent("domcontentloaded");
+      await page.click("#logout");
+      await reloaded;
+      await awaitReady(page);
+      assert.equal(
+        await page.locator("#account-status").textContent(),
+        "Signed out",
+      );
+      assert.equal(await page.locator("#logout").isHidden(), true);
+    },
+  );
+}
+
+for (const status of [401, 403, 404, 405, 429, 500]) {
+  lobbyTest(
+    `sign-out rejection with HTTP ${status} restores account actions`,
+    async (page) => {
+      Object.assign(session, { peerEnabled: true, identityVerified: true });
+      reports = [savedAttempt(EASY[0])];
+      await page.route("**/api/logout", (route) => route.fulfill({ status }));
+      await lobby(page);
+      await awaitReady(page);
+      await signOutByKeyboard(page);
+      await page
+        .getByText("Sign-out failed. Try again.", { exact: true })
+        .waitFor();
+      const checkActions = async () => {
+        await awaitReady(page);
+        assert.equal(await page.locator("#delete-reports").isEnabled(), true);
+        const peer = page.locator("#peer-practice");
+        assert.equal(await peer.isVisible(), true);
+        assert.equal(await peer.evaluate((link) => link.inert), false);
+        assert.equal(await page.locator("#logout").isEnabled(), true);
+      };
+      await checkActions();
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await checkActions();
+    },
+  );
+}
+
+lobbyTest(
+  "late reports after sign-out recovery leave focus alone",
+  async (page) => {
+    await stallTimedRequest(page, { url: "/api/reports", after: 1 });
+    await page.route("**/api/logout", (route) =>
+      route.fulfill({ status: 502 }),
+    );
+    await lobby(page);
+    await awaitReady(page);
+    await signOutByKeyboard(page);
+    await page.waitForFunction(
+      () =>
+        document.activeElement?.id === "logout" &&
+        !document.activeElement.disabled,
+    );
+    await page.locator("#logout").blur();
+    await expireStalledRequest(page);
+    await page.getByText("Could not load saved account progress.").waitFor();
+    assert.equal(
+      await page.evaluate(() => document.activeElement === document.body),
+      true,
+    );
+  },
+);
+
+lobbyTest(
+  "a signed-in recheck releases sign-out before saved reports arrive",
+  async (page) => {
+    reports = [savedAttempt(EASY[0])];
+    await stallTimedRequest(page, { url: "/api/reports", after: 1 });
+    await page.route("**/api/logout", (route) =>
+      route.fulfill({ status: 503 }),
+    );
+    await lobby(page);
+    await awaitReady(page);
+    assert.equal(await page.locator("#delete-reports").isEnabled(), true);
+    const logout = page.locator("#logout");
+    const status = page.locator("#account-status");
+    const retryMessage =
+      "Could not confirm sign-out. Interviews are paused until sign-out is confirmed. Sign out again to continue.";
+    await logout.click();
+    await page.waitForFunction(() => window.stalledRequest !== undefined);
+    await status.getByText(retryMessage, { exact: true }).waitFor();
+    assert.equal(await logout.isEnabled(), true);
+    assert.equal(await page.locator("#start").isDisabled(), true);
+    assert.equal(await page.locator("#delete-reports").isDisabled(), true);
+
+    let releaseLogout;
+    const held = new Promise((resolve) => (releaseLogout = resolve));
+    await page.route("**/api/logout", async (route) => {
+      await held;
+      await route.fulfill({ status: 503 });
+    });
+    try {
+      const retry = page.waitForRequest("**/api/logout");
+      await logout.click();
+      await retry;
+      const sessionReads = () =>
+        page.evaluate(
+          () =>
+            window.lobbyRequests.filter(({ path }) => path === "/api/session")
+              .length,
+        );
+      const beforeRestore = await sessionReads();
+      await restore(page);
+      assert.equal(await sessionReads(), beforeRestore);
+      await expireStalledRequest(page);
+      assert.equal(await status.textContent(), "Signing out...");
+      assert.equal(await logout.isDisabled(), true);
+    } finally {
+      releaseLogout();
+    }
+    await status.getByText(retryMessage, { exact: true }).waitFor();
+    assert.equal(await page.locator("#start").isDisabled(), true);
+  },
+);
+
+for (const outcome of ["signed out", "still signed in", "read failed"]) {
+  const staysSignedIn = outcome === "still signed in";
+  lobbyTest(
+    `unauthorized reports after sign-out trigger one session recheck (${outcome})`,
+    async (page) => {
+      Object.assign(session, {
+        peerEnabled: true,
+        identityVerified: true,
+        recordingAvailable: true,
+      });
+      await lobby(page);
+      await awaitReady(page);
+      const recordings = page.locator("#recording-history");
+      const peer = page.locator("#peer-practice");
+      assert.equal(await recordings.isVisible(), true);
+      assert.equal(await peer.isVisible(), true);
+
+      await page.route("**/api/logout", (route) =>
+        route.fulfill({ status: 503 }),
+      );
+      let sessionReads = 0;
+      await page.route("**/api/session", (route) => {
+        sessionReads += 1;
+        if (sessionReads === 2 && outcome === "read failed")
+          return route.fulfill({ status: 503 });
+        return route.fulfill({
+          json:
+            sessionReads === 1 || staysSignedIn
+              ? session
+              : { signedIn: false, loginRequired: true },
+        });
+      });
+      let reportReads = 0;
+      await page.route("**/api/reports", (route) => {
+        reportReads += 1;
+        return route.fulfill({ status: 401 });
+      });
+      await signOutByKeyboard(page);
+      if (outcome === "read failed") {
+        await page.waitForFunction(() => {
+          const retry = document.querySelector("#login-link");
+          return !retry.hidden && !retry.disabled;
+        });
+        assert.equal(
+          await page.locator("#login-link").textContent(),
+          "Retry account check",
+        );
+        assert.equal(await isFocused(page.locator("#login-link")), true);
+        assert.equal(await page.locator("#github-login").isHidden(), true);
+        assert.equal(await page.locator("#start").isDisabled(), true);
+      } else {
+        if (staysSignedIn) {
+          await page
+            .getByText("Could not load saved account progress.")
+            .waitFor();
+          assert.equal(await page.locator("#start").isDisabled(), true);
+        } else {
+          await awaitReady(page);
+        }
+        if (!staysSignedIn)
+          assert.equal(await isFocused(page.locator("#github-login")), true);
+      }
+      assert.equal(sessionReads, 2);
+      assert.equal(reportReads, staysSignedIn ? 2 : 1);
+      assert.equal(await recordings.isVisible(), staysSignedIn);
+      assert.equal(await peer.isVisible(), staysSignedIn);
+      assert.equal(await page.locator("#logout").isVisible(), staysSignedIn);
+      if (outcome !== "read failed")
+        assert.equal(
+          await page.locator("#start").textContent(),
+          staysSignedIn ? "Start interview" : "Use GitHub to start",
+        );
+      if (staysSignedIn)
+        assert.match(
+          await page.locator("#history").textContent(),
+          /Could not load saved account progress/,
+        );
+    },
+  );
+}
+
+lobbyTest(
+  "sign-out recovery preserves focus moved during the request",
+  async (page) => {
+    let release;
+    const held = new Promise((resolve) => (release = resolve));
+    await page.route("**/api/logout", async (route) => {
+      await held;
+      await route.fulfill({ status: 502 });
+    });
+    await lobby(page);
+    await awaitReady(page);
+    const difficulty = page.locator('[name="difficulty"]').first();
+    try {
+      await signOutByKeyboard(page);
+      await difficulty.focus();
+    } finally {
+      release();
+    }
+    await page
+      .getByText(
+        "Could not confirm sign-out. Interviews are paused until sign-out is confirmed. Sign out again to continue.",
+        {
+          exact: true,
+        },
+      )
+      .waitFor();
+    assert.equal(await page.locator("#start").isDisabled(), true);
+    assert.equal(await isFocused(difficulty), true);
+  },
+);
+
+lobbyTest(
+  "sign-out supersedes a recorded sign-in awaiting an account check",
+  async (page) => {
+    session = { signedIn: false, loginRequired: true };
+    await page.route("**/api/login", (route) => {
+      failing.add("/api/session");
+      return route.fulfill({ json: { ok: true } });
+    });
+    await page.route("**/api/logout", (route) =>
+      route.fulfill({ status: 503 }),
+    );
+    await lobby(page);
+    await page.fill("#github-login", "candidate");
+    await page.click("#login-link");
+    await page
+      .getByText(
+        "GitHub username recorded, but the account could not be refreshed.",
+        { exact: true },
+      )
+      .waitFor();
+    await page.click("#logout");
+    await page
+      .getByText("Could not check your account. Retry the account check.", {
+        exact: true,
+      })
+      .waitFor();
+    assert.equal(await page.locator("#logout").isHidden(), true);
+    assert.equal(
+      await page.locator("#login-link").textContent(),
+      "Retry account check",
+    );
+  },
+);
+
+lobbyTest(
+  "failed sign-out focuses account retry while sign-in reports are pending",
+  async (page) => {
+    session = { signedIn: false, loginRequired: true };
+    let releaseReports;
+    const held = new Promise((resolve) => (releaseReports = resolve));
+    let reportsRequested;
+    const requested = new Promise((resolve) => (reportsRequested = resolve));
+    await page.route("**/api/reports", async (route) => {
+      reportsRequested();
+      await held;
+      await route.fallback();
+    });
+    await page.route("**/api/logout", (route) => {
+      failing.add("/api/session");
+      return route.fulfill({ status: 503 });
+    });
+
+    await lobby(page);
+    await page.fill("#github-login", "candidate");
+    await page.click("#login-link");
+    try {
+      await requested;
+      await signOutByKeyboard(page);
+      const retry = page.getByRole("button", { name: "Retry account check" });
+      await retry.waitFor();
+      assert.equal(await retry.isEnabled(), true);
+      assert.equal(await isFocused(retry), true);
+    } finally {
+      releaseReports();
+    }
+  },
+);
+
+for (const { freshSessionFails, storageBlocked } of [
+  { freshSessionFails: false, storageBlocked: false },
+  { freshSessionFails: true, storageBlocked: false },
+  { freshSessionFails: true, storageBlocked: true },
+]) {
+  lobbyTest(
+    freshSessionFails
+      ? `a failed session recheck after sign-out offers account retry with storage ${storageBlocked ? "blocked" : "available"}`
+      : "a session recheck after sign-out restores the required login controls",
+    async (page) => {
+      if (storageBlocked) await blockSessionStorage(page);
+      Object.assign(session, { peerEnabled: true, identityVerified: true });
+      await stallTimedRequest(page, { url: "/api/session", after: 1 });
+      await page.addInitScript((entry) => {
+        localStorage.setItem("codetrial_history", JSON.stringify([entry]));
+      }, savedAttempt(EASY[0]).payload);
+      await lobby(page);
+      await awaitReady(page);
+      const peer = page.locator("#peer-practice");
+      assert.equal(await peer.isVisible(), true);
+
+      let releaseLogout;
+      const logoutResponse = new Promise(
+        (resolve) => (releaseLogout = resolve),
+      );
+      await page.route("**/api/logout", async (route) => {
+        await logoutResponse;
+        await route.fulfill({ status: 503 });
+      });
+      const signedOut = {
+        signedIn: false,
+        loginRequired: true,
+        guestModeAvailable: false,
+      };
+      let releaseSession;
+      const sessionResponse = new Promise(
+        (resolve) => (releaseSession = resolve),
+      );
+      await page.route("**/api/session", async (route) => {
+        await sessionResponse;
+        await route.fulfill(
+          freshSessionFails ? { status: 503 } : { json: signedOut },
+        );
+      });
+
+      await restore(page);
+      await page.waitForFunction(() => window.stalledRequest !== undefined);
+      try {
+        await signOutByKeyboard(page, { blur: true });
+        if (freshSessionFails) await expireStalledRequest(page);
+        else
+          await page.evaluate((session) => {
+            window.stalledRequest.respond(session);
+          }, signedOut);
+        assert.equal(await page.locator("#login-link").isHidden(), true);
+        assert.equal(
+          await page.locator("#account-status").textContent(),
+          "Signing out...",
+        );
+        assert.equal(
+          await page.locator("#start").textContent(),
+          "Start interview",
+        );
+        assert.doesNotMatch(
+          await page.locator("#history").textContent(),
+          /saved on this device/,
+        );
+        const freshRead = page.waitForRequest("**/api/session");
+        releaseLogout();
+        await freshRead;
+        assert.equal(await page.locator("#start").isDisabled(), true);
+        assert.equal(await page.locator("#logout").isDisabled(), true);
+        assert.equal(
+          await page.locator("#account-status").textContent(),
+          "Signing out...",
+        );
+      } finally {
+        releaseLogout();
+        releaseSession();
+      }
+
+      const logout = page.locator("#logout");
+      const login = page.locator("#login-link");
+      await login.waitFor();
+      assert.equal(await logout.isHidden(), true);
+      assert.equal(await peer.isHidden(), true);
+      if (freshSessionFails) {
+        assert.equal(await isFocused(login), true);
+        assert.equal(await login.textContent(), "Retry account check");
+        assert.equal(await page.locator("#github-login").isHidden(), true);
+        assert.equal(await page.locator("#start").isDisabled(), true);
+        assert.equal(await page.locator("#delete-reports").isDisabled(), true);
+        await page.unroute("**/api/session");
+        await login.click();
+        await logout.waitFor();
+        assert.equal(await page.locator("#start").isDisabled(), true);
+        assert.equal(await peer.isVisible(), true);
+      } else {
+        await awaitReady(page);
+        assert.equal(await isFocused(page.locator("#github-login")), true);
+        assert.equal(await login.textContent(), "Use GitHub");
+        assert.equal(await page.locator("#github-login").isVisible(), true);
+        assert.equal(
+          await page.locator("#start").textContent(),
+          "Use GitHub to start",
+        );
+        assert.equal(
+          await page.locator("#account-status").textContent(),
+          "Enter your GitHub username to start.",
+        );
+        assert.match(
+          await page.locator("#history").textContent(),
+          /saved on this device/,
+        );
+      }
+    },
   );
 }
 
@@ -14302,7 +14877,7 @@ lobbyTest(
 
 for (const outcome of ["success", "failure"]) {
   lobbyTest(
-    `recording history waits for sign-out and a fresh session after ${outcome}`,
+    `recording history follows lobby recovery after sign-out ${outcome}`,
     async (page) => {
       session.recordingAvailable = true;
       reports = pagedEntries("recorded", 1, () => ({}));
@@ -14358,29 +14933,33 @@ for (const outcome of ["success", "failure"]) {
         await page.keyboard.press("Tab");
         assert.equal(await isFocused(page.locator("#progress-problem")), true);
 
-        // A restore may observe the server-side logout before the POST returns.
+        // A restore must wait for the in-flight sign-out to settle.
         if (outcome === "success") session = { signedIn: false };
-        await checkPendingSessionRestore(page, async () => {
-          assert.equal(await link.isVisible(), true);
-          assert.equal(await link.getAttribute("inert"), "");
-          assert.equal(await page.locator("#delete-reports").isVisible(), true);
-        });
+        await restore(page);
+        assert.equal(await link.isVisible(), true);
+        assert.equal(await link.getAttribute("inert"), "");
+        assert.equal(await page.locator("#delete-reports").isVisible(), true);
         if (outcome === "success") {
-          const login = page.getByRole("button", { name: "Use GitHub" });
-          await login.waitFor();
-          assert.equal(await login.isDisabled(), true);
-          await page.locator("#github-login").fill("candidate");
-          await page.locator("#github-login").press("Enter");
+          assert.equal(await page.locator("#login-link").isHidden(), true);
+          assert.equal(
+            await page.locator("#account-status").textContent(),
+            "Signing out...",
+          );
+          holdSession = sessionHeld;
+          const reloaded = page.waitForEvent("domcontentloaded");
+          releaseLogout();
+          await reloaded;
+          assert.equal(await link.isHidden(), true);
         } else {
           await link.waitFor();
           assert.equal(await link.getAttribute("inert"), "");
+          releaseLogout();
+          await page.waitForFunction(() =>
+            document
+              .querySelector("#account-status")
+              .textContent.includes("Could not confirm sign-out"),
+          );
         }
-
-        holdSession = sessionHeld;
-        const reloaded = page.waitForEvent("domcontentloaded");
-        releaseLogout();
-        await reloaded;
-        assert.equal(await link.isHidden(), true);
       } finally {
         releaseLogout();
         releaseSession();
@@ -14393,14 +14972,34 @@ for (const outcome of ["success", "failure"]) {
         assert.equal(await login.isEnabled(), true);
         assert.equal(await link.isHidden(), true);
       } else {
-        await awaitReady(page);
-        for (const control of controls)
-          assert.equal(await control.isEnabled(), true);
+        assert.equal(await controls[0].isEnabled(), true);
+        for (const control of controls.slice(1))
+          assert.equal(await control.isDisabled(), true);
         await link.waitFor();
         assert.equal(await link.getAttribute("inert"), null);
         await page.getByRole("link", { name: "Your recordings" }).click();
         await page.waitForURL(`${base}/replay.html`);
       }
+    },
+  );
+}
+
+for (const outcome of ["signed out", "failed"]) {
+  lobbyTest(
+    `restoring the lobby moves focus when the peer practice link is hidden (${outcome})`,
+    async (page) => {
+      Object.assign(session, { peerEnabled: true, identityVerified: true });
+      await lobby(page);
+      await awaitReady(page);
+      const peer = page.locator("#peer-practice");
+      await peer.focus();
+      assert.equal(await isFocused(peer), true);
+
+      if (outcome === "failed") failing.add("/api/session");
+      else session = { signedIn: false };
+      await restore(page);
+      await peer.waitFor({ state: "hidden" });
+      assert.equal(await isFocused(page.locator("#session-heading")), true);
     },
   );
 }
