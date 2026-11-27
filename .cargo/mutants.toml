@@ -1,7 +1,7 @@
 # Functions the mutation gate cannot judge, because `cargo test` cannot reach
 # them. Matched against the mutant names that `cargo mutants --list` prints.
 #
-# EXCLUSIONS: 106
+# EXCLUSIONS: 108
 #
 # That number is checked by `scripts/test.sh`, so adding an entry means editing
 # this line too. The point is not the count, it is that the list only ever grows
@@ -314,6 +314,16 @@
 # `generate_phase_judgment_at` builds the same way, which is tested against a
 # local server; reaching the real one needs a live key.
 #
+# `generate_key_moments_with_keys` only builds the Google URL for
+# `generate_key_moments_at`, which is tested against a local server, as
+# `generate_phase_judgment_with_keys` does. `generate_key_moments` in the
+# report module is the room's half of the key-moment notes: it sends the frozen
+# request over those keys and logs a failure, so `None` looks the same from
+# outside as a call that failed. What it decides is tested without a key: which
+# moments are picked and what the prompt holds (`key_moments_request`), which
+# notes are kept (`KeyMomentsRequest::apply`), and where they land
+# (`keep_key_moments`, `stamp_key_moments`).
+#
 # `play_tool_ack` is the room's half of the tool-round acknowledgement: it
 # queues the clip on the live `GeminiEventContext` and stamps the trace, so
 # `Ok(())` looks the same from outside as the work, for the reason
@@ -475,6 +485,8 @@ exclude_re = [
     "settle_phase_judge",
     "flush_framework_progress",
     "generate_phase_judgment_with_keys",
+    "generate_key_moments_with_keys",
+    "^src/livekit/report\\.rs:\\d+:\\d+: replace generate_key_moments ->",
     "play_tool_ack",
     "replace tool_ack_clip ->",
     "livekit/turn/latency\\.rs:.*replace log with \\(\\)$",
