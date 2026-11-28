@@ -971,6 +971,11 @@ fn static_problem_bank_and_judges_cover_each_problem() {
             "twelfth word is new where its letter repeats",
         ),
         (
+            "minimum-genetic-mutation",
+            "approved target without intermediate constructs",
+        ),
+        ("minimum-genetic-mutation", "three approved constructs"),
+        (
             "longest-palindromic-substring",
             "mirrored ends: s=\"abacdfgdcaba\"",
         ),

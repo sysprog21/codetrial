@@ -708,11 +708,16 @@ const assertSolves = (problem, solve, message) => {
   }
 };
 
-test("minimum-genetic-mutation cases reject revisiting constructs", async (t) => {
+test("minimum-genetic-mutation cases require shortest approved paths", async (t) => {
   const problem = "minimum-genetic-mutation";
   const label = "separate target and neighboring constructs";
   const oneEditApart = (left, right) =>
     [...left].filter((base, index) => base !== right[index]).length === 1;
+  const distanceOnly = (current, target, approved) => {
+    if (current === target) return 0;
+    if (!approved.includes(target)) return -1;
+    return [...current].filter((base, i) => base !== target[i]).length;
+  };
   const noVisited = (current, target, approved) => {
     if (current === target) return 0;
     if (!approved.includes(target)) return -1;
@@ -759,6 +764,19 @@ test("minimum-genetic-mutation cases reject revisiting constructs", async (t) =>
     }
     return -1;
   };
+  for (const caseLabel of [
+    "approved target without intermediate constructs",
+    "three approved constructs",
+  ]) {
+    await t.test(caseLabel, () => {
+      assertRejects(
+        problem,
+        caseLabel,
+        distanceOnly,
+        `"${caseLabel}" must reject counting only differing characters`,
+      );
+    });
+  }
   for (const [description, solve] of [
     ["BFS without visited tracking", noVisited],
     ["BFS that only skips the previous construct", parentOnly],

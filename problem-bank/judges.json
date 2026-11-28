@@ -11565,6 +11565,30 @@
           ]
         ],
         "expected": -1
+      },
+      {
+        "label": "approved target without intermediate constructs",
+        "input": [
+          "AACCGGTT",
+          "AAACGGTA",
+          [
+            "AAACGGTA"
+          ]
+        ],
+        "expected": -1
+      },
+      {
+        "label": "three approved constructs",
+        "input": [
+          "AAAAAAAA",
+          "CCAAAAAA",
+          [
+            "GAAAAAAA",
+            "GCAAAAAA",
+            "CCAAAAAA"
+          ]
+        ],
+        "expected": 3
       }
     ],
     "paramNames": [
