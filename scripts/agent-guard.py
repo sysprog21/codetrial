@@ -41,7 +41,7 @@ import sys
 
 # The verbs whose hooks --no-verify skips; only `commit` also has a short -n.
 NO_VERIFY_VERBS = {"commit", "push", "merge", "rebase", "cherry-pick", "am", "revert"}
-DESTINATION_LAST = {"cp", "install", "ln", "tee", "truncate", "dd"}
+DESTINATION_LAST = {"cp", "install", "ln", "truncate", "dd"}
 HOOKS_PATH = "points core.hooksPath away from this repository's hooks"
 ALIAS = "defines a git alias, which can hide the verb being run"
 HOOKS_CHANGE = "changes the installed git hooks or the script behind one"
@@ -377,8 +377,9 @@ def reason(command):
     if not tokens:
         return None
     program = tokens[0].lstrip("\\").rsplit("/", 1)[-1]
-    if redirects_into_hooks(command):
-        return HOOKS_CHANGE
+    redirected = redirects_into_hooks(command)
+    if redirected:
+        return redirected
     if redirects_from_credential(command) or reads_credential(program, tokens):
         return CREDENTIAL_READ
     for script in nested_scripts(program, tokens):
@@ -401,19 +402,21 @@ def reason(command):
     if program == "sed":
         # Reading a hook with sed is fine; only -i edits it.
         in_place = any(t.startswith(("-i", "--in-place")) for t in tokens[1:])
-        if in_place and any(HOOK_FILE.search(t) for t in tokens[1:]):
-            return HOOKS_CHANGE
-    if program == "dd" and any(
-        HOOK_FILE.search(t[3:]) for t in tokens[1:] if t.startswith("of=")
-    ):
-        return HOOKS_CHANGE
+        if in_place and write_reason(tokens[1:]):
+            return write_reason(tokens[1:])
+    if program == "dd":
+        written = write_reason(t[3:] for t in tokens[1:] if t.startswith("of="))
+        if written:
+            return written
     if program in WRITERS:
-        operands = [t for t in tokens[1:] if not t.startswith("-")]
+        operands = [
+            t for t in without_redirections(tokens[1:]) if not t.startswith("-")
+        ]
         # Copying, linking and truncating write the last operand; the rest
         # (rm, mv, chmod) touch every one.
         targets = operands[-1:] if program in DESTINATION_LAST else operands
-        if any(HOOK_FILE.search(t) for t in targets):
-            return HOOKS_CHANGE
+        if write_reason(targets):
+            return write_reason(targets)
     return None
 
 
@@ -529,9 +532,42 @@ def redirect_targets(command, operator):
         yield found.group(1) or found.group(2) or found.group(3) or ""
 
 
+# A redirection operator alone, with its target the next word: `<`, `2>`,
+# `>>`, `&>`, `<<<`. One written onto its target (`</tmp/x`) is one word.
+REDIRECTION = re.compile(r"\d*(?:<<<|<<-?|<>|>>|>\||&>>?|>&|<&|[<>])")
+REDIRECTION_WITH_TARGET = re.compile(r"\d*(?:<<<|<<-?|<>|>>|>\||&>>?|>&|<&|[<>])\S")
+
+
+def without_redirections(tokens):
+    """A command's words without its redirections, which name the files the
+    shell opens, not the operands the command acts on."""
+    kept, skip = [], False
+    for token in tokens:
+        if skip:
+            skip = False
+        elif REDIRECTION.fullmatch(token):
+            skip = True
+        elif not REDIRECTION_WITH_TARGET.match(token):
+            kept.append(token)
+    return kept
+
+
+def write_reason(targets):
+    """Why writing any of these paths is refused, or None: a hook or the script
+    behind one changes what checks a commit, and a git config file can repoint
+    core.hooksPath as `git config` would."""
+    for target in targets:
+        if HOOK_FILE.search(target):
+            return HOOKS_CHANGE
+        if GIT_CONFIG.search(target):
+            return HOOKS_PATH
+    return None
+
+
 def redirects_into_hooks(command):
-    """`> path` or `>> path` where the path is a hook or the script behind one."""
-    return any(HOOK_FILE.search(t) for t in redirect_targets(command, ">"))
+    """Why a `> path` or `>> path` is refused: the path is a hook, the script
+    behind one, or a git config file. None otherwise."""
+    return write_reason(redirect_targets(command, ">"))
 
 
 def redirects_from_credential(command):
@@ -642,7 +678,7 @@ def glob_reaches_credentials(glob, search_root):
     if not isinstance(glob, str) or not glob:
         return False
     patterns = [p for p in braces(glob.strip()) if p and not p.startswith("!")]
-    if any(p.rstrip("/").rsplit("/", 1)[-1] in ACCOUNT_DATABASES for p in patterns):
+    if any(names_a_database(p.rstrip("/").rsplit("/", 1)[-1]) for p in patterns):
         return True
     names = credential_names()
     databases = database_paths()
@@ -664,6 +700,17 @@ def glob_reaches_credentials(glob, search_root):
             if parts is not None and any(matches_grep_glob(parts, p) for p in patterns):
                 return True
     return False
+
+
+def names_a_database(piece):
+    """Whether the last piece of a glob reaches the account database by its
+    name wherever it is kept (`codetrial.db`, `*.db`, `codetrial.*`). A piece
+    of wildcards alone (`*`) reaches every file, so it is not taken to mean
+    the database, or every content search would be refused."""
+    if not re.search(r"[^*?\[\]]", piece):
+        return False
+    pattern = as_fnmatch(piece)
+    return any(fnmatch.fnmatchcase(name, pattern) for name in ACCOUNT_DATABASES)
 
 
 def parts_below(path, base):

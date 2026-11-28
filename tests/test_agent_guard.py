@@ -93,6 +93,15 @@ BLOCKED = [
     "echo exit 0 > .git/hooks/pre-push",
     "make uninstall-hooks && rm -rf .git/hooks",
     "sed -i 's/exit 1/exit 0/' scripts/git-pre-push.sh",
+    # A git config file can repoint core.hooksPath as `git config` would.
+    "printf '[core]\\n\\thooksPath = /dev/null\\n' >> .git/config",
+    "cp /tmp/x .git/config",
+    "tee .git/config.worktree < /tmp/x",
+    "sed -i 's/a/b/' .git/config",
+    "dd if=/tmp/x of=.git/worktrees/w/config.worktree",
+    # tee writes every file it names, and an input redirection is no operand.
+    "tee .git/hooks/pre-push < /tmp/x",
+    "tee .git/hooks/pre-push /tmp/copy",
 ]
 
 BLOCKED += [
@@ -437,6 +446,11 @@ class FileToolPathTests(unittest.TestCase):
         for path, glob, expected in (
             (".", "**/codetrial.db", 2),
             ("data", "codetrial.db-wal", 2),
+            ("data", "*.db", 2),
+            (".", "**/*.db-shm", 2),
+            ("data", "codetrial.*", 2),
+            # A glob of wildcards alone reaches every file, not the database.
+            ("data", "*", 0),
             (".", "accounts/*.sqlite", 2),
             ("accounts", "*.sqlite-shm", 2),
             ("data", "*.md", 0),
