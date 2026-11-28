@@ -233,10 +233,14 @@ strip = "symbols"
 opt-level = 2
 debug-assertions = false
 overflow-checks = false
+# Reduce dependency build output on disk while retaining file and line
+# information in backtraces. Workspace packages keep full debug information.
+# This also adds line tables to dependency build scripts and proc macros,
+# which normally build without debug information.
+debug = "line-tables-only"
 
-# `cargo test` builds under the test profile, which does not inherit the package
-# override above, so the same line is needed here or the suite measures an
-# unoptimized codec that no deployment runs.
+# The test profile inherits the dev package override, including its debug
+# level. Repeat the codec settings here so they are visible in both profiles.
 [profile.test.package."*"]
 opt-level = 2
 debug-assertions = false

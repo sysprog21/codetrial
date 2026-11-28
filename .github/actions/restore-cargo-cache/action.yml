@@ -23,6 +23,10 @@ description: Restore the build tree the check workflow's Rust lane saves.
 # The restore key lets a lockfile bump start from the previous tree instead of
 # from nothing. The compilers and flags are in both, so changing one does not
 # inherit objects that would all be rebuilt anyway.
+#
+# Cargo.toml profile settings are not hashed. If a profile change affects
+# how dependencies are built, bump the cargo-v2 prefix here and the
+# structure-v2 prefix in .github/workflows/structure.yml together.
 outputs:
   key:
     description: The exact key, for the step that saves the tree.
@@ -53,7 +57,7 @@ runs:
         build=$({ rustc -V; echo "$cxx"; env | grep -E \
           '^(RUSTFLAGS|RUSTDOCFLAGS|CARGO_PROFILE_[A-Z0-9_]+|CARGO_BUILD_[A-Z0-9_]+|CARGO_INCREMENTAL|CC|CXX|CFLAGS|CXXFLAGS)=' \
           | sort; } | sha256sum | cut -c1-12)
-        prefix="cargo-$RUNNER_OS-$build-"
+        prefix="cargo-v2-$RUNNER_OS-$build-"
         echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
         echo "key=$prefix$INPUTS" >> "$GITHUB_OUTPUT"
     - id: restore

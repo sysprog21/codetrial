@@ -349,9 +349,47 @@ why CI caches `target` keyed on the lockfile and links with mold, and it is why
 a local run that suddenly takes twenty minutes has usually just had its cache
 invalidated rather than got slower.
 
-Trimming debug info, which is what buys CI 40% per relink, was measured here
-and buys nothing: 7.5s against 8.1s on macOS, where the system linker rather
-than mold does the work. It stays a CI setting for that reason.
+CI uses `CARGO_PROFILE_DEV_DEBUG` and `CARGO_PROFILE_TEST_DEBUG` to keep
+only line tables across the entire dev and test profiles. In CI on
+Linux with mold, relinking the test suite after a one-file edit took
+16.6s with full debug information and 9.9s with line tables only, about
+40% less time. An earlier macOS comparison with the system linker took
+7.5s with line tables only and 8.1s with full debug information, a
+smaller difference. The local override below reduces disk usage.
+
+The dev profile's `package."*"` override sets
+`debug = "line-tables-only"`, and the test profile inherits it.
+Dependencies retain file and line information for backtraces, and
+workspace packages keep full debug information. The vendored path
+dependencies `livekit-net` and `tokio-tungstenite` are outside the
+workspace and also use line tables. In the Linux measurement from
+issue #755, a clean
+`cargo test --no-run --all-targets` used 8.0 GB with line tables only,
+down from 9.9 GB with full debug information. Its `web` test executable
+shrank from 404 MB to 270 MB.
+
+For a like-for-like comparison, both Linux and Apple Silicon built
+only the `web` integration test with
+`cargo test --locked --no-run -p codetrial --test web`, using a clean
+target directory for each configuration. On Linux, line tables reduced
+the target directory by 439.3 MiB (9.66%) and the `web` test executable
+by 128.1 MiB (33.29%). On Apple Silicon, the target directory shrank by
+49.3 MiB (1.06%) and the executable by 380,400 bytes (0.52%). With
+Cargo's default `split-debuginfo = "unpacked"` on macOS, DWARF stays in
+object files, so the target directory captures savings that the
+executable size does not. Windows MSVC builds were not measured.
+
+Line tables retain source file and line information for backtraces, but
+debuggers lack type and local variable information when stepping into
+dependencies. To restore full debug information for Tokio in the test
+profile, run:
+
+```sh
+cargo test --config 'profile.test.package.tokio.debug=2' --target-dir target/full-debug
+```
+
+For `cargo build` or `make web`, set `profile.dev.package.tokio.debug=2`
+in Cargo configuration and use a separate target directory.
 
 ## Environment check
 
