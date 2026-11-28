@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::Router;
 use axum::extract::connect_info::IntoMakeServiceWithConnectInfo;
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use ring::rand::SecureRandom;
@@ -984,16 +984,22 @@ pub(crate) fn oauth_not_configured_response() -> Response {
     )
 }
 
+/// The wait a refusal advertises: the window every `TokenRateLimit` counts in.
+pub(crate) fn retry_after() -> HeaderValue {
+    HeaderValue::from(limits::TOKEN_RATE_WINDOW.as_secs())
+}
+
 pub(crate) fn rate_limited_response(message: &str) -> Response {
-    (
+    let mut response = (
         StatusCode::TOO_MANY_REQUESTS,
-        [
-            (header::CONTENT_TYPE, "application/json"),
-            (header::RETRY_AFTER, "60"),
-        ],
+        [(header::CONTENT_TYPE, "application/json")],
         json!({ "error": message }).to_string(),
     )
-        .into_response()
+        .into_response();
+    response
+        .headers_mut()
+        .insert(header::RETRY_AFTER, retry_after());
+    response
 }
 
 pub(crate) fn query_pairs(query: &str) -> HashMap<String, String> {

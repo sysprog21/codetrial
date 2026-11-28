@@ -108,11 +108,22 @@ Give the app exactly one callback URL. The server does not name one when it
 sends people to GitHub, so GitHub returns every sign-in to the first URL
 registered. The state cookie belongs to the host the sign-in started at, not
 to its port, so a sign-in started at another host, such as `localhost` against
-a registered `127.0.0.1`, or a tunnel against loopback, comes back without it
-and fails with `Login state is missing or expired.`, or with
-`Login state did not match.` when an earlier attempt left a cookie at the
-registered host. A server reached at two hosts signs people in only at the one
-its app names. Sign-in at both takes one OAuth App per host and a server for
+a registered `127.0.0.1`, or a tunnel against loopback, comes back without it.
+With account services and GitHub OAuth configured, every callback failure
+(cancellation, a missing, expired or mismatched state, a failed GitHub
+request, a session that could not be created) shows a `GitHub sign-in failed`
+page whose link starts a fresh authorization from the callback address. The
+login rate limit is checked before the configuration, so a limited callback
+gets that page as a 429 even without them; every other failure without them
+still answers with the JSON error.
+
+A signed return cookie, kept for an hour (`Max-Age=3600`), lets the retry
+link carry the Peer Lobby or a valid task destination. It belongs to the host
+the sign-in started at, like the state cookie, so a retry after a host
+mismatch lands on `/`.
+
+A server reached at two hosts signs people in only at the one its app
+names. Sign-in at both takes one OAuth App per host and a server for
 each, with that app's client ID and secret in its own config. With
 `NODE_ENV=production` the server marks its cookies `Secure`, so the origin
 and the callback URL have to be `https://`.
