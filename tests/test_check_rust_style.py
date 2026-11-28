@@ -182,6 +182,23 @@ class RustStyle(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(self.findings("src/lib.rs", text), [])
 
+    def test_every_spelling_of_a_dropped_error_is_found(self):
+        for text in (
+            "fn f(r: R) { match r { Ok(v) => v, Err(..) => {} } }",
+            "fn f(r: R) { if let Result::Err(e) = r {} }",
+            "fn f(r: R) { if let std::result::Result::Err(_) = r {} }",
+            "fn f(r: R) { if let Err(_) | Ok(_) = r {} }",
+            "fn f(r: R) { if let Err(E::A) | Err(E::B { .. }) = r {} }",
+        ):
+            with self.subTest(text=text):
+                self.assertFires("swallow", "src/lib.rs", text)
+        for text in (
+            "fn f(r: R) { if let Result::Err(e) = r { report(e); } }",
+            "fn f(r: R) { if let Err(_) | Ok(_) = r { tally(); } }",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self.findings("src/lib.rs", text), [])
+
     def test_if_let_checks_the_body_after_the_entire_operand(self):
         for operand in (
             "run(|| {})",

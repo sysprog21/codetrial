@@ -163,8 +163,11 @@ ATTRIBUTE_NAME = re.compile(r"\s*(?:r#)?(\w+)")
 OPEN_PAREN = re.compile(r"\s*\(")
 BARE_IGNORE = re.compile(r'\s*(?:\]|[,)]|=\s*"")')
 EMPTY_EXPECT = re.compile(r"\.\s*(?:r#)?expect\s*\(\s*\"\"\s*,?\s*\)")
-EMPTY_ERR = re.compile(r"\bErr\s*\(\s*_\w*\s*\)\s*=>\s*(?:\{\s*\}|\(\s*\))")
-IF_LET_ERR = re.compile(r"\bif\s+let\s+Err\s*\(")
+# `Err(_)`, `Err(_e)` and `Err(..)` drop the error; `Result::Err` is `Err`.
+EMPTY_ERR = re.compile(r"\bErr\s*\(\s*(?:_\w*|\.\.)\s*\)\s*=>\s*(?:\{\s*\}|\(\s*\))")
+IF_LET_ERR = re.compile(r"\bif\s+let\s+(?:(?:r#)?\w+\s*::\s*)*Err\s*\(")
+# One more alternative of an or-pattern, up to any group that follows its path.
+OR_ALTERNATIVE = re.compile(r"\s*\|\s*(?:(?:r#)?\w+\s*(?:::\s*(?:r#)?\w+\s*)*)?")
 # A higher-ranked lifetime binder in a type argument has no loop body.
 RHS_TOKEN = re.compile(r"for\s*<(?=\s*')|(?:r#)?\w+|\S")
 # A brace in operand position opens a block expression or a macro argument.
@@ -309,6 +312,19 @@ def if_let_body(code, start):
     return None
 
 
+def pattern_end(code, position):
+    """Where the pattern starting with `Err(..)` ends, past any `| Ok(_)` or
+    other or-pattern alternatives after it; None for a group left open."""
+    while alternative := OR_ALTERNATIVE.match(code, position):
+        position = alternative.end()
+        if position < len(code) and code[position] in "([{":
+            ranges = list(arguments(code, position + 1))
+            if not ranges or code[ranges[-1][1]] not in ")]}":
+                return None
+            position = ranges[-1][1] + 1
+    return position
+
+
 def empty_err_ranges(code):
     for match in EMPTY_ERR.finditer(code):
         yield match.start(), match.start(), match.end()
@@ -318,7 +334,8 @@ def empty_err_ranges(code):
         ranges = list(arguments(code, opening.end()))
         if not ranges or code[ranges[-1][1]] != ")":
             continue
-        if assignment := ASSIGN.match(code, ranges[-1][1] + 1):
+        end = pattern_end(code, ranges[-1][1] + 1)
+        if end is not None and (assignment := ASSIGN.match(code, end)):
             body = if_let_body(code, assignment.end())
             if body is not None and (empty := EMPTY_BLOCK.match(code, body)):
                 yield opening.start(), body, empty.end()
