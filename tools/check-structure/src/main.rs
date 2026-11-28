@@ -14,7 +14,7 @@ mod source;
 mod workspace;
 
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
@@ -257,9 +257,17 @@ fn run(options: Options) -> Result<bool, Error> {
 
     // A key is a directory (`src/web/`) or starts with the crate it is in; a
     // list naming none of this workspace's is another workspace's, and judging
-    // it here would call every entry fixed.
+    // it here would call every entry fixed. A directory key names one inside
+    // the workspace: `../` or an absolute path exists from anywhere and says
+    // nothing about which workspace this is.
     let knows = |name: &str| match name.strip_suffix('/') {
-        Some(directory) => workspace.root.join(directory).is_dir(),
+        Some(directory) => {
+            let directory = Path::new(directory);
+            directory
+                .components()
+                .all(|part| matches!(part, Component::Normal(_)))
+                && workspace.root.join(directory).is_dir()
+        }
         None => lint::resolve_node(&model, name).is_some(),
     };
 

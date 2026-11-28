@@ -499,6 +499,14 @@ fn a_list_of_another_workspace_is_refused_not_emptied() {
         );
         assert_eq!(std::fs::read_to_string(allow).unwrap(), foreign);
     }
+
+    // A directory outside the workspace exists from anywhere, so it does not
+    // make a list of directories alone this workspace's.
+    let outside = "wide-directory ../ # another workspace's\n";
+    std::fs::write(allow, outside).unwrap();
+    let refused = run(&workspace, &["--update-allow", allow]);
+    assert_eq!(refused.code, Some(2), "{}", refused.stderr);
+    assert_eq!(std::fs::read_to_string(allow).unwrap(), outside);
 }
 
 #[test]
