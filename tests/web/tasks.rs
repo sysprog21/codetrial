@@ -929,6 +929,53 @@ async fn a_device_sign_in_waits_while_pending_and_signs_in_once_approved() {
     remove_database(db).await;
 }
 
+#[tokio::test]
+async fn a_device_sign_in_reports_a_failed_profile_request() {
+    let (github, github_server) =
+        spawn_device_github(vec![("device-1", json!({"access_token": "invalid-token"}))]).await;
+
+    let (mut config, _, db) = signed_in_web_config("task-device-profile-failure");
+    config.github_client_id = Some("public-client-id".to_owned());
+    config.github_oauth_base_url = Some(github.clone());
+    config.github_api_base_url = Some(github);
+    config.tasks = Some(TaskService::new());
+
+    let (url, server) = spawn_web_server(config).await;
+    let client = http_client();
+
+    let start = client
+        .post(format!("{url}/api/github/device"))
+        .header("x-codetrial-task-request", "1")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(start.status(), 200);
+
+    let device = start.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+
+    let response = client
+        .post(format!("{url}/api/github/device/poll"))
+        .header("x-codetrial-task-request", "1")
+        .header("Cookie", device)
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), 502);
+    let body = response.json::<Value>().await.unwrap();
+    assert_eq!(body["error"], "GitHub profile request failed.");
+
+    server.shutdown().await;
+    github_server.shutdown().await;
+    remove_database(db).await;
+}
+
 /// Only "not signed in" becomes the task error that offers a sign-in. A
 /// session that cannot be read is a server fault, and telling the learner to
 /// sign in again would send them round a loop that cannot end.
