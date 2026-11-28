@@ -147,10 +147,14 @@ fn a_model_is_only_one_its_task_built() {
     repo.write("build/sw/mycpu/rv32im_zicsr/fib.elf", "");
     let built = bug_tools(&repo).make;
     let make = repo.path().join("build/make-and-stray");
+
+    // The models this build made are dated in the past so the decoy, made after
+    // them, is the newest: a regression that picks by `mtime` alone takes it.
+    // `-t` is the date form BSD and GNU `touch` both accept.
     std::fs::write(
         &make,
         format!(
-            "#!/bin/sh\n'{built}' \"$@\" || exit\nmkdir -p build/t9-stale\nprintf '#!/bin/sh\\nexit 7\\n' > build/t9-stale/Vsim\nchmod +x build/t9-stale/Vsim\ntouch -d tomorrow build/t9-stale/Vsim\n"
+            "#!/bin/sh\n'{built}' \"$@\" || exit\ntouch -t 200001010000 build/t4-forward*/Vsim || exit\nmkdir -p build/t9-stale\nprintf '#!/bin/sh\\nexit 7\\n' > build/t9-stale/Vsim\nchmod +x build/t9-stale/Vsim\n"
         ),
     )
     .unwrap();
