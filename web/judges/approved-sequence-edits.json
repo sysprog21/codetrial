@@ -57,6 +57,20 @@
         []
       ],
       "expected": 0
+    },
+    {
+      "label": "separate target and neighboring constructs",
+      "input": [
+        "AAAAAAAA",
+        "TTTTTTTT",
+        [
+          "CAAAAAAA",
+          "GAAAAAAA",
+          "TAAAAAAA",
+          "TTTTTTTT"
+        ]
+      ],
+      "expected": -1
     }
   ],
   "paramNames": [
