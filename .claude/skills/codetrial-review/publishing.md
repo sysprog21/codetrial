@@ -250,7 +250,7 @@ store from the corrected release; an attestation does not retract old bytes.
 
 ```sh
 python3.12 scripts/run-python-tests.py tests/test_review_memory_publish.py
-python3.12 scripts/run-python-tests.py tests/test_review_memory.py
+python3.12 scripts/run-python-tests.py --processes tests/test_review_memory.py
 python3.12 scripts/check-skill-refs.py
 ```
 
