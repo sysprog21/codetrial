@@ -1347,7 +1347,13 @@ class ReferenceTests(unittest.TestCase):
             "happy-number",
             "minimum-size-subarray-sum",
         }
-        self.assertEqual(set(), expected - found, "references missing from the bank")
+        # A reference this list does not name would lose its check the same
+        # way once deleted, so a new one has to be added here too.
+        self.assertEqual(
+            expected,
+            found,
+            "the bank and this list differ: pin a new reference's id here",
+        )
         GEN.check_references(GEN.read_json(GEN.JUDGE_SOURCE), directory)
 
 
