@@ -718,6 +718,40 @@ test("minimum-genetic-mutation cases require shortest approved paths", async (t)
     if (!approved.includes(target)) return -1;
     return [...current].filter((base, i) => base !== target[i]).length;
   };
+  const firstPath = (current, target, approved) => {
+    const remaining = new Set(approved);
+    remaining.delete(current);
+    const visit = (gene) => {
+      if (gene === target) return 0;
+      const neighbors = approved.filter(
+        (next) => [...gene].filter((base, i) => base !== next[i]).length === 1,
+      );
+      for (const next of neighbors) {
+        if (!remaining.delete(next)) continue;
+        const steps = visit(next);
+        if (steps >= 0) return steps + 1;
+      }
+      return -1;
+    };
+    return visit(current);
+  };
+  const stepsPerPop = (current, target, approved) => {
+    const remaining = new Set(approved);
+    remaining.delete(current);
+    const queue = [current];
+    let steps = 0;
+    for (const gene of queue) {
+      if (gene === target) return steps;
+      steps += 1;
+      for (let i = 0; i < gene.length; i++) {
+        for (const base of "ACGT") {
+          const next = gene.slice(0, i) + base + gene.slice(i + 1);
+          if (remaining.delete(next)) queue.push(next);
+        }
+      }
+    }
+    return -1;
+  };
   const noVisited = (current, target, approved) => {
     if (current === target) return 0;
     if (!approved.includes(target)) return -1;
@@ -793,6 +827,17 @@ test("minimum-genetic-mutation cases require shortest approved paths", async (t)
         label,
         solve,
         `"${label}" must reject ${description}`,
+      );
+    });
+  }
+  const later = "shorter route through a later construct";
+  for (const wrong of [firstPath, stepsPerPop]) {
+    await t.test(`${later}: ${wrong.name}`, () => {
+      assertRejects(
+        problem,
+        later,
+        wrong,
+        `"${later}" must reject ${wrong.name}`,
       );
     });
   }

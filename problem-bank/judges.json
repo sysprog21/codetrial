@@ -11589,6 +11589,20 @@
           ]
         ],
         "expected": 3
+      },
+      {
+        "label": "shorter route through a later construct",
+        "input": [
+          "AAAAAAAA",
+          "CCAAAAAA",
+          [
+            "GAAAAAAA",
+            "GCAAAAAA",
+            "CCAAAAAA",
+            "CAAAAAAA"
+          ]
+        ],
+        "expected": 2
       }
     ],
     "paramNames": [
