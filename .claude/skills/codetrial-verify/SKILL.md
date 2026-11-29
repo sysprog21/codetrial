@@ -317,7 +317,8 @@ writing follows from what the test needs to see:
 Browser tests go in `tests/browser/*.test.js` under `node --test`, Python tests
 in `tests/test_*.py` under `scripts/run-python-tests.py`, which runs a file's
 cases across a thread pool; a suite added there must keep every case owning its
-own sandbox, or it races. The compatibility promise is the versioned contract
+own sandbox, or it races. One whose cases patch a shared module (`subprocess`,
+a module global) runs with `--processes`, each case in a worker process. The compatibility promise is the versioned contract
 in `docs/interview-contract-versions.md`; the prompt and report goldens in
 `tests/golden/` are how a change to it gets noticed, so a diff there claims the
 output changed on purpose, comes with that version bump, and is explained in

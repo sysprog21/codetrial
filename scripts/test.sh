@@ -731,6 +731,7 @@ gate added-lines-tests unittest_gate "$ROOT/tests/test_check_added_lines.py"
 gate json-tests unittest_gate "$ROOT/tests/test_check_json.py"
 gate ceiling-hotspots-tests unittest_gate "$ROOT/tests/test_ceiling_hotspots.py"
 gate test-gate-tests unittest_gate "$ROOT/tests/test_test_gate.py"
+gate run-python-tests-tests unittest_gate "$ROOT/tests/test_run_python_tests.py"
 gate env-check-tests unittest_gate "$ROOT/tests/test_env_check.py"
 gate gate-receipt-tests unittest_gate "$ROOT/tests/test_gate_receipt.py"
 gate gate-note-tests unittest_gate "$ROOT/tests/test_gate_note.py"
@@ -759,19 +760,21 @@ gate skill-scripts-tests unittest_gate "$ROOT/tests/test_skill_scripts.py"
 gate review-ledger-tests unittest_gate "$ROOT/tests/test_review_ledger.py"
 
 # These cases patch the shared subprocess module, including authentication
-# errors.
-gate review-memory-tests unittest_gate --jobs 1 "$ROOT/tests/test_review_memory.py"
+# errors, so each runs in a worker process of its own.
+gate review-memory-tests unittest_gate --processes "$ROOT/tests/test_review_memory.py"
 gate review-memory-publisher-tests unittest_gate "$ROOT/tests/test_review_memory_publish.py"
 gate review-memory-benchmark-tests unittest_gate "$ROOT/tests/test_review_memory_benchmark.py"
 gate review-memory-evaluation-tests unittest_gate "$ROOT/tests/test_review_memory_evaluation.py"
 gate review-memory-retrieval-tests unittest_gate "$ROOT/tests/test_review_memory_retrieval.py"
 gate review-memory-experience-tests unittest_gate "$ROOT/tests/test_review_memory_experience.py"
-# Lifecycle and workbench cases patch globals; run each suite serially.
-gate review-lifecycle-tests unittest_gate --jobs 1 "$ROOT/tests/test_review_lifecycle.py"
-gate review-workbench-tests unittest_gate --jobs 1 "$ROOT/tests/test_review_workbench.py"
-gate review-explainer-tests unittest_gate --jobs 1 "$ROOT/tests/test_review_explainer.py"
-gate review-intentdebt-tests unittest_gate --jobs 1 "$ROOT/tests/test_review_intentdebt.py"
-gate review-worker-tests unittest_gate --jobs 1 "$ROOT/tests/test_review_worker.py"
+
+# Lifecycle and workbench cases patch globals, so each runs in a worker process
+# of its own.
+gate review-lifecycle-tests unittest_gate --processes "$ROOT/tests/test_review_lifecycle.py"
+gate review-workbench-tests unittest_gate --processes "$ROOT/tests/test_review_workbench.py"
+gate review-explainer-tests unittest_gate --processes "$ROOT/tests/test_review_explainer.py"
+gate review-intentdebt-tests unittest_gate --processes "$ROOT/tests/test_review_intentdebt.py"
+gate review-worker-tests unittest_gate --processes "$ROOT/tests/test_review_worker.py"
 gate interactive-review-hook-tests unittest_gate "$ROOT/tests/test_interactive_review_hook.py"
 gate hashchain-tests unittest_gate "$ROOT/tests/test_hashchain.py"
 gate agent-guard-tests unittest_gate "$ROOT/tests/test_agent_guard.py"
