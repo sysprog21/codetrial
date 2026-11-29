@@ -36,7 +36,13 @@ after(async () => {
   await new Promise((closed) => (server ? server.close(closed) : closed()));
 });
 
-async function openInterview(width, height, query = "", drawing = false) {
+async function openInterview(
+  width,
+  height,
+  query = "",
+  drawing = false,
+  page = null,
+) {
   let unlocked;
   if (drawing) {
     const source = read("web/interview.js");
@@ -50,7 +56,7 @@ async function openInterview(width, height, query = "", drawing = false) {
       "the example board's lock moved; update openInterview's pattern",
     );
   }
-  const page = await browser.newPage({ viewport: { width, height } });
+  page ??= await browser.newPage({ viewport: { width, height } });
   if (drawing)
     await page.route("**/interview.js", (route) =>
       route.fulfill({
@@ -1345,7 +1351,21 @@ test("Move stage switches sides without moving the editor", async (t) => {
     [1366, 900, false, "Verdana, sans-serif"],
   ]) {
     const at = JSON.stringify({ width, height, wrap, fontFamily });
-    const page = await openInterview(width, height);
+    const page = await browser.newPage({ viewport: { width, height } });
+    // A model that is ready at once and draws nothing. The real one, under
+    // software WebGL, could fail or be retired as too slow between the wait
+    // for Hide avatar and the click on it, taking the button away; neither is
+    // what this layout test is about. Ready rather than loading forever, so
+    // the load timeout in web/avatar/avatar.js never runs against it.
+    await page.route("**/avatar/model.js", (route) =>
+      route.fulfill({
+        contentType: "text/javascript",
+        body: `export async function loadAvatarModel() {
+          return { apply() {}, dispose() {} };
+        }`,
+      }),
+    );
+    await openInterview(width, height, "", false, page);
     try {
       await closeSetupCheck(page);
       await page.evaluate((fontFamily) => {
@@ -1480,8 +1500,7 @@ test("Move stage switches sides without moving the editor", async (t) => {
       );
       // Only a phone's card across the editor adds room past the page's end.
       assert.equal(before.pagePadding, "0px", at);
-      // Where the stage sits, not how tall it is: without WebGL the avatar can
-      // retire partway through, and the stage shrinks by its box.
+      // Where the stage sits, not how tall it is.
       const place = async () => {
         const { x, y, width } = await stage.boundingBox();
         return { x, y, width };
