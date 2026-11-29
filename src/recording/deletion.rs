@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use crate::accounts::{Accounts, blocking};
 
-use super::store::{Handle, clear_handle, delivery_handles};
+use super::store::{DeliveryHandles, Handle, clear_handle, delivery_handles};
 use super::{
     Clock, DeliveryProvider, Failure, Recorder, Recording, RecordingState, audit, gcs_object_path,
     transition,
@@ -54,7 +54,13 @@ pub async fn delete_recording(
         let id = recording.id.clone();
         blocking(move || delivery_handles(&accounts, &id)).await
     };
-    let Ok((drive_file_id, drive_permission_id, gcs_object)) = stored else {
+    let Ok(DeliveryHandles {
+        drive_file_id,
+        drive_permission_id,
+        gcs_object,
+        ..
+    }) = stored
+    else {
         return Err("could not read the delivery handles".to_string());
     };
 

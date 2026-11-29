@@ -480,15 +480,29 @@ pub fn prune_webhook_events(accounts: &Accounts, before: i64) -> rusqlite::Resul
     })
 }
 
+pub(super) struct DeliveryHandles {
+    pub(super) drive_file_id: Option<String>,
+    pub(super) drive_permission_id: Option<String>,
+    pub(super) gcs_object: Option<String>,
+    pub(super) drive_permission_expires_at: Option<i64>,
+}
+
 pub(super) fn delivery_handles(
     accounts: &Accounts,
     recording_id: &str,
-) -> rusqlite::Result<(Option<String>, Option<String>, Option<String>)> {
+) -> rusqlite::Result<DeliveryHandles> {
     accounts.with(|connection| {
         connection.query_row(
-            "SELECT drive_file_id, drive_permission_id, gcs_object FROM recordings WHERE id = ?1",
+            "SELECT drive_file_id, drive_permission_id, gcs_object, drive_permission_expires_at FROM recordings WHERE id = ?1",
             [recording_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| {
+                Ok(DeliveryHandles {
+                    drive_file_id: row.get(0)?,
+                    drive_permission_id: row.get(1)?,
+                    gcs_object: row.get(2)?,
+                    drive_permission_expires_at: row.get(3)?,
+                })
+            },
         )
     })
 }
