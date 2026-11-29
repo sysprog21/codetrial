@@ -90,6 +90,11 @@ has several, and otherwise returns what the judge expects: the one answer, or
 the problem's own result for none, such as `-1`. A case with two answers then
 fails the check with `case N raises` instead of failing a correct candidate.
 
+The check runs only the files it finds, so a deleted reference would drop its
+judge's check without a word. `test_every_reference_in_the_bank_passes` in
+`tests/test_gen_problems.py` names every reference: add the judge id there
+with the file, or the test fails with `the bank and this list differ`.
+
 ## Validation messages
 
 The generator stops at the first broken contract. These messages identify the
