@@ -728,6 +728,21 @@ test("minimum-genetic-mutation cases reject revisiting constructs", async (t) =>
     }
     return -1;
   };
+  const parentOnly = (current, target, approved) => {
+    if (current === target) return 0;
+    if (!approved.includes(target)) return -1;
+    const queue = [[current, 0, null]];
+    for (let head = 0; head < queue.length; head++) {
+      if (head === 10000) return null;
+      const [gene, steps, prev] = queue[head];
+      if (gene === target) return steps;
+      for (const next of approved) {
+        if (next !== prev && oneEditApart(gene, next))
+          queue.push([next, steps + 1, gene]);
+      }
+    }
+    return -1;
+  };
   const shortestPath = (current, target, approved) => {
     const remaining = new Set(approved);
     remaining.delete(current);
@@ -744,20 +759,25 @@ test("minimum-genetic-mutation cases reject revisiting constructs", async (t) =>
     }
     return -1;
   };
-  await t.test(label, () => {
-    const row = pinnedCase(problem, label);
-    assert.equal(
-      noVisited(...structuredClone(row.input)),
-      null,
-      `"${label}" must make BFS without visited tracking reach the step limit`,
-    );
-    assertRejects(
-      problem,
-      label,
-      noVisited,
-      `"${label}" must reject BFS without visited tracking`,
-    );
-  });
+  for (const [description, solve] of [
+    ["BFS without visited tracking", noVisited],
+    ["BFS that only skips the previous construct", parentOnly],
+  ]) {
+    await t.test(description, () => {
+      const row = pinnedCase(problem, label);
+      assert.equal(
+        solve(...structuredClone(row.input)),
+        null,
+        `"${label}" must make ${description} reach the step limit`,
+      );
+      assertRejects(
+        problem,
+        label,
+        solve,
+        `"${label}" must reject ${description}`,
+      );
+    });
+  }
   assertSolves(
     problem,
     shortestPath,
