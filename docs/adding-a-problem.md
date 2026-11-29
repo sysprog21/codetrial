@@ -82,12 +82,17 @@ reference to change that argument in place and return how many leading items
 to keep, then compares that prefix. Nothing in that folder is served.
 
 Only an `exact` function judge over plain values can have one so far; the
-other checkers, linked lists, trees and class judges come later. Write
-the plainest correct solution rather than a fast one: it is read to settle
-whether a case is wrong. When the problem allows more than one right answer,
-as `find-peak-element` and `gas-station` do, the reference raises when a case
-has several, and otherwise returns what the judge expects: the one answer, or
-the problem's own result for none, such as `-1`. A case with two answers then
+other checkers, linked lists, trees and class judges come later. Write the
+plainest correct solution rather than a fast one: it is read to settle whether
+a case is wrong. It should still finish quickly at the bounds the problem
+states, since a case at those bounds may be added later. A reference also
+raises on an input outside the problem's constraints that a correct candidate
+may rely on, such as an unsorted array under a binary search or a value past
+32 bits that a C or Java candidate cannot hold, since such a case can fail a
+correct candidate. When the problem allows more than one right answer, as
+`find-peak-element` and `gas-station` do, the reference raises when a case has
+several, and otherwise returns what the judge expects: the one answer, or the
+problem's own result for none, such as `-1`. A case with two answers then
 fails the check with `case N raises` instead of failing a correct candidate.
 
 The check runs only the files it finds, so a deleted reference would drop its
