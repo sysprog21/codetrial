@@ -317,6 +317,8 @@ const JIM_AVATAR_PANEL_MIN_REM = 49;
 /// eats code rather than decorating it, whatever the sidebar does.
 const JIM_STAGE_NARROW_WINDOW = "(max-width: 1200px)";
 const JIM_DRAWING_DESKTOP_WINDOW = "(min-width: 1024px)";
+// The stylesheet's phone rule, which hides the compact card's stage controls.
+const JIM_STAGE_PHONE_WINDOW = "(max-width: 480px)";
 // Match styles.css: 1rem pane padding on each side, the 17.5rem drawing and
 // `.jim-stage`'s 1.5rem right offset, which the margin-right rule repeats.
 const JIM_DRAWING_RESERVED_REM = 21;
@@ -328,10 +330,8 @@ const JIM_SELF_VIEW_WIDTH_PX = 120;
 
 /// In px, between the editor toolbar's bottom and the top of Jim's stage.
 const JIM_STAGE_TOOLBAR_GAP_PX = 6;
-/// In px, between the end of the editor's text and the floating stage, so the
-/// last glyph never ends flush against it or a fraction under it.
-const JIM_STAGE_EDITOR_GAP_PX = 6;
-
+/// In px, between the last row the page scrolls into view and the card below.
+const JIM_STAGE_PAGE_GAP_PX = 6;
 // From /runtime-config.js, which is the only thing allowed to name what the
 // server does. A literal here would be a second answer to "does this server
 // record", and the wrong one would show a candidate no notice.
@@ -782,6 +782,7 @@ const nodes = {
   jimStage: document.querySelector("#jim-stage"),
   editorToolbar: document.querySelector(".editor-toolbar"),
   hideAvatar: document.querySelector("#hide-avatar"),
+  moveStage: document.querySelector("#move-stage"),
   jimAvatarStatus: document.querySelector("#jim-avatar-status"),
 };
 
@@ -5917,6 +5918,7 @@ function testDrawerBounds() {
 function compactJimStageBesideNarrowPanel(panel) {
   const narrowWindow = matchMedia(JIM_STAGE_NARROW_WINDOW);
   const desktopDrawing = matchMedia(JIM_DRAWING_DESKTOP_WINDOW);
+  const phoneWindow = matchMedia(JIM_STAGE_PHONE_WINDOW);
   const example = document.querySelector("#example-board");
   const fit = () => {
     const rem = Number.parseFloat(
@@ -5935,17 +5937,85 @@ function compactJimStageBesideNarrowPanel(panel) {
       panelWidth < JIM_AVATAR_PANEL_MIN_REM * rem ||
       example?.hasAttribute("data-expanded") === true;
     nodes.jimStage.classList.toggle("compact", compact);
-    // Hide avatar goes with the avatar, so focus left on it moves to the
-    // stage, as when an automatic turn-off hides the button.
-    if (compact && document.activeElement === nodes.hideAvatar)
+    keepDrawingClearOfLeftCard(example, rem);
+    // Hide avatar goes with the avatar, and a phone's card hides the whole
+    // controls row, so focus left on either moves to the stage, as when an
+    // automatic turn-off hides the button.
+    if (
+      compact &&
+      (document.activeElement === nodes.hideAvatar ||
+        (phoneWindow.matches &&
+          document.activeElement?.closest(".jim-stage-controls")))
+    )
       nodes.jimStage.focus({ preventScroll: true });
   };
   if (window.ResizeObserver) new window.ResizeObserver(fit).observe(panel);
   else window.addEventListener("resize", fit);
   narrowWindow.addEventListener("change", fit);
   desktopDrawing.addEventListener("change", fit);
+  phoneWindow.addEventListener("change", fit);
+  // Move stage is wired here, beside the fit it calls. One click listener
+  // switches the side, renames the button and refits, so the expanded drawing
+  // is always measured against the side the stage moved to.
+  const { moveStage } = nodes;
+  // Keep the typing position on pointer activation. Keyboard activation keeps
+  // focus on the button so the same key can move the stage back.
+  moveStage.addEventListener("mousedown", (event) => {
+    if (event.button === 0) event.preventDefault();
+  });
+  // The arrows are hidden from assistive technology, so the name says where
+  // the next press sends the stage.
+  const nameMoveStage = () => {
+    const side = nodes.jimStage.classList.contains("on-left")
+      ? "right"
+      : "left";
+    moveStage.setAttribute("aria-label", `Move stage to the ${side} edge`);
+  };
+  moveStage.addEventListener("click", () => {
+    nodes.jimStage.classList.toggle("on-left");
+    nameMoveStage();
+    fit();
+  });
+  // Chromium drops focus from the row it hides on a phone before the resize
+  // event and the media query's change, so the fit above only sees the body;
+  // hand focus to the stage here. WebKit fires no focusout and keeps focus on
+  // the hidden button, which the fit catches instead.
+  moveStage
+    .closest(".jim-stage-controls")
+    .addEventListener("focusout", (event) => {
+      if (!event.relatedTarget && event.target.getClientRects().length === 0)
+        nodes.jimStage.focus({ preventScroll: true });
+    });
+  nameMoveStage();
   fit();
   return fit;
+}
+
+/// The card's width is in px and the sidebar's in rem, so with a small root
+/// font and a narrow sidebar a card moved left reaches past the sidebar into
+/// an expanded drawing. The drawing then keeps a strip free on that side, as
+/// it does on the right, measured from where the card ends.
+function keepDrawingClearOfLeftCard(example, rem) {
+  const surface = example?.querySelector(".example-surface");
+  let reserve = 0;
+  if (
+    surface &&
+    example.hasAttribute("data-expanded") &&
+    matchMedia(JIM_DRAWING_DESKTOP_WINDOW).matches &&
+    nodes.jimStage.classList.contains("on-left")
+  ) {
+    const start =
+      surface.getBoundingClientRect().left -
+      Number.parseFloat(getComputedStyle(surface).marginLeft);
+    reserve = Math.max(
+      0,
+      Math.ceil(nodes.jimStage.getBoundingClientRect().right + rem - start),
+    );
+  }
+  document.documentElement.style.setProperty(
+    "--jim-drawing-left-reserve",
+    `${reserve}px`,
+  );
 }
 
 /// Keeps Jim's stage under the toolbar the page shows: the editor's, or the
@@ -5981,56 +6051,41 @@ function placeJimStageBelowToolbar(toolbar) {
       stage.top < 0 || stage.bottom > window.innerHeight,
     );
     // Measured again: becoming scrollable can move the stage.
-    reserveJimStageInEditor(nodes.jimStage.getBoundingClientRect());
+    reserveJimStageInPage(nodes.jimStage.getBoundingClientRect());
   };
   const observer = new window.ResizeObserver(place);
   observer.observe(toolbar);
   observer.observe(nodes.jimStage);
-  // The test drawer's splitter moves the editor's bottom under the card.
-  if (nodes.editorStack.isConnected) observer.observe(nodes.editorStack);
   window.addEventListener("resize", place);
   place();
 }
 
-/// Tells the editor how much of it Jim's stage covers, so the end of a long
-/// line and the caret never scroll under it. It reserves the cheaper side: the
-/// width beside the stage, or the bottom measured at rest like the toolbar,
-/// since scrolling only moves the editor up from under the fixed card. A card
-/// over half the editor's width never takes the width, so in the desktop shell
-/// it always takes the bottom. Where the page scrolls the editor, below that
-/// shell, as on a phone, it takes neither: the page gets room below its end
-/// instead, so it scrolls any row and the caret above it.
-function reserveJimStageInEditor(stage) {
+/// Gives the page room past its end where a card spans most of the editor and
+/// the page, not the editor, scrolls, as on a phone: the last rows and the
+/// caret typing there can then scroll above the card. The card takes the same
+/// width on either side, so the room does not depend on Move stage. In the
+/// desktop shell, one window tall from 1024px up, the editor's own panel
+/// scrolls, and the editor keeps its full width under the stage.
+function reserveJimStageInPage(stage) {
   const stack = nodes.editorStack;
-  if (!stack.isConnected) return;
-  const editor = stack.getBoundingClientRect();
-  const right =
-    stage.width > 0 && stage.left < editor.right
-      ? Math.ceil(editor.right - stage.left) + JIM_STAGE_EDITOR_GAP_PX
-      : 0;
-  const wide = right > editor.width / 2;
-  // The desktop shell is one window tall, so its panel, not the page, scrolls.
-  const pageRoom = wide && !matchMedia(JIM_DRAWING_DESKTOP_WINDOW).matches;
-  // A stage that scrolls with the page sits under the toolbar, not at the end.
-  const page =
-    pageRoom && !nodes.jimStage.classList.contains("scrollable")
-      ? Math.max(0, Math.ceil(window.innerHeight - stage.top)) +
-        JIM_STAGE_EDITOR_GAP_PX
-      : 0;
+  let room = 0;
+  if (
+    stack.isConnected &&
+    !matchMedia(JIM_DRAWING_DESKTOP_WINDOW).matches &&
+    // A stage that scrolls with the page sits under the toolbar, not at the end.
+    !nodes.jimStage.classList.contains("scrollable")
+  ) {
+    const editor = stack.getBoundingClientRect();
+    const across =
+      Math.min(stage.right, editor.right) - Math.max(stage.left, editor.left);
+    if (stage.width > 0 && across > editor.width / 2)
+      room =
+        Math.max(0, Math.ceil(window.innerHeight - stage.top)) +
+        JIM_STAGE_PAGE_GAP_PX;
+  }
   document.documentElement.style.setProperty(
     "--jim-stage-reserve-page",
-    `${page}px`,
-  );
-  const rest = window.scrollY + stack.closest(".editor-panel").scrollTop;
-  const below = Math.max(0, Math.ceil(editor.bottom + rest - stage.top));
-  const bottom = wide
-    ? !pageRoom
-    : below / editor.height < right / editor.width;
-  const side = bottom || wide ? 0 : right;
-  stack.style.setProperty("--jim-stage-reserve-right", `${side}px`);
-  stack.style.setProperty(
-    "--jim-stage-reserve-bottom",
-    `${bottom ? below : 0}px`,
+    `${room}px`,
   );
 }
 
