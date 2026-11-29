@@ -881,6 +881,10 @@ fn static_problem_bank_and_judges_cover_each_problem() {
         ("course-schedule-ii", "branching dependencies"),
         ("snakes-and-ladders", "unreachable trap"),
         ("minimum-genetic-mutation", "target not approved"),
+        (
+            "minimum-genetic-mutation",
+            "separate target and neighboring constructs",
+        ),
         ("word-ladder", "shorter route through decoy"),
         ("implement-trie-prefix-tree", "prefix is not word"),
         (

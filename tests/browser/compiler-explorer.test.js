@@ -708,6 +708,63 @@ const assertSolves = (problem, solve, message) => {
   }
 };
 
+test("minimum-genetic-mutation cases reject revisiting constructs", async (t) => {
+  const problem = "minimum-genetic-mutation";
+  const label = "separate target and neighboring constructs";
+  const oneEditApart = (left, right) =>
+    [...left].filter((base, index) => base !== right[index]).length === 1;
+  const noVisited = (current, target, approved) => {
+    if (current === target) return 0;
+    if (!approved.includes(target)) return -1;
+    const queue = [[current, 0]];
+    for (let head = 0; head < queue.length; head++) {
+      // Stop a cycling solution without returning a valid unreachable answer.
+      if (head === 10000) return null;
+      const [gene, steps] = queue[head];
+      if (gene === target) return steps;
+      for (const next of approved) {
+        if (oneEditApart(gene, next)) queue.push([next, steps + 1]);
+      }
+    }
+    return -1;
+  };
+  const shortestPath = (current, target, approved) => {
+    const remaining = new Set(approved);
+    remaining.delete(current);
+    const queue = [[current, 0]];
+    for (let head = 0; head < queue.length; head++) {
+      const [gene, steps] = queue[head];
+      if (gene === target) return steps;
+      for (const next of remaining) {
+        if (oneEditApart(gene, next)) {
+          remaining.delete(next);
+          queue.push([next, steps + 1]);
+        }
+      }
+    }
+    return -1;
+  };
+  await t.test(label, () => {
+    const row = pinnedCase(problem, label);
+    assert.equal(
+      noVisited(...structuredClone(row.input)),
+      null,
+      `"${label}" must make BFS without visited tracking reach the step limit`,
+    );
+    assertRejects(
+      problem,
+      label,
+      noVisited,
+      `"${label}" must reject BFS without visited tracking`,
+    );
+  });
+  assertSolves(
+    problem,
+    shortestPath,
+    (caseLabel) => `"${caseLabel}" must accept BFS with visited tracking`,
+  );
+});
+
 test("merge-sorted-array cases reject zero-as-padding shortcuts", async (t) => {
   function writeBack(nums1, values) {
     nums1.fill(0);
