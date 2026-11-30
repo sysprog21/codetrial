@@ -89,7 +89,11 @@ else
     fail 5 "neither timeout nor gtimeout is installed, so the fetch cannot be bounded"
 fi
 
-tmp=$(mktemp -d) || fail 5 "cannot create a scratch directory"
+# Named under TMPDIR: macOS mktemp, given no template, uses the per-user
+# temporary directory instead, and the scratch directory would land outside the
+# caller's.
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/codetrial-gate-note.XXXXXX") \
+    || fail 5 "cannot create a scratch directory"
 trap 'rm -rf "$tmp"' EXIT
 ulimit -f 131072 || fail 5 "cannot cap the size of a file the fetch writes"
 trap 'exit 5' HUP INT TERM
