@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -157,16 +158,33 @@ class HashchainTests(unittest.TestCase):
             )
         return self.git("commit-tree", tree, "-p", parent, data=text).stdout.strip()
 
-    def integration(self):
+    def integration(self, shared=None):
+        # With shared, both sides also edit that file at opposite ends, so the
+        # merge needs its contents and not only the trees.
+        if shared:
+            (self.repo / shared).write_text("".join(f"{n}\n" for n in range(10)))
+            self.git("add", shared)
+            self.commit("Add the shared fixture")
+
+        def edit(line, text):
+            lines = (self.repo / shared).read_text().splitlines(keepends=True)
+            lines[line] = text
+            (self.repo / shared).write_text("".join(lines))
+            self.git("add", shared)
+
         start = self.git("rev-parse", "HEAD").stdout.strip()
         self.git("checkout", "-qb", "topic")
         (self.repo / "topic.txt").write_text("topic\n")
         self.git("add", "topic.txt")
+        if shared:
+            edit(0, "topic\n")
         self.commit("Add the topic fixture")
         topic = self.git("rev-parse", "HEAD").stdout.strip()
         self.git("checkout", "-qb", "integration", start)
         (self.repo / "main.txt").write_text("main\n")
         self.git("add", "main.txt")
+        if shared:
+            edit(-1, "main\n")
         self.commit("Advance the main fixture")
         main = self.git("rev-parse", "HEAD").stdout.strip()
         tree = self.git("merge-tree", "--write-tree", main, topic).stdout.splitlines()[
@@ -313,9 +331,12 @@ class HashchainTests(unittest.TestCase):
             data="Resolve a conflict in integration\n",
         ).stdout.strip()
         object_count = self.git("count-objects", "-v").stdout
-        self.assertNotEqual(
-            self.chain("verify", "--tip", forged, check=False).returncode, 0
-        )
+        conflicted = self.chain("verify", "--tip", forged, check=False)
+        self.assertNotEqual(conflicted.returncode, 0)
+        # A conflict is a verdict (merge-tree exits 1), so it is an unclean
+        # merge, not one Git could not compute.
+        self.assertIn("clean two-parent", conflicted.stderr)
+        self.assertNotIn("Could not recompute", conflicted.stderr)
         self.assertEqual(self.git("count-objects", "-v").stdout, object_count)
         octopus = self.git(
             "commit-tree",
@@ -330,6 +351,163 @@ class HashchainTests(unittest.TestCase):
         ).stdout.strip()
         self.assertNotEqual(
             self.chain("verify", "--tip", octopus, check=False).returncode, 0
+        )
+
+    def test_a_merge_git_cannot_compute_is_not_reported_as_unclean(self):
+        # A merge-tree that cannot finish says nothing about the merge itself.
+        # A partial clone gets there on an object it left out; the topic's tree
+        # is removed here to stand in for one.
+        _, _, topic = self.integration()
+        tree = self.git("rev-parse", topic + "^{tree}").stdout.strip()
+        (self.repo / ".git/objects" / tree[:2] / tree[2:]).unlink()
+        full = self.chain("verify", check=False)
+        self.assertNotEqual(full.returncode, 0)
+        self.assertIn("Could not recompute an integration commit", full.stderr)
+        self.assertNotIn("clean two-parent", full.stderr)
+        self.assertIn(f"Could not read {tree}", full.stderr)
+        self.assertNotIn("partial clone", full.stderr)
+        # Either mark of a partial clone adds the note, which names the
+        # promisor remote so its commands run as printed. A promisor flag
+        # counts on a remote of any name, in any spelling Git reads as true,
+        # and a value Git cannot read as a boolean does not hide another one.
+        for marks, key_arg, remote in (
+            (
+                (("remote.upstream.promisor", "yes"),),
+                "remote.upstream.partialclonefilter",
+                "upstream",
+            ),
+            (
+                (("extensions.partialclone", "origin"),),
+                "remote.origin.partialclonefilter",
+                "origin",
+            ),
+            (
+                (("remote.aaa.promisor", "invalid"), ("remote.zzz.promisor", "true")),
+                "remote.zzz.partialclonefilter",
+                "zzz",
+            ),
+            # A name a shell would split is quoted, so the commands still run.
+            (
+                (("remote.foo;bar.promisor", "true"),),
+                "'remote.foo;bar.partialclonefilter'",
+                "'foo;bar'",
+            ),
+        ):
+            for key, value in marks:
+                self.git("config", key, value)
+            partial = self.chain("verify", check=False)
+            self.assertNotEqual(partial.returncode, 0, remote)
+            self.assertIn(f"Could not read {tree}", partial.stderr, remote)
+            # A refetch alone leaves the filter set, so the next fetch leaves
+            # blobs out again; the advice must clear the filter first.
+            self.assertIn(
+                "this is a partial clone, so clone again without --filter, "
+                "or run these two commands:\n"
+                f"  git config --unset {key_arg}\n"
+                f"  git fetch --refetch {remote}\n",
+                partial.stderr,
+                remote,
+            )
+            for key, _ in marks:
+                self.git("config", "--unset", key)
+        self.git("config", "remote.origin.promisor", "false")
+        self.assertNotIn("partial clone", self.chain("verify", check=False).stderr)
+
+    def test_a_blobless_clone_is_named_and_its_commands_repair_it(self):
+        # The case from #932: a clone made with --filter=blob:none, whose
+        # promisor flag the clone itself wrote. The commands the note prints
+        # are run as printed, so the advice cannot go stale while its wording
+        # still passes.
+        self.integration(shared="shared.txt")
+        self.git("config", "uploadpack.allowFilter", "true")
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        clone = Path(scratch.name) / "clone"
+        self.git(
+            "clone",
+            "-q",
+            "--no-local",
+            "--filter=blob:none",
+            self.repo.as_uri(),
+            str(clone),
+        )
+
+        def verify():
+            return subprocess.run(
+                [sys.executable, self.repo / "scripts/hashchain.py", "verify"],
+                cwd=clone,
+                env=self.env,
+                text=True,
+                capture_output=True,
+            )
+
+        partial = verify()
+        self.assertNotEqual(partial.returncode, 0)
+        self.assertIn("Could not recompute an integration commit", partial.stderr)
+        self.assertIn("this is a partial clone", partial.stderr)
+        commands = [
+            line.strip()
+            for line in partial.stderr.splitlines()
+            if line.strip().startswith("git ")
+        ]
+        self.assertEqual(
+            commands,
+            [
+                "git config --unset remote.origin.partialclonefilter",
+                "git fetch --refetch origin",
+            ],
+        )
+        for command in commands:
+            subprocess.run(
+                command,
+                shell=True,
+                cwd=clone,
+                env=self.env,
+                check=True,
+                capture_output=True,
+            )
+        repaired = verify()
+        self.assertEqual(repaired.returncode, 0, repaired.stderr)
+
+    def stand_in_for_merge_tree(self, action):
+        # A git on PATH that runs `action` when asked for merge-tree and is the
+        # real one for everything else.
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        fake = Path(scratch.name) / "git"
+        fake.write_text(
+            "#!/bin/sh\n"
+            'for arg in "$@"; do\n'
+            f'    [ "$arg" != merge-tree ] || {{ {action}; }}\n'
+            "done\n"
+            f'exec {shlex.quote(shutil.which("git"))} "$@"\n'
+        )
+        fake.chmod(0o755)
+        self.env = {**self.env, "PATH": scratch.name + os.pathsep + os.environ["PATH"]}
+
+    def test_a_merge_check_killed_by_a_signal_is_not_reported_as_unclean(self):
+        # A killed merge-tree leaves a negative status and nothing on stderr.
+        # That is no verdict either, so it must not send anyone after conflicts.
+        self.integration()
+        self.stand_in_for_merge_tree("kill -9 $$")
+        killed = self.chain("verify", check=False)
+        self.assertNotEqual(killed.returncode, 0)
+        self.assertIn(
+            "Could not recompute an integration commit: git merge-tree exited -9",
+            killed.stderr,
+        )
+        self.assertNotIn("clean two-parent", killed.stderr)
+
+    def test_the_reason_carries_every_line_git_printed(self):
+        # Git's last line alone can name nothing ("failure to merge"), so each
+        # line is kept. Status 2 is the lowest that is not a verdict.
+        self.integration()
+        self.stand_in_for_merge_tree("echo first >&2; echo second >&2; exit 2")
+        failed = self.chain("verify", check=False)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn(
+            "Could not recompute an integration commit: first; second\n",
+            failed.stderr,
         )
 
     def test_rechain_preserves_integration_and_repairs_only_the_linear_suffix(self):

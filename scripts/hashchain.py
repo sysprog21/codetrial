@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -37,6 +38,22 @@ def git(*args, data=None, check=True):
         check=check,
         env=git_env(),
     ).stdout
+
+
+def partial_clone():
+    """The promisor remote of a partial clone, or None."""
+    name = git("config", "--get", "extensions.partialclone", check=False).strip()
+    if name:
+        return name.decode()
+    # Each value on its own: --type=bool over the whole regexp exits with
+    # nothing printed when any one of them is not a boolean.
+    keys = git(
+        "config", "--name-only", "--get-regexp", r"^remote\..*\.promisor$", check=False
+    )
+    for key in keys.decode().splitlines():
+        if git("config", "--type=bool", "--get", key, check=False).strip() == b"true":
+            return key.removeprefix("remote.").removesuffix(".promisor")
+    return None
 
 
 def resolve(ref):
@@ -279,6 +296,25 @@ class MergeCheck:
             stderr=subprocess.PIPE,
             env=env,
         )
+        if result.returncode not in (0, 1):
+            # Only 0 and 1 are verdicts. Anything else, a signal's negative
+            # status included, means Git could not finish. A partial clone gets
+            # here when a merge needs a file it left out, since this check never
+            # fetches.
+            said = result.stderr.decode(errors="replace").strip().splitlines()
+            reason = "; ".join(said) or f"git merge-tree exited {result.returncode}"
+            remote = partial_clone()
+            if remote:
+                # One command to a line and quoted, so each can be copied and
+                # run as printed whatever the remote is called.
+                key = shlex.quote(f"remote.{remote}.partialclonefilter")
+                reason += (
+                    "; this is a partial clone, so clone again without --filter, "
+                    "or run these two commands:\n"
+                    f"  git config --unset {key}\n"
+                    f"  git fetch --refetch {shlex.quote(remote)}"
+                )
+            raise ValueError(f"Could not recompute an integration commit: {reason}")
         if result.returncode or result.stdout.splitlines()[:1] != [tree.encode()]:
             raise ValueError(
                 "Integration commits must be clean two-parent Git merges without extra edits "
