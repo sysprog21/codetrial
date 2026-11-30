@@ -11565,6 +11565,44 @@
           ]
         ],
         "expected": -1
+      },
+      {
+        "label": "approved target without intermediate constructs",
+        "input": [
+          "AACCGGTT",
+          "AAACGGTA",
+          [
+            "AAACGGTA"
+          ]
+        ],
+        "expected": -1
+      },
+      {
+        "label": "three approved constructs",
+        "input": [
+          "AAAAAAAA",
+          "CCAAAAAA",
+          [
+            "GAAAAAAA",
+            "GCAAAAAA",
+            "CCAAAAAA"
+          ]
+        ],
+        "expected": 3
+      },
+      {
+        "label": "shorter route through a later construct",
+        "input": [
+          "AAAAAAAA",
+          "CCAAAAAA",
+          [
+            "GAAAAAAA",
+            "GCAAAAAA",
+            "CCAAAAAA",
+            "CAAAAAAA"
+          ]
+        ],
+        "expected": 2
       }
     ],
     "paramNames": [
