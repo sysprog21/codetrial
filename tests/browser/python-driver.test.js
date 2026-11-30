@@ -175,6 +175,82 @@ test(
   },
 );
 
+test("a case that exits the interpreter fails alone", { skip }, () => {
+  // sys.exit raises SystemExit, which is not an Exception. A driver that lets
+  // it through ends the run at the second case and reports no results at all.
+  const reply = runDriver(
+    candidateSource("python-driver/exits-on-two.py"),
+    countToThree,
+  );
+  assert.equal(reply.setupError, undefined);
+  assert.deepEqual(reply.results.map(outcome), [
+    { actual: 1 },
+    { error: "SystemExit: 3" },
+    { actual: 3 },
+  ]);
+});
+
+test("exiting at the top level is a setup error", { skip }, () => {
+  // No exit status here: the message is then empty, as it is for any
+  // exception raised without one.
+  const reply = runDriver(
+    `raise SystemExit
+
+def count(value):
+    return value
+`,
+    countToThree,
+  );
+  assert.deepEqual(reply, { setupError: "SystemExit: " });
+
+  // Cut to 400 characters, as a case's error is, so a long message cannot
+  // flood the Tests panel.
+  const long = runDriver(
+    `raise SystemExit("x" * 100000)
+
+def count(value):
+    return value
+`,
+    countToThree,
+  );
+  assert.deepEqual(long, {
+    setupError: `SystemExit: ${"x".repeat(100000)}`.slice(0, 400),
+  });
+
+  // An exit status str() cannot print (past its digit limit) still reports
+  // the exit instead of raising out of the handler and losing the run.
+  const unprintable = runDriver(
+    `raise SystemExit(10**5000)
+
+def count(value):
+    return value
+`,
+    countToThree,
+  );
+  assert.deepEqual(unprintable, {
+    setupError: "SystemExit: <exception str() failed>",
+  });
+
+  // Nor a status whose __str__ itself exits.
+  const exitsWhilePrinted = runDriver(
+    `import sys
+
+class Status:
+    def __str__(self):
+        sys.exit(1)
+
+raise SystemExit(Status())
+
+def count(value):
+    return value
+`,
+    countToThree,
+  );
+  assert.deepEqual(exitsWhilePrinted, {
+    setupError: "SystemExit: <exception str() failed>",
+  });
+});
+
 test(
   "a Solution without the entry method is still a setup error",
   { skip },
