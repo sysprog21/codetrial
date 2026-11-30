@@ -631,6 +631,8 @@ fn static_problem_bank_and_judges_cover_each_problem() {
         ("integer-to-roman", "compound subtractive"),
         ("integer-to-roman", "fours in three places"),
         ("length-of-last-word", "trailing spaces"),
+        ("length-of-last-word", "last word shorter than the first"),
+        ("length-of-last-word", "single word without spaces"),
         ("longest-common-prefix", "empty string"),
         ("longest-common-prefix", "middle string breaks prefix"),
         ("longest-common-prefix", "same substring appears later"),
