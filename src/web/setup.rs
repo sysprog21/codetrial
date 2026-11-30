@@ -455,6 +455,7 @@ const SETUP_PAGE: &str = r#"<!doctype html>
   const showRestartNotice = (appRestarts) => {
     if (appRestarts) {
       restartNotice.textContent = 'The app starts the server again on the new keys once no interview is running. Until then it keeps using the old ones and admits no new interview.';
+      returnToLobbyAfterRestart();
     }
     restartNotice.hidden = false;
   };
@@ -564,6 +565,22 @@ const SETUP_PAGE: &str = r#"<!doctype html>
       }
     }
     location.reload();
+  }
+
+  // With the app restarting the server, this page has nothing left to do once the
+  // restarted server answers, which it tells by having no restart pending. No cap:
+  // the old server waits for the interviews it admitted, which can take a whole one.
+  async function returnToLobbyAfterRestart() {
+    for (;;) {
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      try {
+        const response = await fetch('/api/setup', { cache: 'no-store' });
+        if (response.ok && (await response.json()).restartPending === false) break;
+      } catch (error) {
+        // Between the old server and the new one: keep polling.
+      }
+    }
+    location.assign('/');
   }
 
   // Both ways to save go through here: the form's fields, or `{ useOffer: true }`,
