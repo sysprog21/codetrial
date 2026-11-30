@@ -43,8 +43,10 @@ for count in "$runs" "$burners"; do
 done
 
 # A failing run's output is kept: the failure under load is the finding, and a
-# count alone does not say which assertion broke.
-logs=$(mktemp -d)
+# count alone does not say which assertion broke. Named under TMPDIR, as
+# fetch-gate-note.sh names its scratch: macOS mktemp, given no template, uses
+# the per-user temporary directory instead.
+logs=$(mktemp -d "${TMPDIR:-/tmp}/browser-stress.XXXXXX")
 pids=""
 # ShellCheck cannot follow cleanup through the EXIT trap.
 # shellcheck disable=SC2086,SC2317,SC2329
