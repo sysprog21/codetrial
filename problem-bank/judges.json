@@ -2117,6 +2117,13 @@
           "   single"
         ],
         "expected": 6
+      },
+      {
+        "label": "last word shorter than the first",
+        "input": [
+          "download x"
+        ],
+        "expected": 1
       }
     ],
     "paramNames": [
