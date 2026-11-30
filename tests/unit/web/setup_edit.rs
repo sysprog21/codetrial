@@ -568,6 +568,8 @@ struct Closable {
     /// Whether it was closed for a restart, which a start is refused with its
     /// own words for.
     restarting: std::sync::atomic::AtomicBool,
+    /// How many times it was closed for a restart, each a restart asked for.
+    restarts: std::sync::atomic::AtomicUsize,
 }
 
 impl RoomDispatcher for Closable {
@@ -583,6 +585,8 @@ impl RoomDispatcher for Closable {
         self.close_admission();
         self.restarting
             .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.restarts
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 
     fn supports_guest_admission(&self) -> bool {
@@ -846,6 +850,29 @@ async fn a_launchers_child_keeps_admitting_interviews_after_a_refused_save() {
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     assert!(!dispatcher.closed.load(std::sync::atomic::Ordering::SeqCst));
     server.unchanged();
+
+    // After a save that did schedule the restart, a refused one must not ask
+    // for a second: the shell would keep that request while it starts the new
+    // server, and restart the new server as soon as it is ready.
+    let (status, body) = server
+        .save(json!({
+            "code": server.code,
+            "livekitApiKey": NEW_KEY,
+            "livekitApiSecret": NEW_SECRET,
+        }))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, error) = server
+        .save(json!({ "code": "wrong", "livekitApiKey": NEW_KEY, "livekitApiSecret": NEW_SECRET }))
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{error}");
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert_eq!(
+        dispatcher
+            .restarts
+            .load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
 }
 
 #[cfg(windows)]
