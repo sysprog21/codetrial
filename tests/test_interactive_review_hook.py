@@ -37,7 +37,10 @@ class InteractiveHookTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        # Resolved, because a child process reads its working directory as the
+        # physical path and macOS keeps its temp directory behind a symlink
+        # (/var to /private/var).
+        self.root = Path(self.temp.name).resolve()
         self.repo = self.root / "repo"
         self.repo.mkdir()
         self.env = {
