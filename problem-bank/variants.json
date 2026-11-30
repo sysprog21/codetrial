@@ -2215,7 +2215,7 @@
       },
       {
         "question": "How long are the strings, and what characters can they contain?",
-        "answer": "Between 1 and 5 * 10^4 characters, any ASCII."
+        "answer": "Between 1 and 5 * 10^4 characters, any ASCII character except NUL."
       }
     ],
     "limitClarifications": [

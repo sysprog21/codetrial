@@ -63,11 +63,13 @@
       "expected": 3
     },
     {
-      "label": "no papers",
+      "label": "single paper",
       "input": [
-        []
+        [
+          5
+        ]
       ],
-      "expected": 0
+      "expected": 1
     }
   ],
   "paramNames": [

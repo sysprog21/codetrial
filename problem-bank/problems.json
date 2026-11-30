@@ -1776,7 +1776,7 @@
     "constraints": [
       "1 <= s.length <= 5 * 10^4",
       "t.length == s.length",
-      "s and t consist of ASCII characters."
+      "s and t consist of ASCII characters except NUL."
     ],
     "starterCode": {
       "python": "class Solution:\n    def isIsomorphic(self, s: str, t: str) -> bool:\n        # Think out loud as you go!\n        pass\n",
