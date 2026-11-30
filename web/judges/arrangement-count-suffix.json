@@ -39,49 +39,49 @@
       "expected": 24
     },
     {
-      "label": "one fewer scheduled job",
+      "label": "one short of a multiple of 25",
       "input": [
         124
       ],
       "expected": 28
     },
     {
-      "label": "medium scheduling batch",
+      "label": "first factor from 125",
       "input": [
         125
       ],
       "expected": 31
     },
     {
-      "label": "two hundred scheduled jobs",
+      "label": "fractional 125 term",
       "input": [
         200
       ],
       "expected": 49
     },
     {
-      "label": "thousand scheduled jobs",
+      "label": "fractional 625 term",
       "input": [
         1000
       ],
       "expected": 249
     },
     {
-      "label": "large odd batch",
+      "label": "five factors of five at once",
       "input": [
         3125
       ],
       "expected": 781
     },
     {
-      "label": "half capacity",
+      "label": "fractional 3125 term",
       "input": [
         5000
       ],
       "expected": 1249
     },
     {
-      "label": "maximum job count",
+      "label": "three multiples of 3125",
       "input": [
         10000
       ],
