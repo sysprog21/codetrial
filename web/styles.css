@@ -2038,6 +2038,35 @@ html {
   overflow-anchor: none;
 }
 
+#transcript-panel:focus-visible {
+  outline-offset: calc(-1 * var(--focus-width));
+}
+
+.transcript-view {
+  display: grid;
+  /* Keep the action below the scrollport without taking enough room to make a
+     short transcript overflow. The row remains when the button is hidden, so
+     returning to the end cannot resize or reposition the transcript. */
+  grid-template: minmax(0, 1fr) 2rem / minmax(0, 1fr);
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.transcript-view > .side-panel {
+  grid-area: 1 / 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.transcript-jump {
+  grid-area: 2 / 1;
+  align-self: center;
+  justify-self: center;
+  max-width: calc(100% - 2rem);
+  margin: 0 1rem;
+  touch-action: manipulation;
+}
+
 .transcript-row {
   display: flex;
   margin-bottom: 0.75rem;

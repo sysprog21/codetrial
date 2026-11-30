@@ -640,7 +640,9 @@ const nodes = {
   title: document.querySelector("#problem-title"),
   meta: document.querySelector("#problem-meta"),
   problemPanel: document.querySelector("#problem-panel"),
+  transcriptView: document.querySelector(".transcript-view"),
   transcriptPanel: document.querySelector("#transcript-panel"),
+  transcriptLatest: document.querySelector("#transcript-latest"),
   problemTab: document.querySelector("#problem-tab"),
   transcriptTab: document.querySelector("#transcript-tab"),
   agentState: document.querySelector("#agent-state"),
@@ -937,7 +939,11 @@ function holdWorkspaceBehindDialogs() {
 }
 
 async function init() {
-  state.transcript = createTranscriptView(document, nodes.transcriptPanel);
+  state.transcript = createTranscriptView(
+    document,
+    nodes.transcriptPanel,
+    nodes.transcriptLatest,
+  );
   renderRuntimeConfig();
   document.querySelector("#strict-note").hidden = !strict;
   nodes.hideExamples.checked = readStored(HIDE_EXAMPLES_KEY) === "1";
@@ -3410,10 +3416,12 @@ function renderProblem() {
 function selectTab(tab) {
   const transcript = tab === "transcript";
   nodes.problemPanel.hidden = transcript;
+  nodes.transcriptView.hidden = !transcript;
   nodes.transcriptPanel.hidden = !transcript;
   nodes.problemTab.classList.toggle("selected", !transcript);
   nodes.transcriptTab.classList.toggle("selected", transcript);
   if (transcript) state.transcript.reveal();
+  else state.transcript.conceal();
 }
 
 /// The tab an interview opens on: the preferred language when this problem
