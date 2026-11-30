@@ -8,6 +8,7 @@ import {
   DEFAULT_RUNTIME_CONFIG,
   launchChromium,
   pauseClock,
+  reaches,
   startStaticServer,
 } from "./source.js";
 
@@ -509,14 +510,22 @@ for (const [width, height] of [
       await page.clock.runFor(64);
       const beforeKeyInterrupt = await readKeyboardPanel();
       assert.ok(beforeKeyInterrupt.top > 120 && !beforeKeyInterrupt.atEnd);
-      await page.keyboard.press("Home");
       // The real-clock check above proves that Home performs its native
-      // scroll. Playwright's fake clock does not advance that browser-owned
-      // scroll consistently, so reproduce its result here and verify that the
-      // cancelled JavaScript return cannot pull the reader back to the end.
-      await page
-        .locator("#transcript-panel")
-        .evaluate((panel) => (panel.scrollTop = 0));
+      // scroll. Under the paused clock that scroll can finish seconds later,
+      // after the next return, and read as the reader scrolling. So suppress
+      // it, reproduce its result here, and verify that the cancelled
+      // JavaScript return cannot pull the reader back to the end.
+      await page.locator("#transcript-panel").evaluate((panel) =>
+        panel.addEventListener(
+          "keydown",
+          (event) => {
+            event.preventDefault();
+            panel.scrollTop = 0;
+          },
+          { once: true },
+        ),
+      );
+      await page.keyboard.press("Home");
       await page.clock.runFor(300);
       assert.equal(
         (await readKeyboardPanel()).top,
@@ -565,16 +574,24 @@ for (const [width, height] of [
       );
       await page.locator("#transcript-panel").hover();
       await page.mouse.wheel(0, -2000);
-      await page.waitForFunction(
-        () =>
-          !document
-            .querySelector("#transcript-panel")
-            .classList.contains("following"),
+      // The wheel listener is passive, so it can drop the follow before the
+      // scroll reaches scrollTop; wait for both before reading the position.
+      assert.ok(
+        await reaches(
+          page,
+          (top) => {
+            const panel = document.querySelector("#transcript-panel");
+            return (
+              !panel.classList.contains("following") && panel.scrollTop < top
+            );
+          },
+          duringReturn.top,
+        ),
+        "a wheel interrupts the return and scrolls the reader up",
       );
       const interruptedTop = await page
         .locator("#transcript-panel")
         .evaluate((panel) => panel.scrollTop);
-      assert.ok(interruptedTop < duringReturn.top);
       await page.clock.runFor(300);
       await page.clock.resume();
       await addTurns(page, 1);
