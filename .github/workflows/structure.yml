@@ -55,8 +55,8 @@ jobs:
             target/debug/deps
             target/debug/.fingerprint
             target/structure-tool
-          key: structure-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'tools/check-structure/Cargo.lock') }}
-          restore-keys: structure-${{ runner.os }}-
+          key: structure-v2-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'tools/check-structure/Cargo.lock') }}
+          restore-keys: structure-v2-${{ runner.os }}-
       - name: The tool's own tests
         run: >-
           cargo test --locked
