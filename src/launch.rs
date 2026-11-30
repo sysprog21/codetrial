@@ -1091,7 +1091,10 @@ async fn run(
 }
 
 /// Whether the dispatcher went idle within `limit`.
-async fn settled(dispatcher: &dyn crate::web::RoomDispatcher, limit: std::time::Duration) -> bool {
+pub(crate) async fn settled(
+    dispatcher: &dyn crate::web::RoomDispatcher,
+    limit: std::time::Duration,
+) -> bool {
     let began = tokio::time::Instant::now();
     while !dispatcher.is_idle() {
         if began.elapsed() >= limit {

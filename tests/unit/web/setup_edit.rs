@@ -713,9 +713,51 @@ async fn the_restart_waits_for_an_interview_admitted_before_the_close() {
     dispatcher
         .busy
         .store(false, std::sync::atomic::Ordering::SeqCst);
-    tokio::time::timeout(std::time::Duration::from_secs(1), drained)
-        .await
-        .unwrap();
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_secs(1), drained)
+            .await
+            .unwrap()
+    );
+}
+
+/// An interview that never ends does not hold the restart back for good: past
+/// the longest interview and its report, the restart goes ahead and says the
+/// drain was cut short, since every candidate is refused until it happens.
+#[tokio::test(start_paused = true)]
+async fn a_restart_stops_waiting_for_a_wedged_interview_at_the_drain_limit() {
+    let dispatcher = Closable::default();
+    dispatcher
+        .busy
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let (sent, gone_out) = oneshot::channel();
+    sent.send(()).unwrap();
+    let drained = drain(&dispatcher, gone_out);
+    tokio::pin!(drained);
+
+    // The longest interview `/api/token` grants, and most of the ten minutes
+    // its report may take after it.
+    let minute = std::time::Duration::from_secs(60);
+    let longest = minute * (crate::config::MAX_DURATION_MIN + 9);
+    assert!(
+        tokio::time::timeout(longest, &mut drained).await.is_err(),
+        "an interview may still be finishing"
+    );
+    assert!(!tokio::time::timeout(2 * minute, drained).await.unwrap());
+}
+
+/// The restart line goes out whether or not the drain saw every interview end,
+/// and stderr says when it did not.
+#[test]
+fn the_restart_is_asked_for_after_a_drain_that_gave_up_too() {
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    announce_restart(true, &mut out, &mut err);
+    assert_eq!(out, format!("{RESTART_LINE}\n").into_bytes());
+    assert!(err.is_empty());
+
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    announce_restart(false, &mut out, &mut err);
+    assert_eq!(out, format!("{RESTART_LINE}\n").into_bytes());
+    assert_eq!(err, format!("codetrial: {DRAIN_OVERDUE}\n").into_bytes());
 }
 
 /// The launcher closes the server's stdin as soon as it reads the restart line,
@@ -732,9 +774,11 @@ async fn the_restart_waits_for_the_save_response_to_go_out() {
     assert!(dispatcher.closed.load(std::sync::atomic::Ordering::SeqCst));
 
     sent.send(()).unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(1), drained)
-        .await
-        .unwrap();
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_secs(1), drained)
+            .await
+            .unwrap()
+    );
 }
 
 /// The response goes out whole, with its length, and its receiver has a value

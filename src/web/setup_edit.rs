@@ -439,26 +439,46 @@ pub(super) async fn save_handler(
         // response to have gone out: the person's page is told the save worked.
         let (response, sent) = sent_signal(response).await;
         tokio::spawn(async move {
-            drain(&*dispatcher, sent).await;
-            let _ = writeln!(std::io::stdout(), "{RESTART_LINE}");
+            let drained = drain(&*dispatcher, sent).await;
+            announce_restart(drained, &mut std::io::stdout(), &mut std::io::stderr());
         });
         return response;
     }
     response
 }
 
+/// How long a restart waits for the interviews admitted before the save: the
+/// longest one `/api/token` grants, then ten minutes for its report. Past that
+/// one of them is wedged, and waiting longer only keeps every candidate
+/// refused with nothing to tell the person why.
+const DRAIN_LIMIT: std::time::Duration =
+    std::time::Duration::from_secs(60).saturating_mul(crate::config::MAX_DURATION_MIN + 10);
+
+/// Said on stderr when the restart goes ahead past `DRAIN_LIMIT`; the
+/// launcher's stop ends what is still running.
+const DRAIN_OVERDUE: &str =
+    "an interview admitted before the save was still running at the drain limit: restarting anyway";
+
+/// Asks the launcher for the restart on `out`, saying first on `err` when the
+/// drain gave up on an interview rather than saw it end.
+fn announce_restart(drained: bool, out: &mut impl Write, err: &mut impl Write) {
+    if !drained {
+        let _ = writeln!(err, "codetrial: {DRAIN_OVERDUE}");
+    }
+    let _ = writeln!(out, "{RESTART_LINE}");
+}
+
 /// Returns once `dispatcher` admits nothing new, `sent` says the save's
 /// response has gone out, and nothing it admitted is still running, report
-/// included.
-async fn drain(dispatcher: &dyn RoomDispatcher, sent: oneshot::Receiver<()>) {
+/// included, or once `DRAIN_LIMIT` has passed with something still running,
+/// which it returns `false` for.
+async fn drain(dispatcher: &dyn RoomDispatcher, sent: oneshot::Receiver<()>) -> bool {
     dispatcher.close_admission_for_restart();
 
     // Dropped unsent is as good as sent: the client left, and nothing more of
     // the response is coming.
     let _ = sent.await;
-    while !dispatcher.is_idle() {
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
+    crate::launch::settled(dispatcher, DRAIN_LIMIT).await
 }
 
 /// The response and a receiver that has a value once the transport has taken
