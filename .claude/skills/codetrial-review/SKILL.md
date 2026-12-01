@@ -66,8 +66,38 @@ sweep's ledger entry; the script's header says what it does with it. After a
 force push that can be compared, `since.status` says what to read first:
 `rewritten` (one base) gives `since.diff`, the tree diff of the two heads, with
 `since.range-diff.txt` beside it for a reworded message; `rebased` gives
-`since.range-diff.txt` alone. Otherwise the manifest says why and the whole
-diff is reviewed. These files do not replace the full diff: range-diff pairs
+`since.range-diff.txt` alone. A head that merged in only the base, by Update
+branch or by hand, also gives `rewritten`: `since.diff` is the diff from the
+old head replayed on that base to the head, with no range-diff, so an edit
+the merge commit itself made shows, and where the replay conflicts, the
+markers are shown replaced by what the author resolved. A conflict with no
+markers, such as a file the base deleted or a binary file, leaves the old
+head's side in the replay, so a merge that kept that side keeps the whole
+diff, as does a merge that brings in other work. When the compare
+call fails, the clone answers instead: a head that descends from the old one
+with no merge between gives `ahead` and `since.diff`, one with a merge is read
+as merged, and any other as a rewrite. Otherwise the whole diff is reviewed,
+`since.status` is the status as far as it was resolved, and `since.why` gives
+one of these reasons:
+
+- `the comparison with that head failed`
+- `no repository at the working directory to compare in`
+- `a shallow clone cuts the history the comparison walks`
+- `a partial clone fetches the blobs the comparison reads`
+- `the old head cannot be found`
+- `the commits to compare could not be fetched`
+- `the commits to compare could not be listed`
+- `the commits since that head could not be diffed`
+- `a merge since then brings in other work`
+- `the old head could not be replayed on the base merged in`
+- `a conflict without markers was resolved to the old head's side`
+- `the old head replayed on the base could not be compared`
+- `the head shares no history with the base in this clone`
+- `the old head shares no history with the base in this clone`
+- `a merge in the rewritten commits cannot be compared`
+- `the rewrite could not be compared`
+
+The since files do not replace the full diff: range-diff pairs
 commits by heuristic and skips merge commits, so a rebase with a merge in either
 range is not compared. A finding anywhere in the diff still counts, and the
 earlier threads in `threads.tsv` say what was already raised. Findings carried
