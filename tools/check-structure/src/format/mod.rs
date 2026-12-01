@@ -9,17 +9,34 @@ use std::io::IsTerminal;
 use crate::TOOL;
 use crate::lint::Diagnostic;
 
+/// How the report is written: in color or not, and whether each diagnostic
+/// also becomes a GitHub annotation. The caller decides from the environment,
+/// so a test renders the same text wherever it runs.
+pub struct Output {
+    paint: Paint,
+    annotate: bool,
+}
+
+impl Output {
+    pub fn from_env() -> Self {
+        Self {
+            paint: Paint(stdout_has_color()),
+            annotate: std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true"),
+        }
+    }
+}
+
 pub fn render(
+    output: &Output,
     diagnostics: &[Diagnostic],
     fixed_allowed: usize,
     allow_path: Option<&str>,
     all_ties: bool,
 ) -> String {
-    let paint = Paint(stdout_has_color());
-    let annotate = std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true");
+    let paint = &output.paint;
     let mut out = String::new();
     for diag in diagnostics {
-        if annotate {
+        if output.annotate {
             out.push_str(&annotation(diag));
         }
         let _ = writeln!(
@@ -51,7 +68,7 @@ pub fn render(
                 paint.bold("note:")
             );
         }
-        for line in picture::draw(&diag.picture, &paint) {
+        for line in picture::draw(&diag.picture, paint) {
             let _ = writeln!(out, "{line}");
         }
         out.push('\n');
@@ -182,10 +199,14 @@ mod tests {
     #[test]
     fn hidden_ties_are_counted_unless_all_are_asked_for() {
         let diagnostics = [circle_with_hidden_ties()];
-        let counted = render(&diagnostics, 0, None, false);
+        let plain = Output {
+            paint: Paint(false),
+            annotate: false,
+        };
+        let counted = render(&plain, &diagnostics, 0, None, false);
         assert!(counted.contains("note: and 2 more ties (all of them with `--all-ties`)"));
         assert!(!counted.contains("second tie"));
-        let all = render(&diagnostics, 0, None, true);
+        let all = render(&plain, &diagnostics, 0, None, true);
         assert!(all.contains("note: second tie") && all.contains("note: third tie"));
         assert!(!all.contains("more ties"));
     }
