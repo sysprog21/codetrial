@@ -1752,7 +1752,7 @@ test("jump-game cases reject each hop-by-hop shortcut", () => {
   }
 });
 
-test("insert-interval cases reject reading the last block before checking for one", () => {
+test("insert-interval cases reject an early last-block read and a kept block start", () => {
   const merge = (intervals, [start, end]) => {
     const before = intervals.filter(([, b]) => b < start);
     const after = intervals.filter(([a]) => a > end);
@@ -1771,21 +1771,49 @@ test("insert-interval cases reject reading the last block before checking for on
       ? [...intervals, block]
       : merge(intervals, block);
   const label = "no existing blocks";
-  const { cases } = judges["insert-interval"];
-  for (const { label: name, input, expected } of cases) {
-    assert.deepEqual(
-      merge(...structuredClone(input)),
-      expected,
-      `"${name}" must expect the merged blocks`,
-    );
-  }
-  const pinned = cases.find(({ label: name }) => name === label);
-  assert.ok(pinned, `the built-in cases must keep "${label}"`);
+  assertSolves(
+    "insert-interval",
+    merge,
+    (name) => `"${name}" must expect the merged blocks`,
+  );
+  const { input } = pinnedCase("insert-interval", label);
   assert.throws(
-    () => lastBlockFirst(...structuredClone(pinned.input)),
+    () => lastBlockFirst(...structuredClone(input)),
     TypeError,
     `"${label}" must reject reading the last block before checking for one`,
   );
+  // Starts the merged block where the first overlapped block starts, even when
+  // the new block starts earlier. `overlaps` decides whether a block that
+  // begins where the new one ends counts as that first block.
+  const keepsBlockStart =
+    (overlaps) =>
+    (intervals, [start, end]) => {
+      const first = intervals.find(([a, b]) => b >= start && overlaps(a, end));
+      return merge(intervals, [first ? first[0] : start, end]);
+    };
+  const early = "new block starts before the block it overlaps";
+  const inclusive = keepsBlockStart((a, end) => a <= end);
+  const strict = keepsBlockStart((a, end) => a < end);
+  for (const [solve, comparison] of [
+    [inclusive, "inclusive"],
+    [strict, "strict"],
+  ]) {
+    const judge = judges["insert-interval"];
+    const rejected = judge.cases
+      .filter(
+        (row) => !checkAnswer(judge, row, solve(...structuredClone(row.input))),
+      )
+      .map(({ label: name }) => name);
+    assert.deepEqual(
+      rejected,
+      [early],
+      `the ${comparison} overlap test must fail only "${early}"`,
+    );
+  }
+  // Both miss the case above the same way. A new block ending where the old
+  // one begins separates them: only the inclusive test keeps the old start.
+  assert.deepEqual(inclusive([[3, 5]], [1, 3]), [[3, 5]]);
+  assert.deepEqual(strict([[3, 5]], [1, 3]), [[1, 5]]);
 });
 
 test("remove-element cases reject skipping a last unchecked target", () => {

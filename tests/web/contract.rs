@@ -715,6 +715,10 @@ fn static_problem_bank_and_judges_cover_each_problem() {
         ("insert-interval", "touching endpoints merge"),
         ("insert-interval", "no existing blocks"),
         (
+            "insert-interval",
+            "new block starts before the block it overlaps",
+        ),
+        (
             "minimum-number-of-arrows-to-burst-balloons",
             "touching endpoints share check",
         ),

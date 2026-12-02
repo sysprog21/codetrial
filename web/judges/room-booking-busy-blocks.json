@@ -167,6 +167,27 @@
           8
         ]
       ]
+    },
+    {
+      "label": "new block starts before the block it overlaps",
+      "input": [
+        [
+          [
+            3,
+            5
+          ]
+        ],
+        [
+          1,
+          4
+        ]
+      ],
+      "expected": [
+        [
+          1,
+          5
+        ]
+      ]
     }
   ],
   "paramNames": [
