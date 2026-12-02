@@ -5,6 +5,8 @@ import {
   startStaticServer,
   runCompiled,
   compiledSkip,
+  pythonSkip,
+  runPythonDriver,
 } from "./source.js";
 
 const message =
@@ -210,7 +212,10 @@ for (const language of ["javascript", "python"]) {
             : 1,
         );
         if (root !== "a")
-          assert.match(summary.cases[0].error, /must start at node 1/);
+          assert.equal(
+            summary.cases[0].error,
+            "Returned graph must start at node 1.",
+          );
         if (duplicate)
           assert.match(
             summary.cases[0].error,
@@ -276,20 +281,20 @@ describe("graph clone toolchain harnesses", { concurrency: 4 }, () => {
         );
         assert.equal(results.length, 1);
         if (root !== "a")
-          assert.match(results[0].error, /must start at node 1/);
+          assert.equal(
+            results[0].error,
+            "Returned graph must start at node 1.",
+          );
         else if (originalNeighbors || (mixed && language === "c"))
           assert.equal(results[0].error, "Returned graph must be a deep copy.");
         else if (nullNeighbor || mixed)
-          assert.ok(
-            results[0].error.endsWith("Returned graph has a NULL neighbor."),
-            results[0].error,
-          );
+          assert.equal(results[0].error, "Returned graph has a NULL neighbor.");
         else if (invalidId !== undefined)
           assert.equal(
             results[0].error,
             "Returned graph node IDs must be between 1 and 1023.",
           );
-        else if (duplicate) assert.ok(results[0].error.endsWith(message));
+        else if (duplicate) assert.equal(results[0].error, message);
         else if (nullList) {
           assert.equal(results[0].error, undefined);
           assert.deepEqual(results[0].actual, [[2, 3], [], [1, 2]]);
@@ -298,3 +303,25 @@ describe("graph clone toolchain harnesses", { concurrency: 4 }, () => {
     }
   }
 });
+
+for (const [scenario, error] of [
+  [{}, undefined],
+  [{ duplicate: 1 }, message],
+  [{ duplicate: 2 }, message],
+  [{ root: "b" }, "Returned graph must start at node 1."],
+  [{ nullNeighbor: true }, "Returned graph has a NULL neighbor."],
+  [{ nullNeighbor: "nonRoot" }, "Returned graph has a NULL neighbor."],
+  [{ mixed: true }, "Returned graph has a NULL neighbor."],
+]) {
+  test(
+    `Python driver ${title("python", scenario)}`,
+    { skip: pythonSkip() },
+    () => {
+      const reply = runPythonDriver(candidate("python", scenario), spec);
+      assert.equal(reply.setupError, undefined);
+      assert.equal(reply.results[0].error, error);
+      if (!error)
+        assert.deepEqual(reply.results[0].actual, spec.cases[0].expected);
+    },
+  );
+}
