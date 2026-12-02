@@ -11,7 +11,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
-import { MAX_QUAD_TREE_NODES } from "../../web/compiler-explorer.js";
 import {
   assertVoidTable,
   failFetchWith,
@@ -20,6 +19,9 @@ import {
   operationsOf,
   read,
   SENTINEL,
+  jsWorkerSource,
+  runnerSpec,
+  stubGlobal,
 } from "./source.js";
 import { checkAnswer, testPayload } from "../../web/lib.js";
 import {
@@ -27,24 +29,41 @@ import {
   refusedSavedCharacter,
   runBrowserTests,
 } from "../../web/runners.js";
+import { ORIGINAL_TREE_NODE_ERROR } from "../../web/compiler-explorer.js";
 
 const runners = read("web/runners.js");
 
-function jsWorkerSource() {
-  const start = runners.indexOf("const JS_RUNNER_SOURCE = `");
-  assert.notEqual(start, -1, "JS_RUNNER_SOURCE is gone from web/runners.js");
-  const stop = runners.indexOf("\n  `;\n", start);
-  assert.notEqual(stop, -1, "JS_RUNNER_SOURCE has no closing delimiter");
-  const source = runners.slice(start, stop + "\n  `;".length);
-  assert.doesNotMatch(
-    source.replaceAll("${MAX_QUAD_TREE_NODES}", ""),
-    /\$\{/,
-    "an interpolation here would read from a scope it no longer has",
+test("browser execution stamps the original-node contract before posting to a worker", async (t) => {
+  t.mock.method(URL, "createObjectURL", () => "blob:test");
+  t.mock.method(URL, "revokeObjectURL", () => {});
+  const posted = [];
+  stubGlobal(
+    t,
+    "Worker",
+    class {
+      postMessage(payload) {
+        posted.push(payload.spec);
+        queueMicrotask(() => this.onmessage({ data: { results: [] } }));
+      }
+      terminate() {}
+    },
   );
-  return runInNewContext(source + "\nJS_RUNNER_SOURCE;", {
-    MAX_QUAD_TREE_NODES,
-  });
-}
+  const ancestor = JSON.parse(read("web/judges/shared-approver-lookup.json"));
+  const allocated = { ...ancestor, argTypes: ["binaryTree"] };
+  for (const spec of [ancestor, allocated]) {
+    await runBrowserTests(
+      "contract",
+      "candidate",
+      "javascript",
+      null,
+      [],
+      spec,
+    );
+  }
+  assert.equal(posted[0].originalTreeNodeError, ORIGINAL_TREE_NODE_ERROR);
+  assert.equal(posted[1].originalTreeNodeError, null);
+  assert.equal(ancestor.originalTreeNodeError, undefined);
+});
 
 test("a malformed candidate case is refused", () => {
   const spec = {
@@ -1398,4 +1417,31 @@ test("JavaScript reports what a final void call throws", () => {
   }
   const [result] = runJavaScriptClass(finalVoidJudge, Counter);
   assert.match(result.error, /final void ran/);
+});
+
+test("direct runner hosts share the browser's runnable spec builder", async () => {
+  const production = await import("../../web/runners.js");
+  assert.equal(runnerSpec, production.runnerSpec);
+  const { loadJudges } = await import("../../scripts/dump-harness.mjs");
+  assert.equal(
+    loadJudges()["lowest-common-ancestor-of-a-binary-tree"]
+      .originalTreeNodeError,
+    ORIGINAL_TREE_NODE_ERROR,
+  );
+  const ancestor = JSON.parse(read("web/judges/shared-approver-lookup.json"));
+  const custom = { input: [[10, 5, 20], 5, 20] };
+  const labeled = { ...custom, label: "Chosen label" };
+  const built = runnerSpec(ancestor, [custom, labeled]);
+  assert.equal(built.originalTreeNodeError, ORIGINAL_TREE_NODE_ERROR);
+  assert.equal(built.cases.length, ancestor.cases.length + 2);
+  assert.equal(built.cases.at(-2).label, "Your case 1");
+  assert.equal(built.cases.at(-1).label, "Chosen label");
+  assert.equal(custom.label, undefined);
+  assert.equal(ancestor.originalTreeNodeError, undefined);
+  const allocated = runnerSpec({
+    ...ancestor,
+    argTypes: ["binaryTree"],
+    originalTreeNodeError: ORIGINAL_TREE_NODE_ERROR,
+  });
+  assert.equal(allocated.originalTreeNodeError, null);
 });
