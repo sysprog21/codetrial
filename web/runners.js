@@ -1044,6 +1044,9 @@ export const pythonDriver = `
 import json, math, time
 from typing import List, Optional
 
+class _HarnessCheck(Exception):
+    pass
+
 class ListNode:
     def __init__(self, val=0, next=None):
         self.val = val
@@ -1127,7 +1130,7 @@ def _list_to_array(node):
     seen = set()
     while node is not None:
         if id(node) in seen:
-            raise TypeError("Returned list must not reach a node twice.")
+            raise _HarnessCheck("Returned list must not reach a node twice.")
         seen.add(id(node))
         values.append(node.val)
         node = node.next
@@ -1161,7 +1164,7 @@ def _tree_to_array(root):
             values.append(None)
             continue
         if id(node) in seen:
-            raise TypeError("Returned tree must not reach a node twice.")
+            raise _HarnessCheck("Returned tree must not reach a node twice.")
         seen.add(id(node))
         values.append(node.val)
         queue.extend([node.left, node.right])
@@ -1178,13 +1181,13 @@ def _next_tree_to_levels(root):
         queue = []
         for node in level_nodes:
             if id(node) in seen:
-                raise TypeError("Returned tree must not reach a node twice.")
+                raise _HarnessCheck("Returned tree must not reach a node twice.")
             seen.add(id(node))
         levels.append([node.val for node in level_nodes])
         for index, node in enumerate(level_nodes):
             expected_next = level_nodes[index + 1] if index + 1 < len(level_nodes) else None
             if node.next is not expected_next:
-                raise TypeError("next pointers do not match the tree level order.")
+                raise _HarnessCheck("next pointers do not match the tree level order.")
             if node.left is not None:
                 queue.append(node.left)
             if node.right is not None:
@@ -1199,9 +1202,9 @@ def _quad_tree_to_preorder(root):
         if node is None:
             return
         if id(node) in ancestors:
-            raise TypeError("Returned tree must not contain a cycle.")
+            raise _HarnessCheck("Returned tree must not contain a cycle.")
         if len(rows) >= ${MAX_QUAD_TREE_NODES}:
-            raise TypeError("Returned quad tree must not expand to more than ${MAX_QUAD_TREE_NODES} nodes.")
+            raise _HarnessCheck("Returned quad tree must not expand to more than ${MAX_QUAD_TREE_NODES} nodes.")
         ancestors.add(id(node))
         is_leaf = bool(getattr(node, "isLeaf", False))
         rows.append([1 if is_leaf else 0, 1 if (not is_leaf or getattr(node, "val", False)) else 0])
@@ -1219,16 +1222,16 @@ def _random_list_to_array(node):
     seen = set()
     while node is not None:
         if id(node) in seen:
-            raise TypeError("Returned list must not reach a node twice.")
+            raise _HarnessCheck("Returned list must not reach a node twice.")
         if id(node) in _original_random_nodes:
-            raise TypeError("Returned list must be a deep copy.")
+            raise _HarnessCheck("Returned list must be a deep copy.")
         seen.add(id(node))
         nodes.append(node)
         node = node.next
     rows = []
     for node in nodes:
         if node.random is not None and id(node.random) not in seen:
-            raise TypeError("Returned random pointer must stay inside the copied list.")
+            raise _HarnessCheck("Returned random pointer must stay inside the copied list.")
         rows.append([node.val, None if node.random is None else nodes.index(node.random)])
     return rows
 
@@ -1242,18 +1245,18 @@ def _graph_to_adjacency(node):
     queue = [node]
     for current in queue:
         if id(current) in _original_graph_nodes:
-            raise TypeError("Returned graph must be a deep copy.")
+            raise _HarnessCheck("Returned graph must be a deep copy.")
         if current.val in by_value:
             if by_value[current.val] is not current:
-                raise TypeError("Returned graph must not contain distinct nodes with the same ID.")
+                raise _HarnessCheck("Returned graph must not contain distinct nodes with the same ID.")
             continue
         by_value[current.val] = current
         for neighbor in _graph_neighbors(current):
             if neighbor is None:
-                raise TypeError("Returned graph has a NULL neighbor.")
+                raise _HarnessCheck("Returned graph has a NULL neighbor.")
             queue.append(neighbor)
     if node.val != 1:
-        raise TypeError("Returned graph must start at node 1.")
+        raise _HarnessCheck("Returned graph must start at node 1.")
     return [sorted(neighbor.val for neighbor in _graph_neighbors(by_value[value])) for value in sorted(by_value)]
 
 # The JavaScript runner turns a non-finite number into null, and so does the
@@ -1287,7 +1290,7 @@ def _prepare_args(case, spec, arg_types=None):
                 queue.append(node.left)
             if node.right is not None:
                 queue.append(node.right)
-        raise TypeError(f"Could not find tree node value {value}.")
+        raise _HarnessCheck(f"Could not find tree node value {value}.")
     for index, value in enumerate(raw):
         arg_type = (arg_types or [None] * len(raw))[index]
         if arg_type == "cyclePos":
@@ -1310,15 +1313,15 @@ def _prepare_args(case, spec, arg_types=None):
             args.append(value)
     return args
 
-# How an exception in the candidate's code reads, cut so a long message cannot
-# flood the Tests panel. Formatting can fail too (an int past the digit limit
+# How an error reaches the Tests panel, cut so a long message cannot flood it.
+# Formatting can fail too (an int past the digit limit
 # of str, a __str__ that raises or exits), and that must not end the run. The
 # class and its name are the candidate's as well (a metaclass, a str subclass),
 # so the fallback reads the name through type's own descriptor and copies it
 # to a plain str, which runs none of their code.
 def _codetrial_error(exc):
     try:
-        text = f"{type(exc).__name__}: {exc}"
+        text = f"{exc}" if type(exc) is _HarnessCheck else f"{type(exc).__name__}: {exc}"
     except (Exception, SystemExit):
         name = type.__dict__["__name__"].__get__(type(exc))
         text = str.__str__(name) + ": <exception str() failed>"
@@ -1393,12 +1396,12 @@ def _codetrial_run(user_code, spec_json):
                         if returned is node:
                             break
                     else:
-                        raise TypeError(spec["originalTreeNodeError"])
+                        raise _HarnessCheck(spec["originalTreeNodeError"])
                 output_prefix_param = spec.get("outputPrefixParam")
                 output_param = spec.get("outputParam")
                 if isinstance(output_prefix_param, int):
                     if type(returned) is not int or returned < 0 or returned > len(args[output_prefix_param]):
-                        raise TypeError("Return value must be an integer length for the kept prefix.")
+                        raise _HarnessCheck("Return value must be an integer length for the kept prefix.")
                     actual = args[output_prefix_param][:returned]
                 else:
                     actual = args[output_param] if isinstance(output_param, int) else returned

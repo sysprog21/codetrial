@@ -132,6 +132,35 @@ async function execute(language, spec, code) {
 }
 
 describe("ancestor node identity", { concurrency: 3 }, () => {
+  for (const language of ["cpp", "java", "javascript", "python"]) {
+    test(
+      `${language} reports missing tree node values exactly and continues cases`,
+      { skip: skip(language) },
+      async () => {
+        const missing = [7, -7, -2147483648, 2147483647];
+        const inputs = [
+          ...missing.map((value) => [[1], value, 1]),
+          [[1], 1, 7],
+          [[], 7, 1],
+          [[1], 1, 1],
+        ];
+        const results = await execute(
+          language,
+          { ...judge, cases: inputs.map((input) => ({ input })) },
+          candidate(language, "original"),
+        );
+        assert.equal(results.length, inputs.length);
+        [...missing, 7, 7].forEach((value, index) => {
+          assert.equal(
+            results[index].error,
+            `Could not find tree node value ${value}.`,
+          );
+        });
+        assert.equal(results.at(-1).error, undefined);
+        assert.deepEqual(results.at(-1).actual, [1]);
+      },
+    );
+  }
   test("javascript missing returns are wrong answers without identity errors", async () => {
     for (const body of ["", "return;", "return undefined;"]) {
       const results = await execute(
@@ -188,8 +217,9 @@ class ArrayList<T> extends java.util.ArrayList<T> {
           assert.equal(results.length, judge.cases.length);
           results.forEach((result, index) => {
             if (mode === "copied") {
-              assert.ok(
-                result.error?.endsWith(ORIGINAL_TREE_NODE_ERROR),
+              assert.equal(
+                result.error,
+                ORIGINAL_TREE_NODE_ERROR,
                 result.error,
               );
             } else {
@@ -305,8 +335,9 @@ const found =`,
             assert.equal(results.length, judge.cases.length);
             results.forEach((result, index) => {
               if (mode === "copied") {
-                assert.ok(
-                  result.error?.endsWith(ORIGINAL_TREE_NODE_ERROR),
+                assert.equal(
+                  result.error,
+                  ORIGINAL_TREE_NODE_ERROR,
                   result.error,
                 );
               } else {
@@ -356,8 +387,9 @@ const found =`,
           assert.equal(results.length, judge.cases.length);
           results.forEach((result, index) => {
             if (mode === "copied")
-              assert.ok(
-                result.error?.endsWith(ORIGINAL_TREE_NODE_ERROR),
+              assert.equal(
+                result.error,
+                ORIGINAL_TREE_NODE_ERROR,
                 result.error,
               );
             else {
@@ -383,8 +415,9 @@ const found =`,
           assert.equal(results.length, 2);
           results.forEach((result, index) => {
             if (mode === "attached" || (mode === "continued" && index === 0))
-              assert.ok(
-                result.error?.endsWith(ORIGINAL_TREE_NODE_ERROR),
+              assert.equal(
+                result.error,
+                ORIGINAL_TREE_NODE_ERROR,
                 result.error,
               );
             else {
@@ -508,8 +541,7 @@ def nearestSharedApprover(root, p, q):
       }
       assert.equal(results.length, 4);
       results.forEach((result, index) => {
-        if (index === 1)
-          assert.ok(result.error?.endsWith(ORIGINAL_TREE_NODE_ERROR));
+        if (index === 1) assert.equal(result.error, ORIGINAL_TREE_NODE_ERROR);
         else if (index === 2) assert.match(result.error, /candidate boom/);
         else {
           assert.equal(result.error, undefined);
@@ -545,8 +577,7 @@ for (const language of ["c", "cpp", "java"]) {
             ),
         });
         assert.equal(results.length, 1);
-        if (stamp)
-          assert.ok(results[0].error?.endsWith(message), results[0].error);
+        if (stamp) assert.equal(results[0].error, message, results[0].error);
         else {
           assert.equal(results[0].error, undefined);
           assert.deepEqual(results[0].actual, [10, 5, 20]);
@@ -593,8 +624,9 @@ for (const language of ["c", "cpp", "java", "javascript", "python"]) {
         const results = await execute(language, spec, code);
         assert.equal(results.length, 1);
         if (mode === "copied")
-          assert.ok(
-            results[0].error?.endsWith(ORIGINAL_TREE_NODE_ERROR),
+          assert.equal(
+            results[0].error,
+            ORIGINAL_TREE_NODE_ERROR,
             results[0].error,
           );
         else {

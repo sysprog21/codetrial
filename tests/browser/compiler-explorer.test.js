@@ -532,7 +532,7 @@ test("harness generator prepares adapter arguments and mutable char matrices", (
   );
   assert.match(
     runners,
-    /node\.random is not None and id\(node\.random\) not in seen:\n\s+raise TypeError\("Returned random pointer must stay inside the copied list\."\)/,
+    /node\.random is not None and id\(node\.random\) not in seen:\n\s+raise _HarnessCheck\("Returned random pointer must stay inside the copied list\."\)/,
   );
   assert.match(graph, /Returned graph must be a deep copy/);
   assert.match(cGraph, /Returned graph must be a deep copy/);

@@ -10,7 +10,12 @@ import {
   parseCompilerResults,
   MAX_QUAD_TREE_NODES,
 } from "../../web/compiler-explorer.js";
-import { launchChromium, startStaticServer } from "./source.js";
+import {
+  launchChromium,
+  startStaticServer,
+  pythonSkip,
+  runPythonDriver,
+} from "./source.js";
 
 const repeated = "Returned tree must not reach a node twice.";
 const cycle = "Returned tree must not contain a cycle.";
@@ -291,11 +296,7 @@ function check(results, fixture) {
     fixture.budget ? 3 : 2,
     "serialization must retain every case",
   );
-  if (fixture.error)
-    assert.match(
-      results[0].error ?? "",
-      new RegExp(fixture.error.replaceAll(".", "\\.")),
-    );
+  if (fixture.error) assert.equal(results[0].error, fixture.error);
   else {
     assert.equal(results[0].error, undefined);
     assert.deepEqual(results[0].actual, fixture.expected);
@@ -361,8 +362,7 @@ for (const language of ["javascript", "python"]) {
         assert.equal(summary.total, fixture.budget ? 3 : 2);
         assert.equal(summary.cases.length, summary.total);
         assert.equal(summary.passed, summary.total - (fixture.error ? 1 : 0));
-        if (fixture.error)
-          assert.ok(summary.cases[0].error.includes(fixture.error));
+        if (fixture.error) assert.equal(summary.cases[0].error, fixture.error);
         assert.equal(summary.cases[1].pass, true);
         if (fixture.budget) assert.equal(summary.cases[2].pass, true);
       } finally {
@@ -432,3 +432,18 @@ describe("specialized tree toolchain harnesses", { concurrency: 4 }, () => {
     }
   }
 });
+
+for (const fixture of fixtures) {
+  test(
+    `Python driver ${fixture.type} ${fixture.shape}`,
+    { skip: pythonSkip() },
+    () => {
+      const reply = runPythonDriver(
+        candidate("python", fixture.type, fixture.shape),
+        specification(fixture.type, fixture.expected, fixture.budget),
+      );
+      assert.equal(reply.setupError, undefined);
+      check(reply.results, fixture);
+    },
+  );
+}
