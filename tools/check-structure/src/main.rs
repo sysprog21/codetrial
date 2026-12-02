@@ -338,6 +338,7 @@ fn run(options: Options) -> Result<bool, Error> {
     print!(
         "{}",
         format::render(
+            &format::Output::from_env(),
             &reported,
             fixed_allowed,
             allow_shown.as_deref(),

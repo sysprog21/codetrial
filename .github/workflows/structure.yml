@@ -57,9 +57,11 @@ jobs:
             target/structure-tool
           key: structure-v2-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'tools/check-structure/Cargo.lock') }}
           restore-keys: structure-v2-${{ runner.os }}-
+      # --no-fail-fast: one failing test binary would otherwise hide the
+      # failures of the next until the first is fixed.
       - name: The tool's own tests
         run: >-
-          cargo test --locked
+          cargo test --locked --no-fail-fast
           --manifest-path tools/check-structure/Cargo.toml
           --target-dir target/structure-tool
       - name: Structure lints against the debt list

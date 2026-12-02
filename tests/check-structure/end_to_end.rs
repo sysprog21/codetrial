@@ -61,8 +61,10 @@ fn run_with(workspace: &Path, variables: &[(&str, &str)], arguments: &[&str]) ->
     } = Command::new(PROGRAM)
         .args(arguments)
         .current_dir(workspace)
-        // CI sets CARGO_TERM_COLOR=always; the tests read plain text.
+        // CI sets CARGO_TERM_COLOR=always and GITHUB_ACTIONS=true; the tests
+        // read plain text and ask for annotations only where they check them.
         .env("CARGO_TERM_COLOR", "never")
+        .env_remove("GITHUB_ACTIONS")
         .envs(variables.iter().copied())
         .output()
         .unwrap();
