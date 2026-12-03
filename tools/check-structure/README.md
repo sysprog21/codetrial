@@ -77,7 +77,7 @@ picture under it showing the offending edges.
 The index is cached under `target/check-structure/`, one directory per
 workspace and configuration, and rebuilt only when a source file of a package
 cargo resolves from a path (the members, path dependencies, `[patch]` targets), the
-lock file, the rust-analyzer version or its settings change. A directory with a
+lock file, rust-analyzer executable or its settings change. A directory with a
 manifest of its own that is none of those (`desktop/`, a checkout under
 `externals/`, this tool) is not read, so editing it does not reindex. A cold run on CodeTrial takes
 about a quarter of an hour (the dependencies' build scripts dominate), a warm
@@ -113,6 +113,8 @@ check-structure [crate_or_mod] [--allow <path> [--ratchet]] [--update-allow <pat
 | `--ratchet` | With `--allow`, also fail while the list holds an entry that is fixed, or a circle that has since shrunk and is listed under another key, so the debt only shrinks. Judges the whole list, so it cannot be given a `crate_or_mod`. |
 | `--update-allow <path>` | Drop the entries of `<path>` that are fixed, keeping each remaining entry's reason (a circle that shrank keeps the reason of the entry it shrank from), and exit 0. A finding not on the list is refused, naming it, and nothing is written: only a person can say why a finding is allowed. Cannot be combined with `--allow` or a `crate_or_mod`, which would drop every entry outside it. |
 | `--format text\|json` | Default `text`. JSON reports the configuration, findings sorted by lint and key with every tie, the count of findings suppressed by the allowlist, and stale `<lint> <key>` entries under `--ratchet`. Use text with `--keys` or `--update-allow`. |
+| `--refs <file>:<first>-<last>[,...]` | Show the innermost items touched by the inclusive, one-based line ranges in a workspace-relative file, with `.` and `..` components resolved; a file the index does not hold exits 2. Each item lists up to 20 distinct references in either direction, sorted by file and line, with the total. Inbound entries name the enclosing non-test user and outbound entries name the target at the use site. A definition without an indexed span is marked at its declaration. Accepts `--format json`. |
+| `--no-index` | With `--refs`, read a fresh cached index. A missing or stale index exits 3. |
 | `--keys` | Print `<lint> <key>` for each finding, the form an entry starts with, and exit 0. For a baseline before a refactor, or to write a new entry by hand. |
 | `--timings` | Print on stderr how long the index, the model and the lints took. |
 | `--all-ties` | List every tie of a module cycle or tangle. Without it, the report shows the seven dearest and counts the rest. |
@@ -122,7 +124,7 @@ Run from inside another workspace, such as this tool's own directory, every list
 
 Exit status: 0 clean, 1 findings (or a stale entry under `--ratchet`), 2 the
 tool could not run (no workspace, no `rust-analyzer` or `rust-src`, a malformed
-index).
+index), and 3 when `--no-index` needs a warm index.
 In text mode with `GITHUB_ACTIONS=true`, each finding is also written as an
 `::error file=..,line=..` workflow annotation.
 

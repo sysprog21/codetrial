@@ -93,6 +93,14 @@ it again.>
 is enough: it is the anchor, and `line` the fallback (`review-anchors.sh` says
 how one becomes the other).
 
+The reviewer runs no build, so the structure index stays outside the brief. A
+human reviewing a Rust diff may run, by hand at the reviewed head from the
+repository root, `cargo run --release --manifest-path
+tools/check-structure/Cargo.toml --target-dir target/structure-tool --
+--refs <file>:<first>-<last>`, allowing about 9 minutes to rebuild the index,
+which runs the workspace build scripts: only on a head already judged safe to
+build.
+
 ## The lenses
 
 The level each defect usually earns is in [SKILL.md](SKILL.md#5-report); the
