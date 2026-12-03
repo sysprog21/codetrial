@@ -83,8 +83,10 @@ manifest of its own that is none of those (`desktop/`, a checkout under
 about a quarter of an hour (the dependencies' build scripts dominate), a warm
 one about five minutes. While it indexes, a terminal shows a spinner with the
 elapsed time; a pipe or CI log gets one plain line a minute instead.
-`rust-analyzer` is a rustup component that
-`rust-toolchain.toml` does not list: `rustup component add rust-analyzer`.
+`rust-analyzer` and `rust-src` are rustup components that
+`rust-toolchain.toml` does not list: `rustup component add rust-analyzer
+rust-src`. Without `rust-src` rust-analyzer leaves out of the index every name
+it cannot type, so the tool refuses to run.
 
 ## Usage
 
@@ -118,7 +120,8 @@ check-structure [crate_or_mod] [--allow <path> [--ratchet]] [--update-allow <pat
 Run from inside another workspace, such as this tool's own directory, every listed finding would read as fixed and `--update-allow` would empty the list. So `--allow` and `--update-allow` both exit 2, writing nothing, on a list that names crates of which this workspace has none; a list of directories alone is judged by its directories.
 
 Exit status: 0 clean, 1 findings (or a stale entry under `--ratchet`), 2 the
-tool could not run (no workspace, no `rust-analyzer`, a malformed index).
+tool could not run (no workspace, no `rust-analyzer` or `rust-src`, a malformed
+index).
 When `GITHUB_ACTIONS=true`, each finding is also written as an
 `::error file=..,line=..` workflow annotation.
 

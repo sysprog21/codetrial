@@ -456,11 +456,11 @@ deep modules behind narrow interfaces. File length is not one of its lints:
 `tools/check-structure/README.md` has the scope and the mechanics.
 
 It is a crate of its own with its own lockfile, like `desktop/`, and indexes
-the tree through `rust-analyzer scip`, a rustup component that
-`rust-toolchain.toml` does not list. `rustup component add rust-analyzer`
-installs it. A first index builds the dependencies' build scripts and takes
-about a quarter of an hour, a warm one about five minutes, and the result is
-kept under `target/check-structure/` until a source file changes.
+the tree through `rust-analyzer scip`, which needs two rustup components
+that `rust-toolchain.toml` does not list: `rustup component add rust-analyzer
+rust-src` installs them. A first index builds the dependencies' build
+scripts and takes about a quarter of an hour, a warm one about five minutes,
+and the result is kept under `target/check-structure/` until a source file changes.
 
 It is deliberately not in the pre-commit hook, the pre-push hook or the gate
 lanes of `check.yml`: a cold index takes about a quarter of an hour, and a hook

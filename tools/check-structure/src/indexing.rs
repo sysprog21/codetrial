@@ -65,14 +65,17 @@ fn cache_dir(workspace: &Workspace, configuration: &Configuration, cfgs: &str) -
         .join(format!("{:016x}", hasher.finish()))
 }
 
-/// What the index is built from: rust-analyzer, its settings, the `cfg`s
-/// cargo builds with, and the sources.
+/// What the index is built from: this tool, rust-analyzer, its settings, the
+/// `cfg`s cargo builds with, and the sources. A version of this tool that
+/// builds the index differently bumps its own version, so an index an older
+/// one built, such as one without the standard library, is built again.
 fn stamp(workspace: &Workspace, ra_config: &str, cfgs: &str) -> Result<String, Error> {
     let version = Command::new("rust-analyzer")
         .arg("--version")
         .output()
         .map_err(missing_rust_analyzer)?;
-    let mut stamp = String::from_utf8_lossy(&version.stdout).into_owned();
+    let mut stamp = format!("{TOOL} {}\n", env!("CARGO_PKG_VERSION"));
+    stamp += &String::from_utf8_lossy(&version.stdout);
     stamp += ra_config;
     stamp.push('\n');
     stamp += cfgs;
@@ -105,10 +108,20 @@ fn run_rust_analyzer(root: &Path, config: &Path, index: &Path) -> Result<(), Err
         || command.output(),
     )
     .map_err(missing_rust_analyzer)?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    // Without the standard library's source rust-analyzer still succeeds, but
+    // leaves out every name in an expression it cannot type, such as one with a
+    // `?`, and the lints would miss what those names reach.
+    if stderr.contains("can't load standard library") {
+        return Err(Error::new(
+            "rust-analyzer cannot load the standard library, without which the index misses \
+             uses: `rustup component add rust-src`",
+        ));
+    }
     if output.status.success() {
         return Ok(());
     }
-    let stderr = String::from_utf8_lossy(&output.stderr);
     let last_lines: Vec<&str> = stderr.lines().rev().take(20).collect();
     let last_lines: Vec<&str> = last_lines.into_iter().rev().collect();
     Err(Error::new(format!(
