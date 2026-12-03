@@ -6,7 +6,7 @@
 # into the repository.
 #
 # Usage: review-bundle.sh <pr> <dir> [repo] [--since <sha>]
-#        review-bundle.sh --local <dir> [<base>]
+#        review-bundle.sh [--no-experience] --local <dir> [<base>]
 #        Prints the manifest (also saved as <dir>/manifest.json). Exits 3 when
 #        the PR moved during two consecutive fetches, 2 on bad arguments.
 #
@@ -79,8 +79,17 @@
 set -eu
 umask 077
 
-usage='usage: review-bundle.sh <pr> <dir> [repo] [--since <sha>] | --local <dir> [<base>]'
+usage='usage: review-bundle.sh <pr> <dir> [repo] [--since <sha>] | [--no-experience] --local <dir> [<base>]'
 here=$(dirname "$0")
+experience=true
+if [ "${1:-}" = --no-experience ]; then
+    experience=false
+    shift
+    if [ "${1:-}" != --local ]; then
+        echo "$usage" >&2
+        exit 2
+    fi
+fi
 mode='pr'
 since=
 base=
@@ -191,6 +200,13 @@ manifest()
          unruled: [$files[] | select(.rules == []) | .path]} + $extra + $kit' \
         "$dir/routed-files.json" > "$dir/manifest.json"
     rm -f "$dir/routed-files.json" "$dir/files.json"
+    if [ "$experience" = false ]; then
+        rm -f "$dir"/experience-start.json "$dir"/experience-status.json "$dir"/experience.md \
+            "$dir"/experience-context.stderr "$dir"/experience-begin.stderr
+        printf '%s\n' '{"outcome":"skipped"}' > "$dir/experience-context-status.json"
+        cat "$dir/manifest.json"
+        return
+    fi
     if ! python3 "$here/review-lifecycle.py" begin --bundle "$dir" > "$dir/experience-status.json" 2> "$dir/experience-begin.stderr"; then
         printf '%s\n' '{"outcome":"unavailable","reason":"experience begin failed","diagnostics":"experience-begin.stderr"}' > "$dir/experience-status.json"
     fi

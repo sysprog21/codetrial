@@ -21,6 +21,9 @@ the past, because a comment edited later keeps its old creation time with new
 text. Where the earlier text is not available, leave the evidence out or label
 the replay contaminated; never present it as a recall figure.
 
+The [historical replay harness](replay/README.md) prepares isolated inputs and
+records human judgments for detect cases and presumed-clean controls.
+
 ## The pilot
 
 The smallest design that gives an estimate worth reading:

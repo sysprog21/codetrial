@@ -769,6 +769,7 @@ gate review-memory-tests unittest_gate --processes "$ROOT/tests/test_review_memo
 gate review-memory-publisher-tests unittest_gate "$ROOT/tests/test_review_memory_publish.py"
 gate review-memory-benchmark-tests unittest_gate "$ROOT/tests/test_review_memory_benchmark.py"
 gate review-memory-evaluation-tests unittest_gate "$ROOT/tests/test_review_memory_evaluation.py"
+gate review-replay-tests unittest_gate "$ROOT/tests/test_review_replay.py"
 gate review-memory-retrieval-tests unittest_gate "$ROOT/tests/test_review_memory_retrieval.py"
 gate review-memory-experience-tests unittest_gate "$ROOT/tests/test_review_memory_experience.py"
 
