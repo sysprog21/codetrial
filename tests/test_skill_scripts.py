@@ -2437,6 +2437,38 @@ class ReviewBundleTests(unittest.TestCase):
                                 path,
                             )
 
+    def test_a_symbol_route_matches_whole_identifiers_of_the_file_language(self):
+        # In JavaScript `$` is an identifier character, so `$NAME` is not NAME;
+        # in Rust `$name` is a macro metavariable and still names `name`.
+        diff = "".join(
+            f"diff --git a/{p} b/{p}\n--- a/{p}\n+++ b/{p}\n@@ -1,0 +1,1 @@\n+{t}\n"
+            for p, t in (
+                ("web/a.js", "const $MEDIA_ERR_SRC_NOT_SUPPORTED = 4;"),
+                ("web/b.js", "if (e.code === MEDIA_ERR_SRC_NOT_SUPPORTED) {}"),
+                ("src/m.rs", "($MEDIA_ERR_SRC_NOT_SUPPORTED:expr) => {}"),
+            )
+        )
+        with tempfile.TemporaryDirectory() as scratch:
+            scratch = Path(scratch)
+            (scratch / "files.json").write_text(
+                json.dumps([{"path": p} for p in ("web/a.js", "web/b.js", "src/m.rs")])
+            )
+            (scratch / "pr.diff").write_text(diff)
+            (scratch / "paths").write_text(
+                "symbol:MEDIA_ERR_SRC_NOT_SUPPORTED browser.md\n"
+            )
+            result = subprocess.run(
+                [sys.executable, str(REVIEW / "route-rules.py")]
+                + [str(scratch / n) for n in ("files.json", "pr.diff", "paths")],
+                capture_output=True,
+                text=True,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            {f["path"]: f["rules"] for f in json.loads(result.stdout)},
+            {"web/a.js": [], "web/b.js": ["browser.md"], "src/m.rs": ["browser.md"]},
+        )
+
     def test_an_earlier_head_gives_the_new_work_only_when_it_is_an_ancestor(self):
         result, written = self.bundle("--since", "c0ffee1")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -3288,6 +3320,84 @@ class ReviewBundleTests(unittest.TestCase):
             with self.subTest(args=args):
                 result = run_fake(BUNDLE, args, FAKE_GH_FAILS, {})
                 self.assertEqual(result.returncode, 2, result.stderr)
+
+    def test_local_symbol_routing_reads_changed_lines(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            repo = root / "repo"
+            repo.mkdir()
+            skill = root / "skill"
+            shutil.copytree(REVIEW, skill)
+            (skill / "rules/paths").write_text(
+                "both.c agent.md\nsymbol:TOPIC_* agent.md\nsymbol:xCAFE_BABE agent.md\n"
+            )
+            git = [
+                "git",
+                "-C",
+                str(repo),
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=t@t",
+            ]
+            subprocess.run([*git, "init", "-q"], check=True)
+            for name in ("both.c", "added\t\u00e9.c", "context.c"):
+                (repo / name).write_text(
+                    "void TOPIC_FUNC() {\n" + "  // filler\n" * 8 + "}\n"
+                )
+            (repo / "removed.c").write_text("TOPIC_FOO();\n")
+            context = repo / "context.c"
+            context.write_text(
+                context.read_text().replace("}\n", "  TOPIC_CONTEXT();\n}\n")
+            )
+            subprocess.run([*git, "add", "."], check=True)
+            subprocess.run([*git, "commit", "-qm", "base"], check=True)
+            (repo / "removed.c").unlink()
+            for name in ("both.c", "added\t\u00e9.c", "context.c"):
+                path = repo / name
+                body = path.read_text().replace(
+                    "}\n",
+                    "  "
+                    + (
+                        "use_0(0xCAFE_BABE); other"
+                        if name == "context.c"
+                        else "TOPIC_FOO"
+                    )
+                    + "();\n}\n",
+                )
+                path.write_text(body)
+            result = subprocess.run(
+                [skill / "review-bundle.sh", "--local", root / "out"],
+                cwd=repo,
+                text=True,
+                capture_output=True,
+                check=True,
+            )
+            files = {f["path"]: f for f in json.loads(result.stdout)["files"]}
+            symbol = {
+                "rule": "agent.md",
+                "via": "symbol",
+                "pattern": "TOPIC_*",
+                "matched": "TOPIC_FOO",
+            }
+            self.assertEqual(files["added\t\u00e9.c"]["rule_reasons"], [symbol])
+            self.assertEqual(files["removed.c"]["rule_reasons"], [symbol])
+            self.assertEqual(files["context.c"]["rules"], [])
+            self.assertEqual(files["both.c"]["rules"], ["agent.md"])
+            self.assertEqual(
+                files["both.c"]["rule_reasons"],
+                [{"rule": "agent.md", "via": "path", "pattern": "both.c"}, symbol],
+            )
+
+            (skill / "rules/paths").write_text("# rules\nwrong row shape\n")
+            invalid = subprocess.run(
+                [skill / "review-bundle.sh", "--local", root / "out"],
+                cwd=repo,
+                text=True,
+                capture_output=True,
+            )
+            self.assertNotEqual(invalid.returncode, 0)
+            self.assertIn("paths:2: expected a pattern and rule", invalid.stderr)
 
     def test_local_reviews_the_dirty_tree_or_the_branch(self):
         with (
@@ -4376,7 +4486,8 @@ class SkillRefsTests(unittest.TestCase):
             RESOLVING,
             {
                 rules + "paths": "# comment\n  # indented\nsrc/* code.md\n"
-                "src/* gone.md\nweb/*.mjs code.md\nsrc/* code.md extra.md\n",
+                "src/* gone.md\nweb/*.mjs code.md\nsrc/* code.md extra.md\n"
+                "symbol:TOPIC_* absent.md\nsymbol:abcde* code.md\nsymbol:config code.md\n",
                 # Rule files sit a level down and are checked like any other.
                 rules + "code.md": "# Code\n\n[gone](../missing.md)\n",
             },
@@ -4389,6 +4500,9 @@ class SkillRefsTests(unittest.TestCase):
                 f"{rules}paths: rule gone.md",
                 f"{rules}paths: pattern web/*.mjs",
                 f"{rules}paths: line src/* code.md extra.md",
+                f"{rules}paths: rule absent.md",
+                f"{rules}paths: symbol abcde*",
+                f"{rules}paths: symbol config",
             ],
         )
 

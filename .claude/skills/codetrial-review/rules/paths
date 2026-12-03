@@ -5,6 +5,7 @@
 # unruled: read against the general rules only, which the report says. Each
 # path a rule's "Applies to" line names is routed to that rule's file here, and
 # tests/test_skill_scripts.py holds the two to each other.
+# symbol:name and symbol:prefix* select identifiers on added or removed lines.
 src/livekit* room.md
 src/gemini* room.md
 src/gemini* agent.md
@@ -59,3 +60,4 @@ build.rs ci.md
 Makefile ci.md
 scripts/* ci.md
 .claude/skills/* ci.md
+symbol:MEDIA_ERR_SRC_NOT_SUPPORTED browser.md

@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -196,6 +197,22 @@ class LifecycleTest(unittest.TestCase):
                 lifecycle.read_base_kit(sha, self.root, "example/repo"),
                 {"lenses.md": b"text", "rules/policy.md": b"a\x00b"},
             )
+
+    def test_a_module_a_kit_script_loads_is_itself_a_kit_input(self):
+        # route-rules.py and findings-check.py parse the diff through
+        # diffmodel.py, so a parser change has to move the fingerprint.
+        kit = HELPER.parent
+        siblings = {p.name for p in kit.glob("*.py")}
+        loaded = set()
+        for name in sorted(lifecycle.KIT_NAMES):
+            if name.endswith(".py"):
+                text = (kit / name).read_text()
+                for module in re.findall(r"(?m)^\s*(?:from|import) (\w+)", text):
+                    loaded.add(module + ".py")
+                loaded.update(re.findall(r'with_name\("([\w-]+\.py)"\)', text))
+        loaded &= siblings
+        self.assertIn("diffmodel.py", loaded)
+        self.assertEqual(sorted(n for n in loaded if not lifecycle.kit_file(n)), [])
 
     def test_kit_hashes_paths_lengths_and_binary_contents(self):
         repo = self.root / "kit-test"
