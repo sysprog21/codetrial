@@ -11,6 +11,8 @@ import re
 import runpy
 import subprocess
 
+LEVELS = ("P0", "P1", "P2", "P3")
+
 
 def git(*args, strict=False):
     """git's output, or None when it fails. `strict` also returns None for
@@ -301,12 +303,7 @@ class Validator:
             if kind == "finding":
                 for key in ("lens", "trigger", "fix"):
                     self.field(item, key, str)
-                if self.field(item, "level", str) and item["level"] not in (
-                    "P0",
-                    "P1",
-                    "P2",
-                    "P3",
-                ):
+                if self.field(item, "level", str) and item["level"] not in LEVELS:
                     self.diagnostic("level", "enum", "expected P0 through P3")
                 if "rule" not in item or item["rule"] is not None:
                     self.field(item, "rule", str)
@@ -453,7 +450,7 @@ def check_triage(bundle):
         if bucket not in ("finding", "dismissal", "open"):
             errors.append(name + ": expected finding, dismissal or open")
         if bucket == "open":
-            if group.get("estimated_level") not in ("P0", "P1", "P2", "P3"):
+            if group.get("estimated_level") not in LEVELS:
                 errors.append(name + ": expected estimated_level P0 through P3")
             if group.get("signal_reason") not in (
                 "mixed_signals",
@@ -620,7 +617,7 @@ def check_verdicts(bundle):
                     if (
                         validator.field(item, key, str)
                         and key == "level"
-                        and item[key] not in ("P0", "P1", "P2", "P3")
+                        and item[key] not in LEVELS
                     ):
                         validator.diagnostic(key, "enum", "expected P0 through P3")
                 elif key not in item or item[key] is not None:

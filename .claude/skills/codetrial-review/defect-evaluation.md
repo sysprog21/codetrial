@@ -48,6 +48,6 @@ nothing about other kinds of defect.
 
 A case in an experience report may name its `rule`, `lens` and `reviewer`
 ([experience.md](experience.md)). With later outcomes recorded by `experience
-resolve`, they allow a count of confirmed against `not-reproduced` per rule. A
-recall figure still needs defects found some other way: findings recorded here
-are never its denominator.
+resolve`, run `memory.py experience stats --by rule` to count confirmed cases and
+`not-reproduced` outcomes per rule. A recall figure still needs defects found some
+other way: findings recorded here are never its denominator.

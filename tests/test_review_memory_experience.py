@@ -144,6 +144,171 @@ class ExperienceTests(fixtures.MemoryCase):
         del report["findings"][0]["level_reason"]
         self.assertEqual(record_case("3" * 32)["case_key"], legacy["case_key"])
 
+    def test_stats_count_each_defect_once_per_reviewer(self):
+        report = self.report()
+        case = report["findings"][0]
+        legacy = dict(case, claim="another defect on this line")
+        case.update(
+            group="g1",
+            sources=[
+                {"id": "F1", "reviewer": "alpha", "lens": "trust"},
+                {"id": "F2", "reviewer": "beta", "lens": "failure"},
+            ],
+        )
+        report["findings"].append(legacy)
+        self.record(report)
+        case_id = self.search(case["claim"])["results"][0]["id"]
+        evidence = self.dir / "evidence.json"
+        evidence.write_text('["verified at the new head"]')
+        for outcome in ("still-present", "fixed"):
+            self.run_memory(
+                "experience",
+                "resolve",
+                "--case",
+                str(case_id),
+                "--status",
+                outcome,
+                "--head",
+                "a" * 40,
+                "--evidence",
+                str(evidence),
+            )
+        for flags in ([], ["--history"]):
+            result = json.loads(
+                self.run_memory(
+                    "experience", "stats", "--json", "--by", "reviewer", *flags
+                ).stdout
+            )
+            counts = dict(
+                raised=1,
+                confirmed=1,
+                refuted=0,
+                unproven=0,
+                exclusive=0,
+                outcomes={
+                    "fixed": 1,
+                    "still-present": int(bool(flags)),
+                    "not-reproduced": 0,
+                    "accepted-risk": 0,
+                },
+            )
+            self.assertEqual(
+                result,
+                {
+                    "notice": "Local agent assertions; not recall.",
+                    "binding": False,
+                    "by": "reviewer",
+                    "groups": {
+                        "alpha": counts,
+                        "beta": counts,
+                        "unknown": dict(
+                            counts,
+                            exclusive=1,
+                            outcomes=dict.fromkeys(counts["outcomes"], 0),
+                        ),
+                    },
+                },
+            )
+
+    def test_stats_review_flag_and_filters(self):
+        report = self.report()
+        report["kit_worktree_fingerprint"] = "a" * 64
+        case = report["findings"][0]
+        case.update(verdict="refuted", rule="clock")
+        report["findings"].append(dict(case, claim="second finding"))
+        self.record(report)
+        evidence = self.dir / "evidence.json"
+        evidence.write_text('["head disproves the claim"]')
+        for row in self.search()["results"]:
+            self.run_memory(
+                "experience",
+                "resolve",
+                "--case",
+                str(row["id"]),
+                "--status",
+                "not-reproduced",
+                "--head",
+                "f" * 40,
+                "--evidence",
+                str(evidence),
+            )
+
+        def stats(*args):
+            return json.loads(
+                self.run_memory("experience", "stats", "--json", *args).stdout
+            )["groups"]
+
+        self.assertEqual(stats("--fingerprint", "a" * 64)["clock"]["flag"], "review")
+        self.assertEqual(stats("--fingerprint", "b" * 64), {})
+        self.assertEqual(stats("--since", "9999-01-01"), {})
+
+    def test_history_does_not_count_a_refuted_case_twice_for_the_rule_flag(self):
+        report = self.report()
+        case = report["findings"][0]
+        case.update(
+            verdict="refuted",
+            rule="clock",
+            sources=[
+                dict(id="A", reviewer="one", lens="trust"),
+                dict(id="B", reviewer="two", lens="failure", rule="clock"),
+            ],
+        )
+        self.record(report)
+        evidence = self.dir / "evidence.json"
+        evidence.write_text('["checked the clock"]')
+        row = self.search()["results"][0]
+        for head in ("f" * 40, "1" * 40):
+            self.run_memory(
+                "experience",
+                "resolve",
+                "--case",
+                str(row["id"]),
+                "--status",
+                "not-reproduced",
+                "--head",
+                head,
+                "--evidence",
+                str(evidence),
+            )
+
+        def stats(*args):
+            return json.loads(
+                self.run_memory("experience", "stats", "--json", *args).stdout
+            )["groups"]
+
+        result = stats("--since", "2000-01-01", "--history")
+        invalid = self.run_memory(
+            "experience", "stats", "--since", "20000101", ok=False
+        )
+        self.assertNotEqual(invalid.returncode, 0)
+        self.assertEqual(set(result), {"clock"})
+        self.assertEqual(result["clock"]["exclusive"], 1)
+        self.assertEqual(result["clock"]["outcomes"]["not-reproduced"], 2)
+        self.assertNotIn("flag", result["clock"])
+        self.assertEqual(set(stats("--by", "lens")), {"trust", "failure"})
+        self.assertIn(
+            "binding: false",
+            self.run_memory("experience", "stats").stdout.splitlines()[0],
+        )
+        with sqlite3.connect(self.dir / "memory.db") as db:
+            db.execute(
+                "UPDATE local_review_runs SET report=json_remove(report, '$.cases[0].sources[1].rule')"
+            )
+        self.assertEqual(set(stats()), {"clock"})
+        with sqlite3.connect(self.dir / "memory.db") as db:
+            db.execute(
+                "UPDATE local_review_runs SET report=json_remove(report, '$.cases[0].case_key')"
+            )
+        self.assertEqual(stats()["unknown"]["raised"], 1)
+
+    def test_duplicate_case_with_different_sources_is_not_silently_discarded(self):
+        report = self.report()
+        entry = report["findings"][0]
+        report["findings"].append(
+            dict(entry, sources=[dict(id="A", reviewer="one", lens="trust")])
+        )
+        self.assertIn("conflicting attribution", self.record(report, ok=False).stderr)
+
     def test_lifecycle_records_related_case_outside_changed_files(self):
         report = self.report()
         entry = dict(

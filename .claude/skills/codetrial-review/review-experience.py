@@ -6,7 +6,9 @@ belong to the public snapshot schema. Source accounts and local agent verdicts
 remain separate kinds of evidence.
 """
 
+from datetime import date
 import hashlib
+import importlib.util
 import json
 import math
 import os
@@ -46,16 +48,19 @@ KIT_FIELDS = (
 MAX_PATHS = 10000
 SHA = re.compile(r"[0-9a-f]{40}")
 RUN = re.compile(r"[0-9a-f]{32}(?:[0-9a-f]{32})?")
-LENSES = (
-    "scope",
-    "contracts",
-    "trust",
-    "failure",
-    "latency",
-    "tests",
-    "register",
-    "ui",
-)
+
+
+def review_plan():
+    spec = importlib.util.spec_from_file_location(
+        "codetrial_review_plan", Path(__file__).with_name("review-plan.py")
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+# The lenses review-plan.py can select, in its order.
+LENSES = tuple(name for group in review_plan().GROUPS for name in group)
 SKILL = re.compile(r"[a-z][a-z0-9-]{0,79}")
 SOURCE_KEY = re.compile(r"(?:body|review|review_comment|issue_comment):[0-9]+")
 
@@ -398,8 +403,40 @@ def normalize(report, args, api):
             case["case_key"] = hashlib.sha256(
                 json.dumps(case, sort_keys=True).encode()
             ).hexdigest()
-            if not any(old["case_key"] == case["case_key"] for old in cases):
+            if "group" in entry:
+                case["group"] = text(entry["group"], "case group", True, 80)
+                need(
+                    not any(old.get("group") == case["group"] for old in cases),
+                    "record each reconciled group once",
+                )
+            if "sources" in entry:
+                sources = entry["sources"]
+                need(
+                    isinstance(sources, list) and len(sources) <= 256,
+                    "invalid candidate sources",
+                )
+                ids = set()
+                for source in sources:
+                    need(
+                        isinstance(source, dict)
+                        and set(source) <= {"id", "lens", "reviewer", "rule"},
+                        "invalid candidate source",
+                    )
+                    for field, limit in (("id", 128), ("reviewer", 64), ("lens", 16)):
+                        text(source.get(field), "source " + field, True, limit)
+                    if "rule" in source:
+                        text(source["rule"], "source rule", True, 80)
+                    need(source["lens"] in LENSES, "unknown review lens")
+                    need(source["id"] not in ids, "duplicate candidate ID")
+                    ids.add(source["id"])
+                case["sources"] = sources
+            previous = next(
+                (old for old in cases if old["case_key"] == case["case_key"]), None
+            )
+            if previous is None:
                 cases.append(case)
+            else:
+                need(previous == case, "conflicting attribution for one defect")
     if any("level_reason" in case for case in cases):
         need(
             all(
@@ -732,6 +769,76 @@ def counts(db):
     }
 
 
+OUTCOMES = ("fixed", "still-present", "not-reproduced", "accepted-risk")
+
+
+def stats(db, args):
+    groups = {}
+    result = {
+        "notice": "Local agent assertions; not recall.",
+        "binding": False,
+        "by": args.by,
+        "groups": groups,
+    }
+    if args.since:
+        need(
+            date.fromisoformat(args.since).isoformat() == args.since,
+            "--since needs YYYY-MM-DD",
+        )
+    if db is None:
+        return result
+    rows = db.execute(
+        """SELECT c.id, c.verdict, j.value, o.status
+           FROM local_review_runs r JOIN local_review_cases c USING(run_id)
+           LEFT JOIN json_each(r.report, '$.cases') j
+             ON json_extract(j.value, '$.case_key') = c.case_key
+           LEFT JOIN local_review_outcomes o ON o.case_id = c.id AND
+             (? OR o.id = (SELECT max(id) FROM local_review_outcomes WHERE case_id = c.id))
+           WHERE (? IS NULL OR r.created >= ?) AND (? IS NULL OR
+             json_extract(r.report, '$.report.kit_worktree_fingerprint') = ?)
+           ORDER BY c.id, o.id DESC""",
+        (args.history, args.since, args.since, args.fingerprint, args.fingerprint),
+    )
+    latest_refutations = {}
+    previous = None
+    for case_id, verdict, encoded, status in rows:
+        case = json.loads(encoded) if encoded else {}
+        keys = {
+            source[args.by] for source in case.get("sources", []) if args.by in source
+        }
+        if not keys:
+            keys = {case.get(args.by, "unknown")}
+        for key in keys:
+            if key not in groups:
+                groups[key] = dict(
+                    raised=0,
+                    confirmed=0,
+                    refuted=0,
+                    unproven=0,
+                    exclusive=0,
+                    outcomes=dict.fromkeys(OUTCOMES, 0),
+                )
+            counts = groups[key]
+            if case_id != previous:
+                counts["raised"] += 1
+                counts[verdict] += 1
+                counts["exclusive"] += int(len(keys) == 1)
+                if status == "not-reproduced":
+                    latest_refutations[key] = latest_refutations.get(key, 0) + 1
+            if status:
+                counts["outcomes"][status] += 1
+        previous = case_id
+    for key, counts in groups.items():
+        if (
+            args.by == "rule"
+            and key != "unknown"
+            and not counts["confirmed"]
+            and latest_refutations.get(key, 0) >= 2
+        ):
+            counts["flag"] = "review"
+    return result
+
+
 def run(path, args, api):
     writing = args.action in ("record", "resolve")
     lock = db = None
@@ -792,6 +899,13 @@ def run(path, args, api):
                 "trust": "local-agent",
                 "binding": False,
             }
+        elif args.action == "stats":
+            result = stats(db, args)
+            if not args.json:
+                print("Local agent assertions, binding: false, not recall.")
+                for key, row in sorted(result["groups"].items()):
+                    print(json.dumps({args.by: key, **row}, sort_keys=True))
+                return 0
         elif args.action == "show":
             need(db is not None, "no local review experience")
             row = db.execute(

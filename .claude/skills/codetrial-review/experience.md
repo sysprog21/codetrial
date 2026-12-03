@@ -165,6 +165,23 @@ absent fields change nothing. A case's later outcome is still recorded with
 `experience resolve`, and `not-reproduced` is the label for a finding later
 shown to be invalid.
 
+Record each reconciled defect once. Put the triage group ID in `group` and
+list its candidates in `sources`. Each source carries its `id`, `lens`,
+`reviewer` and, when known, `rule`. These fields preserve attribution
+without changing the case key.
+
+Run `memory.py experience stats --by reviewer` to count the verdicts and
+latest outcomes attributed to each reviewer. Use `--by rule` (the default)
+or `--by lens` for the other views. A case counts once for each distinct
+key. Exclusive means the sources name one distinct key in that view.
+When no source names a key, use the case's own field if present.
+Cases without attribution appear under `unknown`. Use `--history` to count
+every recorded outcome, `--since YYYY-MM-DD` to select by run date,
+`--fingerprint F` for the kit used in the checkout, and `--json` for
+machine-readable counts. A rule gets a review flag when at least two
+distinct cases have a latest outcome of not-reproduced and none is
+confirmed. Showing history preserves that threshold.
+
 Each canonical history reference is an object in one of these arrays:
 
 - `used`: changed a conclusion; requires `source_key`, `reason` and a concrete
