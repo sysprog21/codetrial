@@ -44,6 +44,7 @@ struct Options {
     scope: Option<String>,
     allow: Option<PathBuf>,
     update_allow: Option<PathBuf>,
+    json: bool,
     keys: bool,
     ratchet: bool,
     timings: bool,
@@ -55,12 +56,13 @@ fn usage() -> String {
     format!(
         "\
 usage: {TOOL} [crate_or_mod] [--allow <path> [--ratchet]] [--update-allow <path>] [--keys]
+       [--format text|json]
        [--timings] [--all-ties] [--target <triple>] [-F, --features <features>] [--all-features]
        [--no-default-features]
 
 Runs architectural lints (module-cycle, tangle, field-leak, shallow-module,
-wide-directory) on the Cargo workspace. Under GitHub Actions each error is also
-written as a workflow annotation.
+wide-directory) on the Cargo workspace. In text mode under GitHub Actions, each
+error is also written as a workflow annotation.
 
 options:
   <crate_or_mod>               check only one crate or module (e.g. my-crate)
@@ -73,6 +75,7 @@ options:
                                <crate_or_mod>, which would drop the rest
   --keys                       print `<lint> <key>` for each finding, the form an
                                allowlist entry starts with, and exit 0
+  --format text|json           choose the diagnostic format (default: text)
   --timings                    print on stderr how long the index, the model and the
                                lints took
   --all-ties                   list every tie of a circle, not the first seven
@@ -96,8 +99,9 @@ A flag's value is the next word, or follows `=`: `--target=<triple>`.
 }
 
 /// The flags, and whether each takes a value. `-F` is `--features`.
-const FLAGS: [(&str, bool); 10] = [
+const FLAGS: [(&str, bool); 11] = [
     ("--allow", true),
+    ("--format", true),
     ("--keys", false),
     ("--ratchet", false),
     ("--timings", false),
@@ -118,6 +122,7 @@ fn parse_arguments(arguments: &[String]) -> Result<Options, String> {
         scope: None,
         allow: None,
         update_allow: None,
+        json: false,
         keys: false,
         ratchet: false,
         timings: false,
@@ -153,6 +158,13 @@ fn parse_arguments(arguments: &[String]) -> Result<Options, String> {
         match flag {
             "--allow" => options.allow = Some(PathBuf::from(value)),
             "--update-allow" => options.update_allow = Some(PathBuf::from(value)),
+            "--format" => {
+                options.json = match value {
+                    "text" => false,
+                    "json" => true,
+                    _ => return Err(format!("unknown format '{value}'; expected text or json")),
+                }
+            }
             "--keys" => options.keys = true,
             "--ratchet" => options.ratchet = true,
             "--timings" => options.timings = true,
@@ -169,6 +181,9 @@ fn parse_arguments(arguments: &[String]) -> Result<Options, String> {
     }
     if options.keys && (options.allow.is_some() || options.update_allow.is_some()) {
         return Err("'--keys' only lists findings, so it takes no allowlist".to_owned());
+    }
+    if options.json && (options.keys || options.update_allow.is_some()) {
+        return Err("JSON output cannot be combined with --keys or --update-allow".to_owned());
     }
     if options.ratchet && options.allow.is_none() {
         return Err("'--ratchet' needs '--allow'".to_owned());
@@ -320,31 +335,45 @@ fn run(options: Options) -> Result<bool, Error> {
         };
     }
 
-    let (reported, fixed_allowed, allow_shown) = match allow {
+    let total = all.len();
+    let (reported, stale, allow_shown) = match allow {
         Some((path, allow)) => {
             // Under a scope the findings are only some of the workspace's, so
             // an entry the scope does not reach is not one that was fixed.
             let fixed = if scope.is_some() {
-                0
+                Vec::new()
             } else {
-                allow.stale_count(&all)
+                allow.stale(&all)
             };
             let active: Vec<_> = all.into_iter().filter(|d| !allow.is_allowed(d)).collect();
             (active, fixed, Some(path.display().to_string()))
         }
-        None => (all, 0, None),
+        None => (all, Vec::new(), None),
     };
 
-    print!(
-        "{}",
-        format::render(
-            &format::Output::from_env(),
-            &reported,
-            fixed_allowed,
-            allow_shown.as_deref(),
-            options.all_ties
-        )
-    );
+    let fixed_allowed = stale.len();
+    if options.json {
+        println!(
+            "{}",
+            format::json_report(
+                &options.configuration,
+                &reported,
+                total - reported.len(),
+                if options.ratchet { &stale } else { &[] },
+            )
+        );
+    } else {
+        print!(
+            "{}",
+            format::render(
+                &format::Output::from_env(),
+                &reported,
+                fixed_allowed,
+                allow_shown.as_deref(),
+                options.all_ties
+            )
+        );
+    }
     let tight = !options.ratchet || fixed_allowed == 0;
     if !tight && let Some(path) = &options.allow {
         eprintln!(
@@ -483,6 +512,9 @@ mod tests {
             &["--allow", "a", "--ratchet", "--ratchet"],
             &["my-crate", "--update-allow", "a"],
             &["my-crate", "--allow", "a", "--ratchet"],
+            &["--format", "xml"],
+            &["--keys", "--format=json"],
+            &["--format=json", "--update-allow", "some.allow"],
             &["--release"],
             &["-p", "my-crate"],
             &["my-crate", "other-crate"],

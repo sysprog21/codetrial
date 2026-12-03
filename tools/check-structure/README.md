@@ -100,7 +100,7 @@ cargo run --release --manifest-path tools/check-structure/Cargo.toml \
 ```
 
 ```text
-check-structure [crate_or_mod] [--allow <path> [--ratchet]] [--update-allow <path>] [--keys]
+check-structure [crate_or_mod] [--allow <path> [--ratchet]] [--update-allow <path>] [--keys] [--format text|json]
                 [--timings] [--all-ties]
                 [--target <triple>] [-F, --features <features>]
                 [--all-features] [--no-default-features]
@@ -112,6 +112,7 @@ check-structure [crate_or_mod] [--allow <path> [--ratchet]] [--update-allow <pat
 | `--allow <path>` | Suppress the listed findings. A finding not listed still fails. |
 | `--ratchet` | With `--allow`, also fail while the list holds an entry that is fixed, or a circle that has since shrunk and is listed under another key, so the debt only shrinks. Judges the whole list, so it cannot be given a `crate_or_mod`. |
 | `--update-allow <path>` | Drop the entries of `<path>` that are fixed, keeping each remaining entry's reason (a circle that shrank keeps the reason of the entry it shrank from), and exit 0. A finding not on the list is refused, naming it, and nothing is written: only a person can say why a finding is allowed. Cannot be combined with `--allow` or a `crate_or_mod`, which would drop every entry outside it. |
+| `--format text\|json` | Default `text`. JSON reports the configuration, findings sorted by lint and key with every tie, the count of findings suppressed by the allowlist, and stale `<lint> <key>` entries under `--ratchet`. Use text with `--keys` or `--update-allow`. |
 | `--keys` | Print `<lint> <key>` for each finding, the form an entry starts with, and exit 0. For a baseline before a refactor, or to write a new entry by hand. |
 | `--timings` | Print on stderr how long the index, the model and the lints took. |
 | `--all-ties` | List every tie of a module cycle or tangle. Without it, the report shows the seven dearest and counts the rest. |
@@ -122,7 +123,7 @@ Run from inside another workspace, such as this tool's own directory, every list
 Exit status: 0 clean, 1 findings (or a stale entry under `--ratchet`), 2 the
 tool could not run (no workspace, no `rust-analyzer` or `rust-src`, a malformed
 index).
-When `GITHUB_ACTIONS=true`, each finding is also written as an
+In text mode with `GITHUB_ACTIONS=true`, each finding is also written as an
 `::error file=..,line=..` workflow annotation.
 
 ## The debt list
