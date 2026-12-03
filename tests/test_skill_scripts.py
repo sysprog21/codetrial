@@ -2302,6 +2302,10 @@ class ReviewBundleTests(unittest.TestCase):
         self.assertEqual(written["head/web/a.js"], "at head\n")
         self.assertEqual(written["head/web/a b.txt"], "spaced\n")
         self.assertEqual(manifest["not_at_head"], ["web/gone.js", "web/old.js"])
+        statuses = {entry["path"]: entry["status"] for entry in manifest["files"]}
+        self.assertEqual(
+            (statuses["web/gone.js"], statuses["web/old.js"]), ("added", "removed")
+        )
         self.assertNotIn("not read", result.stderr)
         self.assertEqual(len(written["threads.tsv"].splitlines()), 2)
         # The sweep's resolve and refine steps address a thread by id and url.

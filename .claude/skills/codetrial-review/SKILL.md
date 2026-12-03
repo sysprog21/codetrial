@@ -25,6 +25,7 @@ and checking every finding at the head before anyone sees it.
 | File | What it holds |
 | --- | --- |
 | [lenses.md](lenses.md) | the brief every reviewer gets, the lenses that split the work, and the outside reviewers |
+| [verification.md](verification.md) | group competing leads and check their evidence |
 | [rules/](rules/) | path-scoped rules distilled from this repository's review threads; [rules/paths](rules/paths) maps a changed file to them |
 | [rules/false-positives.md](rules/false-positives.md) | what has been wrong here before, and what is never raised |
 | [comments.md](comments.md) | the text of a finding posted on GitHub |
@@ -73,8 +74,10 @@ range is not compared. A finding anywhere in the diff still counts, and the
 earlier threads in `threads.tsv` say what was already raised. Findings carried
 in an earlier ledger are placed at the new head first
 ([interactive.md](interactive.md#when-the-head-moves)).
-Every changed file is in `head/` as the head has it, so no reviewer and no
-verification fetches it again. A manifest with
+Use the changed files already in `head/`. The manifest's `not_at_head`
+lists both deletions and failed downloads. For a PR, each file's `status`
+identifies an actual removal. Resolve a failed download against its pinned
+head before treating the source as unavailable. A manifest with
 `files_complete: false` lists only part of a very large PR: say so in the
 report's coverage, and read the rest from a checkout of the head.
 
@@ -248,17 +251,29 @@ touches is named in the failure lens's result with its invariant, or the
 result says the diff touches none. A novel mechanism needs no earlier incident
 to be examined this way.
 
+Convert outside reviewers' prose into the input shape in [lenses.md](lenses.md).
+Run `python3 "$SK/findings-check.py" "$bundle" <returned lens files...>` on the
+complete set. Here `$SK` is this skill directory. Send each reachable reviewer
+its file's diagnostics once, then rerun on all files. Read candidates.json
+even on exit 1. Carry converted questions and dropped items with their reasons
+into coverage, and retain proof-missing dismissals for verification.
+
 Done when every lens that applies has returned a result, an empty one
 included, or is named in the report as skipped and why.
 
 ## 4. Verify
+
+Start with [verification.md](verification.md). Group the candidates in
+triage.json and check it with `findings-check.py --triage`. List each
+dismissal group and its proof quotes in coverage. Repeated disproved claims
+may merit a candidate for [rules/false-positives.md](rules/false-positives.md).
 
 A reviewer's finding is a lead. Before it reaches the report, check it at the
 head yourself, reading the code it quotes and the code its trigger runs
 through: the bundle's `head/` for a changed file, `gh api
 "repos/$repo/contents/$path?ref=$head" -H "Accept: application/vnd.github.raw"`
 for any other at a PR's head, all in one message, and the checkout for a local
-diff. Give each finding one verdict:
+diff. Give each finding group and each open group one verdict:
 
 - **confirmed**: the trigger was traced through the code at the head, and
   `evidence` names the lines that show it.

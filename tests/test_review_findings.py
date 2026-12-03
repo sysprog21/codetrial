@@ -1,0 +1,617 @@
+"""Exercise the reviewer output validator through its command line."""
+
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / ".claude/skills/codetrial-review/findings-check.py"
+FIXTURE = ROOT / "tests/fixtures/review-findings/scope.json"
+
+
+class FindingsTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.bundle = Path(temp.name)
+        (self.bundle / "manifest.json").write_text(
+            json.dumps(
+                {
+                    "pr": 1,
+                    "not_at_head": ["gone"],
+                    "files": [{"path": "gone", "status": "removed"}],
+                }
+            )
+        )
+        head = self.bundle / "head"
+        head.mkdir()
+        (head / "a.py").write_text("def sum():\n    return 0\n")
+        self.data = json.loads(FIXTURE.read_text())
+        self.finding = self.data["findings"][0]
+
+    def check(self, diagnostics, items, *, error=False):
+        path = self.bundle / "scope.json"
+        path.write_text(json.dumps(self.data))
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPT), str(self.bundle), str(path)],
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, int(error), proc.stderr)
+        self.assertEqual(proc.stdout.splitlines(), diagnostics)
+        self.assertEqual(
+            json.loads((self.bundle / "candidates.json").read_text()), {"items": items}
+        )
+
+    def expected(self, **changes):
+        item = dict(
+            self.finding,
+            side="RIGHT",
+            preexisting=False,
+            id="C1",
+            kind="finding",
+            source="scope.json#1",
+            status="valid",
+            reason="",
+        )
+        item.update(changes)
+        return item
+
+    def test_unreadable_lens_is_in_coverage(self):
+        self.data = []
+        self.check(
+            ["scope.json#0: file: type: expected an object"],
+            [
+                dict(
+                    id="Q1",
+                    kind="question",
+                    source="scope.json#0",
+                    lens="scope",
+                    status="dropped",
+                    reason="file: expected an object",
+                )
+            ],
+            error=True,
+        )
+
+    def test_valid(self):
+        self.check([], [self.expected()])
+
+    def test_normalized_metadata_has_its_declared_source(self):
+        self.finding.update(reason={"unexpected": "field"}, lens="trust")
+        dismissal = dict(
+            path="a.py",
+            line=2,
+            side="RIGHT",
+            claim="suspicion",
+            reason="caller checks",
+            evidence=[dict(path="a.py", line=2, quote="return 0")],
+        )
+        question = dict(text="Can this path run?", settle="Trace the caller.")
+        self.data.update(
+            dismissed=[dict(dismissal, lens=False)],
+            questions=[dict(question, lens=[], reason=3)],
+        )
+        self.check(
+            [],
+            [
+                self.expected(),
+                dict(
+                    dismissal,
+                    id="D1",
+                    kind="dismissal",
+                    lens="scope",
+                    status="valid",
+                    source="scope.json#2",
+                ),
+                dict(
+                    question,
+                    id="Q1",
+                    kind="question",
+                    lens="scope",
+                    status="valid",
+                    reason="",
+                    source="scope.json#3",
+                ),
+            ],
+        )
+
+    def test_absent_quote(self):
+        self.finding["quote"] = "return 9"
+        message = "anchor absent near line 2"
+        self.check(
+            ["scope.json#1: quote: absent: " + message],
+            [
+                self.expected(
+                    kind="question",
+                    id="Q1",
+                    status="converted",
+                    text="wrong result",
+                    settle="Locate the quoted code on the stated side.",
+                    reason="quote: " + message,
+                )
+            ],
+            error=True,
+        )
+
+    def test_moved_two(self):
+        self.finding["evidence"][0]["line"] = 4
+        self.check(
+            ["scope.json#1: evidence[0].line: moved: quote at line 2"],
+            [
+                self.expected(
+                    evidence=[{"path": "a.py", "line": 2, "quote": "return 0"}]
+                )
+            ],
+        )
+
+    def test_moved_five(self):
+        self.finding["evidence"][0]["line"] = 7
+        message = "anchor absent near line 7"
+        self.check(
+            ["scope.json#1: evidence[0].quote: absent: " + message],
+            [
+                self.expected(
+                    kind="question",
+                    id="Q1",
+                    status="converted",
+                    text="wrong result",
+                    settle="Resolve the reported finding errors.",
+                    reason="evidence[0].quote: " + message,
+                )
+            ],
+            error=True,
+        )
+
+    def test_unavailable(self):
+        self.finding["path"] = "missing"
+        self.check(
+            ["scope.json#1: path: unavailable: source unavailable"], [self.expected()]
+        )
+
+    def test_missing_bundle_copy_does_not_establish_deletion(self):
+        self.finding["path"] = "missing"
+        manifest = {
+            "pr": 1,
+            "not_at_head": ["missing"],
+            "files": [{"path": "missing", "status": "modified"}],
+        }
+        (self.bundle / "manifest.json").write_text(json.dumps(manifest))
+        self.check(
+            ["scope.json#1: path: unavailable: source unavailable"], [self.expected()]
+        )
+        del manifest["files"]
+        (self.bundle / "manifest.json").write_text(json.dumps(manifest))
+        self.check(
+            ["scope.json#1: path: absent: legacy bundle lists path as missing at head"],
+            [
+                self.expected(
+                    kind="question",
+                    id="Q1",
+                    status="converted",
+                    text="wrong result",
+                    settle="Locate the quoted code on the stated side.",
+                    reason="path: legacy bundle lists path as missing at head",
+                )
+            ],
+            error=True,
+        )
+
+    def test_deleted(self):
+        self.finding["path"] = "gone"
+        self.check(
+            ["scope.json#1: path: absent: deleted at head"],
+            [
+                self.expected(
+                    kind="question",
+                    id="Q1",
+                    status="converted",
+                    text="wrong result",
+                    settle="Locate the quoted code on the stated side.",
+                    reason="path: deleted at head",
+                )
+            ],
+            error=True,
+        )
+
+    def test_unsupported_level_and_path(self):
+        self.finding.update(level="bad", path="../a")
+        self.check(
+            [
+                "scope.json#1: level: enum: expected P0 through P3",
+                "scope.json#1: path: path: expected a repository-relative path",
+            ],
+            [
+                self.expected(
+                    kind="question",
+                    id="Q1",
+                    status="converted",
+                    text="wrong result",
+                    settle="Locate the quoted code on the stated side.",
+                    reason="level: expected P0 through P3; path: expected a repository-relative path",
+                )
+            ],
+            error=True,
+        )
+
+    def test_dismissal_without_evidence(self):
+        item = dict(
+            path="a.py",
+            line=2,
+            side="RIGHT",
+            claim="bad",
+            reason="caller checks",
+            evidence=[],
+        )
+        self.data.update(findings=[], dismissed=[item])
+        self.check(
+            ["scope.json#1: evidence: missing: expected evidence entries"],
+            [
+                dict(
+                    item,
+                    reason="caller checks; evidence: expected evidence entries",
+                    status="proof-missing",
+                    id="D1",
+                    kind="dismissal",
+                    source="scope.json#1",
+                    lens="scope",
+                )
+            ],
+            error=True,
+        )
+
+    def test_line_number_alone_does_not_prove_a_dismissal(self):
+        item = dict(
+            path="a.py",
+            line=2,
+            claim="wrong result",
+            reason="caller checks",
+            evidence=["a.py:2"],
+        )
+        self.data.update(findings=[], dismissed=[item])
+        detail = "quote the code that disproves the claim"
+        self.check(
+            ["scope.json#1: evidence: missing: " + detail],
+            [
+                dict(
+                    item,
+                    evidence=[dict(path="a.py", line=2, quote="")],
+                    side="RIGHT",
+                    id="D1",
+                    kind="dismissal",
+                    lens="scope",
+                    source="scope.json#1",
+                    status="proof-missing",
+                    reason="caller checks; evidence: " + detail,
+                )
+            ],
+            error=True,
+        )
+
+    def test_cap(self):
+        self.data["findings"] *= 9
+        items = [
+            self.expected(id="C" + str(i), source="scope.json#" + str(i))
+            for i in range(1, 10)
+        ]
+        items[-1].update(
+            kind="question",
+            id="Q1",
+            status="converted",
+            text="wrong result",
+            settle="Resolve the reported finding errors.",
+            reason="findings: limit is 8",
+        )
+        self.check(["scope.json#9: findings: cap: limit is 8"], items, error=True)
+
+    def test_stable_per_kind_across_two_files(self):
+        files = []
+        for lens in ("trust", "scope"):
+            path = self.bundle / (lens + ".json")
+            path.write_text(json.dumps(self.data))
+            files.append(str(path))
+        for order in (files, files[::-1]):
+            proc = subprocess.run(
+                [sys.executable, str(SCRIPT), str(self.bundle), *order],
+                capture_output=True,
+            )
+            self.assertEqual((proc.returncode, proc.stdout), (0, b""), proc.stderr)
+            self.assertEqual(
+                json.loads((self.bundle / "candidates.json").read_text()),
+                {
+                    "items": [
+                        self.expected(),
+                        self.expected(id="C2", source="trust.json#1"),
+                    ]
+                },
+            )
+
+    def test_left_removed_line_without_base(self):
+        for path, git_path in (("gone", "a/gone"), ("caf\u00e9", r'"a/caf\303\251"')):
+            with self.subTest(path=path):
+                self.finding.update(
+                    side="LEFT",
+                    path=path,
+                    quote="old()",
+                    line=19,
+                    evidence=[path + ":19"],
+                )
+                (self.bundle / "pr.diff").write_text(
+                    "diff --git {} {}\n--- {}\n+++ /dev/null\n@@ -19 +0,0 @@\n-old()\n".format(
+                        git_path, git_path.replace("a/", "b/"), git_path
+                    )
+                )
+                self.check(
+                    [],
+                    [
+                        self.expected(
+                            side="LEFT", evidence=[dict(path=path, line=19, quote="")]
+                        )
+                    ],
+                )
+
+    def test_partial_left_diff_keeps_unseen_lines_unavailable(self):
+        self.finding.update(
+            side="LEFT", path="no-head.py", line=10, quote="unseen()", evidence=[]
+        )
+        (self.bundle / "pr.diff").write_text(
+            "diff --git a/no-head.py b/no-head.py\n--- a/no-head.py\n+++ b/no-head.py\n@@ -1 +1 @@\n-old()\n+new()\n"
+        )
+        self.finding["evidence"] = ["no-head.py:1"]
+        # The cited line can be visible while its three-line search window
+        # extends beyond the old-side hunk.
+        for line in (1, 10):
+            self.finding["line"] = line
+            self.check(
+                ["scope.json#1: path: unavailable: source unavailable"],
+                [
+                    self.expected(
+                        side="LEFT",
+                        evidence=[dict(path="no-head.py", line=1, quote="")],
+                    )
+                ],
+            )
+
+    def test_partial_left_diff_with_proven_end_of_file(self):
+        self.finding.update(
+            side="LEFT", path="src", line=2, quote="missing", evidence=["src:1"]
+        )
+        for metadata, change in (
+            (
+                "deleted file mode 100644\n",
+                "+++ /dev/null\n@@ -1,2 +0,0 @@\n-first\n-last\n",
+            ),
+            ("", "+++ b/src\n@@ -1,2 +1,2 @@\n first\x0c\rdata\n-last\n+new\n"),
+        ):
+            if not metadata:
+                (self.bundle / "head/src").write_bytes(b"first\x0c\rdata\nnew\n")
+            (self.bundle / "pr.diff").write_text(
+                "diff --git a/src b/src\n" + metadata + "--- a/src\n" + change
+            )
+            self.check(
+                ["scope.json#1: quote: absent: anchor absent near line 2"],
+                [
+                    self.expected(
+                        kind="question",
+                        id="Q1",
+                        side="LEFT",
+                        status="converted",
+                        text="wrong result",
+                        settle="Locate the quoted code on the stated side.",
+                        reason="quote: anchor absent near line 2",
+                        evidence=[dict(path="src", line=1, quote="")],
+                    )
+                ],
+                error=True,
+            )
+
+    def test_right_local_worktree_and_pr_object(self):
+        checkout = self.bundle / "checkout"
+        checkout.mkdir()
+
+        def git(*args):
+            return subprocess.check_output(
+                ["git", *args], cwd=checkout, text=True
+            ).strip()
+
+        git("init", "-q")
+        (checkout / "src").write_text("original\n")
+        git("add", "src")
+        git(
+            "-c",
+            "user.name=Review",
+            "-c",
+            "user.email=review@example.org",
+            "commit",
+            "-qm",
+            "base",
+        )
+        head = git("rev-parse", "HEAD")
+        (checkout / "src").write_text("new head\n")
+        git(
+            "-c",
+            "user.name=Review",
+            "-c",
+            "user.email=review@example.org",
+            "commit",
+            "-qam",
+            "advance checkout",
+        )
+        (checkout / "src").write_text("worktree\n")
+        for pr, side, against, quote in (
+            (1, "RIGHT", "", "original"),
+            (1, "LEFT", "", "original"),
+            (1, "LEFT", "missing-pr-head", "original"),
+            (None, "RIGHT", "HEAD", "worktree"),
+            (None, "LEFT", "HEAD", "original"),
+            (None, "LEFT", "HEAD...HEAD", "original"),
+        ):
+            self.finding.update(
+                path="src", side=side, line=1, quote=quote, evidence=["src:1"]
+            )
+            (self.bundle / "manifest.json").write_text(
+                json.dumps(
+                    dict(
+                        pr=pr,
+                        head="f" * 40 if against == "missing-pr-head" else head,
+                        base=git("rev-parse", "HEAD"),
+                        against=against,
+                        not_at_head=["src"] if pr else [],
+                    )
+                )
+            )
+            if against == "missing-pr-head":
+                (self.bundle / "pr.diff").write_text(
+                    "diff --git a/src b/src\n--- a/src\n+++ b/src\n@@ -1 +1,2 @@\n original\n+added\n"
+                )
+            path = self.bundle / "scope.json"
+            path.write_text(json.dumps(self.data))
+            proc = subprocess.run(
+                [sys.executable, str(SCRIPT), str(self.bundle), str(path)],
+                cwd=checkout,
+                capture_output=True,
+            )
+            self.assertEqual((proc.returncode, proc.stdout), (0, b""), proc.stderr)
+            self.assertEqual(
+                json.loads((self.bundle / "candidates.json").read_text()),
+                {
+                    "items": [
+                        self.expected(
+                            side=side, evidence=[dict(path="src", line=1, quote="")]
+                        )
+                    ]
+                },
+            )
+
+    def triage(self, groups, errors):
+        (self.bundle / "triage.json").write_text(json.dumps({"groups": groups}))
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPT), "--triage", str(self.bundle)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, int(bool(errors)), proc.stderr)
+        self.assertEqual(proc.stdout.splitlines(), errors)
+
+    def test_conflicting_leads_stay_open(self):
+        dismissal = dict(
+            path="a.py",
+            line=2,
+            side="RIGHT",
+            claim="wrong result",
+            reason="input is zero",
+            evidence=["a.py:2"],
+        )
+        (self.bundle / "failure.json").write_text(
+            json.dumps(dict(findings=[], dismissed=[dismissal], questions=[]))
+        )
+        (self.bundle / "scope.json").write_text(json.dumps(self.data))
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT),
+                str(self.bundle),
+                str(self.bundle / "scope.json"),
+                str(self.bundle / "failure.json"),
+            ],
+            capture_output=True,
+        )
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        candidates = json.loads((self.bundle / "candidates.json").read_text())["items"]
+        self.assertEqual(
+            [(c["id"], c["status"]) for c in candidates],
+            [("D1", "proof-missing"), ("C1", "valid")],
+        )
+        group = dict(
+            group="G1",
+            title="result for positive input",
+            source_ids=["C1", "D1"],
+            bucket="dismissal",
+        )
+        self.triage(
+            [group],
+            [
+                "G1: C1 cannot enter dismissal",
+                "G1: D1 needs an open group",
+                "C1 and D1 compete and must stay open",
+            ],
+        )
+        group.update(
+            bucket="open",
+            signal_reason="mixed_signals",
+            estimated_level="P2",
+            question="Can input be positive?",
+            **{"for": "sum loses input", "against": "caller may pass zero"},
+        )
+        self.triage([group], [])
+        del group["estimated_level"]
+        self.triage([group], ["G1: expected estimated_level P0 through P3"])
+
+    def test_competing_quotes_allow_distinct_open_questions(self):
+        finding = self.expected()
+        dismissal = dict(
+            id="D1",
+            kind="dismissal",
+            status="valid",
+            path="other.py",
+            side="RIGHT",
+            line=12,
+            evidence=[dict(quote="return    0")],
+        )
+        (self.bundle / "candidates.json").write_text(
+            json.dumps(dict(items=[finding, dismissal]))
+        )
+        question = dict(
+            title="Check this caller",
+            bucket="open",
+            estimated_level="P2",
+            signal_reason="mixed_signals",
+            question="Which caller?",
+            **{"for": "positive input", "against": "caller guards input"},
+        )
+        groups = [
+            dict(question, group="G1", source_ids=["C1"]),
+            dict(question, group="G2", source_ids=["D1"]),
+        ]
+        self.triage(groups, [])
+        groups[0]["bucket"] = "finding"
+        self.triage(groups, ["C1 and D1 compete and must stay open"])
+
+    def test_triage_accounts_for_each_id(self):
+        self.data["findings"] *= 2
+        self.data["dismissed"] = [
+            dict(
+                path="a.py",
+                line=2,
+                claim="suspected",
+                reason="guarded",
+                evidence=[dict(path="a.py", line=2, quote="return 0")],
+            )
+        ]
+        path = self.bundle / "scope.json"
+        path.write_text(json.dumps(self.data))
+        subprocess.run(
+            [sys.executable, str(SCRIPT), str(self.bundle), str(path)], check=True
+        )
+        self.triage(
+            [
+                dict(
+                    group="G1",
+                    title="result",
+                    source_ids=["C2", "D1", "D1", "Q9"],
+                    bucket="dismissal",
+                )
+            ],
+            [
+                "G1: C2 cannot enter dismissal",
+                "G1: duplicate D1",
+                "G1: foreign ID Q9",
+                "missing C1",
+                "C1 and D1 compete and must stay open",
+                "C2 and D1 compete and must stay open",
+            ],
+        )
