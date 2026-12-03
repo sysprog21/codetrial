@@ -2577,6 +2577,37 @@ class ReviewBundleTests(unittest.TestCase):
                     self.assertIn("+four", written["since.txt"])
                     self.assertIn("since.range-diff.txt", written)
 
+    def test_a_base_that_moved_on_the_pr_gets_a_full_review(self):
+        # The base rewinds past a commit the old head was built on, and the
+        # contributor folds that commit into the PR with the same tree. Today's
+        # base gives both heads one merge base, so the tree diff is empty
+        # although the folded lines were never reviewed.
+        with tempfile.TemporaryDirectory() as repo:
+            git, commit, at = self.history(repo)
+            git("checkout", "-qb", "dropped", at["main0"])
+            commit("one\ntwo\nthree\n", "Add a file", path="c.js")
+            old = commit("one\nTWO\nthree\n", "Change two", "a")
+            git("checkout", "-qb", "new", at["main0"])
+            git("checkout", "-q", old, "--", ".")
+            head = commit("one\nTWO\nthree\n", "Change two", "b")
+            for compare in ("diverged", "ahead 0"):
+                with self.subTest(compare=compare):
+                    result, written = self.rewritten_bundle(
+                        repo,
+                        old,
+                        head,
+                        at["main0"],
+                        compare=compare,
+                        env={"FAKE_BASE_MOVES": "1"},
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    since = json.loads(result.stdout)["since"]
+                    self.assertEqual(since["status"], "base-moved")
+                    self.assertIn("whole diff is reviewed", since["why"])
+                    self.assertNotIn("since.diff", written)
+            result, _ = self.rewritten_bundle(repo, old, head, at["main0"])
+            self.assertEqual(json.loads(result.stdout)["since"]["status"], "rewritten")
+
     def test_a_conflict_free_rebase_shows_every_commit_unchanged(self):
         with tempfile.TemporaryDirectory() as repo:
             git, commit, at = self.history(repo)
@@ -2589,10 +2620,708 @@ class ReviewBundleTests(unittest.TestCase):
             self.assertEqual(since["status"], "rebased")
             self.assertEqual(since["old_base"], at["main0"])
             self.assertEqual(since["new_base"], at["main1"])
+            self.assertTrue(since["unchanged"])
+            self.assertEqual(since["base_touch"], ["b.js"])
             lines = written["since.range-diff.txt"].splitlines()
             self.assertEqual(len(lines), 1, lines)
             self.assertIn(" = ", lines[0])
             self.assertNotIn("since.diff", written)
+
+    def test_a_test_directory_belongs_to_the_tool_that_builds_it(self):
+        # tools/check-structure declares tests/check-structure/end_to_end.rs
+        # as its own test; the root crate never compiles it.
+        with tempfile.TemporaryDirectory() as repo:
+
+            def git(*args):
+                return support.git(repo, *args)
+
+            def commit(files):
+                for path, text in files.items():
+                    Path(repo, path).parent.mkdir(parents=True, exist_ok=True)
+                    Path(repo, path).write_text(text)
+                git("add", ".")
+                git("commit", "-qm", "commit")
+                return git("rev-parse", "HEAD")
+
+            git("init", "-q", "-b", "main")
+            main0 = commit(
+                {
+                    "tools/check-structure/Cargo.toml": "start\n",
+                    "tools/check-structure/src/lib.rs": "start\n",
+                    "tests/check-structure/end_to_end.rs": "start\n",
+                    "src/main.rs": "start\n",
+                }
+            )
+            pr = {"tests/check-structure/end_to_end.rs": "changed\n"}
+            git("checkout", "-qb", "old")
+            old = commit(pr)
+            git("checkout", "-q", "main")
+            main1 = commit(
+                {
+                    "tools/check-structure/src/lib.rs": "moved\n",
+                    "src/main.rs": "moved\n",
+                }
+            )
+            git("checkout", "-qb", "new")
+            new = commit(pr)
+            done = subprocess.run(
+                [
+                    sys.executable,
+                    str(REVIEW / "compare-inputs.py"),
+                    main0,
+                    old,
+                    main1,
+                    new,
+                ],
+                cwd=repo,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            since = json.loads(done.stdout)
+            self.assertEqual(since["base_touch"], ["tools/check-structure/src/lib.rs"])
+
+    def test_a_base_change_anywhere_in_the_prs_code_tree_blocks_reuse(self):
+        with tempfile.TemporaryDirectory() as repo:
+
+            def git(*args):
+                return subprocess.run(
+                    ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                    cwd=repo,
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                ).stdout.strip()
+
+            def commit(files):
+                for path, text in files.items():
+                    Path(repo, path).parent.mkdir(parents=True, exist_ok=True)
+                    Path(repo, path).write_text(text)
+                git("add", ".")
+                git("commit", "-qm", "commit")
+                return git("rev-parse", "HEAD")
+
+            paths = [
+                "Cargo.lock",
+                "src/token.rs",
+                "src/web/token.rs",
+                "tests/web/token.rs",
+                "web/page.js",
+                "tools/x/src/lib.rs",
+                "tools/x/Cargo.toml",
+                "tools/y/src/lib.rs",
+                "README.md",
+            ]
+            git("init", "-q", "-b", "main")
+            main0 = commit({path: "start\n" for path in paths})
+            pr = {"src/token.rs": "changed\n", "tools/x/src/lib.rs": "changed\n"}
+            git("checkout", "-qb", "old")
+            old = commit(pr)
+            git("checkout", "-q", "main")
+            # A caller in another directory of src/, its test, and the rest.
+            main1 = commit({path: "moved\n" for path in paths if path not in pr})
+            git("checkout", "-qb", "new")
+            new = commit(pr)
+            done = subprocess.run(
+                [
+                    sys.executable,
+                    str(REVIEW / "compare-inputs.py"),
+                    main0,
+                    old,
+                    main1,
+                    new,
+                ],
+                cwd=repo,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            since = json.loads(done.stdout)
+            self.assertTrue(since["unchanged"])
+            self.assertEqual(
+                sorted(since["base_touch"]),
+                [
+                    "Cargo.lock",
+                    "src/web/token.rs",
+                    "tests/web/token.rs",
+                    "tools/x/Cargo.toml",
+                ],
+            )
+
+    def test_a_base_change_to_the_other_side_of_the_wire_blocks_reuse(self):
+        # web/lib.js and the TOPIC_ constants in src/ are one wire, so a base
+        # change to either side can make an unchanged patch disagree.
+        with tempfile.TemporaryDirectory() as repo:
+
+            def git(*args):
+                return support.git(repo, *args)
+
+            def commit(files):
+                for path, text in files.items():
+                    Path(repo, path).parent.mkdir(parents=True, exist_ok=True)
+                    Path(repo, path).write_text(text)
+                git("add", ".")
+                git("commit", "-qm", "commit")
+                return git("rev-parse", "HEAD")
+
+            paths = ["src/protocol.rs", "src/runtime.rs", "src/other.rs"]
+            git("init", "-q", "-b", "main")
+            main0 = commit({path: "start\n" for path in [*paths, "web/lib.js"]})
+            pr = {"web/lib.js": "changed\n"}
+            git("checkout", "-qb", "old")
+            old = commit(pr)
+            git("checkout", "-q", "main")
+            main1 = commit({path: "moved\n" for path in paths})
+            git("checkout", "-qb", "new")
+            new = commit(pr)
+            done = subprocess.run(
+                [
+                    sys.executable,
+                    str(REVIEW / "compare-inputs.py"),
+                    main0,
+                    old,
+                    main1,
+                    new,
+                ],
+                cwd=repo,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            since = json.loads(done.stdout)
+            self.assertTrue(since["unchanged"])
+            self.assertEqual(
+                sorted(since["base_touch"]), ["src/protocol.rs", "src/runtime.rs"]
+            )
+
+    def test_every_routine_hygiene_text_is_one_hygiene_sh_posts(self):
+        # clean-rebase.py keeps its own copy of the requests; one hygiene.sh
+        # reworded would turn the routine post into new discussion.
+        spec = importlib.util.spec_from_file_location(
+            "clean_rebase", SKILLS / "codetrial-triage" / "clean-rebase.py"
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        posted = (
+            (SKILLS / "codetrial-triage" / "hygiene.sh")
+            .read_text()
+            .replace("'\\''", "'")
+            .replace('\\"', '"')
+        )
+        for text in module.HYGIENE:
+            with self.subTest(text=text):
+                self.assertIn('"' + text + '"', posted)
+
+    def test_rebase_skip_needs_current_evidence_and_complete_discussion(self):
+        import sqlite3
+
+        with (
+            tempfile.TemporaryDirectory() as repo,
+            tempfile.TemporaryDirectory() as out,
+        ):
+            git, commit, at = self.history(repo)
+            git("checkout", "-qb", "unrelated", at["main0"])
+            kit_dir = Path(repo, ".claude/skills/codetrial-review")
+            kit_dir.mkdir(parents=True)
+            base = commit(
+                "base change",
+                "unrelated helper",
+                path=".claude/skills/codetrial-review/helper.py",
+            )
+            git("checkout", "-qb", "new", base)
+            head = commit("one\nTWO\nthree\n", "Change two", "b")
+            result, _ = self.rewritten_bundle(repo, at["old"][:9], head, base, out=out)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            bundle = Path(out)
+            manifest = json.loads((bundle / "manifest.json").read_text())
+            self.assertEqual(
+                (manifest["since"]["unchanged"], manifest["since"]["base_touch"]),
+                (True, []),
+            )
+            manifest.update(files_complete=True)
+            (bundle / "manifest.json").write_text(json.dumps(manifest))
+            db_path = bundle / "review.db"
+            report = dict(
+                pr=5,
+                kit_base_fingerprint=manifest["kit_base_fingerprint"],
+                kit_worktree_fingerprint=manifest.get("kit_worktree_fingerprint"),
+                models={"orchestrator": "model-a"},
+                lenses=["scope", "contracts", "trust", "failure"]
+                + ["latency", "tests", "register", "ui"],
+            )
+            now = datetime.now(timezone.utc).replace(microsecond=0)
+            reviewed = (now - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            report["discussion_read_at"] = (now - timedelta(days=2)).strftime(
+                "%Y-%m-%dT%H:%M:%SZ"
+            )
+            later = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+            api = {
+                "data": {
+                    "viewer": {"login": "maint"},
+                    "repository": {
+                        "pullRequest": {
+                            "headRefOid": head,
+                            "baseRefOid": base,
+                            "updatedAt": manifest["updatedAt"],
+                            "lastEditedAt": None,
+                            "closingIssuesReferences": {"totalCount": 0, "nodes": []},
+                            "timelineItems": {"filteredCount": 0, "nodes": []},
+                            "reviews": {"totalCount": 0, "nodes": []},
+                            "comments": {"totalCount": 0, "nodes": []},
+                        }
+                    },
+                }
+            }
+            rest = dict(
+                head=dict(sha=head),
+                base=dict(sha=base),
+                updated_at=manifest["updatedAt"],
+                review_comments=0,
+            )
+            (bundle / "comments.json").write_text("[]")
+            (bundle / "talk.json").write_text('{"reviews":[],"comments":[]}')
+
+            def decide():
+                proc = run_fake(
+                    REVIEW_PICK,
+                    ["--unchanged", out, "model-a"],
+                    '#!/bin/sh\nif [ "$2" = graphql ]; then printf %s "$4" > "$QUERY"; '
+                    'cat "$GRAPH"; else cat "$REST"; fi\n',
+                    {"GRAPH": json.dumps(api), "REST": json.dumps(rest)},
+                    cwd=repo,
+                    env={"CODETRIAL_MEMORY": str(db_path), "QUERY": str(bundle / "q")},
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.last_decision = json.loads(proc.stdout)
+                return self.last_decision["skip"]
+
+            self.assertFalse(decide())
+            old_bundle = bundle / "old-review"
+            old_bundle.mkdir()
+            (old_bundle / "manifest.json").write_text(
+                json.dumps(
+                    dict(
+                        manifest,
+                        head=at["old"],
+                        base=at["main0"],
+                        discussion_read_at=report["discussion_read_at"],
+                    )
+                )
+            )
+            (old_bundle / "pr.diff").write_text(git("diff", at["main0"], at["old"]))
+            (old_bundle / "report.json").write_text(
+                json.dumps(
+                    dict(
+                        schema_version=1,
+                        head=at["old"],
+                        outcome="complete",
+                        models={"orchestrator": "model-a"},
+                        lenses=report["lenses"],
+                        findings=[],
+                    )
+                )
+            )
+            lifecycle = [sys.executable, str(REVIEW / "review-lifecycle.py")]
+            for args in (
+                ["begin"],
+                [
+                    "finish",
+                    "--report",
+                    str(old_bundle / "report.json"),
+                    "--db",
+                    str(db_path),
+                ],
+            ):
+                proc = subprocess.run(
+                    [*lifecycle, *args, "--bundle", str(old_bundle)],
+                    cwd=repo,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertTrue(decide(), self.last_decision)
+            with sqlite3.connect(db_path) as db:
+                run_id, raw = db.execute(
+                    "SELECT run_id,report FROM local_review_runs"
+                ).fetchone()
+                payload = json.loads(raw)
+                self.assertEqual(payload["report"]["pr"], 5)
+                self.assertEqual(
+                    payload["report"]["discussion_read_at"],
+                    report["discussion_read_at"],
+                )
+
+                def record(data, at=reviewed):
+                    db.execute(
+                        "UPDATE local_review_runs SET created=?,report=?",
+                        (at, json.dumps(dict(payload, report=data))),
+                    )
+                    db.commit()
+
+                record(report)
+                self.assertTrue(decide(), self.last_decision)
+                for data in (
+                    dict(report, pr=7),
+                    dict(report, kit_base_fingerprint="b" * 16),
+                    dict(report, models={"orchestrator": "other"}),
+                    {"pr": 5},
+                    # A review that ran fewer lenses than the sweep plan
+                    # selects for this diff does not stand in for a full one.
+                    dict(report, lenses=["scope"]),
+                    {k: v for k, v in report.items() if k != "lenses"},
+                ):
+                    record(data)
+                    self.assertFalse(decide())
+                record(
+                    report, (now - timedelta(days=91)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                )
+                self.assertFalse(decide())
+                record(report)
+                db.execute(
+                    "INSERT INTO local_review_cases(run_id,verdict) VALUES(?,'confirmed')",
+                    (run_id,),
+                )
+                db.commit()
+                self.assertFalse(decide())
+                db.execute("DELETE FROM local_review_cases")
+                # A related pre-existing defect is not this PR's: the report
+                # keeps it out of the findings, so it does not veto the run.
+                db.execute(
+                    "INSERT INTO local_review_cases(run_id,case_key,verdict) "
+                    "VALUES(?,'r','confirmed')",
+                    (run_id,),
+                )
+                related = [{"case_key": "r", "related": True}]
+                db.execute(
+                    "UPDATE local_review_runs SET report=?",
+                    (json.dumps(dict(payload, report=report, cases=related)),),
+                )
+                db.commit()
+                self.assertTrue(decide(), self.last_decision)
+                record(report)
+                self.assertFalse(decide())
+                db.execute("DELETE FROM local_review_cases")
+                db.commit()
+                # The newest review of the head decides: a later one that
+                # confirmed a defect, under any model, outweighs the clean one.
+                (old_head,) = db.execute(
+                    "SELECT head FROM local_review_runs"
+                ).fetchone()
+                newer = (now - timedelta(hours=12)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                # A confirmed run recorded in the same second as the clean one
+                # also vetoes it: a tie resolves toward review.
+                for outcome, newer in (
+                    ("complete", newer),
+                    ("incomplete", newer),
+                    ("complete", reviewed),
+                ):
+                    with self.subTest(newer_confirmed=outcome, created=newer):
+                        db.execute(
+                            "INSERT INTO local_review_runs(run_id,skill,head,outcome,"
+                            "created,report) VALUES('newer','codetrial-review',?,?,?,?)",
+                            (
+                                old_head,
+                                outcome,
+                                newer,
+                                json.dumps(
+                                    dict(
+                                        payload,
+                                        report=dict(
+                                            report, models={"orchestrator": "other"}
+                                        ),
+                                    )
+                                ),
+                            ),
+                        )
+                        db.execute(
+                            "INSERT INTO local_review_cases(run_id,verdict) "
+                            "VALUES('newer','confirmed')"
+                        )
+                        db.commit()
+                        try:
+                            self.assertFalse(decide(), self.last_decision)
+                        finally:
+                            db.execute("DELETE FROM local_review_cases")
+                            db.execute(
+                                "DELETE FROM local_review_runs WHERE run_id='newer'"
+                            )
+                            db.commit()
+                self.assertTrue(decide(), self.last_decision)
+                api["data"]["repository"]["pullRequest"]["reviews"]["totalCount"] = 1
+                self.assertFalse(decide())
+                api["data"]["repository"]["pullRequest"]["reviews"]["totalCount"] = 0
+                rest["review_comments"] = 1
+                (bundle / "comments.json").write_text(
+                    json.dumps(
+                        [dict(author="maint", body="incomplete", created_at=later)]
+                    )
+                )
+                self.assertFalse(decide())
+                during = (now - timedelta(hours=36)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                (bundle / "comments.json").write_text(
+                    json.dumps(
+                        [
+                            dict(
+                                author="contributor",
+                                body="During review",
+                                created_at=during,
+                            )
+                        ]
+                    )
+                )
+                self.assertFalse(decide())
+                script_text = (
+                    (REVIEW_PICK.parent / "hygiene.sh")
+                    .read_text()
+                    .replace("'\\''", "'")
+                    .replace('\\"', '"')
+                )
+                templates = [
+                    line.split('"', 1)[1].rsplit('"', 1)[0]
+                    for line in script_text.splitlines()
+                    if line.strip().startswith(
+                        (
+                            '"This pull request is opened',
+                            '"Do not merge',
+                            '"Improve git commit',
+                            '"Remove AI agent',
+                            '"Rebase the current branch',
+                            '"CI fails on',
+                        )
+                    )
+                ]
+                templates += [
+                    line.split('text: "', 1)[1].split('"', 1)[0]
+                    for line in script_text.splitlines()
+                    if 'text: "Add screenshots' in line
+                ]
+                self.assertEqual(len(templates), 7)
+                templates += [
+                    (REVIEW_PICK.parent / (name + ".md")).read_text().strip()
+                    for name in ("refine", "rebase")
+                ]
+                refine = templates[7]
+                templates += ["Thank @contributor for contributing!\n"]
+                # Only a body made wholly of routine texts is exempt: the
+                # hygiene review joins its requests, and the refine reminder
+                # lists the open threads and the head it checked.
+                routine = templates + [
+                    "\n\n".join(templates[:3]),
+                    refine
+                    + "\n\nNot addressed at the current head:\n"
+                    + "- https://github.com/o/r/pull/5#discussion_r1 (`src/a.rs`)\n"
+                    + "\nAddressed at the current head; reply with what changed "
+                    + "and resolve:\n"
+                    + "- https://github.com/o/r/pull/5#discussion_r2 (`web/b.js`)\n"
+                    + "\nChecked at "
+                    + "a" * 40
+                    + ".\n",
+                ]
+                for body, skip in [(b, True) for b in routine] + [
+                    (b + "\nPlease investigate the failure", False) for b in routine
+                ]:
+                    with self.subTest(body=body):
+                        (bundle / "comments.json").write_text(
+                            json.dumps(
+                                [
+                                    dict(
+                                        author="maint",
+                                        body=body,
+                                        created_at=later,
+                                    )
+                                ]
+                            )
+                        )
+                        self.assertEqual(decide(), skip, self.last_decision)
+                (bundle / "comments.json").write_text(
+                    json.dumps(
+                        [
+                            dict(
+                                author="contributor",
+                                body=templates[0],
+                                created_at=later,
+                            )
+                        ]
+                    )
+                )
+                self.assertFalse(decide())
+                rest["review_comments"] = 0
+                (bundle / "comments.json").write_text("[]")
+                self.assertTrue(decide(), self.last_decision)
+                graph = api["data"]["repository"]["pullRequest"]
+                earlier = (now - timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                # An edit after the cutoff is new discussion, however old the
+                # comment, the review or the inline comment it changed.
+                (bundle / "talk.json").write_text(
+                    json.dumps(
+                        {
+                            "reviews": [
+                                dict(author="contributor", body="", created_at=earlier)
+                            ],
+                            "comments": [
+                                dict(
+                                    author="contributor", body="Ok", created_at=earlier
+                                )
+                            ],
+                        }
+                    )
+                )
+                (bundle / "comments.json").write_text(
+                    json.dumps(
+                        [dict(author="contributor", body="Hm", created_at=earlier)]
+                    )
+                )
+                rest["review_comments"] = 1
+                graph["comments"] = {"totalCount": 1, "nodes": [{"lastEditedAt": None}]}
+                graph["reviews"] = {
+                    "totalCount": 1,
+                    "nodes": [
+                        {
+                            "lastEditedAt": None,
+                            "comments": {
+                                "totalCount": 1,
+                                "nodes": [{"lastEditedAt": None}],
+                            },
+                        }
+                    ],
+                }
+                self.assertTrue(decide(), self.last_decision)
+                for edited in (
+                    graph["comments"]["nodes"][0],
+                    graph["reviews"]["nodes"][0],
+                    graph["reviews"]["nodes"][0]["comments"]["nodes"][0],
+                ):
+                    with self.subTest(edited=edited):
+                        edited["lastEditedAt"] = earlier
+                        self.assertTrue(decide(), self.last_decision)
+                        edited["lastEditedAt"] = later
+                        self.assertFalse(decide(), self.last_decision)
+                        # An edit of the viewer's own post to exactly a
+                        # routine text is exempt, as a new one would be.
+                        edited.update(author={"login": "maint"}, body=templates[0])
+                        self.assertTrue(decide(), self.last_decision)
+                        edited["body"] = templates[0] + "\n\nPlease also fix x"
+                        self.assertFalse(decide(), self.last_decision)
+                        edited.update(
+                            author={"login": "contributor"}, body=templates[0]
+                        )
+                        self.assertFalse(decide(), self.last_decision)
+                        edited["lastEditedAt"] = None
+
+                def issue(
+                    edited=None,
+                    created=None,
+                    comment_edited=None,
+                    total=None,
+                    deleted=None,
+                    deletions=None,
+                ):
+                    nodes = (
+                        [{"createdAt": created, "lastEditedAt": comment_edited}]
+                        if created
+                        else []
+                    )
+                    events = [{"createdAt": deleted}] if deleted else []
+                    return {
+                        "lastEditedAt": edited,
+                        "comments": {
+                            "totalCount": len(nodes) if total is None else total,
+                            "nodes": nodes,
+                        },
+                        "timelineItems": {
+                            "filteredCount": (
+                                len(events) if deletions is None else deletions
+                            ),
+                            "nodes": events,
+                        },
+                    }
+
+                # A title renamed after the cutoff is one more timeline event,
+                # which GitHub keeps out of the body's lastEditedAt.
+                query = (bundle / "q").read_text()
+                self.assertRegex(query, r"itemTypes:\[[^]]*RENAMED_TITLE_EVENT")
+                self.assertIn("... on RenamedTitleEvent { createdAt }", query)
+                self.assertEqual(query.count("COMMENT_DELETED_EVENT"), 2)
+                self.assertEqual(
+                    query.count("... on CommentDeletedEvent { createdAt }"), 2
+                )
+                # A body edit, a linked issue edited, or an issue linked or
+                # unlinked after the cutoff changes the specification read.
+                for key, value in (
+                    ("lastEditedAt", later),
+                    (
+                        "closingIssuesReferences",
+                        {"totalCount": 1, "nodes": [issue(edited=later)]},
+                    ),
+                    # A comment on a linked issue, new or edited, may clarify
+                    # its scope; a truncated comment list hides one.
+                    (
+                        "closingIssuesReferences",
+                        {"totalCount": 1, "nodes": [issue(created=later)]},
+                    ),
+                    (
+                        "closingIssuesReferences",
+                        {
+                            "totalCount": 1,
+                            "nodes": [issue(created=earlier, comment_edited=later)],
+                        },
+                    ),
+                    (
+                        "closingIssuesReferences",
+                        {"totalCount": 1, "nodes": [issue(created=earlier, total=101)]},
+                    ),
+                    # A comment deleted from a linked issue leaves no comment
+                    # behind to date, only the event that removed it.
+                    (
+                        "closingIssuesReferences",
+                        {"totalCount": 1, "nodes": [issue(deleted=later)]},
+                    ),
+                    (
+                        "closingIssuesReferences",
+                        {
+                            "totalCount": 1,
+                            "nodes": [issue(deleted=earlier, deletions=101)],
+                        },
+                    ),
+                    (
+                        "timelineItems",
+                        {"filteredCount": 1, "nodes": [{"createdAt": later}]},
+                    ),
+                    (
+                        "timelineItems",
+                        {"filteredCount": 101, "nodes": [{"createdAt": earlier}]},
+                    ),
+                ):
+                    with self.subTest(changed=key):
+                        kept = graph[key]
+                        graph[key] = value
+                        self.assertFalse(decide(), self.last_decision)
+                        graph[key] = kept
+                graph["lastEditedAt"] = earlier
+                graph["closingIssuesReferences"] = {
+                    "totalCount": 1,
+                    "nodes": [issue(edited=earlier, created=earlier, deleted=earlier)],
+                }
+                graph["timelineItems"] = {
+                    "filteredCount": 1,
+                    "nodes": [{"createdAt": earlier}],
+                }
+                self.assertTrue(decide(), self.last_decision)
+                rest["review_comments"] = 0
+                (bundle / "comments.json").write_text("[]")
+                for changed in (
+                    dict(manifest["since"], unchanged=False),
+                    dict(manifest["since"], base_touch=["caller.rs"]),
+                ):
+                    (bundle / "manifest.json").write_text(
+                        json.dumps(dict(manifest, since=changed))
+                    )
+                    self.assertFalse(decide())
+
+            changed_head = commit("one\nTWo\nthree\n", "One character differs")
+            changed, _ = self.rewritten_bundle(repo, at["old"], changed_head, base)
+            self.assertEqual(changed.returncode, 0, changed.stderr)
+            self.assertFalse(json.loads(changed.stdout)["since"]["unchanged"])
 
     def test_a_rebase_with_a_merge_in_either_range_is_not_compared(self):
         # range-diff skips merge commits, so a resolution made in one would
@@ -2799,6 +3528,7 @@ class ReviewBundleTests(unittest.TestCase):
             since = json.loads(result.stdout)["since"]
             self.assertEqual(since["status"], "rewritten")
             self.assertEqual(since["from"], "abcdef1")
+            self.assertEqual(since["old"], at["old"])
             self.assertTrue(written["since.diff"])
 
     def test_a_short_sha_means_what_github_says_not_a_clone_prefix_match(self):
