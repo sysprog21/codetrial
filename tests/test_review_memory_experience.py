@@ -90,6 +90,15 @@ class ExperienceTests(fixtures.MemoryCase):
         shown = json.loads(
             self.run_memory("experience", "show", result["run_id"]).stdout
         )
+        legacy = shown["report"]["report"]
+        self.assertEqual(legacy["models"]["orchestrator"], "unknown")
+        for field in (
+            "kit_base_ref",
+            "kit_base_fingerprint",
+            "kit_worktree_fingerprint",
+            "kit_dirty",
+        ):
+            self.assertEqual(legacy[field], "unknown")
         self.assertFalse(shown["report"]["binding"])
         self.assertEqual(shown["report"]["trust"], "local-agent")
         self.assertIn("nonbinding", shown["notice"])

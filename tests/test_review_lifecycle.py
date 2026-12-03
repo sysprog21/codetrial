@@ -1,9 +1,12 @@
 """Private lifecycle durability and reviewed-marker boundary tests (no network)."""
 
+import contextlib
+import hashlib
 import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -79,6 +82,192 @@ class LifecycleTest(unittest.TestCase):
             / "codetrial-review/pending"
             / lifecycle.load(self.bundle / "experience-start.json")["run_id"]
         )
+
+    def test_bundle_kit_provenance_survives_finish(self):
+        repo = self.root / "checkout"
+        skill = repo / ".claude/skills/codetrial-review"
+        shutil.copytree(
+            HELPER.parent, skill, ignore=shutil.ignore_patterns("__pycache__")
+        )
+
+        def run(*args):
+            return subprocess.check_output(args, cwd=repo, text=True)
+
+        def prepare():
+            return json.loads(
+                run(skill / "review-bundle.sh", "--local", self.bundle, "HEAD")
+            )
+
+        run("git", "init", "-q")
+        run("git", "config", "user.email", "test@example.com")
+        run("git", "config", "user.name", "Reviewer")
+        run("git", "add", ".")
+        run("git", "commit", "-qm", "Original kit")
+        first = prepare()
+        self.assertFalse(first["kit_dirty"])
+        self.assertEqual(first["kit_base_ref"], run("git", "rev-parse", "HEAD").strip())
+        rules = sorted((skill / "rules").iterdir())
+        for path in reversed(rules):
+            content = path.read_bytes()
+            path.unlink()
+            path.write_bytes(content)
+        self.assertEqual(
+            first["kit_worktree_fingerprint"], prepare()["kit_worktree_fingerprint"]
+        )
+        (skill / "lenses.md").write_bytes(b"updated lens\n")
+        dirty = prepare()
+        self.assertTrue(dirty["kit_dirty"])
+        self.assertEqual(first["kit_base_fingerprint"], dirty["kit_base_fingerprint"])
+        self.assertNotEqual(
+            first["kit_worktree_fingerprint"], dirty["kit_worktree_fingerprint"]
+        )
+        run("git", "commit", "-qam", "Update kit")
+        final = prepare()
+        self.assertFalse(final["kit_dirty"])
+        self.assertEqual(
+            dirty["kit_worktree_fingerprint"], final["kit_base_fingerprint"]
+        )
+        report = lifecycle.load(self.report)
+        report.update(head=final["head"], models={"orchestrator": "test-model"})
+        self.report.write_text(json.dumps(report))
+        run(
+            sys.executable,
+            skill / "review-lifecycle.py",
+            "finish",
+            "--bundle",
+            self.bundle,
+            "--report",
+            self.report,
+            "--db",
+            self.args.db,
+        )
+        with sqlite3.connect(self.args.db) as db:
+            stored = json.loads(
+                db.execute("SELECT report FROM local_review_runs").fetchone()[0]
+            )["report"]
+        for field in (
+            "kit_base_ref",
+            "kit_base_fingerprint",
+            "kit_worktree_fingerprint",
+            "kit_dirty",
+        ):
+            self.assertEqual(final[field], stored[field])
+        self.assertEqual(report["models"], stored["models"])
+
+        helper = skill / "review-lifecycle.py"
+        helper.write_text(
+            helper.read_text().replace(
+                "args = parser.parse_args(argv)",
+                'args = parser.parse_args(argv)\n    if args.action == "kit": return 1',
+            )
+        )
+        unavailable = prepare()
+        self.assertEqual(final["kit_base_ref"], unavailable["kit_base_ref"])
+        for key in ("kit_base_fingerprint", "kit_worktree_fingerprint", "kit_dirty"):
+            self.assertEqual("unknown", unavailable[key])
+
+    def test_pr_base_outside_clone_reads_immutable_tree_and_blob_bytes(self):
+        entries = {
+            "base": [(".claude", "tree", "config")],
+            "config": [("skills", "tree", "skills")],
+            "skills": [("codetrial-review", "tree", "kit")],
+            "kit": [("lenses.md", "blob", "lens"), ("rules", "tree", "rules")],
+            "rules": [("policy.md", "blob", "policy")],
+        }
+        sha = "f" * 40
+
+        def gh(args, **kwargs):
+            kind, oid = args[-1].split("/")[-2:]
+            if kind == "trees":
+                return json.dumps(
+                    {
+                        "tree": [
+                            {"path": name, "type": t, "sha": value}
+                            for name, t, value in entries["base" if oid == sha else oid]
+                        ]
+                    }
+                ).encode()
+            return json.dumps(
+                {"content": {"lens": "dGV4dA==", "policy": "YQBi"}[oid]}
+            ).encode()
+
+        with patch.object(subprocess, "check_output", side_effect=gh):
+            self.assertEqual(
+                lifecycle.read_base_kit(sha, self.root, "example/repo"),
+                {"lenses.md": b"text", "rules/policy.md": b"a\x00b"},
+            )
+
+    def test_kit_hashes_paths_lengths_and_binary_contents(self):
+        repo = self.root / "kit-test"
+        kit = repo / ".claude/skills/codetrial-review"
+        (kit / "rules").mkdir(parents=True)
+        (kit / "lenses.md").write_bytes(b"a\x00b")
+        (kit / "rules/a").write_bytes(b"")
+        for args in [
+            ["init", "-q"],
+            ["add", "."],
+            ["-c", "user.email=a@b", "-c", "user.name=A", "commit", "-qm", "Kit"],
+        ]:
+            subprocess.run(["git", *args], cwd=repo, check=True)
+        (kit / "rules/a").unlink()
+        (kit / "verification.md").write_bytes(b"v")
+        prefix = b".claude/skills/codetrial-review/"
+        shared = prefix + b"lenses.md\x003\x00a\x00b"
+        base = shared + prefix + b"rules/a\x000\x00"
+        work = shared + prefix + b"verification.md\x001\x00v"
+        with contextlib.chdir(repo):
+            actual = lifecycle.kit_provenance("HEAD", repo)
+        self.assertEqual(
+            hashlib.sha256(base).hexdigest()[:16], actual["kit_base_fingerprint"]
+        )
+        self.assertEqual(
+            hashlib.sha256(work).hexdigest()[:16], actual["kit_worktree_fingerprint"]
+        )
+        self.assertTrue(actual["kit_dirty"])
+        # An untracked file changes the worktree, never the base tree.
+        (kit / "rules/extra.md").write_bytes(b"x")
+        with contextlib.chdir(repo):
+            extra = lifecycle.kit_provenance("HEAD", repo)
+        self.assertEqual(actual["kit_base_fingerprint"], extra["kit_base_fingerprint"])
+        self.assertNotEqual(
+            actual["kit_worktree_fingerprint"], extra["kit_worktree_fingerprint"]
+        )
+
+        with patch.object(
+            subprocess,
+            "check_output",
+            side_effect=subprocess.CalledProcessError(1, "git"),
+        ):
+            unavailable = lifecycle.kit_provenance("HEAD", repo)
+        self.assertEqual("unknown", unavailable["kit_base_fingerprint"])
+        self.assertEqual("unknown", unavailable["kit_dirty"])
+        self.assertRegex(unavailable["kit_worktree_fingerprint"], r"^[0-9a-f]{16}$")
+
+    def test_kit_covers_the_scripts_that_shape_a_result(self):
+        repo = self.root / "kit-scripts"
+        kit = repo / ".claude/skills/codetrial-review"
+        kit.mkdir(parents=True)
+        names = ("findings-check.py", "review-plan.py", "route-rules.py")
+        for name in names:
+            (kit / name).write_text("before\n")
+        for args in [
+            ["init", "-q"],
+            ["add", "."],
+            ["-c", "user.email=a@b", "-c", "user.name=A", "commit", "-qm", "Kit"],
+        ]:
+            subprocess.run(["git", *args], cwd=repo, check=True)
+        clean = lifecycle.kit_provenance("HEAD", repo)
+        self.assertFalse(clean["kit_dirty"])
+        for name in names:
+            with self.subTest(name=name):
+                (kit / name).write_text("after\n")
+                moved = lifecycle.kit_provenance("HEAD", repo)
+                (kit / name).write_text("before\n")
+                self.assertTrue(moved["kit_dirty"])
+                self.assertNotEqual(
+                    clean["kit_worktree_fingerprint"],
+                    moved["kit_worktree_fingerprint"],
+                )
 
     def test_begin_idempotent_and_changes_get_new_run(self):
         first = lifecycle.begin(self.bundle)
