@@ -40,7 +40,11 @@ Before confirming, name the function and file, the concrete trigger, and the
 observable consequence. Quote the code that defeats the strongest reason it
 could be safe. Recheck that the trigger still exists at the reviewed head.
 Refute a stale trigger. If any other answer is missing, keep the group as an
-unproven question.
+unproven question. For an incomplete-fix claim, first show the twin fails
+at the head: the trigger the fix handles reaches it and nothing on its own
+path already stops it. Refute it only with the quoted code that stops the
+trigger on the twin's path; when that path cannot be traced, it stays
+unproven.
 
 For each cited rule, read its wording on main, locate the mechanism it names
 at the head and show how the change breaks that mechanism. Remove the rule

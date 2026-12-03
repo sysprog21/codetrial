@@ -9,7 +9,7 @@ reviews keep finding there.
 
 ## Never block the room loop, and never swallow events while waiting
 
-Applies to: `src/livekit.rs`, `src/livekit/*.rs`
+Applies to: `src/livekit.rs`, `src/livekit/*.rs`, `web/interview.js`
 
 `run_room` runs everything that has to keep happening during an interview from
 one `select!`: candidate PCM pumped to Gemini, Gemini output, room events, the
@@ -29,13 +29,22 @@ does it (`sender.is_none() && candidate_gone`), not rejected. A candidate's
 `ParticipantDisconnected` is not final: a full LiveKit rejoin under the same
 identity has to go through `presence.left`'s grace, not end the interview.
 
-Seen: 6 PRs. An opening-probe wait that blocks mic pumping and turns a
-reconnect during the greeting into the end of the interview. A skip-watcher
-that consumes `Disconnected`, so delivery publishes to an empty room.
+On the interview page, identify the room callback a synchronous dialog would
+hold up, including while a reconnect or report receipt is pending.
+A caption can arrive or a report receipt can fall due while the dialog stalls
+the data-channel handler. An inline confirmation keeps those handlers running.
+
+Seen: 6 PRs on the room loop. An opening-probe wait that blocks mic pumping
+and turns a reconnect during the greeting into the end of the interview.
+A skip-watcher that consumes `Disconnected`, so delivery publishes to an
+empty room. On the browser side, a confirmation during a live interview
+stalled both captions and the heartbeat.
 
 Not a finding: an await bounded by a sub-second constant that already sits on
 the escape-wait budget (`REPORT_ESCAPE_WAIT_MS`), or a shared deadline across
-delivery windows that a test pins. Those are deliberate.
+delivery windows that a test pins. Those are deliberate. A dialog before a
+join begins or after final teardown, with no receipt or reconnect pending,
+has no room handlers to starve.
 
 ## Every exit emits its operator log line exactly once, with `room=`
 

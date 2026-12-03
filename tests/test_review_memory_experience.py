@@ -7,6 +7,8 @@ import importlib.util
 import json
 from pathlib import Path
 import sqlite3
+import subprocess
+import sys
 from types import SimpleNamespace
 
 SPEC = importlib.util.spec_from_file_location(
@@ -805,6 +807,35 @@ class ExperienceTests(fixtures.MemoryCase):
             )
         )
         return bundle
+
+    def test_finish_records_latency_case(self):
+        report = self.report()
+        report["findings"][0]["lens"] = "latency"
+        bundle = self.context_bundle(head=report["head"])
+        (bundle / "pr.diff").write_text("a diff\n")
+        command = [sys.executable, fixtures.MEMORY.with_name("review-lifecycle.py")]
+        for args in (
+            ["begin"],
+            [
+                "finish",
+                "--report",
+                self.write_report(report),
+                "--db",
+                self.dir / "memory.db",
+            ],
+        ):
+            result = subprocess.run(
+                [*command, *args, "--bundle", bundle],
+                cwd=self.repo,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+        run_id = json.loads((bundle / "experience-start.json").read_text())["run_id"]
+        stored = json.loads(self.run_memory("experience", "show", run_id).stdout)
+        self.assertEqual(
+            [case["lens"] for case in stored["report"]["cases"]], ["latency"]
+        )
 
     def experience_context(self, bundle):
         result = json.loads(
