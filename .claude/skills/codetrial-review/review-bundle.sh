@@ -32,7 +32,8 @@
 #   since.diff, since.txt
 #                with --since, the diff from the head an earlier review read to
 #                this one, numbered the same way, when that head is an
-#                ancestor of this one; a merged base reads as a full review
+#                ancestor of this one; a merged base, or a base the PR
+#                records as force-pushed or changed, reads as a full review
 #                instead, and the manifest says why. After a rewrite on one
 #                base (a squash, an amend, a reorder), the tree diff between
 #                the two heads, and the manifest says rewritten
@@ -293,6 +294,7 @@ fi
 fields=title,body,author,headRefOid,baseRefOid,updatedAt,closingIssuesReferences,reviews,comments,changedFiles
 attempt=0
 while :; do
+    discussion_read_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     gh pr view "$pr" --repo "$repo" --json "$fields" > "$dir/pr.json"
     gh api "repos/$repo/pulls/$pr/files?per_page=100" --paginate \
         --jq '.[] | {path: .filename, additions, deletions, status}' \
@@ -309,7 +311,8 @@ while :; do
 done
 head=$(jq -r .headRefOid "$dir/pr.json")
 number < "$dir/pr.diff" > "$dir/numbered.txt"
-jq '{reviews, comments}' "$dir/pr.json" > "$dir/talk.json"
+jq '{reviews: [.reviews[] | . + {created_at: (.submittedAt // .createdAt)}],
+     comments: [.comments[] | . + {created_at: .createdAt}]}' "$dir/pr.json" > "$dir/talk.json"
 
 # Each changed file at the head, eight reads at a time. A deleted file has no
 # copy, and neither has one whose read failed; both are named, not guessed at.
@@ -334,7 +337,7 @@ rm -f "$dir/head.list"
 # slurp into [] and read as a PR nobody has commented on.
 gh api "repos/$repo/pulls/$pr/comments?per_page=100" --paginate \
     --jq '.[] | {path, line: (.line // .original_line), author: .user.login,
-        reply: (.in_reply_to_id != null),
+        created_at, reply: (.in_reply_to_id != null),
         commit: (if .line then .commit_id else .original_commit_id end), body}' \
     > "$dir/comments.jsonl"
 jq -s . "$dir/comments.jsonl" > "$dir/comments.json"
@@ -510,6 +513,23 @@ compare_rewrite()
     rm -f "$dir/since.range-diff.raw"
 }
 
+# A base force-pushed or switched to another branch can drop from the base
+# commits the old head was built on, and the PR then carries them, while every
+# comparison here measures the old head against today's base: those lines would
+# read as reviewed. GitHub records both moves on the PR, and any record of one,
+# or a failed read, means a full review.
+base_moved()
+{
+    # shellcheck disable=SC2016 # GraphQL variables, not shell ones
+    moves=$(gh api graphql -F n="$pr" -F owner="${repo%%/*}" -F name="${repo#*/}" \
+        -f query='query($n: Int!, $owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) { pullRequest(number: $n) {
+    timelineItems(first: 1, itemTypes: [BASE_REF_FORCE_PUSHED_EVENT, BASE_REF_CHANGED_EVENT]) {
+      totalCount } } } }' \
+        --jq .data.repository.pullRequest.timelineItems.totalCount 2> /dev/null) || return 0
+    [ "$moves" != 0 ]
+}
+
 # An earlier review's head counts only when this head descends from it: then the
 # commits since are the new work. After a rewrite, the comparison above says
 # what to read first; failing that, the whole diff is new to a reviewer.
@@ -528,16 +548,25 @@ if [ -n "$since" ]; then
     if [ "$status" = ahead ] && [ "$compared" != "ahead 0" ]; then
         status=merged
     fi
-    if [ "$compared" = "ahead 0" ]; then
+    if base_moved; then
+        status="base-moved"
+        compare_why="the PR's base was force-pushed or changed, so lines once in the base may be new to it"
+    elif [ "$compared" = "ahead 0" ]; then
         gh api "repos/$repo/compare/$since...$head" \
             -H "Accept: application/vnd.github.diff" > "$dir/since.diff"
         number < "$dir/since.diff" > "$dir/since.txt"
         incremental=$(jq -n --arg from "$since" '{from: $from, status: "ahead"}')
     elif compare_rewrite; then
-        incremental=$(jq -n --arg from "$since" --arg status "$rewrite" \
+        incremental=$(jq -n --arg from "$since" --arg old "$old" --arg status "$rewrite" \
             --arg old_base "$old_base" --arg new_base "$new_base" \
-            '{from: $from, status: $status, old_base: $old_base, new_base: $new_base}')
-    else
+            '{from: $from, old: $old, status: $status, old_base: $old_base, new_base: $new_base}')
+        if [ "$rewrite" = rebased ] || [ ! -s "$dir/since.diff" ]; then
+            if inputs=$(python3 "$here/compare-inputs.py" "$old_base" "$old" "$new_base" "$head"); then
+                incremental=$(printf '%s' "$incremental" | jq --argjson inputs "$inputs" '. + $inputs')
+            fi
+        fi
+    fi
+    if [ "$incremental" = null ]; then
         rm -f "$dir/since.diff" "$dir/since.txt" "$dir/since.range-diff.txt" "$dir/since.range-diff.raw"
         incremental=$(jq -n --arg from "$since" --arg status "$status" --arg why "$compare_why" \
             '{from: $from, status: $status, why: ($why + ", so the whole diff is reviewed")}')
@@ -561,13 +590,13 @@ if [ "$listed" -lt "$changed" ]; then
     echo "review-bundle.sh: #$pr changes $changed files and GitHub listed $listed; the rest are not in this bundle" >&2
 fi
 kit_ref=$(jq -r .baseRefOid "$dir/pr.json")
-manifest "$(jq --argjson pr "$pr" --argjson since "$incremental" \
-    --arg viewer "$viewer" --rawfile missing "$dir/head.missing" \
-    --argjson complete "$complete" '{pr: $pr,
+manifest "$(jq --arg repo "$repo" --argjson pr "$pr" --argjson since "$incremental" \
+    --arg discussion_read_at "$discussion_read_at" --arg viewer "$viewer" --rawfile missing "$dir/head.missing" \
+    --argjson complete "$complete" '{pr: $pr, repo: $repo,
     head: .headRefOid, base: .baseRefOid, title, author: .author.login,
     outside_reviewers: (if $viewer != "" and .author.login == $viewer
       then "allowed" else "refused" end), updatedAt,
     closes: [.closingIssuesReferences[]?.number], files_complete: $complete,
     not_at_head: ($missing | split("\n") | map(select(length > 0)) | sort),
-    since: $since}' "$dir/pr.json")"
+    discussion_read_at: $discussion_read_at, since: $since}' "$dir/pr.json")"
 rm -f "$dir/head.missing" "$dir/files.jsonl"

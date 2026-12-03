@@ -68,7 +68,11 @@ force push that can be compared, `since.status` says what to read first:
 `rewritten` (one base) gives `since.diff`, the tree diff of the two heads, with
 `since.range-diff.txt` beside it for a reworded message; `rebased` gives
 `since.range-diff.txt` alone. Otherwise the manifest says why and the whole
-diff is reviewed. These files do not replace the full diff: range-diff pairs
+diff is reviewed. A sweep may reuse an identical patch only when its
+[unchanged check](../codetrial-triage/review-prs.md#pick-the-prs) establishes
+a recent clean review with the same inputs and lenses, no later confirmed
+finding, and no later discussion or edit of the PR, its body or its linked issue.
+These files do not replace the full diff: range-diff pairs
 commits by heuristic and skips merge commits, so a rebase with a merge in either
 range is not compared. A finding anywhere in the diff still counts, and the
 earlier threads in `threads.tsv` say what was already raised. Findings carried

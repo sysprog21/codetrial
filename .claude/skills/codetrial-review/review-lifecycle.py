@@ -318,7 +318,11 @@ def finish(args, api):
     report = api.experience_module().clean(report, api)
     if not isinstance(report, dict) or report.get("head") != start["head"]:
         raise ValueError("report head differs from started bundle")
-    for key in api.experience_module().KIT_FIELDS:
+    if manifest.get("pr") is not None:
+        report["pr"] = manifest["pr"]
+    else:
+        report.pop("pr", None)
+    for key in (*api.experience_module().KIT_FIELDS, "discussion_read_at"):
         if key in manifest:
             report[key] = api.experience_module().clean(manifest[key], api)
         else:
