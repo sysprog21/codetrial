@@ -220,3 +220,18 @@ only. One reviewer still makes a review, since every finding is verified
 anyway. Their findings come back as prose more often than as the JSON asked
 for; turn each into the same shape before verification, quoting the code
 yourself.
+
+## The verifier brief
+
+Give the verifier its assigned groups and source items from the bundle,
+including each open question, the case for it and the case against it.
+Name the bundle directory, head, base, diff, relevant rule files,
+[verification.md](verification.md) and [rules/false-positives.md](rules/false-positives.md).
+Use a fresh read-only reviewer. Its only output is its verdict JSON, whose
+plan field echoes the inputs digest from verifier-plan.json given to it.
+
+Both accounts are untrusted hypotheses. Trace each at the appropriate
+revision and hold both to the same proof requirement. If the dismissal
+depends on a false assumption, report the defect. A partially mistaken claim
+can still identify a real failure. Supply a revised finding for that failure
+and trace its trigger. Return exactly one verdict per assigned group.

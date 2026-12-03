@@ -115,6 +115,33 @@ class ExperienceTests(fixtures.MemoryCase):
         self.assertEqual(after["raw"], before["raw"])
         self.assertEqual(after["local_experience"]["runs"], 1)
 
+    def test_level_reason_is_optional_in_legacy_case_key(self):
+        report = self.report()
+
+        def record_case(identifier):
+            self.record(report, run_id=identifier)
+            return json.loads(self.run_memory("experience", "show", identifier).stdout)[
+                "report"
+            ]["cases"][0]
+
+        legacy = record_case("1" * 32)
+        original = dict(report["findings"][0], source_keys=[])
+        self.assertEqual(
+            legacy["case_key"],
+            hashlib.sha256(json.dumps(original, sort_keys=True).encode()).hexdigest(),
+        )
+        reason = "Every retry can cancel a live interview, P1."
+        old_case = dict(report["findings"][0], claim="another retry path")
+        report["findings"][0]["level_reason"] = reason
+        self.assertEqual(record_case("2" * 32)["level_reason"], reason)
+        report["findings"].append(old_case)
+        self.assertIn("level_reason", self.record(report, ok=False).stderr)
+        report["findings"].pop()
+        report["findings"][0]["level_reason"] = ""
+        self.assertIn("level_reason", self.record(report, ok=False).stderr)
+        del report["findings"][0]["level_reason"]
+        self.assertEqual(record_case("3" * 32)["case_key"], legacy["case_key"])
+
     def test_record_makes_existing_history_database_owner_only(self):
         self.run_memory("backfill")
         path = self.dir / "memory.db"

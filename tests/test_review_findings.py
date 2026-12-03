@@ -615,3 +615,389 @@ class FindingsTest(unittest.TestCase):
                 "C2 and D1 compete and must stay open",
             ],
         )
+
+    def test_confirmed_verdict_requires_level_reason(self):
+        (self.bundle / "triage.json").write_text(
+            json.dumps({"groups": [{"group": "G1", "bucket": "finding"}]})
+        )
+        entry = dict(
+            group="G1",
+            verdict="confirmed",
+            evidence=[dict(path="a.py", line=2, quote="return 0")],
+            level="P2",
+            revised=None,
+        )
+        self.plan([{"group": "G1", "bucket": "finding"}])
+        path = self.bundle / "verify-0.json"
+        entry["level_reason"] = "Every positive input silently loses its value, P2."
+
+        def check_entries(entries, errors):
+            path.write_text(json.dumps({"verdicts": entries, "plan": self.plan_id()}))
+            result = subprocess.run(
+                [sys.executable, str(SCRIPT), "--verdicts", str(self.bundle)],
+                text=True,
+                capture_output=True,
+            )
+            self.assertEqual(result.returncode, int(bool(errors)), result.stderr)
+            self.assertEqual(result.stdout.splitlines(), errors)
+
+        check_entries([dict(entry, revised=dict(self.finding, rule=None))], [])
+        for verdict in ("refuted", "unproven"):
+            check_entries(
+                [dict(entry, verdict=verdict)],
+                [
+                    "verify-0.json#1: level: type: expected null",
+                    "verify-0.json#1: level_reason: type: expected null",
+                ],
+            )
+        check_entries(
+            [dict(entry, revised=dict(self.finding, level="P1"))],
+            [
+                "verify-0.json#1: revised.level: enum: must match the confirmed verdict level"
+            ],
+        )
+        check_entries([], ["verdicts#0: group: missing: G1"])
+        check_entries([entry, entry], ["verify-0.json#2: group: enum: duplicate G1"])
+        check_entries(
+            [entry, dict(entry, group="G2")],
+            ["verify-0.json#2: group: enum: foreign G2"],
+        )
+
+        for reason, expected in (
+            (None, 1),
+            ("", 1),
+            ("Every positive input silently loses its value, P2.", 0),
+        ):
+            entry["level_reason"] = reason
+            path.write_text(json.dumps({"verdicts": [entry], "plan": self.plan_id()}))
+            proc = subprocess.run(
+                [sys.executable, str(SCRIPT), "--verdicts", str(self.bundle)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, expected, proc.stderr)
+            self.assertEqual(
+                proc.stdout.strip(),
+                "verify-0.json#1: level_reason: type: expected str" if expected else "",
+            )
+
+    def test_verifier_batches(self):
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("findings_check", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        for count, sizes in (
+            (3, [1] * 3),
+            (10, [1] * 10),
+            (12, [1] * 8 + [2] * 2),
+            (20, [2] * 10),
+            (25, [2] * 5 + [3] * 5),
+        ):
+            levels = {"G" + str(i): "P2" for i in range(1, count + 1)}
+            levels["G" + str(count)] = "P0"
+            batches = module.plan_verifiers(levels)
+            self.assertEqual([len(batch) for batch in batches], sizes)
+            self.assertEqual(
+                [g for batch in batches for g in batch],
+                ["G" + str(i) for i in [count] + list(range(1, count))],
+            )
+
+    def plan(self, groups, lines=0, sweep=False):
+        (self.bundle / "triage.json").write_text(json.dumps({"groups": groups}))
+        (self.bundle / "manifest.json").write_text(
+            json.dumps({"pr": 1, "size": {"additions": lines, "deletions": 0}})
+        )
+        cmd = [sys.executable, str(SCRIPT), "--plan-verifiers", str(self.bundle)]
+        if sweep:
+            cmd.append("--sweep")
+        subprocess.run(cmd, check=True, capture_output=True)
+        return json.loads((self.bundle / "verifier-plan.json").read_text())["batches"]
+
+    def plan_id(self):
+        return json.loads((self.bundle / "verifier-plan.json").read_text())["inputs"]
+
+    def test_fanout_threshold_and_sweep(self):
+        groups = [
+            dict(group="G1", bucket="finding"),
+            dict(group="G2", bucket="open", estimated_level="P1"),
+        ]
+        self.assertEqual(self.plan(groups, 500), [["G1", "G2"]])
+        self.assertEqual(self.plan(groups, 501), [["G1"], ["G2"]])
+        standalone = self.plan_id()
+        self.assertEqual(self.plan(groups, 501, sweep=True), [["G1", "G2"]])
+        self.assertNotEqual(self.plan_id(), standalone)
+        self.assertEqual(self.plan(groups[:1], 501), [["G1"]])
+        groups += [
+            dict(group="G" + str(n), bucket="open", estimated_level="P2")
+            for n in (3, 4, 5)
+        ]
+        self.assertEqual(self.plan(groups, 2), [["G1"], ["G2"], ["G3"], ["G4"], ["G5"]])
+
+    def test_verifier_plan_invalidates_only_stale_worker_results(self):
+        group = dict(group="G1", bucket="finding", title="first claim")
+        self.plan([group])
+        verdict = self.bundle / "verify-0.json"
+        verdict.write_text('{"verdicts":[]}')
+        note = self.bundle / "verify-notes.json"
+        note.write_text("local note")
+        self.plan([group])
+        self.assertTrue(verdict.exists())
+        self.plan([dict(group, title="different claim")])
+        self.assertFalse(verdict.exists())
+        self.assertEqual(note.read_text(), "local note")
+
+    def test_committed_review_reports_an_undecodable_blob_unavailable(self):
+        checkout, head = self.commit_checkout({"src": "original\n"})
+        (checkout / "image.png").write_bytes(b"\x89PNG\r\n\xff\xfe\n")
+        _, head = self.commit_checkout({})
+        for manifest in (
+            dict(pr=None, head=head, against=head + "...HEAD", committed=True),
+            dict(pr=1, head=head, base=head),
+        ):
+            (self.bundle / "manifest.json").write_text(json.dumps(manifest))
+            self.finding.update(
+                path="image.png", line=1, quote="PNG", evidence=["image.png:1"]
+            )
+            code, out, _ = self.run_in(checkout)
+            self.assertEqual(
+                out[0], "scope.json#1: path: unavailable: source unavailable", manifest
+            )
+            self.assertEqual(code, 0, out)
+
+    def test_verdict_accounting_and_worker_failure(self):
+        self.plan(
+            [
+                dict(group="G1", bucket="finding"),
+                dict(group="G2", bucket="open", estimated_level="P2"),
+            ],
+            501,
+        )
+
+        def run(errors):
+            proc = subprocess.run(
+                [sys.executable, str(SCRIPT), "--verdicts", str(self.bundle)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, int(bool(errors)), proc.stderr)
+            self.assertEqual(proc.stdout.splitlines(), errors)
+
+        def write(n, entries, returned=True):
+            (self.bundle / ("verify-%d.json" % n)).write_text(
+                json.dumps(
+                    dict(verdicts=entries, returned=returned, plan=self.plan_id())
+                )
+            )
+
+        own = dict(
+            group="G1",
+            verdict="confirmed",
+            evidence=[dict(path="a.py", line=2, quote="return 0")],
+            level="P2",
+            level_reason="Every positive input returns zero, P2.",
+            revised=self.finding,
+        )
+        write(0, [own])
+        run(["verdicts#0: group: missing: G2"])
+        worker = dict(
+            group="G2",
+            verdict="unproven",
+            evidence=[],
+            level=None,
+            level_reason=None,
+            revised=None,
+        )
+        write(1, [worker], False)
+        run([])
+        write(1, [dict(own, group="G2")], False)
+        run(
+            [
+                "verify-1.json#1: verdict: enum: failed verifier leaves the group unproven"
+            ]
+        )
+        write(1, [dict(worker, group="G1"), dict(worker, group="G3")])
+        run(
+            [
+                "verify-1.json#1: group: enum: G1 belongs to verify-0.json",
+                "verify-1.json#1: group: enum: duplicate G1",
+                "verify-1.json#2: group: enum: foreign G3",
+                "verdicts#0: group: missing: G2",
+            ]
+        )
+        write(1, [worker])
+        self.finding["quote"] = "missing"
+        write(0, [own])
+        run(["verify-0.json#1: quote: absent: anchor absent near line 2"])
+
+    def commit_checkout(self, files):
+        checkout = self.bundle / "checkout"
+        checkout.mkdir(exist_ok=True)
+
+        def git(*args):
+            return subprocess.check_output(
+                ["git", *args], cwd=checkout, text=True
+            ).strip()
+
+        if not (checkout / ".git").exists():
+            git("init", "-q")
+        for name, text in files.items():
+            (checkout / name).parent.mkdir(parents=True, exist_ok=True)
+            (checkout / name).write_text(text)
+        git("add", "-A")
+        git(
+            "-c",
+            "user.name=Review",
+            "-c",
+            "user.email=review@example.org",
+            "commit",
+            "-qm",
+            "commit",
+        )
+        return checkout, git("rev-parse", "HEAD")
+
+    def run_in(self, checkout):
+        path = self.bundle / "scope.json"
+        path.write_text(json.dumps(self.data))
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPT), str(self.bundle), str(path)],
+            cwd=checkout,
+            capture_output=True,
+            text=True,
+        )
+        items = json.loads((self.bundle / "candidates.json").read_text())["items"]
+        return proc.returncode, proc.stdout.splitlines(), items
+
+    def test_missing_path_at_readable_source_is_absent(self):
+        checkout, head = self.commit_checkout({"src": "original\n", "tools/x": "x\n"})
+        for manifest in (
+            dict(pr=1, head=head, base=head),
+            dict(pr=None, head=head, against="HEAD"),
+            dict(pr=None, head=head, against=head + "...HEAD", committed=True),
+        ):
+            (self.bundle / "manifest.json").write_text(json.dumps(manifest))
+            for path, line, quote in (("missing", 1, "x"), ("tools", 3, "x")):
+                self.finding.update(path=path, line=line, quote=quote)
+                code, out, items = self.run_in(checkout)
+                self.assertEqual(code, 1, (manifest, path, out))
+                self.assertEqual(
+                    out[0], "scope.json#1: path: absent: not at head", manifest
+                )
+                self.assertEqual(
+                    (items[0]["kind"], items[0]["status"]), ("question", "converted")
+                )
+
+    def test_an_undecodable_file_in_a_dirty_checkout_is_unavailable(self):
+        checkout, head = self.commit_checkout({"src": "original\n"})
+        (checkout / "image.png").write_bytes(b"\x89PNG\r\n\xff\xfe\n")
+        (self.bundle / "manifest.json").write_text(
+            json.dumps(dict(pr=None, head=head, against="HEAD"))
+        )
+        self.finding.update(
+            path="image.png", line=1, quote="x", evidence=["image.png:1"]
+        )
+        code, out, _ = self.run_in(checkout)
+        self.assertEqual(out[0], "scope.json#1: path: unavailable: source unavailable")
+        self.assertEqual(code, 0, out)
+
+    def test_committed_local_review_reads_recorded_head(self):
+        checkout, head = self.commit_checkout({"src": "original\n"})
+        self.commit_checkout({"src": "moved on\n"})
+        (checkout / "src").write_text("worktree\n")
+        (self.bundle / "manifest.json").write_text(
+            json.dumps(
+                dict(pr=None, head=head, against=head + "...HEAD", committed=True)
+            )
+        )
+        self.finding.update(path="src", line=1, quote="original", evidence=["src:1"])
+        self.assertEqual(self.run_in(checkout)[:2], (0, []))
+
+    def test_lens_specific_arrays_are_required(self):
+        del self.data["checklist"]
+        self.check(
+            ["scope.json#0: checklist: missing: required field"],
+            [self.expected()],
+            error=True,
+        )
+        path = self.bundle / "failure.json"
+        path.write_text(json.dumps(dict(findings=[], dismissed=[], questions=[])))
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPT), str(self.bundle), str(path)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(
+            (proc.returncode, proc.stdout),
+            (1, "failure.json#0: boundaries: missing: required field\n"),
+        )
+
+    def verdicts(self, entries, plan=None):
+        if plan is None:
+            plan = self.plan_id()
+        (self.bundle / "verify-0.json").write_text(
+            json.dumps(dict(verdicts=entries, plan=plan))
+        )
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPT), "--verdicts", str(self.bundle)],
+            capture_output=True,
+            text=True,
+        )
+        return proc.returncode, proc.stdout.splitlines()
+
+    def test_verdict_needs_checkable_evidence(self):
+        self.plan([{"group": "G1", "bucket": "finding"}])
+        entry = dict(
+            group="G1",
+            verdict="refuted",
+            evidence=[dict(path="missing", line=1, quote="x")],
+            level=None,
+            level_reason=None,
+            revised=None,
+        )
+        unavailable = (
+            "verify-0.json#1: evidence[0].path: unavailable: source unavailable"
+        )
+        self.assertEqual(
+            self.verdicts([entry]),
+            (
+                1,
+                [
+                    unavailable,
+                    "verify-0.json#1: evidence: unchecked: "
+                    "no cited evidence can be checked; leave the group unproven",
+                ],
+            ),
+        )
+        self.assertEqual(
+            self.verdicts([dict(entry, verdict="unproven")]), (0, [unavailable])
+        )
+        entry["evidence"].append(dict(path="a.py", line=2, quote="return 0"))
+        self.assertEqual(self.verdicts([entry]), (0, [unavailable]))
+
+    def test_verdicts_belong_to_the_plan_that_dispatched_them(self):
+        group = dict(group="G1", bucket="finding", title="first claim")
+        self.plan([group])
+        stale = self.plan_id()
+        self.plan([dict(group, title="replanned claim")])
+        entry = dict(
+            group="G1",
+            verdict="unproven",
+            evidence=[],
+            level=None,
+            level_reason=None,
+            revised=None,
+        )
+        self.assertEqual(self.verdicts([entry]), (0, []))
+        self.assertEqual(
+            self.verdicts([entry], stale),
+            (1, ["verify-0.json#0: plan: enum: returned for another verifier plan"]),
+        )
+        (self.bundle / "verify-0.json").write_text(json.dumps(dict(verdicts=[entry])))
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPT), "--verdicts", str(self.bundle)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(
+            proc.stdout.splitlines(), ["verify-0.json#0: plan: missing: required field"]
+        )

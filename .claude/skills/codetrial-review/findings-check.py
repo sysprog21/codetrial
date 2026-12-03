@@ -4,6 +4,7 @@
 import argparse
 from collections import Counter
 from functools import lru_cache
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -11,16 +12,21 @@ import runpy
 import subprocess
 
 
-def git(*args):
+def git(*args, strict=False):
+    """git's output, or None when it fails. `strict` also returns None for
+    output that is not UTF-8, such as a source blob holding an image."""
     proc = subprocess.run(
         ["git", *args],
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         check=False,
     )
-    return (
-        proc.stdout.decode("utf-8", errors="replace") if proc.returncode == 0 else None
-    )
+    if proc.returncode != 0:
+        return None
+    try:
+        return proc.stdout.decode("utf-8", errors="strict" if strict else "replace")
+    except UnicodeDecodeError:
+        return None
 
 
 def read_under(root, path):
@@ -69,15 +75,17 @@ class Sources:
         self.diff_files = diff_files(read_under(bundle, "pr.diff") or "")
         self.partial_left = set()
         self.old_end = {}
+        # Paths a readable source does not hold, so absent rather than unavailable.
+        self.missing = set()
 
     @lru_cache(maxsize=256)
     def lines(self, path, side):
-        if side == "RIGHT" and self.local:
-            content = (
-                read_under(Path(self.checkout.rstrip("\n")), path)
-                if self.checkout
-                else None
-            )
+        readable = False
+        if side == "RIGHT" and self.local and not self.manifest.get("committed"):
+            checkout = Path(self.checkout.rstrip("\n")) if self.checkout else None
+            content = read_under(checkout, path) if checkout else None
+            # A file that is there but not UTF-8 is unavailable, not absent.
+            readable = checkout is not None and not (checkout / path).is_file()
         else:
             content = (
                 read_under(self.bundle / "head", path) if side == "RIGHT" else None
@@ -99,9 +107,19 @@ class Sources:
                 base = git("merge-base", "--", rev, head) if rev and head else None
                 rev = base.strip() if base else None
             if content is None and rev and not rev.startswith("-"):
-                content = git("show", "--no-ext-diff", rev + ":" + path)
+                readable = git("cat-file", "-e", rev + "^{commit}") is not None
+                # cat-file blob refuses a tree, which git show would list.
+                content = git("cat-file", "blob", rev + ":" + path, strict=True)
+                # A blob that is there but not UTF-8 is unavailable, not absent.
+                if (
+                    content is None
+                    and git("cat-file", "-t", rev + ":" + path) == "blob\n"
+                ):
+                    readable = False
         if content is None:
             if side != "LEFT" or path not in self.diff_files:
+                if readable:
+                    self.missing.add((path, side))
                 return None
             file, complete = self.diff_files[path]
             rows = [
@@ -182,6 +200,13 @@ class Validator:
             return False
         lines = self.sources.lines(path, side)
         if lines is None:
+            if (path, side) in self.sources.missing:
+                self.diagnostic(
+                    prefix + "path",
+                    "absent",
+                    "not at head" if side == "RIGHT" else "not at base",
+                )
+                return False
             self.diagnostic(prefix + "path", "unavailable", "source unavailable")
             return None
         line = obj["line"]
@@ -362,8 +387,8 @@ class Validator:
                 )
             )
             return
-        for key in ("checklist", "boundaries"):
-            if key in data:
+        for key, lens in (("checklist", "scope"), ("boundaries", "failure")):
+            if key in data or path.stem == lens:
                 self.field(data, key, list)
         index = 0
         for key, kind in (
@@ -474,21 +499,213 @@ def check_triage(bundle):
     return int(bool(errors))
 
 
+def plan_verifiers(levels):
+    """Divide open groups evenly, giving the shortest batches the worst levels."""
+    ordered = sorted(levels, key=lambda group: (levels[group], int(group[1:])))
+    workers = min(10, len(ordered))
+    if not workers:
+        return []
+    small, larger = divmod(len(ordered), workers)
+    batches = []
+    start = 0
+    for size in [small] * (workers - larger) + [small + 1] * larger:
+        batches.append(ordered[start : start + size])
+        start += size
+    return batches
+
+
+def make_plan(bundle, sweep):
+    manifest = json.loads((bundle / "manifest.json").read_text())
+    groups = json.loads((bundle / "triage.json").read_text())["groups"]
+    candidates = bundle / "candidates.json"
+    inputs = [
+        manifest,
+        groups,
+        json.loads(candidates.read_text()) if candidates.exists() else None,
+        sweep,
+    ]
+    digest = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
+    size = manifest.get("size", {})
+    lines = size.get("additions", 0) + size.get("deletions", 0)
+    levels = {g["group"]: g["estimated_level"] for g in groups if g["bucket"] == "open"}
+    parallel = not sweep and (len(levels) > 3 or lines > 500 and levels)
+    workers = plan_verifiers(levels) if parallel else []
+    own = [
+        g["group"]
+        for g in groups
+        if g["bucket"] == "finding" or g["bucket"] == "open" and not workers
+    ]
+    return {"sweep": sweep, "batches": [own] + workers, "inputs": digest}
+
+
+def verdict_files(bundle):
+    return sorted(
+        p
+        for p in bundle.glob("verify-*.json")
+        if re.fullmatch(r"verify-[0-9]+\.json", p.name)
+    )
+
+
+def write_plan(bundle, sweep):
+    plan = make_plan(bundle, sweep)
+    path = bundle / "verifier-plan.json"
+    try:
+        if json.loads(path.read_text()) == plan:
+            return
+    except (FileNotFoundError, ValueError):
+        pass
+    for verdict in verdict_files(bundle):
+        verdict.unlink()
+    path.write_text(json.dumps(plan, indent=2) + "\n")
+
+
+def check_verdicts(bundle):
+    validator = Validator(bundle)
+    plan = json.loads((bundle / "verifier-plan.json").read_text())
+    if type(plan.get("sweep")) is not bool or plan != make_plan(bundle, plan["sweep"]):
+        raise ValueError("verifier plan does not match triage and manifest")
+    assigned = {
+        g: "verify-{}.json".format(n)
+        for n, batch in enumerate(plan["batches"])
+        for g in batch
+    }
+    seen = set()
+    for path in verdict_files(bundle):
+        validator.source = path.name + "#0"
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError) as err:
+            validator.diagnostic("file", "type", str(err))
+            continue
+        if not isinstance(data, dict) or not validator.field(data, "verdicts", list):
+            if not isinstance(data, dict):
+                validator.diagnostic("file", "type", "expected an object")
+            continue
+        if validator.field(data, "plan", str) and data["plan"] != plan["inputs"]:
+            validator.diagnostic("plan", "enum", "returned for another verifier plan")
+        returned = data.get("returned", True)
+        if type(returned) is not bool:
+            validator.diagnostic("returned", "type", "expected bool")
+        if path.name not in {
+            "verify-{}.json".format(i) for i in range(len(plan["batches"]))
+        }:
+            validator.diagnostic("file", "enum", "unassigned verifier")
+        for index, item in enumerate(data["verdicts"], 1):
+            validator.source = "{}#{}".format(path.name, index)
+            if not isinstance(item, dict):
+                validator.diagnostic("entry", "type", "expected an object")
+                continue
+            if validator.field(item, "group", str):
+                group = item["group"]
+                if group not in assigned:
+                    validator.diagnostic("group", "enum", "foreign " + group)
+                elif assigned[group] != path.name:
+                    validator.diagnostic(
+                        "group", "enum", group + " belongs to " + assigned[group]
+                    )
+                if group in seen:
+                    validator.diagnostic("group", "enum", "duplicate " + group)
+                seen.add(group)
+            verdict = item.get("verdict")
+            if returned is False and verdict != "unproven":
+                validator.diagnostic(
+                    "verdict", "enum", "failed verifier leaves the group unproven"
+                )
+            if verdict not in ("confirmed", "refuted", "unproven"):
+                validator.diagnostic(
+                    "verdict", "enum", "expected confirmed, refuted or unproven"
+                )
+            for key in ("level", "level_reason"):
+                if verdict == "confirmed":
+                    if (
+                        validator.field(item, key, str)
+                        and key == "level"
+                        and item[key] not in ("P0", "P1", "P2", "P3")
+                    ):
+                        validator.diagnostic(key, "enum", "expected P0 through P3")
+                elif key not in item or item[key] is not None:
+                    validator.diagnostic(key, "type", "expected null")
+            if validator.field(item, "evidence", list):
+                if not item["evidence"] and verdict != "unproven":
+                    validator.diagnostic(
+                        "evidence", "missing", "expected evidence entries"
+                    )
+                checked = []
+                for i, evidence in enumerate(item["evidence"]):
+                    prefix = "evidence[{}]".format(i)
+                    if isinstance(evidence, dict):
+                        checked.append(
+                            validator.anchor(evidence, "RIGHT", prefix + ".")
+                        )
+                    else:
+                        validator.diagnostic(
+                            prefix, "type", "expected an evidence object"
+                        )
+                if (
+                    checked
+                    and verdict != "unproven"
+                    and all(result is None for result in checked)
+                ):
+                    validator.diagnostic(
+                        "evidence",
+                        "unchecked",
+                        "no cited evidence can be checked; leave the group unproven",
+                    )
+            if "revised" not in item:
+                validator.diagnostic("revised", "missing", "expected finding or null")
+            elif item["revised"] is not None:
+                revised = item["revised"]
+                validator.entry(revised, "finding", "verifier", False)
+                if (
+                    verdict == "confirmed"
+                    and isinstance(revised, dict)
+                    and revised.get("level") != item.get("level")
+                ):
+                    validator.diagnostic(
+                        "revised.level",
+                        "enum",
+                        "must match the confirmed verdict level",
+                    )
+    validator.source = "verdicts#0"
+    for group in sorted(assigned.keys() - seen):
+        validator.diagnostic("group", "missing", group)
+    return int(validator.failed)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument(
+        "--plan-verifiers", action="store_true", help="write verifier assignments"
+    )
     parser.add_argument(
+        "--sweep", action="store_true", help="plan serial verification in a sweep"
+    )
+    modes.add_argument(
+        "--verdicts", action="store_true", help="validate group verdicts"
+    )
+    modes.add_argument(
         "--triage", action="store_true", help="validate the bundle triage groups"
     )
     parser.add_argument("bundle", type=Path)
     parser.add_argument("files", nargs="*", type=Path)
     args = parser.parse_args()
-    if args.triage:
+    if args.sweep and not args.plan_verifiers:
+        parser.error("--sweep requires --plan-verifiers")
+    if args.triage or args.verdicts or args.plan_verifiers:
         if args.files:
-            parser.error("--triage takes only the bundle directory")
+            parser.error("this mode takes only the bundle directory")
         try:
-            return check_triage(args.bundle)
+            if args.plan_verifiers:
+                write_plan(args.bundle, args.sweep)
+                return 0
+            return (
+                check_verdicts(args.bundle)
+                if args.verdicts
+                else check_triage(args.bundle)
+            )
         except (OSError, KeyError, ValueError, TypeError) as err:
-            print("triage: " + str(err))
+            print("invalid bundle: " + str(err))
             return 1
     if not args.files:
         parser.error("provide the returned lens files")

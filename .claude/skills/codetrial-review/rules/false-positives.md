@@ -30,7 +30,9 @@ raises.
   Python version syntax, what `gh` accepts, what a workflow context holds, the
   Playwright library's default timeout, which runner has which tool. Read the
   pinned version's source or docs, or the CI log, before asserting it, and
-  never say a test fails without a run that shows it failing.
+  never say a test fails without a run that shows it failing. For dependency
+  behavior, verify what the pinned release does in its own source or docs
+  before relying on a remembered default.
 - **Already moot.** The file was reverted, the cause fixed one level down, or
   the test replaced after a rebase. Re-read the head, not the first diff seen.
 - **Problem-bank material as leakage.** Judge files keep published cases on

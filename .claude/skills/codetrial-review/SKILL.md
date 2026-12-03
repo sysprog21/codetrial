@@ -268,6 +268,12 @@ triage.json and check it with `findings-check.py --triage`. List each
 dismissal group and its proof quotes in coverage. Repeated disproved claims
 may merit a candidate for [rules/false-positives.md](rules/false-positives.md).
 
+Plan verification as [verification.md](verification.md) describes. In a standalone
+review, dispatch the assigned open groups in parallel when more than three are
+open or a diff above 500 changed lines has any open group. Inside a sweep,
+verify every group serially. Record each verifier, its groups and whether it
+returned in coverage. Re-read the evidence yourself before accepting any verdict.
+
 A reviewer's finding is a lead. Before it reaches the report, check it at the
 head yourself, reading the code it quotes and the code its trigger runs
 through: the bundle's `head/` for a changed file, `gh api
@@ -329,13 +335,17 @@ interactive-review threshold) gets one more round, and only one: a
 reviewer handed the confirmed findings ("do not repeat these") and the
 boundaries and protected subjects above that no verdict covers yet, including
 those in files that already produced a finding, since one finding does not
-clear the rest of a file.
+clear the rest of a file. Normalize this round's lens files with the originals,
+repeat triage, and run verification on the resulting groups before reporting.
 
 Done when every finding is confirmed, refuted with its evidence, or an
 unproven question; refuted ones are listed with their reason, so a pattern
 that keeps misfiring can join the false-positive file.
 
 ## 5. Report
+
+Choose the level after the technical verdict and record the reasoning in the
+order in [verification.md](verification.md).
 
 | Level | Meaning here | Before merge |
 | --- | --- | --- |

@@ -3180,6 +3180,20 @@ class ReviewBundleTests(unittest.TestCase):
     def test_a_rerun_into_one_directory_keeps_nothing_stale(self):
         with tempfile.TemporaryDirectory() as out:
             self.bundle("--since", "c0ffee1", out=out)
+            generated = (
+                "candidates.json",
+                "triage.json",
+                "verifier-plan.json",
+                "verify-0.json",
+                "verify-12.json",
+            )
+            personal = (
+                "verify-notes.json",
+                "verify-1-backup.json",
+                "my-candidates.json",
+            )
+            for name in generated + personal:
+                Path(out, name).write_text("prior review")
             # The next head deletes the only file the first one changed.
             only = [BUNDLE_FILES[2]]
             result, written = self.bundle(files=only, out=out)
@@ -3187,6 +3201,10 @@ class ReviewBundleTests(unittest.TestCase):
         self.assertEqual(json.loads(result.stdout)["not_at_head"], ["web/old.js"])
         self.assertFalse([name for name in written if name.startswith("head/")])
         self.assertNotIn("since.txt", written)
+        for name in generated:
+            self.assertNotIn(name, written)
+        for name in personal:
+            self.assertEqual(written[name], "prior review")
         with tempfile.TemporaryDirectory() as stale:
             Path(stale, "since.range-diff.txt").write_text("stale\n")
             Path(stale, "since.range-diff.raw").write_text("stale\n")
