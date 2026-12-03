@@ -4145,6 +4145,54 @@ class SkillRefsTests(unittest.TestCase):
                 [sys.executable, str(script)], cwd=repo, capture_output=True, text=True
             )
 
+    def test_rule_identifiers_resolve_in_tracked_source(self):
+        result = self.check(
+            RESOLVING,
+            {
+                ".claude/skills/fixture/rules/sample.md": (
+                    "`docOnlyName` `testOnlyName` `noSuchFunctionAnywhere` "
+                    "`realFunction` `realFunc` `PREFIX_*` `NO_SUCH_*` "
+                    "`MediaError` `local_pkg::gone_fn` `external_pkg::gone_fn` "
+                    "`std::mem::take` `Owner::member` `Owner::realFunction` "
+                    "`EntirelyFictitiousOwner::member` `split_mod::inner_fn` "
+                    "`dir_mod::dir_fn` `split_mod::absent_fn` "
+                    "`nonexistent_outer::split_mod::inner_fn` "
+                    "`dir_mod::nested_mod::nested_fn` "
+                    "`crate::split_mod::inner_fn`\n"
+                ),
+                "Cargo.lock": '[[package]]\nname = "local-pkg"\n'
+                '[[package]]\nname = "external-pkg"\nsource = "registry+test"\n',
+                "src/notes.md": "docOnlyName",
+                "src/tests/data.rs": "testOnlyName",
+                "web/lib.js": "function realFunction() { return PREFIX_ONE; }",
+                "src/owner.rs": "impl Owner { fn member() {} }",
+                "src/lib.rs": "mod split_mod;\nmod dir_mod;\n",
+                "src/split_mod.rs": "pub fn inner_fn() {}",
+                "src/dir_mod/mod.rs": "pub fn dir_fn() {}",
+                "src/dir_mod/nested_mod.rs": "pub fn nested_fn() {}",
+            },
+        )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(
+            set(result.stdout.splitlines()),
+            {
+                f".claude/skills/fixture/rules/sample.md: identifier {name}"
+                for name in (
+                    "docOnlyName",
+                    "testOnlyName",
+                    "noSuchFunctionAnywhere",
+                    "realFunc",
+                    "NO_SUCH_*",
+                    "MediaError",
+                    "local_pkg::gone_fn",
+                    "Owner::realFunction",
+                    "EntirelyFictitiousOwner::member",
+                    "split_mod::absent_fn",
+                    "nonexistent_outer::split_mod::inner_fn",
+                )
+            },
+        )
+
     def test_a_check_script_nothing_runs_or_names_is_reported(self):
         unrun = {
             "scripts/check-orphan.py": "",

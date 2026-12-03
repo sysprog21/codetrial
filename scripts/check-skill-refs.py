@@ -17,11 +17,31 @@ import fnmatch
 import functools
 import glob
 import os
+from pathlib import Path
 import re
+import string
 import subprocess
 import sys
 import unicodedata
 
+RULE_IDENTIFIER_ALLOW = {
+    "interview_contract_versions_are_one_closed_bundle": "Test under tests/agent/prompts.rs",
+    "MEDIA_ERR_SRC_NOT_SUPPORTED": "Browser MediaError constant",
+    "exclude_re": "Configuration key in .cargo/mutants.toml",
+    "pull_request_target": "GitHub Actions event",
+    "workflow_run": "GitHub Actions event",
+    "issue_comment": "GitHub Actions event",
+    "BASE_SHA": "Environment variable in .github/workflows/check.yml",
+    "test_workflow_facts_the_review_checklist_states_still_hold": "Test under tests/test_skill_scripts.py",
+    "_mode": "Illustrative ignored parameter",
+    "MEDIUM": "Example difficulty value in a test fixture",
+    "FAKE_LIVEKIT": "Browser test fixture",
+    "waitForRequest": "Playwright Page API",
+    "test_every_browser_launch_is_headless": "Test under tests/test_test_gate.py",
+    "past_the_coding_round": "Test helper under tests/agent.rs",
+    "DEFAULT_RUNTIME_CONFIG": "Browser test fixture",
+    "printWidth": "Configuration key in .prettierrc.json",
+}
 ROOTS = r"(?:scripts|docs|src|web|tests|problem-bank|\.github|\.claude)"
 # A root file named bare in prose; these extensions are the ones the skills
 # name, so a bare `lib.js` is not taken for a root file.
@@ -171,6 +191,119 @@ def report(md, kind, what):
     problems.append(f"{md}: {kind} {what}")
 
 
+IDENTIFIER = r"[A-Za-z_][A-Za-z0-9_]*"
+
+
+@functools.lru_cache(maxsize=1)
+def source_files_identifiers():
+    paths = subprocess.check_output(
+        [
+            "git",
+            "ls-files",
+            "-z",
+            "--",
+            "src",
+            "web",
+            "scripts",
+            "tools",
+            "desktop",
+            "build.rs",
+        ]
+    )
+    # Split on every byte outside the identifier alphabet. Trimming leading
+    # digits from each distinct token gives the same names as IDENTIFIER.
+    alphabet = (string.ascii_letters + string.digits + "_").encode("ascii")
+    separators = bytearray(b" " * 256)
+    for char in alphabet:
+        separators[char] = char
+    files = []
+    for entry in paths.split(b"\0"):
+        if not entry or entry == b"scripts/check-skill-refs.py":
+            continue
+        path = Path(os.fsdecode(entry))
+        if path.suffix == ".md" or {"tests", "fixtures", "vendor"}.intersection(
+            path.parts
+        ):
+            continue
+        if path.is_file() and not path.is_symlink():
+            names = set(path.read_bytes().translate(separators).split())
+            # A Rust file is the module its path gives: a/foo.rs or
+            # a/foo/mod.rs is the module path (..., a, foo).
+            module = ()
+            if path.suffix == ".rs":
+                within = (
+                    path.parent.parts
+                    if path.stem == "mod"
+                    else path.with_suffix("").parts
+                )
+                module = tuple(part.replace("-", "_") for part in within)
+            files.append(
+                (
+                    module,
+                    {name.lstrip(b"0123456789").decode("ascii") for name in names}
+                    - {""},
+                )
+            )
+    return files
+
+
+@functools.lru_cache(maxsize=1)
+def source_identifiers():
+    return set().union(*(names for _, names in source_files_identifiers()))
+
+
+@functools.lru_cache(maxsize=1)
+def external_crates():
+    lock = Path("Cargo.lock")
+    crates = {"std", "core", "alloc"}
+    if lock.exists():
+        for package in lock.read_text().split("[[package]]")[1:]:
+            name = re.search(r'^name = "([^"]+)"$', package, re.M)
+            if name and re.search(r'^source = "', package, re.M):
+                crates.add(name[1].replace("-", "_"))
+    return crates
+
+
+def check_rule_identifier(md, token):
+    prefix = token.endswith("*")
+    name = token[:-1] if prefix else token
+    if len(name) < 4 or not re.fullmatch(
+        IDENTIFIER + "(?:::" + IDENTIFIER + ")*", name
+    ):
+        return
+    if (
+        not re.search(r"_|::|(?<=[A-Za-z0-9])[A-Z]", name)
+        or token in RULE_IDENTIFIER_ALLOW
+    ):
+        return
+    parts = name.split("::")
+    if len(parts) > 1 and parts[0] in external_crates():
+        return
+    # A qualified name is real where one file names every segment: a use
+    # writes Owner::member, a definition writes impl Owner and fn member.
+    # A module owner's member may instead live in that module's own file,
+    # where every qualifier names the file's module path, read from its end.
+    candidates = (
+        source_files_identifiers() if len(parts) > 1 else [((), source_identifiers())]
+    )
+    qualifiers = tuple(parts[:-1])
+    while qualifiers and qualifiers[0] in ("crate", "self", "super"):
+        qualifiers = qualifiers[1:]
+    if not any(
+        (
+            set(parts[:-1]) <= names
+            or qualifiers
+            and len(module) >= len(qualifiers)
+            and module[-len(qualifiers) :] == qualifiers
+        )
+        and (
+            parts[-1] in names or prefix and any(n.startswith(parts[-1]) for n in names)
+        )
+        for module, names in candidates
+    ):
+        report(md, "identifier", token)
+
+
 def check(md):
     here = os.path.dirname(md)
     with open(md, encoding="utf-8") as f:
@@ -203,6 +336,8 @@ def check(md):
 
     paths, roots, makes, flags = set(), set(), set(), set()
     for kind, s in code:
+        if kind == "span" and os.path.basename(here) == "rules":
+            check_rule_identifier(md, s)
         for m in re.finditer(
             r"(?:^|(?<=[\s\"'=(]))((?:\./)?" + ROOTS + r"/[^\s\"'`)]*)", s
         ):
