@@ -339,6 +339,10 @@ def normalize(report, args, api):
                 "evidence": evidence,
                 "source_keys": sorted(set(keys)),
             }
+            if "level_reason" in entry and verdict == "confirmed":
+                case["level_reason"] = text(
+                    entry["level_reason"], "case level_reason", True
+                )
             # Optional provenance, kept out of the case key when absent so
             # earlier reports hash the same.
             for field, limit in (("rule", 80), ("lens", 16), ("reviewer", 64)):
@@ -350,6 +354,15 @@ def normalize(report, args, api):
             ).hexdigest()
             if not any(old["case_key"] == case["case_key"] for old in cases):
                 cases.append(case)
+    if any("level_reason" in case for case in cases):
+        need(
+            all(
+                "level_reason" in case
+                for case in cases
+                if case["verdict"] == "confirmed"
+            ),
+            "every confirmed case in this report needs level_reason",
+        )
     usage = report.get("history_evidence", {})
     need(isinstance(usage, dict), "invalid history evidence")
     references = []

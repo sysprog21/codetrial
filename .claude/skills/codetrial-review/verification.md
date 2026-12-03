@@ -30,6 +30,54 @@ preliminary P0 through P3 estimate, its strongest argument on each side, and
 one question that settles it. Choose the reason from mixed_signals,
 speculative_finding, speculative_dismissal, insufficient_evidence and other.
 
-Run `python3 "$SK/findings-check.py" --triage "$dir"`. Correct every
+Run `python3 "$SK/findings-check.py" --triage "$bundle"`. Correct every
 diagnostic before verifying the finding and open groups under section 4 of
 [SKILL.md](SKILL.md#4-verify).
+
+## Technical verdict and level
+
+Before confirming, name the function and file, the concrete trigger, and the
+observable consequence. Quote the code that defeats the strongest reason it
+could be safe. Recheck that the trigger still exists at the reviewed head.
+Refute a stale trigger. If any other answer is missing, keep the group as an
+unproven question.
+
+For each cited rule, read its wording on main, locate the mechanism it names
+at the head and show how the change breaks that mechanism. Remove the rule
+citation if any check fails by setting the revised finding's rule to null. The code and the trigger decide the verdict.
+
+Decide the technical verdict before assigning a level. For a confirmed
+defect, write the affected population or assets and the likelihood of the
+trigger first, then name the level from the report table. Browser input
+alone says nothing about either. Preserve this level_reason on the finding
+in the experience report.
+
+## Assign the verifiers
+
+After checking triage, run `python3 "$SK/findings-check.py" --plan-verifiers
+"$bundle"` on one line. Inside a sweep add `--sweep`. Read verifier-plan.json.
+Batch zero belongs to the orchestrator. Batches one and above each go to a
+fresh verifier in parallel with [the verifier brief](lenses.md#the-verifier-brief).
+The planner puts the worst estimated levels first and uses up to ten workers.
+A small batch receives the more serious groups. Replanning with changed
+candidates, triage, manifest, sweep mode or assignments clears prior numbered verdicts.
+A retry with identical inputs preserves returned work.
+
+Write only batch zero's decisions to verify-0.json, one entry per assigned
+group. The object has a plan string, verifier-plan.json's inputs digest,
+which ties it to the plan that dispatched it, and a verdicts array. Each
+entry names the group, verdict (confirmed, refuted or unproven), evidence (path, line and quote at
+the head), level, level_reason and revised. A confirmation needs a level and
+its reason. Use null for both on other verdicts. Use a full finding for a
+corrected claim and null for an unchanged one. A confirmation or refutation
+whose evidence the validator cannot read at all fails; leave it unproven.
+
+Save each returned verdicts object in verify-N.json for its numbered batch,
+as returned: a result echoing an earlier plan's digest fails, so a late
+worker cannot answer a group that was replanned.
+If a worker fails or times out, record returned=false and the current plan
+digest in its file and write an unproven verdict for each assigned group, with empty evidence, null level,
+null level_reason and null revised. Report the missing coverage. Run
+`python3 "$SK/findings-check.py" --verdicts "$bundle"` over all batches. For every result, the orchestrator re-reads
+the quoted evidence and traces the trigger before accepting it. An unproven
+protected subject stays a question.
