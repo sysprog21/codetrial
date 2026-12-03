@@ -172,50 +172,25 @@ number()
     '
 }
 
-# Each changed path followed by the rule files rules/paths gives it, one
-# tab-separated row per path. A pattern is a shell case pattern, so * crosses a
-# slash; every matching line counts, not only the first.
-rules_for()
-{
-    while IFS= read -r path; do
-        found=
-        while read -r pattern rule; do
-            case $pattern in '' | '#'*) continue ;; esac
-            # shellcheck disable=SC2254 # the pattern is meant to glob
-            case $path in
-                $pattern)
-                    case " $found " in
-                        *" $rule "*) ;;
-                        *) found="$found${found:+ }$rule" ;;
-                    esac
-                    ;;
-            esac
-        done < "$here/rules/paths"
-        printf '%s\t%s\n' "$path" "$found"
-    done
-}
-
 # The manifest both modes print: $dir/files.json is [{path, additions,
 # deletions}], each file gets its rule files, and the argument adds what only
 # one mode knows.
 manifest()
 {
-    jq -r '.[].path' "$dir/files.json" | rules_for > "$dir/rules.tsv"
+    python3 "$here/route-rules.py" "$dir/files.json" "$dir/pr.diff" "$here/rules/paths" > "$dir/routed-files.json"
     if ! kit=$(python3 "$here/review-lifecycle.py" kit "$kit_ref" --repo "${repo:-}"); then
         kit=$(jq -n --arg ref "$kit_ref" '{kit_base_ref: $ref, kit_base_fingerprint: "unknown",
             kit_worktree_fingerprint: "unknown", kit_dirty: "unknown"}')
     fi
-    jq --argjson kit "$kit" --rawfile rules "$dir/rules.tsv" --argjson extra "$1" '
-      ([$rules | split("\n")[] | select(length > 0) | split("\t")
-        | {(.[0]): (.[1] | split(" ") | map(select(length > 0)))}] | add // {}) as $r
-      | map(. + {rules: $r[.path]}) as $files
+    jq --argjson kit "$kit" --argjson extra "$1" '
+      . as $files
       | {size: {files: ($files | length),
                 additions: ([$files[].additions // 0] | add // 0),
                 deletions: ([$files[].deletions // 0] | add // 0)},
          files: $files,
          unruled: [$files[] | select(.rules == []) | .path]} + $extra + $kit' \
-        "$dir/files.json" > "$dir/manifest.json"
-    rm -f "$dir/rules.tsv" "$dir/files.json"
+        "$dir/routed-files.json" > "$dir/manifest.json"
+    rm -f "$dir/routed-files.json" "$dir/files.json"
     if ! python3 "$here/review-lifecycle.py" begin --bundle "$dir" > "$dir/experience-status.json" 2> "$dir/experience-begin.stderr"; then
         printf '%s\n' '{"outcome":"unavailable","reason":"experience begin failed","diagnostics":"experience-begin.stderr"}' > "$dir/experience-status.json"
     fi
@@ -275,7 +250,7 @@ if [ "$mode" = local ]; then
     python3 "$here/commit-sizes.py" --diff "$against" --numstat > "$dir/numstat.raw"
     jq -Rs 'split("\u0000")
         | map(select(length > 0) | split("\t")
-          | {path: .[2], additions: (.[0] | tonumber? // null),
+          | {path: (.[2:] | join("\t")), additions: (.[0] | tonumber? // null),
              deletions: (.[1] | tonumber? // null)})' "$dir/numstat.raw" > "$dir/files.json"
     rm -f "$dir/numstat.raw"
     printf '%s\n' '{"commits":[],"complete":false}' > "$dir/commit-sizes.json"

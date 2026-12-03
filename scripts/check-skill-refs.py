@@ -487,7 +487,16 @@ for paths in rules_maps:
             pattern, rule = fields
             if not os.path.exists(os.path.join(os.path.dirname(paths), rule)):
                 report(paths, "rule", rule)
-            if not any(fnmatch.fnmatchcase(t, pattern) for t in tracked):
+            if pattern.startswith("symbol:"):
+                symbol = pattern[len("symbol:") :]
+                if (
+                    not re.fullmatch(IDENTIFIER + r"\*?", symbol)
+                    or len(symbol.rstrip("*")) < 6
+                    or symbol.rstrip("*")
+                    in {"state", "config", "handle", "result", "value"}
+                ):
+                    report(paths, "symbol", symbol)
+            elif not any(fnmatch.fnmatchcase(t, pattern) for t in tracked):
                 report(paths, "pattern", pattern)
 
 # The other direction: a check nothing runs and no skill names has dropped out
