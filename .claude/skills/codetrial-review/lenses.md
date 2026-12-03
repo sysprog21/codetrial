@@ -71,7 +71,7 @@ Use repository-relative paths. Side defaults to RIGHT (head), or use LEFT
 normalizes to E with an empty quote. Use JSON null for an absent rule.
 A defect reachable on the base carries preexisting=true, even in an edited
 function. Report it as a finding. A new defect or newly reachable one takes
-the default false. Record a dismissal only when you seriously suspected a
+the default false, and so does an unfixed twin of the defect the diff fixes. Record a dismissal only when you seriously suspected a
 defect and traced the evidence that disproves it. Omit routine checks.
 No dismissal without proof. A path:line string alone cannot prove a dismissal.
 Quote the code that prevents the suspected failure.
@@ -117,6 +117,15 @@ lens decides what is looked for, not how bad it is.
   typed username, a replayed request or a missing signature gets past. And
   the workflow rules in [rules/ci.md](rules/ci.md) for any diff under
   `.github/`, `scripts/test.sh` or a script a lane runs.
+  Trace transcript, editor, test output, whiteboard and other browser fields
+  into provider prompts. Does each pass through `untrusted_block`, or does a
+  hand-built `BEGIN UNTRUSTED` fence protect its body with
+  `quote_fence_markers` or JSON encoding as task mode does? Can candidate
+  text select an instruction, file or tool? Follow model output too. What
+  validates a tool argument, verdict or score before it controls a path,
+  command, rubric key or admission decision? Is text such as the rolling
+  assessment fenced when it returns to a prompt? For instruction-like text,
+  name the path that interprets it before raising a finding.
 - **failure**: a provider error, a dropped connection or a rejected promise
   swallowed so the interview carries on wrong; a retry the cost contract does
   not allow; boundaries (an empty transcript, a zero-length recording, a
@@ -135,7 +144,25 @@ lens decides what is looked for, not how bad it is.
   one, the limit and limit plus one, plus the empty and malformed input. For
   data derived from stored records, say how an existing installation
   invalidates or rebuilds it. Report each boundary with its invariant, the
-  ones with no defect included.
+  ones with no defect included. When the diff fixes a defect, find the paths
+  that do the same work and walk the original trigger through each at the
+  head: the Rust and `web/` sides of a data-channel topic, `web/interview.js`
+  and `web/peer-interview.js`, live rendering and `web/replay.js`, and each
+  provider or endpoint that serves the same data. A path the fix left broken
+  is this PR's finding with preexisting=false, anchored on the fixed line and
+  naming the twin; a trace that stops short of the failure is a question.
+- **latency** applies when a changed path matches any of these shell patterns:
+  `src/livekit*`, `src/gemini*`, `src/agent/turn_taking.rs`, `src/peer_audio/*`,
+  `src/recording/*`, `src/runtime.rs`, `web/interview*.js`,
+  `web/peer-interview.js`, or `web/lib.js`. Trace the room and turn paths.
+  What work now runs for each turn or audio frame? Look for blocking calls,
+  locks held across `.await`, a full transcript or recording scan each turn,
+  another provider round trip (also check the cost contract), changes to
+  timers or polling intervals, and buffers that can grow without a bound.
+  To report a finding, trace the callers to the hot path, identify its
+  frequency per turn or frame or the growing input it scales with, and
+  state exactly which operations, waits or buffers the change adds or removes.
+  Drop general suggestions to make the path faster.
 - **tests**: read the tests the diff touches before the code, removed,
   skipped (`#[ignore]`, `test.skip`, `xfail`) or loosened ones first, since a
   test that stopped asking is the cheapest way to a green gate; then a new
@@ -157,6 +184,14 @@ lens decides what is looked for, not how bad it is.
   removed gate, lane, script, flag or make target that a skill still names
   (`scripts/check-skill-refs.py`); the commit series, which merges keep as
   pushed, so name commits to fold and subjects that say nothing.
+  For review-skill changes, does the PR body give the comparison or narrow
+  re-review evidence required by [Keeping the rules current](SKILL.md#keeping-the-rules-current)?
+  Record missing evidence as a question. It does not block the change.
+  For a new or changed file under `rules/`: does each `Not a finding` line
+  name the condition that makes the pattern safe, rather than waving off the
+  pattern as a whole? Does each check ask only for what a read-only reviewer
+  can read, with anything that needs a run worded as a probe or a live check?
+  Are levels written only as P0 through P3?
 - **ui**, only when `web/` markup, styles or interaction change: the rules in
   [codetrial-web](../codetrial-web/SKILL.md#what-review-checks-in-a-ui-change)
   and the flow walk in [ui-review.md](../codetrial-web/ui-review.md), on the
@@ -167,8 +202,9 @@ lens decides what is looked for, not how bad it is.
 A diff under about 150 changed lines in one area gets one reviewer that takes
 the lenses in turn and reports per lens. Past that, the lenses go to at most
 four reviewers, all launched in one message, since lenses that read the same
-code share the cost of reading it: scope with contracts; trust with failure;
-tests with register, when code, comments, docs, skills or messages changed;
+code share the cost of reading it: scope with contracts; trust with failure
+and, when it applies, latency; tests with register, when code, comments, docs,
+skills or messages changed;
 and ui when `web/` did. Each still reports per lens, and each gets only the
 rule files of the files its lenses concern (ui:
 [browser.md](rules/browser.md) and [styles.md](rules/styles.md); tests:

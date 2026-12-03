@@ -46,7 +46,16 @@ KIT_FIELDS = (
 MAX_PATHS = 10000
 SHA = re.compile(r"[0-9a-f]{40}")
 RUN = re.compile(r"[0-9a-f]{32}(?:[0-9a-f]{32})?")
-LENSES = ("scope", "contracts", "trust", "failure", "tests", "register", "ui")
+LENSES = (
+    "scope",
+    "contracts",
+    "trust",
+    "failure",
+    "latency",
+    "tests",
+    "register",
+    "ui",
+)
 SKILL = re.compile(r"[a-z][a-z0-9-]{0,79}")
 SOURCE_KEY = re.compile(r"(?:body|review|review_comment|issue_comment):[0-9]+")
 

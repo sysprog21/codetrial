@@ -42,6 +42,7 @@ web/judges/* judge.md
 problem-bank/* judge.md
 scripts/gen-problem* judge.md
 scripts/problem_bank/* judge.md
+web/interview.js room.md
 web/*.js browser.md
 web/*.html browser.md
 web/*.html styles.md

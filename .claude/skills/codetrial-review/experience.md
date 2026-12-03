@@ -154,12 +154,13 @@ run; put the checks supporting coverage in the report rather than inventing a
 finding. Non-code skills use case paths only when those paths were in scope.
 
 A case may also carry `rule` (the name of the rules file that prompted it,
-without its directory), `lens` (one of scope, contracts, trust, failure, tests, register,
-ui) and `reviewer` (the model or agent that raised it). They record where a
-finding came from so that a later check can say which rules and lenses produced
-confirmed findings and which produced refuted ones; absent fields change
-nothing. A case's later outcome is still recorded with `experience resolve`, and
-`not-reproduced` is the label for a finding later shown to be invalid.
+without its directory), `lens` (one of scope, contracts, trust, failure,
+latency, tests, register, ui) and `reviewer` (the model or agent that raised
+it). They record where a finding came from so that a later check can say which
+rules and lenses produced confirmed findings and which produced refuted ones;
+absent fields change nothing. A case's later outcome is still recorded with
+`experience resolve`, and `not-reproduced` is the label for a finding later
+shown to be invalid.
 
 Each canonical history reference is an object in one of these arrays:
 
