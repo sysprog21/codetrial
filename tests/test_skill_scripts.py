@@ -1888,6 +1888,49 @@ class VerifyScriptTests(unittest.TestCase):
             "Notes.\n\nweb/a.js:40: outside every hunk\n\nweb/a.js:11: starts outside",
         )
 
+    def test_preexisting_comment_stays_out_of_public_payload(self):
+        comment = {
+            "path": "web/a.js",
+            "line": 11,
+            "side": "RIGHT",
+            "body": "change defect",
+        }
+        payload = {
+            "body": "Notes.",
+            "comments": [
+                comment,
+                dict(comment, preexisting=True, body="existing defect"),
+                dict(comment, preexisting="true", body="malformed flag"),
+            ],
+        }
+        result = run_fake(
+            REVIEW / "review-anchors.sh",
+            [5, "$FAKE_PAYLOAD"],
+            FAKE_GH_FAILS,
+            {"REVIEW_DIFF": DIFF, "FAKE_PAYLOAD": json.dumps(payload)},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        checked = json.loads(result.stdout)
+        self.assertEqual(checked["comments"], [comment])
+        self.assertEqual(checked["body"], "Notes.")
+        self.assertEqual(
+            checked["moved"],
+            [
+                dict(
+                    comment,
+                    preexisting=True,
+                    body="existing defect",
+                    reason="preexisting",
+                ),
+                dict(
+                    comment,
+                    preexisting=True,
+                    body="malformed flag",
+                    reason="preexisting",
+                ),
+            ],
+        )
+
     def test_review_anchors_place_by_quote_and_never_by_a_guessed_line(self):
         # Two hunks of one file that each add the line "dup".
         diff = DIFF + (
@@ -1997,6 +2040,19 @@ class PostReviewTests(unittest.TestCase):
             env=env,
         )
 
+    def test_preexisting_only_is_omitted_without_moving_text_into_body(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            posted = Path(scratch, "posted.json")
+            result = self.post(
+                comments=[
+                    dict(path="web/a.js", line=11, body="existing", preexisting=True)
+                ],
+                env={"FAKE_POSTED": str(posted)},
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            review = json.loads(posted.read_text())
+        self.assertEqual((review["comments"], review["body"]), ([], "Notes."))
+
     def test_posts_when_the_pr_is_where_the_user_read_it(self):
         result = self.post()
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -2090,6 +2146,14 @@ class PostInlineTests(unittest.TestCase):
             },
             env=env,
         )
+
+    def test_preexisting_drop_reports_the_reason(self):
+        result = self.post(
+            [dict(path="web/a.js", line=11, body="existing", preexisting=True)]
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("dropped web/a.js:11, preexisting", result.stderr)
 
     def test_a_hunk_cubic_commented_on_is_skipped_and_the_file_is_not(self):
         def note(path, line):

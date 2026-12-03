@@ -18,7 +18,8 @@ raises.
   finding.
 - **Unchanged code.** A hunk that only moved a function between files, or code
   identical on the base, is not this PR's to fix. Compare with the base before
-  raising anything on moved lines; a defect there is a separate issue.
+  raising anything on moved lines. Route a verified related defect to the
+  Related pre-existing section and keep it out of line comments.
 - **A race that cannot interleave.** In one page, nothing runs between two
   JavaScript statements with no `await` (or callback boundary) between them,
   and in Rust a check and an act under one held guard do not race. Name the

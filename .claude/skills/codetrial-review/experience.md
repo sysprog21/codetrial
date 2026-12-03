@@ -141,7 +141,10 @@ Always include `schema_version: 1`, full `head`, `outcome` (`complete` or
 not that no defects exist. Include coverage, checks actually run and limits;
 the helper retains these report fields but does not certify their truth.
 Optional `base` is another full commit. For bundle recording, manifest files supply
-the recorded paths, so case paths must belong to that scope.
+the recorded paths, so case paths must belong to that scope. A `related` case
+is the exception: it keeps the original location of the pre-existing defect,
+which may be unchanged, and its `anchor` path must belong to the scope instead
+([verification.md](verification.md)).
 
 A confirmed case in `findings` has `verdict: "confirmed"`, `level` (P0–P3),
 `path`, positive `line` when applicable, `claim`, reproducible `trigger`, `fix`,
