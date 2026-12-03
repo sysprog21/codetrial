@@ -3277,6 +3277,7 @@ class ReviewBundleTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as out:
             self.bundle("--since", "c0ffee1", out=out)
             generated = (
+                "plan.json",
                 "candidates.json",
                 "triage.json",
                 "verifier-plan.json",

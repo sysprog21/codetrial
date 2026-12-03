@@ -199,23 +199,21 @@ lens decides what is looked for, not how bad it is.
   reviewer runs no browser, so what only a browser run would show goes on the
   checklist as needing a live check.
 
-A diff under about 150 changed lines in one area gets one reviewer that takes
-the lenses in turn and reports per lens. Past that, the lenses go to at most
-four reviewers, all launched in one message, since lenses that read the same
-code share the cost of reading it: scope with contracts; trust with failure
-and, when it applies, latency; tests with register, when code, comments, docs,
-skills or messages changed;
-and ui when `web/` did. Each still reports per lens, and each gets only the
+Use the groups that [review-plan.py](review-plan.py) selects. Lenses that
+trace the same code share a reviewer. One reviewer can follow a small change
+within one area through each lens. The cap bounds orchestration cost on large
+changes. In a sweep the agent walks the groups serially. Launch the groups together and keep
+the results per lens. Each reviewer gets only the
 rule files of the files its lenses concern (ui:
 [browser.md](rules/browser.md) and [styles.md](rules/styles.md); tests:
 [tests.md](rules/tests.md) and the rules of the code the tests pin).
 
 ## Other reviewers
 
-A second model misses different things, so for a diff past about 150 lines,
-for any diff that changes durable state, recovery, admission, redaction,
-serialization, concurrency or compatibility whatever its size, or when the user
-asks for a cross-check, also run each available outside reviewer
+A second model can miss different defects. Durable state, recovery, admission,
+redaction, serialization, concurrency and compatibility qualify at any size.
+Pass each subject explicitly, quoting `--subject "durable state"` as shown. When the plan marks outside
+reviewers eligible, run each available one
 over the same header with the lens line replaced by "Lens: every lens in
 .claude/skills/codetrial-review/lenses.md", concurrently with the lens
 reviewers. Only on a diff this account wrote, which the bundle's manifest

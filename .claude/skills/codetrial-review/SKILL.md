@@ -79,7 +79,8 @@ lists both deletions and failed downloads. For a PR, each file's `status`
 identifies an actual removal. Resolve a failed download against its pinned
 head before treating the source as unavailable. A manifest with
 `files_complete: false` lists only part of a very large PR: say so in the
-report's coverage, and read the rest from a checkout of the head.
+report's coverage, and read the rest from a checkout of the head. Its line
+count covers only the listed files, so review-plan.py plans it as a large diff.
 
 Then prepare bounded history and draw this diff's context. Use the bundle just
 created: `$SCRATCH/review-$pr` for a PR, or `$SCRATCH/review-local` for a local
@@ -155,7 +156,8 @@ Open the review on the tests the diff touches
 Group the changed files by the area they touch, an area being a row of the
 table in step 2 or "other"; this grouping is for contracts and for the report,
 and is separate from the rule files the manifest gives each file. A wire change is one area however its files split:
-review the `web/` and Rust sides of a topic together. Read the PR's linked
+review the `web/` and Rust sides of a topic together (review-plan.py counts
+`src/protocol.rs`, `src/runtime.rs` and `web/lib.js` as one area). Read the PR's linked
 issue (`closes` in the manifest; `gh issue view "$n" --repo "$repo" --comments`)
 and the maintainer comment that accepted its scope
 ([collaboration.md](../codetrial-contribute/collaboration.md#start-with-an-actionable-contribution)):
@@ -232,6 +234,12 @@ Done when every area names its owner, or says it has none.
 
 ## 3. Reviewers
 
+Set `$SK` to this skill directory. Run `python3 "$SK/review-plan.py" "$bundle" --mode local` for a working tree or
+use `--mode pr` for a standalone PR. Pass `--cross-check` when requested and
+one `--subject` for each protected subject present, recording why it applies.
+Use `--lenses a,b` for an explicit override. Read plan.json for the lenses,
+their grouping and outside-reviewer eligibility. Record who actually ran.
+
 Each reviewer reads the whole diff through one lens, with the rule files the
 manifest gives its files plus [rules/general.md](rules/general.md) and
 [rules/false-positives.md](rules/false-positives.md).
@@ -253,7 +261,7 @@ to be examined this way.
 
 Convert outside reviewers' prose into the input shape in [lenses.md](lenses.md).
 Run `python3 "$SK/findings-check.py" "$bundle" <returned lens files...>` on the
-complete set. Here `$SK` is this skill directory. Send each reachable reviewer
+complete set. Send each reachable reviewer
 its file's diagnostics once, then rerun on all files. Read candidates.json
 even on exit 1. Carry converted questions and dropped items with their reasons
 into coverage, and retain proof-missing dismissals for verification.
@@ -330,8 +338,8 @@ nothing, a concrete failure does. A finding on lines that another finding's fix
 will rewrite is folded into that fix when the fix settles its claim too, and
 kept as a finding of its own when it does not.
 
-A diff past about 500 changed lines (a review-effort budget, not the
-interactive-review threshold) gets one more round, and only one: a
+The extra round has a separate effort budget from the interactive review.
+When the plan calls for it, cover unexamined boundaries once with a
 reviewer handed the confirmed findings ("do not repeat these") and the
 boundaries and protected subjects above that no verdict covers yet, including
 those in files that already produced a finding, since one finding does not
