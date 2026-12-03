@@ -842,3 +842,47 @@ fn a_cycle_that_shrank_is_still_allowed_but_its_entry_is_stale_under_a_ratchet()
     let tight = run(&workspace, &["--allow", allow, "--ratchet"]);
     assert_eq!(tight.code, Some(0), "{}", tight.stderr);
 }
+
+#[test]
+fn json_findings_follow_filtering_and_ratchet_exit_status() {
+    let fixture = workspace("module_cycle", None, "json-cycle");
+    let clean = workspace("module_cycle", Some("moved"), "json-clean");
+    let keys = keys(&fixture);
+    assert!(!keys.is_empty());
+    let read = |workspace: &Path, flags: &[&str], status| {
+        let mut argv = vec!["--format=json"];
+        argv.extend(flags);
+        let result = run_with(workspace, &[("GITHUB_ACTIONS", "true")], &argv);
+        assert_eq!(result.code, Some(status), "{}", result.stderr);
+        serde_json::from_str::<serde_json::Value>(&result.stdout).unwrap()
+    };
+    let report = read(&fixture, &[], 1);
+    let findings = report["findings"].as_array().unwrap();
+    let reported: Vec<_> = findings
+        .iter()
+        .map(|finding| {
+            format!(
+                "{} {}",
+                finding["lint"].as_str().unwrap(),
+                finding["key"].as_str().unwrap()
+            )
+        })
+        .collect();
+    assert_eq!(reported, keys);
+    assert_eq!(report["configuration"], "");
+    assert_eq!(report["allowed"], 0);
+    assert!(findings[0]["location"]["line"].is_number());
+    assert!(findings[0]["location"]["file"].is_string());
+    assert!(findings[0]["message"].is_string());
+    assert!(findings[0]["notes"].is_array());
+    assert!(findings[0]["more_ties"].is_array());
+    let allow = fixture.join("debt.allow");
+    std::fs::write(&allow, format!("{} # fixture\n", keys[0])).unwrap();
+    let args = ["--allow", allow.to_str().unwrap()];
+    let allowed = read(&fixture, &args, 0);
+    assert_eq!(allowed["allowed"], 1);
+    assert_eq!(allowed["findings"], serde_json::json!([]));
+    assert_eq!(read(&clean, &[], 0)["findings"], serde_json::json!([]));
+    let fixed = read(&clean, &["--allow", args[1], "--ratchet"], 1);
+    assert_eq!(fixed["stale"], serde_json::json!(keys));
+}
