@@ -85,3 +85,26 @@ null level_reason and null revised. Report the missing coverage. Run
 `python3 "$SK/findings-check.py" --verdicts "$bundle"` over all batches. For every result, the orchestrator re-reads
 the quoted evidence and traces the trigger before accepting it. An unproven
 protected subject stays a question.
+
+## Related pre-existing defects
+
+For every confirmed preexisting finding, compare reachability on base and head.
+Keep P0/P1 leads with a quoted changed hunk showing SameCode (the same
+function) or SamePattern (the same mistake in the change). Search local
+memory with `python3 "$SK/memory.py" search --file <path> --state open
+--strict --limit 20 <words>` on one line. Read each hit with
+`python3 "$SK/memory.py" show KEY`. Drop a duplicate only after checking
+that an open issue describes the same mechanism, and cite that issue.
+If history is degraded or unavailable, retain the lead and disclose that
+the duplicate check could not run.
+
+Order the remaining leads by level, then SameCode before SamePattern, then
+path. Count additions plus deletions in the manifest. Keep one through 30
+changed lines and two above 30. Record the selected entries in the related
+array of the experience report with path, line, claim, level, level_reason, relation,
+anchor (the changed path and line), and evidence including the hunk quote.
+Carry over the same impact and likelihood reasoning as for any confirmed finding.
+Send security-sensitive findings through the private handoff in
+[comments.md](comments.md). For the others, offer an issue draft through
+[codetrial-contribute](../codetrial-contribute/SKILL.md). Obtain the user's
+confirmation before filing.

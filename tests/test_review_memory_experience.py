@@ -144,6 +144,67 @@ class ExperienceTests(fixtures.MemoryCase):
         del report["findings"][0]["level_reason"]
         self.assertEqual(record_case("3" * 32)["case_key"], legacy["case_key"])
 
+    def test_lifecycle_records_related_case_outside_changed_files(self):
+        report = self.report()
+        entry = dict(
+            path="src/other.rs",
+            line=4,
+            claim="retry drops input",
+            level="P1",
+            relation="SameCode",
+            anchor=dict(path="src/livekit.rs", line=2),
+            evidence=["src/other.rs:4 drops pending data"],
+        )
+        report["related"] = [entry]
+        report["findings"][0]["level_reason"] = (
+            "Every retry after the deadline can interrupt the interview, P1."
+        )
+        self.assertIn("level_reason", self.record(report, ok=False).stderr)
+        entry["level_reason"] = "Each retry can discard a candidate answer, P1."
+
+        def run(*args):
+            return subprocess.check_output(
+                [
+                    sys.executable,
+                    str(fixtures.MEMORY.with_name("review-lifecycle.py")),
+                    *args,
+                ],
+                cwd=self.repo,
+                text=True,
+            )
+
+        (self.dir / "manifest.json").write_text(
+            json.dumps({"head": report["head"], "files": [{"path": "src/livekit.rs"}]})
+        )
+        (self.dir / "pr.diff").write_text("test diff")
+        run("begin", "--bundle", str(self.dir))
+        receipt = json.loads(
+            run(
+                "finish",
+                "--bundle",
+                str(self.dir),
+                "--report",
+                str(self.write_report(report)),
+                "--db",
+                str(self.dir / "memory.db"),
+            )
+        )
+        shown = json.loads(
+            self.run_memory("experience", "show", receipt["run_id"]).stdout
+        )
+        changed, related = shown["report"]["cases"]
+        self.assertEqual(changed["level_reason"], report["findings"][0]["level_reason"])
+        for key, value in dict(entry, related=True, verdict="confirmed").items():
+            self.assertEqual(related[key], value)
+        self.assertTrue(
+            self.search("retry", "--file", "src/other.rs")["results"][0]["related"]
+        )
+        (self.dir / "manifest.json").write_text(
+            json.dumps(dict(head=report["head"], files=[dict(path="src/other.rs")]))
+        )
+        _, context = self.experience_context(self.dir)
+        self.assertIn("Related pre-existing", context)
+
     def test_record_makes_existing_history_database_owner_only(self):
         self.run_memory("backfill")
         path = self.dir / "memory.db"

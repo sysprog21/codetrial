@@ -64,8 +64,8 @@ fi
 
 # After the head check: a push moves lines out of the diff too, and the head
 # having moved is the reason to give.
-if ! printf '%s\n' "$checked" | jq -e '.moved == []' > /dev/null; then
-    echo "post-review.sh: $(printf '%s\n' "$checked" | jq '.moved | length') comment(s) on #$pr fall outside the diff; confirm the moved text in the body first" >&2
+if ! printf '%s\n' "$checked" | jq -e 'all(.moved[]; .preexisting == true)' > /dev/null; then
+    echo "post-review.sh: $(printf '%s\n' "$checked" | jq '[.moved[] | select(.preexisting != true)] | length') comment(s) on #$pr fall outside the diff; confirm the moved text in the body first" >&2
     exit 3
 fi
 

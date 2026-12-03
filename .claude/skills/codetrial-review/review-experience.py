@@ -112,12 +112,18 @@ def check_report_paths(report, api):
     if isinstance(paths, list):
         for path in paths:
             path_identity(path, api)
-    for group in ("findings", "refuted", "questions"):
+    for group in ("findings", "refuted", "questions", "related"):
         entries = report.get(group, [])
         if isinstance(entries, list):
             for entry in entries:
                 if isinstance(entry, dict) and "path" in entry:
                     path_identity(entry["path"], api)
+                if (
+                    group == "related"
+                    and isinstance(entry, dict)
+                    and isinstance(entry.get("anchor"), dict)
+                ):
+                    path_identity(entry["anchor"].get("path"), api)
 
 
 def file_sha256(path):
@@ -290,6 +296,7 @@ def normalize(report, args, api):
         ("findings", None),
         ("refuted", "refuted"),
         ("questions", "unproven"),
+        ("related", "confirmed"),
     ):
         entries = report.get(group, [])
         need(
@@ -306,7 +313,7 @@ def normalize(report, args, api):
             need(level in ("P0", "P1", "P2", "P3"), "invalid finding level")
             path = text(entry.get("path", ""), "case path", maximum=4096)
             need(
-                not path or path in paths,
+                group == "related" or not path or path in paths,
                 "case path is outside reviewed scope",
             )
             line = entry.get("line")
@@ -340,7 +347,9 @@ def normalize(report, args, api):
                 "line": line,
                 "claim": text(entry.get("claim", ""), "case claim", True),
                 "trigger": text(
-                    entry.get("trigger", ""), "case trigger", verdict == "confirmed"
+                    entry.get("trigger", ""),
+                    "case trigger",
+                    verdict == "confirmed" and group != "related",
                 ),
                 "fix": text(
                     entry.get("fix", entry.get("reason", "")), "fix or refutation"
@@ -348,6 +357,34 @@ def normalize(report, args, api):
                 "evidence": evidence,
                 "source_keys": sorted(set(keys)),
             }
+            if group == "related":
+                need(
+                    path
+                    and not path.startswith("/")
+                    and not any(part in ("", ".", "..") for part in path.split("/")),
+                    "related case needs a repository-relative path",
+                )
+                need(
+                    line is not None and entry.get("level") in ("P0", "P1"),
+                    "related case needs a line and P0 or P1 level",
+                )
+                anchor = entry.get("anchor")
+                need(
+                    isinstance(anchor, dict)
+                    and anchor.get("path") in paths
+                    and type(anchor.get("line")) is int
+                    and anchor["line"] > 0,
+                    "related case needs an anchor in the reviewed scope",
+                )
+                need(
+                    entry.get("relation") in ("SameCode", "SamePattern"),
+                    "invalid related case relation",
+                )
+                case.update(
+                    related=True,
+                    relation=entry["relation"],
+                    anchor={"path": anchor["path"], "line": anchor["line"]},
+                )
             if "level_reason" in entry and verdict == "confirmed":
                 case["level_reason"] = text(
                     entry["level_reason"], "case level_reason", True
@@ -544,6 +581,12 @@ def record(db, report, args, api):
     }
 
 
+# The immutable report keeps optional fields without a database migration.
+RELATED_COLUMN = """coalesce((SELECT json_extract(j.value, '$.related')
+    FROM json_each(r.report, '$.cases') j
+    WHERE json_extract(j.value, '$.case_key')=c.case_key), 0) AS related"""
+
+
 def search(db, query, files, limit, api, include_unproven=False):
     need(type(limit) is int and 1 <= limit <= 50, "experience limit must be 1..50")
     if db is None or not compatible(db):
@@ -558,7 +601,7 @@ def search(db, query, files, limit, api, include_unproven=False):
             "EXISTS (SELECT 1 FROM local_review_paths p WHERE p.case_id=c.id AND (p.path=? OR substr(p.path,1,length(?)+1)=?||'/'))"
         )
         params.extend((path, path, path))
-    projection = "SELECT c.*,r.head AS reviewed_head,r.skill,r.created, (SELECT status FROM local_review_outcomes o WHERE o.case_id=c.id ORDER BY o.id DESC LIMIT 1) AS resolution, (SELECT head FROM local_review_outcomes o WHERE o.case_id=c.id ORDER BY o.id DESC LIMIT 1) AS resolution_head "
+    projection = f"SELECT c.*,{RELATED_COLUMN},r.head AS reviewed_head,r.skill,r.created, (SELECT status FROM local_review_outcomes o WHERE o.case_id=c.id ORDER BY o.id DESC LIMIT 1) AS resolution, (SELECT head FROM local_review_outcomes o WHERE o.case_id=c.id ORDER BY o.id DESC LIMIT 1) AS resolution_head "
     query_text = api.fts_query(query)
     if query.strip() and not query_text:
         return []
@@ -598,7 +641,7 @@ def context(db, bundle, api):
     rows = []
     if db is not None and compatible(db) and selected:
         rows = db.execute(
-            "SELECT c.*,r.head,r.created,r.skill, "
+            f"SELECT c.*,{RELATED_COLUMN},r.head,r.created,r.skill, "
             "(SELECT status FROM local_review_outcomes o WHERE o.case_id=c.id ORDER BY o.id DESC LIMIT 1) AS resolution, "
             "(SELECT head FROM local_review_outcomes o WHERE o.case_id=c.id ORDER BY o.id DESC LIMIT 1) AS resolution_head "
             "FROM local_review_cases c JOIN local_review_runs r ON r.run_id=c.run_id "
@@ -620,13 +663,21 @@ def context(db, bundle, api):
     ]
     for row in rows[:5]:
         lines += [
-            "## Case {}: {} ({})".format(row["id"], row["verdict"], row["level"]),
+            "## Case {}: {} ({})".format(
+                row["id"],
+                "Related pre-existing" if row["related"] else row["verdict"],
+                row["level"],
+            ),
             "Run {} | skill {} | reviewed {} | {}".format(
                 row["run_id"], api.safe_label(row["skill"]), row["head"], row["created"]
             ),
             "Path: " + api.safe_locator(row["path"]),
             api.quoted(row["claim"][:400]),
-            "Trigger: " + api.quoted(row["trigger"][:400]),
+            *(
+                ["Trigger: " + api.quoted(row["trigger"][:400])]
+                if row["trigger"]
+                else []
+            ),
             "Fix or refutation: " + api.quoted(row["fix"][:400]),
             "Evidence: " + api.quoted("; ".join(json.loads(row["evidence"])[:2])[:600]),
             "Canonical source keys to reopen: "
@@ -778,7 +829,7 @@ def run(path, args, api):
             )
             result = {
                 "notice": "Local agent assertions, never maintainer rulings; current applicability is unknown until checked.",
-                "results": [dict(row) for row in rows],
+                "results": [dict(row, related=bool(row["related"])) for row in rows],
             }
         else:
             rows = (

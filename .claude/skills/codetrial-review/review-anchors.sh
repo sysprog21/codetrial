@@ -126,10 +126,11 @@ checked=$(printf '%s\n' "$diff" | awk "$(cat "$(dirname "$0")/diff-path.awk")"'
   def start: .start_line == null
     or $ok["\(.path) \(.start_side // .side // "RIGHT") \(.start_line)"];
   def anchored: .line != null and $ok[key] and start;
-  [(.comments // [])[] | requote] as $all
-  | .comments = [$all[] | select(anchored)]
-  | .moved = [$all[] | select(anchored | not)]
-  | .body = ([.body] + [.moved[]
+  [(.comments // [])[] | if has("preexisting") and .preexisting != false then . + {preexisting: true, reason: "preexisting"}
+    else del(.preexisting) | requote end] as $all
+  | .comments = [$all[] | select(.preexisting != true and anchored)]
+  | .moved = [$all[] | select(.preexisting == true or (anchored | not))]
+  | .body = ([.body] + [.moved[] | select(.preexisting != true)
       | if .line == null then "\(.path): \(.body)" else "\(.path):\(.line): \(.body)" end]
       | map(select(. != null and . != "")) | join("\n\n"))
 ' "$payload")

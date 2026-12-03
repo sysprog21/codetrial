@@ -68,6 +68,7 @@ gh pr diff "$pr" --repo "$repo" > "$work/pr.diff" < /dev/null || {
 # Only the right side: a finding is about code the PR leaves behind.
 jq --arg sha "$sha" '{commit_id: $sha, body: "", comments: [.comments[]
     | {path, line, side: "RIGHT", body}
+      + (if has("preexisting") then {preexisting} else {} end)
       + (if .start_line then {start_line, start_side: "RIGHT"} else {} end)
       + (if .quote then {quote} else {} end)]}' \
     "$draft" > "$work/payload.json"
@@ -115,7 +116,7 @@ sort_findings()
           and .path == $c.path and .line == $c.line and .body == $c.body);
       def claimed: span as $s
           | any($spans[]; . as $h | overlaps($h; $s) and any($cubic[]; overlaps($h; .)));
-      ($anchored[0].moved[] | {drop: "outside the diff"} + .),
+      ($anchored[0].moved[] | . + {drop: (if .preexisting == true then "preexisting" else "outside the diff" end)}),
       ($anchored[0].comments[]
         | if posted then {drop: "already posted at this head"} + .
           elif claimed then {drop: "in a hunk cubic already commented on"} + .

@@ -318,9 +318,9 @@ an earlier PR already raised and fixed differently is cited with that PR, and
 one that open work elsewhere will change is a question for the maintainer.
 Then hold it against
 [rules/false-positives.md](rules/false-positives.md), and against the diff:
-a defect in code the PR did not change belongs in an issue, not on this PR,
-unless a changed line causes it (a signature, a removed guard, a changed
-return, a renamed key): then the finding is the PR's, anchored on the changed
+route a confirmed defect already reachable on the base through the related
+selection in [verification.md](verification.md). When a changed line causes it (a signature, a removed guard, a changed
+return, a renamed key), the finding is the PR's, anchored on the changed
 line, with the untouched site named in the claim and the trigger. A finding that
 only asks to "verify" or "ensure" something is a question.
 Merge duplicates only when they make the same claim, not when they touch the
@@ -362,7 +362,9 @@ or keep every contract and miss half the issue.
 
 Lead the findings with the counts by level, then each one most severe first:
 `file:line`, the input or state that goes wrong, and the fix. The questions
-come next, then the commit series (commits to fold, subjects that say
+come next. Under **Related pre-existing**, list at most one confirmed related
+defect for a diff of 30 changed lines or fewer, otherwise at most two. Keep
+them out of the inline payload and ordinary findings count. Then give the commit series (commits to fold, subjects that say
 nothing). Close with coverage: the lenses and reviewers that ran or were
 skipped and why, the files read against the general rules only, the files
 skipped and why, what was not checked (a live interview, a provider, a
@@ -420,7 +422,9 @@ the review ran is read before anything is posted:
 updated_at=$(jq -r .updatedAt "$SCRATCH/review-$pr/manifest.json")
 ```
 
-A comment no line of the diff shows is moved into the body. A finding moved
+Show pre-existing defects under Related pre-existing in the private report.
+The checked payload omits them from inline comments and the body.
+Any other comment no line of the diff shows is moved into the body. A finding moved
 there reads differently, so reword one that leaned on
 "this line", and show the user the checked text, moved findings included. Once
 the user confirms, post the checked file:
