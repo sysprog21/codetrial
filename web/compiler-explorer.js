@@ -417,6 +417,11 @@ function cHarness(spec, candidateCode) {
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+/* POSIX, hidden by -std=c17. Declared alone: _POSIX_C_SOURCE would also
+   declare strdup and getline, which an answer may define itself. */
+FILE* open_memstream(char** buffer, size_t* size);
+int dup(int fd);
+FILE* fdopen(int fd, const char* mode);
 struct ListNode { int val; struct ListNode* next; };
 struct TreeNode { int val; struct TreeNode* left; struct TreeNode* right; };
 struct Node { int val; struct Node* next; struct Node* random; struct Node** neighbors; int numNeighbors; struct Node* left; struct Node* right; bool isLeaf; struct Node* topLeft; struct Node* topRight; struct Node* bottomLeft; struct Node* bottomRight; };
@@ -455,9 +460,24 @@ static const char* quad_tree_error(struct Node* node, const struct QuadTreePath*
 static void json_quad_tree(FILE* out, struct Node* root) { int visited = 0; const char* error = quad_tree_error(root, NULL, &visited); if (error) { fputs("null,\\"error\\":", out); json_string(out, error); return; } int printed = 0; fputc('[', out); json_quad_tree_visit(out, root, &printed); fputc(']', out); }
 ${candidateCode}
 int main(void) {
-  printf("{\\"results\\":[");
+  /* Results go to a buffer printed after the last case, as in C++ and Java,
+     so whatever the answer prints stays ahead of the JSON. */
+  char* harnessResults = NULL;
+  size_t harnessResultsSize = 0;
+  FILE* harnessOut = open_memstream(&harnessResults, &harnessResultsSize);
+  if (!harnessOut) exit(EXIT_FAILURE);
+  fputs("{\\"results\\":[", harnessOut);
 ${spec.cases.map((testCase, index) => cCase(spec, testCase, index)).join("\n")}
-  printf("]}");
+  fputs("]}", harnessOut);
+  if (fclose(harnessOut)) exit(EXIT_FAILURE);
+  /* An answer that called wprintf left stdout wide-oriented, where byte
+     output is dropped, so the JSON goes through a new stream on a copy of
+     the stdout descriptor. */
+  fflush(stdout);
+  FILE* harnessStdout = fdopen(dup(1), "w");
+  if (!harnessStdout) exit(EXIT_FAILURE);
+  if (fwrite(harnessResults, 1, harnessResultsSize, harnessStdout) != harnessResultsSize || fclose(harnessStdout)) exit(EXIT_FAILURE);
+  free(harnessResults);
   return 0;
 }`;
 }
@@ -481,7 +501,7 @@ function cCase(spec, testCase, index) {
   const declarations = spec.paramTypes
     .map((type, paramIndex) => cDeclaration(spec, testCase, type, paramIndex))
     .join("\n");
-  return `  ${index ? 'printf(",");' : ""}
+  return `  ${index ? 'fputs(",", harnessOut);' : ""}
   {
 ${declarations}
     ${
@@ -502,9 +522,9 @@ ${declarations}
     clock_t start = clock();
     ${cCall(spec)}
     double elapsed = (double)(clock() - start) * 1000.0 / CLOCKS_PER_SEC;
-    printf("{\\"actual\\":");
+    fputs("{\\"actual\\":", harnessOut);
     ${cPrintActual(spec)}
-    printf(",\\"timeMs\\":%.3f}", elapsed);
+    fprintf(harnessOut, ",\\"timeMs\\":%.3f}", elapsed);
   }`;
 }
 
@@ -550,42 +570,47 @@ function cPrintActual(spec) {
     : spec.returnType;
   if (Number.isInteger(spec.outputPrefixParam)) {
     const prefixName = spec.paramNames[spec.outputPrefixParam];
-    return `if (actualSize < 0 || actualSize > ${prefixName}Size) { printf("null,\\"error\\":"); json_string(stdout, "Return value must be an integer length for the kept prefix."); } else { json_int_array(stdout, ${prefixName}, actualSize); }`;
+    return `if (actualSize < 0 || actualSize > ${prefixName}Size) { fputs("null,\\"error\\":", harnessOut); json_string(harnessOut, "Return value must be an integer length for the kept prefix."); } else { json_int_array(harnessOut, ${prefixName}, actualSize); }`;
   }
-  if (spec.outputType === "linkedList") return `json_list(stdout, ${name});`;
+  if (spec.outputType === "linkedList")
+    return `json_list(harnessOut, ${name});`;
   if (spec.outputType === "binaryTree") {
     if (spec.originalTreeNodeError)
       return `bool original = false;
     for (int i = 0; i < originalTreeSize; i++) if (originalTreeNodes[i] == ${name}) { original = true; break; }
     free(originalTreeNodes);
-    if (${name} && !original) { printf("null,\\\"error\\\":"); json_string(stdout, ${JSON.stringify(spec.originalTreeNodeError)}); }
-    else json_tree(stdout, ${name});`;
-    return `json_tree(stdout, ${name});`;
+    if (${name} && !original) { fputs("null,\\\"error\\\":", harnessOut); json_string(harnessOut, ${JSON.stringify(spec.originalTreeNodeError)}); }
+    else json_tree(harnessOut, ${name});`;
+    return `json_tree(harnessOut, ${name});`;
   }
   if (spec.outputType === "randomList")
-    return `json_random_list(stdout, ${name});`;
-  if (spec.outputType === "graphNode") return `json_graph(stdout, ${name});`;
-  if (spec.outputType === "nextTree") return `json_next_tree(stdout, ${name});`;
-  if (spec.outputType === "quadTree") return `json_quad_tree(stdout, ${name});`;
-  if (type === "boolean") return `printf(${name} ? "true" : "false");`;
-  if (type === "integer") return `printf("%d", ${name});`;
-  if (type === "double") return `json_double(stdout, ${name});`;
-  if (type === "string") return `json_string(stdout, ${name});`;
+    return `json_random_list(harnessOut, ${name});`;
+  if (spec.outputType === "graphNode")
+    return `json_graph(harnessOut, ${name});`;
+  if (spec.outputType === "nextTree")
+    return `json_next_tree(harnessOut, ${name});`;
+  if (spec.outputType === "quadTree")
+    return `json_quad_tree(harnessOut, ${name});`;
+  if (type === "boolean")
+    return `fputs(${name} ? "true" : "false", harnessOut);`;
+  if (type === "integer") return `fprintf(harnessOut, "%d", ${name});`;
+  if (type === "double") return `json_double(harnessOut, ${name});`;
+  if (type === "string") return `json_string(harnessOut, ${name});`;
   if (type === "integer[]" || type === "list<integer>")
-    return `json_int_array(stdout, ${name}, ${Number.isInteger(spec.outputParam) ? `${name}Size` : "returnSize"});`;
+    return `json_int_array(harnessOut, ${name}, ${Number.isInteger(spec.outputParam) ? `${name}Size` : "returnSize"});`;
   if (type === "double[]" || type === "list<double>")
-    return `json_double_array(stdout, ${name}, ${Number.isInteger(spec.outputParam) ? `${name}Size` : "returnSize"});`;
+    return `json_double_array(harnessOut, ${name}, ${Number.isInteger(spec.outputParam) ? `${name}Size` : "returnSize"});`;
   if (type === "string[]" || type === "list<string>")
-    return `json_string_array(stdout, ${name}, ${Number.isInteger(spec.outputParam) ? `${name}Size` : "returnSize"});`;
+    return `json_string_array(harnessOut, ${name}, ${Number.isInteger(spec.outputParam) ? `${name}Size` : "returnSize"});`;
   if (type === "integer[][]" || type === "list<list<integer>>")
-    return `json_int_matrix(stdout, ${name}, ${Number.isInteger(spec.outputParam) ? `${name}Size` : "returnSize"}, ${Number.isInteger(spec.outputParam) ? `${name}ColSize` : "returnColumnSizes"});`;
+    return `json_int_matrix(harnessOut, ${name}, ${Number.isInteger(spec.outputParam) ? `${name}Size` : "returnSize"}, ${Number.isInteger(spec.outputParam) ? `${name}ColSize` : "returnColumnSizes"});`;
   if (type === "character[][]")
-    return `json_char_matrix(stdout, ${name}, ${name}Size, ${name}ColSize);`;
+    return `json_char_matrix(harnessOut, ${name}, ${name}Size, ${name}ColSize);`;
   if (type === "list<list<string>>")
-    return `json_string_matrix(stdout, ${name}, returnSize, returnColumnSizes);`;
-  if (type === "ListNode") return `json_list(stdout, ${name});`;
-  if (type === "TreeNode") return `json_tree(stdout, ${name});`;
-  return `printf("null");`;
+    return `json_string_matrix(harnessOut, ${name}, returnSize, returnColumnSizes);`;
+  if (type === "ListNode") return `json_list(harnessOut, ${name});`;
+  if (type === "TreeNode") return `json_tree(harnessOut, ${name});`;
+  return `fputs("null", harnessOut);`;
 }
 
 function cppHarness(spec, candidateCode) {
