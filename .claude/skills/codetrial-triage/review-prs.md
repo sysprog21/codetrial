@@ -208,7 +208,9 @@ each of this PR's entries in outdated, or none>.
 
 3. Run codetrial-review on the bundle from the scope checklist in its step 1
    through step 4: the linked issue's accepted scope, the owners in `docs/`,
-   and the lenses with the rule files the manifest names. This agent is the
+   and the lenses with the rule files the manifest names. Run
+   `python3 .claude/skills/codetrial-review/review-plan.py "$dir" --mode sweep`
+   with the applicable subjects and read its plan.json. This agent is the
    one reviewer and takes the lenses in turn itself, so a sweep never nests
    agents inside agents. The outside reviewers in
    [lenses.md](../codetrial-review/lenses.md#other-reviewers) do not run: a

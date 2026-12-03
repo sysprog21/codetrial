@@ -142,7 +142,7 @@ mkdir -p "$dir"
 rm -rf "$dir/head" "$dir/since.diff" "$dir/since.txt" \
     "$dir/since.range-diff.txt" "$dir/since.range-diff.raw" "$dir/pr.json" \
     "$dir/talk.json" "$dir/comments.json" "$dir/threads.tsv" "$dir/history.md"
-rm -f "$dir/candidates.json" "$dir/triage.json" "$dir/verifier-plan.json"
+rm -f "$dir/plan.json" "$dir/candidates.json" "$dir/triage.json" "$dir/verifier-plan.json"
 for verdict in "$dir"/verify-[0-9]*.json; do
     name=${verdict##*/verify-}
     case ${name%.json} in
