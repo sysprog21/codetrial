@@ -145,6 +145,35 @@ fn clean_workspace_exits_zero() {
     assert!(result.stdout.contains(&format!("{TOOL}: ok")));
 }
 
+#[cfg(unix)]
+#[test]
+fn missing_standard_library_is_an_error_and_the_index_is_not_cached() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let workspace = workspace("clean", None, "missing-rust-src");
+    let bin = workspace.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let analyzer = bin.join("rust-analyzer");
+    std::fs::write(
+        &analyzer,
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo test-analyzer; exit 0; fi\n\
+         while [ \"$1\" != --output ]; do shift; done\nprintf invalid > \"$2\"\n\
+         echo \"can't load standard library\" >&2\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&analyzer, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    for _ in 0..2 {
+        let result = run_with(&workspace, &[("PATH", path.to_str().unwrap())], &[]);
+        assert_eq!(result.code, Some(2));
+        assert!(result.stderr.contains("rustup component add rust-src"));
+        assert!(result.stderr.contains("indexing workspace"));
+    }
+}
+
 #[test]
 fn a_leaked_field_leaks_however_it_is_reached_and_not_once_the_type_does_the_work() {
     let run_queue = run(&workspace("field_leak", None, "field_leak"), &[]);

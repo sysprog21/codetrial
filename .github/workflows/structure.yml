@@ -32,7 +32,7 @@ jobs:
       - name: Install Rust
         run: |
           rustup toolchain install
-          rustup component add rust-analyzer
+          rustup component add rust-analyzer rust-src
       # What rust-analyzer builds before it indexes: the build scripts and proc
       # macros of the dependency graph, which it writes under target/debug
       # (it is not given a target directory of its own). That is the cold
