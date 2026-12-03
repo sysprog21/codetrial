@@ -28,6 +28,9 @@ const PUNCTUATION: [&str; 18] = [
     "^=", "&=", "|=",
 ];
 
+/// The compound assignment operators, each one token.
+pub const COMPOUND_ASSIGNMENTS: [&str; 8] = ["+=", "-=", "*=", "/=", "%=", "^=", "&=", "|="];
+
 pub fn read(text: &str) -> Vec<Token> {
     let bytes = text.as_bytes();
     let mut tokens: Vec<Token> = Vec::new();

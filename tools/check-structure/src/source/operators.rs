@@ -117,7 +117,7 @@ impl Source {
 
     /// The index past the type a cast at `at` names: `*const u8`, `Box<dyn
     /// Error>`.
-    fn past_cast_type(&self, tokens: &[Token], mut at: usize) -> usize {
+    pub(super) fn past_cast_type(&self, tokens: &[Token], mut at: usize) -> usize {
         let is = |at: usize, texts: &[&str]| {
             tokens
                 .get(at)
