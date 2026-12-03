@@ -55,6 +55,7 @@ report = {
     "outcome": "incomplete",
     "paths": [],
     "skills_used": ["codetrial-review"],
+    "models": {"orchestrator": "unknown"},
     "findings": [],
     "refuted": [],
     "questions": [],
@@ -67,6 +68,10 @@ PY
 python3 .claude/skills/codetrial-review/memory.py experience record \
   --skill codetrial-review --report "$SCRATCH/experience.json"
 ```
+
+At finish, record the model used by the orchestrator and each reviewer in
+`models`, keyed by the reviewer's name. Use `unknown` for an unavailable
+model identifier. The bundle supplies the base and checkout kit fingerprints.
 
 A non-review skill (triage, contribute, verify, odds) closes with
 `experience-close.sh` instead of the heredoc above. Write only the fields that

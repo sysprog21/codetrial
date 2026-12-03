@@ -37,6 +37,12 @@ CREATE INDEX IF NOT EXISTS local_review_outcomes_case ON local_review_outcomes(c
 CREATE VIRTUAL TABLE IF NOT EXISTS local_review_fts USING fts5(
     claim,trigger,lesson,paths,tokenize="unicode61 tokenchars '_'");
 """
+KIT_FIELDS = (
+    "kit_base_ref",
+    "kit_base_fingerprint",
+    "kit_worktree_fingerprint",
+    "kit_dirty",
+)
 MAX_PATHS = 10000
 SHA = re.compile(r"[0-9a-f]{40}")
 RUN = re.compile(r"[0-9a-f]{32}(?:[0-9a-f]{32})?")
@@ -215,6 +221,12 @@ def normalize(report, args, api):
     original = report
     check_report_paths(report, api)
     report = clean(report, api)
+    models = report.get("models", {})
+    need(
+        isinstance(models, dict)
+        and all(isinstance(value, str) and value.strip() for value in models.values()),
+        "invalid review models",
+    )
     head = report.get("head")
     need(isinstance(head, str) and SHA.fullmatch(head), "full reviewed head required")
     need(SKILL.fullmatch(args.skill), "invalid skill name")
@@ -713,9 +725,16 @@ def run(path, args, api):
                 "SELECT report FROM local_review_runs WHERE run_id=?", (args.run_id,)
             ).fetchone()
             need(row is not None, "review run not found")
+            stored = json.loads(row[0])
+            details = stored["report"]
+            for field in KIT_FIELDS:
+                details.setdefault(field, "unknown")
+            if not isinstance(details.get("models"), dict):
+                details["models"] = {}
+            details["models"].setdefault("orchestrator", "unknown")
             result = {
                 "notice": "Local agent review experience, nonbinding; verify at the current head.",
-                "report": json.loads(row[0]),
+                "report": stored,
                 "resolutions": [
                     dict(item)
                     for item in db.execute(

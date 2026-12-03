@@ -193,7 +193,11 @@ rules_for()
 manifest()
 {
     jq -r '.[].path' "$dir/files.json" | rules_for > "$dir/rules.tsv"
-    jq --rawfile rules "$dir/rules.tsv" --argjson extra "$1" '
+    if ! kit=$(python3 "$here/review-lifecycle.py" kit "$kit_ref" --repo "${repo:-}"); then
+        kit=$(jq -n --arg ref "$kit_ref" '{kit_base_ref: $ref, kit_base_fingerprint: "unknown",
+            kit_worktree_fingerprint: "unknown", kit_dirty: "unknown"}')
+    fi
+    jq --argjson kit "$kit" --rawfile rules "$dir/rules.tsv" --argjson extra "$1" '
       ([$rules | split("\n")[] | select(length > 0) | split("\t")
         | {(.[0]): (.[1] | split(" ") | map(select(length > 0)))}] | add // {}) as $r
       | map(. + {rules: $r[.path]}) as $files
@@ -201,7 +205,7 @@ manifest()
                 additions: ([$files[].additions // 0] | add // 0),
                 deletions: ([$files[].deletions // 0] | add // 0)},
          files: $files,
-         unruled: [$files[] | select(.rules == []) | .path]} + $extra' \
+         unruled: [$files[] | select(.rules == []) | .path]} + $extra + $kit' \
         "$dir/files.json" > "$dir/manifest.json"
     rm -f "$dir/rules.tsv" "$dir/files.json"
     if ! python3 "$here/review-lifecycle.py" begin --bundle "$dir" > "$dir/experience-status.json" 2> "$dir/experience-begin.stderr"; then
@@ -272,6 +276,7 @@ if [ "$mode" = local ]; then
             echo 'review-bundle.sh: commit-size coverage incomplete; inspect the full PR range before submission' >&2
         fi
     fi
+    kit_ref=$(git rev-parse --verify "${base:-HEAD}^{commit}")
     manifest "$(jq -n --arg head "$(git rev-parse HEAD)" --arg against "$against" \
         --slurpfile sizes "$dir/commit-sizes.json" \
         --arg untracked "$untracked" --argjson committed "$committed" \
@@ -556,6 +561,7 @@ if [ "$listed" -lt "$changed" ]; then
     complete=false
     echo "review-bundle.sh: #$pr changes $changed files and GitHub listed $listed; the rest are not in this bundle" >&2
 fi
+kit_ref=$(jq -r .baseRefOid "$dir/pr.json")
 manifest "$(jq --argjson pr "$pr" --argjson since "$incremental" \
     --arg viewer "$viewer" --rawfile missing "$dir/head.missing" \
     --argjson complete "$complete" '{pr: $pr,
