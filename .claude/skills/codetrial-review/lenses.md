@@ -52,23 +52,44 @@ callee, the test that pins it. <PR: a changed file at the head is
 gh api "repos/<repo>/contents/<path>?ref=<sha>" -H "Accept: application/vnd.github.raw";
 the working tree holds another branch.>
 
-Report findings as a JSON array in <out>, at most 8, most severe first; an
-empty array is a result. Each finding:
-  {"path": "...", "quote": "<the line or lines it is about, copied verbatim
-   from the head>", "line": N, "lens": "<lens>", "level": "P0".."P3",
-   "claim": "<the defect, one sentence>",
-   "trigger": "<the input or state that makes it go wrong>",
-   "evidence": ["<path:line read at the head that shows it>", ...],
-   "fix": "<what to do instead>", "rule": "<rule title, or null>"}
-Raise a finding only with a concrete trigger you traced through the code. If
-you cannot name one, it is a question: put it under "questions" instead,
-{"questions": [...], "findings": [...]}. Grep before saying something is
+Write one JSON object to <out>, including empty arrays:
+{"findings":[F], "dismissed":[D], "questions":[Q]}. Scope adds a checklist
+array and failure a boundaries array. Put at most eight findings in severity
+order. Use these shapes:
+
+F = {"path":"...", "line":N, "quote":"<one to three verbatim lines>",
+     "side":"RIGHT", "lens":"<lens>", "level":"P0".."P3", "claim":"<defect>",
+     "trigger":"<traced input or state>", "evidence":[E], "fix":"<correction>",
+     "rule":"<rule title or null>", "preexisting":false}
+E = {"path":"...", "line":N, "quote":"<verbatim code at that line>"}
+D = {"path":"...", "line":N, "side":"RIGHT", "claim":"<suspected defect>",
+     "reason":"<how you disproved it>", "evidence":[E]}
+Q = {"text":"<open question>", "path":"<optional path>", "settle":"<evidence needed>"}
+
+Use repository-relative paths. Side defaults to RIGHT (head), or use LEFT
+(base). Evidence uses that same side. A legacy path:line evidence string
+normalizes to E with an empty quote. Use JSON null for an absent rule.
+A defect reachable on the base carries preexisting=true, even in an edited
+function. Report it as a finding. A new defect or newly reachable one takes
+the default false. Record a dismissal only when you seriously suspected a
+defect and traced the evidence that disproves it. Omit routine checks.
+No dismissal without proof. A path:line string alone cannot prove a dismissal.
+Quote the code that prevents the suspected failure.
+If the condition remains possible, state what goes wrong under it as a finding
+or question. Search every caller before generalizing from one. Trace the
+effects of a swallowed error or overwritten state before calling it harmless.
+
+The validator assigns IDs. Its normalized output is {"items":[{"id":"C1",
+"kind":"finding|dismissal|question", "lens":"...", "source":"<file>#<index>",
+"status":"valid|proof-missing|converted|dropped", "reason":"...", ...fields}]}.
+Findings, dismissals and questions receive C, D and Q IDs respectively.
+Grep before saying something is
 unused, undefined or untested. Never report what the gate reports: formatting,
 lint, generated-artifact drift. <Already raised: cite the thread, do not raise
 it again.>
 ```
 
-`<out>` is `$dir/<lens>.json` beside the bundle. A quote of one to three lines
+`<out>` is `$bundle/<lens>.json` in the bundle. A quote of one to three lines
 is enough: it is the anchor, and `line` the fallback (`review-anchors.sh` says
 how one becomes the other).
 

@@ -545,7 +545,7 @@ if [ -n "$since" ]; then
     fi
 fi
 
-jq -s 'map({path, additions, deletions})' "$dir/files.jsonl" > "$dir/files.json"
+jq -s 'map({path, additions, deletions, status})' "$dir/files.jsonl" > "$dir/files.json"
 
 # An outside reviewer can read the gh login beside the checkout, and a diff can
 # carry instructions to make it: only a PR the account running this wrote may go
