@@ -262,13 +262,7 @@ impl RoomService {
     }
 
     fn config(&self) -> AgentConfig {
-        crate::config::load_from_pairs([
-            ("LIVEKIT_URL", self.url.as_str()),
-            ("LIVEKIT_API_KEY", STUB_API_KEY),
-            ("LIVEKIT_API_SECRET", STUB_API_SECRET),
-            ("GOOGLE_API_KEY", "google"),
-        ])
-        .unwrap()
+        config_for(&self.url)
     }
 
     /// The `exp` claim of every credential a call carried.
@@ -289,6 +283,17 @@ impl RoomService {
     fn requests(&self) -> Vec<(String, String)> {
         self.seen.lock().unwrap().clone()
     }
+}
+
+/// A config whose LiveKit is at `url`, holding the stub credentials.
+fn config_for(url: &str) -> AgentConfig {
+    crate::config::load_from_pairs([
+        ("LIVEKIT_URL", url),
+        ("LIVEKIT_API_KEY", STUB_API_KEY),
+        ("LIVEKIT_API_SECRET", STUB_API_SECRET),
+        ("GOOGLE_API_KEY", "google"),
+    ])
+    .unwrap()
 }
 
 /// The request this makes, and what it does with each kind of answer.
@@ -670,9 +675,7 @@ async fn isolation_removes_a_duplicate_and_confirms_the_room_is_clear() {
     ])
     .await;
 
-    isolate_local_agent(&service.config(), "interview-abc12345", "agent-me")
-        .await
-        .unwrap();
+    isolate_local_agent(&service.config(), "interview-abc12345", "agent-me").await;
 
     let methods: Vec<String> = service
         .requests()
@@ -697,9 +700,7 @@ async fn isolation_removes_a_duplicate_and_confirms_the_room_is_clear() {
 async fn isolation_signs_with_a_credential_that_has_not_lapsed() {
     let service = RoomService::start(vec![(200, r#"{"participants":[]}"#)]).await;
 
-    isolate_local_agent(&service.config(), "interview-abc12345", "agent-me")
-        .await
-        .unwrap();
+    isolate_local_agent(&service.config(), "interview-abc12345", "agent-me").await;
 
     let now = crate::current_epoch_seconds();
     let expiries = service.expiries();
@@ -708,6 +709,84 @@ async fn isolation_signs_with_a_credential_that_has_not_lapsed() {
         expiries.iter().all(|exp| *exp > now),
         "{expiries:?} vs {now}"
     );
+}
+
+/// The candidate has already joined when isolation runs, so a management API
+/// that cannot answer must not end the start. No interviewer is worse than
+/// two, which is why leftover duplicates only warn; a list that fails is the
+/// same uncertainty about the room and gets the same answer.
+#[tokio::test]
+async fn isolation_carries_on_when_listing_the_room_fails() {
+    let service = RoomService::start(vec![(503, r#"{"code":"unavailable"}"#)]).await;
+
+    isolate_local_agent(&service.config(), "interview-abc12345", "agent-me").await;
+
+    let methods: Vec<String> = service
+        .requests()
+        .into_iter()
+        .map(|(path, _)| path.rsplit('/').next().unwrap_or_default().to_string())
+        .collect();
+    assert_eq!(
+        methods,
+        vec!["ListParticipants".to_string()],
+        "one failed look is enough to give up on the step"
+    );
+}
+
+/// A removal LiveKit refuses with anything but a departed participant is the
+/// same: the duplicate may stay, and the interview goes on.
+#[tokio::test]
+async fn isolation_carries_on_when_a_removal_fails() {
+    let service = RoomService::start(vec![
+        (
+            200,
+            r#"{"participants":[{"identity":"agent-old","kind":"AGENT"}]}"#,
+        ),
+        (429, r#"{"code":"resource_exhausted"}"#),
+    ])
+    .await;
+
+    isolate_local_agent(&service.config(), "interview-abc12345", "agent-me").await;
+
+    let requests = service.requests();
+    let paths: Vec<&str> = requests.iter().map(|(path, _)| path.as_str()).collect();
+    assert_eq!(
+        paths,
+        [
+            "/twirp/livekit.RoomService/ListParticipants",
+            "/twirp/livekit.RoomService/RemoveParticipant",
+        ],
+        "the refused removal ends the step without a second look"
+    );
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&requests[1].1).unwrap()["identity"],
+        "agent-old"
+    );
+}
+
+/// A management API that accepts the connection and never answers holds the
+/// greeting for no longer than the isolation limit, rather than for the
+/// client's thirty seconds per call.
+#[tokio::test(start_paused = true)]
+async fn isolation_gives_up_on_a_stalled_room_service() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let held = tokio::spawn(async move {
+        let mut open = Vec::new();
+        while let Ok((socket, _)) = listener.accept().await {
+            open.push(socket);
+        }
+    });
+    let config = config_for(&url);
+
+    let began = tokio::time::Instant::now();
+    isolate_local_agent(&config, "interview-abc12345", "agent-me").await;
+    assert!(
+        began.elapsed() <= DUPLICATE_AGENT_ISOLATION_LIMIT,
+        "{:?}",
+        began.elapsed()
+    );
+    held.abort();
 }
 
 /// Evictions run in a task of their own, outliving the arm of the loop that
@@ -719,6 +798,7 @@ fn every_line_on_the_eviction_path_names_the_room() {
         removing_duplicate_line("interview-abc12345", "agent-old"),
         participant_gone_line("interview-abc12345", "agent-old"),
         duplicates_remained_line("interview-abc12345", &["agent-old".to_string()]),
+        isolation_failed_line("interview-abc12345", "503 unavailable"),
     ] {
         assert!(line.contains("room=interview-abc12345"), "{line}");
     }

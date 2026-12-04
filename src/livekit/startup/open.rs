@@ -485,7 +485,7 @@ async fn start_interview(
     let mut gemini_ready = Duration::ZERO;
     let (mut output_audio, mut gemini) = tokio::try_join!(
         async {
-            isolate_local_agent(config, room_name, agent_identity).await?;
+            isolate_local_agent(config, room_name, agent_identity).await;
             let published =
                 publish_output_audio(room.connected(), GEMINI_OUTPUT_AUDIO_SAMPLE_RATE).await;
             room_ready = setup_began.elapsed();
