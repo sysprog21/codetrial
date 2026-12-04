@@ -15,6 +15,9 @@ use sha2::{Digest as _, Sha256};
 const KEY: &str = "APIkey123";
 const SECRET: &str = "a-secret-long-enough-to-look-real";
 const NOW: u64 = 1_700_000_000;
+/// The clock skew a webhook or token check forgives on either bound, as
+/// `CLOCK_SKEW_LEEWAY_SECONDS` in `src/token.rs` does.
+const LEEWAY: u64 = 60;
 
 /// The claims a token carries, read without verifying. Tests assert on grants,
 /// and reading them back out of the wire form is the only way to be sure the
@@ -285,7 +288,7 @@ fn a_recorder_token_proves_its_room_and_nothing_else_does() {
         Err(WebhookRejection::UnknownKey)
     );
     assert_eq!(
-        livekit_room_from_token(KEY, SECRET, &token, NOW + TOKEN_TTL_SECONDS),
+        livekit_room_from_token(KEY, SECRET, &token, NOW + TOKEN_TTL_SECONDS + LEEWAY),
         Err(WebhookRejection::Expired)
     );
 
@@ -348,7 +351,7 @@ fn a_join_token_proves_its_room_and_identity() {
         Err(WebhookRejection::BadSignature)
     );
     assert_eq!(
-        livekit_join_from_token(KEY, SECRET, &token, NOW + TOKEN_TTL_SECONDS),
+        livekit_join_from_token(KEY, SECRET, &token, NOW + TOKEN_TTL_SECONDS + LEEWAY),
         Err(WebhookRejection::Expired)
     );
 
@@ -410,6 +413,41 @@ fn a_join_token_is_not_a_webhook_signature() {
     );
 }
 
+/// LiveKit stamps `nbf` with its own clock and its verifier forgives a
+/// minute of skew on both bounds (`tokenLeeway` in `auth/verifier.go`). A
+/// refusal here is a 401, which LiveKit does not resend, so a server whose
+/// clock trails LiveKit's by a second would lose the `egress_ended` that
+/// closes a recording.
+#[test]
+fn a_webhook_is_accepted_within_a_minute_of_clock_skew_and_not_beyond() {
+    let body = br#"{"event":"egress_ended"}"#;
+    let mut ahead = webhook_claims(body, NOW + 300);
+    ahead["nbf"] = json!(NOW + LEEWAY);
+    let ahead = signed_webhook(&ahead, SECRET);
+    assert_eq!(
+        verify_livekit_webhook(KEY, SECRET, &ahead, body, NOW),
+        Ok(()),
+        "a sender clock up to a minute ahead must be forgiven"
+    );
+    assert_eq!(
+        verify_livekit_webhook(KEY, SECRET, &ahead, body, NOW - 1),
+        Err(WebhookRejection::Expired),
+        "nor more than a minute"
+    );
+
+    let lapsed = signed_webhook(&webhook_claims(body, NOW + 300), SECRET);
+    assert_eq!(
+        verify_livekit_webhook(KEY, SECRET, &lapsed, body, NOW + 300 + LEEWAY - 1),
+        Ok(()),
+        "a token expired less than a minute ago must be forgiven"
+    );
+    assert_eq!(
+        verify_livekit_webhook(KEY, SECRET, &lapsed, body, NOW + 300 + LEEWAY),
+        Err(WebhookRejection::Expired),
+        "nor one expired a minute or more ago"
+    );
+}
+
 #[test]
 fn a_webhook_is_accepted_only_when_every_check_holds() {
     let body = br#"{"event":"room_finished"}"#;
@@ -438,14 +476,14 @@ fn a_webhook_is_accepted_only_when_every_check_holds() {
             "past its expiry",
             signed_webhook(&webhook_claims(body, NOW + 300), SECRET),
             body,
-            NOW + 300,
+            NOW + 300 + LEEWAY,
             WebhookRejection::Expired,
         ),
         (
             "not yet valid",
             signed_webhook(&webhook_claims(body, NOW + 300), SECRET),
             body,
-            NOW - 1,
+            NOW - LEEWAY - 1,
             WebhookRejection::Expired,
         ),
         (
@@ -543,7 +581,7 @@ fn peer_tokens_are_short_lived_and_cannot_administer_rooms() {
         ("peer-room".into(), "opaque".into())
     );
     assert_eq!(
-        livekit_join_from_token(KEY, SECRET, &token, NOW + 300),
+        livekit_join_from_token(KEY, SECRET, &token, NOW + 300 + LEEWAY),
         Err(WebhookRejection::Expired)
     );
     let claims = claims_of(&token);

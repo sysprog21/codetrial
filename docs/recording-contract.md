@@ -341,6 +341,11 @@ LiveKit signs the request body, not the request line. The full rule, taken from
 3. The signature is HMAC-SHA256 over `base64url(header).base64url(claims)` with
    the project API secret, base64url without padding.
 4. `exp` is five minutes after issue. A token with no `exp` is refused.
+   `nbf` is LiveKit's own clock at issue. Both bounds allow 60 seconds of
+   clock skew, matching upstream's `tokenLeeway` in `auth/verifier.go`: a
+   token is accepted until a minute past `exp` and from a minute before `nbf`.
+   Without it, a server whose clock trails LiveKit's refuses the webhook, and
+   that refusal is never resent (see below).
 5. `sha256` is `base64(SHA-256(body))` in standard base64, with padding. A
    URL-safe decoder rejects most real digests.
 6. `Content-Type` is `application/webhook+json`, which upstream chose so that a
@@ -360,8 +365,10 @@ key would be a value an operator believed was checked while nothing checked it.
 
 ### Delivery is at-least-once
 
-LiveKit retries any webhook it did not get a 2xx for. A retry is a *fresh,
-validly signed message*: new `createdAt`, new signature, same `id`. Dedup keys
+LiveKit's sender is `go-retryablehttp` with its default retry policy, so it
+retries only a `429`, a `5xx` other than `501`, and a connection error. Any
+other refusal, the `401` above included, is not resent: the event is lost. A
+retry is a *fresh, validly signed message*: new `createdAt`, new signature, same `id`. Dedup keys
 on the event `id`. Not on the signature, not on a hash of the body, and not on
 `egressId`, which repeats across `egress_started`, `egress_updated` and
 `egress_ended` for the same recording.
@@ -769,7 +776,7 @@ secret is one this server has. So the template authorizes with the token:
     Authorization: <the join token, bare, no Bearer prefix>
 
 The token is verified rather than parsed: signature against the project's
-secret, `exp` and `nbf`, `roomJoin` true, and the room it names. The key that
+secret, `exp` and `nbf` (with the webhook's minute of leeway), `roomJoin` true, and the room it names. The key that
 signed it has to belong to the project that owns that room, the same rule the
 webhook route applies. The room then names the recording, which names the
 interview, which is whose replay is returned.
