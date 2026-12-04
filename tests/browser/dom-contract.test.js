@@ -395,7 +395,14 @@ test("a late judge response does not replace the active editor buffer", () => {
   // has to reach the candidate rather than an unhandled rejection.
   assert.match(
     functionBody(script, "runTests"),
-    /publish\(topics\.tests, testPayload\(summary\)\)\?\.catch\([^]*?not sent to the interviewer/,
+    /const notSent = [^]*?not sent to the interviewer[^]*?deliverResults\(room, payload\)[^]*?\.catch\(notSent\)/,
+  );
+  // What was queued while the room joined is sent once it has: results
+  // waiting on a queued edit would otherwise wait until a reconnect that may
+  // never come.
+  assert.match(
+    functionBody(script, "connectLiveKit"),
+    /state\.initialMediaPublished = true;\s*state\.connected = true;[^]*?flushPendingPublishes\(\);/,
   );
   const applyLanguages = functionBody(script, "applyLanguages");
   const setLanguage = functionBody(script, "setLanguage");

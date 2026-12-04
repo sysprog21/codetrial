@@ -1131,7 +1131,7 @@ fn static_interview_script_flushes_code_before_tests() {
     );
     assert!(
         run_tests.find("flushPendingCodePublish()").unwrap()
-            < run_tests.find("publish(topics.tests").unwrap()
+            < run_tests.find("deliverResults(room, payload)").unwrap()
     );
 }
 

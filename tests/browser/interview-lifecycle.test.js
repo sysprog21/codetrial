@@ -351,6 +351,7 @@ test("the actual connection preserves refusal reasons and gates the init deadlin
         mediaStopped += 1;
       },
       releaseStart() {},
+      dropPendingPublishes() {},
       localRecording: { needsMicrophone: false, stop() {} },
       setBanner: (_source, text) => {
         banner = text;

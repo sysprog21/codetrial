@@ -424,6 +424,16 @@ window.LivekitClient = {
         identity: "candidate",
         publishTrack: async () => {},
         publishData: async (bytes, options) => {
+          // Every send the page started, refused and held ones included.
+          (window.__attempted ||= []).push(options.topic);
+          // A test that sets this holds a send until the promise it returns
+          // settles, as a slow link does.
+          await window.__holdPublish?.(options.topic);
+          // A test that sets this refuses the topics it names, as a data
+          // channel refuses a packet past its limit.
+          if (window.__refusePublish?.(options.topic)) {
+            throw new Error("refused by the test");
+          }
           (window.__published ||= []).push({
             topic: options.topic,
             payload: JSON.parse(new TextDecoder().decode(bytes)),
@@ -443,6 +453,9 @@ window.LivekitClient = {
     }
     on(name, handler) {
       (window.__handlers ||= {})[name] = handler;
+      return this;
+    }
+    off() {
       return this;
     }
     registerTextStreamHandler() {}
