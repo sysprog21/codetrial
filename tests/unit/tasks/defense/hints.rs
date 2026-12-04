@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 
-use super::tests::{config, student_repo};
+use super::tests::{Repo, config, student_repo};
 use super::*;
 
 /// A package that allows hints lets Jim reserve them on opened items until the
@@ -108,16 +108,13 @@ async fn hints_are_reserved_within_the_budget_and_cap_their_item() {
     assert!(Config::parse(&too_many).is_err());
 }
 
-/// Jim is granted a hint only for an attempt: after the learner has spoken
-/// since the item was opened, and not twice without an answer between; each
-/// is recorded against the item and not as a task's hint rung.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_hint_needs_an_answer_since_the_item_opened_and_the_last_hint() {
+/// A defense session on the real clock, its package allowing three hints,
+/// with the slot and its items open and no item begun yet.
+fn hint_session(label: &str) -> (Repo, Slot, crate::tasks::session::TaskSession, u64) {
     use crate::tasks::access::{Admission, Preparation, TaskService};
     use crate::tasks::test_support::{SITE, assignment, preparation};
-    use crate::web::defense::{BeginRequest, begin, with_attempt};
 
-    let repo = student_repo("hint-session");
+    let repo = student_repo(label);
     let mut package = config();
     package["hints"] = json!(3);
     let plaintext = json!({"packageVersion": 1, "setId": "mycpu", "setVersion": 1,
@@ -154,6 +151,17 @@ async fn a_hint_needs_an_answer_since_the_item_opened_and_the_last_hint() {
     session.start(now);
     slot.set_open(true);
     slot.set_items_open(true);
+    (repo, slot, session, now)
+}
+
+/// Jim is granted a hint only for an attempt: after the learner has spoken
+/// since the item was opened, and not twice without an answer between; each
+/// is recorded against the item and not as a task's hint rung.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hint_needs_an_answer_since_the_item_opened_and_the_last_hint() {
+    use crate::web::defense::{BeginRequest, begin, with_attempt};
+
+    let (_repo, slot, mut session, now) = hint_session("hint-session");
     let item = slot.items()[0].clone();
 
     // Not before the item is opened, nor before the learner answers in it.
@@ -206,6 +214,7 @@ async fn a_hint_needs_an_answer_since_the_item_opened_and_the_last_hint() {
     );
     // That answer is captured when the reply completes: still no new answer.
     session.observe_turn("turn-2", "It says the core is out of reset.", opened_at + 1);
+    session.reply_completed();
     assert!(
         session.defense_hint(&item, None).is_err(),
         "never two without an answer between"
@@ -216,8 +225,16 @@ async fn a_hint_needs_an_answer_since_the_item_opened_and_the_last_hint() {
         "defense-hint-2"
     );
     assert_eq!(slot.hints().given[&item], 2);
-    // Once work is over no hint is given, however many remain.
+
+    // The answer that hint replied to may be transcribed only after it was
+    // granted; captured as the reply completes, it earns no second one.
     session.observe_turn("turn-4", "And the trap vector.", opened_at + 3);
+    session.reply_completed();
+    assert!(
+        session.defense_hint(&item, None).is_err(),
+        "the answer a hint replied to earns no other"
+    );
+    // Once work is over no hint is given, however many remain.
     session.phase = crate::tasks::Phase::WrapUp;
     assert_eq!(
         session.defense_hint(&item, None),
@@ -308,4 +325,52 @@ async fn a_hint_needs_an_answer_since_the_item_opened_and_the_last_hint() {
         format!("defense explanation row {item}: dangling review evidence reference"),
         "a reference of another kind does not cite a turn"
     );
+}
+
+/// A replaced socket sends no turn completion, so recovery settles a hint
+/// granted during its reply. An answer the old socket still held is the one
+/// the hint replied to: it comes before the hint and earns no second one.
+/// Without one, the learner's next answer follows the hint.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hint_granted_on_a_retired_socket_follows_the_answer_it_replied_to() {
+    use crate::web::defense::{BeginRequest, begin, with_attempt};
+
+    for buffered in ["", "  ", "It says the core is out of reset."] {
+        let (_repo, slot, mut session, _) = hint_session("retired-hint");
+        let item = slot.items()[0].clone();
+        let input: BeginRequest = serde_json::from_value(json!({"item": item})).unwrap();
+        let opened = with_attempt(slot.clone(), move |attempt, slot| {
+            begin(input, attempt, slot)
+        })
+        .await;
+        assert_eq!(opened.status().as_u16(), 200);
+        let opened_at = slot.begun_at(&item).unwrap();
+        session.observe_turn("turn-1", "It waits for reset.", opened_at + 1);
+        let granted = session.defense_hint(&item, None).unwrap();
+        assert_eq!(granted["supportRequestId"], "defense-hint-1");
+
+        session.reply_retired(buffered);
+        if !buffered.trim().is_empty() {
+            session.observe_turn("turn-2", buffered, opened_at + 2);
+            assert!(
+                !session.after_defense_hint("turn-2"),
+                "the buffered answer came before the hint: {buffered:?}"
+            );
+            assert!(
+                session.defense_hint(&item, None).is_err(),
+                "the buffered answer earns no second hint"
+            );
+            session.reply_completed();
+        }
+        session.observe_turn("turn-3", "It also checks halted.", opened_at + 3);
+        session.reply_completed();
+        assert!(
+            session.after_defense_hint("turn-3"),
+            "the next answer follows the hint: {buffered:?}"
+        );
+        assert_eq!(
+            session.defense_hint(&item, None).unwrap()["supportRequestId"],
+            "defense-hint-2"
+        );
+    }
 }

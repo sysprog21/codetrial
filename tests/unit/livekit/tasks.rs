@@ -264,9 +264,56 @@ async fn a_replaced_socket_is_closed_rather_than_left_reading() {
 }
 
 #[tokio::test]
+async fn a_followup_from_a_replaced_socket_precedes_the_next_answer() {
+    use crate::tasks::session::Support;
+
+    for buffered in ["", "  ", "I traced the input."] {
+        let buffered_turn = !buffered.trim().is_empty();
+        let task = admitted().await;
+        let mut session = TaskSession::new(task.clone(), 100);
+        session.start(100);
+        let grant = session.targeted_followup("trace").unwrap();
+        let (mut replacement, _frames) = live_fixture(&task).await;
+        brief_replacement(
+            &mut replacement,
+            &mut session,
+            "What does the stack hold?",
+            buffered,
+            &mut VecDeque::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            session.support_context()[0]["afterTurnOrdinal"],
+            u64::from(buffered_turn),
+            "any buffered answer already belongs to the old reply"
+        );
+
+        if buffered_turn {
+            session.observe_turn("before", buffered, 101);
+            session.reply_completed();
+            session
+                .record_check("trace", "unresolved", "initial", "before")
+                .unwrap();
+            assert_eq!(session.checks["trace"].support, Support::None);
+        }
+        session.observe_turn("after", "The stack holds open brackets.", 102);
+        session.reply_completed();
+        session
+            .record_check("trace", "covered", "initial", "after")
+            .unwrap();
+        assert_eq!(
+            session.checks["trace"].support_request_id.as_deref(),
+            grant["supportRequestId"].as_str(),
+            "the new answer follows the old socket's follow-up"
+        );
+    }
+}
+
+#[tokio::test]
 async fn the_briefing_asks_for_a_reply_only_when_one_is_owed_and_nothing_else_will() {
     let task = admitted().await;
-    let session = TaskSession::new(task.clone(), 100);
+    let mut session = TaskSession::new(task.clone(), 100);
     let briefing_turn = |frame: Option<String>| {
         let frame: Value = serde_json::from_str(&frame.unwrap()).unwrap();
         frame["clientContent"]["turnComplete"].as_bool().unwrap()
@@ -276,22 +323,34 @@ async fn the_briefing_asks_for_a_reply_only_when_one_is_owed_and_nothing_else_wi
     // reply.
     let (mut gemini, mut frames) = live_fixture(&task).await;
     let mut pending = VecDeque::new();
-    brief_replacement(&mut gemini, &session, "", "I think the stack", &mut pending)
-        .await
-        .unwrap();
+    brief_replacement(
+        &mut gemini,
+        &mut session,
+        "",
+        "I think the stack",
+        &mut pending,
+    )
+    .await
+    .unwrap();
     assert!(briefing_turn(next_frame(&mut frames).await));
     // Nothing owed: the briefing is context only, and Jim waits.
     let (mut gemini, mut frames) = live_fixture(&task).await;
-    brief_replacement(&mut gemini, &session, "", "  ", &mut pending)
+    brief_replacement(&mut gemini, &mut session, "", "  ", &mut pending)
         .await
         .unwrap();
     assert!(!briefing_turn(next_frame(&mut frames).await));
     // Owed, but a queued action is replayed next and draws the reply itself.
     let (mut gemini, mut frames) = live_fixture(&task).await;
     let mut pending = VecDeque::from(["Discuss this acknowledged revision.".to_owned()]);
-    brief_replacement(&mut gemini, &session, "", "I think the stack", &mut pending)
-        .await
-        .unwrap();
+    brief_replacement(
+        &mut gemini,
+        &mut session,
+        "",
+        "I think the stack",
+        &mut pending,
+    )
+    .await
+    .unwrap();
     assert!(!briefing_turn(next_frame(&mut frames).await));
     assert!(next_frame(&mut frames).await.is_some());
     assert!(pending.is_empty());
@@ -593,7 +652,7 @@ async fn a_replacement_is_opened_without_the_learner_s_code_and_briefed_with_it(
     assert!(session.provider_context().contains("LEARNER_SECRET_MARKER"));
     assert!(session.learner_state().contains("LEARNER_SECRET_MARKER"));
     let (mut live, mut frames) = live_fixture(&session.task).await;
-    brief_replacement(&mut live, &session, "", "", &mut VecDeque::new())
+    brief_replacement(&mut live, &mut session, "", "", &mut VecDeque::new())
         .await
         .unwrap();
     let briefing = next_frame(&mut frames).await.unwrap();
