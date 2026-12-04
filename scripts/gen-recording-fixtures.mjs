@@ -45,6 +45,9 @@ const API_SECRET = "fixture-secret-not-a-real-livekit-credential";
 // the real one.
 const ISSUED_AT = 1_770_000_000;
 const WEBHOOK_TTL_SECONDS = 300;
+// The minute of clock skew the verifier forgives on `exp` and `nbf`, as
+// upstream's `tokenLeeway` does. An expired case has to lie beyond it.
+const CLOCK_SKEW_LEEWAY_SECONDS = 60;
 
 const ROOM_NAME = "interview-3f9a2c17";
 const EGRESS_ID = "EG_fixtureEgress01";
@@ -186,7 +189,7 @@ const cases = [
     name: "expired",
     body: "webhook-egress-ended.json",
     authorization: webhookAuthorization(API_SECRET, ENDED_BODY, {
-      issuedAt: ISSUED_AT - WEBHOOK_TTL_SECONDS - 1,
+      issuedAt: ISSUED_AT - WEBHOOK_TTL_SECONDS - CLOCK_SKEW_LEEWAY_SECONDS - 1,
     }),
     verdict: "expired",
   },
