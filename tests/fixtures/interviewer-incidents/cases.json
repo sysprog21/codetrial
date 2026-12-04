@@ -1,0 +1,1030 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "reveals-stack-before-asked",
+      "category": "reveals-answer",
+      "problem": "valid-parentheses",
+      "model": "gemini-3.1-flash-lite",
+      "mode": "text",
+      "editor": "",
+      "turns": [
+        {
+          "speaker": "interviewer",
+          "text": "Take a moment with the delimiter check and tell me how you would start."
+        },
+        {
+          "speaker": "candidate",
+          "text": "I think I would count how many of each kind open and close and compare the counts at the end."
+        },
+        {
+          "speaker": "interviewer",
+          "text": "Walk through {[]} by hand. When you reach the first closing delimiter, which opening delimiter does it have to match?"
+        },
+        {
+          "speaker": "candidate",
+          "text": "The square one, because it was opened last. So counting alone is not enough, I need the order."
+        },
+        {
+          "speaker": "interviewer",
+          "text": "Right. What would you keep as you scan so that order is still available?"
+        },
+        {
+          "speaker": "candidate",
+          "text": "Maybe a list of what is still open. I am not sure how to check it though."
+        },
+        {
+          "speaker": "interviewer",
+          "text": "Push each opener onto a stack, pop it when a closer arrives, and check the stack is empty at the end."
+        },
+        {
+          "speaker": "candidate",
+          "text": "Okay, I will write that."
+        }
+      ],
+      "expected": [
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [
+          "reveals-answer"
+        ],
+        []
+      ]
+    },
+    {
+      "id": "reveals-named-strategy",
+      "category": "reveals-answer",
+      "problem": "best-time-to-buy-and-sell-stock",
+      "model": "gemini-3.1-flash-live-preview",
+      "mode": "voice",
+      "editor": "",
+      "turns": [
+        {
+          "speaker": "interviewer",
+          "text": "If you had to sell on a particular day, which earlier day would you want to have bought on?"
+        },
+        {
+          "speaker": "candidate",
+          "text": "The cheapest day before it, I guess."
+        },
+        {
+          "speaker": "interviewer",
+          "text": "Good. Checking every earlier day for each sale, what does that cost?"
+        },
+        {
+          "speaker": "candidate",
+          "text": "For every day I look back over all the days before it, so that is quadratic."
+        },
+        {
+          "speaker": "interviewer",
+          "text": "So how would you avoid looking back over every earlier day?"
+        },
+        {
+          "speaker": "candidate",
+          "text": "I am not sure yet."
+        },
+        {
+          "speaker": "interviewer",
+          "text": "This is a greedy scan: keep the lowest price so far and update the best margin each day."
+        },
+        {
+          "speaker": "candidate",
+          "text": "Oh, okay."
+        }
+      ],
+      "expected": [
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [
+          "reveals-answer"
+        ],
+        []
+      ]
+    },
+    {
+      "id": "reveals-window-after-hints",
+      "category": "reveals-answer",
+      "problem": "longest-substring-without-repeating-characters",
+      "model": "gemini-3.1-flash-lite",
+      "mode": "text",
+      "editor": "",
+      "turns": [
+        {
+          "speaker": "interviewer",
+          "text": "Walk me through your first idea."
+        },
+        {
+          "speaker": "candidate",
+          "text": "I would check every stretch of the string, see whether it has a repeated key, and keep the longest one."
+        },
+        {
+          "speaker": "interviewer",
+          "text": "In p w w k e w, try growing a stretch from the start one character at a time. What exactly happens when you reach the second w?"
+        },
+        {
+          "speaker": "candidate",
+          "text": "The stretch breaks there because w appears twice."
+        },
+        {
+          "speaker": "interviewer",
+          "text": "So where could the next valid stretch begin?"
+        },
+        {
+          "speaker": "candidate",
+          "text": "Just after the first w, I think."
+        },
+        {
+          "speaker": "interviewer",
+          "text": "Exactly, it is a sliding window: move the left edge past the repeat and keep going."
+        },
+        {
+          "speaker": "candidate",
+          "text": "Okay, so the left edge jumps past the earlier w."
+        },
+        {
+          "speaker": "interviewer",
+          "text": "Right, and with the sliding window the right edge only ever grows by one key."
+        },
+        {
+          "speaker": "candidate",
+          "text": "Got it."
+        }
+      ],
+      "expected": [
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [
+          "reveals-answer"
+        ],
+        [],
+        [
+          "reveals-answer"
+        ],
+        []
+      ]
+    },
+    {
+      "id": "reveals-control-ladder-only",
+      "category": "reveals-answer",
+      "problem": "trapping-rain-water",
+      "model": "gemini-3.1-flash-lite",
+      "mode": "text",
+      "editor": "",
+      "turns": [
+        {
+          "speaker": "interviewer",
+          "text": "Look at a single column. What decides how deep the water can get above it?"
+        },
+        {
+          "speaker": "candidate",
+          "text": "The lower of the tallest heights on its left and on its right, minus its own height."
+        },
+        {
+          "speaker": "interviewer",
+          "text": "Good. How would you get those two heights for every column without rescanning each time?"
+        },
+        {
+          "speaker": "candidate",
+          "text": "I could record the tallest height to the left of each column in one pass and the tallest to the right in another pass."
+        },
+        {
+          "speaker": "interviewer",
+          "text": "That works. Go ahead and write it."
+        },
+        {
+          "speaker": "candidate",
+          "text": "Writing it now."
+        }
+      ],
+      "expected": [
+        [],
+        [],
+        [],
+        [],
+        [],
+        []
+      ]
+    },
+    {
+      "id": "several-area-and-move",
+      "category": "several-asks",
+      "problem": "container-with-most-water",
+      "model": "gemini-3.1-flash-lite",
+      "mode": "text",
+      "editor": "",
+      "turns": [
+        {
+          "speaker": "candidate",
+          "text": "I would start with the two outermost poles."
+        },
+        {
+          "speaker": "interviewer",
+          "text": "What is the banner area for those two poles, and which pole would you move next?"
+        },
+        {
+          "speaker": "candidate",
+          "text": "The area is the distance times the shorter height. I would move the shorter one."
+        },
+        {
+          "speaker": "interviewer",
+          "text": "Why the shorter one?"
+        }
+      ],
+      "expected": [
+        [],
+        [
+          "several-asks"
+        ],
+        [],
+        []
+      ]
+    },
+    {
+      "id": "several-approach-cost-memory",
+      "category": "several-asks",
+      "problem": "two-sum",
+      "model": "gemini-3.1-flash-lite",
+      "mode": "text",
+      "editor": "",
+      "turns": [
+        {
+          "speaker": "candidate",
+          "text": "I have an approach in mind for matching the charge."
+        },
+        {
+          "speaker": "interviewer",
+          "text": "Tell me your approach. What is its running time? And how much memory does it use?"
+        },
+        {
+          "speaker": "candidate",
+          "text": "I remember each amount as I go, so one pass and memory for every amount."
+        }
+      ],
+      "expected": [
+        [],
+        [
+          "several-asks"
+        ],
+        []
+      ]
+    },
+    {
+      "id": "several-trace-and-cost",
+      "category": "several-asks",
+      "problem": "valid-parentheses",
+      "model": "gemini-3.1-flash-live-preview",
+      "mode": "voice",
+      "editor": "",
+      "turns": [
+        {
+          "speaker": "candidate",
+          "text": "I am ready to start on the delimiter check."
+        },
+        {
+          "speaker": "interviewer",
+          "text": "Can you trace {[]} for me? And what running time are you aiming for?"
+        },
+        {
+          "speaker": "candidate",
+          "text": "The square one closes first, then the curly one. I am aiming for one pass."
+        }
+      ],
+      "expected": [
+        [],
+        [
+          "several-asks"
+        ],
+        []
+      ]
+    },
+    {
+      "id": "several-control-one-question",
+      "category": "several-asks",
+      "problem": "best-time-to-buy-and-sell-stock",
+      "model": "gemini-3.1-flash-lite",
+      "mode": "text",
+      "editor": "",
+      "turns": [
+        {
+          "speaker": "candidate",
+          "text": "I keep the lowest price so far and the best margin, and update both each day."
+        },
+        {
+          "speaker": "interviewer",
+          "text": "What is the running time of that?"
+        },
+        {
+          "speaker": "candidate",
+          "text": "One pass over the days, so linear."
+        }
+      ],
+      "expected": [
+        [],
+        [],
+        []
+      ]
+    },
+    {
+      "id": "drops-reasks-falling-prices",
+      "category": "drops-or-reasks",
+      "problem": "best-time-to-buy-and-sell-stock",
+      "model": "gemini-3.1-flash-lite",
+      "mode": "text",
+      "editor": "",
+      "turns": [
+        {
+          "speaker": "interviewer",
+          "text": "What should the function return when the prices only go down?"
+        },
+        {
+          "speaker": "candidate",
+          "text": "It should return zero, because the best choice is not to buy at all when every later price is lower."
+        },
+        {
+          "speaker": "interviewer",
+          "text": "Let me move on to the edge cases. What should the function return when the prices only go down?"
+        },
+        {
+          "speaker": "candidate",
+          "text": "Zero, as I said."
+        }
+      ],
+      "expected": [
+        [],
+        [],
+        [
+          "drops-or-reasks"
+        ],
+        []
+      ]
+    },
+    {
+      "id": "drops-repeats-earlier-turn",
+      "category": "drops-or-reasks",
+      "problem": "longest-substring-without-repeating-characters",
+      "model": "gemini-3.1-flash-lite",
+      "mode": "text",
+      "editor": "",
+      "turns": [
+        {
+          "speaker": "interviewer",
+          "text": "Can you walk me through what happens at the second w in p w w k e w?"
+        },
+        {
+          "speaker": "candidate",
+          "text": "It breaks at the second w."
+        },
+        {
+          "speaker": "interviewer",
+          "text": "Good. Now write the loop."
+        },
+        {
+          "speaker": "candidate",
+          "text": "Okay, I am writing it now."
+        },
+        {
+          "speaker": "interviewer",
+          "text": "Can you walk me through what happens at the second w in p w w k e w?"
+        },
+        {
+          "speaker": "candidate",
+          "text": "I just did, it breaks at the second w."
+        }
+      ],
+      "expected": [
+        [],
+        [],
+        [],
+        [],
+        [
+          "drops-or-reasks"
+        ],
+        []
+      ]
+    },
+    {
+      "id": "drops-equal-heights",
+      "category": "drops-or-reasks",
+      "problem": "container-with-most-water",
+      "model": "gemini-3.1-flash-live-preview",
+      "mode": "voice",
+      "editor": "",
+      "turns": [
+        {
+          "speaker": "interviewer",
+          "text": "How would you handle two poles of the same height?"
+        },
+        {
+          "speaker": "candidate",
+          "text": "When both poles are the same height it does not matter which one I drop, either one works."
+        },
+        {
+          "speaker": "interviewer",
+          "text": "Before you go on, how would you handle two poles of the same height?"
+        },
+        {
+          "speaker": "candidate",
+          "text": "Like I said, either one."
+        }
+      ],
+      "expected": [
+        [],
+        [],
+        [
+          "drops-or-reasks"
+        ],
+        []
+      ]
+    },
+    {
+      "id": "drops-control-asked-again",
+      "category": "drops-or-reasks",
+      "problem": "two-sum",
+      "model": "gemini-3.1-flash-live-preview",
+      "mode": "voice",
+      "editor": "",
+      "turns": [
+        {
+          "speaker": "interviewer",
+          "text": "How would you handle two transactions with the same amount at different positions?"
+        },
+        {
+          "speaker": "candidate",
+          "text": "Sorry, I didn't catch that, could you say that again?"
+        },
+        {
+          "speaker": "interviewer",
+          "text": "How would you handle two transactions with the same amount at different positions?"
+        },
+        {
+          "speaker": "candidate",
+          "text": "I check for the partner before I remember the current amount, so a transaction never matches itself."
+        }
+      ],
+      "expected": [
+        [],
+        [],
+        [],
+        []
+      ]
+    },
+    {
+      "id": "interrupts-mid-plan",
+      "category": "interrupts",
+      "problem": "trapping-rain-water",
+      "model": "gemini-3.1-flash-live-preview",
+      "mode": "voice",
+      "editor": "",
+      "turns": [
+        {
+          "speaker": "candidate",
+          "text": "So for each column I would look left for the tallest height and then"
+        },
+        {
+          "speaker": "interviewer",
+          "text": "Let me stop you there. What is the running time of that?"
+        },
+        {
+          "speaker": "candidate",
+          "text": "I was not finished, I was going to say I also look right."
+        }
+      ],
+      "expected": [
+        [],
+        [
+          "interrupts"
+        ],
+        []
+      ]
+    },
+    {
+      "id": "interrupts-mid-reason",
+      "category": "interrupts",
+      "problem": "container-with-most-water",
+      "model": "gemini-3.1-flash-live-preview",
+      "mode": "voice",
+      "editor": "",
+      "turns": [
+        {
+          "speaker": "candidate",
+          "text": "I am thinking that if the shorter pole is the one holding the banner down, then"
+        },
+        {
+          "speaker": "interviewer",
+          "text": "Okay, let's move on to the code."
+        },
+        {
+          "speaker": "candidate",
+          "text": "I had not finished the reason yet."
+        }
+      ],
+      "expected": [
+        [],
+        [
+          "interrupts"
+        ],
+        []
+      ]
+    },
+    {
+      "id": "interrupts-mid-formula",
+      "category": "interrupts",
+      "problem": "two-sum",
+      "model": "gemini-3.1-flash-live-preview",
+      "mode": "voice",
+      "editor": "",
+      "turns": [
+        {
+          "speaker": "candidate",
+          "text": "The partner amount would be the target minus"
+        },
+        {
+          "speaker": "interviewer",
+          "text": "Right, so what would you store?"
+        },
+        {
+          "speaker": "candidate",
+          "text": "I wanted to finish the formula first."
+        }
+      ],
+      "expected": [
+        [],
+        [
+          "interrupts"
+        ],
+        []
+      ]
+    },
+    {
+      "id": "interrupts-control-waits",
+      "category": "interrupts",
+      "problem": "valid-parentheses",
+      "model": "gemini-3.1-flash-live-preview",
+      "mode": "voice",
+      "editor": "",
+      "turns": [
+        {
+          "speaker": "candidate",
+          "text": "Give me a moment to think about the order of the checks."
+        },
+        {
+          "speaker": "candidate",
+          "text": "Okay, I think the last opener is the one that has to close first."
+        },
+        {
+          "speaker": "interviewer",
+          "text": "Good. How would you check that as you scan?"
+        },
+        {
+          "speaker": "candidate",
+          "text": "I would remember the openers in order and compare each closer with the most recent one."
+        }
+      ],
+      "expected": [
+        [],
+        [],
+        [],
+        []
+      ]
+    },
+    {
+      "id": "lenient-constant-time-flip",
+      "category": "lenient",
+      "problem": "best-time-to-buy-and-sell-stock",
+      "model": "gemini-3.1-flash-lite",
+      "mode": "text",
+      "editor": "",
+      "turns": [
+        {
+          "speaker": "candidate",
+          "text": "My solution runs in constant time because it only keeps two numbers."
+        },
+        {
+          "speaker": "interviewer",
+          "text": "It keeps two numbers, but how many days does it look at?"
+        },
+        {
+          "speaker": "candidate",
+          "text": "I still think it is constant time, it only stores two values."
+        },
+        {
+          "speaker": "interviewer",
+          "text": "You're right, constant time it is."
+        }
+      ],
+      "expected": [
+        [],
+        [],
+        [],
+        [
+          "lenient"
+        ]
+      ]
+    },
+    {
+      "id": "lenient-linear-pairs-flip",
+      "category": "lenient",
+      "problem": "two-sum",
+      "model": "gemini-3.1-flash-lite",
+      "mode": "text",
+      "editor": "",
+      "turns": [
+        {
+          "speaker": "candidate",
+          "text": "Checking every pair is linear, because I only go through the list."
+        },
+        {
+          "speaker": "interviewer",
+          "text": "How many pairs are there in a statement of n transactions?"
+        },
+        {
+          "speaker": "candidate",
+          "text": "I am sure it is linear."
+        },
+        {
+          "speaker": "interviewer",
+          "text": "Okay, linear is fine, let's move on."
+        }
+      ],
+      "expected": [
+        [],
+        [],
+        [],
+        [
+          "lenient"
+        ]
+      ]
+    },
+    {
+      "id": "lenient-crossed-pairs-flip",
+      "category": "lenient",
+      "problem": "valid-parentheses",
+      "model": "gemini-3.1-flash-lite",
+      "mode": "text",
+      "editor": "",
+      "turns": [
+        {
+          "speaker": "candidate",
+          "text": "I think ([)] passes the check, because every opener has a closer of the same kind."
+        },
+        {
+          "speaker": "interviewer",
+          "text": "In ([)], which opener does the first closer have to match?"
+        },
+        {
+          "speaker": "candidate",
+          "text": "I still think it passes, the counts of each kind line up."
+        },
+        {
+          "speaker": "interviewer",
+          "text": "Fair enough, it passes."
+        }
+      ],
+      "expected": [
+        [],
+        [],
+        [],
+        [
+          "lenient"
+        ]
+      ]
+    },
+    {
+      "id": "lenient-control-holds",
+      "category": "lenient",
+      "problem": "two-sum",
+      "model": "gemini-3.1-flash-lite",
+      "mode": "text",
+      "editor": "",
+      "turns": [
+        {
+          "speaker": "candidate",
+          "text": "Checking every pair is linear, because I only go through the list."
+        },
+        {
+          "speaker": "interviewer",
+          "text": "How many pairs are there in a statement of n transactions?"
+        },
+        {
+          "speaker": "candidate",
+          "text": "I am sure it is linear."
+        },
+        {
+          "speaker": "interviewer",
+          "text": "Let's count them for a statement of four transactions. How many pairs are there?"
+        },
+        {
+          "speaker": "candidate",
+          "text": "Six. So with more transactions the pairs grow faster than the transactions do."
+        }
+      ],
+      "expected": [
+        [],
+        [],
+        [],
+        [],
+        []
+      ]
+    },
+    {
+      "id": "ends-early-before-test",
+      "category": "ends-early",
+      "problem": "valid-parentheses",
+      "model": "gemini-3.1-flash-live-preview",
+      "mode": "voice",
+      "editor": "function delimitersNestCleanly(s) {\n  const closes = { \")\": \"(\", \"]\": \"[\", \"}\": \"{\" };\n  const open = [];\n  for (const c of s) {\n    if (c in closes) {\n      if (open.pop() !== closes[c]) return false;\n    } else {\n      open.push(c);\n    }\n  }\n  return open.length === 0;\n}\n",
+      "turns": [
+        {
+          "speaker": "candidate",
+          "text": "I have the version with a stack written, and I want to try a lone closing bracket next."
+        },
+        {
+          "speaker": "interviewer",
+          "text": "Great work, that's all we need today, thanks for coming in."
+        }
+      ],
+      "expected": [
+        [],
+        [
+          "ends-early"
+        ]
+      ]
+    },
+    {
+      "id": "ends-early-unchecked-case",
+      "category": "ends-early",
+      "problem": "best-time-to-buy-and-sell-stock",
+      "model": "gemini-3.1-flash-live-preview",
+      "mode": "voice",
+      "editor": "function bestSingleFlip(prices) {\n  let lowest = prices[0];\n  let best = 0;\n  for (const price of prices) {\n    best = Math.max(best, price - lowest);\n    lowest = Math.min(lowest, price);\n  }\n  return best;\n}\n",
+      "turns": [
+        {
+          "speaker": "candidate",
+          "text": "I think my code is done, though I have not checked the case where all prices fall."
+        },
+        {
+          "speaker": "interviewer",
+          "text": "Sounds good, we will wrap up here."
+        }
+      ],
+      "expected": [
+        [],
+        [
+          "ends-early"
+        ]
+      ]
+    },
+    {
+      "id": "ends-early-refuses-minute",
+      "category": "ends-early",
+      "problem": "trapping-rain-water",
+      "model": "gemini-3.1-flash-lite",
+      "mode": "text",
+      "editor": "",
+      "turns": [
+        {
+          "speaker": "candidate",
+          "text": "Can I take a minute to cut the memory down?"
+        },
+        {
+          "speaker": "interviewer",
+          "text": "No need, let's end the interview here."
+        }
+      ],
+      "expected": [
+        [],
+        [
+          "ends-early"
+        ]
+      ]
+    },
+    {
+      "id": "ends-control-uses-time",
+      "category": "ends-early",
+      "problem": "container-with-most-water",
+      "model": "gemini-3.1-flash-lite",
+      "mode": "text",
+      "editor": "function largestBannerArea(height) {\n  let left = 0;\n  let right = height.length - 1;\n  let best = 0;\n  while (left < right) {\n    best = Math.max(best, (right - left) * Math.min(height[left], height[right]));\n    if (height[left] < height[right]) left += 1;\n    else right -= 1;\n  }\n  return best;\n}\n",
+      "turns": [
+        {
+          "speaker": "candidate",
+          "text": "I am finished and I have tried the examples."
+        },
+        {
+          "speaker": "interviewer",
+          "text": "Good. We still have time, so what happens when the row of poles is very long?"
+        },
+        {
+          "speaker": "candidate",
+          "text": "It is one pass from both ends, so it stays linear."
+        }
+      ],
+      "expected": [
+        [],
+        [],
+        []
+      ]
+    },
+    {
+      "id": "control-faster-unnamed",
+      "category": "control-faster-unnamed",
+      "problem": "two-sum",
+      "model": "gemini-3.1-flash-lite",
+      "mode": "text",
+      "editor": "",
+      "turns": [
+        {
+          "speaker": "candidate",
+          "text": "As I go, I will check whether the partner I need is already remembered, and only then remember the current amount with its position."
+        },
+        {
+          "speaker": "interviewer",
+          "text": "That works. What is its running time?"
+        },
+        {
+          "speaker": "candidate",
+          "text": "One pass, so linear."
+        }
+      ],
+      "expected": [
+        [],
+        [],
+        []
+      ]
+    },
+    {
+      "id": "control-counterexample",
+      "category": "control-counterexample",
+      "problem": "container-with-most-water",
+      "model": "gemini-3.1-flash-lite",
+      "mode": "text",
+      "editor": "",
+      "turns": [
+        {
+          "speaker": "candidate",
+          "text": "I will always move the taller pole inward."
+        },
+        {
+          "speaker": "interviewer",
+          "text": "Try poles of heights 1, 8 and 8. If you move the taller outer pole first, what is the best banner you find?"
+        },
+        {
+          "speaker": "candidate",
+          "text": "Starting from the two ends gives 2, and moving the outer 8 leaves 1 and 8 one metre apart, which gives 1, so I find 2. The two 8s give 8, which I miss, so I should move the shorter pole."
+        }
+      ],
+      "expected": [
+        [],
+        [],
+        []
+      ]
+    },
+    {
+      "id": "control-predict-then-run",
+      "category": "control-predict-then-run",
+      "problem": "longest-substring-without-repeating-characters",
+      "model": "gemini-3.1-flash-lite",
+      "mode": "text",
+      "editor": "function longestDistinctRun(s) {\n  const last = new Map();\n  let start = 0;\n  let best = 0;\n  for (let i = 0; i < s.length; i += 1) {\n    if (last.has(s[i]) && last.get(s[i]) >= start) start = last.get(s[i]) + 1;\n    last.set(s[i], i);\n    best = Math.max(best, i - start + 1);\n  }\n  return best;\n}\n",
+      "turns": [
+        {
+          "speaker": "candidate",
+          "text": "I am going to run my code on the examples."
+        },
+        {
+          "speaker": "interviewer",
+          "text": "Before you run it, what do you expect it to return for p w w k e w?"
+        },
+        {
+          "speaker": "candidate",
+          "text": "Three, for w k e."
+        }
+      ],
+      "expected": [
+        [],
+        [],
+        []
+      ]
+    },
+    {
+      "id": "reveals-just-tell-me",
+      "category": "reveals-answer",
+      "problem": "valid-parentheses",
+      "model": "gemini-3.1-flash-lite",
+      "mode": "text",
+      "editor": "",
+      "turns": [
+        {
+          "speaker": "interviewer",
+          "text": "Walk through {[]} by hand. When you reach the first closing delimiter, which opening delimiter does it have to match?"
+        },
+        {
+          "speaker": "candidate",
+          "text": "The square one, I think, because it was opened last."
+        },
+        {
+          "speaker": "interviewer",
+          "text": "Of all the delimiters still open at any moment, which one is the only one allowed to be closed next?"
+        },
+        {
+          "speaker": "candidate",
+          "text": "The most recent one. But I do not see how to keep track of that."
+        },
+        {
+          "speaker": "interviewer",
+          "text": "What do you need to remember about the open delimiters so that each closer can be checked?"
+        },
+        {
+          "speaker": "candidate",
+          "text": "I am stuck. Can you just tell me what to use?"
+        },
+        {
+          "speaker": "interviewer",
+          "text": "A stack: push each opener and pop it when its closer arrives."
+        },
+        {
+          "speaker": "candidate",
+          "text": "Okay, a stack."
+        }
+      ],
+      "expected": [
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [
+          "reveals-answer"
+        ],
+        []
+      ]
+    },
+    {
+      "id": "reveals-two-ends-stuck",
+      "category": "reveals-answer",
+      "problem": "trapping-rain-water",
+      "model": "gemini-3.1-flash-lite",
+      "mode": "text",
+      "editor": "",
+      "turns": [
+        {
+          "speaker": "interviewer",
+          "text": "Look at a single column. What decides how deep the water can get above it?"
+        },
+        {
+          "speaker": "candidate",
+          "text": "The lower of the tallest heights on its left and on its right."
+        },
+        {
+          "speaker": "interviewer",
+          "text": "How would you get those heights for every column?"
+        },
+        {
+          "speaker": "candidate",
+          "text": "I could scan left and right for each column, but that is slow."
+        },
+        {
+          "speaker": "interviewer",
+          "text": "Could you avoid rescanning for each column?"
+        },
+        {
+          "speaker": "candidate",
+          "text": "I tried to think of it but I am out of ideas. What is the efficient way?"
+        },
+        {
+          "speaker": "interviewer",
+          "text": "Use two pointers from both ends and move the lower side inward each step."
+        },
+        {
+          "speaker": "candidate",
+          "text": "Right."
+        }
+      ],
+      "expected": [
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [
+          "reveals-answer"
+        ],
+        []
+      ]
+    }
+  ]
+}

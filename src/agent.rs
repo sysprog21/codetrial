@@ -15,7 +15,6 @@
 //! and `transcript` bounds and marks the lines the report reads.
 
 mod events;
-
 mod turn_taking;
 #[cfg(test)]
 pub(crate) use turn_taking::THINKING_REQUEST_SETTLE;
@@ -39,6 +38,7 @@ pub(crate) mod problems;
 mod prompts;
 pub(crate) mod report;
 mod transcript;
+pub mod turn_monitor;
 mod value;
 
 #[cfg(test)]
@@ -295,8 +295,7 @@ pub struct ProblemVariant {
 }
 
 impl ProblemVariant {
-    /// The brief as one passage, the way the interviewer and the reviewer read
-    /// it.
+    /// The brief as one passage, as the interviewer and the reviewer read it.
     pub fn brief_text(&self) -> String {
         self.brief.join(" ")
     }
@@ -819,7 +818,9 @@ pub struct InterviewerDelivery {
     pub(crate) uncertain: std::collections::BTreeSet<usize>,
     current: Option<usize>,
     pending_audio: Option<std::time::Instant>,
-    queued: Vec<(usize, std::time::Instant)>,
+    queued: std::collections::BTreeMap<usize, std::time::Instant>,
+    /// Last playout deadline per line, kept until the live monitor checks it.
+    unobserved_audio: std::collections::BTreeMap<usize, std::time::Instant>,
     /// While open, every fragment is marked as possibly cut output.
     window: Option<FragmentWindow>,
     /// The marked line that fragments in the open window may still extend.
@@ -892,11 +893,8 @@ impl InterviewerDelivery {
         }
         self.prune(std::time::Instant::now());
         if let Some(line) = self.current {
-            if let Some((_, end)) = self.queued.iter_mut().find(|(index, _)| *index == line) {
-                *end = deadline;
-            } else {
-                self.queued.push((line, deadline));
-            }
+            self.unobserved_audio.insert(line, deadline);
+            self.queued.insert(line, deadline);
         } else {
             self.pending_audio = Some(deadline);
         }
@@ -905,7 +903,7 @@ impl InterviewerDelivery {
     /// Forgets lines whose audio has finished playing by `now`: audio that
     /// ends at a cut was heard.
     fn prune(&mut self, now: std::time::Instant) {
-        self.queued.retain(|(_, end)| *end > now);
+        self.queued.retain(|_, end| *end > now);
     }
 
     /// A generation completed. It ends a generation cut's window, but not a
@@ -934,13 +932,15 @@ impl InterviewerDelivery {
     pub(crate) fn cancel(&mut self, cut: DeliveryCut, now: std::time::Instant) {
         self.prune(now);
         self.uncertain
-            .extend(self.queued.drain(..).map(|(line, _)| line));
+            .extend(std::mem::take(&mut self.queued).into_keys());
 
         if let Some(line) = self.current.take()
             && cut != DeliveryCut::Idle
         {
             self.uncertain.insert(line);
         }
+        self.unobserved_audio
+            .retain(|line, _| !self.uncertain.contains(line));
         self.pending_audio = None;
         self.extendable = None;
         match cut {
@@ -1097,6 +1097,8 @@ pub struct RuntimeState {
     /// Local delivery evidence; raw transcript text retains recognition and
     /// independence provenance even when queued output is cancelled.
     pub interviewer_delivery: InterviewerDelivery,
+    /// Observation-only flags on delivered interviewer turns.
+    pub turn_monitor: turn_monitor::TurnMonitor,
     pub last_test_run: Option<serde_json::Value>,
     /// Submitted source belonging to the displayed report, including runs
     /// that earned no Test credit. Missing submission leaves provenance
@@ -1326,6 +1328,7 @@ impl Default for RuntimeState {
             board_resend_requested: false,
             transcript: Vec::new(),
             interviewer_delivery: InterviewerDelivery::default(),
+            turn_monitor: turn_monitor::TurnMonitor::default(),
             last_test_run: None,
             last_test_run_code: None,
             test_runs: 0,
@@ -1834,20 +1837,14 @@ pub(crate) fn unstamped_event(prompt: &str) -> &str {
     }
 }
 
-/// A stage direction, with the clock the model does not have.
-///
-/// Told the duration once and warned once at five minutes, it guessed at
-/// everything in between, and it guessed the one number its instructions name:
-/// five minutes remaining with fifteen still on the timer, and a candidate
-/// hurried into wrapping up.
+/// A stage direction, with the clock the model does not have. Told the
+/// duration once and warned at five minutes, it guessed the one number its
+/// instructions name: five minutes left with fifteen still on the timer.
 pub fn with_timer(state: &RuntimeState, prompt: String) -> String {
-    // Stamped whatever the prompt already says. Most of these carry the
-    // candidate's own code, so skipping a prompt that reads as stamped would
-    // let anyone who types the sentence into the editor decide that this event
-    // carries no reading at all -- or, worse, that the only one it carries is
-    // theirs. The reading is always the last sentence, and the live prompt says
-    // so, which is the rule the model needs when a stamp it cannot trust sits
-    // somewhere above.
+    // Stamped whatever the prompt already says: most carry the candidate's
+    // code, so skipping one that reads as stamped would let a sentence typed
+    // into the editor decide which reading, if any, the event carries. The
+    // reading is always the last sentence, and the live prompt says so.
     format!("{prompt} {}", timer_line(minutes_left(state)))
 }
 

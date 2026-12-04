@@ -1479,13 +1479,13 @@ async fn on_turn_complete(
         );
     }
 
-    // Gemini finishing its turn also means the candidate utterance it answered
-    // is over, so both sides close here.
+    // Gemini finishing means the utterance it answered is over: both close.
     close_turns(room, context);
 
     // Padding belongs to the ending generation. Clear its attribution only
     // after that final audio, including on a protected interruption.
     context.state.interviewer_delivery.complete();
+    crate::agent::turn_monitor::observe_and_log(context.state, &context.turns.open_lines());
     context
         .activity
         .settle_completed_turn(context.output_audio.is_playing());

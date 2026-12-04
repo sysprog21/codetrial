@@ -81,6 +81,7 @@ RUST_FILES = frozenset(
 RUST_READ_FILES = frozenset(
     (
         "docs/interview-contract-versions.md",
+        "docs/interviewer-quality.md",
         "docs/recording-contract.md",
         "docs/task-mode.md",
         "scripts/browser-check.cjs",

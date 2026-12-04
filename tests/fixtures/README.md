@@ -87,8 +87,21 @@ assertions pass through `record_framework_evidence` and `final_report`; never pa
 model-generated scores into this fixture. Run `cargo test --test agent
 framework_evaluation_scenarios` to review it locally.
 
+`interviewer-incidents/cases.json` is a hand-written corpus of interviewer
+incidents and controls, not producer output; `docs/interviewer-quality.md`
+says what it holds and how `cargo test --test interviewer_incidents` checks
+it. Write a new case in the bank's scenario wording, never from a learner's
+own note, and label only interviewer turns.
+
 `answer-checks.json` is hand-written too: one case per practice checker in
 `checkAnswer` (`web/lib.js`), with an answer it must accept and one it must
 reject, taken from the bank's own judges. `tests/browser/lib.test.js` runs
 it, and fails when `src/tasks/validation.rs` allows a checker it has no case
-for; a server-side checker port runs the same file.
+for; the server's port of the indexPair checker (tests/unit/agent/problems.rs)
+runs that checker's case.
+
+`played-run-labels.json` holds the turns the offline turn checkers flagged in
+four paid played-candidate runs (the Gemini text stand-in, two-sum), each
+labelled by hand as real, a misread, or one request in two clauses.
+`cargo test --test played_run_labels` keeps a real fault caught and lists each
+misread with why; a fixed checker deletes its rows from that list.

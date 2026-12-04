@@ -58,6 +58,16 @@ impl SpeakerTurns {
         self.candidate.is_open()
     }
 
+    /// The transcript lines either speaker's turn still writes to. A turn
+    /// that holds only an artifact keeps its line too, since its next words
+    /// replace that line.
+    pub(in crate::livekit) fn open_lines(&self) -> Vec<usize> {
+        [&self.interviewer, &self.candidate]
+            .iter()
+            .filter_map(|turn| turn.transcript_line())
+            .collect()
+    }
+
     /// The transcript line the interviewer's open turn began at.
     pub(in crate::livekit) fn interviewer_line(&self) -> Option<usize> {
         self.interviewer.transcript_line()

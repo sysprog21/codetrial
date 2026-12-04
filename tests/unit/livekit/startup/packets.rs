@@ -181,3 +181,37 @@ fn a_received_end_can_only_name_the_candidates_own_reasons() {
         "the server's own end keeps its reason"
     );
 }
+
+/// The end holds every interviewer turn to the turn rules twice: once the
+/// farewell has closed every turn, and again after a line that was still
+/// playing has played out, before the streams are dropped. The room loop's own
+/// turn-complete check never sees a turn the end closed, so without these a
+/// last line that broke a rule would leave no flag. The Skip path through the
+/// second check is driven in `startup_publication`; the farewell's own check
+/// and the order around it are read from the source, as the ending's other
+/// tests do.
+#[test]
+fn the_end_holds_the_last_turns_to_the_turn_rules() {
+    let source = include_str!("../../../../src/livekit/startup/packets.rs");
+    let ending = source
+        .split("async fn finish_interview(")
+        .nth(1)
+        .expect("finish_interview is still defined here")
+        .split("\n}\n")
+        .next()
+        .unwrap_or_default();
+    let observe = "crate::agent::turn_monitor::observe_and_log(context.state, &[]);";
+    let at = |needle: &str, from: usize| {
+        ending[from..]
+            .find(needle)
+            .map(|found| from + found)
+            .unwrap_or_else(|| panic!("{needle} after byte {from} of finish_interview"))
+    };
+    let closed = at("close_turns(room, context);", 0);
+    let first = at(observe, closed);
+    let second = at(observe, first + observe.len());
+    assert!(
+        second < at("context.streams.audio = None;", second),
+        "the second check precedes dropping the audio"
+    );
+}

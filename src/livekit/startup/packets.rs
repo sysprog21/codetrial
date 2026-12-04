@@ -579,6 +579,10 @@ async fn finish_interview(
         // panel from leaving it rendered as still-in-progress for the rest of
         // the page's life, and costs one publish.
         close_turns(room, context);
+
+        // Every turn is closed now, with or without a goodbye: what the monitor
+        // still holds and the candidate heard is settled here.
+        crate::agent::turn_monitor::observe_and_log(context.state, &[]);
         context.transcripts.flush(TRANSCRIPT_FLUSH_LIMIT).await;
     };
     let generation = async {
@@ -608,6 +612,10 @@ async fn finish_interview(
         () = report::wait_for_skip(&mut recovery_events, interview.candidate_identity) => None,
         done = generation => Some(done),
     };
+
+    // A line still playing when the farewell ended has played out by now,
+    // unless what is dropped next cuts it.
+    crate::agent::turn_monitor::observe_and_log(context.state, &[]);
     context.streams.audio = None;
     context.streams.video = None;
     context.media.drop_unsent_audio();
