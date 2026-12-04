@@ -954,6 +954,220 @@ class VariantValidationTests(unittest.TestCase):
         self.assertEqual(GEN.rust_str("a\rb\tc\x07"), '"a\\u{d}b\\u{9}c\\u{7}"')
 
 
+class ProbeAndComplexityTests(unittest.TestCase):
+    """The interviewer's private probes and reference complexity: optional,
+    validated, and never shipped to the candidate."""
+
+    problem = VariantValidationTests.problem
+    judge = VariantValidationTests.judge
+    probes = [
+        {
+            "id": "subproblem",
+            "criterion": "States what the answer for a smaller amount means.",
+        },
+        {"id": "order", "criterion": "Says why smaller amounts are filled in first."},
+    ]
+    complexity = {
+        "time": "O(n * a)",
+        "space": "O(n + a)",
+        "variables": {"n": "the number of token kinds", "a": "the amount"},
+    }
+
+    def variant(self, **changes):
+        return {
+            **VariantValidationTests.variant,
+            "probes": self.probes,
+            "referenceComplexity": self.complexity,
+            **changes,
+        }
+
+    def rejects(self, message, **changes):
+        with self.assertRaisesRegex(RuntimeError, message):
+            GEN.validated_variant(self.problem, self.judge, self.variant(**changes))
+
+    def test_probes_and_complexity_are_accepted_and_never_shipped(self):
+        posed = GEN.validated_variant(self.problem, self.judge, self.variant())
+        shipped = json.dumps([posed["problem"], posed["judge"], posed["examples"]])
+        for private in ("probes", "referenceComplexity", "subproblem", "O(n * a)"):
+            self.assertNotIn(private, shipped)
+
+    def test_both_fields_are_optional(self):
+        GEN.validated_variant(self.problem, self.judge, VariantValidationTests.variant)
+
+    def test_no_browser_file_changes_when_a_bank_problem_carries_them(self):
+        import problem_bank.emit as emit
+
+        real = emit.read_json
+
+        def annotated(path):
+            data = real(path)
+            if path == emit.VARIANT_SOURCE:
+                data["coin-change"] = {
+                    **data["coin-change"],
+                    "probes": [
+                        {"id": "sentinel-a", "criterion": "PRIVATE SENTINEL ONE."},
+                        {"id": "sentinel-b", "criterion": "PRIVATE SENTINEL TWO."},
+                    ],
+                    "referenceComplexity": {
+                        "time": "O(n * a)",
+                        "space": "O(a)",
+                        "variables": {"n": "PRIVATE KINDS", "a": "PRIVATE AMOUNT"},
+                    },
+                }
+            return data
+
+        browser = (emit.OUTPUT_DIR, emit.JUDGE_OUTPUT_DIR)
+
+        def shipped(files):
+            return {
+                path: text
+                for path, text in files.items()
+                if path == emit.PAGE_MAP_OUTPUT or path.parent in browser
+            }
+
+        plain = shipped(emit.generated())
+        with patch.object(emit, "read_json", annotated):
+            private = shipped(emit.generated())
+        self.assertTrue(plain)
+        self.assertEqual(private, plain)
+        self.assertNotIn("PRIVATE", "".join(private.values()))
+
+    def test_a_task_made_from_a_catalog_problem_leaves_them_behind(self):
+        variant = self.variant()
+        self.assertEqual(GEN.task_variant(variant), VariantValidationTests.variant)
+        from problem_bank import task_authoring
+
+        with patch.object(
+            task_authoring,
+            "_catalog",
+            return_value=(
+                {"coin-change": self.problem},
+                {"coin-change": self.judge},
+                {"coin-change": variant},
+            ),
+        ):
+            made = task_authoring.reference("coin-change")
+        self.assertEqual(made["variant"], VariantValidationTests.variant)
+
+    def test_two_to_four_probes_each_with_a_unique_id(self):
+        self.rejects("probes", probes=self.probes[:1])
+        five = [{"id": f"p{at}", "criterion": "States it."} for at in range(5)]
+        GEN.validated_variant(self.problem, self.judge, self.variant(probes=five[:4]))
+        self.rejects("probes", probes=five)
+        infinite = {"id": float("inf"), "criterion": "States it."}
+        self.rejects("probe id", probes=[infinite, self.probes[1]])
+        self.rejects(
+            "probe id", probes=[self.probes[0], {**self.probes[1], "id": "subproblem"}]
+        )
+        self.rejects("probes\\[0\\]", probes=[{"id": "x"}, self.probes[1]])
+        self.rejects(
+            "probe id", probes=[{**self.probes[0], "id": "Bad Id"}, self.probes[1]]
+        )
+        self.rejects(
+            "printable ASCII",
+            probes=[{**self.probes[0], "criterion": "Uses `dp`."}, self.probes[1]],
+        )
+
+    def test_an_explicit_null_is_refused_not_skipped(self):
+        self.rejects("probes", probes=None)
+        self.rejects("referenceComplexity", referenceComplexity=None)
+
+    def test_private_prose_names_no_published_identifier(self):
+        named = {"id": "a", "criterion": "States the invariant coinChange keeps."}
+        self.rejects("private prose names coinChange", probes=[named, self.probes[1]])
+        variables = {"n": "the length coinChange reads", "a": "the amount"}
+        self.rejects(
+            "private prose names coinChange",
+            referenceComplexity={**self.complexity, "variables": variables},
+        )
+        # The default probes and variables name nothing published.
+        GEN.validated_variant(self.problem, self.judge, self.variant())
+
+    def test_a_logarithm_over_two_variables_needs_both_declared(self):
+        log = {
+            "time": "O(k log n)",
+            "space": "O(1)",
+            "variables": {"k": "the number of lists", "n": "the total length"},
+        }
+        GEN.validated_variant(
+            self.problem, self.judge, self.variant(referenceComplexity=log)
+        )
+        for dropped in ("k", "n"):
+            with self.subTest(dropped=dropped):
+                kept = {
+                    name: text
+                    for name, text in log["variables"].items()
+                    if name != dropped
+                }
+                self.rejects(
+                    "undeclared", referenceComplexity={**log, "variables": kept}
+                )
+
+    def test_probe_prose_is_held_to_the_rules_other_prose_is(self):
+        # The interviewer reads it and may say it aloud, so it names no source
+        # and quotes no published example.
+        named = {"id": "a", "criterion": "Identifies Coin Change."}
+        self.rejects("names the source title", probes=[named, self.probes[1]])
+        quoting = {"n": "coins = [1,2,5], amount = 11", "a": "the amount"}
+        self.rejects(
+            "repeats a published example",
+            referenceComplexity={**self.complexity, "variables": quoting},
+        )
+
+    def test_the_complexity_is_a_closed_form_over_declared_variables(self):
+        for form in (
+            "O(1)",
+            "O(log n)",
+            "O(n)",
+            "O(n log n)",
+            "O(n^2)",
+            "O(n + a)",
+            "O(n * a)",
+            "O(2^n)",
+        ):
+            with self.subTest(form=form):
+                GEN.validated_variant(
+                    self.problem,
+                    self.judge,
+                    self.variant(referenceComplexity={**self.complexity, "time": form}),
+                )
+        self.rejects(
+            "complexity form", referenceComplexity={**self.complexity, "time": "O(n!)"}
+        )
+        self.rejects(
+            "complexity form", referenceComplexity={**self.complexity, "time": "linear"}
+        )
+        for twice in ("O(n * n)", "O(n + n)"):
+            with self.subTest(twice=twice):
+                self.rejects(
+                    "complexity form",
+                    referenceComplexity={**self.complexity, "time": twice},
+                )
+        self.rejects(
+            "undeclared", referenceComplexity={**self.complexity, "space": "O(m)"}
+        )
+        self.rejects(
+            "never used",
+            referenceComplexity={
+                **self.complexity,
+                "variables": {**self.complexity["variables"], "k": "unused"},
+            },
+        )
+        self.rejects("referenceComplexity", referenceComplexity={"time": "O(n)"})
+        self.rejects(
+            "variable",
+            referenceComplexity={
+                **self.complexity,
+                "variables": {"N": "upper", "a": "the amount"},
+            },
+        )
+        # Constant time and space need no variable at all.
+        constant = {"time": "O(1)", "space": "O(1)", "variables": {}}
+        GEN.validated_variant(
+            self.problem, self.judge, self.variant(referenceComplexity=constant)
+        )
+
+
 class RuleStepTests(unittest.TestCase):
     """The named steps of validated_variant, each on its own inputs."""
 

@@ -17,6 +17,7 @@ from .bank import (
     read_json,
     write_json,
 )
+from .rules import task_variant
 from .task_package import load_bank, validated_rules
 from .tasks import OPTIMIZED_LANGS, TASK_ID, default_sidecar
 
@@ -75,7 +76,7 @@ def reference(reference_id):
     return {
         "problem": deepcopy(problems[reference_id]),
         "judge": deepcopy(judges[reference_id]),
-        "variant": deepcopy(variants[reference_id]),
+        "variant": task_variant(deepcopy(variants[reference_id])),
         "sidecar": None,
     }
 

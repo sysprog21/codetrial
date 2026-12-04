@@ -12,7 +12,7 @@ import shutil
 from pathlib import Path
 
 from .bank import ROOT, read_json, validated_problem_data, write_json
-from .rules import validated_variant
+from .rules import task_variant, validated_variant
 from .task_structure import structural
 from .tasks import (
     DEFAULTS,
@@ -343,6 +343,18 @@ def validate_package(package):
     return entries, sidecars
 
 
+def catalog_variants(variants):
+    """A bank's variants as a package stores them: each without the fields only
+    the catalog carries. Anything that is no object of objects is left for
+    `validate_package` to refuse."""
+    if not isinstance(variants, dict):
+        return variants
+    return {
+        task_id: task_variant(variant) if isinstance(variant, dict) else variant
+        for task_id, variant in variants.items()
+    }
+
+
 def load_bank(directory, set_id, version):
     directory = Path(directory)
     if (directory / "defense.json").exists():
@@ -375,7 +387,9 @@ def load_bank(directory, set_id, version):
         ),
         "problems": read_json(directory / "problems.json"),
         "judges": read_json(directory / "judges.json"),
-        "variants": read_json(directory / "variants.json"),
+        # A local bank may be the catalog itself, whose variants carry fields
+        # a package's schema has no place for; a received package stays strict.
+        "variants": catalog_variants(read_json(directory / "variants.json")),
         "sidecars": read_json(directory / "task-mode.json")
         if (directory / "task-mode.json").exists()
         else {},

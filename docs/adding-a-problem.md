@@ -19,6 +19,35 @@ scenario, renamed entry point or class name, examples, clarifications,
 follow-ups, and hints. Class judges omit C because its harness supports only
 function exercises.
 
+A variant may also carry two private fields for the interviewer, which the
+generator validates and never ships to the browser:
+
+- `probes`: 2 to 4 points the candidate has to state before the approach
+  counts, each `{"id", "criterion"}` with a short lowercase id and a criterion
+  in spoken text. Write each criterion so that any sound approach, a slower
+  one included, can meet it: what the key and value hold, the invariant a loop
+  keeps, which operation sets the complexity, one edge input.
+- `referenceComplexity`: `{"time", "space", "variables"}` for the reference
+  solution only, never for brute force. Each of `time` and `space` is one of
+  `O(1)`, `O(log v)`, `O(v)`, `O(v log w)`, `O(v^2)`, `O(v + w)`, `O(v * w)`
+  and `O(2^v)`, over one-letter variables; `variables` maps each letter it
+  uses, and no other, to the quantity it measures (`{"n": "the number of
+  values"}`); `O(1)` for both declares none. A closed set, so a stated
+  complexity can be compared with it without reading prose. Describe the
+  approach the problem's `optimal` names, not whatever the reference solution
+  under `problem-bank/references/` happens to call. A bound over a derived
+  quantity takes a variable of its own: `O(log min(m, n))` is `O(log s)` with
+  `s` the length of the shorter input. Leave the field out when the approach
+  has no form in the set (`O(log^2 n)`, `O(n * n!)`, `O(m * n * 4^L)`).
+
+Their text is held to the rules the rest of the variant's prose is: no source
+title, no published example, and no published entry point or class name, since
+these fields are not renamed on their way to the interviewer. A field written
+as `null` is refused, not skipped. A task made from a catalog problem
+(`task-package.py new --from`) leaves both fields behind, since a task package
+has a schema of its own. No interview reads them yet; they are filled in ahead
+of the probe checks that will.
+
 An optional `sequel` names the problem the lobby offers next after a pass:
 the same technique exactly one level harder, so an Easy problem names a
 Medium one and a Medium problem a Hard one. The card generator writes it onto

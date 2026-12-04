@@ -56,6 +56,7 @@ from problem_bank.rules import (  # noqa: E402, F401 -- read by main, the tests 
     published_cases,
     quotes_example,
     rendered_examples,
+    task_variant,
     validated_guides,
     validated_variant,
     validated_variants,
