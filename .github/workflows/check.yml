@@ -234,7 +234,7 @@ jobs:
             timeout: 45
             # One apt transaction for both crates; all desktop dependencies
             # remain required even when a change only touches the server.
-            packages: libglib2.0-dev mold sqlite3 libwebkit2gtk-4.1-dev libxdo-dev libssl-dev librsvg2-dev
+            packages: libglib2.0-dev mold sqlite3 libwebkit2gtk-4.1-dev libxdo-dev libssl-dev librsvg2-dev bubblewrap
           - lane: portable
             timeout: 20
             packages: shellcheck shfmt
@@ -834,7 +834,7 @@ jobs:
       - name: Set up the Rust build
         uses: ./.github/actions/rust-build-env
         with:
-          packages: libglib2.0-dev mold sqlite3
+          packages: libglib2.0-dev mold sqlite3 bubblewrap
 
       # Needed even though no browser runs here: a Rust test serves the
       # fetched MediaPipe binaries and asserts their content types, and

@@ -3,6 +3,7 @@
 //! when it outlives its limit. Not a sandbox: the commands are the checkout's
 //! own build tools, run with the student's permissions.
 
+use crate::child::{find_on, kill_group, wait_until};
 use std::io::Read;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -110,8 +111,12 @@ pub fn run(
         let _sent = sender.send(());
     });
     let ended = wait_bounded(&mut child, started + limit);
-    // Whatever it left running, a daemon or a test runner's fork, goes too.
-    kill_group(&mut child);
+
+    // Whatever it left running, a daemon or a test runner's fork, goes too,
+    // unless its status could not be read: its id may then be another's.
+    if !matches!(ended, Ended::NotStarted(_)) {
+        kill_group(&mut child);
+    }
     let _ended = receiver.recv_timeout(Duration::from_secs(1));
     let bytes: Vec<u8> = tail
         .lock()
@@ -133,43 +138,15 @@ fn resolve(program: &str, dir: &Path) -> Option<std::path::PathBuf> {
         let path = dir.join(named);
         return path.is_file().then_some(path);
     }
-    std::env::split_paths(&std::env::var_os("PATH")?)
-        .map(|dir| dir.join(program))
-        .find(|candidate| candidate.is_file())
+    find_on(program, &std::env::var_os("PATH")?)
 }
 
 fn wait_bounded(child: &mut Child, deadline: Instant) -> Ended {
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return status.code().map_or(Ended::Killed, Ended::Exited),
-            Ok(None) if Instant::now() >= deadline => {
-                kill_group(child);
-                let _reaped = child.wait();
-                return Ended::Timeout;
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-            Err(error) => {
-                kill_group(child);
-                return Ended::NotStarted(format!("lost the process: {error}"));
-            }
-        }
+    match wait_until(child, deadline) {
+        Ok(Some(status)) => status.code().map_or(Ended::Killed, Ended::Exited),
+        Ok(None) => Ended::Timeout,
+        Err(error) => Ended::NotStarted(format!("lost the process: {error}")),
     }
-}
-
-/// Kill the child's process group, where there are groups: its id is the
-/// child's pid, since it was started as the leader of its own group. One
-/// function for every platform, so a test of it covers them all.
-fn kill_group(child: &mut Child) {
-    #[cfg(unix)]
-    {
-        let group = format!("-{}", child.id());
-        let _status = Command::new("kill")
-            .args(["-KILL", "--", &group])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-    let _killed = child.kill();
 }
 
 /// Reads `output` to its end into `tail`, keeping its last `TAIL_BYTES`;
