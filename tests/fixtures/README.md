@@ -86,3 +86,9 @@ reaction assertions would fail for the wrong interviewer behavior and its eviden
 assertions pass through `record_framework_evidence` and `final_report`; never paste
 model-generated scores into this fixture. Run `cargo test --test agent
 framework_evaluation_scenarios` to review it locally.
+
+`answer-checks.json` is hand-written too: one case per practice checker in
+`checkAnswer` (`web/lib.js`), with an answer it must accept and one it must
+reject, taken from the bank's own judges. `tests/browser/lib.test.js` runs
+it, and fails when `src/tasks/validation.rs` allows a checker it has no case
+for; a server-side checker port runs the same file.

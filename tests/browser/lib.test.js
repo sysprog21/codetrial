@@ -3998,3 +3998,34 @@ test("a repeated clear of another owner leaves the notice and its clock alone", 
   assert.deepEqual(shown(), ["notice", "avatar off"]);
   assert.deepEqual([...timers.keys()], [id], "the same clock, not a new one");
 });
+
+test("every practice checker accepts a correct answer and rejects a wrong one", () => {
+  const { checks } = JSON.parse(
+    readFileSync(
+      new URL("../fixtures/answer-checks.json", import.meta.url),
+      "utf8",
+    ),
+  );
+  // The checkers a judge may name are the ones the server's validator lets
+  // through; a new one there has to bring its case here.
+  const validation = readFileSync(
+    new URL("../../src/tasks/validation.rs", import.meta.url),
+    "utf8",
+  );
+  const allowed = validation
+    .slice(validation.indexOf("Some(", validation.indexOf('judge["checker"]')))
+    .split("unsupported practice checker")[0]
+    .match(/"([\w-]+)"/g)
+    .map((quoted) => quoted.slice(1, -1));
+  assert.deepEqual(
+    checks.map((check) => check.checker).sort(),
+    [...allowed].sort(),
+  );
+  for (const check of checks) {
+    const spec = check.checker === "exact" ? {} : { checker: check.checker };
+    const row = { input: check.input, expected: check.expected };
+    assert.equal(checkAnswer(spec, row, check.expected), true, check.checker);
+    assert.equal(checkAnswer(spec, row, check.accept), true, check.checker);
+    assert.equal(checkAnswer(spec, row, check.reject), false, check.checker);
+  }
+});
