@@ -15,6 +15,7 @@ import sys
 from collections import Counter
 
 MARKER = "codetrial latency "
+FLOOR_MARKER = "codetrial floor "
 VERSION = 2
 ORIGINS = {
     "last_voiced_pcm",
@@ -360,6 +361,301 @@ def pressure_report(records):
         "read_idle_ends": sum(r["reader_end"] == "read_idle" for r in rows),
         "rows": rows,
     }
+
+
+# The outcomes each kind of floor record can end in (docs/turn-timing.md).
+FLOOR_OUTCOMES = {
+    "pause": {"respond", "continue", "unresolved"},
+    "overlap": {"continued", "interrupted", "unresolved"},
+}
+# Each suspect flag and the Full-Duplex-Bench measure it approximates. The
+# flags are uncalibrated local guesses from handler clocks, not that
+# benchmark's audio-level measurements, so a count here is never its score.
+FLOOR_MEASURES = {
+    "cut_off": "approximates Full-Duplex-Bench pause handling: a takeover "
+    "during a pause",
+    "false_stop": "no Full-Duplex-Bench equivalent: it scores the backchannels "
+    "a listening model makes, not an agent stopping for one",
+    "missed_barge_in": "approximates Full-Duplex-Bench user interruption: no "
+    "takeover when interrupted",
+}
+
+
+# The fields `Record::log_line` writes, in order, before the clock suffix.
+FLOOR_FIELDS = (
+    "room",
+    "session",
+    "socket",
+    "seq",
+    "kind",
+    "outcome",
+    "at",
+    "gap_ms",
+    "overlap_ms",
+    "playout_ahead_ms",
+    "suspect",
+)
+# The suffix the session appends: interview clocks and the process id. Older
+# logs end before it.
+FLOOR_SUFFIX = (
+    "opened_ms",
+    "resolved_ms",
+    "activity_end_ms",
+    "emitted_ms",
+    "emitted_unix_ms",
+    "start_unix_ms",
+    "clock_uncertainty_ms",
+    "pid",
+)
+# The only kind and outcome each suspect flag can come from.
+FLOOR_SUSPECT_SOURCES = {
+    "cut_off": ("pause", "respond"),
+    "false_stop": ("overlap", "interrupted"),
+    "missed_barge_in": ("overlap", "continued"),
+}
+# The recorder's note, as `DiagnosticCapture` writes it: the whole message.
+FLOOR_INCOMPLETE = re.compile(
+    r"(?:^|: )codetrial capture_incomplete family=floor reason=[a-z][a-z0-9-]{0,63}\s*$"
+)
+
+
+def floor_number(fields, name):
+    """A floor field that is a whole number or `unknown`, as a number or None."""
+    value = fields[name]
+    if value == "unknown":
+        return None
+    # Bounded before conversion, and in the producer's own spelling: no
+    # leading zero, which replay refuses too.
+    if len(value) > 20 or (len(value) > 1 and value.startswith("0")):
+        raise Rejected(f"floor {name}")
+    try:
+        return whole_number(value)
+    except Rejected as error:
+        raise Rejected(f"floor {name}") from error
+
+
+def parse_floor(line):
+    """The floor record on this line, None for any other line, or Rejected.
+
+    A line that names the latency marker first belongs to that parser. Every
+    field the producer writes is required, a field named twice is refused, and
+    a suspect flag must come from the one kind and outcome that can raise it.
+    """
+    at = line.find(FLOOR_MARKER)
+    if at < 0 or -1 < line.find(MARKER) < at:
+        return None
+    fields = {}
+    for token in line[at + len(FLOOR_MARKER) :].split():
+        name, equals, value = token.partition("=")
+        if not equals or not name or not value or name in fields:
+            raise Rejected("floor field")
+        fields[name] = value
+    names = fields.keys()
+    if names - {*FLOOR_FIELDS, *FLOOR_SUFFIX} or not names >= set(FLOOR_FIELDS):
+        raise Rejected("floor field")
+    clocked = names >= set(FLOOR_SUFFIX)
+    if not clocked and names & set(FLOOR_SUFFIX):
+        raise Rejected("floor clock suffix")
+    suffix = FLOOR_SUFFIX if clocked else ()
+    record = {name: fields[name] for name in ("room", "kind", "outcome", "at")}
+    for name in ("session", "socket", "seq"):
+        record[name] = floor_number(fields, name)
+        if record[name] is None:
+            raise Rejected(f"floor {name}")
+    for name in ("gap_ms", "overlap_ms", "playout_ahead_ms", *suffix):
+        record[name] = floor_number(fields, name)
+    # The suffix always carries the producer's process id; only a log older
+    # than the suffix has none.
+    if suffix and record["pid"] is None:
+        raise Rejected("floor pid")
+    record.setdefault("pid", None)
+    if record["outcome"] not in FLOOR_OUTCOMES.get(record["kind"], ()):
+        raise Rejected("floor outcome")
+    suspect = fields["suspect"]
+    if suspect != "unknown" and FLOOR_SUSPECT_SOURCES.get(suspect) != (
+        record["kind"],
+        record["outcome"],
+    ):
+        raise Rejected("floor suspect")
+    record["suspect"] = suspect
+    if suffix:
+        check_floor_clock(record)
+    return record
+
+
+def check_floor_clock(record):
+    """The bounds replay holds a clocked floor record to: an unresolved
+    record has no resolution and a resolved one has, and no event is before
+    the record opened or after it was emitted."""
+    opened, resolved = record["opened_ms"], record["resolved_ms"]
+    if (record["outcome"] == "unresolved") != (resolved is None):
+        raise Rejected("floor clock")
+    events = (resolved, record["activity_end_ms"])
+    if opened is not None and any(at is not None and at < opened for at in events):
+        raise Rejected("floor clock")
+    emitted = record["emitted_ms"]
+    if emitted is not None and any(
+        at is not None and at > emitted for at in (opened, *events)
+    ):
+        raise Rejected("floor clock")
+
+
+def floor_report(records, reply_sessions, damage):
+    """Floor records counted per session, and the reply sessions without any.
+
+    A record is identified by process, room, session and sequence number, so a
+    line logged twice counts once and a socket replacement does not split a
+    session. Copies that differ in any field are a conflict, and that record
+    counts in no total whichever copy came first. A record from a log older
+    than the process id covers the replies of its room and session when they
+    come from one process. `damage` holds what the reading lost: the
+    recorder's notes that it lost floor lines (`incomplete`), rejected floor
+    lines by reason, and whether the last line was a cut floor line.
+
+    Only a log with floor evidence can say a session was not captured: the
+    browser check writes floor and latency lines to separate files, and a
+    latency file alone says nothing about the floor. A session that sent
+    replies but logged no floor record, in a log that has some, was not
+    captured, which is not zero suspects.
+    """
+    copies = {}
+    duplicates = 0
+    for record in records:
+        identity = (record["pid"], record["room"], record["session"], record["seq"])
+        seen = copies.setdefault(identity, [])
+        if record in seen:
+            duplicates += 1
+        else:
+            seen.append(record)
+    sessions = {}
+    for identity in sorted(copies, key=order):
+        kept = copies[identity]
+        pid, room, session, _ = identity
+        row = sessions.setdefault(
+            (pid, room, session),
+            {
+                "pid": pid,
+                "room": room,
+                "session": session,
+                "records": 0,
+                "conflicts": 0,
+                "outcomes": Counter(),
+                "suspects": dict.fromkeys(FLOOR_MEASURES, 0),
+            },
+        )
+        if len(kept) > 1:
+            row["conflicts"] += 1
+            continue
+        (record,) = kept
+        row["records"] += 1
+        outcome = f"{record['kind']}/{record['outcome']}"
+        row["outcomes"][outcome] += 1
+        if record["suspect"] in FLOOR_MEASURES:
+            row["suspects"][record["suspect"]] += 1
+    for row in sessions.values():
+        if not row["records"]:
+            row["suspects"] = dict.fromkeys(FLOOR_MEASURES)
+    legacy = {(room, session) for pid, room, session in sessions if pid is None}
+    processes = Counter(scope[1:] for scope in reply_sessions)
+    missing = [
+        scope
+        for scope in reply_sessions
+        if scope not in sessions
+        and not (scope[1:] in legacy and processes[scope[1:]] == 1)
+    ]
+    evidence = bool(copies) or any(damage.values())
+    return {
+        "observed": any(row["records"] for row in sessions.values()),
+        "sessions": list(sessions.values()),
+        "not_captured": [
+            {"pid": pid, "room": room, "session": session}
+            for pid, room, session in sorted(missing, key=order)
+        ]
+        if evidence
+        else [],
+        "duplicates": duplicates,
+        "conflicts": sum(len(kept) > 1 for kept in copies.values()),
+        **damage,
+    }
+
+
+def order(identity):
+    """Sort key for a floor identity: room, then numbers as numbers, with an
+    unknown process first."""
+    pid, room, *numbers = identity
+    return (room, *numbers, pid is not None, pid or 0)
+
+
+def floor_present(floor):
+    """Whether a report has anything to say about the floor: a record, a
+    session without one, or anything the reading lost."""
+    return bool(floor["sessions"] or floor["not_captured"] or floor_damaged(floor))
+
+
+def floor_damaged(floor):
+    """Whether floor evidence was lost or disputed, so its totals are partial."""
+    return bool(
+        floor["incomplete"]
+        or floor["rejected"]
+        or floor["truncated"]
+        or floor["conflicts"]
+    )
+
+
+def floor_summary(floor):
+    """key=value lines for the floor; a total nothing observed is `unknown`."""
+    if not floor_present(floor):
+        return []
+    lines = [
+        f"floor_sessions={len(floor['sessions'])}",
+        f"floor_not_captured={len(floor['not_captured'])}",
+    ]
+    if floor["incomplete"]:
+        lines.append(f"floor_capture_incomplete={floor['incomplete']}")
+    if floor["conflicts"]:
+        lines.append(f"floor_conflicts={floor['conflicts']}")
+    if floor["rejected"]:
+        lines.append(f"floor_rejected={sum(floor['rejected'].values())}")
+    if floor["truncated"]:
+        lines.append("floor_truncated=true")
+    observed = [row for row in floor["sessions"] if row["records"]]
+    for name in FLOOR_MEASURES:
+        total = (
+            sum(row["suspects"][name] for row in observed) if observed else "unknown"
+        )
+        lines.append(f"floor_{name}={total}")
+    return lines
+
+
+def render_floor(floor):
+    """The floor section of the text report."""
+    lines = ["\nFloor observations per session (uncalibrated handler-clock guesses):"]
+    for row in floor["sessions"]:
+        pid = "unknown" if row["pid"] is None else row["pid"]
+        lines.append(
+            f"  {row['room']}/s{row['session']} pid={pid} "
+            f"records={row['records']} conflicts={row['conflicts']}"
+        )
+        outcomes = " ".join(f"{k}={v}" for k, v in sorted(row["outcomes"].items()))
+        if outcomes:
+            lines.append(f"    {outcomes}")
+        for name, count in row["suspects"].items():
+            value = count if count is not None else "unknown"
+            lines.append(f"    {name}={value}  ({FLOOR_MEASURES[name]})")
+    for gap in floor["not_captured"]:
+        lines.append(f"  {gap['room']}/s{gap['session']} pid={gap['pid']} not captured")
+    if floor_damaged(floor):
+        lines.append(
+            f"  partial: lost={floor['incomplete']} "
+            f"rejected={sum(floor['rejected'].values())} "
+            f"truncated={str(floor['truncated']).lower()} "
+            f"conflicts={floor['conflicts']}; counts are what was observed"
+        )
+    if floor["duplicates"] or floor["conflicts"]:
+        lines.append(
+            f"  duplicates={floor['duplicates']} conflicts={floor['conflicts']}"
+        )
+    return "\n".join(lines)
 
 
 def offset(record):
@@ -1245,24 +1541,27 @@ def scope_of(fields):
     return (fields["pid"], fields["room"], fields["session"])
 
 
-def ends_inside_marker(line):
-    """Whether a cut last line stopped partway through a record's own prefix,
-    which no parser sees as a record."""
+def truncated_marker(line):
+    """Return the record marker cut short on the last line, if identifiable."""
     text = line.rstrip("\r\n")
-    prefixes = [MARKER, *(f"{kind}: " for kind in LIFECYCLE_FIELDS)]
+    prefixes = [MARKER, FLOOR_MARKER, *(f"{kind}: " for kind in LIFECYCLE_FIELDS)]
     # Past the first word, so a plain line that merely ends in "replacement"
     # is not taken for a cut one.
-    return any(
-        text.endswith(prefix[:k])
-        for prefix in prefixes
-        for k in range(prefix.index(" ") + 2, len(prefix))
-    )
+    for prefix in prefixes:
+        for k in range(prefix.index(" ") + 2, len(prefix)):
+            if text.endswith(prefix[:k]):
+                return prefix
+    return None
 
 
 def analyze(lines, slow_ms=1500, stall_ms=5000, tail_open=False):
     turns = {}
     rejected = Counter()
     pressure = []
+    floor = []
+    floor_incomplete = 0
+    floor_rejected = Counter()
+    floor_truncated = False
     records = []
     seen = set()
     duplicates = 0
@@ -1290,6 +1589,25 @@ def analyze(lines, slow_ms=1500, stall_ms=5000, tail_open=False):
         # trusted. A cut JSON record fails to parse on its own.
         open_tail = tail_open and position == len(lines) - 1
         try:
+            if FLOOR_INCOMPLETE.search(line):
+                floor_incomplete += 1
+                continue
+            # Floor lines are their own family: a bad one is a floor rejection,
+            # never a rejected latency record.
+            try:
+                observation = parse_floor(line)
+            except Rejected as error:
+                if open_tail:
+                    floor_truncated = truncated_final = True
+                else:
+                    floor_rejected[str(error)] += 1
+                continue
+            if observation is not None:
+                if open_tail:
+                    floor_truncated = truncated_final = True
+                else:
+                    floor.append(observation)
+                continue
             summary = parse_pressure(line)
             if summary is not None:
                 pressure.append(summary)
@@ -1302,8 +1620,10 @@ def analyze(lines, slow_ms=1500, stall_ms=5000, tail_open=False):
                     continue
                 if lifecycle is not None:
                     note_lifecycle(state, *lifecycle)
-                elif open_tail and ends_inside_marker(line):
-                    truncated_final = True
+                elif open_tail:
+                    marker = truncated_marker(line)
+                    truncated_final = marker is not None
+                    floor_truncated = marker == FLOOR_MARKER
                 continue
         except Rejected as error:
             rejected[str(error)] += 1
@@ -1483,6 +1803,16 @@ def analyze(lines, slow_ms=1500, stall_ms=5000, tail_open=False):
             "of": len(with_end),
         },
         "turns": rows,
+        "reviews": review_counts(lines[:-1] if tail_open else lines),
+        "floor": floor_report(
+            floor,
+            {(row["pid"], row["room"], row["session"]) for row in rows},
+            {
+                "incomplete": floor_incomplete,
+                "rejected": dict(floor_rejected),
+                "truncated": floor_truncated,
+            },
+        ),
         "obligations": obligation_report(rows),
         "socket_pressure": pressure_report(pressure),
         "rejected_records": sum(rejected.values()),
@@ -1753,6 +2083,152 @@ PAIRED_CAVEAT = (
 )
 
 
+REVIEW_OPPORTUNITY = re.compile(
+    r"review_opportunity: at=\S+ revision=\d+ clock=(both|candidate) "
+    r"settle_s=(\d+) room=(\S+)"
+)
+REVIEW_SENT = re.compile(r"prompt: at=\S+ .*\bkind=review\b.* room=(\S+)")
+# The review-timing comparison's floor and budget, as the owner set them on
+# 2026-11-29: enough matched sessions and chances to read, and replies no
+# slower than the baseline by more than the budget, and fast in absolute terms.
+REVIEW_MIN_PAIRS = 10
+REVIEW_MIN_ELIGIBLE = 30
+REVIEW_BUDGET_MS = 300
+REVIEW_CEILING_MS = 1500
+
+
+def review_counts(lines):
+    """Proactive-review chances and reviews sent, with the settings seen.
+
+    A chance is a `review_opportunity:` line, one per revision a review could
+    cover; a review sent is a `prompt: ... kind=review` line, which only the
+    editor watcher's own reviews log. A chance in a room with no review line
+    is eligible but not sent.
+    """
+    eligible = Counter()
+    sent = Counter()
+    settings = set()
+    for line in lines:
+        if found := REVIEW_OPPORTUNITY.search(line):
+            eligible[found.group(3)] += 1
+            settings.add(f"{found.group(1)}/{found.group(2)}s")
+        elif found := REVIEW_SENT.search(line):
+            sent[found.group(1)] += 1
+    return {
+        "eligible": sum(eligible.values()),
+        "sent": sum(sent.values()),
+        "settings": sorted(settings),
+    }
+
+
+def review_verdict(metric, before, after):
+    """Pass, fail or insufficient for a review-timing comparison.
+
+    Insufficient below `REVIEW_MIN_PAIRS` usable session pairs or
+    `REVIEW_MIN_ELIGIBLE` chances in either arm; otherwise pass only when the
+    later arm's pooled p95 is within `REVIEW_BUDGET_MS` of the earlier one's
+    and under `REVIEW_CEILING_MS`.
+    """
+    after_p95 = metric["pooled_after_p95_ms"]
+    shift = metric["pooled_p95_shift_ms"]
+    if (
+        metric["pairs"]["usable"] < REVIEW_MIN_PAIRS
+        or min(before["eligible"], after["eligible"]) < REVIEW_MIN_ELIGIBLE
+        or after_p95 is None
+        or shift is None
+    ):
+        return "insufficient"
+    if shift <= REVIEW_BUDGET_MS and after_p95 < REVIEW_CEILING_MS:
+        return "pass"
+    return "fail"
+
+
+def endpoint_labels(labels):
+    """Index a hand-labelled pause once, with its file position on an error."""
+    if not isinstance(labels, list):
+        raise ValueError("expected a pauses array")
+    indexed = {}
+    for index, label in enumerate(labels):
+        where = f"pauses[{index}]"
+        if not isinstance(label, dict):
+            raise ValueError(f"{where}: expected a pause record")
+        room = label.get("room")
+        session = label.get("session")
+        seq = label.get("seq")
+        if not isinstance(room, str) or not room:
+            raise ValueError(f"{where}: expected a room name")
+        if any(type(n) is not int or n < 0 for n in (session, seq)):
+            raise ValueError(f"{where}: expected nonnegative integer session and seq")
+        pause = label.get("pause")
+        if pause not in ("internal", "end"):
+            raise ValueError(f"{where}: expected internal or end, got {pause!r}")
+        key = (room, session, seq)
+        if key in indexed:
+            raise ValueError(f"{where}: duplicate pause key {key!r}")
+        indexed[key] = pause
+    return indexed
+
+
+def endpoint_score(lines, labels):
+    """How one endpoint detector's pause decisions read against hand labels.
+
+    `labels` lists the pauses a person labelled on the same session, each
+    `{"room", "session", "seq", "pause": "end" | "internal"}`, keyed to the
+    floor record of that pause. An `internal` pause the interviewer answered is
+    a premature end, an `end` the candidate was left to speak past is a miss,
+    and the delay of an `end` answered is its `gap_ms`. A label with no
+    resolved record of its own, or with differing copies of one, is unknown,
+    counted apart, never as either; a last line cut before its newline is not
+    read, as `analyze` does not read one.
+    Floor records are observations, not ground truth: the label is.
+    """
+    indexed = endpoint_labels(labels)
+    records = {}
+    for line in lines:
+        # A line with no newline can only be the last, and may be cut
+        # anywhere and still parse; reading it as it streams needs no list.
+        if not line.endswith("\n"):
+            continue
+        try:
+            record = parse_floor(line)
+        except Rejected:
+            continue
+        if record:
+            key = (record["room"], record["session"], record["seq"])
+            if key in indexed and records.setdefault(key, record) != record:
+                records[key] = None
+    counts = Counter()
+    delays = []
+    for key, pause in indexed.items():
+        record = records.get(key)
+        if (
+            record is None
+            or record["kind"] != "pause"
+            or record["outcome"] == "unresolved"
+        ):
+            counts["unknown"] += 1
+        elif pause == "internal":
+            counts["internal"] += 1
+            counts["premature"] += record["outcome"] == "respond"
+        else:
+            counts["end"] += 1
+            if record["outcome"] == "continue":
+                counts["missed"] += 1
+            elif record["gap_ms"] is not None:
+                delays.append(record["gap_ms"])
+    delays.sort()
+    return {
+        "labelled": len(labels),
+        "unknown": counts["unknown"],
+        "internal": counts["internal"],
+        "premature": counts["premature"],
+        "end": counts["end"],
+        "missed": counts["missed"],
+        "delay_p50_ms": percentile(delays, 0.5) if delays else None,
+        "delay_p95_ms": percentile(delays, 0.95) if delays else None,
+    }
+
+
 def paired_samples(report):
     """Per metric, per (room, session): valid values and failed/missing counts.
 
@@ -1853,6 +2329,7 @@ def paired_metric(before_cells, after_cells):
         },
         "sessions": sessions,
         "median_session_delta_ms": median(deltas) if deltas else None,
+        "pooled_after_p95_ms": None,
         "pooled_p95_shift_ms": None,
         "interval": None,
     }
@@ -1860,8 +2337,9 @@ def paired_metric(before_cells, after_cells):
     if pairs:
         before = sorted(v for pair in pairs for v in pair[0])
         after = sorted(v for pair in pairs for v in pair[1])
+        entry["pooled_after_p95_ms"] = percentile(after, 0.95)
         entry["pooled_p95_shift_ms"] = round(
-            percentile(after, 0.95) - percentile(before, 0.95), 1
+            entry["pooled_after_p95_ms"] - percentile(before, 0.95), 1
         )
     if len(pairs) >= 2:
         entry["interval"] = {
@@ -1875,6 +2353,9 @@ def paired_metric(before_cells, after_cells):
 
 def paired_report(before, after):
     cells = paired_samples(before), paired_samples(after)
+    metrics = {
+        name: paired_metric(cells[0][name], cells[1][name]) for name in PAIRED_METRICS
+    }
     return {
         "verdict": PAIRED_VERDICT,
         "caveat": PAIRED_CAVEAT,
@@ -1885,10 +2366,22 @@ def paired_report(before, after):
             "a percentile bootstrap is biased for a p95 over few samples",
             "server-side origin to capture; not browser-perceived end to end",
         ],
-        "metrics": {
-            name: paired_metric(cells[0][name], cells[1][name])
-            for name in PAIRED_METRICS
-        },
+        "metrics": metrics,
+    } | review_section(before, after, metrics["beyond_window_ms"])
+
+
+def review_section(before, after, metric):
+    """The review-timing section, when either log has proactive-review lines."""
+    arms = before.get("reviews"), after.get("reviews")
+    if not any(arm and (arm["eligible"] or arm["sent"]) for arm in arms):
+        return {}
+    return {
+        "reviews": {
+            "before": arms[0],
+            "after": arms[1],
+            "metric": "beyond_window_ms",
+            "verdict": review_verdict(metric, arms[0], arms[1]),
+        }
     }
 
 
@@ -1927,6 +2420,19 @@ def render_paired(report):
         if entry["median_session_delta_ms"] is not None:
             lines.append(
                 f"  median of per-session deltas {entry['median_session_delta_ms']:+}"
+            )
+    if reviews := report.get("reviews"):
+        lines.append(
+            f"\nproactive reviews ({reviews['metric']}): verdict={reviews['verdict']}"
+        )
+        metric = report["metrics"][reviews["metric"]]
+        if metric["pooled_after_p95_ms"] is not None:
+            lines.append(f"  paired after p95={metric['pooled_after_p95_ms']} ms")
+        for side in ("before", "after"):
+            arm = reviews[side]
+            lines.append(
+                f"  {side:<6} eligible={arm['eligible']} sent={arm['sent']} "
+                f"settings={','.join(arm['settings']) or 'none'}"
             )
     lines.append("\nLimitations:")
     lines.extend(f"  {text}" for text in report["limitations"])
@@ -2122,6 +2628,8 @@ def render(report):
                     )
                 )
             lines.append(f"    +{'?' if at is None else at} {event['stage']}{detail}")
+    if floor_present(report["floor"]):
+        lines.append(render_floor(report["floor"]))
     lines.append("")
     lines.extend(summary_lines(report))
     return "\n".join(lines)
@@ -2148,6 +2656,7 @@ def summary_lines(report):
     ]
     for name, count in sorted(report["outcomes"].items()):
         out.append(f"outcome_{name}={count}")
+    out.extend(floor_summary(report["floor"]))
     obligations = report["obligations"]
     if obligations["count"]:
         out.append(f"obligations={obligations['count']}")
@@ -2356,20 +2865,63 @@ def main():
         "must carry the lifecycle ids",
     )
     parser.add_argument(
+        "--floor",
+        action="store_true",
+        help="report only the floor observations per session; fails when the "
+        "log has none",
+    )
+    parser.add_argument(
+        "--endpoints",
+        metavar="LABELS",
+        help="score the log's pause decisions against hand labels (JSON: "
+        '{"pauses": [{"room", "session", "seq", "pause": "end"|"internal"}]})',
+    )
+    parser.add_argument(
         "--strict",
         action="store_true",
         help="also fail on rejected records or when no input-to-capture reply was measured",
     )
     args = parser.parse_args()
-    if args.paired and args.compare:
-        parser.error("--paired and --compare are separate reports")
+    if args.floor and (args.paired or args.compare):
+        parser.error("--floor is a report of its own")
+    if args.endpoints and (args.floor or args.paired or args.compare):
+        parser.error("--endpoints is a report of its own")
     if args.control_adapter is not None and not args.compare:
         parser.error("--control-adapter needs --compare")
+    if args.endpoints:
+        try:
+            with open(args.endpoints, encoding="utf-8") as stream:
+                document = json.load(stream)
+            labels = document.get("pauses") if isinstance(document, dict) else None
+            source = (
+                open(args.log, encoding="utf-8", errors="replace")
+                if args.log
+                else sys.stdin
+            )
+            with source:
+                score = endpoint_score(source, labels)
+        except ValueError as error:
+            parser.error(f"{args.endpoints}: {error}")
+        print(json.dumps(score, indent=2))
+        return 0
+    if args.paired and args.compare:
+        parser.error("--paired and --compare are separate reports")
     if args.log:
         with open(args.log, encoding="utf-8", errors="replace") as stream:
             report = analyze_stream(stream, args)
     else:
         report = analyze_stream(sys.stdin, args)
+    if args.floor:
+        floor = report["floor"]
+        if args.json:
+            print(json.dumps(floor, indent=2))
+        elif args.summary:
+            print("\n".join(floor_summary(floor)))
+        else:
+            print(render_floor(floor).lstrip("\n"))
+        if not floor["observed"]:
+            return 1
+        return int(args.strict and floor_damaged(floor))
     if args.paired:
         with open(args.paired, encoding="utf-8", errors="replace") as stream:
             before = analyze_stream(stream, args)

@@ -1,0 +1,11 @@
+{
+  "about": "Synthetic hand labels for the endpoint scorer in scripts/analyze-latency.py: one pause per case, keyed to its floor record by room, session and seq. Not from a real session.",
+  "pauses": [
+    { "room": "r", "session": 1, "seq": 1, "pause": "end" },
+    { "room": "r", "session": 1, "seq": 2, "pause": "end" },
+    { "room": "r", "session": 1, "seq": 3, "pause": "internal" },
+    { "room": "r", "session": 1, "seq": 4, "pause": "internal" },
+    { "room": "r", "session": 1, "seq": 5, "pause": "end" },
+    { "room": "r", "session": 1, "seq": 6, "pause": "end" }
+  ]
+}
