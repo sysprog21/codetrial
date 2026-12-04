@@ -82,6 +82,12 @@ const TOKEN_MARGIN_SECONDS: i64 = 60;
 const SCOPES: &str =
     "https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/devstorage.read_write";
 
+/// Pages one duplicate search reads before it gives up. Drive may answer with
+/// an empty page and a token for the next one, so a page without the file is
+/// not proof there is none; a search still unfinished here fails instead, and
+/// the attempt that asked is retried rather than taking it as an absence.
+const SEARCH_PAGES: usize = 10;
+
 /// The Drive property that says which recording a file is. It is the duplicate
 /// search key, so a transfer resumed after a restart finds its own file instead
 /// of creating a second one.
@@ -260,30 +266,51 @@ impl GoogleDelivery {
         let query = format!(
             "appProperties has {{ key='{RECORDING_ID_PROPERTY}' and value='{recording_id}' }} and trashed = false"
         );
-        let response = self
-            .http
-            .get(format!("{}/drive/v3/files", self.google_api))
-            .bearer_auth(token)
-            .query(&[
+        let mut page_token = None;
+        let mut incomplete = false;
+        for _ in 0..SEARCH_PAGES {
+            let mut params = vec![
                 ("q", query.as_str()),
                 ("corpora", "drive"),
                 ("driveId", self.drive_id.as_str()),
                 ("includeItemsFromAllDrives", "true"),
                 ("supportsAllDrives", "true"),
-                ("fields", "files(id)"),
-            ])
-            .send()
-            .await
-            .map_err(|error| format!("the duplicate search failed: {error}"))?;
-        self.note_status(&response).await;
-        let body = read_json(response, "the duplicate search").await?;
-        Ok(body
-            .get("files")
-            .and_then(Value::as_array)
-            .and_then(|files| files.first())
-            .and_then(|file| file.get("id"))
-            .and_then(Value::as_str)
-            .map(str::to_string))
+                ("fields", "nextPageToken,incompleteSearch,files(id)"),
+            ];
+            if let Some(token) = page_token.as_deref() {
+                params.push(("pageToken", token));
+            }
+            let response = self
+                .http
+                .get(format!("{}/drive/v3/files", self.google_api))
+                .bearer_auth(token)
+                .query(&params)
+                .send()
+                .await
+                .map_err(|error| format!("the duplicate search failed: {error}"))?;
+            self.note_status(&response).await;
+            let body = read_json(response, "the duplicate search").await?;
+            let found = body
+                .get("files")
+                .and_then(Value::as_array)
+                .and_then(|files| files.first())
+                .and_then(|file| file.get("id"))
+                .and_then(Value::as_str);
+            if let Some(id) = found {
+                return Ok(Some(id.to_string()));
+            }
+            incomplete |= body.get("incompleteSearch").and_then(Value::as_bool) == Some(true);
+            match body.get("nextPageToken").and_then(Value::as_str) {
+                Some(next) => page_token = Some(next.to_string()),
+                None if incomplete => {
+                    return Err("the duplicate search returned incomplete results".to_string());
+                }
+                None => return Ok(None),
+            }
+        }
+        Err(format!(
+            "the duplicate search did not finish in {SEARCH_PAGES} pages"
+        ))
     }
 
     /// The staged object's size, which the resumable protocol needs up front.
@@ -555,6 +582,16 @@ pub fn rfc3339(epoch_seconds: i64) -> String {
 }
 
 impl DeliveryProvider for GoogleDelivery {
+    fn find_file<'a>(
+        &'a self,
+        recording_id: &'a str,
+    ) -> BoxFuture<'a, Result<Option<String>, String>> {
+        Box::pin(async move {
+            let token = self.access_token().await?;
+            self.existing_file(recording_id, &token).await
+        })
+    }
+
     fn transfer<'a>(
         &'a self,
         gcs_object: &'a str,

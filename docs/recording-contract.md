@@ -1124,7 +1124,16 @@ twenty-three hours and twenty minutes of it.
 
 A resumable session that is never finished creates no file. That is why an
 attempt that dies mid-upload leaves nothing for the duplicate search to find and
-nothing in the Drive for retention to chase.
+nothing in the Drive for retention to chase. One that dies after Drive finished
+the session and before the file id is written down does leave a file. The next
+attempt's duplicate search finds it, and when no attempt follows, because the
+kill switch failed the row, retention runs the same search before it tombstones.
+Drive can answer the search with an empty page and a token for the next one, so
+the search follows the tokens, ten pages at most. If no file was found and more
+pages remain at the limit or Drive reports incomplete results, the search
+fails. A delivery then fails as on any Drive error. Retention still deletes the
+staged object, but keeps `gcs_object` on the row and leaves it `cleanup_failed`,
+so the next pass searches again.
 
 Reader permission, with expiry:
 
@@ -1250,7 +1259,14 @@ the interview's `consent_withdrawn_at` is the only place that says stop.
 Deletion is four steps, in this order, each written down as it succeeds:
 
 1. Revoke the reader permission, then clear `drive_permission_id`.
-2. Delete the Shared Drive file, then clear `drive_file_id`.
+2. Delete the Shared Drive file, then clear `drive_file_id`. A row that
+   staged its object and names no file may still have one, because Drive can
+   finish an upload and the process die before the id is written down, so its
+   file is looked up with the duplicate search by recording id, on every pass
+   until `gcs_object` is cleared. A search that fails still lets step 3 delete
+   the object, but not clear `gcs_object`: the column is what says a search is
+   still owed, and the next pass repeats the delete, which counts a missing
+   file as deleted.
 3. Delete the staged object, then clear `gcs_object`. A row that never staged
    has no `gcs_object`, and the object is deleted at the path its id derives; a
    missing file counts as deleted.
@@ -1287,13 +1303,15 @@ still `transferring` is being uploaded, and withdrawal moves it out of that
 state on its own. Besides withdrawal and an `expires_at` that has come, a
 failed row with no `expires_at` is due the retention window after its last
 failure when it may have left a Drive file: its error is `drive_failed`, or it
-holds a `drive_file_id` whatever its error, because the kill switch replaces
-`drive_failed` on a delivery whose upload already left a file. That window is
+holds a `drive_file_id` or a `gcs_object` whatever its error. The kill switch
+replaces `drive_failed` on a delivery whose upload already left a file, and a
+staged object says a delivery got as far as uploading, which may have left a
+file whose id the row never learned. That window is
 also how long an operator has to retry the delivery before the deletion pass
 takes the file, the address and the replay, and a retry that fails again starts
 it over. A `cleanup_failed` row with no `expires_at` is due at once, because the
-failed deletion replaced the error that made it due. A failed row with neither
-reason, one that failed some other way and holds no Drive file, has no deadline
+failed deletion replaced the error that made it due. A failed row with none of
+these, one that failed some other way before any delivery staged it, has no deadline
 at all: its staged object is the bucket's lifecycle rule to collect, which is
 why that rule is provisioned rather than optional. A deletion claims its row
 before it deletes anything by writing `expires_at`, now unless the row already
