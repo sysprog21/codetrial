@@ -346,6 +346,9 @@ The common ones:
 | `GEMINI_LIVE_MODEL` | `gemini-3.1-flash-live-preview` | Realtime interviewer model |
 | `GEMINI_REPORT_MODEL` | `gemini-3.1-flash-lite` | Report model |
 | `CODETRIAL_MAX_INTERIM_REVIEWS` | `6` | Quiet-pause report-model reviews per interview; `0` disables them and `72` is the maximum |
+| `CODETRIAL_REVIEW_SPEECH_CLOCK` | `both` | Whose speech a proactive code review (one the editor watcher starts, not one the interviewer asks for) waits to fall quiet: `both` (the candidate's or the interviewer's, whichever was later) or `candidate` (theirs alone), for comparing how often reviews talk over the candidate |
+| `CODETRIAL_REVIEW_SPEECH_SETTLE_S` | `4` | Whole seconds of quiet on that clock before a proactive code review may go out (1–30) |
+| `CODETRIAL_MAX_TURN_MONITOR_CALLS` | `0` | Help grades per interview on the report model (at most 12): each reads one interviewer turn the candidate answered and logs how much help it gave and whether its question was answered, and a heard turn of strong help with no hint recorded gets one private note asking the interviewer to record it; `0` keeps them off; see [degradation controls](docs/provider-cost-and-degradation.md) |
 | `CODETRIAL_GEMINI_REPLY_TIMEOUT_S` | `45` | Seconds a started interviewer reply may go without further output before the Live socket is replaced (20–120); see [degradation controls](docs/provider-cost-and-degradation.md) |
 | `CODETRIAL_GEMINI_FIRST_OUTPUT_S` | `10` | Seconds an owed reply that nothing has started toward may go with nothing back before the Live socket is replaced (5–120, never above the reply timeout) |
 | `CODETRIAL_GEMINI_TOOL_ACK` | `false` | Experimental: while a tool call holds back a reply the candidate is waiting for, play a short acknowledgement generated once per interview in the interviewer's voice; see [latency observability](docs/latency-observability.md) |
@@ -428,6 +431,7 @@ recorded rather than left implicit. See
 | [Evidence runtime](docs/evidence-runtime.md) | The session evidence ledger and how code and test observations are recorded |
 | [Adding a problem](docs/adding-a-problem.md) | Add an imported or original interview exercise |
 | [Rubric calibration](docs/rubric-calibration.md) | Calibration status of the framework scores |
+| [Interviewer quality rules](docs/interviewer-quality.md) | What counts as a repeat, a stacked question or a vague bound |
 | [Provider cost and degradation](docs/provider-cost-and-degradation.md) | Gemini budgets, restarts, concurrency |
 
 ## Repository layout

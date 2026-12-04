@@ -117,7 +117,7 @@ fn only_sufficient_evidence_with_null_score_logs_unassessed_communication() {
         let rounds = ReportRounds {
             communication_evidence: evidence,
             behavioral_opened: false,
-            follow_ups_released: false,
+            follow_up_release: crate::agent::FollowUpRelease::Withheld,
         };
         let report = serde_json::json!({ "communicationScore": score });
         assert_eq!(
@@ -125,5 +125,134 @@ fn only_sufficient_evidence_with_null_score_logs_unassessed_communication() {
             expected,
             "{evidence:?}: {report}"
         );
+    }
+}
+
+/// The grader writes the evidence behind each phase before its score, the way
+/// a human grader points to what they saw; the field is for the grader alone,
+/// so the stored report holds phase and score only, as before.
+#[test]
+fn a_phase_row_may_carry_its_evidence_and_the_report_drops_it() {
+    let problem = crate::agent::get_problem(Some("two-sum"));
+    let mut raw = crate::gemini::tests::valid_report();
+    for row in raw["frameworkAssessment"]["phases"].as_array_mut().unwrap() {
+        row.as_object_mut()
+            .unwrap()
+            .insert("evidence".to_string(), serde_json::json!("They said it."));
+    }
+    let rounds = ReportRounds {
+        behavioral_opened: true,
+        follow_up_release: crate::agent::FollowUpRelease::All,
+        communication_evidence: crate::agent::CommunicationEvidence::Sufficient,
+    };
+    let card = final_report(
+        Some(&raw),
+        0,
+        None,
+        problem,
+        rounds,
+        InterviewMode::Coding,
+        false,
+    );
+    assert!(
+        card.get("incomplete").is_none(),
+        "evidence is accepted: {card}"
+    );
+    for row in card["frameworkAssessment"]["phases"].as_array().unwrap() {
+        assert!(
+            row.get("evidence").is_none(),
+            "the stored row drops it: {row}"
+        );
+    }
+    let schema = report_response_schema(true);
+    let ordering = &schema["properties"]["frameworkAssessment"]["properties"]["phases"]["items"]["propertyOrdering"];
+    assert_eq!(
+        ordering,
+        &serde_json::json!(["phase", "evidence", "score"]),
+        "evidence comes before the score"
+    );
+}
+
+/// The grader is told to leave a phase's score null when it can point to no
+/// evidence for it; a score it gave anyway, beside a null note, is refused
+/// rather than shown, while a null score beside a null note passes.
+#[test]
+fn a_score_beside_null_evidence_is_refused() {
+    let problem = crate::agent::get_problem(Some("two-sum"));
+    let rounds = ReportRounds {
+        behavioral_opened: true,
+        follow_up_release: crate::agent::FollowUpRelease::All,
+        communication_evidence: crate::agent::CommunicationEvidence::Sufficient,
+    };
+    let mut raw = crate::gemini::tests::valid_report();
+    let row = raw["frameworkAssessment"]["phases"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["score"].is_number())
+        .expect("a scored phase");
+    row["evidence"] = serde_json::Value::Null;
+    let card = final_report(
+        Some(&raw),
+        0,
+        None,
+        problem,
+        rounds,
+        InterviewMode::Coding,
+        false,
+    );
+    assert_eq!(card["incomplete"], true, "a score without evidence: {card}");
+
+    let row = raw["frameworkAssessment"]["phases"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["evidence"].is_null())
+        .unwrap();
+    row["score"] = serde_json::Value::Null;
+    let card = final_report(
+        Some(&raw),
+        0,
+        None,
+        problem,
+        rounds,
+        InterviewMode::Coding,
+        false,
+    );
+    assert!(
+        card.get("incomplete").is_none(),
+        "null with null passes: {card}"
+    );
+}
+
+/// Blank evidence is no evidence: a score beside an empty or whitespace note
+/// goes back for repair as one beside null does.
+#[test]
+fn a_score_beside_blank_evidence_is_refused() {
+    let problem = crate::agent::get_problem(Some("two-sum"));
+    let rounds = ReportRounds {
+        behavioral_opened: true,
+        follow_up_release: crate::agent::FollowUpRelease::All,
+        communication_evidence: crate::agent::CommunicationEvidence::Sufficient,
+    };
+    for blank in ["", "   "] {
+        let mut raw = crate::gemini::tests::valid_report();
+        let row = raw["frameworkAssessment"]["phases"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["score"].is_number())
+            .expect("a scored phase");
+        row["evidence"] = blank.into();
+        let card = final_report(
+            Some(&raw),
+            0,
+            None,
+            problem,
+            rounds,
+            InterviewMode::Coding,
+            false,
+        );
+        assert_eq!(card["incomplete"], true, "{blank:?}: {card}");
     }
 }

@@ -529,7 +529,7 @@ test("terminal room disconnect finalizes recovery before clearing the room", asy
   ]);
   assert.equal(page.scope.state.room, null);
   assert.equal(page.scope.state.connected, false);
-  assert.equal(dropped, 1, "the dead room's outage queue is rejected");
+  assert.equal(dropped, 1, "the disconnect drops the dead room's outage queue");
   assert.equal(page.scope.state.phase, "report");
   assert.equal(saveCount(page), 2);
   page.advance(500_000);

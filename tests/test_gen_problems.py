@@ -954,6 +954,76 @@ class VariantValidationTests(unittest.TestCase):
         self.assertEqual(GEN.rust_str("a\rb\tc\x07"), '"a\\u{d}b\\u{9}c\\u{7}"')
 
 
+class OneQuestionTests(unittest.TestCase):
+    """The interviewer says a hint or follow-up as one turn, and a turn asks one
+    thing: two questions in one is what candidates heard as a barrage."""
+
+    variant = VariantValidationTests.variant
+
+    def rejects(self, **changes):
+        with self.assertRaisesRegex(RuntimeError, "must ask one question"):
+            GEN.check_one_question("coin-change", {**self.variant, **changes})
+
+    def accepts(self, **changes):
+        GEN.check_one_question("coin-change", {**self.variant, **changes})
+
+    def test_a_hint_or_follow_up_with_two_questions_is_refused(self):
+        hints = self.variant["hints"]
+        self.rejects(hints=["Try 6 with 1, 3, 4. What then? Why?", *hints[1:]])
+        self.rejects(hints=["Is it empty? what about one coin.", *hints[1:]])
+        self.rejects(hints=["Is it empty? When would that change.", *hints[1:]])
+        self.rejects(hints=["Is it empty? Does order matter.", *hints[1:]])
+        self.rejects(
+            followUps=[
+                "Limited counts? How would that change it?",
+                "Return the tokens?",
+            ]
+        )
+
+    def test_two_asks_joined_by_a_comma_and_a_question_word_are_refused(self):
+        rest = self.variant["hints"][1:]
+        self.rejects(hints=["Which coin goes first, and what is left over?", *rest])
+        self.rejects(hints=["Is the amount reachable, or does it stay unpaid?", *rest])
+        self.rejects(hints=["How many coins, and Which Ones?", *rest])
+        # One ask that lists things, or joins clauses without a second
+        # question word, is still one ask.
+        self.accepts(hints=["Which coins, 1, 3 and 4, add up to 6?", *rest])
+        self.accepts(hints=["Try 6, and tell me which coin goes first?", *rest])
+        self.accepts(hints=['Say "which coin, and what is left?" aloud.', *rest])
+
+    def test_one_question_with_statements_around_it_is_fine(self):
+        rest = self.variant["hints"][1:]
+        self.accepts(hints=["Try 6 with 1, 3, 4. Which smaller amount helps?", *rest])
+        self.accepts(hints=['What does the token "?" match?', *rest])
+        self.accepts(
+            hints=["What does the token '?' match, if you don't skip it?", *rest]
+        )
+        self.accepts(
+            hints=["What does your code return for \u201cwhy?\u201d as input?", *rest]
+        )
+        self.accepts(hints=["Is it sorted? What matters here is order.", *rest])
+
+    def test_the_catalog_holds_it_and_a_task_package_does_not(self):
+        two = ["Is it empty? Why not?", *self.variant["hints"][1:]]
+        variant = {**self.variant, "hints": two}
+        # A package already handed out still opens with the lines it was
+        # built with.
+        GEN.validated_variant(
+            VariantValidationTests.problem, VariantValidationTests.judge, variant
+        )
+        import problem_bank.rules as rules
+
+        with (
+            patch.object(rules, "check_judge_case_gaps"),
+            self.assertRaisesRegex(RuntimeError, "must ask one question"),
+        ):
+            GEN.validated_variants(
+                [VariantValidationTests.problem],
+                {"coin-change": VariantValidationTests.judge},
+                {"coin-change": variant},
+            )
+
+
 class ProbeAndComplexityTests(unittest.TestCase):
     """The interviewer's private probes and reference complexity: optional,
     validated, and never shipped to the candidate."""
@@ -1027,10 +1097,21 @@ class ProbeAndComplexityTests(unittest.TestCase):
 
         plain = shipped(emit.generated())
         with patch.object(emit, "read_json", annotated):
-            private = shipped(emit.generated())
+            files = emit.generated()
+        private = shipped(files)
         self.assertTrue(plain)
         self.assertEqual(private, plain)
         self.assertNotIn("PRIVATE", "".join(private.values()))
+        # The probes reach the server's table of their own, the phase judge's
+        # only reader, and no other generated file.
+        self.assertIn("PRIVATE SENTINEL ONE", files[emit.RUST_PROBES])
+        self.assertIn(
+            '("coin-change", &[Probe { id: "sentinel-a"', files[emit.RUST_PROBES]
+        )
+        elsewhere = "".join(
+            text for path, text in files.items() if path != emit.RUST_PROBES
+        )
+        self.assertNotIn("PRIVATE SENTINEL", elsewhere)
 
     def test_a_task_made_from_a_catalog_problem_leaves_them_behind(self):
         variant = self.variant()
@@ -1048,6 +1129,48 @@ class ProbeAndComplexityTests(unittest.TestCase):
         ):
             made = task_authoring.reference("coin-change")
         self.assertEqual(made["variant"], VariantValidationTests.variant)
+
+    def test_probes_on_a_checker_no_claim_reader_reads_fail_the_run(self):
+        import problem_bank.emit as emit
+
+        real = emit.read_json
+        unread = next(
+            pid
+            for pid, judge in real(emit.JUDGE_SOURCE).items()
+            if judge.get("checker", "exact") not in emit.CLAIM_CHECKERS
+        )
+
+        def annotated(path):
+            data = real(path)
+            if path == emit.VARIANT_SOURCE:
+                data[unread] = {
+                    **data[unread],
+                    "probes": [
+                        {"id": "sentinel-a", "criterion": "Names the first point."},
+                        {"id": "sentinel-b", "criterion": "Names the second point."},
+                    ],
+                }
+            return data
+
+        with patch.object(emit, "read_json", annotated):
+            with self.assertRaises(SystemExit) as raised:
+                emit.generated()
+        self.assertIn(f"{unread}: probes on checker", str(raised.exception))
+        self.assertIn("which no claim reader reads", str(raised.exception))
+
+    def test_limit_clarifications_are_positions_in_order_and_never_shipped(self):
+        posed = GEN.validated_variant(
+            self.problem, self.judge, self.variant(limitClarifications=[0, 2])
+        )
+        shipped = json.dumps([posed["problem"], posed["judge"], posed["examples"]])
+        self.assertNotIn("limitClarifications", shipped)
+        self.assertNotIn(
+            "limitClarifications",
+            GEN.task_variant(self.variant(limitClarifications=[0])),
+        )
+        count = len(self.variant()["clarifications"])
+        for bad in ([], [count], [-1], [1, 0], [0, 0], ["0"], [True], 0):
+            self.rejects("limitClarifications", limitClarifications=bad)
 
     def test_two_to_four_probes_each_with_a_unique_id(self):
         self.rejects("probes", probes=self.probes[:1])
@@ -1082,6 +1205,18 @@ class ProbeAndComplexityTests(unittest.TestCase):
         )
         # The default probes and variables name nothing published.
         GEN.validated_variant(self.problem, self.judge, self.variant())
+        # A starter word the variant renames is a published name too.
+        named_term = {"id": "a", "criterion": "Says what each Wallet holds."}
+        with self.assertRaisesRegex(RuntimeError, "private prose names Wallet"):
+            GEN.check_private_names(
+                "coin-change",
+                self.judge,
+                {
+                    **self.variant(),
+                    "terms": {"Wallet": "Purse"},
+                    "probes": [named_term, self.probes[1]],
+                },
+            )
 
     def test_a_logarithm_over_two_variables_needs_both_declared(self):
         log = {

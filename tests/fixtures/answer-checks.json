@@ -1,5 +1,5 @@
 {
-  "about": "One case per practice checker in checkAnswer (web/lib.js), with an answer it must accept, often a different correct form, and one it must reject. Every checker src/tasks/validation.rs allows has an entry.",
+  "about": "One case per practice checker in checkAnswer (web/lib.js), with an answer it must accept, often a different correct form, and one it must reject. Every checker src/tasks/validation.rs allows has an entry. \"parity\" holds edge cases of the two checkers a claimed answer is judged with (Problem::judge_claim): the page and the Rust reader must give each the same verdict.",
   "checks": [
     {
       "checker": "approxNumber",
@@ -129,6 +129,112 @@
       "expected": [["eat", "tea", "ate"], ["tan", "nat"], ["bat"]],
       "accept": [["bat"], ["nat", "tan"], ["ate", "eat", "tea"]],
       "reject": [["eat", "tea", "ate", "tan", "nat"], ["bat"]]
+    }
+  ],
+  "parity": [
+    {
+      "checker": "exact",
+      "input": [[5]],
+      "expected": 5,
+      "claim": 5.0,
+      "holds": true,
+      "why": "a whole-valued float equals the integer"
+    },
+    {
+      "checker": "exact",
+      "input": [[5]],
+      "expected": 0,
+      "claim": -0.0,
+      "holds": false,
+      "why": "Object.is tells -0 from 0"
+    },
+    {
+      "checker": "exact",
+      "input": [[5]],
+      "expected": 0,
+      "claim": { "profit": 0 },
+      "holds": false,
+      "why": "an object is never a number"
+    },
+    {
+      "checker": "exact",
+      "input": [[5]],
+      "expected": { "profit": 5 },
+      "claim": { "profit": 5 },
+      "holds": false,
+      "why": "two objects are never equal"
+    },
+    {
+      "checker": "exact",
+      "input": [[1, 2]],
+      "expected": [1, 2],
+      "claim": [1.0, 2],
+      "holds": true,
+      "why": "arrays compare element by element as numbers"
+    },
+    {
+      "checker": "exact",
+      "input": [[1, 2]],
+      "expected": [1, 2],
+      "claim": [1, 2, 3],
+      "holds": false,
+      "why": "a longer array is not equal"
+    },
+    {
+      "checker": "indexPair",
+      "input": [[3, 3], 6],
+      "expected": [0, 1],
+      "claim": [0.0, 1],
+      "holds": true,
+      "why": "whole-valued floats are indices"
+    },
+    {
+      "checker": "indexPair",
+      "input": [[3, 3], 6],
+      "expected": [0, 1],
+      "claim": [-0.0, 1],
+      "holds": true,
+      "why": "-0 is index 0"
+    },
+    {
+      "checker": "indexPair",
+      "input": [[3, 3], 6],
+      "expected": [0, 1],
+      "claim": [0, 0.0],
+      "holds": false,
+      "why": "an index repeated is one element used twice"
+    },
+    {
+      "checker": "indexPair",
+      "input": [[3, 3], 6],
+      "expected": [0, 1],
+      "claim": [-1, 1],
+      "holds": false,
+      "why": "a negative index is out of range"
+    },
+    {
+      "checker": "indexPair",
+      "input": [[3, 3], 6],
+      "expected": [0, 1],
+      "claim": [0.5, 1],
+      "holds": false,
+      "why": "a fractional index is no index"
+    },
+    {
+      "checker": "indexPair",
+      "input": [[3, 3], 6],
+      "expected": [0, 1],
+      "claim": [0, 2],
+      "holds": false,
+      "why": "an index past the end is out of range"
+    },
+    {
+      "checker": "indexPair",
+      "input": [[3, 3], 6],
+      "expected": [0, 1],
+      "claim": null,
+      "holds": false,
+      "why": "no pair at all"
     }
   ]
 }

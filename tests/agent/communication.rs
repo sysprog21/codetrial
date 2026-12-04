@@ -381,7 +381,7 @@ fn brief_distinguishes_missing_and_insufficient_without_persisting_either() {
             practice_level: None,
             evidence: "",
             behavioral_round: BehavioralRound::Opened,
-            follow_ups_released: false,
+            follow_up_release: codetrial::agent::FollowUpRelease::Withheld,
             communication_evidence: rounds.communication_evidence,
         });
         assert!(brief.contains(&format!("COMMUNICATION EVIDENCE: {status}.")));

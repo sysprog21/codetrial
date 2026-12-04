@@ -819,7 +819,7 @@
     },
     "summary": "Given an integer from 1 to 3999, return its Roman numeral representation.",
     "optimal": "Greedily append symbols from largest to smallest, including subtractive entries like CM, XC, and IV in the table. O(1) time for the bounded range and O(1) extra space outside the output.",
-    "pitfalls": "Omitting subtractive forms; generating repeated symbols like IIII or DCCCC; processing digits without place value; mishandling the upper bound near 3999."
+    "pitfalls": "Omitting subtractive forms; generating repeated symbols like IIII or DCCCC; processing digits without place value; mishandling values at the top of the allowed range."
   },
   {
     "id": "length-of-last-word",
@@ -6266,7 +6266,7 @@
       "java": "/*\n// Definition for a QuadTree node.\nclass Node {\n    public int val;\n    public boolean isLeaf;\n    public Node topLeft;\n    public Node topRight;\n    public Node bottomLeft;\n    public Node bottomRight;\n\n    public Node() {}\n    public Node(int val, boolean isLeaf) {\n        this.val = val;\n        this.isLeaf = isLeaf;\n    }\n    public Node(int val, boolean isLeaf, Node topLeft, Node topRight, Node bottomLeft, Node bottomRight) {\n        this.val = val;\n        this.isLeaf = isLeaf;\n        this.topLeft = topLeft;\n        this.topRight = topRight;\n        this.bottomLeft = bottomLeft;\n        this.bottomRight = bottomRight;\n    }\n}\n*/\n\nclass Solution {\n    public Node construct(int[][] grid) {\n        // Think out loud as you go!\n        return null;\n    }\n}\n"
     },
     "summary": "Given an n by n binary grid, build a quad tree whose leaves represent uniform square regions.",
-    "optimal": "Use recursive divide and conquer. For each square, scan until a different value is found; if all cells match, return a leaf. Otherwise split into four equal quadrants in top-left, top-right, bottom-left, bottom-right order. With n <= 64, direct uniform scans are simple and fast enough.",
+    "optimal": "Use recursive divide and conquer. For each square, scan until a different value is found; if all cells match, return a leaf. Otherwise split into four equal quadrants in top-left, top-right, bottom-left, bottom-right order. At the given grid sizes, direct uniform scans are simple and fast enough.",
     "pitfalls": "Returning a leaf for only 1x1 cells; using the wrong child order; forgetting that internal node values are ignored; storing integers where the language starter expects booleans or vice versa; assuming non-power-of-two sizes."
   },
   {

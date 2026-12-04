@@ -656,7 +656,7 @@ fn framework_report_cases_are_grounded_and_keep_the_public_contract() {
             } else {
                 BehavioralRound::NeverOpened
             },
-            follow_ups_released: false,
+            follow_up_release: codetrial::agent::FollowUpRelease::Withheld,
             communication_evidence: communication_evidence(
                 &transcript.lines().map(str::to_owned).collect::<Vec<_>>(),
             ),

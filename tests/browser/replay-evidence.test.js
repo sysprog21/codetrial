@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 const require = createRequire(import.meta.url);
 const {
+  knownReplayTool,
   loadEvidence,
   partitionFloor,
 } = require("../../scripts/replay-evidence.cjs");
@@ -384,4 +385,22 @@ test("JSON payload BOMs and conflicting per-socket pressure summaries refuse", (
       ).load(),
     /duplicate-evidence/,
   );
+});
+
+// The parser accepts a tool name only from its own list, so a tool the
+// interviewer gains that the list lacks turns every run that calls it into
+// invalid replay evidence. Every `TOOL_` name in src/protocol.rs is accepted.
+test("replay evidence accepts every tool the interviewer is declared", () => {
+  const protocol = fs.readFileSync(
+    new URL("../../src/protocol.rs", import.meta.url),
+    "utf8",
+  );
+  const tools = [
+    ...protocol.matchAll(/^pub const TOOL_\w+: &str = "(\w+)";/gm),
+  ].map((match) => match[1]);
+  assert.ok(tools.includes("read_constraints"), String(tools));
+  // A declaration written another way would be skipped silently.
+  assert.equal(tools.length, protocol.match(/\bconst TOOL_\w+/g).length);
+  for (const tool of tools) assert.ok(knownReplayTool(tool), tool);
+  assert.equal(knownReplayTool("not_a_tool"), false);
 });

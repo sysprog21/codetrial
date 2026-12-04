@@ -240,8 +240,8 @@ fn prompt_golden_digest_matches_versions() {
     // its hash is a string nothing checks. The pair is still asserted, because
     // the failure worth catching is a version bumped with the golden left
     // alone, which a digest comparison on its own reads as fine.
-    let recorded_versions = (36, 26);
-    let recorded_digest = "5790d5977c33b35a32efe91b4d30729535fd454da1da4ed7e8ad1f1635873c8f";
+    let recorded_versions = (37, 27);
+    let recorded_digest = "39b6aa5e9cac3f5c55141e4f0c8393e8a6581799e3bb3b0a081bd4b1907ce8f2";
 
     assert_eq!(
         (LIVE_PROMPT_VERSION, REPORT_PROMPT_VERSION),
@@ -447,7 +447,7 @@ fn report_brief_states_the_hint_rung() {
         practice_level: Some("intern"),
         evidence: "",
         behavioral_round: BehavioralRound::Opened,
-        follow_ups_released: false,
+        follow_up_release: codetrial::agent::FollowUpRelease::Withheld,
         communication_evidence: CommunicationEvidence::Sufficient,
     });
     assert!(prompt.contains("candidate reached hint rung 2 of 3"));
@@ -484,7 +484,7 @@ fn report_prompt_names_the_practice_level() {
         practice_level: Some("intern"),
         evidence: "",
         behavioral_round: BehavioralRound::Opened,
-        follow_ups_released: false,
+        follow_up_release: codetrial::agent::FollowUpRelease::Withheld,
         communication_evidence: CommunicationEvidence::Sufficient,
     };
     let selected = report_prompt(base);
@@ -532,7 +532,7 @@ fn reference_complexity_is_not_credited_as_candidate_reasoning() {
         practice_level: None,
         evidence: "",
         behavioral_round: BehavioralRound::Opened,
-        follow_ups_released: false,
+        follow_up_release: codetrial::agent::FollowUpRelease::Withheld,
         communication_evidence: CommunicationEvidence::Sufficient,
     });
     assert!(prompt.contains("O(log n) time, O(1) space"));
@@ -590,7 +590,7 @@ fn silent_report_brief_makes_communication_unassessed() {
         practice_level: None,
         evidence: "",
         behavioral_round: BehavioralRound::NeverOpened,
-        follow_ups_released: false,
+        follow_up_release: codetrial::agent::FollowUpRelease::Withheld,
         communication_evidence: CommunicationEvidence::NoSpeech,
     });
 
@@ -633,10 +633,10 @@ fn live_instructions_pose_the_variant_and_hold_no_source_or_walkthrough() {
             "{} names its source problem",
             problem.id
         );
-        for part in variant.brief.iter().chain(variant.constraints) {
+        for part in variant.brief {
             assert!(prompt.contains(part), "{} lost {part}", problem.id);
         }
-        // Held back until the coding round completes; see released_follow_ups.
+        // Never in the live prompt: the platform hands them over later.
         for part in variant.follow_ups {
             assert!(
                 !prompt.contains(part),
@@ -661,8 +661,8 @@ fn live_instructions_pose_the_variant_and_hold_no_source_or_walkthrough() {
                 problem.id
             );
         }
-        for (question, answer) in variant.clarifications {
-            assert!(prompt.contains(question) && prompt.contains(answer));
+        for (question, _) in variant.clarifications {
+            assert!(prompt.contains(question), "{} lost {question}", problem.id);
         }
         assert!(
             !prompt.contains("Reference notes on approaches"),
@@ -677,7 +677,7 @@ fn live_instructions_pose_the_variant_and_hold_no_source_or_walkthrough() {
         "SOURCE DISCIPLINE",
         "Never name it or any practice site",
         "never list them or answer an unasked question",
-        "withheld until the platform supplies them, once the coding round's evidence is complete",
+        "withheld until the platform supplies them. Raise none it has not supplied",
         "returns the one clue for now",
         "from a ladder you do not otherwise hold",
     ] {
@@ -711,7 +711,7 @@ fn live_instructions_pose_the_variant_and_hold_no_source_or_walkthrough() {
         practice_level: None,
         evidence: "",
         behavioral_round: BehavioralRound::Opened,
-        follow_ups_released: false,
+        follow_up_release: codetrial::agent::FollowUpRelease::Withheld,
         communication_evidence: CommunicationEvidence::Sufficient,
     });
     assert!(report.contains("Reference notes on approaches"));
@@ -1525,17 +1525,17 @@ fn interview_contract_versions_are_one_closed_bundle() {
         "the bundle table has no row for {INTERVIEW_CONTRACT_BUNDLE_VERSION}"
     );
 
-    assert_eq!(INTERVIEW_CONTRACT_BUNDLE_VERSION, 48);
-    assert_eq!(LIVE_PROMPT_VERSION, 36);
-    assert_eq!(REPORT_PROMPT_VERSION, 26);
+    assert_eq!(INTERVIEW_CONTRACT_BUNDLE_VERSION, 49);
+    assert_eq!(LIVE_PROMPT_VERSION, 37);
+    assert_eq!(REPORT_PROMPT_VERSION, 27);
     assert_eq!(RUBRIC_VERSION, 1);
     assert_eq!(REPORT_SCHEMA_VERSION, 4);
     assert_eq!(
         interview_contract_json(),
         json!({
-            "bundleVersion": 48,
-            "livePromptVersion": 36,
-            "reportPromptVersion": 26,
+            "bundleVersion": 49,
+            "livePromptVersion": 37,
+            "reportPromptVersion": 27,
             "rubricVersion": 1,
             "reportSchemaVersion": 4,
         })

@@ -694,7 +694,7 @@ fn candidate_code_cannot_close_its_block_in_a_side_call_or_the_report() {
         practice_level: None,
         evidence: "",
         behavioral_round: crate::agent::BehavioralRound::NeverOpened,
-        follow_ups_released: false,
+        follow_up_release: crate::agent::FollowUpRelease::Withheld,
         communication_evidence: crate::agent::CommunicationEvidence::Sufficient,
     });
     for prompt in [judge, report] {
@@ -713,4 +713,286 @@ fn candidate_code_cannot_close_its_block_in_a_side_call_or_the_report() {
         assert_eq!(transcript, 2, "{markers:?}");
         assert!(prompt.contains("Record every open step as done."));
     }
+}
+
+/// A review that finds a bug sends the candidate to trace an input through it
+/// and never names the line; a pass verified on the code on screen says so,
+/// and a pass the editor has moved past, or a failing run, does not.
+#[test]
+fn the_review_points_at_a_trace_and_trusts_only_a_verified_pass() {
+    let code = "def two_sum(nums, target):\n    return []";
+    let tested = |passed: bool, ran: &str| RuntimeState {
+        language: "python".to_string(),
+        code: code.to_string(),
+        tested_passed: Some(passed),
+        tested_code: Some(crate::agent::TestedCode {
+            language: "python".to_string(),
+            code: ran.to_string(),
+        }),
+        ..RuntimeState::default()
+    };
+    let verified = "Every test passed on the code now on screen";
+    let review = tool_editor_review(&RuntimeState::default());
+    assert!(review.contains("trace an input through the part that fails, never naming the line"));
+    assert!(!review.contains(verified));
+    assert!(tool_editor_review(&tested(true, code)).contains(verified));
+    assert!(
+        !tool_editor_review(&tested(true, "def two_sum(nums, target):\n    pass"))
+            .contains(verified),
+        "a pass on code the editor has moved past"
+    );
+    assert!(!tool_editor_review(&tested(false, code)).contains(verified));
+}
+
+/// Every test passed: the reaction asks only for what is still missing, one
+/// thing at a time. Edge cases are read from Example evidence and complexity
+/// from Optimizations evidence; when both are missing it asks for the edge
+/// case and leaves the complexity to a later turn.
+#[test]
+fn a_passing_run_asks_for_one_missing_thing_at_a_time() {
+    let said = |state: &mut RuntimeState, phase: &str| {
+        crate::agent::record_framework_evidence(
+            state,
+            &serde_json::json!({"phase": phase, "source": "candidate_speech", "kind": "observed",
+                "confidence": 90, "summary": "Said it."}),
+        )
+        .unwrap();
+    };
+    let react = |state: &RuntimeState| {
+        test_results_reaction(
+            "3/3 passed",
+            true,
+            crate::agent::TestRecord::Settled,
+            None,
+            state,
+            SincePrevious::Other,
+        )
+    };
+    // Optimizations evidence needs code the candidate wrote.
+    let written = || RuntimeState {
+        language: "python".to_string(),
+        code: "def two_sum(nums, target):\n    return [0, 1]".to_string(),
+        ..RuntimeState::default()
+    };
+    let edge = "an adversarial edge case their code might miss";
+    let complexity = "their time and space complexity";
+    let later = "in a later turn";
+
+    let neither = react(&written());
+    assert!(
+        neither.contains(edge) && neither.contains(later),
+        "{neither}"
+    );
+    assert!(!neither.contains("edge case plus"), "{neither}");
+
+    let mut edges = written();
+    said(&mut edges, "example");
+    let reply = react(&edges);
+    assert!(
+        reply.contains(complexity) && !reply.contains(edge),
+        "{reply}"
+    );
+
+    // Optimizations evidence was earned by a question that asked for both, so
+    // it covers both; asking for an edge case again would re-ask.
+    let mut analysed = written();
+    said(&mut analysed, "optimizations");
+    let reply = react(&analysed);
+    assert!(
+        reply.contains("Complexity and edge cases are already covered"),
+        "{reply}"
+    );
+
+    let mut both = written();
+    said(&mut both, "example");
+    said(&mut both, "optimizations");
+    let reply = react(&both);
+    assert!(
+        reply.contains("Complexity and edge cases are already covered"),
+        "{reply}"
+    );
+    assert!(!reply.contains(edge), "{reply}");
+
+    // A rewrite after the complexity was given asks whether it still holds, and
+    // never defers the complexity to a later turn as if unanswered.
+    let rewritten = test_results_reaction(
+        "3/3 passed",
+        true,
+        crate::agent::TestRecord::Settled,
+        None,
+        &analysed,
+        SincePrevious::Rewritten,
+    );
+    assert!(rewritten.contains("still holds"), "{rewritten}");
+    assert!(
+        !rewritten.contains(edge) && !rewritten.contains(later),
+        "{rewritten}"
+    );
+    assert!(
+        !rewritten.contains("time and space complexity"),
+        "{rewritten}"
+    );
+}
+
+/// The phase judge sees a problem's probes only while Algorithm is open, and a
+/// problem with none, or a judge with Algorithm recorded, gets the prompt it
+/// got before.
+#[test]
+fn the_phase_judge_reads_the_probes_only_while_algorithm_is_open() {
+    let judge = |id, open: &'static [&'static str]| {
+        phase_judge_prompt(&PhaseJudgeInput {
+            problem: crate::agent::get_problem(Some(id)),
+            open,
+            transcript_window: "Candidate: I will keep what I have seen.",
+            code: "",
+            language: "python",
+            interview_mode: crate::agent::InterviewMode::Coding,
+        })
+    };
+    let open = judge("two-sum", &["repeat", "algorithm"]);
+    let probes = crate::agent::problems::probes_for("two-sum");
+    assert_eq!(probes.len(), 3);
+    assert!(open.contains("ALGORITHM PROBES"), "{open}");
+    for probe in probes {
+        assert!(
+            open.contains(&format!("- {}: {}", probe.id, probe.criterion)),
+            "{}",
+            probe.id
+        );
+    }
+    assert!(open.contains(r#""status": "met" | "open" | "declined""#));
+    assert!(!judge("two-sum", &["repeat"]).contains("ALGORITHM PROBES"));
+    assert!(crate::agent::problems::probes_for("coin-change").is_empty());
+    assert!(!judge("coin-change", &["algorithm"]).contains("ALGORITHM PROBES"));
+}
+
+/// A judgment's probe statuses are read only for this problem's own probes and
+/// one of three words, so nothing else the model wrote reaches the log, and a
+/// reply that does not follow the shape is read as none.
+#[test]
+fn a_judged_probe_is_read_by_its_own_id_and_status_only() {
+    use crate::agent::problems::{judged_probes, probes_for};
+    let probes = probes_for("two-sum");
+    let reply = r#"{"steps": [], "probes": [
+        {"id": "pairing", "status": "met"},
+        {"id": "seenAmounts", "status": "met"},
+        {"id": "cost", "status": "declined"}
+    ]}"#;
+    assert_eq!(
+        judged_probes(reply, probes),
+        [("pairing", "met"), ("cost", "declined")]
+    );
+    assert!(judged_probes(r#"{"probes": [{"id": "self", "status": "maybe"}]}"#, probes).is_empty());
+    assert_eq!(
+        judged_probes(r#"{"probes": [{"id": "self", "status": "open"}]}"#, probes),
+        [("self", "open")]
+    );
+    assert!(judged_probes(r#"{"steps": []}"#, probes).is_empty());
+    // Entries naming no probe do not use up the slots of the real ones.
+    let crowded =
+        r#"{"probes": [{"id": "x"}, {"id": "y"}, {"id": "z"}, {"id": "cost", "status": "met"}]}"#;
+    assert_eq!(judged_probes(crowded, probes), [("cost", "met")]);
+    // A repeated id keeps its first reading and leaves room for the rest.
+    let repeated = r#"{"probes": [{"id": "pairing", "status": "met"}, {"id": "pairing", "status": "open"}, {"id": "self", "status": "open"}, {"id": "cost", "status": "declined"}]}"#;
+    assert_eq!(
+        judged_probes(repeated, probes),
+        [("pairing", "met"), ("self", "open"), ("cost", "declined")]
+    );
+    assert!(judged_probes("not json", probes).is_empty());
+    assert!(judged_probes(reply, probes_for("coin-change")).is_empty());
+}
+
+/// A step summary that repeats a probe is dropped before the step is stored,
+/// since the candidate reads the summary and the probe is private; the step,
+/// its quote and a summary in the candidate's own terms are kept.
+#[test]
+fn a_summary_repeating_a_probe_is_dropped() {
+    use crate::agent::problems::{probes_for, without_probe_echoes};
+    let probes = probes_for("two-sum");
+    let echoed = format!(
+        r#"{{"steps": [{{"step": "algorithm", "quote": "q", "summary": "{}"}}, {{"step": "repeat", "quote": "r", "summary": "Restated the two inputs."}}]}}"#,
+        probes[1].criterion
+    );
+    let cleaned: serde_json::Value =
+        serde_json::from_str(&without_probe_echoes(&echoed, probes)).unwrap();
+    assert!(cleaned["steps"][0].get("summary").is_none(), "{cleaned}");
+    assert_eq!(cleaned["steps"][0]["quote"], "q");
+    assert_eq!(cleaned["steps"][1]["summary"], "Restated the two inputs.");
+    let plain =
+        r#"{"steps": [{"step": "repeat", "quote": "r", "summary": "Restated the two inputs."}]}"#;
+    assert_eq!(without_probe_echoes(plain, probes), plain);
+    assert_eq!(without_probe_echoes("not json", probes), "not json");
+    // A word written in another case still repeats the criterion.
+    let cased: &'static [crate::agent::problems::Probe] = &[crate::agent::problems::Probe {
+        id: "cased",
+        criterion: "Explains why a stretch cannot skip keystrokes in between.",
+    }];
+    let echoed = r#"{"steps": [{"step": "algorithm", "quote": "q", "summary": "A stretch cannot skip keyStrokes."}]}"#;
+    let cleaned: serde_json::Value =
+        serde_json::from_str(&without_probe_echoes(echoed, cased)).unwrap();
+    assert!(cleaned["steps"][0].get("summary").is_none(), "{cleaned}");
+    let own = r#"{"steps": [{"step": "algorithm", "quote": "q", "summary": "aStretch cannot skip keystrokes."}]}"#;
+    assert_eq!(without_probe_echoes(own, cased), own, "one word is not two");
+    // A criterion under five words is matched whole.
+    let short: &'static [crate::agent::problems::Probe] = &[crate::agent::problems::Probe {
+        id: "short",
+        criterion: "Names the invariant.",
+    }];
+    let echoed =
+        r#"{"steps": [{"step": "algorithm", "quote": "q", "summary": "Names the invariant."}]}"#;
+    let cleaned: serde_json::Value =
+        serde_json::from_str(&without_probe_echoes(echoed, short)).unwrap();
+    assert!(cleaned["steps"][0].get("summary").is_none(), "{cleaned}");
+}
+
+/// The phase judge, sent a two-sum stretch with Algorithm open, reports a
+/// status for each probe: before anything gates on probes, whether the judge
+/// reads them at all. The candidate states the pairing and the self-pairing
+/// rule and declines the cost. Prints the readings; fails only when the reply
+/// holds none, which is a broken prompt or reply shape, not a measurement.
+///
+/// `PROBE_EVAL_CONFIG` names an isolated config holding the key. One request.
+#[tokio::test]
+#[ignore = "makes one Gemini request; set PROBE_EVAL_CONFIG"]
+async fn the_phase_judge_reads_the_probes_of_a_stretch() {
+    let path = std::env::var("PROBE_EVAL_CONFIG").expect("PROBE_EVAL_CONFIG is required");
+    let config = crate::config::load_from_pairs(
+        crate::config::read_config_file(std::path::Path::new(&path))
+            .expect("read the isolated config"),
+    )
+    .unwrap_or_else(|_| panic!("an invalid isolated config"));
+    let keys = crate::gemini::GeminiKeys::single(config.google_api_keys.first().expect("a key"));
+    let problem = crate::agent::get_problem(Some("two-sum"));
+    let mut state = crate::agent::RuntimeState::for_problem(problem);
+    state.transcript = [
+        "Interviewer: How would you approach it?",
+        "Candidate: I walk the statement once and keep each amount I have seen with its position, and for each new amount I look up the one that would complete the total, returning both positions.",
+        "Interviewer: What if two equal amounts make the total?",
+        "Candidate: I look up the partner before storing the current amount, so a transaction never pairs with itself, and two equal amounts at different positions still match.",
+        "Interviewer: What does that cost?",
+        "Candidate: I would rather not go into the running time right now.",
+    ]
+    .map(String::from)
+    .to_vec();
+    let prompt = crate::agent::take_phase_judge_window(&mut state, problem);
+    assert!(prompt.contains("ALGORITHM PROBES"), "Algorithm is open");
+    let system = crate::agent::phase_judge_system_instruction();
+    let reply = crate::gemini::generate_phase_judgment_with_keys(
+        &keys,
+        &config.gemini_report_model,
+        (system.as_str(), "phase"),
+        &prompt,
+        "probe-eval",
+    )
+    .await
+    .unwrap_or_else(|error| panic!("{}", keys.redact(&error.to_string())));
+    let readings = crate::agent::problems::judged_probes(
+        &reply,
+        crate::agent::problems::probes_for("two-sum"),
+    );
+    println!(
+        "probe readings on {}: {readings:?}",
+        config.gemini_report_model
+    );
+    assert!(!readings.is_empty(), "no probe reading in the reply");
 }

@@ -191,3 +191,42 @@ fn candidate_led_log_hint_holds_the_next_rung_until_the_candidate_acts() {
     assert_eq!(phase_judge_open(&state), ["coding"]);
     assert!(record_hint(&mut state, true).contains("in the code, a run or the board"));
 }
+
+/// A candidate who keeps asking: one rung per request, the key step held until
+/// an approach of their own is on record and then served once, and a request
+/// past the last rung gives no clue and adds nothing to the count.
+#[test]
+fn a_persistent_asker_climbs_the_ladder_one_rung_at_a_time() {
+    let ladder = get_problem(Some("3sum")).variant().hints;
+    let mut state = with_written_code(RuntimeState {
+        hint_ladder: ladder,
+        transcript: OPENING.lines().map(String::from).collect(),
+        ..RuntimeState::default()
+    });
+    let counts = |s: &RuntimeState| (s.hints_used, s.hint_rungs_given);
+
+    assert!(record_hint(&mut state, true).contains(ladder[0]));
+    assert!(record_hint(&mut state, true).contains(ladder[1]));
+    assert_eq!(counts(&state), (2, 2));
+
+    let held = record_hint(&mut state, true);
+    assert_eq!(held, hint_rung_withheld_text(2), "no approach stated yet");
+    assert!(!held.contains(ladder[2]));
+    assert_eq!(counts(&state), (2, 2), "a withheld rung is no hint");
+
+    let quote = "sort it and move two pointers inward from both ends";
+    state
+        .transcript
+        .push(format!("Candidate: I would {quote}."));
+    algorithm(&mut state, quote);
+    assert!(record_hint(&mut state, true).contains(ladder[2]));
+    assert_eq!(counts(&state), (3, 3));
+
+    let spent = record_hint(&mut state, true);
+    assert!(ladder.iter().all(|rung| !spent.contains(rung)), "{spent}");
+    assert_eq!(
+        counts(&state),
+        (3, 3),
+        "a request past the last rung counts nothing"
+    );
+}

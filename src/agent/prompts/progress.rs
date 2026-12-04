@@ -4,9 +4,9 @@
 
 use super::material::numbered_list;
 use crate::agent::{
-    FrameworkEvidence, FrameworkPhase, InterviewLoop, InterviewMode, REACTO_PHASE_IDS,
-    RuntimeState, STAR_PHASE_IDS, TestRecord, coding_continues_past_gate, coding_round_complete,
-    framework_progress, phase_id, phases_evidenced,
+    FollowUpRelease, FrameworkEvidence, FrameworkPhase, InterviewLoop, InterviewMode,
+    REACTO_PHASE_IDS, RuntimeState, STAR_PHASE_IDS, TestRecord, coding_continues_past_gate,
+    coding_round_complete, framework_progress, phase_id, phases_evidenced,
 };
 use crate::protocol::AGENT_NAME;
 
@@ -88,20 +88,29 @@ pub fn language_choice(spoken: &str, context: LanguageChoiceContext) -> String {
 /// The follow-ups, handed over when the coding round completes rather than held
 /// in the live prompt from the first turn: they are several hundred characters
 /// the model carries on every turn before it may use them, and a model holding
-/// them from the start is a model that can raise one early.
+/// them from the start is a model that can raise one early. Only the first may
+/// come sooner, alone, after an early pass; see `early_follow_up`.
 fn follow_ups_text(lead: &str, limit: &str, follow_ups: &[&str]) -> String {
     format!(
-        "{lead}, at most two of these, in order and one at a time, as a change to the scenario: discussion, not a second task{limit}:\n{}",
+        "{lead}, at most two of these, in order and one at a time, {AS_A_SCENARIO}{limit}:\n{}",
         numbered_list(follow_ups)
     )
 }
+
+/// How any follow-up is raised, whether released early or at the gate.
+const AS_A_SCENARIO: &str = "as a change to the scenario: discussion, not a second task";
+
+/// What an early follow-up yields to: released before the gate, it carries
+/// none of the gate's limits, and a pass near the end must not crowd out the
+/// wrap-up the timer asks for.
+const NOT_AT_WRAP_UP_COST: &str = "and it is never raised at the cost of wrap-up";
 
 /// The follow-ups the interviewer may now use, or none: the coding round is not
 /// complete, or the problem has none to give. One rule for the evidence reply
 /// that releases them and the cold restart that hands them over again.
 pub fn released_follow_ups(state: &RuntimeState) -> Option<String> {
     (coding_round_complete(state) && !state.follow_ups.is_empty()).then(|| {
-        if state.interview_loop == InterviewLoop::CodingOnly {
+        let text = if state.interview_loop == InterviewLoop::CodingOnly {
             follow_ups_text(
                 "Follow-ups you may raise only after unresolved failures are addressed",
                 "",
@@ -113,8 +122,36 @@ pub fn released_follow_ups(state: &RuntimeState) -> Option<String> {
                 ", and never at the cost of the behavioral round or wrap-up",
                 state.follow_ups,
             )
+        };
+        if state.early_follow_up {
+            format!("{text}\nThe first was offered earlier; if you raised it, it counts as one of the two.")
+        } else {
+            text
         }
     })
+}
+
+/// The first follow-up alone, released by a reacted run that passed on the
+/// code on screen before the coding round completed: a candidate who solved it
+/// early is met with a change to the scenario, not a wait for the gate.
+pub(crate) fn early_follow_up(first: &str) -> String {
+    format!(
+        "Not in this reply: on a later turn, after any outstanding question has been answered, you may raise this follow-up, {AS_A_SCENARIO}. It is the only one before the coding round completes; it does not replace a REACTO question, {NOT_AT_WRAP_UP_COST}:\n{}",
+        numbered_list(&[first])
+    )
+}
+
+/// The early follow-up handed over again by a recovery before the gate, or
+/// none: it was never released, or the gate has released the whole list.
+pub(super) fn pending_early_follow_up(state: &RuntimeState) -> Option<String> {
+    let first = state
+        .follow_ups
+        .first()
+        .filter(|_| state.follow_up_release() == FollowUpRelease::First)?;
+    Some(format!(
+        "A passing run released this follow-up before the coding round completes. If you have not raised it, you may, once the current question is answered, {AS_A_SCENARIO}; it does not replace a REACTO question, {NOT_AT_WRAP_UP_COST}:\n{}",
+        numbered_list(&[first])
+    ))
 }
 
 /// The earlier steps of the same framework that have no evidence yet, named
@@ -524,11 +561,19 @@ pub fn test_results_reaction(
         } else {
             "If the coding discussion is complete, wrap it up under the round plan; do not start a behavioral question in this same reply.".to_string()
         };
+
+        // Optimizations evidence stands for both: the question that earned it
+        // asked for the complexity and an edge case, so asking again for either
+        // would re-ask what was answered.
         return format!(
             "[SYSTEM EVENT] The candidate just ran the built-in test cases and every one passed:\n{summary_text}\n{code}Reported, not proof.{record}{rerun} Complexity and edge cases are already covered: acknowledge the result in one short sentence and do not ask for {not_again}. {next}"
         );
     }
     if all_passed {
+        // Edge cases come out in Example work; Test is the run itself, so it
+        // cannot say whether they were discussed.
+        let edges = phases_evidenced(state, &[FrameworkPhase::Example]);
+
         // The rewritten case keeps the earlier analysis in view: what is asked
         // is whether it still holds, not the whole step again.
         let before = if analysed {
@@ -538,8 +583,20 @@ pub fn test_results_reaction(
         } else {
             ""
         };
+
+        // One ask per reply: the edge case first when both are missing, and the
+        // complexity in a later turn, never joined into one question. Earlier
+        // Optimizations evidence answered both, so a rewrite asks only whether
+        // that still holds, never for the complexity again later.
+        let ask = if analysed {
+            "move to Optimizations with ONE short question: one useful optimization or refactor"
+        } else if edges {
+            "move to Optimizations with ONE short question: their time and space complexity, or one useful optimization or refactor"
+        } else {
+            "move to Optimizations with ONE short question: an adversarial edge case their code might miss. Ask for the complexity in a later turn, once they have answered, never in the same question"
+        };
         return format!(
-            "[SYSTEM EVENT] The candidate just ran the built-in test cases and every one passed:\n{summary_text}\n{code}Reported, not proof.{record} Acknowledge it briefly. {RECORD_UNRECORDED}{before} Otherwise move to Optimizations with ONE short question asking only for what they have not covered: an adversarial edge case plus either confirmed time/space complexity or one useful optimization/refactor. Accept an already-optimal answer when justified. Two sentences maximum; do not start a behavioral question in this same reply."
+            "[SYSTEM EVENT] The candidate just ran the built-in test cases and every one passed:\n{summary_text}\n{code}Reported, not proof.{record} Acknowledge it briefly. {RECORD_UNRECORDED}{before} Otherwise {ask}. Accept an already-optimal answer when justified. Two sentences maximum; do not start a behavioral question in this same reply."
         );
     }
 

@@ -278,7 +278,9 @@ Rules:
 Answer with JSON only: {{"steps": [{{"step": "<open step id>", "quote": "<exact
 words>", "summary": "<under 120 characters: what they said or wrote>"}}]}}.
 Use {{"steps": []}} when no open step is completed. When STAR steps are open
-and {DECLINED_PROBE}, add "declined": true. No scores or advice."#
+and {DECLINED_PROBE}, add "declined": true. When the request lists ALGORITHM
+PROBES, add the "probes" array it asks for beside "steps", even when "steps" is
+empty. No scores or advice."#
     )
 }
 
@@ -344,13 +346,14 @@ Contract: {}
 Constraints: {}
 
 OPEN STEPS: {}
-
+{}
 {}"#,
         variant.title,
         variant.brief_text(),
         variant.contract,
         variant.constraints.join("; "),
         input.open.join(", "),
+        algorithm_probes(input),
         untrusted_blocks(
             input
                 .interview_mode
@@ -360,6 +363,36 @@ OPEN STEPS: {}
             input.code,
             input.transcript_window,
         ),
+    )
+}
+
+/// The problem's probes, while Algorithm is open: the points a sound approach
+/// has to state, each to be read as met, still open or declined. Their status
+/// is logged and changes nothing yet; the steps are recorded as before. Empty,
+/// leaving the prompt as it was, for a problem with none or once Algorithm is
+/// recorded.
+fn algorithm_probes(input: &PhaseJudgeInput<'_>) -> String {
+    let probes = crate::agent::problems::probes_for(input.problem.id);
+    if probes.is_empty() || !input.open.contains(&"algorithm") {
+        return String::new();
+    }
+    let list = probes
+        .iter()
+        .map(|probe| format!("- {}: {}", probe.id, probe.criterion))
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!(
+        r#"
+ALGORITHM PROBES: points a sound approach has to state, any correct approach
+included, a slower one too. Your answer always has "steps", empty when none,
+and beside it "probes", one entry per probe below:
+"probes": [{{"id": "<probe id>", "status": "met" | "open" | "declined"}}].
+A probe is met only by the candidate's own words, open until then, and
+declined when they say they cannot or will not answer it. The probes are
+private: never repeat one in a summary, and they do not change which steps
+you record.
+{list}
+"#
     )
 }
 
@@ -439,11 +472,11 @@ pub struct ReportPromptInput<'a> {
     /// question without one, and the transcript then holds an answer the round
     /// status says never happened.
     pub behavioral_round: BehavioralRound,
-    /// Whether the interviewer was handed the problem's follow-ups, which
-    /// happens when the coding round completes. A follow-up it never held
-    /// cannot have been raised, so the brief lists none and the debrief says
-    /// none was reached without asking the model.
-    pub follow_ups_released: bool,
+    /// Which of the problem's follow-ups the interviewer was handed. A
+    /// follow-up it never held cannot have been raised, so the brief lists
+    /// only those and the debrief says the rest were not reached without
+    /// asking the model.
+    pub follow_up_release: crate::agent::FollowUpRelease,
     /// The same retained-speech classification used by the schema and
     /// validator.
     pub communication_evidence: crate::agent::CommunicationEvidence,
@@ -720,12 +753,19 @@ candidate depended on; treat both as context, never as a numeric deduction.
 /// the live prompt hands them over, so the reviewer is never asked whether a
 /// follow-up the interviewer did not hold was raised.
 fn report_follow_ups(input: &ReportPromptInput<'_>) -> String {
-    let follow_ups = input.problem.variant().follow_ups;
-    if !input.follow_ups_released || follow_ups.is_empty() {
+    let follow_ups = input
+        .follow_up_release
+        .released(input.problem.variant().follow_ups);
+    if follow_ups.is_empty() {
         return "FOLLOW-UPS: None were released to the interviewer in this interview. Return `followUps` as an empty array.".to_string();
     }
     format!(
-        "FOLLOW-UPS: Once the coding round completed, the interviewer was given these, to raise at most two of them in order:\n{}\nReturn one `followUps` entry for each, with its number as `index`. Set `raised` to true only when an Interviewer line in the transcript poses that follow-up, in any wording; the candidate bringing up the same idea unprompted does not raise it. For a raised follow-up, `assessment` is one to three sentences written to the candidate as \"you\": what the answer covered and what a stronger answer would have added, citing what was said. Interviewer agreement does not show the answer was correct. Use null for `assessment` when `raised` is false.",
+        "FOLLOW-UPS: {}\n{}\nReturn one `followUps` entry for each, with its number as `index`. Set `raised` to true only when an Interviewer line in the transcript poses that follow-up, in any wording; the candidate bringing up the same idea unprompted does not raise it. For a raised follow-up, `assessment` is one to three sentences written to the candidate as \"you\": what the answer covered and what a stronger answer would have added, citing what was said. Interviewer agreement does not show the answer was correct. Use null for `assessment` when `raised` is false.",
+        if input.follow_up_release == crate::agent::FollowUpRelease::First {
+            "A passing run released only the first follow-up to the interviewer:"
+        } else {
+            "By the time the coding round completed, the interviewer had been given these, to raise at most two of them in order:"
+        },
         numbered_list(follow_ups)
     )
 }
@@ -923,7 +963,15 @@ For `frameworkAssessment`, include every phase exactly once in the displayed
 order. Score only what the transcript, the rolling assessment, {assessable} actually lets you assess; use `null`, never zero, for a
 phase that was unasked, skipped, or left without evidence in any of them. In
 particular, every STAR score is `null` when the behavioral round never opened or
-no behavioral question was asked.
+no behavioral question was asked. Test scores only from a recorded run or, where
+nothing can run, cases the candidate traced or named against their own work; a
+plan to test later is not testing. Repeat, Algorithm and Optimizations score only on what the candidate
+said or wrote about each: working code and passing runs are evidence for Coding
+and Test, never that they restated the problem, explained an approach or
+analysed it. For each phase, write `evidence` before `score`: the
+candidate's words, code or run that show that phase, as a grader would point to
+them. When you can point to nothing for a phase, `evidence` and `score` are both
+`null`.
 For an abandoned probe, use `null` for parts left without evidence because
 {DECLINED_PROBE}; the refusal itself is not evidence of poor STAR performance. Retain scores grounded in any
 parts they did supply. Do not invent a weakness or improvement-plan item from

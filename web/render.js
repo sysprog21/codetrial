@@ -18,6 +18,8 @@ import {
   verdictLabel,
   workLabel,
   scoreText,
+  isStageDirectionLeak,
+  STAGE_DIRECTION_HIDDEN,
 } from "./lib.js";
 import { atScrollEnd, scrolledByCandidate } from "./scroll-follow.js";
 
@@ -698,7 +700,7 @@ export function reportMarkup({
   const phaseTable = (group) => {
     const rows = group.rows.map(
       (row) =>
-        `<tr><th scope="row">${row.label}</th><td>${phaseScoreText(row.score, escapeHtml)}</td></tr>`,
+        `<tr><th scope="row">${row.label}</th><td>${phaseScoreText(row.score, escapeHtml)}${row.unevidenced ? ` <span class="muted small">${UNEVIDENCED_NOTE}</span>` : ""}</td></tr>`,
     );
     return `<table class="phase-scores"><caption>${group.name}</caption><tbody>${rows.join("")}</tbody></table>`;
   };
@@ -827,6 +829,9 @@ function boardTimelineMarkup(report, board, boardPhases) {
   );
   const steps = BOARD_STEPS.map((step, index) => {
     const score = coding?.rows[index].score ?? null;
+    const unevidenced = coding?.rows[index].unevidenced
+      ? ` <span class="muted small">${UNEVIDENCED_NOTE}</span>`
+      : "";
     const image = images.get(step.id);
     const notes = (report.frameworkEvidence || [])
       .filter((item) => item.phase === step.id)
@@ -836,7 +841,7 @@ function boardTimelineMarkup(report, board, boardPhases) {
           : `<p>${escapeHtml(item.summary)}</p>`,
       );
     const body = `${image ? `<img class="report-board" src="${image}" alt="The board when ${step.label} was completed">` : ""}${notes.join("")}`;
-    return `<li class="board-step${body ? "" : " missing"}"><p class="board-step-head"><strong>${index + 1}. ${step.label}</strong>${score === null ? "" : `<span>${phaseScoreText(score, escapeHtml)}</span>`}</p>${body || `<p class="muted small">No checkpoint was recorded for this step.</p>`}</li>`;
+    return `<li class="board-step${body ? "" : " missing"}"><p class="board-step-head"><strong>${index + 1}. ${step.label}</strong>${score === null ? "" : `<span>${phaseScoreText(score, escapeHtml)}${unevidenced}</span>`}</p>${body || `<p class="muted small">No checkpoint was recorded for this step.</p>`}</li>`;
   });
   const final =
     board === undefined
@@ -1038,7 +1043,8 @@ export function reportMarkdown({
           `| ${group.name} | Score |`,
           "|---|---|",
           ...group.rows.map(
-            (row) => `| ${row.label} | ${phaseScoreText(row.score, mdText)} |`,
+            (row) =>
+              `| ${row.label} | ${phaseScoreText(row.score, mdText)}${row.unevidenced ? ` (${UNEVIDENCED_NOTE})` : ""} |`,
           ),
           "",
         ]),
@@ -1261,10 +1267,21 @@ const phaseScoreText = (score, escape) =>
 /// at a board they are the names the candidate was shown for the same steps.
 /// Empty for an incomplete report, and when no framework qualifies, so a caller
 /// emits no heading over nothing.
+///
+/// `unevidenced` marks a scored step the interview recorded no evidence for, so
+/// a learner can see which scores rest on nothing the session kept. A report
+/// with no evidence rows at all is an older one, or one whose recorder never
+/// ran, and marks nothing.
 function phaseScoreGroups(report, atBoard = false) {
   if (report.incomplete || !report.frameworkAssessment) return [];
   const scores = new Map(
     report.frameworkAssessment.phases.map((item) => [item.phase, item.score]),
+  );
+  const rows = Array.isArray(report.frameworkEvidence)
+    ? report.frameworkEvidence
+    : [];
+  const evidenced = new Set(
+    rows.filter((item) => item.kind !== "skipped").map((item) => item.phase),
   );
   const ran = new Set(
     (report.rounds || [])
@@ -1282,16 +1299,24 @@ function phaseScoreGroups(report, atBoard = false) {
         kind,
         ran: ran.has(kind),
         name: shown.name,
-        rows: framework.steps.map((step, index) => ({
-          label: shown.steps[index].label,
-          score: scores.get(step.label) ?? null,
-        })),
+        rows: framework.steps.map((step, index) => {
+          const score = scores.get(step.label) ?? null;
+          return {
+            label: shown.steps[index].label,
+            score,
+            unevidenced:
+              rows.length > 0 && score !== null && !evidenced.has(step.id),
+          };
+        }),
       };
     })
     .filter(
       (group) => group.ran || group.rows.some((row) => row.score !== null),
     );
 }
+
+/// Beside a score whose step the interview recorded no evidence for.
+const UNEVIDENCED_NOTE = "no evidence recorded";
 
 function frameworkEvidenceMarkup(items, atBoard) {
   if (!items?.length) return "";
@@ -1560,8 +1585,15 @@ export function createTranscriptView(document, panel, jumpToLatest = null) {
       element.append(inner);
       panel.append(element);
     }
-    // textContent, not innerHTML: transcript text is remote input.
-    row.body.textContent = row.final ? row.text : `${row.text}...`;
+    // textContent, not innerHTML: transcript text is remote input. A stage
+    // direction read aloud is kept in the row, which history and the report
+    // read, and only kept off the panel.
+    // Once hidden, always hidden: a shorter republish of the same turn may
+    // lack the label and must not bring the line back.
+    row.hidden ||=
+      row.speaker === "interviewer" && isStageDirectionLeak(row.text);
+    if (row.hidden) row.body.textContent = STAGE_DIRECTION_HIDDEN;
+    else row.body.textContent = row.final ? row.text : `${row.text}...`;
     follow();
   }
 

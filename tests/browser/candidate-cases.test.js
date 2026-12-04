@@ -19,8 +19,10 @@ test("Undo restores a removed case in place with its expectation and draft intac
   // Every expectation shape goes through remove and Undo, the cheap part; the
   // rerun and the report export, which run the candidate's tests again, need
   // proving once, and repeating them six times outran the wait on a loaded
-  // host.
+  // host. The rerun takes a falsy expectation, the shape a dropped value
+  // would hide behind, not the empty one, which has nothing to keep.
   const shapes = ["", "null", "false", "0", '\"\"', "[1,2]"];
+  const rerun = "0";
   for (const expected of shapes) {
     const page = await openCandidateEditPage();
     try {
@@ -68,7 +70,7 @@ test("Undo restores a removed case in place with its expectation and draft intac
       );
       await undo.dispatchEvent("click");
       assert.equal(await page.locator("#candidate-case-list > li").count(), 3);
-      if (expected !== shapes[0]) continue;
+      if (expected !== rerun) continue;
       await page.locator("#candidate-case-input").fill("");
       await runEditedCandidateTests(page);
       assert.match(

@@ -900,9 +900,9 @@ const textEncoder = new TextEncoder();
 /// function-local, moving it left the whole suite green with the supported-card
 /// branch no longer rendering, which is the defect a local constant invites.
 export const ACTIVE_CONTRACT = {
-  bundleVersion: 48,
-  livePromptVersion: 36,
-  reportPromptVersion: 26,
+  bundleVersion: 49,
+  livePromptVersion: 37,
+  reportPromptVersion: 27,
   reportSchemaVersion: 4,
   rubricVersion: 1,
 };
@@ -1696,6 +1696,25 @@ function sentenceStarts(text) {
   }
   return starts;
 }
+
+/// Whether an interviewer line carries a platform stage direction: the
+/// `[SYSTEM EVENT]` label, or the `TIMER: about N minutes remain` sentence that
+/// ends every event (`timer_line` in `src/agent.rs`), in any capitalization.
+/// The live prompt forbids reading either aloud, and a line that does is kept
+/// off the live captions and transcript panel. A case named `TIMER:` in code,
+/// or "about 12 minutes remain" said when asked the time, is not one.
+export function isStageDirectionLeak(text) {
+  return (
+    /\[\s*system[\s_-]+event\s*\]/i.test(text) ||
+    /\btimer:\s*about\s+(?:\d+|[a-z]+(?:[\s-][a-z]+)?)\s+minutes?\s+remain/i.test(
+      text,
+    )
+  );
+}
+
+/// What the transcript panel shows in place of such a line. It claims nothing
+/// about whether the line was heard: its audio may have been cut.
+export const STAGE_DIRECTION_HIDDEN = "(A platform note is hidden here.)";
 
 /// The caption bar holds one line, so a long turn has to be trimmed. Trimming
 /// to the last N characters is what made it unreadable: the window slid by a

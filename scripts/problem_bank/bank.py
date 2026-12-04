@@ -65,6 +65,10 @@ RUST_GUIDES = ROOT / "src" / "agent" / "problem_guides.rs"
 
 RUST_RUBRICS = ROOT / "src" / "agent" / "problem_rubrics.rs"
 
+RUST_PROBES = ROOT / "src" / "agent" / "problem_probes.rs"
+
+RUST_CASES = ROOT / "src" / "agent" / "problem_cases.rs"
+
 
 REACTO_STAGES = ("repeat", "example", "algorithm", "coding", "test", "optimizations")
 

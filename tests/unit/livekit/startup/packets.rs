@@ -215,3 +215,82 @@ fn the_end_holds_the_last_turns_to_the_turn_rules() {
         "the second check precedes dropping the audio"
     );
 }
+
+/// A first follow-up the packet released stays released only once what
+/// carried it reached the model or a replacement owes it; one released earlier
+/// is never taken back by a later packet's failed write.
+#[test]
+fn a_follow_up_released_into_a_lost_write_is_taken_back() {
+    let released = || crate::agent::RuntimeState {
+        early_follow_up: true,
+        ..crate::agent::RuntimeState::default()
+    };
+    let mut lost = released();
+    settle_early_follow_up(&mut lost, false, false);
+    assert!(
+        !lost.early_follow_up,
+        "released by this packet, never reached"
+    );
+    let mut reached = released();
+    settle_early_follow_up(&mut reached, false, true);
+    assert!(reached.early_follow_up, "delivered or owed");
+    let mut earlier = released();
+    settle_early_follow_up(&mut earlier, true, false);
+    assert!(earlier.early_follow_up, "released by an earlier packet");
+}
+
+/// A passing run on the code on screen, before the coding round completed,
+/// releases the first follow-up into the reaction it asks for; once that
+/// reaction reaches the model, the release stands.
+#[tokio::test]
+async fn a_follow_up_released_into_a_delivered_reaction_stands() {
+    let config = crate::config::load_from_pairs([
+        ("LIVEKIT_URL", "wss://example.livekit.cloud"),
+        ("LIVEKIT_API_KEY", "devkey"),
+        ("LIVEKIT_API_SECRET", "devsecret"),
+        ("GOOGLE_API_KEY", "packets-test-key"),
+    ])
+    .unwrap();
+    let keys = std::sync::Arc::new(crate::gemini::GeminiKeys::from_config(&config));
+    let boot = crate::runtime::bootstrap(&config, "room-test", Some("two-sum"), 45);
+    let (_room_events, events) = tokio::sync::mpsc::unbounded_channel();
+    let events = tokio::sync::Mutex::new(events.into());
+    let interview = InterviewContext {
+        config: &config,
+        keys: &keys,
+        boot: &boot,
+        live_endpoint: None,
+        started_at: Instant::now(),
+        candidate_identity: "candidate",
+        events: &events,
+        slot: None,
+    };
+    let mut state = RuntimeState::for_problem(crate::agent::get_problem(Some("two-sum")));
+    state.code_templates = [(state.language.clone(), String::new())].into();
+    state.code = "def solve(nums):\n    return sorted(nums)\n".to_string();
+    let packet = serde_json::json!({
+        "language": state.language, "passed": 3, "total": 3, "code": state.code,
+    });
+    let mut turn = crate::livekit::tests::hold_turn(state);
+    let (mut gemini, _server) = crate::livekit::tests::fake_socket(None).await;
+    let (mut output, _queued) = crate::livekit::tests::test_output_audio();
+    let mut board = crate::livekit::board::Board::new();
+    let mut media = CandidateMedia::new();
+    let (room, _sent) = RoomLink::recording("room-test");
+    let mut context = turn.context(&mut output, &mut gemini, &mut board, &mut media);
+    let flow = apply_data_packet(
+        &room,
+        &mut context,
+        interview,
+        crate::runtime::TOPIC_TEST_RESULTS,
+        &packet,
+        true,
+    )
+    .await
+    .unwrap();
+    assert!(flow.is_continue());
+    assert!(
+        context.state.early_follow_up,
+        "released by this packet and delivered"
+    );
+}

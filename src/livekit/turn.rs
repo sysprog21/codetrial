@@ -33,6 +33,7 @@ pub(in crate::livekit) mod floor;
 pub(in crate::livekit) mod latency;
 mod probes;
 mod prompt_tokens;
+mod review_speech;
 pub(in crate::livekit) mod speakers;
 pub(in crate::livekit) mod timing;
 
@@ -470,6 +471,8 @@ pub(super) struct RuntimeActivity {
     /// The quota is fixed when the interview starts. A later config reload
     /// must not change how much of this interview may spend the report model.
     pub(super) max_interim_reviews: usize,
+    pub(super) review_speech: crate::config::ReviewSpeech,
+    pub(super) help_grades: super::side_calls::help_grade::HelpGrades,
     pub(super) interim_reviews: usize,
     /// When the phase judge was last started, and how many times; see
     /// `claim_phase_judge`.
@@ -740,6 +743,8 @@ impl RuntimeActivity {
             // is nothing to assess in them.
             last_interim: now,
             max_interim_reviews,
+            review_speech: crate::config::ReviewSpeech::default(),
+            help_grades: Default::default(),
             interim_reviews: 0,
             last_phase_judge: None,
             phase_judges: 0,
@@ -1818,29 +1823,21 @@ impl RuntimeActivity {
             || self
                 .last_successful_completed_nudge
                 .is_none_or(|sent| now.saturating_duration_since(sent).as_secs_f64() >= cooldown);
+        let last_speech = self.last_user_speech.max(self.last_agent_speech);
+        let since = |at: Instant| now.duration_since(at).as_secs_f64();
         let decision = timing_decision(&TimingInput {
             agent_busy: self.floor != Floor::Listening,
             user_talking: self.candidate_voice_active
                 || now.duration_since(self.last_code_change) < CODE_SETTLE,
-            idle_seconds: now
-                .duration_since(
-                    self.last_user_speech
-                        .max(self.last_code_change)
-                        .max(self.last_agent_speech),
-                )
-                .as_secs_f64(),
+            idle_seconds: since(last_speech.max(self.last_code_change)),
             since_last_nudge_seconds: if successful_cadence_ready {
-                now.duration_since(self.last_nudge).as_secs_f64()
+                since(self.last_nudge)
             } else {
                 0.0
             },
-            since_last_review_seconds: now.duration_since(self.last_review).as_secs_f64(),
-            since_last_interjection_seconds: now
-                .duration_since(self.last_interjection)
-                .as_secs_f64(),
-            speech_gap_seconds: now
-                .duration_since(self.last_user_speech.max(self.last_agent_speech))
-                .as_secs_f64(),
+            since_last_review_seconds: since(self.last_review),
+            since_last_interjection_seconds: since(self.last_interjection),
+            speech_gap_seconds: self.review_speech_gap(now),
 
             // A change worth a review, in code that parses now: a review of a
             // half-typed line is an "mm-hm" about something still being

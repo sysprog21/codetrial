@@ -69,11 +69,18 @@ class TaskSidecarTests(unittest.TestCase):
             data["problem"],
             {key: row[key] for key in row if key not in {"sequel", "sibling"}},
         )
+        # A task leaves the interviewer's private probes, reference
+        # complexity and limit marks behind, since a task package has a schema
+        # of its own.
+        private = {"probes", "referenceComplexity", "limitClarifications"}
         for name in ("judges", "variants"):
             source = json.loads((ROOT / "problem-bank" / f"{name}.json").read_text())
-            self.assertEqual(
-                data["judge" if name == "judges" else "variant"], source["two-sum"]
-            )
+            entry = {
+                key: value
+                for key, value in source["two-sum"].items()
+                if key not in private
+            }
+            self.assertEqual(data["judge" if name == "judges" else "variant"], entry)
 
     def test_distinct_targets_cannot_share_or_overlap_a_marker(self):
         for marker in ("TASK_COMPLETE_CLOSER", "TASK"):

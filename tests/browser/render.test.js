@@ -24,7 +24,12 @@ import {
   runnerStatusMarkup,
   showOriginalProblem,
 } from "../../web/render.js";
-import { frameworkPhases, sanitizeReport } from "../../web/lib.js";
+import {
+  frameworkPhases,
+  sanitizeReport,
+  STAGE_DIRECTION_HIDDEN,
+  isStageDirectionLeak,
+} from "../../web/lib.js";
 
 const events = [
   {
@@ -101,6 +106,53 @@ test("first transcript row replaces the empty-state placeholder", () => {
     "Hello...",
     "interim speech gets the ellipsis",
   );
+});
+
+test("a stage direction Jim reads aloud is hidden live and kept for the record", () => {
+  const panel = newPanel();
+  const view = createTranscriptView(stubDocument, panel);
+  const timer =
+    "Sure. Timer: about 12 minutes remain on the candidate's countdown.";
+  view.upsert("a", "interviewer", timer, false);
+  assert.equal(rowText(panel, 0), STAGE_DIRECTION_HIDDEN);
+  // A shorter republish without the label does not bring it back.
+  view.upsert("a", "interviewer", "Sure. Timer:", true);
+  assert.equal(rowText(panel, 0), STAGE_DIRECTION_HIDDEN);
+  view.upsert(
+    "b",
+    "interviewer",
+    "[system event] The candidate ran the tests",
+    true,
+  );
+  assert.equal(rowText(panel, 1), STAGE_DIRECTION_HIDDEN);
+  // The saved history and the report keep the recognized text.
+  assert.deepEqual(
+    view.values().map((row) => row.text),
+    ["Sure. Timer:", "[system event] The candidate ran the tests"],
+  );
+  // The candidate quoting it is the candidate's line, a case named TIMER: in
+  // code is code, and an ordinary answer about the time is not a leak.
+  view.upsert(
+    "c",
+    "you",
+    "what does TIMER: about 5 minutes remain mean?",
+    true,
+  );
+  assert.equal(
+    rowText(panel, 2),
+    "what does TIMER: about 5 minutes remain mean?",
+  );
+  view.upsert("d", "interviewer", "What should case TIMER: do?", true);
+  assert.equal(rowText(panel, 3), "What should case TIMER: do?");
+  view.upsert("e", "interviewer", "About 12 minutes remain.", true);
+  assert.equal(rowText(panel, 4), "About 12 minutes remain.");
+  // Spelled the way a transcript may spell them.
+  view.upsert("f", "interviewer", "[System  Event] tests ran", true);
+  assert.equal(rowText(panel, 5), STAGE_DIRECTION_HIDDEN);
+  view.upsert("g", "interviewer", "[system-event] tests ran", true);
+  assert.equal(rowText(panel, 6), STAGE_DIRECTION_HIDDEN);
+  view.upsert("h", "interviewer", "TIMER: about twelve minutes remain", true);
+  assert.equal(rowText(panel, 7), STAGE_DIRECTION_HIDDEN);
 });
 
 test("streamed chunks patch one row instead of appending", () => {
@@ -3026,6 +3078,12 @@ test("a whiteboard report walks the board step by step under the names the candi
     assert.match(card, new RegExp(`\\d\\. ${name}</strong>`));
   }
   assert.match(card, /4\. Trace<\/strong><span>55 \/ 100<\/span>/);
+  // A board step scored with nothing recorded for it says so, as the table
+  // does at an editor; Trace has its evidence and says nothing more.
+  assert.match(
+    card,
+    /3\. Approach<\/strong><span>80 \/ 100 <span class="muted small">no evidence recorded<\/span><\/span>/,
+  );
   assert.match(card, /Walked the second example across the table\./);
   // A step the interviewer closed as skipped says so, rather than reading as
   // a step where nothing was recorded at all.
@@ -3650,4 +3708,87 @@ test("category comparison escapes untrusted strings in HTML and Markdown", () =>
   ]) {
     assert.match(markdown, new RegExp(`\\\\<script>${tag}\\\\</script>`));
   }
+});
+
+test("stage directions match the list the agent's monitor reads", () => {
+  // The same file holds the Rust monitor in src/agent/turn_monitor.rs to the
+  // same two patterns, so the live view and the log agree on what a leak is.
+  const leaks = JSON.parse(
+    readFileSync(
+      new URL("../fixtures/stage-direction-leaks.json", import.meta.url),
+      "utf8",
+    ),
+  );
+  for (const text of leaks.leak)
+    assert.equal(isStageDirectionLeak(text), true, text);
+  for (const text of leaks.clean)
+    assert.equal(isStageDirectionLeak(text), false, text);
+});
+
+test("a scored phase the interview recorded no evidence for says so", () => {
+  const evidence = (phase, kind) => ({
+    atMs: 1000,
+    phase,
+    source: "candidate_speech",
+    kind,
+    confidence: 90,
+    summary: "A row",
+    frameworkVersion: 1,
+  });
+  const report = {
+    codingScore: 70,
+    communicationScore: 70,
+    decision: "HIRE",
+    summary: "Grounded",
+    codingFeedback: { strengths: [], improvements: [] },
+    communicationFeedback: { strengths: [], improvements: [] },
+    hintsUsed: 0,
+    rounds: [{ kind: "coding", budgetMin: 37, status: "complete" }],
+    frameworkAssessment: {
+      rubricVersion: 1,
+      phases: [
+        { phase: "Repeat", score: 90 },
+        { phase: "Example", score: 80 },
+        { phase: "Algorithm", score: 70 },
+        { phase: "Coding", score: 60 },
+        { phase: "Test", score: null },
+        { phase: "Optimizations", score: 50 },
+        ...["Situation", "Task", "Action", "Result"].map((phase) => ({
+          phase,
+          score: null,
+        })),
+      ],
+    },
+    // Repeat and Coding have evidence; Example's only row is a skip, which is
+    // no evidence; Algorithm and Optimizations have none; Test is unscored.
+    frameworkEvidence: [
+      evidence("repeat", "observed"),
+      evidence("coding", "inferred"),
+      evidence("example", "skipped"),
+    ],
+  };
+  const session = {
+    report,
+    problemTitle: "Two Sum",
+    language: "python",
+    code: "pass",
+    transcript: [],
+    at: "now",
+  };
+  const html = reportMarkup(session);
+  const row = (label) =>
+    html.match(new RegExp(`<th scope="row">${label}</th><td>(.*?)</td>`))[1];
+  for (const label of ["Repeat", "Coding"]) {
+    assert.doesNotMatch(row(label), /no evidence recorded/, label);
+  }
+  for (const label of ["Example", "Algorithm", "Optimizations"]) {
+    assert.match(row(label), /no evidence recorded/, label);
+  }
+  assert.doesNotMatch(row("Test"), /no evidence recorded/, "unscored");
+  const markdown = reportMarkdown(session);
+  assert.match(
+    markdown,
+    /\| Algorithm \| 70 \/ 100 \(no evidence recorded\) \|/,
+  );
+  assert.match(markdown, /\| Repeat \| 90 \/ 100 \|/);
 });

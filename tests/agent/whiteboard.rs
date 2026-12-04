@@ -254,7 +254,7 @@ fn the_report_cites_the_surface_the_interview_was_held_on() {
             practice_level: None,
             evidence: "",
             behavioral_round: BehavioralRound::NotConfigured,
-            follow_ups_released: false,
+            follow_up_release: codetrial::agent::FollowUpRelease::Withheld,
             communication_evidence: CommunicationEvidence::Sufficient,
         })
     };
@@ -292,6 +292,39 @@ fn the_report_cites_the_surface_the_interview_was_held_on() {
         assert!(
             !editor.contains(absent),
             "the editor report has gained {absent:?}"
+        );
+    }
+}
+
+/// A human interviewer asks what a first idea costs, when the candidate has
+/// not said, before anything faster, on the editor and at the board alike, and
+/// the same Algorithm step still counts any sound approach.
+#[test]
+fn the_algorithm_step_asks_the_cost_of_a_first_idea_before_a_faster_one() {
+    let problem = get_problem(Some("two-sum"));
+    for (mode, sound) in [
+        (InterviewMode::Coding, "Any sound approach counts"),
+        (InterviewMode::Whiteboard, "Any sound approach is valid"),
+    ] {
+        let options = codetrial::runtime::RuntimeOptions {
+            interview_mode: mode,
+            ..Default::default()
+        };
+        let text = build_instructions_for_plan(problem, 45, &options);
+        let step = text
+            .split("3. Algorithm")
+            .nth(1)
+            .and_then(|rest| rest.split("4. Coding").next());
+        let step = step.unwrap_or_else(|| panic!("{mode:?} has no Algorithm step"));
+        assert!(step.contains(sound), "{mode:?}");
+        assert!(
+            step.contains("If a first idea comes without its cost, ask")
+                || step.contains("If a first idea comes without\n   its cost, ask"),
+            "{mode:?}: {step}"
+        );
+        assert!(
+            step.contains("later") && step.contains("turn only if"),
+            "{mode:?}"
         );
     }
 }

@@ -1050,16 +1050,16 @@ fn stamp_report_debrief(
 
     // What the reviewer judged, taken off the top level, where validation left
     // it, and kept only beside the follow-up it names. `raised` is false
-    // without asking when the interviewer was never handed the follow-ups, and
-    // null when they were but nothing judged them: a report that never came, or
-    // one that left the entry out, has not shown that the follow-up went
-    // unasked. Nor has a "not raised" read from a transcript whose opening was
-    // cut, or whose interviewer output was cancelled: the follow-up may have
-    // been asked in material whose delivery cannot be established.
+    // without asking when the interviewer was never handed that follow-up, and
+    // null when it was but nothing judged it: a report that never came, or one
+    // that left the entry out, has not shown that the follow-up went unasked.
+    // Nor has a "not raised" read from a transcript whose opening was cut, or
+    // whose interviewer output was cancelled: the follow-up may have been asked
+    // in material whose delivery cannot be established.
     let judged = report
         .as_object_mut()
         .and_then(|object| object.remove("followUps"));
-    let released = crate::agent::coding_round_complete(state);
+    let released = state.follow_up_release().released(variant.follow_ups).len();
     let cut = crate::agent::report_transcript_cut(&crate::agent::report_transcript_lines(state))
         || state.interviewer_delivery.any_uncertain_from(0);
     let judgment = |number: usize| {
@@ -1076,7 +1076,7 @@ fn stamp_report_debrief(
         .enumerate()
         .filter_map(|(index, follow_up)| {
             safe("followUps", follow_up).map(|text| {
-                let (raised, assessment) = match released.then(|| judgment(index + 1)) {
+                let (raised, assessment) = match (index < released).then(|| judgment(index + 1)) {
                     Some(Some(entry)) if cut && entry["raised"] == false => {
                         (serde_json::Value::Null, serde_json::Value::Null)
                     }
@@ -1261,7 +1261,7 @@ fn report_prompt_text(
         practice_level: boot.profile.seniority.map(crate::agent::Seniority::as_str),
         evidence: &evidence,
         behavioral_round: crate::agent::BehavioralRound::of(state),
-        follow_ups_released: crate::agent::coding_round_complete(state),
+        follow_up_release: state.follow_up_release(),
         communication_evidence: crate::agent::communication::report_communication_evidence(
             state, &lines,
         ),

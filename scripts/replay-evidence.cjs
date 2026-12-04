@@ -17,6 +17,7 @@ const TOOLS = new Set([
   "read_editor",
   "read_board",
   "read_conversation",
+  "read_constraints",
   "log_hint",
   "record_framework_evidence",
   "end_interview",

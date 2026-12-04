@@ -104,6 +104,15 @@ pub fn record_hint(state: &mut RuntimeState, requested: bool) -> String {
             return hint_rung_withheld_text(state.hints_used);
         }
     }
+
+    // A request with the ladder spent gets no clue, so it is no hint: the count
+    // is the help the interviewer gave.
+    if clue.is_none() && requested {
+        state
+            .evidence_ledger
+            .record_hint(receipt_timestamp_ms, requested, false);
+        return hint_ladder_used_text(state.hints_used);
+    }
     if !requested {
         state.volunteered_hints = state.volunteered_hints.saturating_add(1);
     }
@@ -118,12 +127,6 @@ pub fn record_hint(state: &mut RuntimeState, requested: bool) -> String {
                 .evidence_ledger
                 .record_hint(receipt_timestamp_ms, requested, true);
             hint_rung_text(state.hints_used, state.hint_rungs_given, clue)
-        }
-        None if requested => {
-            state
-                .evidence_ledger
-                .record_hint(receipt_timestamp_ms, requested, false);
-            hint_ladder_used_text(state.hints_used)
         }
         None => {
             state

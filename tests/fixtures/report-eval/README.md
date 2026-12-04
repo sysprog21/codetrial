@@ -77,10 +77,10 @@ configured report model and normal fixed seed. Each model/seed uses its own
 output path and identity; never pool seed variation with fixed-seed repeats.
 Omit `CODETRIAL_REPORT_EVAL_FAMILIES` to select all eight families. Selection
 always requires a repeat control. `CODETRIAL_REPORT_EVAL_ITEM_IDS` (a comma list)
-selects items by id and refuses an id the manifest lacks; `ITEMS` then caps how
-many of them run. Items are taken in manifest order; a repeat
-count is applied to each selected variant. Invariant failures are retained and
-collection continues; they end the invocation with a failed test and their
+selects items by id and refuses an id the manifest lacks;
+`CODETRIAL_REPORT_EVAL_ITEMS` then caps how many of them run. Items are taken
+in manifest order; a repeat count is applied to each selected variant.
+Invariant failures are retained and collection continues; they end the invocation with a failed test and their
 synthetic report retained.
 
 To test clean resume, set `CODETRIAL_REPORT_EVAL_STOP_AFTER_ROWS=1` on the

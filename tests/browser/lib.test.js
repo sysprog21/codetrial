@@ -4029,3 +4029,26 @@ test("every practice checker accepts a correct answer and rejects a wrong one", 
     assert.equal(checkAnswer(spec, row, check.reject), false, check.checker);
   }
 });
+
+test("a claimed answer gets the page's verdict on every shared edge case", () => {
+  // The same rows drive Problem::judge_claim in tests/unit/agent/problems.rs.
+  const { parity } = JSON.parse(
+    readFileSync(
+      new URL("../fixtures/answer-checks.json", import.meta.url),
+      "utf8",
+    ),
+  );
+  assert.ok(parity.length > 0);
+  for (const row of parity) {
+    const spec = row.checker === "exact" ? {} : { checker: row.checker };
+    assert.equal(
+      checkAnswer(
+        spec,
+        { input: row.input, expected: row.expected },
+        row.claim,
+      ),
+      row.holds,
+      `${row.checker}: ${row.why}`,
+    );
+  }
+});

@@ -817,6 +817,9 @@ test("the report card this page renders names no finding either", () => {
       "more",
       "much",
       "next",
+      // "no evidence recorded", beside a phase score the session holds no
+      // evidence for.
+      "no",
       "not",
       "observed",
       "of",

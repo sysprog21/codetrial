@@ -317,9 +317,8 @@ fn interview_packet<'a>(
 /// the whole interview.
 fn runtime_activity(config: &AgentConfig, started_at: Instant, session_id: u64) -> RuntimeActivity {
     RuntimeActivity::for_interview(started_at, config.max_interim_reviews, session_id)
-        .with_reply_timeout(Duration::from_secs(u64::from(
-            config.gemini_reply_timeout_s,
-        )))
+        .with_reply_timeout(Duration::from_secs(config.gemini_reply_timeout_s.into()))
+        .with_review_speech(config.review_speech)
         .with_first_output_deadline(Duration::from_secs(u64::from(config.gemini_first_output_s)))
 }
 
@@ -699,12 +698,7 @@ async fn on_watch_tick(
     // A judgment collected above, a page that rejoined, or a publish that
     // failed: the tick is where all three reach the page.
     session::flush_framework_progress(room, context.state).await;
-    if !context.activity.phase_judge.is_running()
-        && context.activity.claim_phase_judge(context.state, tick_at)
-    {
-        let judge = spawn_phase_judge(context.state, interview);
-        context.activity.phase_judge.start(judge);
-    }
+    side_calls::start_due_side_calls(context, interview, tick_at, &presence).await;
 
     if let Some(review) = loops.interim_review.finished() {
         match review.await {

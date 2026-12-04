@@ -704,7 +704,7 @@ unittest_gate()
         "$PYTHON" "$ROOT/scripts/run-python-tests.py" "$@"
 }
 
-gate gen-problems-tests unittest_gate "$ROOT/tests/test_gen_problems.py"
+gate gen-problems-tests unittest_gate --processes "$ROOT/tests/test_gen_problems.py"
 gate task-mode-tests unittest_gate "$ROOT/tests/test_task_mode.py"
 
 if in_lane portable && ! has_cryptography "$PYTHON"; then

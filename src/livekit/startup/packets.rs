@@ -382,6 +382,7 @@ pub(in crate::livekit) async fn apply_data_packet(
     let receipt_timestamp_ms = crate::current_epoch_millis();
     let packet_at = Instant::now();
     let was_requested = context.state.thinking_hold.is_requested();
+    let released_before = context.state.early_follow_up;
     let mut result = reduce_data_packet(
         context.state,
         context.activity,
@@ -433,6 +434,7 @@ pub(in crate::livekit) async fn apply_data_packet(
 
     // The reply is already marked owed. Everything else the packet changed
     // still has to reach the page: a round it started cannot be started again.
+    let mut owed = effects.abandoned;
     if effects.abandoned {
         reply = None;
     }
@@ -520,6 +522,7 @@ pub(in crate::livekit) async fn apply_data_packet(
                 // The debt the prompt carried is still in the state, unpaid,
                 // for the next socket.
                 if owes_failed_reply(&result) {
+                    owed = true;
                     session::mark_asked(context.activity, context.probes, Instant::now(), &prompt);
                 }
                 eprintln!(
@@ -529,6 +532,7 @@ pub(in crate::livekit) async fn apply_data_packet(
         }
     }
     context.state.settle_earlier_steps(delivered);
+    settle_early_follow_up(context.state, released_before, delivered || owed);
     let Some(reason) = result.finish_interview else {
         return Ok(ControlFlow::Continue(()));
     };
@@ -705,6 +709,21 @@ pub(in crate::livekit) fn test_run_line<'a>(
         reacted,
         ended: state.ended,
     })
+}
+
+/// Takes back a first follow-up this packet released when what carried it
+/// never reached the model and no replacement owes it: a later passing run
+/// may offer it again, and the report does not judge a follow-up the
+/// interviewer never held. One the replacement owes is kept, since the owed
+/// prompt carries it.
+fn settle_early_follow_up(
+    state: &mut crate::agent::RuntimeState,
+    released_before: bool,
+    reached: bool,
+) {
+    if !released_before && !reached {
+        state.early_follow_up = false;
+    }
 }
 
 /// Whether a reply this packet asked for, and that failed to send, is still

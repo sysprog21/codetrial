@@ -5,6 +5,12 @@ checked into this repository, and the synthetic analyzer fixtures are tests, not
 evidence. REACTO and STAR phase scores are formative coaching signals and must not
 be used mechanically in a hiring decision.
 
+The report marks a phase score whose step the interview recorded no evidence
+for (a skip is no evidence) as "no evidence recorded", in the page and in the
+export, so a learner can tell a score the session supports from one it does
+not. A report with no evidence rows at all, an older one included, marks
+nothing.
+
 ## Frozen release gate
 
 Calibrate one exact contract tuple: bundle, report prompt, rubric, report schema,

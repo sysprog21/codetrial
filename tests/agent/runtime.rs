@@ -160,7 +160,7 @@ fn unsupported_delivery_and_personality_judgments_are_rejected_atomically() {
             get_problem(Some("two-sum")),
             ReportRounds {
                 behavioral_opened: true,
-                follow_ups_released: true,
+                follow_up_release: codetrial::agent::FollowUpRelease::All,
                 communication_evidence: CommunicationEvidence::Sufficient,
             },
             InterviewMode::Coding,

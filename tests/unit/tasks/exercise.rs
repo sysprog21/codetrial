@@ -157,6 +157,7 @@ fn task_variant(variant: &Value) -> Value {
     if let Some(fields) = projected.as_object_mut() {
         fields.remove("probes");
         fields.remove("referenceComplexity");
+        fields.remove("limitClarifications");
     }
     projected
 }

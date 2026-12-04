@@ -118,3 +118,97 @@ the safe answer, unless a project really is named `eu`, in which case the
 candidate and the agent land in different projects. Room names minted before the
 change are unaffected: the random suffix holds no dash, so there was only ever
 one dash to split on.
+
+## Optional second-opinion tools
+
+The `claude` command-line tool can give a second opinion on a judgment the
+interviewer's own model makes, such as whether a candidate's complexity claim
+holds. Gemini stays the default and the only model the live voice turn uses;
+every behavior works, and the gate passes, without it. Its one caller so far
+is the help grade (`src/livekit/help_grade.rs`): when the runner is on, each
+grade goes to it first, with the grader's instruction and the graded turn, and
+only a grade the runner fails to give, or gives in no readable form, goes to
+the report model. The process
+builds one runner from the first configuration that asks for it and says once,
+in one line, whether it is on or why it is unavailable.
+
+CodeTrial holds an API key for no model but Gemini, which has a free tier, so
+the tool runs on the learner's own `claude` login, for a learner running
+CodeTrial locally: Anthropic's terms do not allow one person's subscription to
+carry other people's requests, so a hosted deployment must leave it off. It is
+off unless `CODETRIAL_SECOND_OPINION=claude`, and it also needs
+`CODETRIAL_SECOND_OPINION_MODEL`, a pinned model name, a `claude` login on the
+server's account (`.credentials.json` in `CLAUDE_CONFIG_DIR` when set, else in
+`~/.claude`; run `claude` once to sign in), `bwrap` (bubblewrap) on the
+search path, and a `claude` at version 2.1.299 or later, read inside the boundary on the
+first call, within that call's own time limit, and read again after a check
+that failed to finish; a binary replaced since a version was read runs no
+call until the server restarts. A replacement in the instant between that
+check and the boundary opening the binary is not caught: it needs write
+access to the learner's own `claude` binary. Without the login, the model, the tool, a version it can read as
+recent enough, or `bwrap`, the second opinion is unavailable and its caller
+falls back. Anthropic's terms let no other
+program read or relay a Claude login's session tokens, so CodeTrial never
+reads them: the unmodified tool signs in itself, from its own directory, bound
+into the boundary where it reads and renews its credentials as it always
+does. The tool runs in safe mode (`CLAUDE_CODE_SAFE_MODE`), which keeps the
+login but not that directory's `CLAUDE.md`, memory, skills, agents or
+plugins, so they cannot steer a judgment. It still writes its own session and
+telemetry files there, and a call ended mid-renewal (its deadline kills it)
+could leave the login to be signed in again. Renewals by calls running at once and by the learner's own `claude` are serialized by the tool's own lock in that directory. It is unavailable while `CLAUDE_SECURESTORAGE_CONFIG_DIR` is set, or
+`CLAUDE_CONFIG_DIR` is set but empty, since either could sign in another
+account, and when that directory holds the home or the server's working
+directory, which binding it read-write would expose.
+
+`CODETRIAL_SECOND_OPINION=codex` is refused. Codex has no switch to turn its
+tools off, and its read-only tools can read the credential it logs in with
+wherever that credential sits, so the credential could end up in a reply.
+
+What is sent: only the excerpt one judgment needs (a claim, a code excerpt or
+one interviewer turn; for the help grade, the graded turn, the candidate's
+reply to it, the exercise's title and its private approach), never the whole
+transcript, audio or recordings, so
+[the recording contract](recording-contract.md) is untouched. To whom and who
+pays: Anthropic, under the learner's own Claude plan. No conversation
+persists: the tool runs with `--no-session-persistence`, and its working
+directory, which is also its home, is a tmpfs inside the boundary that ends
+with the call; only its own bookkeeping files land in its directory. A verdict is an
+unsupported note under the
+[observable delivery policy](observable-delivery-policy.md) until the check
+that uses it has met its documented floor. A reply missing a field the schema
+requires, at any depth, is refused, and so is a reply to a prompt that could
+not be written to the tool whole.
+
+Each call runs with least privilege:
+
+- Flags: no tools (`--tools ""`), no MCP servers, settings or slash commands, a
+  pinned model and a spend cap. Not `--bare`, which reads auth only from a key
+  and never a login. With no tools there is nothing for a turn to call, so it
+  answers once. `--permission-mode plan` is not used: it still allows reads
+  anywhere.
+- Environment: empty but for `PATH`, `HOME` and `TMPDIR` (the working
+  directory), `LANG`, `CLAUDE_CODE_SAFE_MODE`, and
+  `CLAUDE_CODE_DISABLE_FILE_MENTIONS`, which stops the
+  tool from reading a file named in the prompt into it, since the prompt
+  carries candidate text and the credentials are in reach. No Gemini or
+  LiveKit credential is inherited.
+- Boundary: `bwrap` with every namespace but the network unshared. The tool
+  sees the system's libraries and commands (`/lib`, `/lib64`, `/bin`,
+  `/usr/lib`, `/usr/bin`), public CA certificates and name resolution, its own
+  binary (the path the installed link resolved to when the server started,
+  bound at one fixed path), an empty tmpfs as its home, and its own directory
+  as that home's `.claude`, which it may write, since it renews its login
+  there: no checkout, no rest of the real home, no project instruction files,
+  no `config/`, no `/usr/local`, no `/etc/ssl/private`, no other installed
+  version and no other host directory it can write to. Settings and hooks from
+  that directory are not loaded (`--setting-sources ""`); managed policies an
+  organization delivers from its servers still apply, while file-delivered
+  ones under `/etc/claude-code` are not bound. That is why the tool never runs
+  outside the boundary.
+- Limits: one deadline covers writing the prompt, the run and reading the
+  reply; at it the process group is killed. Output past 64 KiB ends the call
+  at once.
+
+The gap: `bwrap` shares the network, so the tool could reach hosts other than
+its provider. It is meant for a learner running CodeTrial locally on their own
+login, whose own excerpts it sends; a hosted deployment leaves it off.

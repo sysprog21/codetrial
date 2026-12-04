@@ -44,7 +44,12 @@ pub(super) fn selected(items: Vec<Item>, limit: usize) -> Vec<Item> {
 fn select(items: Vec<Item>, limit: usize, ids: Option<String>) -> Vec<Item> {
     let mut items = match ids {
         Some(ids) => {
-            let wanted = ids.split(',').map(str::trim).collect::<Vec<_>>();
+            let wanted = ids
+                .split(',')
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .collect::<Vec<_>>();
+            assert!(!wanted.is_empty(), "no item id in {ids:?}");
             for id in &wanted {
                 assert!(
                     items.iter().any(|item| item.id == *id),
@@ -181,13 +186,17 @@ mod tests {
         let picked = super::select(
             manifest().items,
             count,
-            Some("star-declined, skipped-star".to_string()),
+            Some("star-declined, skipped-star,".to_string()),
         );
         assert_eq!(ids(&picked), ["skipped-star", "star-declined"]);
         let unknown = std::panic::catch_unwind(|| {
             super::select(manifest().items, count, Some("typo".to_string()))
         });
         assert!(unknown.is_err(), "an unknown id is refused");
+        let empty = std::panic::catch_unwind(|| {
+            super::select(manifest().items, count, Some(" ,".to_string()))
+        });
+        assert!(empty.is_err(), "a list naming no item is refused");
     }
 
     #[test]
