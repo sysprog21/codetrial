@@ -366,9 +366,10 @@ const INDEX_PEER_SESSIONS_BY_CREATOR: &str = "
 
 /// Every webhook LiveKit has delivered, by its own event id.
 ///
-/// Delivery is at-least-once: a retry is a fresh, validly signed message with a
-/// new `createdAt` and a new signature, so nothing about the message tells it
-/// apart from the first attempt except the `id`. `recordings.egress_id` cannot
+/// Delivery is at-least-once: LiveKit resends the same request after a 429, a
+/// 5xx other than 501 or a lost connection, and the same event can also arrive
+/// again under a new `createdAt`, so only the `id` tells a redelivery apart
+/// from the first attempt. `recordings.egress_id` cannot
 /// serve, because `egress_started`, `egress_updated` and `egress_ended` all
 /// carry the same one.
 ///

@@ -1306,7 +1306,7 @@ pub(crate) mod lifecycle {
         codetrial::recording::mark_webhook_applied(&accounts, "EV_one", clock.now()).unwrap();
         assert!(
             !claim_webhook_event(&accounts, "EV_one", clock.now() + 130).unwrap(),
-            "a retry carries a new createdAt and the same id, so the id is the key"
+            "a redelivery carries the same id, so the id is the key"
         );
         assert!(claim_webhook_event(&accounts, "EV_two", clock.now()).unwrap());
 

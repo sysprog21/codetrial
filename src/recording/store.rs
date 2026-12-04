@@ -420,10 +420,10 @@ pub fn stale_active(
 
 /// Whether this webhook still needs dealing with.
 ///
-/// `false` means it has already been applied. LiveKit retries anything it did
-/// not get a 2xx for, and a retry is a fresh, validly signed message with a new
-/// `createdAt` and the same `id`, so the id is the only thing that can tell
-/// them apart.
+/// `false` means it has already been applied. LiveKit resends an event it got a
+/// 429, a 5xx other than 501 or a connection error for, and the same event can
+/// also arrive again under a new `createdAt`, so the `id` is the only thing
+/// that can tell a redelivery from a new event.
 ///
 /// An event that was claimed and never applied comes back `true`. Deleting the
 /// claim on failure was the first answer and it had a hole: if the delete
