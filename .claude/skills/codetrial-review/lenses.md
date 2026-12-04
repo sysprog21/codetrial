@@ -60,7 +60,8 @@ order. Use these shapes:
 F = {"path":"...", "line":N, "quote":"<one to three verbatim lines>",
      "side":"RIGHT", "lens":"<lens>", "level":"P0".."P3", "claim":"<defect>",
      "trigger":"<traced input or state>", "evidence":[E], "fix":"<correction>",
-     "rule":"<rule title or null>", "preexisting":false}
+     "rule":"<rule title or null>", "preexisting":false,
+     "prior":<optional {"author":"...", "quote":"<their own words>"}>}
 E = {"path":"...", "line":N, "quote":"<verbatim code at that line>"}
 D = {"path":"...", "line":N, "side":"RIGHT", "claim":"<suspected defect>",
      "reason":"<how you disproved it>", "evidence":[E]}

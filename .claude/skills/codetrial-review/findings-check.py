@@ -3,7 +3,7 @@
 
 import argparse
 from collections import Counter
-from functools import lru_cache
+from functools import cached_property, lru_cache
 import hashlib
 import json
 from pathlib import Path
@@ -40,6 +40,10 @@ def read_under(root, path):
         return None
 
 
+def repo_relative(path):
+    return not path.startswith("/") and ".." not in path.split("/") and "\0" not in path
+
+
 def git_lines(text):
     lines = text.split("\n")
     if not lines[-1]:
@@ -62,7 +66,6 @@ class Sources:
         self.bundle = bundle
         self.manifest = json.loads((bundle / "manifest.json").read_text())
         self.local = self.manifest.get("pr") is None
-        self.checkout = git("rev-parse", "--show-toplevel")
         statuses = {
             file["path"]: file["status"]
             for file in self.manifest.get("files", [])
@@ -80,11 +83,45 @@ class Sources:
         # Paths a readable source does not hold, so absent rather than unavailable.
         self.missing = set()
 
+    # Lazy, so a Validator that reads no source runs no git for them; cached,
+    # so the checkout and each side are resolved once, and only for a side
+    # that is read: reading RIGHT runs no merge-base for LEFT.
+    @cached_property
+    def checkout(self):
+        """The top of the caller's checkout, or None."""
+        top = git("rev-parse", "--show-toplevel")
+        return Path(top.rstrip("\n")) if top else None
+
+    @lru_cache(maxsize=2)
+    def readable(self, side):
+        """Whether a side's commit is in the repository to read from."""
+        rev = self.revision(side)
+        return rev is not None and git("cat-file", "-e", rev + "^{commit}") is not None
+
+    @lru_cache(maxsize=2)
+    def revision(self, side):
+        """The commit a side's committed source is read from, or None."""
+        rev = self.manifest.get("head" if side == "RIGHT" else "base")
+        if side == "LEFT" and self.local:
+            against, separator, _ = self.manifest.get("against", "").partition("...")
+            head = self.manifest.get("head")
+            rev = self.manifest.get("kit_base_ref") or (
+                head if against == "HEAD" else against
+            )
+            if separator and rev and head:
+                base = git("merge-base", "--", rev, head)
+                rev = base.strip() if base else None
+        elif side == "LEFT":
+            head = self.manifest.get("head")
+            base = git("merge-base", "--", rev, head) if rev and head else None
+            rev = base.strip() if base else None
+        return rev if rev and not rev.startswith("-") else None
+
     @lru_cache(maxsize=256)
     def lines(self, path, side):
         readable = False
         if side == "RIGHT" and self.local and not self.manifest.get("committed"):
-            checkout = Path(self.checkout.rstrip("\n")) if self.checkout else None
+            checkout = self.checkout
             content = read_under(checkout, path) if checkout else None
             # A file that is there but not UTF-8 is unavailable, not absent.
             readable = checkout is not None and not (checkout / path).is_file()
@@ -92,24 +129,9 @@ class Sources:
             content = (
                 read_under(self.bundle / "head", path) if side == "RIGHT" else None
             )
-            rev = self.manifest.get("head" if side == "RIGHT" else "base")
-            if side == "LEFT" and self.local:
-                against, separator, _ = self.manifest.get("against", "").partition(
-                    "..."
-                )
-                head = self.manifest.get("head")
-                rev = self.manifest.get("kit_base_ref") or (
-                    head if against == "HEAD" else against
-                )
-                if separator and rev and head:
-                    base = git("merge-base", "--", rev, head)
-                    rev = base.strip() if base else None
-            elif side == "LEFT":
-                head = self.manifest.get("head")
-                base = git("merge-base", "--", rev, head) if rev and head else None
-                rev = base.strip() if base else None
-            if content is None and rev and not rev.startswith("-"):
-                readable = git("cat-file", "-e", rev + "^{commit}") is not None
+            rev = self.revision(side) if content is None else None
+            if rev:
+                readable = self.readable(side)
                 # cat-file blob refuses a tree, which git show would list.
                 content = git("cat-file", "blob", rev + ":" + path, strict=True)
                 # A blob that is there but not UTF-8 is unavailable, not absent.
@@ -154,9 +176,99 @@ class Validator:
         self.items = []
         self.problems = []
 
+    def cited(self, prior):
+        """Whether `prior` quotes its author's own words on this PR.
+
+        A thread that raised a similar mistake elsewhere, someone else's
+        words, or a line the author only quoted does not settle this finding;
+        when the quote is not found the finding stands uncited and is raised.
+        """
+        quote = prior.get("quote") if isinstance(prior, dict) else None
+        author = prior.get("author") if isinstance(prior, dict) else None
+        wanted = " ".join(quote.split()) if isinstance(quote, str) else ""
+        if len(wanted) < 24:
+            self.diagnostic("prior", "uncited", "quote at least 24 characters")
+            return False
+        if not isinstance(author, str) or not author.strip():
+            self.diagnostic("prior", "uncited", "name the comment's author")
+            return False
+        blocks, unreadable = self.discussion
+        if any(who == author and wanted in block for who, block in blocks):
+            return True
+        if unreadable:
+            self.diagnostic(
+                "prior", "uncited", "unreadable discussion: " + ", ".join(unreadable)
+            )
+            return False
+        self.diagnostic(
+            "prior",
+            "uncited",
+            "no comment by {} says it in its own words".format(author),
+        )
+        return False
+
+    @cached_property
+    def discussion(self):
+        """(author, block) for each run of a comment's own, unquoted lines,
+        and the names of the discussion files that could not be read.
+
+        Splitting at quoted lines keeps a match from spanning the author's
+        words and someone else's.
+        """
+        blocks = []
+        unreadable = []
+        bundle = self.sources.bundle
+        for name in ("comments.json", "talk.json"):
+            text = read_under(bundle, name)
+            try:
+                # An empty file fails to parse: it is no discussion either.
+                data = json.loads(text) if text is not None else []
+                readable = text is not None or not (bundle / name).exists()
+            except ValueError:
+                data, readable = [], False
+            # A file that is there but cannot be read is no evidence that
+            # nobody said it.
+            if not readable:
+                unreadable.append(name)
+            if isinstance(data, dict):
+                # Any other shape is no discussion.
+                data = [
+                    entry
+                    for key in ("reviews", "comments")
+                    if isinstance(data.get(key), list)
+                    for entry in data[key]
+                ]
+            for entry in data if isinstance(data, list) else []:
+                if not isinstance(entry, dict) or not isinstance(
+                    entry.get("body"), str
+                ):
+                    continue
+                author = entry.get("author")
+                if isinstance(author, dict):
+                    author = author.get("login")
+                # An HTML blockquote is someone else's words, as is a lazy
+                # continuation: an unprefixed line that follows a quoted one
+                # before a blank line.
+                body = re.sub(
+                    r"<blockquote\b.*?</blockquote\s*>",
+                    "\n>\n",
+                    entry["body"],
+                    flags=re.I | re.S,
+                )
+                run, quoting = [], False
+                for line in body.splitlines() + [">"]:
+                    if line.lstrip().startswith(">") or quoting and line.strip():
+                        if run:
+                            blocks.append((author, " ".join(" ".join(run).split())))
+                        run, quoting = [], True
+                    else:
+                        run.append(line)
+                        quoting = False
+        return tuple(blocks), unreadable
+
     def diagnostic(self, field, code, detail):
         print("{}: {}: {}: {}".format(self.source, field, code, detail))
-        if code not in ("unavailable", "moved"):
+        if code not in ("unavailable", "moved", "merged", "uncited"):
             self.failed = True
             self.problems.append(field + ": " + detail)
 
@@ -179,7 +291,7 @@ class Validator:
         if not path_ok:
             return False
         path = obj["path"]
-        if path.startswith("/") or ".." in path.split("/") or "\0" in path:
+        if not repo_relative(path):
             self.diagnostic(
                 prefix + "path", "path", "expected a repository-relative path"
             )
@@ -273,7 +385,7 @@ class Validator:
         item["evidence"] = normalized
         return resolved
 
-    def entry(self, raw, kind, lens, over_cap):
+    def entry(self, raw, kind, lens, over_cap, revised=False):
         self.problems = []
         item = dict(raw) if isinstance(raw, dict) else {}
         if kind != "finding":
@@ -291,7 +403,7 @@ class Validator:
             for key in ("text", "settle"):
                 self.field(item, key, str)
             if "path" in item and self.field(item, "path", str):
-                if item["path"].startswith("/") or ".." in item["path"].split("/"):
+                if not repo_relative(item["path"]):
                     self.diagnostic(
                         "path", "path", "expected a repository-relative path"
                     )
@@ -311,6 +423,18 @@ class Validator:
                 self.field(item, "preexisting", bool)
                 anchored = self.anchor(item, side)
                 self.evidence(item)
+                if "prior" in item and not self.cited(item["prior"]):
+                    if revised:
+                        # The verdict file is not rewritten, so a dropped
+                        # prior would survive there: fail the verdict instead.
+                        self.diagnostic(
+                            "prior",
+                            "invalid",
+                            "return a corrected revised finding: cite the "
+                            "commenter's own words or remove prior",
+                        )
+                    else:
+                        del item["prior"]
                 if (
                     self.problems
                     and isinstance(item.get("claim"), str)
@@ -417,6 +541,16 @@ def competes(finding, dismissal):
     )
 
 
+def eligible_candidates(items):
+    """The candidates triage must place: valid findings and dismissals."""
+    return {
+        item["id"]: item
+        for item in items
+        if item["kind"] in ("finding", "dismissal")
+        and item["status"] in ("valid", "proof-missing")
+    }
+
+
 def check_triage(bundle):
     with (bundle / "candidates.json").open() as source:
         items = json.load(source)["items"]
@@ -424,12 +558,7 @@ def check_triage(bundle):
         groups = json.load(source)["groups"]
     if not isinstance(groups, list):
         raise ValueError("groups must be an array")
-    eligible = {
-        item["id"]: item
-        for item in items
-        if item["kind"] in ("finding", "dismissal")
-        and item["status"] in ("valid", "proof-missing")
-    }
+    eligible = eligible_candidates(items)
     placements = {}
     names = set()
     errors = []
@@ -511,16 +640,22 @@ def plan_verifiers(levels):
     return batches
 
 
-def make_plan(bundle, sweep):
-    manifest = json.loads((bundle / "manifest.json").read_text())
+def plan_inputs(bundle, manifest=None):
+    """The manifest, the triage groups and the candidates (None when there
+    are none) that a verifier plan derives from."""
+    if manifest is None:
+        manifest = json.loads((bundle / "manifest.json").read_text())
     groups = json.loads((bundle / "triage.json").read_text())["groups"]
     candidates = bundle / "candidates.json"
-    inputs = [
+    return (
         manifest,
         groups,
         json.loads(candidates.read_text()) if candidates.exists() else None,
-        sweep,
-    ]
+    )
+
+
+def make_plan(manifest, groups, candidates, sweep):
+    inputs = [manifest, groups, candidates, sweep]
     digest = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
     size = manifest.get("size", {})
     lines = size.get("additions", 0) + size.get("deletions", 0)
@@ -544,7 +679,7 @@ def verdict_files(bundle):
 
 
 def write_plan(bundle, sweep):
-    plan = make_plan(bundle, sweep)
+    plan = make_plan(*plan_inputs(bundle), sweep)
     path = bundle / "verifier-plan.json"
     try:
         if json.loads(path.read_text()) == plan:
@@ -556,16 +691,126 @@ def write_plan(bundle, sweep):
     path.write_text(json.dumps(plan, indent=2) + "\n")
 
 
+def merged_triggers(groups, candidates):
+    """Per group, one finding ID for each distinct trigger its findings name.
+
+    A merge that keeps one wording can drop a second path a reviewer traced,
+    such as a teardown beside a setup; the verdict then confirms half of it.
+    """
+    if candidates is None:
+        return {}
+    items = {
+        item.get("id"): item
+        for item in candidates.get("items", [])
+        if isinstance(item, dict) and item.get("kind") == "finding"
+    }
+    result = {}
+    for group in groups:
+        firsts = {}
+        for source in group.get("source_ids") or []:
+            trigger = items.get(source, {}).get("trigger")
+            if isinstance(trigger, str) and trigger.strip():
+                firsts.setdefault(" ".join(trigger.split()), source)
+        result[group.get("group")] = sorted(firsts.values())
+    return result
+
+
+def check_verdict(validator, item, path, returned, assigned, seen, triggers):
+    """Check one verifier verdict entry, adding its group to `seen`."""
+    if not isinstance(item, dict):
+        validator.diagnostic("entry", "type", "expected an object")
+        return
+    if validator.field(item, "group", str):
+        group = item["group"]
+        if group not in assigned:
+            validator.diagnostic("group", "enum", "foreign " + group)
+        elif assigned[group] != path.name:
+            validator.diagnostic(
+                "group", "enum", group + " belongs to " + assigned[group]
+            )
+        if group in seen:
+            validator.diagnostic("group", "enum", "duplicate " + group)
+        seen.add(group)
+    verdict = item.get("verdict")
+    if returned is False and verdict != "unproven":
+        validator.diagnostic(
+            "verdict", "enum", "failed verifier leaves the group unproven"
+        )
+    if verdict not in ("confirmed", "refuted", "unproven"):
+        validator.diagnostic(
+            "verdict", "enum", "expected confirmed, refuted or unproven"
+        )
+    for key in ("level", "level_reason"):
+        if verdict == "confirmed":
+            if (
+                validator.field(item, key, str)
+                and key == "level"
+                and item[key] not in LEVELS
+            ):
+                validator.diagnostic(key, "enum", "expected P0 through P3")
+        elif key not in item or item[key] is not None:
+            validator.diagnostic(key, "type", "expected null")
+    if validator.field(item, "evidence", list):
+        if not item["evidence"] and verdict != "unproven":
+            validator.diagnostic("evidence", "missing", "expected evidence entries")
+        checked = []
+        for i, evidence in enumerate(item["evidence"]):
+            prefix = "evidence[{}]".format(i)
+            if isinstance(evidence, dict):
+                checked.append(validator.anchor(evidence, "RIGHT", prefix + "."))
+            else:
+                validator.diagnostic(prefix, "type", "expected an evidence object")
+        if (
+            checked
+            and verdict != "unproven"
+            and all(result is None for result in checked)
+        ):
+            validator.diagnostic(
+                "evidence",
+                "unchecked",
+                "no cited evidence can be checked; leave the group unproven",
+            )
+    if "revised" not in item:
+        validator.diagnostic("revised", "missing", "expected finding or null")
+    elif item["revised"] is None:
+        distinct = triggers.get(item.get("group"), [])
+        if verdict == "confirmed" and len(distinct) > 1:
+            validator.diagnostic(
+                "revised",
+                "merged",
+                "{} distinct triggers ({}); name each in a revised finding"
+                " or refute one".format(len(distinct), ", ".join(distinct)),
+            )
+    else:
+        revised = item["revised"]
+        validator.entry(revised, "finding", "verifier", False, revised=True)
+        if (
+            verdict == "confirmed"
+            and isinstance(revised, dict)
+            and revised.get("level") != item.get("level")
+        ):
+            validator.diagnostic(
+                "revised.level",
+                "enum",
+                "must match the confirmed verdict level",
+            )
+
+
 def check_verdicts(bundle):
     validator = Validator(bundle)
     plan = json.loads((bundle / "verifier-plan.json").read_text())
-    if type(plan.get("sweep")) is not bool or plan != make_plan(bundle, plan["sweep"]):
+    manifest, groups, candidates = plan_inputs(bundle, validator.sources.manifest)
+    if type(plan.get("sweep")) is not bool or plan != make_plan(
+        manifest, groups, candidates, plan["sweep"]
+    ):
         raise ValueError("verifier plan does not match triage and manifest")
     assigned = {
         g: "verify-{}.json".format(n)
         for n, batch in enumerate(plan["batches"])
         for g in batch
     }
+    verifiers = {"verify-{}.json".format(i) for i in range(len(plan["batches"]))}
+    triggers = merged_triggers(groups, candidates)
     seen = set()
     for path in verdict_files(bundle):
         validator.source = path.name + "#0"
@@ -583,89 +828,22 @@ def check_verdicts(bundle):
         returned = data.get("returned", True)
         if type(returned) is not bool:
             validator.diagnostic("returned", "type", "expected bool")
-        if path.name not in {
-            "verify-{}.json".format(i) for i in range(len(plan["batches"]))
-        }:
+        if path.name not in verifiers:
             validator.diagnostic("file", "enum", "unassigned verifier")
         for index, item in enumerate(data["verdicts"], 1):
             validator.source = "{}#{}".format(path.name, index)
-            if not isinstance(item, dict):
-                validator.diagnostic("entry", "type", "expected an object")
-                continue
-            if validator.field(item, "group", str):
-                group = item["group"]
-                if group not in assigned:
-                    validator.diagnostic("group", "enum", "foreign " + group)
-                elif assigned[group] != path.name:
-                    validator.diagnostic(
-                        "group", "enum", group + " belongs to " + assigned[group]
-                    )
-                if group in seen:
-                    validator.diagnostic("group", "enum", "duplicate " + group)
-                seen.add(group)
-            verdict = item.get("verdict")
-            if returned is False and verdict != "unproven":
-                validator.diagnostic(
-                    "verdict", "enum", "failed verifier leaves the group unproven"
-                )
-            if verdict not in ("confirmed", "refuted", "unproven"):
-                validator.diagnostic(
-                    "verdict", "enum", "expected confirmed, refuted or unproven"
-                )
-            for key in ("level", "level_reason"):
-                if verdict == "confirmed":
-                    if (
-                        validator.field(item, key, str)
-                        and key == "level"
-                        and item[key] not in LEVELS
-                    ):
-                        validator.diagnostic(key, "enum", "expected P0 through P3")
-                elif key not in item or item[key] is not None:
-                    validator.diagnostic(key, "type", "expected null")
-            if validator.field(item, "evidence", list):
-                if not item["evidence"] and verdict != "unproven":
-                    validator.diagnostic(
-                        "evidence", "missing", "expected evidence entries"
-                    )
-                checked = []
-                for i, evidence in enumerate(item["evidence"]):
-                    prefix = "evidence[{}]".format(i)
-                    if isinstance(evidence, dict):
-                        checked.append(
-                            validator.anchor(evidence, "RIGHT", prefix + ".")
-                        )
-                    else:
-                        validator.diagnostic(
-                            prefix, "type", "expected an evidence object"
-                        )
-                if (
-                    checked
-                    and verdict != "unproven"
-                    and all(result is None for result in checked)
-                ):
-                    validator.diagnostic(
-                        "evidence",
-                        "unchecked",
-                        "no cited evidence can be checked; leave the group unproven",
-                    )
-            if "revised" not in item:
-                validator.diagnostic("revised", "missing", "expected finding or null")
-            elif item["revised"] is not None:
-                revised = item["revised"]
-                validator.entry(revised, "finding", "verifier", False)
-                if (
-                    verdict == "confirmed"
-                    and isinstance(revised, dict)
-                    and revised.get("level") != item.get("level")
-                ):
-                    validator.diagnostic(
-                        "revised.level",
-                        "enum",
-                        "must match the confirmed verdict level",
-                    )
+            check_verdict(validator, item, path, returned, assigned, seen, triggers)
     validator.source = "verdicts#0"
     for group in sorted(assigned.keys() - seen):
         validator.diagnostic("group", "missing", group)
+    # The plan follows triage as written, checked or not: a candidate no
+    # group holds would leave the verdicts complete without a ruling on it.
+    if candidates is not None:
+        placed = {
+            item_id for group in groups for item_id in group.get("source_ids") or []
+        }
+        for item_id in sorted(eligible_candidates(candidates["items"]).keys() - placed):
+            validator.diagnostic("candidate", "missing", item_id)
     return int(validator.failed)
 
 

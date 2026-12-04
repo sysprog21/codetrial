@@ -178,7 +178,16 @@ inline comment with its replies in `$SCRATCH/review-$pr/comments.json`, and the 
 top-level comments in `$SCRATCH/review-$pr/talk.json`. A finding that an
 unresolved thread, a reply in one or a cubic comment already raises is cited,
 not raised again; a resolved one is raised again only if the head
-reintroduced it. A maintainer's open request that is not about code (a rebase,
+reintroduced it. Already raised means the same site, trigger and consequence:
+a thread about a similar mistake elsewhere does not count, and a comment this
+review drafted earlier never does. Cite it in the finding's `prior`, with the
+commenter's own words verbatim (at least 24 characters, not a line they
+quoted); the validator drops a `prior` it cannot find, and the finding is
+then raised. On a `--since` re-review, give every code thread in
+`threads.tsv`, resolved or not, one outcome with evidence at the head:
+fixed, still present, disproven or a question. A resolved thread whose defect
+is still present is a finding that cites it, and code changed in answer to a
+thread goes to the failure lens as a place a regression may hide. A maintainer's open request that is not about code (a rebase,
 the hooks, a screenshot) does not stop the review: the findings are read at the
 head as it is, the report says the request is still open, and a finding the
 rebase would change is left until after it.
@@ -337,7 +346,8 @@ line, with the untouched site named in the claim and the trigger. A finding that
 only asks to "verify" or "ensure" something is a question.
 Merge duplicates only when they make the same claim, not when they touch the
 same lines, keeping the strongest wording and the highest level any confirmed
-version earned; note how many reviewers raised it, but agreement ranks
+version earned, and every distinct trigger and consequence the merged
+versions traced unless one was refuted; note how many reviewers raised it, but agreement ranks
 nothing, a concrete failure does. A finding on lines that another finding's fix
 will rewrite is folded into that fix when the fix settles its claim too, and
 kept as a finding of its own when it does not.
