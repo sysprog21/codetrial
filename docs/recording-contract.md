@@ -368,10 +368,17 @@ key would be a value an operator believed was checked while nothing checked it.
 LiveKit's sender is `go-retryablehttp` with its default retry policy, so it
 retries only a `429`, a `5xx` other than `501`, and a connection error. Any
 other refusal, the `401` above included, is not resent: the event is lost. A
-retry is a *fresh, validly signed message*: new `createdAt`, new signature, same `id`. Dedup keys
-on the event `id`. Not on the signature, not on a hash of the body, and not on
-`egressId`, which repeats across `egress_started`, `egress_updated` and
-`egress_ended` for the same recording.
+retry resends the original request: the same body and the same `Authorization`
+header, so `createdAt` and the signature are unchanged (`send` in
+`livekit/protocol`'s `webhook/url_notifier.go` signs once and hands the request
+to the client). The token it carries was issued at the first attempt, and the
+default budget of four retries, each wait capped at 30 seconds and each attempt
+at 10, ends inside its five-minute `exp`, which the 60-second leeway above only
+widens. Dedup keys on the event `id`. Not on the signature, not on a hash of
+the body, and not on `egressId`, which repeats across `egress_started`,
+`egress_updated` and `egress_ended` for the same recording. A hash would catch
+an identical resend, and it would miss an event delivered again under a new
+`createdAt`, which the duplicate fixture models.
 
 Events this pipeline reacts to: `egress_started`, `egress_updated`,
 `egress_ended`, `room_finished`. Everything else is acknowledged and dropped.
