@@ -179,6 +179,18 @@ function isAssessedAttempt(entry) {
   );
 }
 
+/// The first bundle whose hint total counts only help the interviewer gave:
+/// before it, a request with every rung used counted too.
+const DELIVERED_HINTS_BUNDLE = 49;
+
+/// Whether two reports count hints the same way. Across the change, a lower
+/// total says how hints were counted, not that fewer were used.
+function hintsCountedAlike(previous, current) {
+  const delivered = (report) =>
+    Number(report?.interviewContract?.bundleVersion) >= DELIVERED_HINTS_BUNDLE;
+  return delivered(previous) === delivered(current);
+}
+
 function rubricVersionOf(report) {
   const version = report?.frameworkAssessment?.rubricVersion;
   return Number.isSafeInteger(version) && version >= 1 ? version : null;
@@ -355,7 +367,9 @@ export function compareCategoryAttempt(entries, currentAttempt, categories) {
       previousCommunicationScore,
       currentCommunicationScore,
     ),
-    hintsUsedDelta: metricDelta(previousHintsUsed, currentHintsUsed),
+    hintsUsedDelta: hintsCountedAlike(previous.report, current.report)
+      ? metricDelta(previousHintsUsed, currentHintsUsed)
+      : null,
     rubricComparable,
     prevRubricVersion,
     currRubricVersion,

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Contract tests for scripts/ready-label.py against a stub `gh`."""
 
+import importlib.util
 import json
 import os
 import subprocess
@@ -8,6 +9,12 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+SUPPORT = importlib.util.spec_from_file_location(
+    "support", Path(__file__).with_name("support.py")
+)
+support = importlib.util.module_from_spec(SUPPORT)
+SUPPORT.loader.exec_module(support)
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "ready-label.py"
@@ -155,8 +162,7 @@ def sweep(
     HELD the runs held for approval."""
     with tempfile.TemporaryDirectory() as tmp:
         gh = Path(tmp, "gh")
-        gh.write_text(STUB)
-        gh.chmod(0o755)
+        support.write_executable(gh, STUB)
         # A list of lists is one page each, printed back to back as --paginate
         # prints them.
         split = prs if prs and isinstance(prs[0], list) else [prs]

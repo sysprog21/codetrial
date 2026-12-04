@@ -267,7 +267,7 @@ pub fn environment(options: &CliOptions) -> BTreeMap<String, String> {
     std::env::vars().collect()
 }
 
-pub fn load_values(options: &CliOptions) -> Result<BTreeMap<String, String>, String> {
+pub fn load_values(options: &CliOptions) -> Result<(BTreeMap<String, String>, PathBuf), String> {
     let mut values = environment(options);
     let path = primary_config_path(options)?;
     crate::config::apply_config_file(&mut values, crate::config::read_config_file(&path)?);
@@ -278,7 +278,7 @@ pub fn load_values(options: &CliOptions) -> Result<BTreeMap<String, String>, Str
         let secret = data_dir_session_secret(&dir.join(SESSION_SECRET_FILE))?;
         values.insert("SESSION_SECRET".to_string(), secret);
     }
-    Ok(values)
+    Ok((values, path))
 }
 
 /// The key a `--data-dir` install signs session cookies with, made on its first

@@ -14,6 +14,12 @@ from unittest.mock import patch
 from urllib.parse import urlsplit
 import urllib.request
 
+SUPPORT = importlib.util.spec_from_file_location(
+    "support", Path(__file__).with_name("support.py")
+)
+support = importlib.util.module_from_spec(SUPPORT)
+SUPPORT.loader.exec_module(support)
+
 ROOT = Path(__file__).resolve().parents[1]
 SKILL = ROOT / ".claude/skills/codetrial-review"
 
@@ -56,7 +62,8 @@ class ReviewerTests(unittest.TestCase):
         self.control = self.root / "control.json"
         self.mode("valid")
         self.executable = self.root / "codex"
-        self.executable.write_text(
+        support.write_executable(
+            self.executable,
             f"#!{sys.executable}\n"
             + r"""
 import json,os,sys,time
@@ -79,9 +86,9 @@ if mode=='max-note':
  schema=json.loads(Path(sys.argv[sys.argv.index('--output-schema')+1]).read_text())
  value['notes'][0]['text']='x'*schema['properties']['notes']['items']['properties']['text']['maxLength']
 Path(sys.argv[sys.argv.index('--output-last-message')+1]).write_text(json.dumps(value))
-"""
+""",
+            0o700,
         )
-        self.executable.chmod(0o700)
 
     def mode(self, mode):
         self.control.write_text(json.dumps({"mode": mode}))

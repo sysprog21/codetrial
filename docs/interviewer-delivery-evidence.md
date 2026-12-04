@@ -111,6 +111,19 @@ a local cut and does not rewind phase evidence or request an assessment call.
 Browser transcripts, saved history, replay and export retain recognized text
 and existing behavior. This bundle changes model-facing evidence, not those
 presentation surfaces. Unmarked output is not proof of physical audibility.
+
+One presentation rule sits beside that and changes no stored text: an
+interviewer line that carries a platform stage direction, the `[SYSTEM EVENT]`
+label (spaced, hyphenated or underscored) or the `TIMER: about N minutes
+remain` sentence (in digits or in words, a spelled number of up to two words
+such as "twenty-five" or "twenty five"), in any capitalization, is
+kept off the live caption bar and shown in the live transcript panel as a note
+that it is hidden (`isStageDirectionLeak` in `web/lib.js`). The note claims
+nothing about whether the line was heard. A caption already showing when a
+later chunk reveals the label is withdrawn at once, and a row once hidden stays
+hidden. The transcript row keeps the recognized text, so saved history, replay,
+export and the report read it as before. "About 12 minutes remain" said when
+asked the time, or a case named `TIMER:` in code, is not a stage direction.
 Audio cancellation, reply debt, timers, retry and spend limits, recording
 retention, rubric 1 and report schema 3 remain unchanged.
 

@@ -704,7 +704,7 @@ unittest_gate()
         "$PYTHON" "$ROOT/scripts/run-python-tests.py" "$@"
 }
 
-gate gen-problems-tests unittest_gate "$ROOT/tests/test_gen_problems.py"
+gate gen-problems-tests unittest_gate --processes "$ROOT/tests/test_gen_problems.py"
 gate task-mode-tests unittest_gate "$ROOT/tests/test_task_mode.py"
 
 if in_lane portable && ! has_cryptography "$PYTHON"; then
@@ -739,15 +739,17 @@ gate gate-roundtrip-tests unittest_gate "$ROOT/tests/test_gate_roundtrip.py"
 gate mutants-plan-tests unittest_gate "$ROOT/tests/test_mutants_plan.py"
 gate mutants-install-tests unittest_gate "$ROOT/tests/test_mutants_install.py"
 gate latency-tests unittest_gate "$ROOT/tests/test_analyze_latency.py"
+gate evalstats-tests unittest_gate "$ROOT/tests/test_evalstats.py"
 gate interview-behavior-script-tests unittest_gate "$ROOT/tests/test_interview_behavior_script.py"
 gate wait-for-server-tests unittest_gate "$ROOT/tests/test_wait_for_server.py"
 gate check-run-jobs-tests unittest_gate "$ROOT/tests/test_check_run_jobs.py"
+gate report-eval-manifest-tests unittest_gate "$ROOT/tests/test_report_eval_manifest.py"
 gate ready-label-tests unittest_gate "$ROOT/tests/test_ready_label.py"
 gate scope-label-tests unittest_gate "$ROOT/tests/test_scope_label.py"
 
 # These cases enforce real one-second permit and process cleanup deadlines.
 # Thirty-two concurrent launchers starve their own guards on a loaded host.
-gate run-budget-tests unittest_gate --jobs 4 "$ROOT/tests/test_interview_run_budget.py"
+gate run-budget-tests unittest_gate --processes --jobs 4 "$ROOT/tests/test_interview_run_budget.py"
 gate recovery-matrix-tests unittest_gate "$ROOT/tests/test_check_recovery_matrix.py"
 gate gap-state-table "$PYTHON" "$ROOT/scripts/check-gap-state.py" check
 gate gap-state-tests unittest_gate "$ROOT/tests/test_check_gap_state.py"

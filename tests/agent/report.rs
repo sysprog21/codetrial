@@ -13,7 +13,7 @@ use super::*;
 fn rounds(behavioral_opened: bool) -> ReportRounds {
     ReportRounds {
         behavioral_opened,
-        follow_ups_released: true,
+        follow_up_release: codetrial::agent::FollowUpRelease::All,
         communication_evidence: CommunicationEvidence::Sufficient,
     }
 }
@@ -666,7 +666,23 @@ fn log_hint_hands_out_one_rung_per_request_and_holds_the_last_for_an_approach() 
     .unwrap();
     let three = record_hint(&mut state, true);
     assert!(three.contains(third), "{three}");
-    assert!(record_hint(&mut state, true).contains("Every rung is used"));
+    assert_eq!(state.hints_used, 4, "one volunteered and three rungs");
+
+    // Asked again with the ladder spent, the interviewer has no clue left to
+    // give: the request is on record as undelivered, and not a hint.
+    let withheld = state.evidence_ledger.hints.withheld;
+    for _ in 0..2 {
+        let spent = record_hint(&mut state, true);
+        assert!(spent.contains("Every rung is used"), "{spent}");
+        assert!(
+            spent.contains("Not counted as a hint; total hints so far: 4."),
+            "{spent}"
+        );
+    }
+    assert_eq!(state.hints_used, 4);
+    assert_eq!(state.hint_rungs_given, 3);
+    assert_eq!(state.volunteered_hints, 1);
+    assert_eq!(state.evidence_ledger.hints.withheld, withheld + 2);
 }
 
 #[test]
@@ -1177,12 +1193,20 @@ fn follow_up_judgments_are_mended_but_their_text_is_scanned() {
     // Never handed to the interviewer, so nothing is judged or scanned.
     let unreleased = ReportRounds {
         behavioral_opened: true,
-        follow_ups_released: false,
+        follow_up_release: codetrial::agent::FollowUpRelease::Withheld,
         communication_evidence: CommunicationEvidence::Sufficient,
     };
     let report = validate_report_for_round(&raw, problem, unreleased, InterviewMode::Coding, false)
         .expect("nothing is judged");
     assert_eq!(report["followUps"], json!([]));
+    let first_only = ReportRounds {
+        follow_up_release: codetrial::agent::FollowUpRelease::First,
+        ..unreleased
+    };
+    let report = validate_report_for_round(&raw, problem, first_only, InterviewMode::Coding, false)
+        .expect("only the first is judged");
+    let first = json!([{"index": 1, "raised": true, "assessment": "You kept a running map."}]);
+    assert_eq!(report["followUps"], first);
 
     raw["followUps"] = json!([
         {"index": 9, "raised": true, "assessment": null},
@@ -1356,7 +1380,7 @@ fn follow_up_assessment_keeps_round_rules_and_excludes_drawing_credit() {
     );
     let unreleased = ReportRounds {
         behavioral_opened: true,
-        follow_ups_released: false,
+        follow_up_release: codetrial::agent::FollowUpRelease::Withheld,
         communication_evidence: CommunicationEvidence::Sufficient,
     };
     let accepted =

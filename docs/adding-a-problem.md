@@ -19,6 +19,71 @@ scenario, renamed entry point or class name, examples, clarifications,
 follow-ups, and hints. Class judges omit C because its harness supports only
 function exercises.
 
+The interviewer says each hint and follow-up as one turn, so each asks one
+question: at most one question mark outside quotes, and no second question
+opened after it ("...? What about...", with or without its own mark).
+Statements around the question are fine. A line that asks two things gets an
+answer to the first only, and so does one that joins a second ask into the
+same question with a comma and a question word ("which is the root, and which
+ids are on its left?"). The generator checks all three for the catalog; a task
+package already handed out keeps the lines it was built with. Joining without a
+question word ("try 6, and tell me which coin goes first?") is one ask.
+
+Order the follow-ups by when they fit. The first is handed to the interviewer
+with the reaction to a passing run of the exact code on screen, before the
+coding round completes, as a change to the scenario rather than a second task;
+the rest wait until the coding round completes, and at most two are raised in
+all. Where nothing can run (a whiteboard, or execution turned off), every
+follow-up waits.
+
+A variant may also carry three private fields for the interviewer, which the
+generator validates and never ships to the browser:
+
+- `probes`: 2 to 4 points the candidate has to state before the approach
+  counts, each `{"id", "criterion"}` with a short lowercase id and a criterion
+  in spoken text. Write each criterion so that any sound approach, a slower
+  one included, can meet it: what the key and value hold, the invariant a loop
+  keeps, which operation sets the complexity, one edge input. A problem with probes
+  uses the `exact` or `indexPair` checker, and the generator refuses probes on
+  any other. `Problem::judge_claim` reads a candidate's claimed answer as the
+  page's checker would: under `exact` against the judge cases the generator
+  copies into `src/agent/problem_cases.rs`, so an input no case covers stays
+  unknown; under `indexPair` for any input.
+- `limitClarifications`: the zero-based positions, in order, of the
+  clarifications that state an input limit (a size, a count or a value range):
+  `[3, 4]` marks the fourth and fifth.
+  The live interviewer does not hold those answers: its prompt lists each such
+  question as a Lookup, and the `read_constraints` tool serves the answer with
+  the constraints when the candidate asks. Mark a limit even when the figure is
+  small ("From 1 to 25 rows"), and leave a policy unmarked even when it holds a
+  number (a symbol table, "counted from 0") or a guarantee ("always at least
+  one word"). A task package drops the field.
+- `referenceComplexity`: `{"time", "space", "variables"}` for the reference
+  solution only, never for brute force. Each of `time` and `space` is one of
+  `O(1)`, `O(log v)`, `O(v)`, `O(v log w)`, `O(v^2)`, `O(v + w)`, `O(v * w)`
+  and `O(2^v)`, over one-letter variables; `variables` maps each letter it
+  uses, and no other, to the quantity it measures (`{"n": "the number of
+  values"}`); `O(1)` for both declares none. A closed set, so a stated
+  complexity can be compared with it without reading prose. Describe the
+  approach the problem's `optimal` names, not whatever the reference solution
+  under `problem-bank/references/` happens to call. A bound over a derived
+  quantity takes a variable of its own: `O(log min(m, n))` is `O(log s)` with
+  `s` the length of the shorter input. Leave the field out when the approach
+  has no form in the set (`O(log^2 n)`, `O(n * n!)`, `O(m * n * 4^L)`).
+
+Their text is held to the rules the rest of the variant's prose is: no source
+title, no published example, and no published entry point, class name or
+starter word the variant renames in `terms`, since
+these fields are not renamed on their way to the interviewer. A field written
+as `null` is refused, not skipped. A task made from a catalog problem
+(`task-package.py new --from`) leaves all three behind, since a task package
+has a schema of its own. The phase judge is shown the probes while Algorithm is
+open and asked whether each was met, which the agent logs as
+`phase_judge_probes:` without acting on it yet, with the probes it left unread
+and `algorithm_gate`, `open` once every probe was read met or declined and
+`held` otherwise: what a gate would have done, before one is adopted.
+`referenceComplexity` has no reader yet.
+
 An optional `sequel` names the problem the lobby offers next after a pass:
 the same technique exactly one level harder, so an Easy problem names a
 Medium one and a Medium problem a Hard one. The card generator writes it onto

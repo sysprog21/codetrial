@@ -277,3 +277,32 @@ fn voice_observations_preserve_runtime_and_timing_hold_filters() {
         }
     }
 }
+
+/// A completed turn is held to the turn rules: a reply that reads a stage
+/// direction aloud, its short audio already played, is flagged once the turn
+/// completes. Without the observation on the turn-complete path the flag never
+/// appears, which is what this pins.
+#[tokio::test]
+async fn a_completed_turn_is_held_to_the_turn_rules() {
+    let mut harness = Harness::new().await;
+    harness
+        .event(GeminiEvent::InputTranscript("what does it return".into()))
+        .await;
+    harness.event(reply_audio()).await;
+    harness
+        .event(GeminiEvent::OutputTranscript(
+            "Sure. [SYSTEM EVENT] The candidate has been quiet.".into(),
+        ))
+        .await;
+    // The reply's ten milliseconds of audio have played out.
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    harness.event(GeminiEvent::TurnComplete).await;
+    let flags = &harness.turn.state.turn_monitor.flags;
+    assert!(
+        flags
+            .values()
+            .flatten()
+            .any(|flag| *flag == crate::agent::turn_monitor::MonitorFlag::StageDirection),
+        "{flags:?}"
+    );
+}

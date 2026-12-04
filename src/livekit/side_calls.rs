@@ -28,12 +28,20 @@ pub(super) fn spawn_interim_review(
     spawn_side_call(SideCallKind::SideCall, prompt, interview)
 }
 
+#[path = "early_close.rs"]
+mod early_close;
+#[path = "help_grade.rs"]
+pub(super) mod help_grade;
+#[path = "review_watch.rs"]
+mod review_watch;
+
 /// Which side call `spawn_side_call` makes. Its label opens the log line a
 /// failed call leaves, which `scripts/analyze-gemini-usage.py` counts.
 #[derive(Clone, Copy)]
 enum SideCallKind {
     SideCall,
     PhaseJudge,
+    HelpGrade,
 }
 
 /// Starts one side call on the report keys, answered with nothing when it
@@ -49,15 +57,17 @@ fn spawn_side_call(
     let model = interview.boot.report_model.to_string();
     let room_name = interview.boot.room_name.to_string();
     tokio::spawn(async move {
-        let (label, result) = match kind {
-            SideCallKind::SideCall => (
+        let (label, result) = match judge_of(kind) {
+            None => (
                 "interim review",
                 generate_interim_review_with_keys(&keys, &model, &prompt, &room_name).await,
             ),
-            SideCallKind::PhaseJudge => (
-                "phase judge",
-                generate_phase_judgment_with_keys(&keys, &model, &prompt, &room_name).await,
-            ),
+            Some((label, system, surface)) => {
+                let judge = (system.as_str(), surface);
+                let result =
+                    generate_phase_judgment_with_keys(&keys, &model, judge, &prompt, &room_name);
+                (label, result.await)
+            }
         };
         result.unwrap_or_else(|error| {
             eprintln!(
@@ -67,6 +77,22 @@ fn spawn_side_call(
             String::new()
         })
     })
+}
+
+/// The log label, system instruction and key surface of a side call that
+/// judges, or none for the interim review, which writes notes.
+fn judge_of(kind: SideCallKind) -> Option<(&'static str, String, &'static str)> {
+    match kind {
+        SideCallKind::SideCall => None,
+        SideCallKind::PhaseJudge => Some((
+            "phase judge",
+            crate::agent::phase_judge_system_instruction(),
+            "phase",
+        )),
+        SideCallKind::HelpGrade => {
+            Some(("help grade", help_grade::HELP_GRADE_SYSTEM.into(), "help"))
+        }
+    }
 }
 
 /// How long the end of the interview waits for the phase judge in all, and
@@ -84,11 +110,52 @@ pub(super) fn spawn_phase_judge(
     spawn_side_call(SideCallKind::PhaseJudge, prompt, interview)
 }
 
+/// The side calls a watch tick may start: the phase judge once one is due and
+/// none is running, and the help grade, which collects its own.
+pub(super) async fn start_due_side_calls(
+    context: &mut GeminiEventContext<'_>,
+    interview: InterviewContext<'_>,
+    tick_at: Instant,
+    presence: &super::CandidatePresence,
+) {
+    if !context.activity.phase_judge.is_running()
+        && context.activity.claim_phase_judge(context.state, tick_at)
+    {
+        let judge = spawn_phase_judge(context.state, interview);
+        context.activity.phase_judge.start(judge);
+    }
+
+    // Both the help grade and the early-close correction use the delivery of
+    // closed turns, including audio that finished playing since the last tick.
+    crate::agent::turn_monitor::observe_and_log(context.state, &context.turns.open_lines());
+    help_grade::tick(context, interview).await;
+    early_close::tick(context, interview, presence, tick_at).await;
+    review_watch::tick(context, interview);
+}
+
 /// Applies a finished judgment, logs what it recorded the way the
 /// interviewer's own evidence calls are logged, and tells the interviewer.
-async fn collect_phase_judgment(context: &mut GeminiEventContext<'_>, text: &str, room_name: &str) {
+async fn collect_phase_judgment(
+    context: &mut GeminiEventContext<'_>,
+    text: &str,
+    interview: InterviewContext<'_>,
+) {
+    let room_name = interview.boot.room_name;
     let was_complete = crate::agent::coding_round_complete(context.state);
-    let recorded = crate::agent::apply_phase_judgment(context.state, text);
+    let problem_probes = crate::agent::problems::probes_for(interview.boot.problem.id);
+
+    // The judge was shown the probes if Algorithm was open when it was sent,
+    // whatever the interviewer recorded while it ran. An empty text is a failed
+    // call, retried, not a judgment that read none.
+    let asked = context.state.judged_algorithm_open;
+    if let Some(reading) = crate::agent::problems::probe_reading(text, problem_probes, asked) {
+        eprintln!(
+            "phase_judge_probes: at={} {reading} room={room_name}",
+            log_clock(context.state),
+        );
+    }
+    let text = crate::agent::problems::without_probe_echoes(text, problem_probes);
+    let recorded = crate::agent::apply_phase_judgment(context.state, &text);
     for evidence in &recorded {
         eprintln!(
             "evidence: at={} phase={} accepted=true source=phase_judge room={room_name}",
@@ -137,7 +204,7 @@ pub(super) async fn finish_phase_judgment(
     finished: Result<String, tokio::task::JoinError>,
 ) {
     match finished {
-        Ok(text) => collect_phase_judgment(context, &text, interview.boot.room_name).await,
+        Ok(text) => collect_phase_judgment(context, &text, interview).await,
         Err(error) => {
             eprintln!("phase judge ended abnormally: {error}");
 
@@ -277,3 +344,7 @@ pub(super) fn take_interim_review_window(
     );
     prompt
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/livekit/side_calls.rs"]
+mod tests;

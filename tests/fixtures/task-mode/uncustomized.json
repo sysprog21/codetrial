@@ -88,7 +88,7 @@
     "hints": [
       "Take one transaction of amount 4 with a target of 0. What exact amount would its partner need to have?",
       "As you move through the statement, what could you remember about earlier transactions so you can tell immediately whether the partner you need already went by?",
-      "When you look up the partner you need, what should the lookup give back so you can report positions, and how do you avoid matching a transaction with itself?"
+      "What should looking up the partner transaction tell you so you can report its position?"
     ]
   },
   "judge": {

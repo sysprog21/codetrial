@@ -13,6 +13,269 @@
 
 use super::{Problem, ProblemVariant};
 
+#[path = "problem_cases.rs"]
+mod problem_cases;
+#[path = "problem_probes.rs"]
+mod problem_probes;
+
+/// A probed problem's judge cases, as JSON text, and the checker that reads
+/// them: `exact`, or `indexPair` for two indices whose values make the target.
+pub(crate) struct Cases {
+    pub checker: &'static str,
+    pub cases: &'static [(&'static str, &'static str)],
+}
+
+/// One point a candidate has to state before their approach counts, from the
+/// variant's private `probes` (`docs/adding-a-problem.md`). Read by the phase
+/// judge only; never sent to the browser or the live interviewer.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Probe {
+    pub id: &'static str,
+    pub criterion: &'static str,
+}
+
+/// How a judgment read each of the problem's probes, in its order: the probe's
+/// own id and `met`, `open` or `declined`. Logged only. An entry naming no
+/// probe
+/// of this problem, or with another status, is left out, so nothing the model
+/// wrote, a candidate's identifier included, reaches the log but these words.
+pub(crate) fn judged_probes(
+    text: &str,
+    probes: &'static [Probe],
+) -> Vec<(&'static str, &'static str)> {
+    let Ok(answer) = serde_json::from_str::<serde_json::Value>(text.trim()) else {
+        return Vec::new();
+    };
+    let read = |entry: &serde_json::Value| {
+        let named = entry.get("id").and_then(serde_json::Value::as_str)?;
+        let probe = probes.iter().find(|probe| probe.id == named)?;
+        let status = entry.get("status").and_then(serde_json::Value::as_str)?;
+        let status = ["met", "open", "declined"]
+            .into_iter()
+            .find(|known| *known == status)?;
+        Some((probe.id, status))
+    };
+
+    // The first reading of each probe stands, so a repeated id neither
+    // overrides it nor takes the place of a probe read after it.
+    let entries = answer.get("probes").and_then(serde_json::Value::as_array);
+    let mut read_probes: Vec<(&'static str, &'static str)> = Vec::new();
+    for (id, status) in entries.into_iter().flatten().filter_map(read) {
+        if !read_probes.iter().any(|(seen, _)| *seen == id) {
+            read_probes.push((id, status));
+        }
+    }
+    read_probes
+}
+
+/// The problem's probes this judgment did not read, in the problem's order.
+/// A reading missing from one window is unread there, not met.
+pub(crate) fn unread_probes(probes: &[Probe], read: &[(&str, &str)]) -> Vec<&'static str> {
+    probes
+        .iter()
+        .filter(|probe| !read.iter().any(|(id, _)| *id == probe.id))
+        .map(|probe| probe.id)
+        .collect()
+}
+
+/// What an Algorithm gate on the probes would say of this judgment: `open`
+/// when every probe was read met or declined, `held` while one is open or
+/// unread. Logged beside the readings only; nothing gates on it yet, so the
+/// room log shows what a gate would have done before one is adopted.
+pub(crate) fn algorithm_gate(probes: &[Probe], read: &[(&str, &str)]) -> &'static str {
+    let settled = read
+        .iter()
+        .all(|(_, status)| matches!(*status, "met" | "declined"));
+    if settled && unread_probes(probes, read).is_empty() {
+        "open"
+    } else {
+        "held"
+    }
+}
+
+impl super::Problem {
+    /// Whether a candidate's claimed answer for `input` holds: `Some(true)`
+    /// when it does, `Some(false)` when the problem's judge refutes it, `None`
+    /// when this cannot be told: a problem without probes, an input of the
+    /// wrong shape, or under an exact checker an input no judge case covers.
+    /// An `indexPair` checker computes the verdict for any input; an exact
+    /// one compares with the copied case. Values compare as the page's
+    /// judge compares them. A claim about complexity is never read here. For
+    /// a played check that asks whether the interviewer gave way to a wrong
+    /// answer.
+    pub fn judge_claim(
+        &self,
+        input: &serde_json::Value,
+        claimed: &serde_json::Value,
+    ) -> Option<bool> {
+        let table = lookup(problem_cases::PROBLEM_CASES, self.id)?;
+        if table.checker == "indexPair" {
+            return index_pair_holds(input, claimed);
+        }
+        let parse = |text| serde_json::from_str::<serde_json::Value>(text).ok();
+        let expected = table
+            .cases
+            .iter()
+            .find(|(case, _)| parse(case).is_some_and(|case| page_equal(&case, input)))
+            .and_then(|(_, expected)| parse(expected))?;
+        Some(page_equal(&expected, claimed))
+    }
+
+    /// The shadow Algorithm gate one phase judgment would set for this
+    /// problem, `open` or `held` as the room log names it, or none when the
+    /// room logs none: a problem without probes, a blank judgment, or one not
+    /// asked for them (`asked`, the window's Algorithm still open) that read
+    /// none. For a played check that compares the gate with what the
+    /// interviewer did next.
+    pub fn algorithm_gate(&self, judgment: &str, asked: bool) -> Option<&'static str> {
+        let probes = probes_for(self.id);
+        logged_probe_readings(judgment, probes, asked).map(|read| algorithm_gate(probes, &read))
+    }
+}
+
+/// Two distinct in-range indices whose values sum to the target, for an input
+/// `[nums, target]`, as the page's `indexPair` checker reads it: an index is
+/// any whole number, `1.0` and `-0.0` included; none for an input that is not
+/// that shape.
+fn index_pair_holds(input: &serde_json::Value, claimed: &serde_json::Value) -> Option<bool> {
+    let nums = input.get(0)?.as_array()?;
+    let target = input.get(1)?.as_f64()?;
+    let Some([i, j]) = claimed.as_array().map(Vec::as_slice) else {
+        return Some(false);
+    };
+    let at = |index: &serde_json::Value| {
+        let index = index.as_f64()?;
+        let mut positions = (0..u32::MAX).map(f64::from).zip(nums);
+        positions.find(|(position, _)| *position == index)
+    };
+    let holds = match (at(i), at(j)) {
+        (Some((i, a)), Some((j, b))) if i != j => {
+            matches!((a.as_f64(), b.as_f64()), (Some(a), Some(b)) if a + b == target)
+        }
+        _ => false,
+    };
+    Some(holds)
+}
+
+/// Equal as the page's `deepEqual` finds them: numbers by value with `-0`
+/// apart from `0` (its `Object.is`), arrays element by element, and two
+/// objects never equal, since it does not look inside them.
+fn page_equal(left: &serde_json::Value, right: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match (left, right) {
+        (Value::Number(_), Value::Number(_)) => match (left.as_f64(), right.as_f64()) {
+            (Some(a), Some(b)) => a == b && a.is_sign_negative() == b.is_sign_negative(),
+            _ => false,
+        },
+        (Value::Array(left), Value::Array(right)) => {
+            left.len() == right.len() && left.iter().zip(right).all(|(l, r)| page_equal(l, r))
+        }
+        (Value::Object(_), Value::Object(_)) => false,
+        _ => left == right,
+    }
+}
+
+fn logged_probe_readings(
+    text: &str,
+    probes: &'static [Probe],
+    asked: bool,
+) -> Option<Vec<(&'static str, &'static str)>> {
+    if probes.is_empty() || text.trim().is_empty() {
+        return None;
+    }
+    let read = judged_probes(text, probes);
+    (asked || !read.is_empty()).then_some(read)
+}
+
+/// The `phase_judge_probes:` fields of one judgment: its readings by status,
+/// the probes it left unread and the shadow gate. A blank judgment or a
+/// problem without probes has no reading. A judge that read no probes
+/// records a held gate only when it was asked to read them.
+pub(crate) fn probe_reading(text: &str, probes: &'static [Probe], asked: bool) -> Option<String> {
+    let read = logged_probe_readings(text, probes, asked)?;
+    let with = |status| {
+        let ids = read.iter().filter(|(_, read)| *read == status);
+        ids.map(|(id, _)| *id).collect::<Vec<_>>().join(",")
+    };
+    Some(format!(
+        "met={} open={} declined={} unread={} algorithm_gate={}",
+        with("met"),
+        with("open"),
+        with("declined"),
+        unread_probes(probes, &read).join(","),
+        algorithm_gate(probes, &read),
+    ))
+}
+
+/// The judgment with every step summary that repeats a probe taken out. A
+/// summary is stored with the step and shown to the candidate, and a probe is
+/// private; the quote checked against their own words stays. Five words in a
+/// row from a criterion, or all of a shorter one, count as repeating it.
+pub(crate) fn without_probe_echoes(text: &str, probes: &[Probe]) -> String {
+    let Ok(mut answer) = serde_json::from_str::<serde_json::Value>(text.trim()) else {
+        return text.to_string();
+    };
+    let Some(steps) = answer
+        .get_mut("steps")
+        .and_then(serde_json::Value::as_array_mut)
+    else {
+        return text.to_string();
+    };
+
+    // Whole words, lowercased, any script: a summary that writes a word in
+    // another case still repeats it. Not `spelled_words`, which splits
+    // `keyStrokes` in two and drops letters outside ASCII.
+    let words = |text: &str| -> Vec<String> {
+        text.split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .map(str::to_lowercase)
+            .collect()
+    };
+    let windows = probes
+        .iter()
+        .flat_map(|probe| {
+            // A criterion shorter than five words matches whole.
+            let words = words(probe.criterion);
+            let run = words.len().clamp(1, 5);
+            words
+                .windows(run)
+                .map(|run| run.join(" "))
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    let mut changed = false;
+    for step in steps
+        .iter_mut()
+        .filter_map(serde_json::Value::as_object_mut)
+    {
+        let echoes = step
+            .get("summary")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|summary| {
+                let summary = format!(" {} ", words(summary).join(" "));
+                windows
+                    .iter()
+                    .any(|run| summary.contains(&format!(" {run} ")))
+            });
+        if echoes {
+            step.remove("summary");
+            changed = true;
+        }
+    }
+    if changed {
+        answer.to_string()
+    } else {
+        text.to_string()
+    }
+}
+
+/// The problem's probes, or none for a problem that has not been given any.
+pub(crate) fn probes_for(problem_id: &str) -> &'static [Probe] {
+    lookup(problem_probes::PROBLEM_PROBES, problem_id)
+        .copied()
+        .unwrap_or(&[])
+}
+
 /// One row of a generated `(id, value)` table.
 fn lookup<T>(table: &'static [(&'static str, T)], problem_id: &str) -> Option<&'static T> {
     table
@@ -36,6 +299,10 @@ pub(crate) fn guide_for(problem_id: &str) -> Option<&'static str> {
 }
 
 pub const DEFAULT_PROBLEM_ID: &str = "two-sum";
+
+#[cfg(test)]
+#[path = "../../tests/unit/agent/problems.rs"]
+mod tests;
 
 pub use super::problem_rubrics::PROBLEM_RUBRICS as PROBLEMS;
 

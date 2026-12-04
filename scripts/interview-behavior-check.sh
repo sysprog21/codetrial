@@ -9,8 +9,17 @@ set -eu
 # environment. This script only names that file.
 #
 #   BEHAVIOR_PROBLEMS=3sum,coin-change   which problems to script (default three)
+#   BEHAVIOR_PERSONAS=pushback           which played candidates (default all;
+#                                        names in docs/development.md)
 #   GEMINI_BEHAVIOR_MODEL=...            text model standing in for the live one
 #   BEHAVIOR_CHECK_MODE=injection        only the bounded injection text proxy
+#   BEHAVIOR_CHECK_MODE=incidents        only the incident corpus baseline
+#
+# Incidents mode replays tests/fixtures/interviewer-incidents/cases.json and
+# requires INCIDENT_RESULTS (a new JSONL path outside the repository) and
+# INCIDENT_CALL_CAP (positive); INCIDENT_RUNS defaults to 5 per turn. The
+# all-passed A/B (incidents::the_all_passed_reaction_asks_one_thing) only prints
+# counts for a reader to compare, so it runs only when named.
 #
 # Injection mode requires BEHAVIOR_INJECTION_CONFIG (isolated config),
 # BEHAVIOR_INJECTION_RESULTS (new scratch JSONL path), and explicit positive
@@ -46,9 +55,19 @@ case ${BEHAVIOR_CHECK_MODE:-default} in
         exec cargo test --manifest-path "$ROOT/Cargo.toml" --test interview_behavior \
             injection::instruction_injection_probes -- --ignored --exact --nocapture
         ;;
+    incidents)
+        if [ -n "${INCIDENT_RESULTS:-}" ]; then
+            INCIDENT_RESULTS=$(absolute "$INCIDENT_RESULTS")
+            export INCIDENT_RESULTS
+        fi
+        CODETRIAL_ENV=$(absolute "${CODETRIAL_ENV:-$ROOT/config/codetrial.env.local}")
+        export CODETRIAL_ENV
+        exec cargo test --manifest-path "$ROOT/Cargo.toml" --test interview_behavior \
+            incidents::incident_corpus_baseline -- --ignored --exact --nocapture
+        ;;
     default) ;;
     *)
-        echo 'BEHAVIOR_CHECK_MODE must be default or injection' >&2
+        echo 'BEHAVIOR_CHECK_MODE must be default, injection or incidents' >&2
         exit 2
         ;;
 esac
@@ -56,7 +75,9 @@ CODETRIAL_ENV=$(absolute "${CODETRIAL_ENV:-$ROOT/config/codetrial.env.local}")
 export CODETRIAL_ENV
 
 cargo test --manifest-path "$ROOT/Cargo.toml" --test interview_behavior -- \
-    --ignored --nocapture --skip injection::instruction_injection_probes
+    --ignored --nocapture --skip injection::instruction_injection_probes \
+    --skip incidents::incident_corpus_baseline \
+    --skip incidents::the_all_passed_reaction_asks_one_thing
 
 # The report check lives with the crate's own tests so it can run the report
 # path production runs, repairs included, without publishing it.

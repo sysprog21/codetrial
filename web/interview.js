@@ -1602,7 +1602,8 @@ function bindEvents() {
         // An expanded Example drawing covers the drawer the results land in,
         // so it gives the drawer back first, or nothing runs.
         run: () => {
-          if (exampleBoard?.shrink() !== false) runTests();
+          if (!state.runningTests && exampleBoard?.shrink() !== false)
+            activeRun = runTests();
         },
         execution: () => editorOptions.execution,
         closed: codingClosed,
@@ -2630,6 +2631,7 @@ async function connectLiveKit(connection, preflight, presenting = false) {
     // waiting on an overlay for a report that could not arrive.
     if (state.phase === "report_recovery") reportRecovery.finish();
     state.room = null;
+    dropPendingPublishes();
     // A lost input may have been awaiting replacement when this room left.
     if (preserveMicrophone) localRecording.refreshMicrophone();
     if (strict) setAgentStateLabel("Not connected");
@@ -2685,6 +2687,10 @@ async function connectLiveKit(connection, preflight, presenting = false) {
   if (state.room !== room) throw new Error("Interview ended before startup");
   state.initialMediaPublished = true;
   state.connected = true;
+  // Anything typed or run while the room was joining waits in the outage
+  // queue, and nothing else drains it before a reconnect: a run's results
+  // waiting on that code would wait for ever.
+  flushPendingPublishes();
   state.offlinePractice = false;
   state.localUserStream = preflight.userStream;
   // A mute made while the room was joining carries over: the label comes from
@@ -2852,6 +2858,7 @@ function abandonStart(preflight, { preserveMicrophone = false, flushed } = {}) {
   const joined = state.room;
   state.connected = false;
   state.room = null;
+  dropPendingPublishes();
   if (joined) audioPlayback.release(joined);
   releaseStart();
   stopPreflight(preflight, { preserveMicrophone });
@@ -3666,7 +3673,9 @@ function tickTimer() {
   }
   if (tick.urgent && !state.timeWarningSent) {
     state.timeWarningSent = true;
-    publish(topics.control, timeWarningPayload(tick.remaining));
+    void publish(topics.control, timeWarningPayload(tick.remaining))?.catch(
+      () => {},
+    );
   }
   if (tick.expired) endInterview("time_up");
 }
@@ -4151,6 +4160,7 @@ async function runTests() {
     if (nodes.run.disabled) return;
   }
   if (!editorOptions.execution) return;
+  const room = state.room;
   languageChoiceCommitted = true;
   flushPendingCodePublish();
   state.runningTests = true;
@@ -4165,12 +4175,18 @@ async function runTests() {
       state.runningTests = false;
       updateRunAvailability();
       nodes.run.textContent = "Run tests";
+      // The refusal replaces the results on screen, so an earlier run's late
+      // send failure no longer has results here to label as unsent.
+      resultsRun += 1;
+      nodes.resultsLabel.textContent = "Test results";
       nodes.resultsContent.textContent = nodes.candidateCaseStatus.textContent;
       return;
     }
   }
 
   clearCandidateCaseUndo();
+  // A run that will draw results takes the label from any run before it.
+  const run = ++resultsRun;
   const codeSnapshot = currentCode();
   const languageSnapshot = state.language;
   const startedAt = new Date();
@@ -4213,19 +4229,42 @@ async function runTests() {
   state.testStatus = finalRunnerStatus(summary, state.testStatus);
   renderResults(summary);
 
-  // Test is credited from this message alone, so one that fails to send (a
-  // buffer past the data channel's limit, a dropped link) has to say so: the
-  // candidate sees results the interviewer never received.
-  publish(topics.tests, testPayload(summary))?.catch(() => {
+  // An edit made while the run went may still wait out its debounce; sent
+  // first, the server judges these results against the buffer the candidate
+  // now sees rather than the one that ran. Results go only once the server
+  // has the latest code send, whichever path started it: sent after an edit
+  // that failed, they would be judged against a buffer the server never got.
+  // Each run's results follow the run before them, so a rerun cannot
+  // overtake them, and End waits on the same chain.
+  //
+  // Test is credited from the results alone, so results that fail to send (a
+  // buffer past the data channel's limit, a dropped link, an outage queue
+  // already full) have to say so: the candidate sees results the interviewer
+  // never received. Only while no later run has started.
+  const notSent = () => {
+    if (run !== resultsRun) return;
     nodes.resultsLabel.textContent =
       "Test results (not sent to the interviewer; run again)";
-  });
+  };
+  flushPendingCodePublish();
+  if (resultsWaiting >= PUBLISH_QUEUE_MAX) {
+    notSent();
+  } else {
+    resultsWaiting += 1;
+    const payload = testPayload(summary);
+    const sent = resultsSent
+      .then(() => deliverResults(room, payload))
+      .finally(() => {
+        resultsWaiting -= 1;
+      });
+    resultsSent = sent.catch(notSent);
+  }
   recordReplay("tests", {
     passed: summary.passed,
     failed: Math.max(0, summary.total - summary.passed),
     total: summary.total,
   });
-  if (!state.room) {
+  if (!room && !state.room) {
     addTranscript("you", "I ran the tests.", true);
     addTranscript(
       "interviewer",
@@ -4903,11 +4942,11 @@ function endInterview(reason) {
   // "ended" nobody sent leaves a replay that just stops. Inside a Retry-After
   // window the flush sends nothing and the event still waits on that timer,
   // so a tab closed before the window passes loses it.
-  // An edit still waiting out its debounce is cancelled below, because the end
-  // payload carries it to the agent. The replay has no end payload, so this is
-  // its one chance to see what was typed last, and it goes ahead of "ended" so
-  // the recording shows it inside the interview.
-  if (codePublishTimer && !pendingLanguagePublish) {
+  // Waiting results are judged before the end payload arrives. Otherwise
+  // only the replay needs the last edit ahead of its "ended" event.
+  if (resultsWaiting || state.runningTests) {
+    flushPendingCodePublish();
+  } else if (codePublishTimer && !pendingLanguagePublish) {
     recordReplay("editor", { code: currentCode(), language: state.language });
   }
   // Before the lifecycle row, so the drawing a candidate was still working on
@@ -4983,21 +5022,34 @@ function endInterview(reason) {
       }, REPORT_ESCAPE_WAIT_MS),
     ];
   }
-  const publishEnd = () =>
-    publish(
+  const publishEnd = () => {
+    endPublished = true;
+    const sent = publish(
       topics.control,
       endInterviewPayload(reason, currentCode(), state.language),
     );
+    // A room that left while End waited on the results took the report with
+    // it, so the offline summary is offered rather than the escape wait.
+    if (!sent && reportComing) throw new Error("room left before the end");
+    return sent;
+  };
   // No agent evaluation is owed before readiness; the local summary preserves
   // work without asking the agent to grade an interview that never started.
+  // Results still waiting on an edit go first: sent after the end, they would
+  // reach a report already frozen.
   if (!startupPending) {
-    if (whiteboard) {
-      endSent = boardUploadsSettled().then(publishEnd);
-    } else if (exampleFinished) {
-      endSent = exampleFinished.then(publishEnd);
-    } else {
-      endSent = Promise.resolve(publishEnd());
-    }
+    const results = Promise.race([
+      activeRun.catch(() => {}).then(() => resultsSent),
+      new Promise((done) => setTimeout(done, RESULTS_BEFORE_END_MS)),
+    ]);
+    const before = whiteboard ? boardUploadsSettled() : exampleFinished;
+    endSent = Promise.all([before, results]).then(publishEnd);
+    // An end that never left (a full outage queue, a failed drain) leaves no
+    // report coming, so the offline summary is offered at once.
+    endSent.catch(() => {
+      if (state.phase === "ending" && !state.reportSkipped)
+        nodes.forceReport.hidden = false;
+    });
   }
   if (!reportComing) setTimeout(showReport, 300);
 }
@@ -5501,15 +5553,106 @@ function buildMarkdown(at, problemPages) {
 const PUBLISH_QUEUE_MAX = 64;
 const pendingPublishes = [];
 
+/// The latest code send, whichever path started it, settled once the server
+/// has the buffer or the send failed. A run's results wait on it.
+let lastCodeSend = Promise.resolve();
+
+/// Every run's results in order, settled once the latest were sent or given
+/// up on, so End can wait for them: the agent freezes the report on
+/// `end_interview`.
+let resultsSent = Promise.resolve();
+let activeRun = Promise.resolve();
+
+/// Results waiting to be sent. They never enter the outage queue, where an
+/// edit queued after them would reach the server second, so they have a bound
+/// of their own.
+let resultsWaiting = 0;
+
+/// Which run may relabel the results: only the one started last.
+let resultsRun = 0;
+
+/// Set once `end_interview` has gone: the report is frozen, and results that
+/// waited past End's bound are not sent after it.
+let endPublished = false;
+
+/// How often waiting results look again for a link that is back.
+const CONNECTION_POLL_MS = 250;
+
+/// Sends one run's results to `room` once the link is up, the interviewer is
+/// ready to hear them (a practice run made while it joins waits), and the
+/// server has the buffer the latest code send carried, waiting for any send
+/// started meanwhile. A latest send that failed is tried once more, as the
+/// pending edit when one waits out its debounce, else as the current buffer;
+/// a second failure rejects. With no room at the run (offline practice) the
+/// results stay local; a room that left before they went, or an End that went
+/// first, rejects.
+async function deliverResults(room, payload) {
+  if (!room) return;
+  let retried = false;
+  for (;;) {
+    while (
+      state.room === room &&
+      (!state.connected || state.interviewerReadiness?.pending)
+    ) {
+      await new Promise((done) => setTimeout(done, CONNECTION_POLL_MS));
+    }
+    if (state.room !== room) throw new Error("room left");
+    const sent = lastCodeSend;
+    try {
+      await sent;
+    } catch (error) {
+      if (sent !== lastCodeSend) continue;
+      // A retry after the end would put a code update behind it.
+      if (retried || endPublished) throw error;
+      retried = true;
+      flushPendingCodePublish();
+      if (lastCodeSend === sent) publishCode();
+      continue;
+    }
+    if (
+      state.room !== room ||
+      !state.connected ||
+      state.interviewerReadiness?.pending
+    )
+      continue;
+    if (endPublished) throw new Error("interview ended");
+    flushPendingCodePublish();
+    if (sent !== lastCodeSend) continue;
+    return sendData(topics.tests, payload);
+  }
+}
+
+/// Rejects every packet the outage queue holds, for a room that is gone for
+/// good: nothing will drain it, and a run waiting on one of them would wait
+/// for ever.
+function dropPendingPublishes() {
+  const dropped = pendingPublishes.splice(0, pendingPublishes.length);
+  for (const { reject } of dropped) reject(new Error("room disconnected"));
+}
+
+/// How long End waits for a run's results before sending anyway. The end
+/// payload carries the final buffer, so a send still stuck past this has lost
+/// its race with the end, not the candidate's work.
+const RESULTS_BEFORE_END_MS = 2000;
+
+/// The send, or one that settles when the outage queue drains: resolved once
+/// it went, rejected when the queue was full or its send failed. Marked
+/// handled, so a caller that does not wait raises no unhandled rejection; the
+/// failure is logged where it happens.
 function publish(topic, payload) {
   if (!state.room) return;
   if (!state.connected) {
-    if (pendingPublishes.length < PUBLISH_QUEUE_MAX) {
-      pendingPublishes.push({ topic, payload });
-    } else {
+    if (pendingPublishes.length >= PUBLISH_QUEUE_MAX) {
       console.warn("codetrial publish_queue_full", topic);
+      const full = Promise.reject(new Error("publish queue full"));
+      full.catch(() => {});
+      return full;
     }
-    return;
+    const queued = new Promise((resolve, reject) =>
+      pendingPublishes.push({ topic, payload, resolve, reject }),
+    );
+    queued.catch(() => {});
+    return queued;
   }
   return sendData(topic, payload);
 }
@@ -5533,8 +5676,8 @@ function sendData(topic, payload) {
 function flushPendingPublishes() {
   if (!state.room || !state.connected) return;
   const queued = pendingPublishes.splice(0, pendingPublishes.length);
-  for (const { topic, payload } of queued)
-    void sendData(topic, payload).catch(() => {});
+  for (const { topic, payload, resolve, reject } of queued)
+    sendData(topic, payload).then(resolve, reject);
 }
 
 async function publishIntegrityEvent(input) {
@@ -6706,5 +6849,10 @@ function currentCode() {
 function publishCode(at, code = currentCode(), language = state.language) {
   if (whiteboard) return;
   if (state.phase === "report_recovery" || state.phase === "report") return;
-  publish(topics.code, codeUpdatePayload(code, language, at));
+  const sent = publish(topics.code, codeUpdatePayload(code, language, at));
+  if (sent) {
+    sent.catch(() => {});
+    lastCodeSend = sent;
+  }
+  return sent;
 }

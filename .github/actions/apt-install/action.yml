@@ -135,6 +135,17 @@ runs:
           /etc/apt/sources.list /etc/apt/sources.list.d/* 2>/dev/null || true
         apt update && apt install -y "${missing[@]}" || exit
         keep
+    # Ubuntu 24.04 keeps unprivileged user namespaces behind AppArmor, so
+    # bubblewrap installs but cannot start, and the Claude runner's sandbox
+    # tests, which CI requires to run, would fail. Every job that installs it
+    # comes through here; the last line fails the step if it still cannot.
+    - if: contains(inputs.packages, 'bubblewrap')
+      shell: sh
+      run: |
+        if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+        fi
+        bwrap --ro-bind / / true
     # A merge group's queue ref is deleted once it lands, so nothing saved
     # there is ever restored. Only a download is kept: an install from the
     # cached files exits before keeping anything, and so does a lane that

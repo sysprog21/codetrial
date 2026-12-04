@@ -435,6 +435,26 @@ test("category comparison pairs a different problem in the same category and com
   assert.equal(comparison.communicationScoreDelta, -7);
   assert.equal(comparison.hintsUsedDelta, -2);
 
+  // Bundle 49 stopped counting a request made with every rung used, so a
+  // total from before it is no baseline for one after it.
+  const stamped = (attempt, bundleVersion) => ({
+    ...attempt,
+    report: { ...attempt.report, interviewContract: { bundleVersion } },
+  });
+  const across = compareCategoryAttempt(
+    [stamped(previous, 48), stamped(current, 49)],
+    stamped(current, 49),
+    categories,
+  );
+  assert.equal(across.hintsUsedDelta, null);
+  assert.equal(across.previous.hintsUsed, 2, "each total is kept as saved");
+  const alike = compareCategoryAttempt(
+    [stamped(previous, 49), stamped(current, 50)],
+    stamped(current, 50),
+    categories,
+  );
+  assert.equal(alike.hintsUsedDelta, -2);
+
   const missingScoresPrior = {
     id: "prev-missing",
     problemId: "step-ways",

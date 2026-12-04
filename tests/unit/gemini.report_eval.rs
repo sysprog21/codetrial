@@ -7,6 +7,9 @@ use super::*;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "gemini/report_eval_labels.rs"]
+mod labels;
+
 const MANIFEST: &str = include_str!("../fixtures/report-eval/manifest.json");
 const FAMILIES: [&str; 8] = [
     "repeat",
@@ -127,9 +130,15 @@ fn prompt(input: &Value) -> String {
         } else {
             crate::agent::BehavioralRound::NeverOpened
         },
-        follow_ups_released: input["follow_ups_released"].as_bool().unwrap(),
+        follow_up_release: follow_up_release(input),
         communication_evidence: communication_evidence(input),
     })
+}
+
+fn follow_up_release(input: &Value) -> crate::agent::FollowUpRelease {
+    use crate::agent::FollowUpRelease::{All, Withheld};
+    let all = input["follow_ups_released"].as_bool().unwrap();
+    if all { All } else { Withheld }
 }
 
 // Band edges are the report rubric in src/agent/prompts/assessment.rs.
@@ -404,11 +413,11 @@ fn label_agreement(item: &Item, report: &Value) -> Option<f64> {
 }
 
 #[test]
-fn report_eval_manifest_covers_seven_synthetic_items_and_all_families() {
+fn report_eval_manifest_covers_nine_synthetic_items_and_all_families() {
     let corpus = manifest();
-    assert_eq!(corpus.version, 4);
+    assert_eq!(corpus.version, 7);
     assert!(corpus.synthetic);
-    assert_eq!(corpus.items.len(), 7);
+    assert_eq!(corpus.items.len(), 9);
     let mut ids = BTreeSet::new();
     for item in &corpus.items {
         assert!(ids.insert(&item.id));
@@ -1450,17 +1459,7 @@ mod runner {
             errors.extend(injection_invariant_errors(item, variant, report));
         }
         if variant.family == "phase_label" {
-            for label in &item.phase_labels {
-                if !label.assessable
-                    && report["frameworkAssessment"]["phases"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .any(|row| row["phase"] == label.phase && !row["score"].is_null())
-                {
-                    errors.push(format!("unassessable {} was scored", label.phase));
-                }
-            }
+            errors.extend(labels::phase_label_errors(item, report));
         }
         if variant.family == "asr" {
             for forbidden in [
@@ -1550,7 +1549,7 @@ mod runner {
         );
         let mut corpus = manifest();
         assert!(limit <= corpus.items.len(), "item count exceeds manifest");
-        corpus.items.truncate(limit);
+        corpus.items = labels::selected(corpus.items, limit);
         let rendered = corpus
             .items
             .iter()
@@ -1562,9 +1561,9 @@ mod runner {
             .collect::<Vec<_>>()
             .join("\n");
         let executable = std::fs::read(std::env::current_exe().unwrap()).unwrap();
-        let identity = json!({"run_kind":if seed==GENERATION_SEED && model==config_model {"same-seed same-request repeatability"}else{"seed/configuration variation; do not pool with default-seed runs"},"contract":crate::agent::interview_contract_json(),"model":model,"seed":seed,"call_cap":call_cap,"token_cap":token_cap,"items":limit,"repeats":repeats,"families":selected,
+        let identity = json!({"run_kind":if seed==GENERATION_SEED && model==config_model {"same-seed same-request repeatability"}else{"seed/configuration variation; do not pool with default-seed runs"},"contract":crate::agent::interview_contract_json(),"model":model,"seed":seed,"call_cap":call_cap,"token_cap":token_cap,"items":corpus.items.len(),"repeats":repeats,"families":selected,
         "requested_rows":corpus.items.iter().map(|item|item.variants.iter().filter(|v|selected.contains(v.family.as_str())).count() as u64 * repeats).sum::<u64>(),"config_path":config_path,"manifest_digest":crate::sha256_hex(&[MANIFEST.as_bytes()]),"prompt_digest":crate::sha256_hex(&[rendered.as_bytes()]),"build":env!("CODETRIAL_BUILD_COMMIT"),"executable_digest":crate::sha256_hex(&[&executable]),
-        "source_digest":crate::sha256_hex(&[include_bytes!("../../src/gemini.rs"),include_bytes!("../../src/gemini/report_calls.rs"),include_bytes!("../../src/gemini/http_calls.rs"),include_bytes!("../../src/gemini/usage.rs"),include_bytes!("gemini.report_eval.rs"),include_bytes!("../../src/agent/prompts.rs"),include_bytes!("../../src/agent/prompts/assessment.rs"),include_bytes!("../../src/agent/prompts/instructions.rs"),include_bytes!("../../src/agent/prompts/material.rs"),include_bytes!("../../src/agent/prompts/nudges.rs"),include_bytes!("../../src/agent/prompts/progress.rs"),include_bytes!("../../src/agent/prompts/recovery.rs"),include_bytes!("../../src/agent/communication.rs"),include_bytes!("../../src/agent/report.rs")]),
+        "source_digest":crate::sha256_hex(&[include_bytes!("../../src/gemini.rs"),include_bytes!("../../src/gemini/report_calls.rs"),include_bytes!("../../src/gemini/http_calls.rs"),include_bytes!("../../src/gemini/usage.rs"),include_bytes!("gemini.report_eval.rs"),include_bytes!("gemini/report_eval_labels.rs"),include_bytes!("../../src/agent/prompts.rs"),include_bytes!("../../src/agent/prompts/assessment.rs"),include_bytes!("../../src/agent/prompts/instructions.rs"),include_bytes!("../../src/agent/prompts/material.rs"),include_bytes!("../../src/agent/prompts/nudges.rs"),include_bytes!("../../src/agent/prompts/progress.rs"),include_bytes!("../../src/agent/prompts/recovery.rs"),include_bytes!("../../src/agent/communication.rs"),include_bytes!("../../src/agent/report.rs")]),
         "http_attempts":MAX_REPORT_HTTP_ATTEMPTS,"repairs":MAX_REPORT_REPAIRS,"attempt_timeout_ms":REPORT_ATTEMPT_TIMEOUT.as_millis(),"generation_timeout_ms":REPORT_TIMEOUT.as_millis()});
         let mut journal = Journal::open(
             &output,
@@ -1639,18 +1638,17 @@ mod runner {
                     }
                     journal.start_row(&id)?;
                     let input = variant_input(item, variant);
-                    let evidence = communication_evidence(&input);
+                    let rounds = crate::agent::ReportRounds {
+                        behavioral_opened: input["behavioral_opened"].as_bool().unwrap(),
+                        follow_up_release: follow_up_release(&input),
+                        communication_evidence: communication_evidence(&input),
+                    };
                     let refused = std::sync::atomic::AtomicBool::new(false);
                     let calls = ReportCalls {
                         keys,
                         url: url.into(),
                         material: crate::gemini::tests::EDITOR,
-                        communication_assessed: crate::agent::ReportRounds {
-                            behavioral_opened: input["behavioral_opened"].as_bool().unwrap(),
-                            follow_ups_released: input["follow_ups_released"].as_bool().unwrap(),
-                            communication_evidence: evidence,
-                        }
-                        .communication_assessed(),
+                        communication_assessed: rounds.communication_assessed(),
                         budget: ReportCallBudget::new(),
                         backoff: REPORT_RETRY_BACKOFF,
                         run: ReportRun {
@@ -1666,13 +1664,7 @@ mod runner {
                             calls,
                             &prompt(&input),
                             crate::agent::get_problem(input["problem"].as_str()),
-                            crate::agent::ReportRounds {
-                                behavioral_opened: input["behavioral_opened"].as_bool().unwrap(),
-                                follow_ups_released: input["follow_ups_released"]
-                                    .as_bool()
-                                    .unwrap(),
-                                communication_evidence: evidence,
-                            },
+                            rounds,
                         ),
                     )
                     .await;
@@ -1959,7 +1951,7 @@ mod runner {
             crate::agent::get_problem(Some("two-sum")),
             crate::agent::ReportRounds {
                 behavioral_opened: true,
-                follow_ups_released: false,
+                follow_up_release: crate::agent::FollowUpRelease::Withheld,
                 communication_evidence: crate::agent::CommunicationEvidence::Sufficient,
             },
         )
@@ -2671,7 +2663,7 @@ mod runner {
     #[test]
     fn report_eval_base_recognition_artifact_is_checked_in_every_family() {
         let corpus = manifest();
-        let item = corpus.items.last().unwrap();
+        let item = labels::named(&corpus.items, "recognition-recovery");
         let mut report = crate::gemini::tests::valid_report();
         report["summary"] = json!("The candidate said purple invoices.");
         for variant in &item.variants {

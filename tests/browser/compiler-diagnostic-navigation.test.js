@@ -119,8 +119,13 @@ async function interviewPage(
     `${base}/interview.html?problem=${problem}&language=${language}`,
     { waitUntil: "domcontentloaded" },
   );
+  // The first judge case's input, shown once the page has loaded the judge,
+  // is the readiness signal. This wait has timed out at Playwright's 30 s
+  // default on a busy gate; 120 s is headroom, not a measured load time.
   await page.waitForFunction(
     () => document.querySelector("#candidate-case-input").placeholder !== "",
+    undefined,
+    { timeout: 120_000 },
   );
   if (connected) {
     await page.getByRole("button", { name: "Play test tone" }).click();

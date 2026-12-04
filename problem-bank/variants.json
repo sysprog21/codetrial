@@ -34,6 +34,9 @@
         "answer": "Between 1 and 10^4 characters."
       }
     ],
+    "limitClarifications": [
+      4
+    ],
     "followUps": [
       "Authors now want the error message to point at the position of the first offending delimiter. What would you change?",
       "Suppose string literals in the template can contain delimiters that should be ignored, escaped with a backslash. How does that affect your check?",
@@ -42,8 +45,29 @@
     "hints": [
       "Walk through {[]} by hand. When you reach the first closing delimiter, which opening delimiter does it have to match?",
       "Of all the delimiters still open at any moment, which one is the only one allowed to be closed next?",
-      "What do you need to remember about the open delimiters so each closer can be checked, and what must be true of that memory once you reach the end?"
-    ]
+      "What do you need to remember about the open delimiters so that each closer can be checked?"
+    ],
+    "probes": [
+      {
+        "id": "order",
+        "criterion": "Says that a closing delimiter must match the most recently opened delimiter that is still open."
+      },
+      {
+        "id": "leftover",
+        "criterion": "Says the string is valid only if nothing is still open once every delimiter has been read."
+      },
+      {
+        "id": "stray",
+        "criterion": "Explains why a closing delimiter makes the template invalid if nothing is open for it to close."
+      }
+    ],
+    "referenceComplexity": {
+      "time": "O(n)",
+      "space": "O(n)",
+      "variables": {
+        "n": "the length of the stripped string"
+      }
+    }
   },
   "two-sum": {
     "title": "Chargeback Pair Match",
@@ -80,6 +104,10 @@
         "answer": "Between 2 and 10^4."
       }
     ],
+    "limitClarifications": [
+      3,
+      4
+    ],
     "followUps": [
       "Now the disputed total might be made of three transactions. How would you extend this?",
       "What if the statement is already sorted by amount and memory is tight?",
@@ -88,8 +116,29 @@
     "hints": [
       "Take one transaction of amount 4 with a target of 0. What exact amount would its partner need to have?",
       "As you move through the statement, what could you remember about earlier transactions so you can tell immediately whether the partner you need already went by?",
-      "When you look up the partner you need, what should the lookup give back so you can report positions, and how do you avoid matching a transaction with itself?"
-    ]
+      "What should looking up the partner transaction tell you so you can report its position?"
+    ],
+    "probes": [
+      {
+        "id": "pairing",
+        "criterion": "Explains how they find two amounts that add up to the disputed total and return their positions on the statement."
+      },
+      {
+        "id": "self",
+        "criterion": "Explains how a transaction is kept from pairing with itself, for instance when two equal amounts make the total."
+      },
+      {
+        "id": "cost",
+        "criterion": "States the running time of the approach and which step sets it."
+      }
+    ],
+    "referenceComplexity": {
+      "time": "O(n)",
+      "space": "O(n)",
+      "variables": {
+        "n": "the number of transactions"
+      }
+    }
   },
   "merge-sorted-array": {
     "title": "Firmware Buffer Splice",
@@ -127,6 +176,9 @@
         "answer": "Into nums1 itself; the grader reads nums1 after your function returns."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
       "Now the controller gets k sorted batches from k probes. How would you fold them all together?",
       "What if the free space were at the front of the buffer instead of the end?",
@@ -134,8 +186,8 @@
     ],
     "hints": [
       "Try nums1 as 1, 5, then two free slots, and nums2 as 2, 3. If you start writing from the front, what happens to the 5?",
-      "Which slot in nums1 is safe to overwrite right away, and which reading belongs in it?",
-      "If you fill from the far end, how do you decide which batch supplies the next value, and what do you do when one batch runs out first?"
+      "Where could you start writing without losing an unread reading?",
+      "Working from the far end, how would you choose the next reading?"
     ]
   },
   "remove-element": {
@@ -178,15 +230,18 @@
         "answer": "The buffer holds 0 to 100 alerts, each code is between 0 and 50, and the muted code is between 0 and 100."
       }
     ],
+    "limitClarifications": [
+      4
+    ],
     "followUps": [
-      "Muted codes are rare and writes to this buffer are expensive. Can you reduce the number of writes?",
       "Now the operator mutes a set of codes at once. How would you adapt?",
+      "Muted codes are rare and writes to this buffer are expensive. Can you reduce the number of writes?",
       "What if the kept alerts must preserve their original order?"
     ],
     "hints": [
       "Take the buffer 5, 1, 5, 5, 2 with code 5 muted. Where should the first alert you keep end up?",
       "Can you think of the front of the buffer as a growing region of alerts you have already decided to keep, separate from the part you are still reading?",
-      "When you read an alert that is not muted, where exactly does it go, and what tells you how many you have kept when the scan ends?"
+      "When you read an alert that is not muted, where exactly does it go so that you also know how many you have kept when the scan ends?"
     ]
   },
   "remove-duplicates-from-sorted-array": {
@@ -229,6 +284,9 @@
         "answer": "Then nums stays as it is and you return its length."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
       "The readings are no longer sorted, but the order of first appearance must be preserved. What changes?",
       "Readings now arrive one at a time over a serial line. Can you deduplicate on the fly?",
@@ -237,7 +295,7 @@
     "hints": [
       "In 0, 0, 1, 1, 1, 2, where does a repeated reading sit relative to the reading it repeats?",
       "Since equal readings are always adjacent, what is the only earlier value you need to compare against to know whether a reading is new?",
-      "Should you compare the current reading with the one just before it in the input, or with the last one you kept, and where does a new reading get written?"
+      "Where should the next distinct reading go?"
     ]
   },
   "remove-duplicates-from-sorted-array-ii": {
@@ -280,15 +338,18 @@
         "answer": "Between 1 and 3 * 10^4 entries, each from -10^4 to 10^4."
       }
     ],
+    "limitClarifications": [
+      4
+    ],
     "followUps": [
-      "Product wants the cap to be configurable, say at most c copies. How would your solution generalize?",
       "What if the codes were not sorted but we still want at most two of each, keeping first appearances?",
+      "Product wants the cap to be configurable, say at most c copies. How would your solution generalize?",
       "Can you also report how many entries were dropped for each code?"
     ],
     "hints": [
       "Walk through 1, 1, 1, 2. At the third 1, what have you already kept that tells you to skip it?",
       "Since the kept prefix is itself sorted, which single earlier kept position would show that a code already has two copies?",
-      "When you consider the next code, which kept slot do you compare it against, and how do short inputs of one or two entries fit that rule?"
+      "How would you decide whether the next code belongs among the codes you kept?"
     ]
   },
   "majority-element": {
@@ -322,15 +383,19 @@
         "answer": "No. They arrive in whatever order the replicas respond."
       }
     ],
+    "limitClarifications": [
+      1,
+      2
+    ],
     "followUps": [
       "The coordinator runs on a tiny sidecar with almost no memory. Can your approach use constant extra space?",
       "Now a majority is no longer guaranteed. How would you confirm whether one exists?",
       "What if we want every version reported by more than a third of the replicas?"
     ],
     "hints": [
-      "In the reports 4, 7, 4, 4, 7, 4, how many reports back the winning version, and how does that compare with all the other reports put together?",
+      "In the reports 4, 7, 4, 4, 7, 4, how does the number of reports backing the winning version compare with all the other reports put together?",
       "Why can the majority version never be completely cancelled out if every cancellation removes one majority report and one other report?",
-      "If you keep only one current candidate and a running tally, what should happen to the tally when a report agrees, when it disagrees, and when the tally hits zero?"
+      "When the tally is zero, how should you treat the next report?"
     ]
   },
   "rotate-array": {
@@ -369,6 +434,9 @@
         "answer": "Between 1 and 10^5 slots, ids anywhere in the 32-bit signed range, and k from 0 to 10^5."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
       "Can you do it with only constant extra memory?",
       "Merchandising now wants to move items backward as well. How would you support negative k?",
@@ -377,7 +445,7 @@
     "hints": [
       "Advance 1, 2, 3, 4, 5 by two slots by hand. Which items end up at the front, and in what order are the rest?",
       "If k is bigger than the number of slots, does it matter exactly how big, and once it is reduced, is the result just two blocks of the original swapped?",
-      "Is there a simple operation that swaps the order of two blocks when you apply it to the whole ring and then to each block separately, and where are the block boundaries?"
+      "What operation could swap the blocks if applied first to the whole ring and then to each block?"
     ]
   },
   "best-time-to-buy-and-sell-stock": {
@@ -411,6 +479,9 @@
         "answer": "Yes, exactly one round trip at most."
       }
     ],
+    "limitClarifications": [
+      2
+    ],
     "followUps": [
       "Buyers now also want the actual buy and sell days. What would you track?",
       "The forecast is a live feed that updates daily. Can you maintain the answer as each new price arrives?",
@@ -420,7 +491,28 @@
       "If you had to sell on a particular day, which earlier day would you want to have bought on?",
       "As you move forward through the days, what one fact about the days behind you is enough to know the best sale for today?",
       "When you reach a new day, in what order do you check today as a sale and update what you remember, so you never sell before you buy?"
-    ]
+    ],
+    "probes": [
+      {
+        "id": "margin",
+        "criterion": "Explains how they find the largest difference between a resale price and the purchase price before it."
+      },
+      {
+        "id": "order",
+        "criterion": "Explains how the resale day is always strictly later than the purchase day."
+      },
+      {
+        "id": "falling",
+        "criterion": "Says that falling prices give a margin of zero, because the buyer can skip the trade."
+      }
+    ],
+    "referenceComplexity": {
+      "time": "O(n)",
+      "space": "O(1)",
+      "variables": {
+        "n": "the number of days"
+      }
+    }
   },
   "best-time-to-buy-and-sell-stock-ii": {
     "title": "Single Slot Reseller",
@@ -453,6 +545,9 @@
         "answer": "Between 1 and 3 * 10^4 days, prices from 0 to 10^4."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
       "Each sale now costs a fixed handling fee. How does that change things?",
       "After selling, the slot must stay empty for one day for cleaning. What would you track?",
@@ -460,8 +555,8 @@
     ],
     "hints": [
       "Try prices 3, 4, 6, 7, 9. Is one long hold better, worse, or the same as selling and rebuying each day?",
-      "Can any profitable plan be broken down into day-to-day price moves, and which of those moves would you want to be holding for?",
-      "Looking at just two consecutive days, when does holding across them help, and when does it hurt?"
+      "How does holding a pallet for several days compare with holding it across each day's price move?",
+      "Looking at just two consecutive days, when does holding across them help rather than hurt?"
     ]
   },
   "jump-game": {
@@ -502,15 +597,18 @@
         "answer": "Between 1 and 10^4 relays, with ranges from 0 to 10^5."
       }
     ],
+    "limitClarifications": [
+      4
+    ],
     "followUps": [
       "Operators now want the smallest number of forwards needed, not just whether it is possible. What changes?",
       "Ranges can now extend backward as well as forward. How would you approach that?",
       "Some relays are marked as down and cannot be used as landing points. How would you incorporate that?"
     ],
     "hints": [
-      "In 2, 1, 1, 0, 3, which relays can the message ever land on, and why does the last one stay out of reach?",
+      "In 2, 1, 1, 0, 3, which relays can the message ever land on, given that the last one stays out of reach?",
       "Instead of tracking every path, what single quantity summarizes all the relays the message could have reached so far?",
-      "As you move relay by relay, how do you tell that the relay you are on could never have received the message, and how does each reachable relay change your summary?"
+      "As you move relay by relay, how does each reachable relay change your summary, so that you can tell when the relay you are on could never have received the message?"
     ]
   },
   "jump-game-ii": {
@@ -544,9 +642,12 @@
         "answer": "Between 1 and 10^4 pads, ranges from 0 to 1000."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
-      "Dispatch wants the actual pads to land on, not just the count. What would you record?",
       "Each flight now has a charging time at the pad it lands on, and we want the fastest crossing. What changes?",
+      "Dispatch wants the actual pads to land on, not just the count. What would you record?",
       "Some corridors might not be crossable after all. How would you detect that and report -1?"
     ],
     "hints": [
@@ -592,6 +693,9 @@
         "answer": "Between 1 and 5000 packages, each with 0 to 1000 dependents."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
       "The dependent counts arrive already sorted in descending order. Can you exploit that?",
       "Counts update constantly as projects add dependencies. How would you keep the score current?",
@@ -600,7 +704,7 @@
     "hints": [
       "For the counts 2, 7, 0, 4, 5, check a candidate score of 3 and then 4. What does each check require?",
       "If you lined the packages up from most to fewest dependents, what would the position of each package tell you about the scores it can support?",
-      "In that lineup, what comparison between a package's count and its position tells you the score is still achievable, and where does it stop being true?"
+      "What comparison tells you a package's position is still an achievable score?"
     ]
   },
   "insert-delete-getrandom-o1": {
@@ -638,15 +742,18 @@
         "answer": "No. It only reads; the pool is unchanged."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
       "Backends can now be registered several times to give them more weight. How would you support duplicates while keeping picks proportional?",
-      "Operations now come from many threads at once. What would you protect, and how?",
+      "Operations now come from many threads at once. How would you protect the shared state?",
       "We also want to pick k distinct backends at random in one call. How would you do that?"
     ],
     "hints": [
-      "If the backend ids sat packed side by side with no gaps, which of the three operations becomes easy, and which one becomes painful?",
+      "With backend ids 4, 7 and 9 packed together, what happens to the slots when 7 leaves?",
       "Picking at random is easy when ids occupy consecutive slots. What extra lookup would let you find the slot of a given id without scanning?",
-      "When you take an id out of the middle, which other id could fill the hole so no gap remains, and what bookkeeping has to change for the id that moved?"
+      "Which backend id could fill the hole left by a removal?"
     ]
   },
   "product-of-array-except-self": {
@@ -680,6 +787,10 @@
         "answer": "Between 2 and 10^5 stages, and any product of a leading or trailing run of stages fits in a 32-bit signed integer."
       }
     ],
+    "limitClarifications": [
+      2,
+      3
+    ],
     "followUps": [
       "Can you do it using only the output array and constant extra memory?",
       "Engineers now want the combined gain with a contiguous block of k stages bypassed. What changes?",
@@ -687,7 +798,7 @@
     ],
     "hints": [
       "For stages a, b, c, d, write out the answer for stage c. How does it split around c?",
-      "If for every stage you knew the combined gain of all stages before it, what second piece would complete its answer, and can you get it from the other direction?",
+      "Given the combined gain before a stage, what factor is missing?",
       "Once the before-totals are stored in your output, what single running value can you carry while walking back from the end to finish each position?"
     ]
   },
@@ -730,6 +841,9 @@
         "answer": "Between 1 and 10^5 depots, with each charge and drain from 0 to 10^4."
       }
     ],
+    "limitClarifications": [
+      4
+    ],
     "followUps": [
       "The battery now has a fixed capacity and any excess charge is wasted. How does that change the problem?",
       "Dispatch wants every depot that could be a valid start, if the guarantee of uniqueness were dropped. What would you do?",
@@ -738,7 +852,7 @@
     "hints": [
       "Before worrying about where to start, is there a quick check on the whole loop that tells you it is hopeless?",
       "If the van starts at some depot and runs out partway before reaching a later depot, what does that say about starting at any depot in between?",
-      "When the running charge goes negative, where should the next candidate start be, and what should happen to the running charge at that point?"
+      "When the charge goes negative, which depot should the van try next?"
     ]
   },
   "candy": {
@@ -775,13 +889,16 @@
         "answer": "Between 1 and 2 * 10^4 pickers, with scores from 0 to 2 * 10^4."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
       "The stations now form a ring, so the first and last pickers are neighbors. What breaks?",
       "Payroll only needs the total and the service is memory constrained. Can you compute it with constant extra space?",
       "Pickers now sit on a two-dimensional floor grid with four neighbors each. How would you think about it?"
     ],
     "hints": [
-      "Try scores 1, 0, 2. The middle picker gets one point; what do the two ends need, and why?",
+      "Try scores 1, 0, 2. The middle picker gets one point; what do the two ends need, given their scores?",
       "Each picker faces a requirement from the left neighbor and a separate one from the right. Can you work out each kind of requirement on its own?",
       "If you know, for every station, the smallest count forced by the left side and the smallest count forced by the right side, how do you combine the two for that picker?"
     ]
@@ -817,6 +934,10 @@
         "answer": "Between 1 and 2 * 10^4."
       }
     ],
+    "limitClarifications": [
+      2,
+      3
+    ],
     "followUps": [
       "The survey is now a two-dimensional height map. How would you compute the pooled volume?",
       "Can you solve it in a single pass with constant extra memory?",
@@ -825,8 +946,29 @@
     "hints": [
       "Look at a single column. What decides how deep the water can get above it?",
       "The water level at a column depends on high ground on both sides. What if you knew, for every column, the tallest height to its left and the tallest to its right?",
-      "If you work in from both ends, which side's water depth can you settle right away, and what do you need to remember about that side to do it?"
-    ]
+      "Working inward, how do you choose which column's depth to settle next?"
+    ],
+    "probes": [
+      {
+        "id": "blocked",
+        "criterion": "Explains that water counts only at levels blocked by higher ground on both sides."
+      },
+      {
+        "id": "once",
+        "criterion": "Explains how they count every pooled unit exactly once across the profile."
+      },
+      {
+        "id": "ends",
+        "criterion": "Says that the first and last columns hold no water."
+      }
+    ],
+    "referenceComplexity": {
+      "time": "O(n)",
+      "space": "O(1)",
+      "variables": {
+        "n": "the number of columns"
+      }
+    }
   },
   "roman-to-integer": {
     "title": "Archive Volume Numbers",
@@ -859,6 +1001,9 @@
         "answer": "Values from 1 to 3999, written with 1 to 15 symbols."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
       "Some old labels are malformed, like IIII or VX. How would you validate a label before converting it?",
       "The catalogue also needs the reverse direction for new volumes. How would you produce a numeral from an integer?",
@@ -867,7 +1012,7 @@
     "hints": [
       "Read XLIX one symbol at a time. At which symbols does simply adding give the wrong total?",
       "What do you need to look at, beyond the current symbol itself, to know whether that symbol adds or takes away?",
-      "When a symbol is followed by a larger one, what happens to its value, and how do you handle the final symbol, which has nothing after it?"
+      "How does a larger following symbol affect the current symbol's contribution?"
     ]
   },
   "integer-to-roman": {
@@ -901,13 +1046,16 @@
         "answer": "No. Return uppercase symbols with no spaces."
       }
     ],
+    "limitClarifications": [
+      2
+    ],
     "followUps": [
       "The style guide wants numbers above 3999 using an overline for thousands. How would you represent and produce that?",
       "How would you test this exhaustively, given the tool also has a numeral parser?",
-      "The credits must fit a fixed width. Which number in range produces the longest numeral, and how would you find it?"
+      "The credits must fit a fixed width. How would you find the number in range that produces the longest numeral?"
     ],
     "hints": [
-      "Write 944 by hand. Which symbol do you put down first, and what is left over afterward?",
+      "When writing 944, what would you put down first?",
       "If you treat forms like CM and XL as symbols in their own right with their own values, does picking the right next symbol become simple?",
       "With all thirteen symbols and pairs ordered by value, how do you decide how many times to use each one before moving to the next?"
     ]
@@ -943,6 +1091,9 @@
         "answer": "Only English letters and spaces, with 1 to 10^4 characters."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
       "The buffer is now a very long log line. Can you avoid touching most of it?",
       "Autocomplete should now use the word under the cursor, given a cursor position. What changes?",
@@ -951,7 +1102,7 @@
     "hints": [
       "For the buffer fly me to the moon followed by two spaces, where does the word you care about start and end?",
       "Is there a direction to read the buffer that lets you stop early instead of looking at every word?",
-      "Reading from the end, what do you do with spaces before you reach the word, and what tells you the word has ended?"
+      "Reading backward, how would you recognize the boundaries of the last word?"
     ]
   },
   "longest-common-prefix": {
@@ -989,6 +1140,9 @@
         "answer": "Between 1 and 200 keys, each 0 to 200 lowercase English letters."
       }
     ],
+    "limitClarifications": [
+      4
+    ],
     "followUps": [
       "The header should now stop at the last dot so it never cuts a segment in half. What changes?",
       "Keys are added and removed from the selection interactively. How would you keep the header up to date cheaply?",
@@ -996,8 +1150,8 @@
     ],
     "hints": [
       "For inter, internet and internal, how far can the header go before a key disagrees or runs out?",
-      "Is the answer ever longer than the shortest key, and does comparing position by position across all keys give you a natural stopping point?",
-      "At each position, what two things could end the header, and how do you make sure you never read past the end of a key?"
+      "How long could the header be, given the shortest key?",
+      "At each position, what two things could end the header without your ever reading past the end of a key?"
     ]
   },
   "reverse-words-in-a-string": {
@@ -1035,6 +1189,9 @@
         "answer": "From 1 to 10^4 characters of English letters, digits and spaces."
       }
     ],
+    "limitClarifications": [
+      4
+    ],
     "followUps": [
       "The service stores lines in a mutable character buffer. Can you repair a line in place with constant extra space?",
       "Punctuation should stay attached to the correct side after reordering. How would you handle that?",
@@ -1042,8 +1199,8 @@
     ],
     "hints": [
       "Take two spaces, hello, space, world, two spaces. What pieces do you need to pull out before you worry about order?",
-      "Once you have the words themselves, is the spacing in the output still your problem, or does it follow from how you put them back together?",
-      "How do you make sure empty pieces from repeated spaces never reach the output, and what goes between words when you rebuild the line?"
+      "Once you have the words themselves, does the spacing in the output follow from how you put them back together?",
+      "How would you join the words when rebuilding the caption?"
     ]
   },
   "zigzag-conversion": {
@@ -1084,10 +1241,13 @@
         "answer": "The message has 1 to 1000 characters of English letters, commas and periods, and rowCount is between 1 and 1000."
       }
     ],
+    "limitClarifications": [
+      4
+    ],
     "followUps": [
+      "The head now goes down and then jumps straight back to the top instead of bouncing. What changes?",
       "The printer's firmware has no room for per-row buffers. Can you compute each output character's source position directly?",
-      "Given the transmitted string and rowCount, how would you reconstruct the original message?",
-      "The head now goes down and then jumps straight back to the top instead of bouncing. What changes?"
+      "Given the transmitted string and rowCount, how would you reconstruct the original message?"
     ],
     "hints": [
       "Place ABCDE with two rows by hand. Which characters land on each row, and in what order?",
@@ -1130,6 +1290,9 @@
         "answer": "No. Both have between 1 and 10^4 lowercase English letters."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
       "Images are now gigabytes long and the signature is thousands of characters. How would you avoid rechecking the same characters over and over?",
       "We need every place the signature appears, including overlapping ones. What changes?",
@@ -1137,8 +1300,8 @@
     ],
     "hints": [
       "In mississippi looking for issip, list the positions where a match could start. How many characters must you check at each?",
-      "When a partial match fails, what have you learned, and what is the last starting position worth trying at all?",
-      "At each candidate start, when can you stop comparing early, and why is it unsafe to jump past the characters you just matched before trying the next start?"
+      "Where could the whole signature last fit in the image?",
+      "When can you abandon the current start?"
     ]
   },
   "text-justification": {
@@ -1182,6 +1345,9 @@
         "answer": "Between 1 and 300 words of 1 to 20 non-space characters each, a width from 1 to 100, and no word is ever wider than the printer."
       }
     ],
+    "limitClarifications": [
+      4
+    ],
     "followUps": [
       "The printer now supports centred text for the last line. What would you change?",
       "Announcements can contain a word longer than the printer width. How would you want to handle hyphenating it?",
@@ -1190,7 +1356,7 @@
     "hints": [
       "Try the words a, b, c, d, e on a printer that is three characters wide and write out every line by hand. How do you decide where one line stops?",
       "Once you know which words belong on a line, how many gaps does it have and how many spaces do those gaps have to absorb in total?",
-      "What does your spacing rule do on a line with a single word, which has no gaps at all, and how does the final line differ from the rest?"
+      "How should the printer space the final line?"
     ]
   },
   "valid-palindrome": {
@@ -1227,15 +1393,18 @@
         "answer": "Between 1 and 2 * 10^5 characters, all printable ASCII."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
       "The station now accepts entries in any language with full Unicode text. What breaks in your character handling?",
       "Moderators want entries that would qualify after deleting at most one character. How would you extend this?",
       "Entries are huge and arrive as a stream of chunks. Can you still decide without holding the whole entry?"
     ],
     "hints": [
-      "Take the entry 1,2,1. Which characters actually take part in the check, and which pairs of them have to agree?",
+      "In 1,2,1, which characters would you compare?",
       "The first character that counts has to match the last character that counts. Do you need to build a cleaned-up copy of the entry to check pairs like that?",
-      "When the character you are looking at on one side does not count, what do you do on that side while the other side waits, and how do you compare two letters regardless of case?"
+      "When one side lands on punctuation, what should happen next?"
     ]
   },
   "is-subsequence": {
@@ -1272,6 +1441,9 @@
         "answer": "The expectation has 0 to 100 codes and the trace 0 to 10^4 codes, all lowercase English letters."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
       "We now check thousands of different scenarios against the same long trace. How would you avoid rescanning it for each one?",
       "The trace arrives live from a running test. Can you report the moment the scenario is satisfied?",
@@ -1280,7 +1452,7 @@
     "hints": [
       "Check the expectation a, c, e against the trace a, b, c, d, e by hand. Which trace events did you actually need to look at, and in what order?",
       "Once an expected event has been matched at some point in the trace, could a later expected event ever need a trace event from before that point?",
-      "When the current trace event equals the next expected event, is there any reason not to claim it right away, and what tells you at the end that everything was found?"
+      "When the next expected event appears, would waiting for another occurrence help?"
     ]
   },
   "container-with-most-water": {
@@ -1317,6 +1489,9 @@
         "answer": "Between 2 and 10^5 poles, each from 0 to 10^4 metres tall."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
       "The contractor now wants to know which two poles to use, not just the area. What do you change?",
       "Poles are no longer evenly spaced; you get each pole's position as well as its height. Does your reasoning still hold?",
@@ -1325,8 +1500,29 @@
     "hints": [
       "Start with the two outermost poles and work out that banner. For any other pair to beat it, what must be true, given that every other pair is narrower?",
       "In your current pair, one pole is holding the banner height down. Could any narrower pair that still uses that pole ever do better?",
-      "After recording the current banner, which pole can you set aside for good, and does it matter which one you drop when both poles are the same height?"
-    ]
+      "After recording the current banner, which pole can you set aside for good, even when both poles are the same height?"
+    ],
+    "probes": [
+      {
+        "id": "shorter",
+        "criterion": "Says the banner height is limited by the shorter of the two poles."
+      },
+      {
+        "id": "width",
+        "criterion": "Uses the distance between the chosen poles as the banner width when working out its area."
+      },
+      {
+        "id": "largest",
+        "criterion": "Explains how they know no pair of poles can hang a larger banner."
+      }
+    ],
+    "referenceComplexity": {
+      "time": "O(n)",
+      "space": "O(1)",
+      "variables": {
+        "n": "the number of poles"
+      }
+    }
   },
   "two-sum-ii-input-array-is-sorted": {
     "title": "Gift Card Bundle Pair",
@@ -1362,6 +1558,9 @@
         "answer": "Between 2 and 3 * 10^4 prices, each from -1000 to 1000 after discounts, and a card value from -1000 to 1000."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
       "Marketing now wants every distinct pair that spends the card exactly. What changes?",
       "Bundles can now be three items instead of two. How would you build on this?",
@@ -1370,7 +1569,7 @@
     "hints": [
       "Try prices 1, 4 and 6 with a card worth 7. Which pairs can you rule out without trying every combination, knowing the list is in price order?",
       "If the cheapest item plus the most expensive item comes in under the card value, is there any pair involving that cheapest item that could still work?",
-      "After a total comes out too high or too low, which single end do you give up on, and how do you convert the positions where you stop into the numbering the caller expects?"
+      "When the total misses the card value, which end can you rule out?"
     ]
   },
   "3sum": {
@@ -1407,6 +1606,9 @@
         "question": "What if nothing cancels out?",
         "answer": "Return an empty list."
       }
+    ],
+    "limitClarifications": [
+      3
     ],
     "followUps": [
       "Auditors now want groups that net to a configurable target instead of zero. What changes in your approach?",
@@ -1453,6 +1655,9 @@
         "answer": "Yes. Use ordinary decimal digits."
       }
     ],
+    "limitClarifications": [
+      2
+    ],
     "followUps": [
       "We need to classify every starting value up to ten million. How would you share work between them?",
       "The tool now uses cubes of digits instead of squares. What in your reasoning still holds?",
@@ -1461,7 +1666,7 @@
     "hints": [
       "Run the process by hand starting from 2 for a dozen or so steps. What do you notice about the values that come up?",
       "Can the values keep growing forever, and if they cannot, what must eventually happen when the process never reaches 1?",
-      "How would you notice, as early as possible, that a value has come around a second time, and is there a way to notice that without keeping every value?"
+      "How could you tell that a value has come around again without keeping every value you see?"
     ]
   },
   "longest-substring-without-repeating-characters": {
@@ -1498,6 +1703,9 @@
         "answer": "From 0 to 5 * 10^4 characters of letters, digits, symbols and spaces."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
       "The analyser now wants the longest stretch in which no character appears more than twice. What changes?",
       "Keystrokes arrive live and we want the current best length after each one. How would you support that?",
@@ -1505,9 +1713,31 @@
     ],
     "hints": [
       "In p w w k e w, try growing a stretch from the start one character at a time. What exactly happens when you reach the second w?",
-      "When a repeated character shows up, where is the earliest point a valid stretch ending here could begin, and does anything before that point still matter?",
-      "What would you remember about each character so you can jump the start of the stretch directly, and how do you make sure that jump never moves the start backwards?"
-    ]
+      "When a character repeats, where is the earliest a stretch ending at that character can start without a repeat?",
+      "What would you remember about each character so you can move the start of the stretch directly to where it needs to be?"
+    ],
+    "probes": [
+      {
+        "id": "contiguous",
+        "criterion": "Explains why a stretch cannot skip keystrokes in between."
+      },
+      {
+        "id": "distinct",
+        "criterion": "Explains how they tell whether a key occurs twice within a stretch."
+      },
+      {
+        "id": "longest",
+        "criterion": "Explains why their search is sure to cover a longest valid stretch."
+      }
+    ],
+    "referenceComplexity": {
+      "time": "O(n)",
+      "space": "O(m)",
+      "variables": {
+        "n": "the length of the keystroke string",
+        "m": "the number of distinct keys a stretch can hold, the smaller of the string's length and the key alphabet"
+      }
+    }
   },
   "minimum-window-substring": {
     "title": "Required Marker Span",
@@ -1547,6 +1777,9 @@
         "answer": "Each is between 1 and 10^5 English letters."
       }
     ],
+    "limitClarifications": [
+      4
+    ],
     "followUps": [
       "The read is now a stream too large to hold in memory. What would you keep to report the best region seen so far?",
       "Scientists now need the regions to contain the markers in the given order. How does that change the problem?",
@@ -1554,7 +1787,7 @@
     ],
     "hints": [
       "In the read A D O B E C O D E B A N C with markers A, B, C, find the first region that covers all three. Is it as short as it could be?",
-      "If a region already covers every marker, what can you say about longer regions that start at the same place, and what might you try at its left edge instead?",
+      "Once a region contains all the required markers, what could you try at its left edge to find a shorter region?",
       "How can you tell, without rescanning the region, that dropping its leftmost letter just broke coverage, particularly for a marker that is needed more than once?"
     ]
   },
@@ -1593,15 +1826,18 @@
         "answer": "The payload is 1 to 10^4 lowercase letters, and there are 1 to 5000 chunk codes of 1 to 30 lowercase letters each."
       }
     ],
+    "limitClarifications": [
+      4
+    ],
     "followUps": [
       "Chunk codes no longer all share the same length. How does that change the problem?",
       "The payload is a live stream. Can you report offsets as soon as a block completes?",
       "Security now tolerates exactly one corrupted chunk in a block. How would you adapt?"
     ],
     "hints": [
-      "With chunks ab and cd in the payload cdabxxabcd, how long must a matching block be, and what do you see if you cut a candidate block into chunk-sized pieces?",
+      "With chunk codes ab and cd, how long must a matching block in the payload cdabxxabcd be?",
       "Starting offsets that differ by exactly one chunk length cut the payload into the same pieces. What could one pass over those offsets share instead of rebuilding each block from scratch?",
-      "As you move along one chunk at a time, what do you do when a piece is not a listed code at all, and what do you do when you now hold one copy too many of a code?"
+      "As you move through the payload one chunk at a time, how would you adjust the block when it contains too many copies of a code?"
     ]
   },
   "minimum-size-subarray-sum": {
@@ -1638,15 +1874,18 @@
         "answer": "Between 1 and 10^5 files, each size from 1 to 10^4, and a threshold from 1 to 10^9."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
-      "Some entries are now corrections with negative sizes. Does your approach still work, and why or why not?",
+      "Some entries are now corrections with negative sizes. How would that affect your approach to finding the shortest batch?",
       "The agent needs to answer this for many different thresholds on the same files. What would you precompute?",
       "Files arrive continuously. How would you report the shortest qualifying batch among the most recent files?"
     ],
     "hints": [
       "With a threshold of 9 and sizes 4, 1, 2, 5, 3, 3, add files from the start until you reach 9. Once you have, is there any point in adding more to that batch?",
       "Every size is positive. What does that guarantee about the total when you drop a file from the front of a batch or add one at the back?",
-      "When your current batch meets the threshold, what do you record, which end do you change, and how long do you keep doing that before adding the next file?"
+      "Once a batch meets the threshold, how would you find the shortest batch that ends at that same file?"
     ]
   },
   "valid-sudoku": {
@@ -1721,6 +1960,9 @@
         "answer": "From 1 to 10 rows and 1 to 10 columns, with each value from -100 to 100."
       }
     ],
+    "limitClarifications": [
+      2
+    ],
     "followUps": [
       "The routine now needs to go counterclockwise and start from a different corner. How easily does your code adapt?",
       "Instead of reading the panel, we need to write values into an empty panel in this ring order. What changes?",
@@ -1728,7 +1970,7 @@
     ],
     "hints": [
       "Trace a 3 by 4 panel by hand. After you have gone once around the outside, what does the part that is left look like?",
-      "What few numbers describe the part of the panel you have not read yet, and how does finishing one edge change them?",
+      "Which numbers would tell you what part of the panel you still have to read?",
       "When what remains is a single row or a single column, how do you stop the return trip along it from reading those pixels a second time?"
     ]
   },
@@ -1768,15 +2010,18 @@
         "answer": "From 1 by 1 to 20 by 20, with values from -1000 to 1000."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
-      "Some modules are mounted upside down or turned the other way. How would you support any multiple of 90 degrees?",
       "Frames are now rectangular rather than square. What happens to doing this without a second buffer?",
+      "Some modules are mounted upside down or turned the other way. How would you support any multiple of 90 degrees?",
       "The frame is too large to fit in cache. How would you think about the order you touch pixels?"
     ],
     "hints": [
-      "In a 3 by 3 frame, follow the top-left pixel through a clockwise quarter turn. Where does it land, and where does the pixel that was already there go?",
+      "In a 3 by 3 frame, where does the top-left pixel land after a clockwise quarter turn?",
       "Is there a way to get the same result from simpler whole-frame rearrangements that are each easy to do without a second buffer, or to see which positions a single pixel visits under repeated quarter turns?",
-      "If you move pixels around in a group of four, what must you hold onto so nothing gets overwritten, and which starting positions do you visit so each group is moved exactly once?"
+      "If you move pixels in groups of four, how would you choose the starting pixels so that you move each group exactly once?"
     ]
   },
   "set-matrix-zeroes": {
@@ -1819,14 +2064,17 @@
         "answer": "Leave the grid unchanged."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
       "The device has almost no memory to spare beyond the grid itself. Can you do this with constant extra space?",
       "Blanking now also applies to the two diagonals through a zero reading. What would you change?",
-      "Rows arrive one at a time from the bus and must be published as soon as possible. What can you emit early, and what must wait?"
+      "Rows arrive one at a time from the bus. Which readings, if any, can you publish before the last row arrives?"
     ],
     "hints": [
       "Take a grid with one zero in the middle and blank it by hand. What goes wrong if you blank lines while you are still scanning for zeros?",
-      "What is the least you need to remember about the original grid before you start writing anything, and is there somewhere inside the grid itself you could keep it?",
+      "What is the least you need to remember about the original readings before you start blanking the grid?",
       "If you use the top row and left column of the grid as your notes, how do you avoid losing whether those two lines had a zero of their own to begin with?"
     ]
   },
@@ -1870,6 +2118,9 @@
         "answer": "From 1 to 25 rows and 1 to 25 columns."
       }
     ],
+    "limitClarifications": [
+      4
+    ],
     "followUps": [
       "The grid is now effectively unbounded and mostly empty. How would you represent it?",
       "Can you do the update with no extra memory beyond the board itself?",
@@ -1878,7 +2129,7 @@
     "hints": [
       "Take a vertical line of three occupied cells and work out the next tick by hand. Now update the cells one by one in reading order. Do you get the same answer?",
       "When you decide a cell's new state, what do its later neighbours still need to be able to see about it?",
-      "If each cell temporarily held a value that says both what it was and what it is becoming, how would a neighbour count read only the old part, and what would a final pass do?"
+      "If each cell temporarily records both its old state and its new state, how would you tell whether to count it as an occupied neighbour for this tick?"
     ]
   },
   "ransom-note": {
@@ -1919,13 +2170,16 @@
         "answer": "Each is between 1 and 10^5 letters."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
-      "When a message cannot be spelled, the crew wants the list of tiles to order. What would you return?",
       "The cinema now has several marquees to change from the same box. How would you decide which messages to put up?",
+      "When a message cannot be spelled, the crew wants the list of tiles to order. What would you return?",
       "Tiles now include digits, punctuation and any Unicode letter. What changes in your bookkeeping?"
     ],
     "hints": [
-      "For the message aa with tiles a and b, what exactly goes wrong? What does that say about just checking whether each letter is present?",
+      "For the message aa with tiles a and b, what goes wrong if you only check that each letter is present?",
       "Does the position of any tile in the box matter at all, or only how many tiles of each letter there are?",
       "Once you have a tally of the box, what do you do to it for each letter of the message, and at what moment do you know the answer is no?"
     ]
@@ -1964,14 +2218,17 @@
         "answer": "Between 1 and 5 * 10^4 characters, any ASCII."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
-      "Compliance wants the actual substitution table when the check passes. What would you return?",
       "We now need to group thousands of disguised strings by which ones share the same substitution shape. How would you key them?",
+      "Compliance wants the actual substitution table when the check passes. What would you return?",
       "Characters can now be full Unicode code points. What changes?"
     ],
     "hints": [
-      "Line up moon and seek one position at a time. What does each pair tell you about the substitution, and what would count as a contradiction?",
-      "Is it enough to check that each original character always turns into the same replacement, or can a contradiction come from the replacement side as well?",
+      "When you line up moon with seek, which replacement does each original character get?",
+      "Could two different original characters end up with the same replacement even if each original always gets the same one?",
       "What would you record the first time you see an original paired with a replacement, so that a later pair that disagrees in either direction is caught right away?"
     ]
   },
@@ -2009,6 +2266,9 @@
         "answer": "The template has 1 to 300 lowercase letters, and the message is 1 to 3000 characters of lowercase letters and spaces."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
       "Messages now contain runs of multiple spaces and tabs between words. What would you change?",
       "Given a message, we want to generate its canonical template, such as abba. How would you do that?",
@@ -2016,8 +2276,8 @@
     ],
     "hints": [
       "Compare the template abba with the message dog dog dog dog. The first letter-word pairs look fine, so where exactly does it go wrong?",
-      "Is it enough to check that each template letter always meets the same word, or do you also need to check something from the word's side?",
-      "Before pairing anything, what quick check on the two sequences can fail immediately, and what would you record for each pairing so a later conflict in either direction is caught?"
+      "What could go wrong even if each template letter always gets the same word?",
+      "What would you record about each letter and its word so you could spot a later conflict in either direction?"
     ]
   },
   "valid-anagram": {
@@ -2054,6 +2314,9 @@
         "answer": "Each is between 1 and 5 * 10^4 letters."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
       "Codes may now contain any Unicode characters. How does your approach change?",
       "The scanner can also drop one letter. How would you decide whether the scanned code is a shuffled copy missing at most one letter?",
@@ -2062,7 +2325,7 @@
     "hints": [
       "Compare the expected code aacc with the scanned code ccac. They use the same set of letters, so why should this one fail?",
       "Does the position of any letter matter here, or only how many times each letter occurs?",
-      "If you keep a tally per letter, what do you do to it for each letter of the scanned code, and what quick check could rule out a match before you tally anything?"
+      "If you have a tally for each letter of the expected code, how would you update it as you read the scanned code?"
     ]
   },
   "group-anagrams": {
@@ -2096,15 +2359,18 @@
         "answer": "Between 1 and 10^4 words, each 0 to 100 lowercase English letters."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
       "The server now handles millions of submissions across several machines. How would you split the work?",
       "Players can use a blank tile that stands for any letter. How does clustering change?",
       "We only need the size of the largest cluster. Can you avoid storing the words themselves?"
     ],
     "hints": [
-      "What do eat, tea and ate have in common that tan does not, and can you describe that without comparing words two at a time?",
+      "What do eat, tea and ate have in common that tan doesn't?",
       "Could you compute, from one word on its own, a label that comes out identical for every rearrangement of its letters and different otherwise?",
-      "Once each word has such a label, what lets you drop it straight into its cluster, and what could the label be built from?"
+      "How could you use each word's label to put the word straight into its cluster?"
     ]
   },
   "contains-duplicate-ii": {
@@ -2141,6 +2407,10 @@
         "answer": "Between 1 and 10^5 transactions, and k from 0 to 10^5."
       }
     ],
+    "limitClarifications": [
+      2,
+      3
+    ],
     "followUps": [
       "The feed is now infinite and we must alert as each transaction arrives with bounded memory. How would you do that?",
       "Fraud now wants to flag fingerprints whose values differ by at most t, not just equal ones, within the window. What changes?",
@@ -2149,7 +2419,7 @@
     "hints": [
       "Take the fingerprints 5, 8, 9, 5, 8 with a distance of 2. For each transaction, which earlier transactions could possibly matter?",
       "When a fingerprint shows up again, which of its earlier appearances is the only one worth comparing against?",
-      "What would you store for each fingerprint as you walk the feed, and do you compare the distance before or after refreshing what you stored?"
+      "When a fingerprint appears again, at what point should you compare the distance as you update what you stored for it?"
     ]
   },
   "longest-consecutive-sequence": {
@@ -2183,9 +2453,13 @@
         "answer": "From 0 to 10^5 values."
       }
     ],
+    "limitClarifications": [
+      2,
+      3
+    ],
     "followUps": [
-      "Operators want the block itself, as its first and last number. What would you return?",
       "Ports are now allocated and released continuously. How would you keep the answer current after each change?",
+      "Operators want the block itself, as its first and last number. What would you return?",
       "The export is too large for one machine. How would you compute the answer across several?"
     ],
     "hints": [
@@ -2232,6 +2506,9 @@
         "answer": "Between 0 and 20 numbers, each in the 32-bit signed integer range."
       }
     ],
+    "limitClarifications": [
+      4
+    ],
     "followUps": [
       "The slot list is now unsorted and may contain duplicates. What changes?",
       "Slots are freed and taken one at a time. How would you keep the labels up to date without rebuilding them?",
@@ -2240,7 +2517,7 @@
     "hints": [
       "Walk 0, 2, 3, 4, 6 by hand. At exactly which moment do you know that a run has finished?",
       "What is the only information about the current run you need to carry with you until it ends?",
-      "When the next number breaks the run or the list runs out, how do you choose between writing one number and writing a range, and are you sure the last run gets written?"
+      "When a gap or the end of the list finishes a run, how do you decide whether its label needs one slot number or two?"
     ]
   },
   "insert-interval": {
@@ -2277,15 +2554,18 @@
         "answer": "Between 0 and 10^4 blocks, with every start and end from 0 to 10^5 and each start no later than its end."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
       "Bookings now arrive continuously for the same room. What structure would you keep so adding each one is cheap?",
       "The calendar also needs to cancel a booking and split a block. How would you handle removal?",
       "We now need the free slots of at least thirty minutes between blocks after adding the booking. How would you produce those?"
     ],
     "hints": [
-      "Draw the current blocks on a timeline and place the new booking on it. Which existing blocks are left untouched, and where do they sit relative to the booking?",
+      "Suppose the busy blocks are [1, 3] and [6, 8]. Which block would stay as it is if you added a booking for [2, 4]?",
       "Because the blocks are sorted and never overlap, the list falls into stretches before, around and after the booking. What decides which stretch a block belongs to?",
-      "For the blocks that do collide with the booking, what happens to the start and end of the combined block, and which comparison decides a collision, including a block that only touches?"
+      "When a booking overlaps existing blocks, how do you choose the start and end times of the combined block?"
     ]
   },
   "minimum-number-of-arrows-to-burst-balloons": {
@@ -2329,14 +2609,17 @@
         "answer": "Yes. Windows can overlap in any way, including one lying entirely inside another."
       }
     ],
+    "limitClarifications": [
+      2
+    ],
     "followUps": [
       "Operators now want the actual instants to fire the checks at, not just the count. What would you return?",
       "Windows are registered one at a time as services come online. Could you maintain the answer without starting over each time?",
       "Suppose one check can only cover at most c services before it times out. How does that change the problem?"
     ],
     "hints": [
-      "Try the windows [1, 4], [3, 9], [5, 7] and [8, 11] by hand. Where would you fire the first check, and what made that spot a good choice?",
-      "Some service has to be covered by a check that fires no later than the moment its window closes. Which service is that most urgent for, and what order of looking at the windows does that suggest?",
+      "With service windows [1, 4], [3, 9], [5, 7] and [8, 11], when would you fire the first health check?",
+      "Looking at when the windows close, which service is most urgent to cover?",
       "If the check for that most urgent window fires at the very last moment the window allows, what single comparison then tells you whether the next window is already covered or needs a new check?"
     ]
   },
@@ -2378,6 +2661,9 @@
         "answer": "No. Treat it purely as text; nothing touches the file system."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
       "Now relative locations are allowed as well, resolved against a given current directory. What changes?",
       "Some directories are symbolic links whose targets we can look up. How would resolving them affect your approach?",
@@ -2385,8 +2671,8 @@
     ],
     "hints": [
       "Walk through /a/./b/../../c/ by hand, one component at a time. What do you need to remember about the components you have already accepted?",
-      "When a two-dot component shows up, which earlier directory name does it cancel, and what does that say about the order in which you will need to take names back out?",
-      "After you have processed every component, how do you turn what you kept into the final spelling, and what do you return when nothing was kept?"
+      "When you reach a two-dot component, which earlier directory name does it cancel, if any?",
+      "Once you've read every component, how would you build the canonical location from the directory names you kept?"
     ]
   },
   "min-stack": {
@@ -2420,13 +2706,16 @@
         "answer": "Bids are between -2^31 and 2^31 - 1, and there are at most 3 * 10^4 calls in total."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
-      "Traders now also want the highest bid at any moment. What would you add, and what would it cost?",
+      "Traders now want to see the highest bid at any moment too. What would you add to the ledger to support that?",
       "Memory is tight and most bids are not new lows. Can you store less extra information per bid?",
       "Undo now needs to remove the oldest bid as well as the newest. How would you keep the lowest bid available?"
     ],
     "hints": [
-      "Push 5, then 3, then 7, and pop them one at a time. What should the lowest bid read after each pop, and where would that answer come from?",
+      "Push bids of 5, 3 and 7 in that order. What should the lowest bid display after each of the first two pops?",
       "When the current lowest bid is removed, the answer falls back to what it was before that bid arrived. What could you record at the moment of each push so that fallback is already known?",
       "If the same low value is pushed twice and one copy is popped, what must your recorded information show so the lowest bid does not change too early?"
     ]
@@ -2469,6 +2758,9 @@
         "answer": "Yes. A token like -11 is a single negative literal, not an operator."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
       "The compiler now emits a unary negate operator as well. How would you support it?",
       "Rules get evaluated millions of times with different input variables substituted in. What would you precompute?",
@@ -2477,7 +2769,7 @@
     "hints": [
       "Evaluate the tokens 2, 1, +, 3, * by hand. When you reach each operator, which values does it act on?",
       "Every operator consumes the most recent results that have not been used yet and produces one new result. What kind of ordering does that suggest for keeping pending values?",
-      "When you take the two pending values for a minus or a divide, which one is the left operand, and how will you make sure negative results truncate toward zero in your language?"
+      "When you reach a subtraction or division token, which of the two pending values is the left operand?"
     ]
   },
   "basic-calculator": {
@@ -2518,6 +2810,9 @@
         "answer": "Up to 3 * 10^5 characters. Every number and the final result fit in a 32-bit signed integer."
       }
     ],
+    "limitClarifications": [
+      4
+    ],
     "followUps": [
       "Finance now wants multiplication and division too, with the usual precedence. What changes?",
       "Formulas can reference other cells by name, like A1 + (B2 - 3). How would you evaluate a sheet where cells depend on each other?",
@@ -2525,8 +2820,8 @@
     ],
     "hints": [
       "Forget parentheses for a moment and evaluate 12 - 3 + 40 scanning left to right. What do you need to keep while you read the digits of each number?",
-      "In 10 - (2 + (3 - 4)), what effect does the minus in front of the group have on each number inside it, and what has to be restored once the group closes?",
-      "When you hit an opening parenthesis, what exactly must you set aside about the work so far, and how do you combine it with the group's value when the matching closing parenthesis arrives?"
+      "In 10 - (2 + (3 - 4)), how does the minus just after 10 affect each number inside the outer parentheses?",
+      "When you reach an opening parenthesis, what do you need to save so you can use the group's value when it closes?"
     ]
   },
   "linked-list-cycle": {
@@ -2567,6 +2862,9 @@
         "answer": "Please leave the chain unchanged; the engine still needs it after the check."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
       "The engine runs on a device where you cannot allocate memory proportional to the chain length. Can you still answer?",
       "Operators want to know which task is the first one inside the loop so they can fix its configuration. How would you find it?",
@@ -2574,8 +2872,8 @@
     ],
     "hints": [
       "Picture a chain of three tasks where the last hands back to itself. If you simply keep following next, how would you ever notice you are going around?",
-      "Remembering every task you have visited works. If you could not afford that memory, what is different about walking forever around a loop compared with walking off the end of a chain, and could anything you do while walking reveal that difference?",
-      "If one walker takes two steps for every one step of the other, what must happen when there is a loop, and what stops the faster walker safely when there is none?"
+      "Without remembering every task you've visited, how could you tell from the handoffs that you're going around a loop?",
+      "If one walker takes two steps along the task chain for every step the other takes, what must eventually happen when the chain has a loop?"
     ]
   },
   "add-two-numbers": {
@@ -2616,6 +2914,9 @@
         "answer": "Either is accepted, as long as the returned chain holds the correct digits."
       }
     ],
+    "limitClarifications": [
+      2
+    ],
     "followUps": [
       "The firmware changes so digits are stored most significant first. How would you add them now?",
       "What if you had to subtract one counter from the other, knowing the first is never smaller?",
@@ -2624,7 +2925,7 @@
     "hints": [
       "Add 342 and 465 on paper, starting from the ones place. Which pieces of information pass from one column to the next?",
       "Since the heads are the ones place, the chains line up exactly the way your paper columns do. What do you do in a column once one chain has run out of digits?",
-      "When both chains are finished, is there any situation where you still owe the result another digit, and how does your loop condition make sure you do not miss it?"
+      "Once both chains run out of digits, how can you tell whether the result still needs another digit?"
     ]
   },
   "merge-two-sorted-lists": {
@@ -2658,15 +2959,18 @@
         "answer": "Each has between 0 and 50 nodes, with timestamps between -100 and 100."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
       "We now have k replicas instead of two. How would you combine all of them efficiently?",
       "Replicas can overlap and report the same event twice. How would you drop exact duplicates while combining?",
       "The chains are too long to hold in memory and arrive as streams. What would you keep around?"
     ],
     "hints": [
-      "Look at just the first event of each chain. Which one must come first in the combined chain, and why?",
-      "After you take that event, what do the two remaining chains look like, and is the question you are left with the same kind of question as before?",
-      "How can you avoid special handling for the very first node you attach, and what do you do with whatever is left when one chain runs out?"
+      "If one chain starts with timestamp 5 and the other starts with timestamp 3, which event should come first in the combined chain?",
+      "Once you've taken the first event, how does choosing the next event compare with choosing the first?",
+      "How could you build the combined chain so that attaching the first event works the same way as attaching the rest?"
     ]
   },
   "copy-list-with-random-pointer": {
@@ -2711,6 +3015,9 @@
         "answer": "You may change it temporarily, but it must be exactly as it was when you return."
       }
     ],
+    "limitClarifications": [
+      4
+    ],
     "followUps": [
       "Can you take the snapshot using only a constant amount of extra memory besides the new nodes?",
       "Sections can now have several cross references each, stored as a list. How would your approach generalize?",
@@ -2719,7 +3026,7 @@
     "hints": [
       "Copying values and next links is straightforward. When you reach a section whose cross reference points further ahead, what problem do you run into?",
       "For any original section, you need to find its counterpart in the new chain quickly. What association between the two would make that possible?",
-      "Could you place each new section somewhere relative to its original so that the counterpart of an original's cross reference is always one step away, and how do you then separate the two chains cleanly?"
+      "Where could you place each new section so that following an original cross reference leaves you one step from the section it should point to in the snapshot?"
     ]
   },
   "reverse-linked-list-ii": {
@@ -2760,15 +3067,18 @@
         "answer": "The player attaches metadata to each track node, so please rearrange the links rather than copying values around."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
-      "Can you do the flip in a single pass over the queue?",
       "The listener can now select several disjoint segments at once. How would you handle a list of selections?",
+      "Can you do the flip in a single pass over the queue?",
       "The queue is now doubly linked. What gets easier and what new bookkeeping appears?"
     ],
     "hints": [
-      "Flip positions 2 through 4 of a five-track queue by hand. Which links outside the selection change, and which tracks do they now point to?",
-      "Before you touch the selection, which tracks do you need to hold on to so you can reconnect it, and what goes wrong when the selection starts at the head?",
-      "As you walk through the selection, what do you do with each track so that it ends up in front of the ones you have already handled, and how do you know when to stop?"
+      "If you flip positions 2 through 4 in a five-track queue, which track should the first track point to afterward?",
+      "Before you flip the selection, which tracks do you need to keep hold of so you can reconnect it to the rest of the queue?",
+      "As you work through the selection, how would you move each track in front of the ones you've already handled?"
     ]
   },
   "reverse-nodes-in-k-group": {
@@ -2805,15 +3115,18 @@
         "answer": "Between 1 and 5000 frames with values from 0 to 1000, and 1 <= k <= the number of frames."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
       "Can you do it using only a constant amount of extra memory?",
       "The hardware now requires the partial batch at the end to be reversed as well. What changes?",
       "Batch sizes now vary: you are given a list of sizes to apply in turn. How would you adapt?"
     ],
     "hints": [
-      "Take the queue 6, 7, 8, 9 with batches of two. After the first batch is flipped, which node must the start of the queue point to, and what must the old first frame point to?",
-      "Before flipping a batch, how do you make sure it is actually full, and what do you need to remember about the frames on either side of it?",
-      "Once a batch is flipped, which node becomes the one just before the next batch, and how does keeping track of that node let you repeat the same step?"
+      "Take the queue 6, 7, 8, 9 with batches of two. Which frame is at the front after you flip the first batch?",
+      "Before you flip a batch, how can you tell whether it contains enough frames?",
+      "After you flip a batch, which frame sits just before the next batch?"
     ]
   },
   "remove-nth-node-from-end-of-list": {
@@ -2850,9 +3163,12 @@
         "answer": "Between 1 and 30 entries, each holding a value from 0 to 100."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
-      "The feed is streamed from storage and we would like to walk it only once. Can you do the removal in a single pass?",
       "Moderators now flag every entry whose distance from the tail is a multiple of n. How would you remove them all?",
+      "The feed is streamed from storage and we would like to walk it only once. Can you do the removal in a single pass?",
       "How would your approach change if you were not told the length and the feed were enormous?"
     ],
     "hints": [
@@ -2892,6 +3208,9 @@
         "answer": "Between 0 and 300 scans with IDs from -100 to 100."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
       "The export is no longer sorted. How would you produce the same report?",
       "Security now wants to keep badges scanned at most twice and drop the rest. What changes?",
@@ -2900,7 +3219,7 @@
     "hints": [
       "Try the chain 4, 4, 6, 7 by hand. When you discover that 4 is repeated, which node should end up as the new head?",
       "Since equal IDs sit next to each other, how can you tell whether the run you are looking at has length one before deciding to keep it?",
-      "Which node do you need to hold on to so you can skip a whole repeated run, and when is it safe to move that node forward?"
+      "Which node do you need to hold on to so you can skip a whole run of repeated badge IDs?"
     ]
   },
   "rotate-list": {
@@ -2937,15 +3256,19 @@
         "answer": "Yes, relink the existing entries rather than copying values."
       }
     ],
+    "limitClarifications": [
+      0,
+      2
+    ],
     "followUps": [
       "Listeners now want a button that moves the first track to the back as well, with a negative k. How would you support that?",
       "The queue is stored as an array instead. How would you do the same wraparound in place without extra memory?",
       "If presses arrive one at a time and the player must show the current first track after each, what would you store?"
     ],
     "hints": [
-      "Take a queue of three tracks and press the button four times by hand. Where do you end up, and how does that compare to pressing it once?",
+      "Take a queue of three tracks. How does their order after four presses of the wrap button compare with their order after one press?",
       "After all the presses, the queue is really two pieces that have swapped places. How could the length of the queue tell you where that split falls?",
-      "Once you know where the split is, which link has to be cut and which new link has to be added, and what happens when the split falls exactly at the end?"
+      "Once you know where the queue splits, how would you reconnect the tracks to put them in their final order?"
     ]
   },
   "partition-list": {
@@ -2983,15 +3306,18 @@
         "answer": "Please rearrange the existing job nodes rather than allocating new ones."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
       "The server now wants three tiers: below a, between a and b, and at least b. How would you extend your approach?",
       "If order within each group no longer matters, can you do it with fewer pointer updates?",
       "The queue is an array instead of a chain. How would you keep the stable order in place?"
     ],
     "hints": [
-      "Take the queue 3, 1, 2, 2, 4 with a threshold of 3. Which jobs end up first, in what order, and which job is the new head?",
+      "The jobs in the queue have scores 3, 1, 2, 2, 4. What order should they appear in after you apply a threshold of 3?",
       "Each job can be classified the moment you reach it. Where could you put a job right after classifying it so that the jobs in its group never lose their original order?",
-      "When you join the two queues at the end, which link must you set on the last job of the second queue, and what problem does leaving it alone cause?"
+      "When you join the two queues, what should the last job in the second queue point to?"
     ]
   },
   "lru-cache": {
@@ -3029,14 +3355,17 @@
         "answer": "Capacity is between 1 and 3000, keys are from 0 to 10^4, values from 0 to 10^5, and there are at most 2 * 10^5 calls."
       }
     ],
+    "limitClarifications": [
+      4
+    ],
     "followUps": [
       "Several request threads now share one store. How would you make it safe without making every call wait on a single lock?",
       "Entries should also expire after a time to live even if they are used. What would you add?",
       "Thumbnails vary in size and the limit is total bytes rather than a count of entries. How does eviction change?"
     ],
     "hints": [
-      "With two slots, put thumbnails 1 and 2, read 1, then put 3. Which entry must go, and what did you have to know to decide that?",
-      "You need to find an entry by id quickly and also keep entries in order of last use, moving one to the front whenever it is touched. Can a single structure do both, or do you need two that refer to each other?",
+      "A store with two slots receives thumbnail 1 and then thumbnail 2. If you read 1 and then put 3, which thumbnail does the store drop?",
+      "How could you organize the store so each thumbnail stays quick to find by id even as its place in the order of last use changes?",
       "When an entry is touched, how would you remove it from the middle of your usage order and place it at the most recent end without walking over the other entries?"
     ]
   },
@@ -3071,13 +3400,16 @@
         "answer": "Up to 10^4 rules, each labeled with a value from -100 to 100."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
-      "A tree with 10^4 rules in one long chain could overflow a small call stack. How would you avoid recursion?",
-      "The latency team now wants the length of the shortest path too. What changes, and what trap is there with rules that have only one child?",
-      "Each rule now has a cost in milliseconds. How would you find the most expensive path?"
+      "Each rule now has a cost in milliseconds. How would you find the most expensive path?",
+      "The latency team now wants the length of the shortest path to a rule with no children. How should that calculation handle a rule with only one child?",
+      "A tree with 10^4 rules in one long chain could overflow a small call stack. How would you avoid recursion?"
     ],
     "hints": [
-      "For a tree that is just a root with one child, what is the answer, and what is it for a tree with no rules at all?",
+      "If the tree has just a top rule and one child, how many rules does a transaction pass through?",
       "If someone handed you the answer for the left subtree and for the right subtree, how would you get the answer for the whole tree?",
       "What should an empty subtree report so that a rule with one child or no children still gets the right count without special cases?"
     ]
@@ -3116,6 +3448,9 @@
         "answer": "Each has between 0 and 100 nodes, with values from -10^4 to 10^4."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
       "Production now reports where the first difference is. How would you return the path to it?",
       "Comparing whole trees on every deploy is slow when they are huge and rarely differ. What could you precompute to compare them cheaply?",
@@ -3124,7 +3459,7 @@
     "hints": [
       "Why is comparing the list of values you get from walking each tree not enough? Try a root 7 with a left child 4 against a root 7 with a right child 4.",
       "If the two roots hold the same value, what has to be true about their left children and their right children for the whole trees to match?",
-      "When you compare a pair of positions, what are the possible combinations of empty and non-empty, and what is the answer for each one before you look at values?"
+      "If a position is empty in at least one routing tree, how do you decide whether the two trees match at that position?"
     ]
   },
   "invert-binary-tree": {
@@ -3158,15 +3493,18 @@
         "answer": "Between 0 and 100 containers, with values from -100 to 100."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
+      "A container can now have any number of panes in a list. What order should its panes appear in after mirroring?",
       "Layouts can be thousands of levels deep in generated screens. How would you avoid deep recursion?",
-      "Some panes are pinned and must not move, although their contents still mirror. How would you handle that flag?",
-      "Containers can now have any number of panes in a list. What does mirroring mean, and how would you do it?"
+      "Some panes are pinned and must not move, although their contents still mirror. How would you handle that flag?"
     ],
     "hints": [
-      "Mirror a container with two leaf panes by hand. What changes, and what would change if each of those panes had its own children?",
+      "A container has two leaf panes. Where does its left pane end up when you mirror the layout?",
       "If both halves of a container were already mirrored, what single action would finish mirroring the container itself?",
-      "When you trade a container's two panes, what do you need to hold on to so that neither subtree is lost, and does it matter whether you mirror the children before or after the trade?"
+      "When you trade a container's two panes, what do you need to hold on to so neither subtree is lost?"
     ]
   },
   "symmetric-tree": {
@@ -3200,6 +3538,9 @@
         "answer": "Between 1 and 1000 controls, with values from -100 to 100."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
       "Can you do the check without recursion?",
       "Designers now accept a panel if it can be made symmetric by changing at most one control value. How would you check that?",
@@ -3208,7 +3549,7 @@
     "hints": [
       "Draw a root with two children labeled 2, each with a single child labeled 3. Where must those children sit for the panel to be balanced?",
       "When checking whether two subtrees are reflections of each other, which child of the first should be compared with which child of the second?",
-      "What are the cases where a pair of positions is decided immediately, before looking any deeper, and what makes a pair of non-empty positions pass?"
+      "When you compare two positions across the panel's center line, what can you decide without looking at their children?"
     ]
   },
   "construct-binary-tree-from-preorder-and-inorder-traversal": {
@@ -3242,14 +3583,17 @@
         "answer": "Between 1 and 3000 nodes, with ids from -3000 to 3000."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
-      "Could you rebuild the tree from the first log together with a log where each node comes after both its subtrees? When would that fail?",
-      "The logs are huge and streamed. Can you build the tree reading the first log only once?",
-      "If ids could repeat, what goes wrong, and what extra information would you ask the dumper to write?"
+      "If node ids could repeat, what extra information would you ask the dumper to write so you could still rebuild the tree?",
+      "In which cases can you rebuild the tree from the first log together with a log where each node comes after both its subtrees?",
+      "The logs are huge and streamed. Can you build the tree reading the first log only once?"
     ],
     "hints": [
-      "Take the logs 8, 4, 2, 12, 14 and 2, 4, 8, 12, 14. Which node must be the root, and which ids belong to its left side?",
-      "Once you know the root's position in the second log, what do the pieces on either side tell you, and how many entries of the first log belong to the left subtree?",
+      "The first log reads 8, 4, 2, 12, 14. The second reads 2, 4, 8, 12, 14. Which id belongs at the root?",
+      "How can the root's position in the second log tell you how many entries in the first log belong to its left subtree?",
       "Finding the root's position in the second log again and again gets slow. What could you prepare once up front, and in what order must you take roots from the first log as you build?"
     ]
   },
@@ -3284,15 +3628,18 @@
         "answer": "Between 1 and 3000 nodes, with ids from -3000 to 3000."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
-      "Deep, lopsided trees could overflow the call stack. How would you restore the tree iteratively?",
       "Suppose only the second list is stored, but every node records whether it has a left child and a right child. Can you still restore the tree?",
-      "The cache format could change freely. What single serialization would you choose instead, and why?"
+      "Deep, lopsided trees could overflow the call stack. How would you restore the tree iteratively?",
+      "If you could change the cache format, how would you save the syntax tree as a single list you could rebuild it from?"
     ],
     "hints": [
-      "With the lists 2, 4, 8, 12, 14 and 2, 4, 14, 12, 8, which node is the root, and which ids sit on each side of it?",
-      "After you pick the root from the second list, which subtree's root appears right before it in that list, and what does that mean for the order you rebuild the two sides?",
-      "How will you find a root's position in the first list without searching every time, and what range of that list does each recursive piece cover?"
+      "The first list reads 2, 4, 8, 12, 14. The second reads 2, 4, 14, 12, 8. Which id belongs at the root?",
+      "If the root has both subtrees, which subtree's root appears just before it in the second list?",
+      "How could you find each root's position in the first list without searching the list each time?"
     ]
   },
   "populating-next-right-pointers-in-each-node-ii": {
@@ -3330,6 +3677,9 @@
         "answer": "Between 0 and 6000 people, with values from -100 to 100."
       }
     ],
+    "limitClarifications": [
+      4
+    ],
     "followUps": [
       "The viewer runs on a device where you can only use a constant amount of extra memory. Can you still link the rows?",
       "We also want a previous field for the left arrow. How would you fill both in one pass?",
@@ -3338,7 +3688,7 @@
     "hints": [
       "In a row where some nodes have no children, how do you find the node that should follow a given child on the next row?",
       "If a whole row is already linked left to right, what does that give you for visiting the children of that row in order?",
-      "While walking a linked row, what do you need to remember so each child you meet can be attached after the previous one, and how do you find where the next row starts?"
+      "As you walk a linked row, what do you need to remember to link each child you find to the one before it?"
     ]
   },
   "flatten-binary-tree-to-linked-list": {
@@ -3377,13 +3727,16 @@
         "answer": "Between 0 and 2000 items, with values from -100 to 100."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
       "Can you do it using only a constant amount of extra memory, without recursion or an explicit stack?",
       "The screen reader now wants the chain linked in both directions, with the left field pointing back. What changes?",
       "How would you turn the chain back into the original tree if you had kept one extra piece of information per node?"
     ],
     "hints": [
-      "Take a root with a left item 2 and a right item 5. In the chain, what must come right after the root, and where does 5 end up?",
+      "The top menu item has item 2 on its left and item 5 on its right. Which item comes immediately after the top item in the chain?",
       "If an item has a left submenu, the whole right submenu has to hang off the end of the left one. Which node in the left submenu is that end?",
       "What must you save before you move a left submenu over to the right side, and after the move, which item do you continue from?"
     ]
@@ -3419,6 +3772,9 @@
         "answer": "Yes. There are up to 5000 rooms with values from -1000 to 1000, and targetSum is between -1000 and 1000."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
       "Designers now want every route that hits the target, not just whether one exists. What would you return?",
       "Routes may now start and end at any rooms as long as they go downward. How would you count them?",
@@ -3427,7 +3783,7 @@
     "hints": [
       "Consider a root 1 with a single left child 2 and a target of 1. Why is the answer false even though the root alone matches the target?",
       "After stepping into a room, how does the question you are asking about the rest of the route change?",
-      "At which kind of room can you actually decide yes, and what should an empty child report so it never counts as a finished route?"
+      "If the route's total matches the quest target, what must be true of the current room for the route to count?"
     ]
   },
   "sum-root-to-leaf-numbers": {
@@ -3469,15 +3825,18 @@
         "answer": "Then that single key press is the only extension, and the total is its digit."
       }
     ],
+    "limitClarifications": [
+      0
+    ],
     "followUps": [
       "The new hardware uses hexadecimal keypads, so options run from 0 to 15. What changes?",
       "Support wants the list of every reachable extension instead of the total. How would you produce it?",
       "Menus imported from a legacy system can be thousands of levels deep. How would you avoid running out of call stack?"
     ],
     "hints": [
-      "Take a menu with 1 at the top and options 2 and 3 under it. Which extensions exist, and what happens to the number you have so far when you press 2 after 1?",
+      "A menu has 1 at the top with final options 2 and 3 beneath it. Which extensions can a caller dial?",
       "When you step from an option down to one of its choices, how does the extension built so far relate to the one at the choice below?",
-      "At which options should an extension actually be added to the total, and what should happen at an option that has only one choice under it?"
+      "At which menu options should you add the extension you've built to the total?"
     ]
   },
   "binary-tree-maximum-path-sum": {
@@ -3515,15 +3874,18 @@
         "answer": "Between 1 and 3 * 10^4 substations, each scoring between -1000 and 1000."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
       "Operators now want the actual substations on the best run, not just its total. What would you keep?",
       "Scores change every few seconds for a handful of substations. How would you keep the answer current without rescanning everything?",
       "Suppose a run must include at least k substations. How does that change your approach?"
     ],
     "hints": [
-      "Look at one substation with two neighbours below it. Which runs can pass through it, and which of those could still be extended upward toward its parent?",
+      "Picture a substation with two downstream neighbours. Which runs through that substation could continue up to its parent?",
       "If every substation told its parent the best run that starts at itself and goes down only one side, how could the parent use those two reports?",
-      "When a report from below comes back negative, what should the substation do with it, and why can a run that bends through a substation never be handed up to its parent?"
+      "If a downstream substation reports a negative score for its best run, how should you use that report when choosing the best run through the current substation?"
     ]
   },
   "binary-search-tree-iterator": {
@@ -3557,13 +3919,16 @@
         "answer": "Between 1 and 10^5 ids, each from 0 to 10^6, with at most 10^5 calls to next and hasNext combined."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
       "Clients now want a prev() call to step backward as well. What would you change?",
       "Add a seek(key) that jumps the cursor to the first id that is at least key. How would you do it?",
       "Writers may insert ids while a cursor is open. What guarantees could you offer, and at what cost?"
     ],
     "hints": [
-      "Before anyone calls next, where in the index does the smallest id live, and what did you walk past to reach it?",
+      "Suppose the index has 8 at the root and 4 to its left, with 2 to the left of 4. If those are the only ids, which one should the first call to next return?",
       "Once you have handed out an id, where is the next larger one: somewhere below it, or back up along the route you came down?",
       "If you keep the unfinished part of that route around, what exactly do you add to it after returning an id that has a right child?"
     ]
@@ -3602,15 +3967,18 @@
         "answer": "Yes. The bottom level never has an empty slot to the left of an occupied one."
       }
     ],
+    "limitClarifications": [
+      1
+    ],
     "followUps": [
       "Every slot fetch is now a network round trip. Roughly how many fetches does your approach make on a large queue?",
       "We also need the position of the last occupied slot so the next insert knows where to go. How would you find it?",
       "A bug means the tree might not be complete. How would you detect that?"
     ],
     "hints": [
-      "Sketch the slot trees with four, five, six and seven slots. Which of their subtrees are completely full, and how many slots does a completely full tree of a given height hold?",
-      "Can you tell whether a subtree is completely full by looking only along its outer edges, and what does that let you skip when it is?",
-      "When the two outer edges of a subtree have different lengths, what do you know about each of its children, and what should an empty spot count as?"
+      "Picture a complete tree with six slots. Which subtree directly below the root is completely full?",
+      "What can the outer edges of a subtree tell you about whether it's completely full?",
+      "If a subtree's two outer edges have different lengths, what can you tell about how full its two child subtrees are?"
     ]
   },
   "lowest-common-ancestor-of-a-binary-tree": {
@@ -3653,6 +4021,9 @@
         "answer": "Between 2 and 10^5 people with distinct ids between -10^9 and 10^9."
       }
     ],
+    "limitClarifications": [
+      4
+    ],
     "followUps": [
       "Every node now has a pointer to its manager. Could you answer without starting at the top?",
       "We need to answer millions of these queries against the same chart. What would you precompute?",
@@ -3661,7 +4032,7 @@
     "hints": [
       "Take one person in the chart. Where can the two employees be relative to them: in the left group of reports, the right group, or the person themselves?",
       "Suppose each part of the chart could tell the person above it whether it contains either employee. At which person do those reports first arrive from two different sides?",
-      "What should a part of the chart report when its top person is one of the two employees, and why is it safe to stop looking below that person?"
+      "If the person at the top of your part of the chart is one of the two employees, who should you report to the person above?"
     ]
   },
   "binary-tree-right-side-view": {
@@ -3695,6 +4066,9 @@
         "answer": "Yes. Each row that has at least one node contributes exactly one value."
       }
     ],
+    "limitClarifications": [
+      2
+    ],
     "followUps": [
       "The sidebar can now dock on either side. How would you return both the left and right views in one pass?",
       "Diagrams are now streamed to us one row at a time. What do you need to keep in memory?",
@@ -3702,7 +4076,7 @@
     ],
     "hints": [
       "Picture 1 with children 2 and 3, where 2 has a child 4 and 3 has none. What does the sidebar show on the third row?",
-      "If you handled the diagram one row at a time, which node on each row would you keep, and how do you know where a row ends?",
+      "If you work through the diagram one row at a time, how can you tell when you've reached the last node on the current row?",
       "If you instead walked down visiting right children before left ones, what would you need to remember to recognise the first node you reach at each depth?"
     ]
   },
@@ -3740,15 +4114,19 @@
         "answer": "From the gateway outward: the gateway's own reading first, then one hop away, and so on."
       }
     ],
+    "limitClarifications": [
+      1,
+      2
+    ],
     "followUps": [
       "The dashboard now wants the median reading per hop distance instead of the mean. What changes?",
       "Stations report continuously and readings update. How would you keep the per-hop means current?",
       "The tree is too wide to hold a full hop level in memory. What would you do?"
     ],
     "hints": [
-      "In a small network, which stations share the same hop distance, and how would you keep one distance's readings from mixing with the next?",
+      "The gateway forwards to two stations, and each of those forwards to one more. Which stations belong in the mean for one hop from the gateway?",
       "What two running figures do you need for each hop distance, and at what point do you know a distance is complete?",
-      "If readings can be as large as a 32-bit integer, what type should the running total use, and how do you make sure the division does not drop the fraction?"
+      "If each station's reading can be as large as a 32-bit integer, what type should you use for the running total?"
     ]
   },
   "binary-tree-level-order-traversal": {
@@ -3785,10 +4163,13 @@
         "answer": "Yes. Each wave must list its servers left to right as they sit in the tree."
       }
     ],
+    "limitClarifications": [
+      2
+    ],
     "followUps": [
+      "The fleet is so wide that one wave barely fits in memory. What would you trade off?",
       "Operations want to roll back in reverse, deepest wave first. What is the cleanest change?",
-      "No wave may contain more than w servers; oversized waves must be split. How would you adapt?",
-      "The fleet is so wide that one wave barely fits in memory. What would you trade off?"
+      "No wave may contain more than w servers; oversized waves must be split. How would you adapt?"
     ],
     "hints": [
       "Write the waves by hand for an origin with servers 9 and 20 below it, and 15 and 7 below 20. What tells you where the second wave stops and the third begins?",
@@ -3829,6 +4210,9 @@
         "question": "How large is the storage?",
         "answer": "Between 0 and 2000 bins, with labels from -100 to 100."
       }
+    ],
+    "limitClarifications": [
+      3
     ],
     "followUps": [
       "The robot now switches direction only every k tiers. What changes?",
@@ -3875,9 +4259,12 @@
         "answer": "Between 2 and 10^4 channels, with frequencies from 0 to 10^5."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
-      "Channels are assigned and released all day. How would you keep the tightest spacing up to date?",
       "Regulators now ask for the tightest spacing only within a given frequency band. What changes?",
+      "Channels are assigned and released all day. How would you keep the tightest spacing up to date?",
       "Suppose the frequencies are in an ordinary tree with no ordering guarantee. How would you solve it then?"
     ],
     "hints": [
@@ -3920,15 +4307,18 @@
         "answer": "Between 1 and 10^4 samples, with response times from 0 to 10^4."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
-      "Samples are inserted and expired constantly while rank queries keep arriving. What would you store to make each query fast?",
       "Engineers mostly want the median. Can you answer that without a full walk every time?",
+      "Samples are inserted and expired constantly while rank queries keep arriving. What would you store to make each query fast?",
       "What changes if they ask for the rank counted from the slowest instead?"
     ],
     "hints": [
-      "Which sample in the tree is the fastest of all, and which one comes immediately after it?",
-      "Is there a way to visit the samples from fastest to slowest directly from the tree's shape, and when could you stop early?",
-      "What do you need to count as you visit samples in order, and how do you make sure you stop the moment you reach rank k instead of finishing the walk?"
+      "Suppose the sample at the root has one sample to its left and one to its right. Which of those three samples is the fastest?",
+      "How could you use the shape of the tree to visit the samples from fastest to slowest?",
+      "As you visit the samples in order, what would you count to tell when you've reached rank k?"
     ]
   },
   "validate-binary-search-tree": {
@@ -3965,15 +4355,19 @@
         "answer": "Between 0 and 10^4 keys. An empty index is valid."
       }
     ],
+    "limitClarifications": [
+      2,
+      3
+    ],
     "followUps": [
       "Instead of true or false, report the first key that breaks the ordering. What changes?",
       "The engine now allows duplicate keys as long as they sit in the right subtree. How do you adapt?",
       "Suppose exactly two keys were swapped during restore. Could you find and fix them?"
     ],
     "hints": [
-      "Picture 5 with children 4 and 6, where 6 has a left child 3. Does every parent and child pair look fine, and is the index actually valid?",
-      "As you move down from the root, what range of keys is still allowed at each position, and how does that range change when you step left or right?",
-      "What should the allowed range be at the root when keys can reach the extremes of a 32-bit integer, and is a key equal to a boundary allowed?"
+      "Picture an index with 5 at the root, 4 on its left and 6 on its right. If 6 has a left child of 3, does the whole index follow the required ordering?",
+      "How does the allowed range of keys change when you step from a node to one of its children?",
+      "What range should you allow at the root if a key can be any 32-bit integer?"
     ]
   },
   "number-of-islands": {
@@ -4014,6 +4408,9 @@
         "answer": "Between 1 and 300 rows and between 1 and 300 columns."
       }
     ],
+    "limitClarifications": [
+      4
+    ],
     "followUps": [
       "Scans are now too tall to fit in memory and arrive one row at a time. How would you still count regions?",
       "Engineers want the size of the largest copper region as well. What would you add?",
@@ -4021,7 +4418,7 @@
     ],
     "hints": [
       "When you land on a copper cell you have never seen before, how do you make sure the rest of that same region is not counted again later?",
-      "Starting from one copper cell, how would you reach every copper cell connected to it, and what would you record so you never revisit one?",
+      "Starting from one copper cell, how would you reach every cell in the same electrical region?",
       "What do you check before stepping into a neighbouring cell, and at exactly what moment do you add one to the region count?"
     ]
   },
@@ -4061,14 +4458,17 @@
         "answer": "Between 1 and 200 rows and between 1 and 200 columns."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
       "Designers now say diagonal gaps are passable. What changes?",
       "The editor should also report how many cells were backfilled. How would you get that cheaply?",
-      "Maps are now 10^4 by 10^4 cells. What breaks in your solution, and how would you fix it?"
+      "How would you adapt your solution to handle a map with 10,000 rows and 10,000 columns?"
     ],
     "hints": [
-      "Look at the air cells on the right edge in the example. Why does it survive, and what does that suggest about which pockets are safe?",
-      "Rather than proving a pocket is sealed, is it easier to find everything that is definitely not sealed, and where would you begin looking?",
+      "Why do the air cells on the right edge of the example map stay air?",
+      "Where would you start looking for air cells that belong to unsealed pockets?",
       "How will you mark the air that connects to the edge so that one final pass can backfill the rest and put the marked cells back to air?"
     ]
   },
@@ -4109,6 +4509,9 @@
         "question": "How large is the mesh?",
         "answer": "Between 0 and 100 services, with distinct ids from 1 to 100."
       }
+    ],
+    "limitClarifications": [
+      4
     ],
     "followUps": [
       "Links are now one-way and carry a latency weight. What changes in the replica?",
@@ -4160,15 +4563,19 @@
         "answer": "Between 1 and 20 relationships and between 1 and 20 queries; unit names use lowercase letters and digits."
       }
     ],
+    "limitClarifications": [
+      3,
+      4
+    ],
     "followUps": [
       "Relationships and queries now arrive interleaved in a stream. How would you answer each query as it comes?",
       "Suppose there are millions of queries against a fixed set of relationships. What would you precompute?",
       "Technicians sometimes enter conflicting relationships. How would you detect the first one that conflicts?"
     ],
     "hints": [
-      "If one a equals 2 b and one b equals 3 c, how many c are in one a, and how many a are in one b?",
-      "If you picture units as points and each known relationship as a link, what does answering a query look like, and what is the link worth when you cross it backwards?",
-      "As you move from the starting unit toward the target, what running value do you carry along, and how do you avoid going around in circles?"
+      "If one a equals two b and one b equals three c, how many c make up one a?",
+      "If each known relationship is a link between two units, what is that link worth when you cross it backwards?",
+      "As you follow the relationships from the starting unit to the target unit, what running value do you need to carry?"
     ]
   },
   "course-schedule": {
@@ -4206,14 +4613,17 @@
         "answer": "Between 1 and 2000 modules and between 0 and 5000 requirement pairs, with every module number in range."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
       "If new hires can take any number of unlocked modules in the same week, what is the fewest number of weeks?",
       "Managers add requirements one at a time. How would you flag the first requirement that makes the program impossible?",
       "When the program is impossible, managers want to see the modules involved. What would you report?"
     ],
     "hints": [
-      "With two modules that each require the other, why can nobody finish, and what does the same problem look like with three or four modules?",
-      "Which modules could a new hire start on day one, and what happens to the remaining modules once those are done?",
+      "If each of two training modules requires the other to be finished first, why can't a new hire finish them both?",
+      "Which training modules can a new hire start on day one?",
       "If you track for every module how many of its requirements are still unfinished, what tells you at the end that some modules could never be started?"
     ]
   },
@@ -4257,6 +4667,9 @@
         "answer": "Between 1 and 2000 migrations and between 0 and 5000 dependency pairs, all unique and in range."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
       "Migrations with no dependency between them may run in parallel. How would you group them into the fewest batches?",
       "Auditors want the smallest numbered migration to run first whenever there is a choice. What changes?",
@@ -4265,7 +4678,7 @@
     "hints": [
       "Which migrations can safely run first, and once they have run, which ones become safe next?",
       "What would you track for each migration so you know the moment all of its dependencies have run?",
-      "When you run out of migrations that are ready but some are still not placed, what does that tell you, and what should you return?"
+      "What should the runner return if some migrations still need to run but none is ready?"
     ]
   },
   "snakes-and-ladders": {
@@ -4307,15 +4720,18 @@
         "answer": "n is between 2 and 20, and portal destinations are between 1 and n^2."
       }
     ],
+    "limitClarifications": [
+      4
+    ],
     "followUps": [
-      "Designers want the actual rolls for a fastest run, not just the count. What would you record?",
       "The die is now random. How would you estimate the expected number of turns?",
+      "Designers want the actual rolls for a fastest run, not just the count. What would you record?",
       "A new game mode lets portals chain. What has to change?"
     ],
     "hints": [
-      "On a three by three board with no portals, which squares can you reach after one turn, and which after two?",
+      "On a three-by-three board with no portals, which squares can you reach from square 1 in one turn?",
       "If every square is a place and every roll is a way to move between places, in what order should you explore squares so that the first time you reach the last one uses the fewest turns?",
-      "How do you turn a square number into a row and column when rows alternate direction from the bottom, and should you mark the square you rolled onto or the square the portal sends you to as seen?"
+      "How do you turn a square number into a row and column when the rows alternate direction from the bottom?"
     ]
   },
   "minimum-genetic-mutation": {
@@ -4354,15 +4770,18 @@
         "answer": "Every construct is exactly 8 characters from A, C, G and T, and the approved list has between 0 and 10 entries."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
+      "The approved list now has millions of entries. How would you find the constructs one edit away efficiently?",
       "The team wants the sequence of constructs along the way, not just the count. What would you store?",
-      "Some substitutions are harder in the lab and carry a cost. How does the approach change?",
-      "The approved list now has millions of entries. How would you find the constructs one edit away efficiently?"
+      "Some substitutions are harder in the lab and carry a cost. How does the approach change?"
     ],
     "hints": [
-      "Starting from the first construct in the example, which approved constructs are exactly one base away, and which are one base away from those?",
+      "Which approved constructs are exactly one base edit away from the starting construct in the example?",
       "If you explore constructs in rounds, where each round allows one more edit, what does reaching the target in a particular round tell you?",
-      "How do you avoid visiting the same approved construct twice, and when you reach the target, are you counting edits or constructs?"
+      "How could you keep from visiting the same approved construct twice?"
     ]
   },
   "word-ladder": {
@@ -4405,15 +4824,19 @@
         "answer": "Between 1 and 5000 names."
       }
     ],
+    "limitClarifications": [
+      3,
+      4
+    ],
     "followUps": [
+      "With millions of names in the registry, how would you reduce the number of names you check?",
       "Operators want to see every shortest chain, not just its length. What would you keep?",
-      "The registry has millions of names. Could you search from both ends at once, and what would that buy you?",
       "Changing some letters is riskier than others and carries a cost. How would you adapt?"
     ],
     "hints": [
-      "From hit, which registered names are one letter away, and which of those bring you closer to cog?",
+      "Which names in the registry are one letter away from hit?",
       "If you grow the set of reachable names one rename at a time, why is the first time you touch the desired name guaranteed to be the shortest chain?",
-      "For a given name, how will you find every registered name one letter away without comparing against the whole registry, and when do you take a name out of consideration?"
+      "How could you find every registered name one letter away from the current hostname without checking it against every name in the registry?"
     ]
   },
   "implement-trie-prefix-tree": {
@@ -4447,14 +4870,18 @@
         "answer": "At most 3 * 10^4 calls to insert, search and startsWith combined."
       }
     ],
+    "limitClarifications": [
+      2,
+      3
+    ],
     "followUps": [
       "The palette should now suggest the five most used commands for a prefix. What would you store?",
       "Plugins can unregister commands. How would you support removal cleanly?",
       "Command names now use any Unicode characters. How does your memory use change?"
     ],
     "hints": [
-      "If car and cat are both registered, what do they have in common, and how could storing that shared part once help a prefix check?",
-      "If names that begin the same way shared the same stored path letter by letter, what would a prefix check need to find, and what more would an exact check need?",
+      "If car and cat are both registered commands, how much of each name can you type before their letters differ?",
+      "If commands that begin alike share a path letter by letter, how could you tell whether the letters typed so far form a registered command of their own?",
       "After following all the letters of dep, what extra fact must you have recorded to tell whether dep itself was registered or only deploy?"
     ]
   },
@@ -4489,13 +4916,17 @@
         "answer": "At most 10^4 calls to addWord and search combined."
       }
     ],
+    "limitClarifications": [
+      2,
+      3
+    ],
     "followUps": [
       "Authors now want the number of matching words, not just whether one exists. What changes?",
       "Add a star that matches any run of letters, including none. How would search change?",
       "Patterns made almost entirely of dots are slow. How would you speed them up?"
     ],
     "hints": [
-      "With ran and rune stored, which words can you rule out right away for the pattern r.n, and why?",
+      "With ran and rune stored, which word can you rule out right away for the pattern r.n?",
       "If words that start the same way share storage, what does a dot force you to do at that point in the lookup?",
       "When a dot makes you try several letters, how do you know a branch matched a whole stored word and not just the start of a longer one?"
     ]
@@ -4535,6 +4966,9 @@
         "answer": "The board is 1 to 12 rows by 1 to 12 columns, and the dictionary has 1 to 3 * 10^4 distinct words of 1 to 10 lowercase letters."
       }
     ],
+    "limitClarifications": [
+      4
+    ],
     "followUps": [
       "A new game mode allows diagonal moves. What changes?",
       "The dictionary is fixed but boards are generated thousands of times per second. What would you build once and reuse?",
@@ -4543,7 +4977,7 @@
     "hints": [
       "If abc and abd are both in the dictionary, how much of the tracing work for one could be reused for the other?",
       "Tracing each dictionary word on its own repeats a lot of board walking. How could you organise the dictionary so that one walk on the board can tell you early that no word can continue from where you are?",
-      "As you extend a path, how do you mark a cell so it is not reused, how do you undo that, and how do you avoid reporting a word again when another path finds it?"
+      "How could you mark a cell as used just for the path you're tracing?"
     ]
   },
   "letter-combinations-of-a-phone-number": {
@@ -4577,15 +5011,18 @@
         "answer": "No. Any order is accepted."
       }
     ],
+    "limitClarifications": [
+      1
+    ],
     "followUps": [
-      "The team only wants strings that are real words from a dictionary. How would you avoid generating hopeless strings?",
       "Numbers can now be ten digits long. How would you stream results instead of building them all at once?",
+      "The team only wants strings that are real words from a dictionary. How would you avoid generating hopeless strings?",
       "Marketing just wants to know how many strings a number produces. Can you answer without generating them?"
     ],
     "hints": [
-      "For the digits 2 and 3, how many strings do you expect, and how would you list them by hand without missing any?",
+      "How would you list every letter string for the keys 2 and 3 by hand without missing one?",
       "If you already had every string for all the digits except the last one, how would you extend them to cover the last digit?",
-      "When you are building one string key by key, what tells you it is complete, and what do you undo so the next choice starts from the right partial string?"
+      "After trying one letter for a key, what do you need to undo before trying the next letter for that key?"
     ]
   },
   "combinations": {
@@ -4625,6 +5062,9 @@
         "question": "What if k equals n?",
         "answer": "Then there is exactly one group containing every host."
       }
+    ],
+    "limitClarifications": [
+      3
     ],
     "followUps": [
       "The drill runner only needs the next group each time it asks. How would you hand out groups one at a time without building the whole list?",
@@ -4668,15 +5108,18 @@
         "answer": "Not necessarily. Treat the ids as an arbitrary list."
       }
     ],
+    "limitClarifications": [
+      2
+    ],
     "followUps": [
       "Two services now share an id because they are replicas. How do you avoid running the same boot order twice?",
       "With twelve services we cannot run every order. How would you produce just the next order after a given one?",
       "Some services must always start before others. How would you list only the orders that respect those dependencies?"
     ],
     "hints": [
-      "With three services, how many choices do you have for the one that boots first, and what question is left once you have fixed it?",
+      "With three services to boot, what remains to be decided once you've chosen the first service?",
       "If you build an ordering one position at a time, what do you need to know at each position to avoid using a service twice?",
-      "After you finish exploring every order that starts with a particular choice, what has to be undone before you try the next choice in that position, and when do you save a copy of the current order?"
+      "Once you've explored every boot order with a particular service in one position, what do you need to undo before trying another service there?"
     ]
   },
   "combination-sum": {
@@ -4717,6 +5160,9 @@
         "answer": "Between 1 and 30 sizes, each from 2 to 40, and a capacity from 1 to 40."
       }
     ],
+    "limitClarifications": [
+      4
+    ],
     "followUps": [
       "Each crate size now has a limited stock, and some sizes appear more than once in the list. What changes?",
       "Planners only want the loadout with the fewest crates. How would you adapt?",
@@ -4725,7 +5171,7 @@
     "hints": [
       "Try filling a pallet of 7 with crates of 2 and 3 by hand. How do you stop yourself from writing 2, 2, 3 and then 3, 2, 2 as if they were different?",
       "If you agree to only ever add crates in a fixed order of size, what smaller question is left once you have placed one crate?",
-      "When you place a crate, may the next crate be the same size, and what should happen the moment the remaining capacity drops to zero or below?"
+      "When you place a crate, may the next crate be the same size?"
     ]
   },
   "n-queens-ii": {
@@ -4759,15 +5205,18 @@
         "answer": "n is between 1 and 9."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
       "Planners now want to see one actual layout, or all of them. What would you change?",
       "Some blocks are parks where no tower can go. How does that affect your search?",
-      "Suppose n grows to 16 or so. Where does your running time go, and how would you make each step cheaper?"
+      "If the grid grows to 16 blocks on each side, how could you make each check for interference cheaper?"
     ],
     "hints": [
       "Since every row must hold exactly one tower, what if you decided the rows one at a time? Try it on a 4 by 4 grid.",
-      "When you place a tower in a row, which blocks in the rows below does it rule out, and how could you quickly tell whether a block is still safe?",
-      "How can you name the two diagonals through a block with a single number each, so a quick lookup says whether a diagonal is already taken, and what must you release when you move a tower to try another column?"
+      "After you place a tower, which blocks in the rows below would interfere with it?",
+      "How could you use a block's row and column to give each of its two diagonals a number you can look up?"
     ]
   },
   "generate-parentheses": {
@@ -4801,15 +5250,18 @@
         "answer": "Yes. Each string has exactly n opens and n closes."
       }
     ],
+    "limitClarifications": [
+      2
+    ],
     "followUps": [
-      "The parser also supports square and curly block markers. How would you generate sequences mixing all three kinds?",
       "For larger n we only need to know how many sequences exist. How would you compute that without generating them?",
+      "The parser also supports square and curly block markers. How would you generate sequences mixing all three kinds?",
       "The fuzzer wants the k-th sequence in sorted order without building the list. How would you approach that?"
     ],
     "hints": [
       "Write out the sequences for two blocks by hand. As you were writing, what made you decide a particular character was not allowed at that point?",
       "If you build a string one character at a time, what do you need to know about the part already written to decide whether an open or a close is legal next?",
-      "What exact comparison tells you a close is safe to add, and what tells you an open is still available?"
+      "What comparison tells you it's safe to add a close marker to the sequence so far?"
     ]
   },
   "word-search": {
@@ -4847,15 +5299,18 @@
         "answer": "The wall is between 1 and 6 tiles on each side, and the word is 1 to 15 letters."
       }
     ],
+    "limitClarifications": [
+      4
+    ],
     "followUps": [
       "The exhibit now wants to check a list of several thousand words against the same wall. What would you share between searches?",
       "Suppose diagonal moves become allowed. What changes in your solution?",
       "If the wall had thousands of tiles, what would you check up front to rule out a word quickly?"
     ],
     "hints": [
-      "Suppose the word's first letter appears on several tiles. What do you have to try from each of them, and when can you give up on one?",
+      "Suppose three tiles show the first letter of the word. What would you try from each tile?",
       "Once you are standing on a tile that matches the current letter, what smaller question remains about the rest of the word and the neighbouring tiles?",
-      "How do you stop a path from stepping back onto a tile it already used, and what must you do about that record when a path turns out to be a dead end?"
+      "When a path reaches a dead end, what should happen to the record of the tile you're stepping back from?"
     ]
   },
   "convert-sorted-array-to-binary-search-tree": {
@@ -4890,6 +5345,9 @@
         "answer": "Between 1 and 10^4 keys, each between -10^4 and 10^4."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
       "The keys now arrive as a sorted linked list instead of an array. How would you build the same tree?",
       "The device cannot afford recursion. How would you build the tree iteratively?",
@@ -4897,8 +5355,8 @@
     ],
     "hints": [
       "For three keys, which key would you put at the top so neither side ends up deeper than the other?",
-      "Once you choose the top key, what can you say about the keys that must go to its left and to its right, and does that give you a smaller version of the same task?",
-      "When a range holds an even number of keys, which key do you choose for the top, and what should you return for a range that holds no keys at all?"
+      "Once you've chosen the top key, how does the sorted list tell you which side of the tree each remaining key belongs on?",
+      "When a range holds an even number of calibration keys, which key would you choose for the top of a balanced tree?"
     ]
   },
   "merge-intervals": {
@@ -4936,6 +5394,9 @@
         "answer": "Between 1 and 10^4 windows, with 0 <= start <= end <= 10^4."
       }
     ],
+    "limitClarifications": [
+      4
+    ],
     "followUps": [
       "Windows now arrive one at a time as teams file them. How would you keep the consolidated view up to date?",
       "The dashboard also wants the free gaps between maintenance periods. What would you add?",
@@ -4944,7 +5405,7 @@
     "hints": [
       "Take a few windows written in a random order. What would you do to the list first so that windows likely to overlap sit next to each other?",
       "If you walk through the windows in order of start time, what do you need to keep about the period you are currently building?",
-      "When the next window starts no later than the current period's end, how exactly should the end be updated, and what happens when it starts after that end?"
+      "If the next maintenance window starts no later than the current period's end, where should the combined period end?"
     ]
   },
   "longest-palindromic-substring": {
@@ -4982,15 +5443,18 @@
         "answer": "A single character counts as mirrored, so return any one character."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
       "The firmware only needs the length and the start position, and reads are now 10^6 characters. What would you change?",
       "The team also wants to count every mirrored stretch, not just the longest. How would you adapt?",
       "What if they allowed skipping characters, so the stretch no longer has to be contiguous?"
     ],
     "hints": [
-      "Look at abba and aba. Where does the mirror sit in each, and what is different about the two?",
+      "Where is the center of the mirror in each of the reads abba and aba?",
       "If you already know a stretch mirrors, what do you need to check to know whether a slightly longer stretch around it also mirrors?",
-      "How many possible mirror positions does a read of length n have once you count the gaps between characters too, and how do you turn the final left and right positions into the right slice?"
+      "In a read of length n, how many possible mirror positions are there if you include the gaps between characters?"
     ]
   },
   "search-insert-position": {
@@ -5024,15 +5488,18 @@
         "answer": "Between 1 and 10^4 run times, with run times and the new time between -10^4 and 10^4."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
       "Run times can now repeat, and we want the new job placed after all jobs with the same time. What changes?",
       "The schedule lives on disk in fixed-size pages. How would you minimise the pages you read?",
       "We now insert thousands of jobs per second. Is a sorted array still the right structure?"
     ],
     "hints": [
-      "Try the times 10, 20, 30, 40 with a new time of 25. Which neighbouring times decide the answer, and do you need to look at the rest?",
+      "With jobs queued for times 10, 20, 30 and 40, which two times determine where a new time of 25 belongs?",
       "If you look at one time in the middle, what does comparing it with the new time tell you about which part of the array can still hold the answer?",
-      "When you stop narrowing, which boundary holds the answer, and does your rule for moving the boundaries still work when the new time is smaller or larger than every entry?"
+      "When you've finished narrowing the range, which boundary gives the position for the new run time?"
     ]
   },
   "plus-one": {
@@ -5066,15 +5533,18 @@
         "answer": "Between 1 and 100 digits, each from 0 to 9."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
       "The counter now advances by an arbitrary amount given as another digit list. How would you generalise?",
       "Serials are stored least significant digit first to make appends cheap. What changes?",
       "Several issuing machines share this counter. What would you worry about?"
     ],
     "hints": [
-      "What happens to the serial 129 when you add one, and what about 999?",
+      "If the current ticket serial is 999, what digits should the next serial contain?",
       "Which digit changes first, and under what condition does the change reach the digit to its left?",
-      "When do you know you can stop early, and what do you return if every digit was a nine?"
+      "As you update the serial, how can you tell that the remaining digits can stay as they are?"
     ]
   },
   "add-binary": {
@@ -5108,14 +5578,17 @@
         "answer": "No. Only the characters 0 and 1."
       }
     ],
+    "limitClarifications": [
+      0
+    ],
     "followUps": [
       "The simulator now works in base 16. What changes in your solution?",
       "The values arrive as streams of bits, least significant first. How would you produce the sum without holding both in memory?",
       "We also need subtraction, and results can go negative. How would you represent and compute that?"
     ],
     "hints": [
-      "Add 1 and 111 by hand on paper. Which column did you start in, and what did you carry between columns?",
-      "When one value runs out of bits before the other, what should you treat its missing bits as, and what else might still be left after both run out?",
+      "When you add the register values 1 and 111 by hand, what do you carry from one column to the next?",
+      "When one register value runs out of bits first, what value should you use for each of its missing bits?",
       "At each column, how do the two bits and the incoming carry determine the bit you write and the carry you pass on, and in which order do the written bits come out?"
     ]
   },
@@ -5150,6 +5623,10 @@
         "answer": "Between 1 and 3 * 10^4 scans."
       }
     ],
+    "limitClarifications": [
+      2,
+      3
+    ],
     "followUps": [
       "The gate controller has only a few bytes of spare memory. Can you find the id without storing anything proportional to the log?",
       "Now two visitors slipped out, so two ids appear once. How would you find both?",
@@ -5158,7 +5635,7 @@
     "hints": [
       "If you crossed out each id as soon as you saw its second scan, what would be left at the end?",
       "Is there a way to combine all the ids into one running value, where combining the same id twice leaves no trace?",
-      "Which operation on the binary form of two equal numbers gives zero, and what does that operation give when one side is zero?"
+      "Which operation on the bits of two identical badge IDs gives zero?"
     ]
   },
   "palindrome-number": {
@@ -5192,15 +5669,18 @@
         "answer": "Any 32-bit signed integer, from -2^31 to 2^31 - 1."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
       "Can you do it without converting the number to a string?",
-      "If you reverse all the digits of a large number, what could go wrong in a fixed-width integer, and how would you avoid it?",
+      "What could go wrong if you reversed all the digits of a large ticket number in a fixed-width integer?",
       "The promotion now counts every qualifying number between two bounds. How would you count them without checking each one?"
     ],
     "hints": [
       "Try 1221 and 12321. Which digits do you actually need to compare to decide?",
-      "How could you peel digits off one end of the number and build up a second number from them, and when have you peeled off enough?",
-      "When the number has an odd count of digits, what do you do with the middle one in your final comparison, and which inputs should you reject before starting?"
+      "As you peel digits off one end of the ticket number to build a second number, how can you tell when you've peeled off enough?",
+      "If the ticket number has an odd number of digits, how should you handle the middle digit in the final comparison?"
     ]
   },
   "climbing-stairs": {
@@ -5230,6 +5710,9 @@
         "answer": "n is between 1 and 45, and the answer fits in a 32-bit signed integer."
       }
     ],
+    "limitClarifications": [
+      2
+    ],
     "followUps": [
       "The robot can now take any stride from a given set of lengths. How would you generalise?",
       "Some slots are blocked for maintenance and cannot be landed on. What changes?",
@@ -5237,8 +5720,8 @@
     ],
     "hints": [
       "Work out the counts for slots 1, 2, 3 and 4 by hand. Do you notice anything about how they relate?",
-      "Think about the very last move into slot n. Where could the robot have been just before it, and how does that relate to the counts for earlier slots?",
-      "What are the counts for the first one or two slots, and how many earlier counts do you really need to keep at any moment?"
+      "Which slots could the robot have occupied just before its last move into slot n?",
+      "As you move along the rail, how many earlier counts do you need to keep to work out the count for the next slot?"
     ]
   },
   "sqrtx": {
@@ -5275,15 +5758,18 @@
         "answer": "Return 0."
       }
     ],
+    "limitClarifications": [
+      2
+    ],
     "followUps": [
       "The display now wants one decimal place of precision. How would you extend this?",
       "Readings are now 64-bit. What must you watch out for?",
       "The loop runs on every sample at a high rate. Could you converge in fewer steps?"
     ],
     "hints": [
-      "For a reading of 30, which whole numbers could possibly be the answer, and how would you rule them out quickly?",
+      "For an energy reading of 30, how would you rule out a candidate for the whole-number root?",
       "If some candidate squared is larger than the reading, what does that tell you about every candidate above it?",
-      "When you test whether a candidate squared exceeds the reading near the top of the 32-bit range, how do you avoid the product overflowing, and which candidate do you keep when the search ends?"
+      "For a reading near the 32-bit limit, how could you check whether a candidate's square is too large without overflowing?"
     ]
   },
   "factorial-trailing-zeroes": {
@@ -5317,13 +5803,16 @@
         "answer": "It would have tens of thousands of digits, far beyond any built-in integer, so the report cannot afford that."
       }
     ],
+    "limitClarifications": [
+      2
+    ],
     "followUps": [
       "The report now shows the count in base 12 instead of base 10. What changes?",
       "Given a desired number of ending zeros, find the smallest n that produces it. How would you do that?",
       "What if we need the last non-zero digit of the product as well?"
     ],
     "hints": [
-      "What has to be multiplied together to create a single zero at the end of a number, and where do those pieces come from in the product?",
+      "In the product for five jobs, which factors together account for a zero at the end?",
       "Of the two kinds of pieces that make a ten, which one is scarcer among 1 through n, and so which one limits the count?",
       "Numbers like 25 and 125 contribute more than one of the scarce piece. How do you make sure each of those extra contributions gets counted exactly once?"
     ]
@@ -5366,15 +5855,19 @@
         "answer": "Just the total revenue."
       }
     ],
+    "limitClarifications": [
+      2,
+      3
+    ],
     "followUps": [
       "The highway is actually a ring road, so the first and last sites are adjacent. What changes?",
       "Management now wants the list of sites to lease, not just the total. What would you keep?",
       "The rule tightens so leased sites must be at least k sites apart. How would you generalise?"
     ],
     "hints": [
-      "With offers 3, 4, 3, what does picking the biggest available offer each time give you, and is that the best?",
-      "Standing at one site, what are the only two things you can do with it, and what does each choice allow for the site before it?",
-      "What is the best revenue if you consider only the first site, or only the first two, and how many earlier answers do you need to keep as you move along the row?"
+      "If the lease offers along the highway are 3, 4 and 3, how much revenue do you get by taking the biggest available offer first?",
+      "How does your choice about leasing the current site affect what you can do with the site just before it?",
+      "As you move along the row of sites, which earlier revenue totals do you need to keep?"
     ]
   },
   "maximum-subarray": {
@@ -5408,15 +5901,18 @@
         "answer": "Between 1 and 10^5 days, each result between -10^4 and 10^4."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
-      "The report also needs the first and last day of the best streak. What would you track?",
       "Results now arrive one day at a time in real time. Can you keep the answer current as each day lands?",
+      "The report also needs the first and last day of the best streak. What would you track?",
       "The desk wants the best streak of at most k days. How would that change your approach?"
     ],
     "hints": [
       "Look at 2, 3, -10, 4, 5. At what point does carrying the earlier days along stop being worth it?",
       "Suppose the best streak has to end on a particular day. How does knowing the best streak ending on the day before help you?",
-      "At each day, what is the choice between continuing the running streak and starting fresh, and what separate value must you remember so the answer is not lost?"
+      "How do you decide whether the best streak ending today should start today or continue the streak ending yesterday?"
     ]
   },
   "coin-change": {
@@ -5453,6 +5949,9 @@
         "answer": "Between 1 and 12 denominations, each at least 1, and an amount from 0 to 10^4."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
       "Each denomination now has a limited count in the kiosk. How does that change things?",
       "Operators want the actual tokens to dispense, not just how many. What would you keep track of?",
@@ -5461,7 +5960,7 @@
     "hints": [
       "Try paying 6 with tokens worth 1, 3 and 4. Does always grabbing the largest token that fits give the fewest tokens?",
       "If you already knew the best payout for every smaller amount, how could you use that to decide the best payout for this one?",
-      "What is the answer for an amount of zero, and how will you mark amounts you have not been able to reach yet so they are not mistaken for real answers?"
+      "How could the kiosk mark an amount it hasn't found a way to pay so far without confusing that mark with a real token count?"
     ]
   },
   "longest-increasing-subsequence": {
@@ -5495,15 +5994,18 @@
         "answer": "Between 1 and 2500 builds, with scores between -10^4 and 10^4."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
       "The retrospective now wants one actual chain of builds, not just its length. What would you store?",
       "Builds number in the millions. Can you do better than comparing every pair?",
       "Scores now arrive as a stream and the dashboard shows the current longest chain after each build. How would you maintain it?"
     ],
     "hints": [
-      "In the scores 4, 10, 4, 3, 8, 9, which chain is longest, and why is starting with 10 a trap?",
+      "With build scores of 4, 10, 4, 3, 8 and 9 in that order, what's the longest chain of improving scores you can pick?",
       "If you knew the longest chain that ends at each earlier build, how would you work out the longest chain ending at the current build?",
-      "For chains of a given length, why would you prefer the one whose last score is as low as possible, and how could keeping only those last scores let a new build find its place quickly?"
+      "Among chains of the same length, why would you keep the one with the lowest last score?"
     ]
   },
   "search-a-2d-matrix": {
@@ -5539,6 +6041,10 @@
         "question": "What range can ids take?",
         "answer": "Ids and the target are between -10^4 and 10^4."
       }
+    ],
+    "limitClarifications": [
+      2,
+      3
     ],
     "followUps": [
       "Pages now only guarantee that ids increase down each column position and along each page, not across pages. How would you search?",
@@ -5582,6 +6088,9 @@
         "answer": "Between 1 and 1000 readings, each a 32-bit signed integer."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
       "The log now has millions of readings stored remotely and each read is expensive. How few readings can you get away with?",
       "Engineers want the strongest crest, not just any crest. What does that cost?",
@@ -5590,7 +6099,7 @@
     "hints": [
       "Why must at least one crest always exist? Try a few short sequences, including ones that only go up or only go down.",
       "If you look at two neighbouring readings and the second is higher, what can you say about whether a crest lies on that side?",
-      "Comparing a reading with the one right after it, which part of the road can you safely discard, and which point stays in the running?"
+      "How does comparing a reading with the next one tell you which part of the road you can discard while looking for a crest?"
     ]
   },
   "find-minimum-in-rotated-sorted-array": {
@@ -5627,15 +6136,18 @@
         "answer": "Between 1 and 5000 levels, each between -5000 and 5000 ticks."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
-      "Levels can now repeat because two venues quote the same price. What breaks, and what would you do?",
+      "Suppose two venues can quote the same price level. How would you handle a snapshot whose middle and last levels are equal?",
       "We also need to check whether a particular price is in the snapshot. How would you do that?",
       "Instead of the lowest price, return the position where the snapshot started. What changes?"
     ],
     "hints": [
       "Take 5, 6, 7, 1, 2, 3, 4. If you split it in the middle, what is different about the half that contains the smallest number?",
       "What does comparing a value in the middle with the value at the end of your current range tell you about where the wrap point is?",
-      "When the middle value is not larger than the value at the end, can the middle itself be the answer, and how should that affect the boundary you move?"
+      "If the middle price level is no higher than the last one, where should you move the boundary when looking for the lowest level?"
     ]
   },
   "minimum-path-sum": {
@@ -5672,6 +6184,10 @@
         "answer": "No, only the total cost."
       }
     ],
+    "limitClarifications": [
+      1,
+      2
+    ],
     "followUps": [
       "Operations now wants the actual route, not just its cost. What would you keep?",
       "Some cells are out of service and cannot be used. How does that change things?",
@@ -5679,8 +6195,8 @@
     ],
     "hints": [
       "In a grid where the cheaper next cell always leads into a very expensive region, does choosing the cheaper neighbour at each step give the best route?",
-      "For any cell, from which cells could a parcel have arrived, and how does the best cost to reach those cells help you?",
-      "What are the best costs along the top row and down the left column, where there is only one way in, and how much of the table do you need to keep as you go?"
+      "How could the costs of reaching the cells a parcel can arrive from help you find the lowest cost of reaching this cell?",
+      "Along the top row, where a parcel has only one route, how do you work out the cost of reaching each cell?"
     ]
   },
   "unique-paths-ii": {
@@ -5724,15 +6240,18 @@
         "answer": "No. Only one bay east or one bay south per move."
       }
     ],
+    "limitClarifications": [
+      2
+    ],
     "followUps": [
       "Some open bays are now slow to cross and have a travel cost. How would you find the cheapest route instead of counting routes?",
       "The floor is 10^5 bays wide but only a few rows deep. How would you keep memory small?",
       "Operators want to know which single open bay, if blocked, would cut the most routes. How would you approach that?"
     ],
     "hints": [
-      "On a floor with no shelving at all, how many routes reach any bay in the top row, and how many reach the bay just below the start?",
+      "On a floor with no shelving, how many routes can the robot take from its starting bay to a given bay in the top row?",
       "Every route into a bay arrives from one of exactly two neighbouring bays. How can you relate a bay's route count to counts for bays you have already handled?",
-      "What count should a blocked bay pass on to the bays after it, and what count do you give the starting bay, including the case where the start is blocked?"
+      "How many routes should a bay blocked by shelving contribute to the bays beyond it?"
     ]
   },
   "word-break": {
@@ -5772,6 +6291,9 @@
         "answer": "The tag has 1 to 300 characters, there are 1 to 1000 terms of 1 to 20 characters each, and everything is lowercase English letters."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
       "The search team now wants one actual split of the tag, not just yes or no. What would you keep track of?",
       "The vocabulary grows to a few million terms. How would you store it so checking pieces stays fast?",
@@ -5780,7 +6302,7 @@
     "hints": [
       "Try the tag cars with the terms car, ca and rs. If you always commit to the first term that matches at the front, where do you end up?",
       "Suppose you already knew, for every shorter leading chunk of the tag, whether that chunk can be fully split. How would that answer the question for a longer chunk?",
-      "For a given end position, which earlier cut points are worth checking, and what do you say about the empty chunk before the first character?"
+      "For a piece of the hashtag ending at a given position, which earlier cuts are worth checking as its possible start?"
     ]
   },
   "number-of-1-bits": {
@@ -5813,6 +6335,9 @@
         "answer": "No. Only bits that are set count as granted permissions."
       }
     ],
+    "limitClarifications": [
+      1
+    ],
     "followUps": [
       "The dashboard calls this billions of times a day. How would you make each call cheaper?",
       "Masks are moving to 64 bits. What in your code depends on the width?",
@@ -5821,7 +6346,7 @@
     "hints": [
       "Take the mask 11. How could you read its granted flags off one at a time using only arithmetic or bit operations, without turning it into text?",
       "Checking all 32 positions works. Could you make the work depend only on how many flags are actually granted?",
-      "Write a mask and that mask minus one in binary, one above the other. What happens to the lowest set bit, and how could combining the two strip exactly that bit?"
+      "If you write a permission mask and that mask minus one in binary, how could you combine them to clear just the mask's lowest set bit?"
     ]
   },
   "single-number-ii": {
@@ -5858,6 +6383,10 @@
         "answer": "The job runs on a small box, so we would like a single linear pass with only constant extra memory beyond the list."
       }
     ],
+    "limitClarifications": [
+      1,
+      2
+    ],
     "followUps": [
       "Now every ID appears k times except one. How does your approach generalise?",
       "Two records were each written once instead of one. How would you find both?",
@@ -5866,7 +6395,7 @@
     "hints": [
       "If every other ID appeared exactly twice, there is a well-known way to cancel pairs. Why does that stop working when they appear three times?",
       "Look at a single bit position across all the IDs. If you count how many IDs have that bit set, what does the count tell you about the lone ID?",
-      "What should each bit's count be reduced by so the triplicated IDs disappear, and how will you treat the top bit so a negative ID comes back correctly?"
+      "How could you reduce the count at each bit position so that IDs reported three times make no contribution?"
     ]
   },
   "bitwise-and-of-numbers-range": {
@@ -5903,15 +6432,19 @@
         "answer": "It can span the whole range from 0 to 2^31 - 1, so the tool must answer quickly regardless of block size."
       }
     ],
+    "limitClarifications": [
+      1,
+      3
+    ],
     "followUps": [
       "Engineers now want the bits set in at least one address of the block. How does that change?",
       "We get 10^6 block queries per second. Is there anything to precompute or is each query already cheap?",
       "Given a block, what is the smallest subnet mask that covers all of it?"
     ],
     "hints": [
-      "Write 5, 6 and 7 in binary, one above the other. Which bit positions stay set in all three, and which flip somewhere along the way?",
-      "If a bit position changes value anywhere between the first and last address, what does that force in the answer, and what about every lower position?",
-      "Reading from the top bit down, where do the first and last address stop agreeing, and how do you rebuild the answer from what comes before that point?"
+      "If you write the addresses 5, 6 and 7 in binary, which bit positions are set in all three?",
+      "If a bit changes value anywhere in the address block, what must its value be in the result?",
+      "Once you find the first bit where the two end addresses differ, reading from the top down, how do you form the result from the bits before it?"
     ]
   },
   "triangle": {
@@ -5948,15 +6481,19 @@
         "answer": "Yes. Each level has exactly one more chamber than the one above it."
       }
     ],
+    "limitClarifications": [
+      1,
+      2
+    ],
     "followUps": [
-      "The crew also wants the chambers it should pass through, not just the total. What would you record?",
       "Can you do it with extra memory proportional to the number of levels rather than the number of chambers?",
+      "The crew also wants the chambers it should pass through, not just the total. What would you record?",
       "A new tunnel lets the crew also drop to chamber j - 1. What changes?"
     ],
     "hints": [
       "Try three levels: 1; then 2 and 3; then 100, 100 and 1. Does always dropping into the cheaper chamber below give the best total?",
       "If you knew the cheapest cost to finish the descent from each chamber on the level below, how would that settle the cost from a chamber above it?",
-      "Which level already knows its remaining cost with no further work, and which two numbers does each chamber compare as you move away from that level?"
+      "Which two remaining descent costs should a crew compare when deciding where to go from its current chamber?"
     ]
   },
   "edit-distance": {
@@ -5993,15 +6530,18 @@
         "answer": "Return 0."
       }
     ],
+    "limitClarifications": [
+      2
+    ],
     "followUps": [
-      "The support team wants the actual list of fixes, not just the count. How would you recover it?",
       "Swapping two adjacent characters should now count as one fix. What changes?",
+      "The support team wants the actual list of fixes, not just the count. How would you recover it?",
       "We only care whether the codes are within 2 fixes of each other. Can you answer faster than computing the full count?"
     ],
     "hints": [
-      "If the scanned code is empty and the true code has three characters, how many fixes do you need? What about the other way around?",
+      "If one code is empty and the other has three characters, how do the fix counts compare for turning the empty one into the other and the other way around?",
       "Look at only the last character of each code. If they match, what smaller question is left, and if they differ, what smaller question does each kind of fix leave?",
-      "What exactly does your answer for a pair of prefix lengths mean, and how do you fill in the cases where one of the prefixes is empty before anything else?"
+      "How many fixes does it take to turn a prefix of the scanned code into a prefix of the true code when one of those prefixes is empty?"
     ]
   },
   "maximal-square": {
@@ -6042,6 +6582,9 @@
         "answer": "Yes. Only axis-aligned squares of whole cells count; rectangles do not."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
       "Panels can now be any rectangle. How would you find the largest all-usable rectangle?",
       "The installer wants the count of all square layouts of every size. How would you adapt?",
@@ -6050,7 +6593,7 @@
     "hints": [
       "In a 3 by 3 roof where every cell is usable, look at the bottom-right cell. What limits how large a square ending at a given cell can grow?",
       "If you know the largest square ending at each neighbouring cell that comes before this one, how do those limit the largest square ending here?",
-      "Of the cell above, the cell to the left and the cell diagonally up-left, which one caps the size, and how do you turn the biggest side you saw into the value you return?"
+      "For a square ending at a usable cell, which of the square sizes above it, to its left and diagonally above-left limits how large it can grow?"
     ]
   },
   "maximum-sum-circular-subarray": {
@@ -6087,15 +6630,18 @@
         "answer": "Between 1 and 3 * 10^4 segments, each between -3 * 10^4 and 3 * 10^4."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
+      "Energy readings update live for one segment at a time. Can you keep the answer current without a full rescan?",
       "Planners also want the start and end segment of the best stretch. What would you track?",
-      "The experiment needs a stretch of at most L segments. How does that constraint change things?",
-      "Energy readings update live for one segment at a time. Can you keep the answer current without a full rescan?"
+      "The experiment needs a stretch of at most L segments. How does that constraint change things?"
     ],
     "hints": [
-      "Ignore the wraparound for a moment. How would you find the best stretch on a straight line, and which stretches does that miss on the loop?",
+      "In the example orbit, which stretches would you miss if you treated the segments as a straight line?",
       "A stretch that wraps past the start leaves out one continuous stretch in the middle. What must be true of that left-out stretch when the wrapping stretch is best?",
-      "When every segment loses energy, what goes wrong if you take the orbit total minus the worst stretch, and how will you guard against it?"
+      "If every segment loses energy, what goes wrong when you subtract the worst stretch from the orbit's total energy?"
     ]
   },
   "search-in-rotated-sorted-array": {
@@ -6136,6 +6682,9 @@
         "answer": "We would like the lookup to scale much better than checking every entry."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
       "After a firmware bug, sequence numbers can repeat. What breaks and what can you still guarantee?",
       "We only need the position of the smallest sequence number in the dump. How would you find it?",
@@ -6144,7 +6693,7 @@
     "hints": [
       "Take the dump 6, 7, 1, 2, 3, 4, 5 and look at the middle entry and the two ends. Which side of the middle is in plain ascending order?",
       "Once you know one side of the middle is cleanly ascending, how can you tell with one or two comparisons whether the target could be on that side?",
-      "When you compare the middle against the first entry of your current window, what exactly decides which part to discard, and what happens when the window shrinks to one entry?"
+      "After comparing the middle sequence number with the first one in your current window, how do you decide which part can be discarded while looking for the target?"
     ]
   },
   "kth-largest-element-in-an-array": {
@@ -6181,15 +6730,18 @@
         "answer": "Yes. The input is a copy and can be modified."
       }
     ],
+    "limitClarifications": [
+      2
+    ],
     "followUps": [
       "Rating changes now arrive one at a time through the week and the cutoff is queried after each. How would you keep it current?",
       "k is always small, but there are a billion players across shards. What would you do?",
       "The prize service asks for many different k values on the same list. Would you change your approach?"
     ],
     "hints": [
-      "If you sorted all the rating changes, where would the answer sit, and do you really need the full order to know that one place?",
+      "If you sorted all the rating changes, where would the answer sit?",
       "Do you need to know the order among players above the cutoff or below it, or only which side of the cutoff each player falls on?",
-      "If you keep only the k best rating changes seen so far, which of them should be easiest to drop when a better one arrives, and what is it once every player has been seen?"
+      "If you're keeping the k best rating changes so far, which one should you drop when a better one arrives?"
     ]
   },
   "find-first-and-last-position-of-element-in-sorted-array": {
@@ -6230,6 +6782,9 @@
         "answer": "Between 0 and 10^5 entries, with timestamps and target between -10^9 and 10^9."
       }
     ],
+    "limitClarifications": [
+      4
+    ],
     "followUps": [
       "The incident tool now wants all entries between two timestamps. How would you adapt?",
       "We only need how many entries share the timestamp. Can you get that without the positions?",
@@ -6238,7 +6793,7 @@
     "hints": [
       "In the log 2, 2, 2 with target 2, suppose you land on a matching entry in the middle. What do you still not know?",
       "Instead of hunting for the timestamp itself, what if you hunted for the boundary where entries stop being smaller than it, and separately where they start being larger?",
-      "When your probe hits a matching entry while looking for the leftmost boundary, which half do you keep, and how do you confirm at the end that the boundary really holds the target?"
+      "When you find a matching timestamp, which part of the current range should you keep to find the first matching entry?"
     ]
   },
   "powx-n": {
@@ -6275,6 +6830,9 @@
         "answer": "It is compared with a small floating-point tolerance, and tests never ask for zero raised to a negative power."
       }
     ],
+    "limitClarifications": [
+      2
+    ],
     "followUps": [
       "Growth is now applied to a matrix of account transitions instead of a single number. Does your approach still work?",
       "We need the factor modulo a large prime for an integer-only ledger. What changes?",
@@ -6282,7 +6840,7 @@
     ],
     "hints": [
       "If you already had the factor for 5 periods, how quickly could you get the factor for 10 periods?",
-      "How does halving the number of periods over and over reduce the count of multiplications, and what do you do when the count is odd?",
+      "When you halve the number of periods, how could you account for an odd period count?",
       "How will you handle the most negative 32-bit period count, where flipping its sign does not fit in the same integer type?"
     ]
   },
@@ -6320,6 +6878,9 @@
         "answer": "Each log has 0 to 100 characters, the buffer has 0 to 200, and all are lowercase English letters."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
       "Now there are three keyboards. How does your approach scale with the number of devices?",
       "When the buffer is valid, support wants to know which device typed each character. What would you keep?",
@@ -6328,7 +6889,7 @@
     "hints": [
       "Try logs aa and ab with buffer aaba. If you always take the next matching keystroke from the first device whenever both match, do you get stuck?",
       "The state of the check at any moment is how far you have consumed each log. How does whether one pair of progress counts is reachable depend on smaller pairs?",
-      "For a pair of progress counts, which buffer character must match which log's most recent keystroke for each way of stepping in, and what do you say when nothing has been consumed yet?"
+      "Once you've used a given number of keystrokes from each log, which buffer character must match the last keystroke you used?"
     ]
   },
   "best-time-to-buy-and-sell-stock-iii": {
@@ -6368,6 +6929,9 @@
         "question": "Do I return the days of the trades?",
         "answer": "No. Only the total profit."
       }
+    ],
+    "limitClarifications": [
+      3
     ],
     "followUps": [
       "Compliance now allows k round trips instead of two. How does your approach generalise?",
@@ -6418,15 +6982,18 @@
         "answer": "k is between 0 and 100, there are 1 to 1000 days, and prices are between 0 and 1000."
       }
     ],
+    "limitClarifications": [
+      4
+    ],
     "followUps": [
       "Every trade now pays a broker fee. How does that change your state updates?",
       "After selling, the desk must wait one day before buying again. What changes?",
       "If k can be as large as 10^9 and there are 10^5 days, how would you keep the work bounded?"
     ],
     "hints": [
-      "On prices 1, 4, 2, 7, what is the best with a cap of one round trip versus a cap of two, and what forces the difference?",
+      "With daily contract prices of 1, 4, 2 and 7, how much more profit could the desk make with a cap of two round trips than with a cap of one?",
       "If you knew the best balance after t round trips while holding a contract and while not holding one, how would one more day's price update those?",
-      "When buying to start round trip t, which earlier result does that purchase build on, and why is it the completed result for t minus one trips rather than for t?"
+      "When the desk buys a contract to start round trip t, which earlier profit should that purchase build on?"
     ]
   },
   "sort-list": {
@@ -6463,15 +7030,18 @@
         "answer": "Between 0 and 5 * 10^4 nodes, with priorities between -10^5 and 10^5."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
       "The microcontroller has no room for a recursion stack. Can you do it with constant extra memory?",
       "Events with equal priority must keep their original relative order. Does your approach already guarantee that?",
       "The chain is now too large for memory and lives in flash pages. How would you order it?"
     ],
     "hints": [
-      "You cannot jump to the middle of a chain cheaply. Which ordering methods you know rely on random access, and which only ever walk forward?",
+      "You cannot jump to the middle of a chain cheaply. Which ordering methods you know only ever walk forward?",
       "Suppose you could split the chain into two halves and each half came back ordered. How much work is it to produce the whole ordered chain?",
-      "How do you find the halfway node when you can only walk forward, and why must you cut the link there before handling each half?"
+      "How could you find the halfway node in the event chain if you can only follow next links?"
     ]
   },
   "median-of-two-sorted-arrays": {
@@ -6512,15 +7082,19 @@
         "answer": "It is compared with a small floating-point tolerance."
       }
     ],
+    "limitClarifications": [
+      2,
+      3
+    ],
     "followUps": [
       "Each sensor now holds billions of readings and every lookup is a disk read. How few lookups can you get away with?",
       "The service wants the 90th percentile instead of the median. How would you generalise?",
       "We add a third sensor. What changes?"
     ],
     "hints": [
-      "If both lists were merged into one, where would the middle sit, and do you actually need to build that merged list to find it?",
+      "If both lists were merged into one, where would the middle sit?",
       "Picture cutting each list into a left part and a right part so the two left parts together hold half the readings. What must be true across the cuts for them to be correct?",
-      "If you choose where to cut the shorter list, where is the other cut forced to be, and which neighbouring readings tell you to move your cut left or right? What stands in for a neighbour that does not exist at the ends?"
+      "Once you choose where to cut the shorter list, the other cut is forced too: how would you compare the readings beside the two cuts to choose a direction, even when a cut falls at an end?"
     ]
   },
   "max-points-on-a-line": {
@@ -6557,6 +7131,9 @@
         "answer": "Between 1 and 300 stakes, with coordinates between -10^4 and 10^4."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
       "Stakes can now share a position because of duplicate surveys. How does your counting change?",
       "The tool should also return which stakes are on the best line. What would you keep?",
@@ -6564,8 +7141,8 @@
     ],
     "hints": [
       "Standing at one stake and looking toward each of the others, how could you tell that two other stakes are in exactly the same direction?",
-      "Fixing one stake at a time, what could you use as a key for direction so stakes along the same line group together, and why might a floating-point ratio be risky?",
-      "How do you make the direction toward offset 2, 4 and toward offset 1, 2 produce the identical key, and how do you handle straight up and down and opposite signs so they do not split into separate groups?"
+      "From one fixed stake, how could you represent direction so that stakes on the same straight line get the same key?",
+      "How could you give the offsets (2, 4) and (1, 2) from the same stake an identical direction key?"
     ]
   },
   "reverse-bits": {
@@ -6598,6 +7175,9 @@
         "answer": "0."
       }
     ],
+    "limitClarifications": [
+      1
+    ],
     "followUps": [
       "The receiver calls this for millions of words per second. How would you speed it up?",
       "The link switches to 64-bit words. What changes?",
@@ -6606,7 +7186,7 @@
     "hints": [
       "Try the word 2, which has only its second lowest bit set. After mirroring all 32 bits, which position should that bit land in?",
       "If you peel bits off the low end of the received word one at a time, where should each one be placed in the result you are building?",
-      "How many times must you repeat that peel-and-place step, and why can you not stop as soon as the remaining word becomes zero?"
+      "If the part of the sensor word you still have to process becomes zero, why would stopping there give the wrong result?"
     ]
   },
   "ipo": {
@@ -6651,6 +7231,9 @@
         "answer": "k is 1 to 10^5, starting cash 0 to 10^9, there are 1 to 10^5 contracts, payouts are 0 to 10^4 and required cash is 0 to 10^9."
       }
     ],
+    "limitClarifications": [
+      4
+    ],
     "followUps": [
       "Starting a contract now costs its required cash up front, repaid with the payout. How does that change the choice?",
       "Contracts have deadlines and durations. What would you need to rethink?",
@@ -6658,7 +7241,7 @@
     ],
     "hints": [
       "With 1 in cash and contracts paying 2, 4 and 8 that need 0, 1 and 3, compare taking the smallest requirement first against the biggest payout you can currently afford.",
-      "At each step, which contracts are even candidates, and does that set of candidates ever shrink other than by the one you take?",
+      "As the studio's cash grows, does the set of contracts it could start ever shrink other than by the one it takes?",
       "How would you keep newly affordable contracts ready so the biggest payout among them is always cheap to pull out, and in what order should contracts become affordable as cash grows?"
     ]
   },
@@ -6700,6 +7283,9 @@
         "answer": "Each list has 1 to 10^5 fares between -10^9 and 10^9 in nondecreasing order, and k is 1 to 10^4."
       }
     ],
+    "limitClarifications": [
+      4
+    ],
     "followUps": [
       "We add a third leg for multi-city trips. How does your approach extend?",
       "The page scrolls, so we need the next k combinations on demand. What would you keep between requests?",
@@ -6708,7 +7294,7 @@
     "hints": [
       "The cheapest combination is easy to spot. Once you have taken it, which combinations could possibly be next cheapest?",
       "If you think of all combinations for one outbound fare as its own sorted row, how could you walk several rows at once without listing every combination?",
-      "After you take a combination from some row, what is the one new candidate to add, and how will you keep the current candidates so the cheapest is always at hand?"
+      "After you take a fare combination from one row, which combination from that row should become a candidate next?"
     ]
   },
   "merge-k-sorted-lists": {
@@ -6745,15 +7331,18 @@
         "answer": "Between 0 and 10^4 chains with at most 10^4 nodes in total, and values between -10^4 and 10^4."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
       "Shards now stream their results and we cannot wait for them to finish. How would you emit the combined chain incrementally?",
       "The client only needs the first 100 results. How would you avoid touching the rest?",
       "Some shards are much slower than others. How would you keep the query layer from stalling?"
     ],
     "hints": [
-      "With just two ascending chains, how would you build one ascending chain, and what would it cost to repeat that one chain at a time for many shards?",
+      "If one shard sends scores of 1 and 4 and another sends 2 and 3, how would you build one ascending chain from them?",
       "At any moment, the next node of the output must be the front node of one of the chains. How could you avoid rechecking every front each time?",
-      "Once you take a node from the front of some chain, what replaces it among your candidates, and what do you do about chains that start out empty?"
+      "After you take the front node of one shard's chain, which node should replace it among the candidates?"
     ]
   },
   "find-median-from-data-stream": {
@@ -6790,15 +7379,18 @@
         "answer": "Yes. Every sample counts, duplicates included."
       }
     ],
+    "limitClarifications": [
+      2
+    ],
     "followUps": [
-      "Almost all offsets fall between 0 and 100 milliseconds. How could you exploit that?",
       "The dashboard now wants the median of only the last 1000 samples. What changes?",
+      "Almost all offsets fall between 0 and 100 milliseconds. How could you exploit that?",
       "Operators ask for the 99th percentile instead of the median. How would you adapt?"
     ],
     "hints": [
-      "If you kept every sample in arrival order, what would a query cost, and what would each new sample cost if you kept them fully ordered instead?",
+      "If offset samples arrive as -1, -2 and 3 and you keep them in that order, what work would you need to do when the dashboard asks for the median?",
       "A query only ever needs the one or two samples in the middle. What if you split the samples into a smaller-values group and a larger-values group, each able to show quickly its value nearest the middle?",
-      "After adding a sample to one group, what rule do you restore about the sizes of the two groups, and which group answers a query when the count is odd?"
+      "After a new offset sample arrives, what relationship should you restore between the sizes of the two groups?"
     ]
   },
   "construct-quad-tree": {
@@ -6840,13 +7432,16 @@
         "answer": "The tree is listed node by node in the order root, then top-left, top-right, bottom-left and bottom-right subtrees, each node as [isLeaf, val] with 1 for true, and a split node always shown with val 1."
       }
     ],
+    "limitClarifications": [
+      3
+    ],
     "followUps": [
       "Masks now come in arbitrary rectangular sizes. How would you adapt the splitting?",
       "Given two compressed masks, how would you compute the tree of their cell-by-cell OR without expanding them?",
       "The service needs to update one cell and keep the tree compressed. What would that update involve?"
     ],
     "hints": [
-      "For the 4 by 4 example mask, is the whole square uniform? If not, which of its four quarters are?",
+      "For the 4 by 4 example mask, which of the whole square and its four quarters are uniform?",
       "If you had a way to build the tree for any smaller square, how would the tree for a square relate to the trees for its four quarters?",
       "What do you check about a region before deciding to split it, and if all four quarters come back as leaves with the same value, what should that region become?"
     ]
@@ -6885,6 +7480,9 @@
         "answer": "Each method should run in constant time."
       }
     ],
+    "limitClarifications": [
+      2
+    ],
     "followUps": [
       "The collector now overwrites the oldest event when full. Which operation changes and what remains the same?",
       "Events can have variable-sized payloads. How would you keep the memory limit meaningful?",
@@ -6893,7 +7491,7 @@
     "hints": [
       "If items stay in one array but the oldest item moves forward, what makes removing it expensive?",
       "Which two positions identify where the next value is read and where the next value is written?",
-      "Those positions eventually reach the end of the array. How can they return to the beginning, and what separate count tells empty from full?"
+      "When a position advances past the last slot in the queue's array, how can you bring it back to the beginning?"
     ]
   }
 }

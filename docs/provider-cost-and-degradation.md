@@ -430,6 +430,25 @@ rate. `CODETRIAL_MAX_INTERIM_REVIEWS` defaults to 6, accepts `0` to disable
 the reviews, and is capped at 72. This is a quota guard, not a completeness
 limit: the final report still receives the complete transcript and editor state.
 
+The help grade, off unless `CODETRIAL_MAX_TURN_MONITOR_CALLS` is set, spends at
+most that many calls an interview, never more than 12, on the same report model
+and keys, one at a time on the watch tick. It reads one interviewer turn the
+candidate has replied to, once an example, an approach or a candidate edit is
+on record. It skips unvoiced and cut lines and waits for queued audio to play.
+A question, a new technique or a statement of at least eight words qualifies.
+It reads up to six lines before the turn in 3 KiB and the problem's
+private approach, and answers in JSON with no thinking budget. A failed call
+records nothing and is not retried; the grade is logged as `help_grade:`. A
+grade whose line was cut while it was in flight is
+logged with `delivery=uncertain` and claims no unlogged help; any other
+grade reads `delivery=unmarked`, which is no proof the line was heard. A turn
+graded strong help (level 1 or 2) with no hint recorded around it is owed
+one private note to the interviewer (counted as `detected=` once sent), sent on a later
+tick as Live context that asks for no reply, so it adds a few hundred bytes to
+the Live input and no generation; a failed send keeps it, and it is dropped
+once a hint is recorded after its grade started, the turn was cut or never
+voiced, six transcript lines follow it, or the interview ends.
+
 The phase judge, which records the interview's steps from the candidate's own
 words and editor, uses the same report model and keys. At a typed editor it is
 their only recorder, since the interviewer has no evidence tool there. Every
@@ -447,10 +466,44 @@ transition may start one sooner: the end waits at most 5 seconds in all for its
 judgments, and a round transition is held at most 5 seconds while the room
 keeps running. Both share the ceiling of 48 calls per interview, of which a
 coding round at a typed editor leaves 8 for a behavioral round still to come.
-Each reads at most 6 KiB of transcript tail and 6 KiB of editor. A rate limit on
+Each reads at most 6 KiB of transcript tail and 6 KiB of editor, and while
+Algorithm is open, the problem's two to four probes (under 1 KiB for each
+problem that has them today; a criterion's length is not capped). A rate limit on
 a judgment does not cool the key, so the judge cannot leave the final report
 without one, and neither does a rate limit on a peer transcription, which
 shares the report keys with the interviews running beside it.
+
+A local learner can send a help grade to Claude or Codex using
+`CODETRIAL_SECOND_OPINION=claude`, `codex`, or `auto`. Second opinions are off by
+default. Auto checks Claude, Codex and agy without a model call and selects a
+provider only when exactly one qualifies. The initial version probes add up to
+three seconds per configured backend before the first grade. Each
+call draws on the learner's own Claude or ChatGPT account. Both have a hard
+time limit (`CODETRIAL_SECOND_OPINION_TIMEOUT_S`, default 30 seconds, maximum
+120) and a 64 KiB output limit. See [second-opinion setup and data
+handling](providers.md#optional-second-opinion-tools).
+
+Claude also accepts a dollar cap (`CODETRIAL_SECOND_OPINION_MAX_USD`,
+default 0.10, passed as `--max-budget-usd`). Claude checks what the call has
+already spent, so the request that crosses the cap completes and is billed.
+Its structured-output mode may retry an invalid reply. Codex has no per-call
+dollar cap. Setting `CODETRIAL_SECOND_OPINION_MAX_USD` makes the Codex runner
+unavailable. The time and output limits do not guarantee a maximum charge.
+
+At most `CODETRIAL_MAX_CONCURRENT_SECOND_OPINIONS` (default
+2, at most 16) run at once across the process; a call past that is refused,
+not queued. A setting out of its range makes the second opinion unavailable
+rather than falling back to the default. A call that is refused, cut off or
+fails leaves its caller to use its Gemini path, which spends from that path's
+own cap, or to skip. Its first caller is the help grade: with the runner on,
+a grade goes to it first and to Gemini only when it fails or answers with no
+readable grade. Both share one of the help grade's
+`CODETRIAL_MAX_TURN_MONITOR_CALLS` slots, so a grade the runner gives costs no
+Gemini call, and one it fails can cost both. A grade still running when the
+room closes runs until its own deadline. On first use the process logs whether
+the configured runner is on (`second_opinion: on`) or why it is unavailable
+(`second_opinion: unavailable reason=`). Auto also logs eligibility for each
+CLI. A grade that falls back logs `help_grade: cli fallback reason=`.
 
 ## Candidate absence and room lifetime
 
@@ -884,10 +937,11 @@ infer an account balance from them.
   `gemini_unreachable` or `billing`. It is written on every exit of the room
   loop, and once with `phase=startup` and no socket count when the interview
   failed before its first turn, a first open that was refused included.
-- `gemini report`, `gemini interim` and `gemini phase` lines carry the room,
-  call number and retry count of each HTTP call. Failures are counted from
-  `gemini report transport_failed` (with `final=true` when it was not retried),
-  `interim review skipped` and `phase judge skipped`. A failure before usage is
+- `gemini report`, `gemini interim`, `gemini phase` and `gemini help` lines
+  carry the room, call number and retry count of each HTTP call. Failures are
+  counted from `gemini report transport_failed` (with `final=true` when it was
+  not retried), `interim review skipped`, `phase judge skipped` and `help grade
+  skipped`. A failure before usage is
   decoded has unknown cost, never an assumed zero. A successful HTTP response
   with usage but no usable text can log both usage and a failure for the same
   call; do not count that failure as a second request or extra unknown cost.
@@ -1034,6 +1088,34 @@ The live-instruction injection probe, `BEHAVIOR_CHECK_MODE=injection
 scripts/interview-behavior-check.sh`, spends the same way: an explicit call cap,
 a token ceiling that can overshoot by one call, no retries, and a journal of
 every request that cannot be resumed. The same README covers it.
+
+The incident replay, `BEHAVIOR_CHECK_MODE=incidents
+scripts/interview-behavior-check.sh`, spends differently: it takes an explicit
+request cap (`INCIDENT_CALL_CAP`) and no token ceiling, waits out a rate limit
+or a busy model and counts each retry against the cap, and keeps every reply
+in a new results file that cannot be resumed. Before each reply it reserves the
+most requests one reply can take, 48, so a cap below that measures nothing and
+a turn the cap leaves unrun reads as unmeasured. `docs/development.md` lists
+its other settings.
+
+The default behavior check (`scripts/interview-behavior-check.sh` with no
+mode) also plays candidate personas on the Gemini key: their requests share a
+cap of `BEHAVIOR_CANDIDATE_CALL_CAP` (24 unless set), checked before every
+request, a retry included, and the run stops when it is spent. The
+interviewer's requests in that run have no cap of their own.
+
+## Reading the input limits
+
+`read_constraints` takes no arguments and returns the problem's input limits
+and guarantees, then each clarification the bank marks as stating a limit
+(`limitClarifications`, see `docs/adding-a-problem.md`). The live prompt holds
+none of them; it lists each such clarification's question as a Lookup. The
+interviewer calls it when the candidate asks about input sizes, value ranges or
+guarantees, or silently to check a claim that depends on one, saying a figure
+only when the candidate asked for that limit. A lookup on its own costs one
+tool round trip; calls in the same batch share one. No per-tool quota applies,
+and latency analysis counts successful sends by tool name. It records no
+evidence, hint or phase change.
 
 ## Retrieving omitted conversation
 

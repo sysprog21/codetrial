@@ -234,7 +234,7 @@ jobs:
             timeout: 45
             # One apt transaction for both crates; all desktop dependencies
             # remain required even when a change only touches the server.
-            packages: libglib2.0-dev mold sqlite3 libwebkit2gtk-4.1-dev libxdo-dev libssl-dev librsvg2-dev
+            packages: libglib2.0-dev mold sqlite3 libwebkit2gtk-4.1-dev libxdo-dev libssl-dev librsvg2-dev bubblewrap
           - lane: portable
             timeout: 20
             packages: shellcheck shfmt
@@ -752,9 +752,9 @@ jobs:
           # On the recovery diff, 25 mutants took over 35 minutes on the
           # slower runners. Fifteen leaves room for incremental builds and
           # failing tests within the same budget. The ceiling permits that
-          # load up to 960 mutants; shards beyond the account's concurrency
+          # load up to 1440 mutants; shards beyond the account's concurrency
           # limit queue rather than fail.
-          [ "$width" -gt 64 ] && width=64
+          [ "$width" -gt 96 ] && width=96
           {
             echo "count=$count"
             echo "width=$width"
@@ -834,7 +834,7 @@ jobs:
       - name: Set up the Rust build
         uses: ./.github/actions/rust-build-env
         with:
-          packages: libglib2.0-dev mold sqlite3
+          packages: libglib2.0-dev mold sqlite3 bubblewrap
 
       # Needed even though no browser runs here: a Rust test serves the
       # fetched MediaPipe binaries and asserts their content types, and

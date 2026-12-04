@@ -117,6 +117,26 @@ that a cut, thinking hold or replacement leaves the next measurement with fresh
 timestamps. A naturally slow reply is useful evidence, not a prerequisite for
 testing the arithmetic with controlled timestamps in `tests/unit/livekit/`.
 
+## When a proactive review waits
+
+A proactive code review, one the editor watcher starts rather than one the
+interviewer asks for, goes out only after the room has been quiet for a settle
+time on a speech clock (`src/livekit/turn/review_speech.rs`).
+`CODETRIAL_REVIEW_SPEECH_CLOCK=both`, the default, counts that quiet from
+whichever was later, the candidate's speech or the interviewer's, so Jim's own
+words restart the wait; `candidate` counts from the candidate's speech alone.
+`CODETRIAL_REVIEW_SPEECH_SETTLE_S` (default 4, from 1 to 30) is the quiet in
+whole seconds. Neither changes the reply timing above: they hold back only
+proactive reviews, never a reply the candidate is owed, a silence nudge or a
+review the interviewer asked for. Each revision such a review could cover is
+logged once, when it first can on the watcher's tick: a substantive change
+since the last review, in code that parses, before the behavioral round and
+outside a thinking hold (two edits between ticks are one chance), as
+`review_opportunity: at=... revision=N clock=both|candidate settle_s=N room=...`,
+naming the setting in effect; a review that goes out logs
+`prompt: at=... kind=review`. A run's opportunities and its reviews, read
+together, say how often a chance became a review under each setting.
+
 ## Provider floor observations
 
 `codetrial floor` records provider-observed pauses and overlaps. They use local
@@ -146,6 +166,16 @@ an already settled continuation. The loop checks drainage independently of the
 existing floor enum, since other paths may already have marked it listening. No
 physical speaker or receiver measurement is implied.
 
+`scripts/analyze-latency.py LOG --endpoints LABELS` scores the pause records
+of one log against hand labels of the same session, each pause keyed by room,
+session and `seq` and labelled `end` or `internal`
+(`tests/fixtures/endpoint-labels.json` shows the shape): an `internal` pause
+the interviewer answered is a premature end, an `end` left to the candidate a
+miss, and the delay of an answered `end` is its `gap_ms`, as p50 and p95. A
+label with no resolved record, or with differing copies of one, is counted as
+unknown, apart from both, and a last line cut before its newline is not read.
+The labels are the ground truth; the records stay observations.
+
 `overlap_ms` runs from START to END, not to interruption. For a continuation
 the agent stops at drain, so `missed_barge_in` measures START to whichever of
 END or drain comes first; speech that runs on after playout drained is not
@@ -174,6 +204,44 @@ These guessed thresholds are **not calibrated** for Gemini Live:
 | `cut_off` | `respond`, then START within <= 1,500 ms of first accepted audio |
 | `false_stop` | `interrupted` with START-to-END overlap < 600 ms |
 | `missed_barge_in` | `continued` with START to the earlier of END or drain >= 1,500 ms |
+
+`python3 scripts/analyze-latency.py` counts the records per session, keyed by
+`(pid, room, session)`, and adds a `floor` section to its report (`observed`,
+`sessions` with their outcome and flag counts, `not_captured`, `duplicates`,
+`conflicts`, `incomplete`); `--floor` prints that section alone and fails when
+the log has no floor record, or with `--strict` when floor lines were lost,
+rejected, cut or disputed. Each flag is shown beside the Full-Duplex-Bench
+measure it approximates: `cut_off` a takeover during a pause and
+`missed_barge_in` no takeover when interrupted. `false_stop` has no equivalent,
+since that benchmark scores the backchannels a listening model makes, not an
+agent stopping for one. The approximation is loose: these are local
+handler-clock guesses, not that benchmark's audio-level measures, so a count is
+never its score.
+
+A record is keyed by `(pid, room, session, seq)`, so a copy counts once across
+sockets. Copies that differ in any field are a conflict, and that record counts
+in no total, whichever copy came first. Every field the producer writes is
+required and a field named twice is refused; numbers are in the producer's
+spelling (no leading zero); a flag must come from the one kind and outcome that
+raises it; and a clocked record is held to the bounds replay checks (an
+unresolved record has no resolution, and nothing happens before it opened or
+after it was emitted). A line that fails those rules is rejected under a
+`floor` reason, and a cut last line is not trusted. A record from a log older
+than the `pid` suffix covers replies in its room and session when one process
+sent them. A session that
+logged replies but no floor record is listed as not captured, but only in a log
+that holds floor evidence: the browser check writes floor and latency lines to
+separate files, and a latency file alone says nothing about the floor. A log
+whose floor records are all disputed reports each total as `unknown`. A
+session with only disputed records likewise shows `unknown` for each flag
+(`null` in JSON). Totals across sessions count the records actually observed.
+A rejected floor line is counted under `floor` `rejected`, never as a rejected
+latency record. The recorder's
+`codetrial capture_incomplete family=floor` note is counted as `incomplete`,
+so totals beside it are only what was observed. The summary adds
+`floor_sessions=`, `floor_not_captured=`, one `floor_<flag>=` line per flag,
+and `floor_capture_incomplete=`, `floor_conflicts=`, `floor_rejected=` or
+`floor_truncated=` when the reading lost or disputed something.
 
 Durations are truncated to whole milliseconds. Missing or reversed intervals
 remain `unknown` and never trigger a flag. `seq` is assigned when a record

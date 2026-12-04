@@ -851,8 +851,8 @@ fn execute_tool_call_reads_editor_and_tracks_hints() {
     assert_eq!(state.evidence_ledger.metrics.tool_response_count, 5);
     assert_eq!(state.evidence_ledger.metrics.read_editor_calls, 1);
 }
-/// The follow-ups arrive with the evidence that completes the coding round,
-/// once, and not before: the live prompt no longer holds them.
+/// The evidence that completes the coding round hands over the whole list,
+/// once: the live prompt never holds them.
 #[test]
 fn the_evidence_that_completes_coding_releases_the_follow_ups_once() {
     let problem = crate::agent::get_problem(Some("two-sum"));

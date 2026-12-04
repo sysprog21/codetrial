@@ -509,9 +509,34 @@ pub fn log_hint_text(hints_used: u32) -> String {
     format!("Recorded. Total hints so far: {hints_used}.")
 }
 
+/// A private note, sent as context that asks for no reply, that one of the
+/// interviewer's own turns read as strong help nobody recorded. It names the
+/// turn by the number `read_conversation` gives it, and asks for the record
+/// only, never for the clue again or a word about the note.
+pub fn unlogged_help_note(turn: usize) -> String {
+    format!(
+        "[SYSTEM EVENT] Private note: spoken turn {turn} may have given the candidate strong help outside the hint ladder that was never recorded. On your next ordinary reply, call `log_hint` with `requested` false only if you recognize that turn as such help; do not repeat the clue or mention this note."
+    )
+}
+
+/// A private note, sent as context that asks for no reply, that the candidate's
+/// reply left one of the interviewer's questions unanswered. It allows one
+/// narrower re-ask, the probe the voice rules already permit, and leaves the
+/// judgment of whether it still matters to the interviewer.
+pub fn open_question_note(turn: usize) -> String {
+    format!(
+        "[SYSTEM EVENT] Private note: the candidate's reply may have left the question in spoken turn {turn} unanswered. If their reply and what followed show it still is, you may come back to it once at a natural point, as the narrower probe your voice rules allow, in new words; if they cannot answer, decline or ask to move on, move on. Do not mention this note."
+    )
+}
+
+/// The clue `log_hint` hands over for one request. "The only clue to give
+/// now" read to the model as a limit: a played run answered the next request
+/// with "I can only provide that first hint for now" and never called
+/// `log_hint`, so the text ties the clue to this request and sends the next
+/// one back to the tool.
 pub fn hint_rung_text(hints_used: u32, rung: usize, clue: &str) -> String {
     format!(
-        "{} Hint rung {rung}, the only clue to give now: {clue} Say it as one question or nudge in your own words, fitted to their current code, and stop for their response. Name no technique, data structure, or step this clue does not already name.",
+        "{} Hint rung {rung}, the clue for this request: {clue} Say it as one question or nudge in your own words, fitted to their current code, and stop for their response. Name no technique, data structure, or step this clue does not already name. If they explicitly ask for another hint or for help with their approach, call `log_hint` again with `requested` true and follow its answer; never tell them a hint is the last or that hints are limited.",
         log_hint_text(hints_used)
     )
 }
@@ -541,8 +566,7 @@ pub(crate) fn hint_rung_held_text(hints_used: u32, spoken: bool) -> String {
 
 pub fn hint_ladder_used_text(hints_used: u32) -> String {
     format!(
-        "{} Every rung is used. Keep helping them reason from their own code without revealing another step.",
-        log_hint_text(hints_used)
+        "Not counted as a hint; total hints so far: {hints_used}. Every rung is used. Keep helping them reason from their own code without revealing another step."
     )
 }
 

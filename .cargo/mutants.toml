@@ -1,7 +1,7 @@
 # Functions the mutation gate cannot judge, because `cargo test` cannot reach
 # them. Matched against the mutant names that `cargo mutants --list` prints.
 #
-# EXCLUSIONS: 100
+# EXCLUSIONS: 101
 #
 # That number is checked by `scripts/test.sh`, so adding an entry means editing
 # this line too. The point is not the count, it is that the list only ever grows
@@ -310,8 +310,9 @@
 # `parked_transition_ready`), what the interviewer is told
 # (`phase_judgment_note`), and what the page is owed
 # (`framework_progress_unpublished`). `generate_phase_judgment_with_keys` only
-# builds the Google URL for `generate_phase_judgment_at`, which is tested
-# against a local server; reaching the real one needs a live key.
+# builds the Google URL and hands the judge's system instruction to the request
+# `generate_phase_judgment_at` builds the same way, which is tested against a
+# local server; reaching the real one needs a live key.
 #
 # `play_tool_ack` is the room's half of the tool-round acknowledgement: it
 # queues the clip on the live `GeminiEventContext` and stamps the trace, so
@@ -373,6 +374,14 @@
 # build. The rules are tested apart as `candidate_parts` and
 # `duplicate_agent_parts`, which take the kind, identity and metadata directly.
 # Only the whole-body and guard mutants of the SDK-bound callers are listed.
+#
+# `shared` in src/second_opinion.rs builds the process's one second-opinion runner
+# behind a `OnceLock`, from the process's own PATH and HOME, read once. Its
+# `None` mutant is what a machine with no login answers anyway; telling the two
+# apart needs a stand-in binary and login on the process environment before the
+# first call, which tests sharing one process cannot set safely or in order.
+# The decision inside it is tested apart: `claude_dir_in` with a handed-over
+# environment, `discover`, and `Runner::candidate`.
 #
 # Keep this list short and each entry justified. An entry that is really "we
 # never got around to testing this" belongs in a test, not here.
@@ -477,4 +486,5 @@ exclude_re = [
     "^src/livekit/room/candidate\\.rs:\\d+:\\d+: replace (is_candidate|is_duplicate_agent) -> bool with (true|false)$",
     "^src/livekit/room/candidate\\.rs:\\d+:\\d+: replace candidate_pair -> ",
     "^src/livekit/room/candidate\\.rs:\\d+:\\d+: replace match guard is_candidate\\(&participant\\) with (true|false) in arriving_candidate$",
+    "^src/second_opinion\\.rs:\\d+:\\d+: replace shared -> Option<&'static Runner> with None$",
 ]

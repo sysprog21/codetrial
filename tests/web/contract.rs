@@ -1129,10 +1129,10 @@ fn static_interview_script_flushes_code_before_tests() {
         run_tests.find("flushPendingCodePublish()").unwrap()
             < run_tests.find("runBrowserTests").unwrap()
     );
-    assert!(
-        run_tests.find("flushPendingCodePublish()").unwrap()
-            < run_tests.find("publish(topics.tests").unwrap()
-    );
+    // The late flush, after the run, is the one a mid-run edit needs.
+    let late = run_tests.rfind("flushPendingCodePublish()").unwrap();
+    assert!(run_tests.find("runBrowserTests").unwrap() < late);
+    assert!(late < run_tests.find("deliverResults(room, payload)").unwrap());
 }
 
 #[test]

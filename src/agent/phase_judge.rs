@@ -202,6 +202,7 @@ pub fn take_phase_judge_window(state: &mut RuntimeState, problem: &Problem) -> S
     // and an explanation the candidate typed as a comment, as they are asked to
     // when their speech was not recognized, is quoted from it.
     let open = phase_judge_open(state);
+    state.judged_algorithm_open = open.contains(&"algorithm");
     let code = if open
         .iter()
         .any(|id| matches!(*id, "coding" | "optimizations"))

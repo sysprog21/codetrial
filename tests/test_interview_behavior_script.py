@@ -25,6 +25,8 @@ class BehaviorScriptTests(unittest.TestCase):
                 '#!/bin/sh\nprintf "%s\\n" "$*" >> "$MOCK_CARGO_LOG"\n'
                 'printf "config=%s results=%s\\n" "${BEHAVIOR_INJECTION_CONFIG:-}" '
                 '"${BEHAVIOR_INJECTION_RESULTS:-}" >> "$MOCK_CARGO_LOG.env"\n'
+                'printf "incidents=%s env=%s\\n" "${INCIDENT_RESULTS:-}" '
+                '"${CODETRIAL_ENV:-}" >> "$MOCK_CARGO_LOG.incidents"\n'
                 'exit "${MOCK_CARGO_STATUS:-0}"\n',
             )
             log = scratch / "calls"
@@ -38,6 +40,8 @@ class BehaviorScriptTests(unittest.TestCase):
                 "BEHAVIOR_CHECK_MODE",
                 "BEHAVIOR_INJECTION_CONFIG",
                 "BEHAVIOR_INJECTION_RESULTS",
+                "INCIDENT_RESULTS",
+                "CODETRIAL_ENV",
             ):
                 env.pop(name, None)
             env.update(extra)
@@ -55,6 +59,7 @@ class BehaviorScriptTests(unittest.TestCase):
             def lines(path):
                 return path.read_text().splitlines() if path.exists() else []
 
+            self.incident_env = lines(Path(f"{log}.incidents"))
             return result, lines(log), lines(Path(f"{log}.env"))
 
     def test_default_keeps_existing_probes_and_skips_injection(self):
@@ -62,6 +67,11 @@ class BehaviorScriptTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(calls), 2)
         self.assertIn("--skip injection::instruction_injection_probes", calls[0])
+        self.assertIn("--skip incidents::incident_corpus_baseline", calls[0])
+        # The A/B prints counts and asserts nothing: it runs only by name.
+        self.assertIn(
+            "--skip incidents::the_all_passed_reaction_asks_one_thing", calls[0]
+        )
         self.assertIn(
             "a_misrecognized_turn_neither_appears_in_nor_decides_the_report", calls[1]
         )
@@ -99,7 +109,26 @@ class BehaviorScriptTests(unittest.TestCase):
         result, calls, _ = self.invoke("typo")
         self.assertEqual(result.returncode, 2)
         self.assertEqual(calls, [])
-        self.assertIn("must be default or injection", result.stderr)
+        self.assertIn("must be default, injection or incidents", result.stderr)
+
+    def test_incidents_selects_only_the_corpus_baseline(self):
+        with tempfile.TemporaryDirectory() as directory:
+            caller = Path(directory).resolve()
+            result, calls, _ = self.invoke(
+                "incidents", cwd=caller, INCIDENT_RESULTS="baseline.jsonl"
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("incidents::incident_corpus_baseline", calls[0])
+        self.assertIn("--ignored --exact --nocapture", calls[0])
+        self.assertNotIn("--skip", calls[0])
+        self.assertEqual(
+            self.incident_env,
+            [
+                f"incidents={caller}/baseline.jsonl "
+                f"env={ROOT}/config/codetrial.env.local"
+            ],
+        )
 
 
 if __name__ == "__main__":

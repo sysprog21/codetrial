@@ -44,35 +44,49 @@ pub(super) async fn generate_interim_review_at(
     side_call_once(keys, url, &request, "interim", scope, true).await
 }
 
-/// The phase judge: one attempt, like the interim review and for the same
-/// reasons. A call that fails ticks nothing, and the next candidate turn asks
-/// again over the same transcript tail.
+/// A judgment read off to one side in JSON: the phase judge's, or the help
+/// grade's, by the system instruction given, and counted under `surface`. One
+/// attempt, like the interim review and for the same reasons. A call that
+/// fails records nothing, and the next candidate turn asks again over the
+/// same transcript tail.
 pub(crate) async fn generate_phase_judgment_with_keys(
     keys: &GeminiKeys,
     model: &str,
+    (system, surface): (&str, &str),
     prompt: &str,
     scope: &str,
 ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
-    generate_phase_judgment_at(keys, &gemini_generate_content_url(model), prompt, scope).await
+    let url = gemini_generate_content_url(model);
+    judgment_at(keys, &url, system, surface, prompt, scope).await
 }
 
+/// The phase judge against a given endpoint, for the tests that stand one up.
+#[cfg(test)]
 pub(super) async fn generate_phase_judgment_at(
     keys: &GeminiKeys,
     url: &str,
     prompt: &str,
     scope: &str,
 ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
-    let request = content_request(
-        &crate::agent::phase_judge_system_instruction(),
-        prompt,
-        phase_judge_generation_config(),
-    );
+    let system = crate::agent::phase_judge_system_instruction();
+    judgment_at(keys, url, &system, "phase", prompt, scope).await
+}
+
+async fn judgment_at(
+    keys: &GeminiKeys,
+    url: &str,
+    system: &str,
+    surface: &str,
+    prompt: &str,
+    scope: &str,
+) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+    let request = content_request(system, prompt, phase_judge_generation_config());
 
     // A rate limit is not reported against the key. Cooling it would take the
     // key off the report surface for every room in this process, and the judge,
     // which may run dozens of times an interview, would then be what left a
     // final report without a key. The next judgment simply asks again.
-    side_call_once(keys, url, &request, "phase", scope, false).await
+    side_call_once(keys, url, &request, surface, scope, false).await
 }
 
 /// Deterministic, and JSON: the answer is read by the server, not a person.

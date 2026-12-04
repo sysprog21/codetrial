@@ -6,7 +6,10 @@ use super::material::{
     NOTHING_RECORDED, format_test_run, numbered, numbered_line, untrusted_block,
 };
 use super::nudges::round_question;
-use super::progress::{coding_only_ending, coding_progress, evidenced_among, released_follow_ups};
+use super::progress::{
+    coding_only_ending, coding_progress, evidenced_among, pending_early_follow_up,
+    released_follow_ups,
+};
 use crate::agent::{
     CANDIDATE_SPEAKER, EARLIER_OMITTED, InterviewLoop, InterviewMode, REACTO_PHASE_IDS,
     RuntimeState, STAR_PHASE_IDS, communication::behavioral_round_start, speaker_speech,
@@ -118,6 +121,8 @@ pub fn resumed_context(state: &RuntimeState, reply: bool, owed_prompt: Option<&s
             } else if state.interview_loop != InterviewLoop::CodingOnly {
                 parts.push("Wrap up the coding discussion under the round plan.".to_string());
             }
+        } else if let Some(follow_up) = pending_early_follow_up(state) {
+            parts.push(follow_up);
         }
         parts.push(missing_evidence(state.interview_mode).to_string());
         parts.push(NO_REPEAT.to_string());
@@ -343,11 +348,15 @@ fn recovered_round(
             )
         }
     } else {
-        let next = if state.interview_loop == InterviewLoop::CodingOnly {
+        let mut next = if state.interview_loop == InterviewLoop::CodingOnly {
             coding_only_ending(state).to_string()
         } else {
             "If the coding discussion is complete, wrap it up under the round plan; do not open STAR without the trusted round-start event.".to_string()
         };
+        if let Some(follow_up) = pending_early_follow_up(state) {
+            next.push(' ');
+            next.push_str(&follow_up);
+        }
         let (record, work, empty) = if state.interview_mode.is_whiteboard() {
             (
                 "transcript or board",

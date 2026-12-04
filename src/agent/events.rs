@@ -598,7 +598,13 @@ fn apply_test_results(
             (_, Some(analysed)) if super::rewritten(analysed, language, code) => {
                 SincePrevious::Rewritten
             }
-            (Some(previous), _) if super::covers(previous, language, code) => {
+
+            // A small fix that turns a failing run into a passing one covers
+            // its code too, but its result is new, not a repeat.
+            (Some(previous), _)
+                if super::covers(previous, language, code)
+                    && state.tested_passed == Some(all_passed) =>
+            {
                 SincePrevious::Unchanged
             }
             _ => SincePrevious::Other,
@@ -666,10 +672,15 @@ fn apply_test_results(
     let trace_open = super::test_source(state) == TestSource::Trace
         && !super::phases_evidenced(state, &[super::FrameworkPhase::Test]);
     let newly_unavailable = trace_open && state.runner_unavailable != was_unavailable;
+
+    // So is the pass that releases the first follow-up: a quick fix after a
+    // failing run lands inside the cooldown, and the release rides its reaction
+    // rather than waiting for the gate.
+    let early = state.early_follow_up_due(credited && all_passed);
     let decision = test_reaction_decision(
         state.ended,
         since_last_test_reaction_seconds,
-        recorded.is_some() || newly_unavailable,
+        recorded.is_some() || newly_unavailable || early.is_some(),
     );
     let note = Some(super::TestRunNote {
         credited: since_previous,
@@ -743,6 +754,14 @@ fn apply_test_results(
             reply.push('\n');
             reply.push_str(&follow_ups);
         }
+    }
+
+    // A reacted, credited run that passed on the code on screen before the
+    // round completed releases the first follow-up, once.
+    if let Some(first) = early {
+        state.early_follow_up = true;
+        reply.push('\n');
+        reply.push_str(&super::prompts::early_follow_up(first));
     }
 
     // A passing reaction to a rewrite asks whether the analysis still holds,

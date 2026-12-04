@@ -69,6 +69,9 @@ after(async () => {
   await new Promise((resolve) => (server ? server.close(resolve) : resolve()));
 });
 
+/// Voice-only throughout: no test here is about the avatar, and two tabs
+/// loading it in software WebGL held a Start click past its bound on a loaded
+/// machine.
 async function interview(
   t,
   query,
@@ -76,7 +79,14 @@ async function interview(
   context = browser,
   session = { signedIn: true, loginRequired: true },
 ) {
-  return openInterview({ browser, base }, t, query, handler, context, session);
+  return openInterview(
+    { browser, base, voiceOnly: true },
+    t,
+    query,
+    handler,
+    context,
+    session,
+  );
 }
 
 async function consentContext(t) {

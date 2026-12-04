@@ -362,6 +362,17 @@ async fn startup_publication_hands_deferred_end_and_skip_to_report_handler() {
     let mut board = Board::new();
     let mut media = CandidateMedia::new();
     let mut presence = CandidatePresence::default();
+
+    // A last line that asks two things, played out but not yet checked by the
+    // live monitor. The Skip wins before the farewell is polled, so only the
+    // end's last check, before the streams are dropped, can flag it.
+    let asked = turn.state.transcript.len();
+    turn.state
+        .transcript
+        .push("Interviewer: What does it cost? And which input breaks it?".into());
+    turn.state.interviewer_delivery.transcript(asked);
+    turn.state.interviewer_delivery.audio(Instant::now());
+    turn.state.interviewer_delivery.complete();
     let mut context = turn.context(&mut audio, &mut gemini, &mut board, &mut media);
     assert!(
         startup_fixture_io(
@@ -373,6 +384,11 @@ async fn startup_publication_hands_deferred_end_and_skip_to_report_handler() {
         .is_break()
     );
     assert!(context.state.ended, "End was reduced before Skip");
+    assert_eq!(
+        context.state.turn_monitor.flags.get(&asked),
+        Some(&vec![crate::agent::turn_monitor::MonitorFlag::SeveralAsks]),
+        "the end's last check flags a line the farewell never reached"
+    );
     let output = sent.take();
     let ack = output.iter().position(|event| matches!(event, room_link::Sent::Data { message, .. } if message["type"] == "skip_report_ack")).expect("queued Skip was acknowledged");
     let left = output

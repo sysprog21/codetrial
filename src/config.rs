@@ -221,6 +221,66 @@ pub struct GeminiContextCompression {
     pub target_tokens: u32,
 }
 
+/// The most help grades an interview may spend on the report keys; see
+/// `src/livekit/help_grade.rs`.
+pub const MAX_TURN_MONITOR_CALLS: u32 = 12;
+
+/// The longest quiet a review may be set to wait for: past it the review would
+/// all but never go out between two of the candidate's sentences.
+pub const MAX_REVIEW_SPEECH_SETTLE_S: u32 = 30;
+/// The default wait, `SPEECH_SETTLE_S` in whole seconds.
+pub const DEFAULT_REVIEW_SPEECH_SETTLE_S: u32 = 4;
+
+/// Whose speech the review waits on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ReviewSpeechClock {
+    /// The later of the candidate's speech and Jim's, as it has always been.
+    #[default]
+    Both,
+    /// The candidate's speech alone.
+    Candidate,
+}
+
+/// The review's speech clock and how many whole seconds of quiet it needs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReviewSpeech {
+    pub clock: ReviewSpeechClock,
+    pub settle_s: u32,
+}
+
+impl Default for ReviewSpeech {
+    fn default() -> Self {
+        Self {
+            clock: ReviewSpeechClock::default(),
+            settle_s: DEFAULT_REVIEW_SPEECH_SETTLE_S,
+        }
+    }
+}
+
+/// `CODETRIAL_REVIEW_SPEECH_CLOCK` (`both`, the default, or `candidate`) and
+/// `CODETRIAL_REVIEW_SPEECH_SETTLE_S` (whole seconds, 1 to
+/// `MAX_REVIEW_SPEECH_SETTLE_S`). A value outside them stops the agent rather
+/// than quietly running the other arm of a timing comparison.
+fn review_speech(values: &BTreeMap<String, String>) -> Result<ReviewSpeech, String> {
+    let clock = match present(values, "CODETRIAL_REVIEW_SPEECH_CLOCK") {
+        None | Some("both") => ReviewSpeechClock::Both,
+        Some("candidate") => ReviewSpeechClock::Candidate,
+        Some(_) => return Err("CODETRIAL_REVIEW_SPEECH_CLOCK must be both or candidate".into()),
+    };
+    let settle_s = match present(values, "CODETRIAL_REVIEW_SPEECH_SETTLE_S") {
+        None => DEFAULT_REVIEW_SPEECH_SETTLE_S,
+        Some(value) => match value.parse::<u32>() {
+            Ok(seconds @ 1..=MAX_REVIEW_SPEECH_SETTLE_S) => seconds,
+            _ => {
+                return Err(format!(
+                    "CODETRIAL_REVIEW_SPEECH_SETTLE_S must be a whole number of seconds from 1 to {MAX_REVIEW_SPEECH_SETTLE_S}"
+                ));
+            }
+        },
+    };
+    Ok(ReviewSpeech { clock, settle_s })
+}
+
 fn gemini_context_compression(
     values: &BTreeMap<String, String>,
 ) -> Result<Option<GeminiContextCompression>, String> {
@@ -274,6 +334,16 @@ pub struct AgentConfig {
     pub gemini_candidate_video_enabled: bool,
     pub gemini_tool_ack: bool,
     pub max_interim_reviews: usize,
+    pub review_speech: ReviewSpeech,
+    /// Help grades an interview may spend; see `src/livekit/help_grade.rs`.
+    pub max_turn_monitor_calls: u32,
+    /// The settings `second_opinion::SETTINGS` names, as configured, for
+    /// `second_opinion::shared`. None of them is a key: the tool runs on the
+    /// learner's own login.
+    pub second_opinion: BTreeMap<String, String>,
+    /// Primary config file actually read, whose directory holds the provider
+    /// pool.
+    pub config_path: Option<std::path::PathBuf>,
     pub gemini_reply_timeout_s: u32,
     pub gemini_first_output_s: u32,
     pub pool: ProviderPool,
@@ -438,13 +508,20 @@ pub fn load_from_pairs(
             None
         });
 
-    // `0` switches interim reviews off, so a typo for it must not become the
-    // default and spend the report model's quota unannounced.
-    if present(&values, "CODETRIAL_MAX_INTERIM_REVIEWS")
-        .is_some_and(|value| value.parse::<u32>().is_err())
-    {
-        invalid_entries.push("CODETRIAL_MAX_INTERIM_REVIEWS must be a whole number".into());
+    // `0` switches interim reviews and help grades off, so a typo for it must
+    // not become the default and spend the report model's quota unannounced.
+    for key in [
+        "CODETRIAL_MAX_INTERIM_REVIEWS",
+        "CODETRIAL_MAX_TURN_MONITOR_CALLS",
+    ] {
+        if present(&values, key).is_some_and(|value| value.parse::<u32>().is_err()) {
+            invalid_entries.push(format!("{key} must be a whole number"));
+        }
     }
+    let review_speech = review_speech(&values).unwrap_or_else(|message| {
+        invalid_entries.push(message);
+        ReviewSpeech::default()
+    });
 
     let default_duration_min = configured_duration(&values).unwrap_or_else(|message| {
         invalid_entries.push(message);
@@ -522,6 +599,16 @@ pub fn load_from_pairs(
             DEFAULT_MAX_INTERIM_REVIEWS as u32,
         )
         .min(MAX_INTERIM_REVIEWS as u32) as usize,
+        review_speech,
+        config_path: None,
+        second_opinion: crate::second_opinion::SETTINGS
+            .iter()
+            .filter_map(|name| {
+                present(&values, name).map(|value| (name.to_string(), value.to_string()))
+            })
+            .collect(),
+        max_turn_monitor_calls: optional_u32(&values, "CODETRIAL_MAX_TURN_MONITOR_CALLS", 0)
+            .min(MAX_TURN_MONITOR_CALLS),
         gemini_reply_timeout_s,
         gemini_first_output_s: optional_u32(
             &values,

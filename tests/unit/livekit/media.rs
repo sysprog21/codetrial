@@ -660,10 +660,17 @@ async fn a_full_output_queue_drops_the_rest_of_the_reply_and_carries_on() {
         .capture(&[1; 480 * 6], "audio/pcm;rate=24000")
         .await
         .expect("a full queue is not an error");
+    let after = Instant::now();
     assert!(queued, "the frames that fit were queued");
     assert_eq!(output.queued_frames(), 4);
+
+    // Each queued frame moves the deadline 10 ms past the later of itself and
+    // the clock, so four frames land it at least 40 ms past `before` and at
+    // most 40 ms past `after`, however slowly the capture ran.
+    let playout = Duration::from_millis(40);
+    assert!(output.playout_deadline >= before + playout);
     assert!(
-        output.playout_deadline.saturating_duration_since(before) < Duration::from_millis(45),
+        output.playout_deadline <= after + playout,
         "four frames are 40 ms of playout; a dropped frame adds none"
     );
 

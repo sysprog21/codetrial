@@ -2280,6 +2280,18 @@ def paired(before, after):
     )
 
 
+def reviewed(sessions, eligible, sent, clock="both"):
+    """A paired report's input arm: replies, plus proactive-review lines."""
+    lines = arm_lines(sessions)
+    lines += [
+        f"review_opportunity: at=0:{10 + n:02d}.000 revision={n + 1} "
+        f"clock={clock} settle_s=4 room=r\n"
+        for n in range(eligible)
+    ]
+    lines += ["prompt: at=0:59.000 kind=review room=r\n"] * sent
+    return MODULE.analyze(lines)
+
+
 def ladder(start, step=100, count=21):
     return [start + step * i for i in range(count)]
 
@@ -2424,6 +2436,59 @@ class PairedRegressionTests(unittest.TestCase):
         self.assertIn("matched=3 usable=3", text)
         self.assertIsNone(re.search(r"\b(PASS|ADOPT|MET|HEALTHY|SLOW)\b", text))
         self.assertFalse([key for key in report if "adopt" in key or "target" in key])
+
+    def test_review_timing_reads_insufficient_pass_and_fail(self):
+        before = {s: ladder(100, step=10) for s in range(1, 11)}
+        within = {s: ladder(200, step=10) for s in range(1, 11)}
+        over = {s: ladder(600, step=10) for s in range(1, 11)}
+
+        def verdict(after, pairs=10, eligible=30):
+            def take(arm):
+                return {s: v for s, v in arm.items() if s <= pairs}
+
+            report = MODULE.paired_report(
+                reviewed(take(before), eligible, 20),
+                reviewed(take(after), eligible, 18, clock="candidate"),
+            )
+            return report["reviews"]
+
+        self.assertEqual(verdict(within)["verdict"], "pass")
+        self.assertEqual(verdict(over)["verdict"], "fail", "past the 300 ms budget")
+        self.assertEqual(verdict(within, pairs=9)["verdict"], "insufficient")
+        self.assertEqual(verdict(within, eligible=29)["verdict"], "insufficient")
+        reviews = verdict(within)
+        self.assertEqual(
+            (reviews["before"]["eligible"], reviews["before"]["sent"]), (30, 20)
+        )
+        self.assertEqual(reviews["after"]["settings"], ["candidate/4s"])
+        text = MODULE.render_paired(
+            MODULE.paired_report(
+                reviewed(before, 30, 20), reviewed(within, 30, 18, clock="candidate")
+            )
+        )
+        self.assertIn("proactive reviews (beyond_window_ms): verdict=pass", text)
+        self.assertIn("after  eligible=30 sent=18 settings=candidate/4s", text)
+
+    def test_unpaired_fast_replies_cannot_hide_slow_paired_sessions(self):
+        matched = {s: [1_501] for s in range(1, 11)}
+        report = MODULE.paired_report(
+            reviewed(matched, 30, 20),
+            reviewed({**matched, 11: [100] * 200}, 30, 20),
+        )
+        metric = report["metrics"]["beyond_window_ms"]
+        self.assertEqual(metric["arms"]["after"]["p95_ms"], 100)
+        self.assertEqual(metric["pooled_p95_shift_ms"], 0)
+        self.assertEqual(report["reviews"]["verdict"], "fail")
+        self.assertIn("paired after p95=1501 ms", MODULE.render_paired(report))
+
+    def test_a_cut_review_opportunity_does_not_lift_the_evidence_count(self):
+        chance = "review_opportunity: at=0:10 revision=1 clock=both settle_s=4 room=r"
+        report = MODULE.analyze([chance], tail_open=True)
+        self.assertEqual(report["reviews"]["eligible"], 0)
+
+    def test_a_log_with_no_review_lines_has_no_review_section(self):
+        report = paired({1: ladder(1_000)}, {1: ladder(1_000)})
+        self.assertNotIn("reviews", report)
 
     def test_session_cluster_resampling_is_not_frame_resampling(self):
         # Each session's frames are copies of one value: one observation per
@@ -2593,6 +2658,464 @@ class RecoverySeriesTests(unittest.TestCase):
                 self.assertEqual(
                     json.loads(result.stdout)["truncated_final"], expected == 1
                 )
+
+
+def floor_line(**fields):
+    values = {
+        "room": "r",
+        "session": 1,
+        "socket": 1,
+        "seq": 1,
+        "kind": "pause",
+        "outcome": "respond",
+        "at": "00:10",
+        "gap_ms": 900,
+        "overlap_ms": "unknown",
+        "playout_ahead_ms": "unknown",
+        "suspect": "unknown",
+        "opened_ms": 10_000,
+        "resolved_ms": 10_900,
+        "activity_end_ms": "unknown",
+        "emitted_ms": 12_000,
+        "emitted_unix_ms": 1_700_000_012_000,
+        "start_unix_ms": 1_700_000_000_000,
+        "clock_uncertainty_ms": 3,
+        "pid": 7,
+        **fields,
+    }
+    return "Oct 14 agent[12]: codetrial floor " + " ".join(
+        f"{key}={value}" for key, value in values.items()
+    )
+
+
+class EndpointScoreTests(unittest.TestCase):
+    """The endpoint scorer against tests/fixtures/endpoint-labels.json."""
+
+    def test_premature_ends_misses_delay_and_unknown_are_apart(self):
+        labels = json.loads(
+            (SCRIPT.parents[1] / "tests/fixtures/endpoint-labels.json").read_text()
+        )["pauses"]
+        log = [
+            # A true end answered after 900 ms: a correct endpoint.
+            floor_line(seq=1, gap_ms=900, resolved_ms=10_900),
+            # A true end the candidate was left to talk past: a miss.
+            floor_line(seq=2, outcome="continue", gap_ms="unknown", resolved_ms=11_000),
+            # A mid-sentence pause the interviewer answered: a premature end.
+            floor_line(seq=3, gap_ms=400, resolved_ms=10_400),
+            # A mid-sentence pause the candidate kept speaking through.
+            floor_line(seq=4, outcome="continue", gap_ms="unknown", resolved_ms=10_500),
+            # Unresolved, and seq 6 has no record: both unknown.
+            floor_line(
+                seq=5, outcome="unresolved", gap_ms="unknown", resolved_ms="unknown"
+            ),
+        ]
+        score = MODULE.endpoint_score([f"{line}\n" for line in log], labels)
+        self.assertEqual(
+            score,
+            {
+                "labelled": 6,
+                "unknown": 2,
+                "internal": 2,
+                "premature": 1,
+                "end": 2,
+                "missed": 1,
+                "delay_p50_ms": 900,
+                "delay_p95_ms": 900,
+            },
+        )
+
+    def test_overlap_and_pause_with_one_key_are_unknown_in_either_order(self):
+        label = {"room": "r", "session": 1, "seq": 1, "pause": "end"}
+        pause = floor_line() + "\n"
+        overlap = floor_line(kind="overlap", outcome="continued") + "\n"
+        for lines in ([pause, overlap], [overlap, pause], [overlap]):
+            with self.subTest(lines=lines):
+                score = MODULE.endpoint_score(lines, [label])
+                self.assertEqual((score["unknown"], score["end"]), (1, 0))
+
+    def test_a_pause_key_has_one_ground_truth(self):
+        label = {"room": "r", "session": 1, "seq": 1, "pause": "internal"}
+        for second in ("internal", "end"):
+            with self.subTest(second=second):
+                with self.assertRaisesRegex(ValueError, r"pauses\[1\].*duplicate"):
+                    MODULE.endpoint_score(
+                        [floor_line() + "\n"], [label, {**label, "pause": second}]
+                    )
+
+    def test_differing_copies_and_an_open_tail_are_unknown(self):
+        labels = [
+            {"room": "r", "session": 1, "seq": 1, "pause": "end"},
+            {"room": "r", "session": 1, "seq": 2, "pause": "end"},
+            {"room": "r", "session": 1, "seq": 3, "pause": "end"},
+        ]
+        log = [
+            # One pause logged twice with differing outcomes.
+            floor_line(seq=1, gap_ms=900, resolved_ms=10_900) + "\n",
+            floor_line(seq=1, outcome="continue", gap_ms="unknown") + "\n",
+            # A control: one clean record.
+            floor_line(seq=3, gap_ms=700, resolved_ms=10_700) + "\n",
+            # A last line cut before its newline may be cut mid-field.
+            floor_line(seq=2, gap_ms=12, resolved_ms=10_012),
+        ]
+        score = MODULE.endpoint_score(log, labels)
+        self.assertEqual((score["unknown"], score["end"]), (2, 1), score)
+
+
+class EndpointCommandTests(unittest.TestCase):
+    def test_invalid_pause_is_an_input_error_even_without_matching_evidence(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".json") as labels:
+            json.dump(
+                {"pauses": [{"room": "r", "session": 1, "seq": 1, "pause": "ends"}]},
+                labels,
+            )
+            labels.flush()
+            result = run("--endpoints", labels.name, stdin="")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("pauses[0]", result.stderr)
+        self.assertIn("'ends'", result.stderr)
+        self.assertEqual(result.stdout, "")
+
+    def test_endpoint_scoring_cannot_run_the_control_adapter(self):
+        labels = SCRIPT.parents[1] / "tests/fixtures/endpoint-labels.json"
+        result = run(
+            "--endpoints", str(labels), "--control-adapter", CONTROL_SHA, stdin=""
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("--control-adapter needs --compare", result.stderr)
+
+    def test_the_command_prints_the_score(self):
+        labels = SCRIPT.parents[1] / "tests/fixtures/endpoint-labels.json"
+        with tempfile.NamedTemporaryFile("w", suffix=".log") as log:
+            log.write(floor_line(seq=1, gap_ms=900, resolved_ms=10_900) + "\n")
+            log.flush()
+            result = subprocess.run(
+                [sys.executable, str(SCRIPT), log.name, "--endpoints", str(labels)],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+        score = json.loads(result.stdout)
+        self.assertEqual((score["end"], score["unknown"]), (1, 5))
+        self.assertEqual(score["delay_p50_ms"], 900)
+
+
+class MatchedPairRehearsalTests(unittest.TestCase):
+    """One synthetic before and after pair through both offline readings, as
+    a voice comparison would run them: the paired report with its review
+    verdict, and the endpoint score of each arm."""
+
+    def run_script(self, *args):
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), *args],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return result
+
+    def test_a_pair_reads_through_both_tools(self):
+        before = {s: ladder(100, step=10) for s in range(1, 11)}
+        after = {s: ladder(200, step=10) for s in range(1, 12)}
+        with tempfile.TemporaryDirectory() as directory:
+            logs = {}
+            for name, sessions, clock in (
+                ("before", before, "both"),
+                ("after", after, "candidate"),
+            ):
+                lines = [line.rstrip("\n") + "\n" for line in arm_lines(sessions)]
+                lines += [
+                    f"review_opportunity: at=0:{10 + n:02d}.000 revision={n + 1} "
+                    f"clock={clock} settle_s=4 room=r\n"
+                    for n in range(30)
+                ]
+                lines.append(floor_line(seq=1, gap_ms=800, resolved_ms=10_800) + "\n")
+                path = Path(directory) / f"{name}.log"
+                path.write_text("".join(lines))
+                logs[name] = path
+            paired = self.run_script(
+                str(logs["after"]), "--paired", str(logs["before"]), "--json"
+            )
+            self.assertEqual(paired.returncode, 0, paired.stderr)
+            report = json.loads(paired.stdout)
+            self.assertEqual(report["reviews"]["verdict"], "pass")
+            self.assertEqual(report["reviews"]["after"]["settings"], ["candidate/4s"])
+            pairs = report["metrics"]["beyond_window_ms"]["pairs"]
+            self.assertEqual((pairs["usable"], pairs["only_after"]), (10, 1))
+            labels = SCRIPT.parents[1] / "tests/fixtures/endpoint-labels.json"
+            for name in ("before", "after"):
+                scored = self.run_script(str(logs[name]), "--endpoints", str(labels))
+                self.assertEqual(scored.returncode, 0, scored.stderr)
+                self.assertEqual(json.loads(scored.stdout)["end"], 1, name)
+
+
+class FloorTests(unittest.TestCase):
+    def report(self, *lines):
+        return MODULE.analyze([f"{line}\n" for line in lines])
+
+    def floor(self, *lines):
+        return self.report(*lines)["floor"]
+
+    def test_suspects_are_counted_per_session_across_sockets(self):
+        report = self.floor(
+            floor_line(seq=1, suspect="cut_off"),
+            floor_line(seq=2, socket=2, suspect="cut_off"),
+            floor_line(
+                seq=3,
+                kind="overlap",
+                outcome="interrupted",
+                overlap_ms=400,
+                suspect="false_stop",
+            ),
+            floor_line(
+                seq=4,
+                kind="overlap",
+                outcome="continued",
+                overlap_ms=2_000,
+                suspect="missed_barge_in",
+            ),
+            floor_line(session=2, seq=1, outcome="continue"),
+        )
+        first, second = report["sessions"]
+        self.assertEqual((first["pid"], first["room"], first["session"]), (7, "r", 1))
+        self.assertEqual(first["records"], 4)
+        self.assertEqual(
+            first["suspects"],
+            {"cut_off": 2, "false_stop": 1, "missed_barge_in": 1},
+        )
+        self.assertEqual(
+            first["outcomes"],
+            {"pause/respond": 2, "overlap/interrupted": 1, "overlap/continued": 1},
+        )
+        self.assertEqual(second["records"], 1)
+        self.assertEqual(
+            second["suspects"],
+            {"cut_off": 0, "false_stop": 0, "missed_barge_in": 0},
+        )
+
+    def test_a_record_seen_twice_counts_once(self):
+        report = self.floor(
+            floor_line(seq=1, suspect="cut_off"), floor_line(seq=1, suspect="cut_off")
+        )
+        self.assertEqual(report["duplicates"], 1)
+        self.assertEqual(report["sessions"][0]["suspects"]["cut_off"], 1)
+
+    def test_differing_copies_count_in_no_total_in_either_order(self):
+        for first, second in (
+            (floor_line(suspect="cut_off"), floor_line(suspect="unknown")),
+            (floor_line(gap_ms=900), floor_line(gap_ms=901)),
+        ):
+            for lines in ((first, second), (second, first)):
+                with self.subTest(lines=lines):
+                    report = self.floor(*lines)
+                    (session,) = report["sessions"]
+                    self.assertEqual(report["conflicts"], 1)
+                    self.assertEqual(session["records"], 0)
+                    self.assertIsNone(session["suspects"]["cut_off"])
+
+    def test_sessions_are_ordered_by_number_whatever_the_input_order(self):
+        lines = [floor_line(session=number, seq=1) for number in (10, 2, 1)]
+        for ordering in (lines, list(reversed(lines))):
+            with self.subTest(ordering=ordering):
+                self.assertEqual(
+                    [row["session"] for row in self.floor(*ordering)["sessions"]],
+                    [1, 2, 10],
+                )
+
+    def test_a_line_that_is_not_a_record_is_rejected_not_counted(self):
+        prefix = "Oct 14 agent[12]: codetrial floor "
+        for line, reason in (
+            (floor_line(outcome="interrupted"), "floor outcome"),
+            (
+                floor_line(outcome="continue", suspect="missed_barge_in"),
+                "floor suspect",
+            ),
+            (floor_line() + " suspect=cut_off", "floor field"),
+            (floor_line(pid="oops"), "floor pid"),
+            (floor_line(pid="unknown"), "floor pid"),
+            (floor_line(session="x"), "floor session"),
+            (floor_line(seq="9" * 4_301), "floor seq"),
+            (floor_line(seq="01"), "floor seq"),
+            (floor_line(pid="unknown"), "floor pid"),
+            (floor_line(resolved_ms=9, suspect="cut_off"), "floor clock"),
+            (floor_line(outcome="unresolved"), "floor clock"),
+            (
+                prefix + "room=r session=1 socket=1 seq=1 kind=pause outcome=respond",
+                "floor field",
+            ),
+        ):
+            with self.subTest(reason=reason):
+                report = self.report(
+                    captured(), floor_line(seq=9, suspect="cut_off"), line
+                )
+                self.assertEqual(report["floor"]["rejected"], {reason: 1})
+                self.assertEqual(report["floor"]["sessions"][0]["records"], 1)
+                # A floor line's fault is never a rejected latency record.
+                self.assertEqual(report["rejected_records"], 0)
+
+    def test_partial_clocks_check_each_known_event_bound(self):
+        for event in ("resolved_ms", "activity_end_ms"):
+            for missing, boundary, invalid in (
+                ("emitted_ms", 10_000, 9_999),
+                ("opened_ms", 12_000, 12_001),
+            ):
+                with self.subTest(event=event, missing=missing):
+                    valid = {missing: "unknown", event: boundary}
+                    bad = {missing: "unknown", event: invalid}
+                    report = self.floor(
+                        floor_line(**valid),
+                        floor_line(seq=2, suspect="cut_off", **bad),
+                    )
+                    self.assertEqual(report["rejected"], {"floor clock": 1})
+                    (session,) = report["sessions"]
+                    self.assertEqual(session["records"], 1)
+                    self.assertEqual(session["suspects"]["cut_off"], 0)
+
+    def test_a_cut_last_line_is_not_trusted(self):
+        complete = f"{floor_line(seq=1)}\n"
+        for cut in (floor_line(seq=2, pid=78)[:-1], "Oct 14 agent[12]: codetrial flo"):
+            with self.subTest(cut=cut):
+                report = MODULE.analyze([complete, cut], tail_open=True)
+                self.assertTrue(report["truncated_final"])
+                self.assertEqual(report["floor"]["sessions"][0]["records"], 1)
+
+    def test_a_latency_line_that_quotes_a_floor_marker_stays_latency(self):
+        report = self.report(
+            "Oct 14 agent[12]: codetrial latency {broken codetrial floor room=r"
+        )
+        self.assertEqual(sum(report["rejected_reasons"].values()), 1)
+        self.assertEqual(report["floor"]["rejected"], {})
+        quoting = self.report(
+            captured(note="codetrial capture_incomplete family=floor reason=x")
+        )
+        self.assertEqual(len(quoting["turns"]), 1)
+        self.assertEqual(quoting["floor"]["incomplete"], 0)
+
+    def test_a_session_with_replies_but_no_floor_lines_is_not_captured(self):
+        other = floor_line(session=2)
+        report = self.report(captured(), other)
+        self.assertEqual(
+            report["floor"]["not_captured"], [{"pid": 7, "room": "r", "session": 1}]
+        )
+        complete = self.report(captured(), floor_line())
+        self.assertEqual(complete["floor"]["not_captured"], [])
+        self.assertIn("floor_cut_off=0", MODULE.summary_lines(complete))
+
+    def test_a_latency_file_alone_says_nothing_about_the_floor(self):
+        # The browser check writes floor and latency lines to separate files.
+        report = self.report(captured())
+        self.assertEqual(report["floor"]["not_captured"], [])
+        self.assertFalse(
+            any(k.startswith("floor") for k in MODULE.summary_lines(report))
+        )
+
+    def test_conflicting_copies_alone_leave_every_total_unknown(self):
+        report = self.report(
+            floor_line(suspect="cut_off"), floor_line(suspect="unknown")
+        )
+        summary = MODULE.summary_lines(report)
+        self.assertIn("floor_cut_off=unknown", summary)
+        self.assertIn("floor_conflicts=1", summary)
+        self.assertIn("cut_off=unknown  (", MODULE.render(report))
+
+    def test_one_record_per_identity_whatever_socket_carried_it(self):
+        lines = [floor_line(socket=1), floor_line(socket=2)]
+        for ordering in (lines, list(reversed(lines))):
+            with self.subTest(ordering=ordering):
+                report = self.floor(*ordering)
+                self.assertEqual(report["conflicts"], 1)
+                self.assertEqual(report["sessions"][0]["records"], 0)
+
+    def test_mixed_floor_sessions_report_observed_counts_and_unknowns(self):
+        lines = [
+            floor_line(suspect="cut_off"),
+            floor_line(suspect="unknown"),
+            floor_line(session=2, suspect="cut_off"),
+        ]
+        body = "".join(f"{line}\n" for line in lines)
+        result = run("--floor", "--json", stdin=body)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        disputed, observed = json.loads(result.stdout)["sessions"]
+        self.assertEqual(disputed["suspects"], dict.fromkeys(observed["suspects"]))
+        self.assertEqual(
+            observed["suspects"],
+            {
+                "cut_off": 1,
+                "false_stop": 0,
+                "missed_barge_in": 0,
+            },
+        )
+        summary = run("--floor", "--summary", stdin=body)
+        self.assertEqual(summary.returncode, 0, summary.stderr)
+        self.assertIn("floor_cut_off=1", summary.stdout.splitlines())
+        self.assertIn("floor_false_stop=0", summary.stdout.splitlines())
+
+    def test_a_record_older_than_the_process_id_covers_its_room_and_session(self):
+        legacy = floor_line().split(" opened_ms=")[0]
+        report = self.report(captured(), legacy)
+        self.assertEqual(report["floor"]["not_captured"], [])
+        self.assertIsNone(report["floor"]["sessions"][0]["pid"])
+        # Not when two processes replied in that room and session.
+        two = self.report(captured(), captured(pid=8), legacy)
+        self.assertEqual([gap["pid"] for gap in two["floor"]["not_captured"]], [7, 8])
+
+    def test_a_lost_floor_line_is_reported_beside_the_counts(self):
+        report = self.report(
+            floor_line(suspect="cut_off"),
+            "codetrial capture_incomplete family=floor reason=unterminated-line",
+        )
+        self.assertEqual(report["floor"]["incomplete"], 1)
+        self.assertIn("floor_capture_incomplete=1", MODULE.summary_lines(report))
+        self.assertIn("counts are what was observed", MODULE.render(report))
+
+    def test_a_cut_last_floor_line_marks_the_floor_partial(self):
+        report = MODULE.analyze(
+            [f"{floor_line(seq=1)}\n", floor_line(seq=2, suspect="cut_off")[:-3]],
+            tail_open=True,
+        )
+        self.assertTrue(report["floor"]["truncated"])
+        self.assertIn("floor_truncated=true", MODULE.summary_lines(report))
+        other = self.report(
+            "codetrial capture_incomplete family=floorplan reason=unterminated-line"
+        )
+        self.assertEqual(other["floor"]["incomplete"], 0)
+
+    def test_each_suspect_is_rendered_beside_the_measure_it_approximates(self):
+        rendered = MODULE.render(self.report(floor_line(suspect="cut_off")))
+        for pair in (
+            "cut_off=1  (approximates Full-Duplex-Bench pause handling: a takeover "
+            "during a pause)",
+            "false_stop=0  (no Full-Duplex-Bench equivalent",
+            "missed_barge_in=0  (approximates Full-Duplex-Bench user interruption: "
+            "no takeover when interrupted)",
+        ):
+            self.assertIn(pair, rendered)
+
+    def test_a_process_id_of_zero_is_shown_as_zero(self):
+        rendered = MODULE.render(self.report(floor_line(pid=0)))
+        self.assertIn("pid=0 ", rendered)
+
+    def test_the_floor_option_reports_a_floor_only_log(self):
+        body = f"{floor_line(suspect='cut_off')}\n"
+        result = run("--floor", "--summary", stdin=body)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("floor_cut_off=1", result.stdout)
+        self.assertEqual(run("--floor", stdin="nothing here\n").returncode, 1)
+        damaged = body + floor_line(seq=2, outcome="interrupted") + "\n"
+        self.assertEqual(run("--floor", stdin=damaged).returncode, 0)
+        self.assertEqual(run("--floor", "--strict", stdin=damaged).returncode, 1)
+
+    def test_floor_strict_attributes_a_cut_marker_to_its_family(self):
+        body = f"{floor_line()}\n"
+        for tail, is_floor in (
+            ("agent: codetrial f", True),
+            ("codetrial floor", True),
+            ("codetrial latenc", False),
+            ("replacement en", False),
+        ):
+            with self.subTest(tail=tail):
+                result = run("--floor", "--strict", "--summary", stdin=body + tail)
+                self.assertEqual(result.returncode, 1 if is_floor else 0)
+                self.assertEqual("floor_truncated=true" in result.stdout, is_floor)
 
 
 if __name__ == "__main__":

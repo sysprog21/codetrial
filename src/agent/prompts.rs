@@ -24,7 +24,8 @@ pub(crate) use material::editor_update_execution_status;
 pub use material::{
     MAX_EXCERPT_LINE_CHARS, MAX_NUMBERED_BYTES, changed_excerpt, format_test_run,
     format_test_run_for_reaction, hint_ladder_used_text, hint_rung_text, hint_rung_withheld_text,
-    log_hint_text, numbered, numbered_from, read_board_text, read_editor_text,
+    log_hint_text, numbered, numbered_from, open_question_note, read_board_text, read_editor_text,
+    unlogged_help_note,
 };
 pub(crate) use material::{editor_update_body, hint_rung_held_text};
 pub(crate) use material::{
@@ -32,17 +33,17 @@ pub(crate) use material::{
     untrusted_block,
 };
 pub use nudges::{
-    behavioral_silence_nudge, behavioral_time_warning, board_silence_nudge, proactive_review,
-    round_skipped, round_started, silence_nudge, time_warning, wrap_up,
+    behavioral_silence_nudge, behavioral_time_warning, board_silence_nudge, early_close_correction,
+    proactive_review, round_skipped, round_started, silence_nudge, time_warning, wrap_up,
 };
 pub(crate) use nudges::{end_interview_refusal, report_transcript_lines, tool_editor_review};
-pub(crate) use progress::evidenced_among;
 pub use progress::{
     LanguageChoiceContext, SincePrevious, greeting, greeting_with_language, language_choice,
     released_follow_ups, spoken_language, test_results_reaction, test_runner_outage_reaction,
     test_runner_unavailable_reaction, test_setup_error_reaction, uncredited_test_results_reaction,
     unrecorded_earlier_phases,
 };
+pub(crate) use progress::{early_follow_up, evidenced_among};
 pub use recovery::{
     cold_restart, compressed_context, earlier_references, owed_reply, resumed_context,
     with_owed_reply,

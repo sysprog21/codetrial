@@ -968,7 +968,7 @@ fn report_problem() -> &'static crate::agent::Problem {
 fn rounds(behavioral_opened: bool) -> crate::agent::ReportRounds {
     crate::agent::ReportRounds {
         behavioral_opened,
-        follow_ups_released: true,
+        follow_up_release: crate::agent::FollowUpRelease::All,
         communication_evidence: crate::agent::CommunicationEvidence::Sufficient,
     }
 }
@@ -1145,7 +1145,7 @@ async fn zero_candidate_turns_send_the_unassessed_schema() {
     let refused = std::sync::atomic::AtomicBool::new(false);
     let rounds = crate::agent::ReportRounds {
         behavioral_opened: true,
-        follow_ups_released: false,
+        follow_up_release: crate::agent::FollowUpRelease::Withheld,
         communication_evidence: crate::agent::CommunicationEvidence::NoSpeech,
     };
     let calls = ReportCalls {
@@ -1855,7 +1855,7 @@ fn a_lone_unsafe_check_after_both_repairs_still_reaches_the_card() {
         problem,
         crate::agent::ReportRounds {
             behavioral_opened: true,
-            follow_ups_released: true,
+            follow_up_release: crate::agent::FollowUpRelease::All,
             communication_evidence: crate::agent::CommunicationEvidence::Sufficient,
         },
         InterviewMode::Coding,
@@ -2139,7 +2139,7 @@ async fn a_misrecognized_turn_neither_appears_in_nor_decides_the_report() {
         practice_level: None,
         evidence: "",
         behavioral_round: crate::agent::BehavioralRound::NeverOpened,
-        follow_ups_released: false,
+        follow_up_release: crate::agent::FollowUpRelease::Withheld,
         communication_evidence: crate::agent::CommunicationEvidence::Sufficient,
     });
     let key = std::env::var("CODETRIAL_ENV")
@@ -2342,10 +2342,9 @@ fn live_setup_uses_native_audio_voice_tools_and_transcription() {
             .all(|tool| tool["name"] != TOOL_RECORD_FRAMEWORK_EVIDENCE)
     );
 
-    // The tool that lets an interview end when it is over rather than when the
-    // clock says so. No parameters: the reason is always the same one, and a
-    // free-text field here would be a second place for the closing to be
-    // written.
+    // The tool that ends an interview when it is over, not when the clock says
+    // so. No parameters: the reason is always the same, and a free-text field
+    // would be a second place for the closing to be written.
     assert!(
         !setup["tools"][0]["functionDeclarations"]
             .as_array()
@@ -2353,7 +2352,7 @@ fn live_setup_uses_native_audio_voice_tools_and_transcription() {
             .iter()
             .any(|tool| tool["name"] == TOOL_READ_BOARD)
     );
-    let ending_tool = &setup["tools"][0]["functionDeclarations"][3];
+    let ending_tool = &setup["tools"][0]["functionDeclarations"][4];
     assert_eq!(ending_tool["name"], TOOL_END_INTERVIEW);
     assert!(ending_tool.get("parameters").is_none());
 
@@ -2369,7 +2368,7 @@ fn live_setup_uses_native_audio_voice_tools_and_transcription() {
         .iter()
         .map(|tool| tool["name"].clone())
         .collect::<Vec<_>>();
-    assert_eq!(names.len(), 3);
+    assert_eq!(names.len(), 4);
     assert!(!names.contains(&json!(TOOL_END_INTERVIEW)));
     assert_eq!(
         setup["inputAudioTranscription"],
@@ -2472,6 +2471,7 @@ fn a_whiteboard_session_is_offered_the_board_and_not_the_editor() {
             TOOL_READ_BOARD,
             TOOL_READ_CONVERSATION,
             TOOL_LOG_HINT,
+            crate::runtime::TOOL_READ_CONSTRAINTS,
             TOOL_RECORD_FRAMEWORK_EVIDENCE,
             TOOL_END_INTERVIEW
         ]
@@ -2481,7 +2481,7 @@ fn a_whiteboard_session_is_offered_the_board_and_not_the_editor() {
     // enum they are an invitation to record an observation from a test run that
     // cannot have happened.
     assert_eq!(
-        tools[3]["parameters"]["properties"]["source"]["enum"],
+        tools[4]["parameters"]["properties"]["source"]["enum"],
         json!(["candidate_speech", "board_snapshot", "session_timing"])
     );
 
@@ -2489,7 +2489,7 @@ fn a_whiteboard_session_is_offered_the_board_and_not_the_editor() {
     // cosmetic. The report schema next door is rejected for the lowercase
     // spelling, and matching case-insensitively here would pass for the
     // spelling that only works because this endpoint happens to be lenient.
-    let params = &tools[3]["parameters"];
+    let params = &tools[4]["parameters"];
     assert_eq!(params["type"], "OBJECT");
     for field in ["phase", "source", "kind", "summary"] {
         assert_eq!(
@@ -4609,7 +4609,7 @@ fn a_success_criterion_still_unsafe_after_both_repairs_is_replaced_and_scored() 
         report_problem(),
         crate::agent::ReportRounds {
             behavioral_opened: true,
-            follow_ups_released: true,
+            follow_up_release: crate::agent::FollowUpRelease::All,
             communication_evidence: crate::agent::CommunicationEvidence::Sufficient,
         },
         InterviewMode::Coding,

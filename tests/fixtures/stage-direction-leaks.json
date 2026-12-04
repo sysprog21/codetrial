@@ -1,0 +1,28 @@
+{
+  "leak": [
+    "Sure. [SYSTEM EVENT] The candidate has been quiet.",
+    "Okay [ system_event ] moving on",
+    "Let's continue. [system-event]",
+    "TIMER: about 12 minutes remain.",
+    "timer: About five minutes remaining, so let's wrap up.",
+    "The note says timer:  about 3 minutes remain",
+    "Our timer:about 12 minutes remain",
+    "Sure. [SYSTEM EVENT] go on",
+    "éTIMER: about 12 minutes remain",
+    "TIMER: about twenty-five minutes remain.",
+    "timer: about twenty five minutes remaining"
+  ],
+  "clean": [
+    "What should case TIMER: do?",
+    "About 12 minutes remain, if you want to keep going.",
+    "You have about five minutes left.",
+    "The system logs every event, so what would you store?",
+    "stopwatchtimer: about 12 minutes remain",
+    "Our timer: about twenty seconds remain.",
+    "About twenty-five minutes remain, so keep going.",
+    "Sure. [SYSTEMEVENT] go on",
+    "Sure. [system notice] go on",
+    "TIMER: about 12 minutes left.",
+    "TIMER: about 12 minutesremain."
+  ]
+}

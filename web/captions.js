@@ -5,7 +5,11 @@
 /// drop the start of the turn. Candidate captions retain their bounded window
 /// and idle timeout.
 
-import { captionWindow, MAX_UNCLEAR_LINES } from "./lib.js";
+import {
+  captionWindow,
+  isStageDirectionLeak,
+  MAX_UNCLEAR_LINES,
+} from "./lib.js";
 import { atScrollEnd, scrolledByCandidate } from "./scroll-follow.js";
 
 let nodes = null;
@@ -56,6 +60,16 @@ export function updateCaptions(
   if (!nodes.captionsText) return;
   if (speaker === "interviewer") {
     if (retiredInterviewerIds.has(id)) return;
+    // A turn that turns out to read a stage direction aloud is withdrawn from
+    // the bar, and its later chunks never show.
+    if (isStageDirectionLeak(text)) {
+      if (interviewerCaption.id === id) withdrawInterviewerCaption();
+      retiredInterviewerIds.add(id);
+      // A mark on the withdrawn turn could no longer be cleared, and would
+      // hold one of the slots and save the hidden line as unclear.
+      unclearIds.delete(id);
+      return;
+    }
     if (candidateCaption.id != null) candidateCaption.replaced = true;
     if (interviewerCaption.id !== id) {
       retireInterviewerCaption();
@@ -207,6 +221,23 @@ export function dismissCaptions() {
   captionIdleTimer = null;
   releaseUnclearFocus();
   if (nodes.captionsBar) nodes.captionsBar.hidden = true;
+}
+
+/// Takes Jim's caption off the bar at once, mid-reveal, rather than after its
+/// reveal ends as a dismissal does: for a line that must not be shown.
+function withdrawInterviewerCaption() {
+  retireInterviewerCaption();
+  interviewerCaption.text = "";
+  // The idle timer and focus are the bar's, and the bar may be showing the
+  // candidate: only Jim's caption is withdrawn.
+  if (jimOnBar) {
+    clearTimeout(captionIdleTimer);
+    captionIdleTimer = null;
+    releaseUnclearFocus();
+    jimOnBar = false;
+    nodes.captionsText.textContent = "";
+    if (nodes.captionsBar) nodes.captionsBar.hidden = true;
+  }
 }
 
 function retireInterviewerCaption() {

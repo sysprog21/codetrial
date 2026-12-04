@@ -234,6 +234,21 @@ class UsageTests(unittest.TestCase):
         self.assertEqual(room["http"]["phase"]["records"], 1)
         self.assertEqual(room["http_failures"]["phase_judge_skipped"], 1)
 
+    def test_help_grade_calls_and_skips_are_counted(self):
+        report = USAGE.analyze(
+            [
+                "gemini help room=team:a call=1 retry=0 usage usage_samples=1 "
+                "prompt_tokens=30\n",
+                "help grade skipped room=team:a: quota\n",
+            ]
+        )
+        room = report["rooms"][0]
+        self.assertEqual(room["http"]["help"]["records"], 1)
+        self.assertEqual(room["http_failures"]["help_grade_skipped"], 1)
+        # A room whose first line is the skip is counted, not a crash.
+        alone = USAGE.analyze(["help grade skipped room=team:b: quota\n"])
+        self.assertEqual(alone["rooms"][0]["http_failures"]["help_grade_skipped"], 1)
+
     def test_failure_lines_keep_a_room_name_with_a_colon(self):
         report = USAGE.analyze(
             [
@@ -252,6 +267,7 @@ class UsageTests(unittest.TestCase):
                 "report_transport_failed": 1,
                 "interim_skipped": 1,
                 "phase_judge_skipped": 0,
+                "help_grade_skipped": 0,
             },
         )
 
@@ -328,6 +344,7 @@ class UsageTests(unittest.TestCase):
                 "report_transport_failed": 2,
                 "interim_skipped": 1,
                 "phase_judge_skipped": 0,
+                "help_grade_skipped": 0,
             },
         )
         self.assertNotIn("http", room)

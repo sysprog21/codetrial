@@ -47,8 +47,8 @@ use crate::agent::{
 };
 use crate::gemini::{GeminiEvent, GeminiFunctionCall, GeminiLiveSession};
 use crate::runtime::{
-    TOOL_END_INTERVIEW, TOOL_LOG_HINT, TOOL_READ_BOARD, TOOL_READ_CONVERSATION, TOOL_READ_EDITOR,
-    TOOL_RECORD_FRAMEWORK_EVIDENCE, TOPIC_CONTROL,
+    TOOL_END_INTERVIEW, TOOL_LOG_HINT, TOOL_READ_BOARD, TOOL_READ_CONSTRAINTS,
+    TOOL_READ_CONVERSATION, TOOL_READ_EDITOR, TOOL_RECORD_FRAMEWORK_EVIDENCE, TOPIC_CONTROL,
 };
 
 use super::agent_state::{AgentState, set_agent_state};
@@ -1479,13 +1479,13 @@ async fn on_turn_complete(
         );
     }
 
-    // Gemini finishing its turn also means the candidate utterance it answered
-    // is over, so both sides close here.
+    // Gemini finishing means the utterance it answered is over: both close.
     close_turns(room, context);
 
     // Padding belongs to the ending generation. Clear its attribution only
     // after that final audio, including on a protected interruption.
     context.state.interviewer_delivery.complete();
+    crate::agent::turn_monitor::observe_and_log(context.state, &context.turns.open_lines());
     context
         .activity
         .settle_completed_turn(context.output_audio.is_playing());
@@ -2051,13 +2051,13 @@ fn tool_response(state: &mut RuntimeState, call: &GeminiFunctionCall) -> serde_j
     }
     match call.name.as_str() {
         TOOL_READ_CONVERSATION => {
-            serde_json::json!({"result":conversation_page(state, &call.args)})
+            serde_json::json!({"result": conversation_page(state, &call.args)})
         }
+        TOOL_READ_CONSTRAINTS => serde_json::json!({ "result": state.constraints_answer() }),
 
-        // The image cannot travel in this response, so the tool records the ask
-        // and the room loop answers it with a realtime image; see
-        // `Board::resend`. The text is what a picture cannot say: how much is
-        // on the board, and how long ago it was drawn.
+        // The image cannot travel here: the room loop answers the ask with a
+        // realtime image (`Board::resend`). The text says what a picture
+        // cannot: how much is on the board, and how long ago it was drawn.
         TOOL_READ_BOARD => {
             if !state.interview_mode.is_whiteboard() && !state.example_drawing_enabled {
                 return serde_json::json!({"error":"Example drawing is disabled for this interview."});

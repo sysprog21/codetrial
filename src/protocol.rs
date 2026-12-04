@@ -20,6 +20,9 @@ pub const TOPIC_BOARD_IMAGE: &str = "board_image";
 pub const TOOL_READ_EDITOR: &str = "read_editor";
 pub const TOOL_READ_CONVERSATION: &str = "read_conversation";
 pub const TOOL_READ_BOARD: &str = "read_board";
+pub const TOOL_READ_CONSTRAINTS: &str = "read_constraints";
+/// What `read_constraints` is for, as its declaration tells the model.
+pub(crate) const READ_CONSTRAINTS_USE: &str = "Read the problem's input limits and guarantees, and the answers to the clarifications the prompt marks Lookup. Call when the candidate asks about input sizes, value ranges or guarantees, or to check a claim of theirs that depends on one; tell them only what they asked: a lookup made to check a claim adds no figure they did not ask for.";
 pub const TOOL_LOG_HINT: &str = "log_hint";
 pub const TOOL_RECORD_FRAMEWORK_EVIDENCE: &str = "record_framework_evidence";
 pub const TOOL_END_INTERVIEW: &str = "end_interview";

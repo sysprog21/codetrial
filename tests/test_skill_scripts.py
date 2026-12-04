@@ -2544,11 +2544,11 @@ class ReviewBundleTests(unittest.TestCase):
                 head = commit("one\nTWO\nthree\nfour\n", "Change two", "b")
                 end = at["old"] if failing == "old" else head
                 stub = Path(wrapper, "git")
-                stub.write_text(
+                support.write_executable(
+                    stub,
                     f'#!/bin/sh\ncase "$1 $*" in rev-list*"..{end}") exit 1 ;; esac\n'
-                    f'exec {real} "$@"\n'
+                    f'exec {real} "$@"\n',
                 )
-                stub.chmod(0o755)
                 result, written = self.rewritten_bundle(
                     repo, at["old"], head, at["main1"], path=wrapper
                 )
@@ -2931,10 +2931,10 @@ class ReviewBundleTests(unittest.TestCase):
                 head = commit("one\nTWO\nthree\nfour\n", "Change two", "b")
                 # git runs as before except for the one command that fails.
                 stub = Path(wrapper, "git")
-                stub.write_text(
-                    f'#!/bin/sh\ncase "$1" in {command}) exit 1 ;; esac\nexec {real} "$@"\n'
+                support.write_executable(
+                    stub,
+                    f'#!/bin/sh\ncase "$1" in {command}) exit 1 ;; esac\nexec {real} "$@"\n',
                 )
-                stub.chmod(0o755)
                 result, written = self.rewritten_bundle(
                     repo, at["old"], head, at[base_name], path=wrapper
                 )
@@ -2961,10 +2961,10 @@ class ReviewBundleTests(unittest.TestCase):
             git("checkout", "-qb", "new", at["main0"])
             head = commit("one\nTWO\nthree\nfour\n", "Change two", "b")
             stub = Path(wrapper, "git")
-            stub.write_text(
-                f'#!/bin/sh\ncase "$1" in range-diff) exit 1 ;; esac\nexec {real} "$@"\n'
+            support.write_executable(
+                stub,
+                f'#!/bin/sh\ncase "$1" in range-diff) exit 1 ;; esac\nexec {real} "$@"\n',
             )
-            stub.chmod(0o755)
             result, written = self.rewritten_bundle(
                 repo, at["old"], head, at["main0"], compare="fail", path=wrapper
             )

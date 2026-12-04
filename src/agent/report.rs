@@ -176,14 +176,21 @@ pub fn report_response_schema(communication_assessed: bool) -> serde_json::Value
 
     // No `weaknessTags`: `apply_weakness_tags` derives the row from the plan
     // and overwrote whatever the model wrote, so asking for it bought output
-    // tokens, each a repeated improvement, that nothing ever read.
+    // tokens, each a repeated improvement, that nothing ever read. `evidence`
+    // comes before the score, so the grader names what it saw before it scores,
+    // as a human grader would; `final_report` drops it, so the stored row is
+    // phase and score as before.
     let assessment_row = serde_json::json!({
-        "type": "OBJECT", "propertyOrdering": ["phase", "score"],
+        "type": "OBJECT", "propertyOrdering": ["phase", "evidence", "score"],
         "properties": {
             "phase": { "type": "STRING", "enum": IMPROVEMENT_PHASES },
+            "evidence": {
+                "type": "STRING", "nullable": true,
+                "description": "The candidate's own words, code or test run that show this phase, quoted or pointed to; null when nothing shows it."
+            },
             "score": { "type": "INTEGER", "minimum": 0, "maximum": 100, "nullable": true }
         },
-        "required": ["phase", "score"]
+        "required": ["phase", "evidence", "score"]
     });
     let follow_up = serde_json::json!({
         "type": "OBJECT", "propertyOrdering": ["index", "raised", "assessment"],
@@ -461,7 +468,7 @@ fn kept_follow_ups(entries: &serde_json::Value, judged: usize) -> Vec<(usize, se
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReportRounds {
     pub behavioral_opened: bool,
-    pub follow_ups_released: bool,
+    pub follow_up_release: super::FollowUpRelease,
     /// Derived from the retained report transcript, never editor activity.
     pub communication_evidence: super::CommunicationEvidence,
 }
@@ -474,7 +481,7 @@ impl ReportRounds {
     pub fn of(state: &super::RuntimeState) -> Self {
         Self {
             behavioral_opened: super::BehavioralRound::of(state).opened(),
-            follow_ups_released: super::coding_round_complete(state),
+            follow_up_release: state.follow_up_release(),
             communication_evidence: super::communication::report_communication_evidence(
                 state,
                 &super::report_transcript_lines(state),
@@ -505,11 +512,10 @@ pub fn validate_report_for_round(
     mode: InterviewMode,
     drawing_received: bool,
 ) -> Result<serde_json::Value, Vec<String>> {
-    let judged = if rounds.follow_ups_released {
-        problem.variant().follow_ups.len()
-    } else {
-        0
-    };
+    let judged = rounds
+        .follow_up_release
+        .released(problem.variant().follow_ups)
+        .len();
     let report = validate_report_judging(raw, problem, judged, rounds.communication_assessed())
         .and_then(|report| {
             let errors = example_drawing_judgments(&report, problem, mode, drawing_received);
@@ -900,6 +906,10 @@ fn apply_weakness_tags(report: &mut serde_json::Value) {
     for (row, tags) in rows.iter_mut().zip(derived) {
         if let Some(row) = row.as_object_mut() {
             row.insert("weaknessTags".to_string(), serde_json::Value::Array(tags));
+
+            // The grader's `evidence` note is for naming what it saw before
+            // scoring, not for the candidate's report.
+            row.remove("evidence");
         }
     }
 }
@@ -1346,10 +1356,21 @@ fn validate_framework_assessment(value: Option<&serde_json::Value>, errors: &mut
         // longer asks for it, and a report this validated once carries the tags
         // `apply_weakness_tags` wrote, which is the shape `final_report` hands
         // back here. Its contents are not checked, since that function
-        // overwrites them from the plan.
+        // overwrites them from the plan. `evidence` is the grader's own note,
+        // dropped from the stored report. A score beside evidence the grader
+        // wrote as null is one it said it cannot point to, so it goes back for
+        // repair rather than reaching the candidate.
+        let unsupported = match row.get("evidence") {
+            Some(serde_json::Value::Null) => true,
+            Some(serde_json::Value::String(text)) => text.trim().is_empty(),
+            _ => false,
+        };
+        if unsupported && row.get("score").is_some_and(|score| !score.is_null()) {
+            errors.push(format!("{path}.score: expected null when evidence is null"));
+        }
         let row = row
             .iter()
-            .filter(|(key, _)| key.as_str() != "weaknessTags")
+            .filter(|(key, _)| !matches!(key.as_str(), "weaknessTags" | "evidence"))
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect::<serde_json::Map<_, _>>();
         exact_keys(&row, &["phase", "score"], &path, errors);

@@ -149,6 +149,19 @@ fn task_prompt_recovers_custom_instructions_and_substitutes_once() {
     assert!(interpolate("}} {{title}}", &BTreeMap::from([("title", "sample")])).is_err());
 }
 
+/// A catalog variant as a task package stores it, without the fields only the
+/// catalog carries, as `task_variant` in `scripts/problem_bank/rules.py`
+/// projects it when a task is made from a catalog problem.
+fn task_variant(variant: &Value) -> Value {
+    let mut projected = variant.clone();
+    if let Some(fields) = projected.as_object_mut() {
+        fields.remove("probes");
+        fields.remove("referenceComplexity");
+        fields.remove("limitClarifications");
+    }
+    projected
+}
+
 #[test]
 fn task_bank_prompts_have_only_allowlisted_material_and_match_golden() {
     let problems: Value =
@@ -161,7 +174,8 @@ fn task_bank_prompts_have_only_allowlisted_material_and_match_golden() {
     for problem in problems.as_array().unwrap() {
         let id = problem["id"].as_str().unwrap();
         let exercise = Exercise(Arc::new(
-            TaskRecord::from_bank(problem, &judges[id], &variants[id], None).unwrap(),
+            TaskRecord::from_bank(problem, &judges[id], &task_variant(&variants[id]), None)
+                .unwrap(),
         ));
         let initial = exercise
             .task_prompt(Phase::Work, None, "", "python")
@@ -264,7 +278,9 @@ fn every_public_judge_and_starter_matches_the_instructor_preview() {
         serde_json::from_str(include_str!("../../golden/task-posed.json")).unwrap();
     for problem in problems.as_array().unwrap() {
         let id = problem["id"].as_str().unwrap();
-        let record = TaskRecord::from_bank(problem, &judges[id], &variants[id], None).unwrap();
+        let record =
+            TaskRecord::from_bank(problem, &judges[id], &task_variant(&variants[id]), None)
+                .unwrap();
         let value = json!({"judge": record.judge(), "starterCode": record.starters, "optimal": record.optimal, "pitfalls": record.pitfalls});
         let bytes = serde_json::to_vec(&value).unwrap();
         let hash: String = ring::digest::digest(&ring::digest::SHA256, &bytes)

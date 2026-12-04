@@ -1,5 +1,6 @@
 pub mod accounts;
 pub mod agent;
+mod child;
 pub mod config;
 pub mod delivery;
 pub mod dispatch;
@@ -11,6 +12,7 @@ mod protocol;
 mod quote;
 pub mod recording;
 pub mod runtime;
+pub mod second_opinion;
 pub mod tasks;
 pub mod token;
 pub mod web;

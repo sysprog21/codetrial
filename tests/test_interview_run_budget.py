@@ -887,8 +887,7 @@ class LauncherRunTests(Scratch):
     def test_a_second_signal_during_the_resource_cleaner_still_writes_the_result(self):
         started = self.root / "cleaner-started"
         cleaner = self.root / "slow-cleaner.sh"
-        cleaner.write_text(f"#!/bin/sh\ntouch {started}\nsleep 1\n")
-        cleaner.chmod(0o755)
+        support.write_executable(cleaner, f"#!/bin/sh\ntouch {started}\nsleep 1\n")
         launcher = self.start_waiting_launcher(
             extra=("--resource-cleaner", str(cleaner)),
             named_resources=[{"kind": "room", "name": "interview-test-1"}],

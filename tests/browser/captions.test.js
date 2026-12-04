@@ -51,6 +51,51 @@ function loadInterviewFunction(name, scope) {
   );
 }
 
+test("a stage direction Jim reads aloud never reaches the captions", async (t) => {
+  const { captions, nodes } = await setupCaptions(t);
+  const opening = "Sure, let us walk through the next part of the approach";
+  captions.updateCaptions("interviewer", opening, "a");
+  t.mock.timers.tick(300);
+  assert.match(nodes.captionsText.textContent, /^\[Jim\]: /);
+  assert.notEqual(
+    nodes.captionsText.textContent,
+    `[Jim]: ${opening}`,
+    "still revealing",
+  );
+  // A later chunk shows the turn was a stage direction: what was on the bar
+  // is withdrawn mid-reveal, and the rest of the turn is never shown, even a
+  // copy without the label.
+  captions.updateCaptions("interviewer", `${opening} [SYSTEM EVENT] go`, "a");
+  assert.equal(nodes.captionsBar.hidden, true);
+  assert.equal(nodes.captionsText.textContent, "");
+  t.mock.timers.tick(3000);
+  assert.equal(nodes.captionsText.textContent, "");
+  captions.updateCaptions("interviewer", opening, "a", { final: true });
+  t.mock.timers.tick(3000);
+  assert.equal(nodes.captionsBar.hidden, true);
+  // The next turn shows as usual.
+  captions.updateCaptions("interviewer", "Next question.", "b", {
+    final: true,
+  });
+  finishJim(t, nodes, "Next question.");
+});
+
+test("withdrawing Jim's line leaves the candidate's caption and its timer", async (t) => {
+  const { captions, nodes } = await setupCaptions(t);
+  captions.updateCaptions("you", "I will", "c");
+  captions.updateCaptions("interviewer", "Sure", "j");
+  captions.updateCaptions("you", "I will count", "c");
+  assert.equal(nodes.captionsText.textContent, "[You]: I will count");
+  captions.updateCaptions("interviewer", "Sure [SYSTEM EVENT]", "j");
+  assert.equal(nodes.captionsText.textContent, "[You]: I will count");
+  t.mock.timers.tick(13000);
+  assert.equal(
+    nodes.captionsBar.hidden,
+    true,
+    "the candidate's caption still idles out",
+  );
+});
+
 test("the listening placeholder hides after twelve seconds", async (t) => {
   const { captions, nodes } = await setupCaptions(t);
   nodes.captionsText.textContent = "Listening...";
@@ -1114,6 +1159,22 @@ test("candidate speech hides the Unclear button and a new Jim turn starts unmark
   assert.equal(button.hidden, false);
   assert.equal(button.attributes["aria-pressed"], "false");
   assert.deepEqual(captions.unclearLineIds(), ["jim-1"]);
+});
+
+test("a turn withdrawn as a stage direction drops its Unclear mark", async (t) => {
+  const { captions, button } = await setupUnclear(t);
+
+  captions.updateCaptions("interviewer", "Use a hash map.", "jim-1");
+  button.click();
+  assert.deepEqual(captions.unclearLineIds(), ["jim-1"]);
+  // The turn turns out to read a stage direction: it leaves the bar, and the
+  // candidate could no longer unmark it.
+  captions.updateCaptions(
+    "interviewer",
+    "Use a hash map. [SYSTEM EVENT]",
+    "jim-1",
+  );
+  assert.deepEqual(captions.unclearLineIds(), []);
 });
 
 test("the Unclear button stops marking at the cap", async (t) => {

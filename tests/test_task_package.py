@@ -29,6 +29,7 @@ from problem_bank.task_package import (  # noqa: E402
     validate_package,
     validated_rules,
 )
+from problem_bank.rules import task_variant  # noqa: E402
 from problem_bank.tasks import DEFAULTS  # noqa: E402
 from cryptography.exceptions import InvalidTag  # noqa: E402
 
@@ -385,7 +386,7 @@ class TaskPackageTests(unittest.TestCase):
                 "rules": validated_rules(None),
                 "problems": [problem],
                 "judges": {task_id: judges[task_id]},
-                "variants": {task_id: variants[task_id]},
+                "variants": {task_id: task_variant(variants[task_id])},
                 "sidecars": {},
             }
             prompt = render_prompt(source, task_id)

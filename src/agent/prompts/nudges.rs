@@ -227,8 +227,16 @@ const BEHAVIORAL_BAN: &str =
 
 pub(super) fn proactive_review_policy(state: &RuntimeState) -> String {
     let progress = coding_progress(state).map_or(String::new(), |progress| format!(" {progress}"));
+
+    // A verified pass leaves no failing part to point at, so the review is
+    // about the next step, not a bug hunt.
+    let verified = if super::progress::verified_outcome(state) == Some(true) {
+        " Every test passed on the code now on screen; do not send them looking for a failure."
+    } else {
+        ""
+    };
     format!(
-        "Flow 1: speak only for a real bug, a finished block or a missed transition, with ONE question, such as the reasoning behind a change, the complexity, or a predicted test; otherwise 'mm-hm' or nothing, and never restart them.{} Naming or ruling out an algorithm, data structure, invariant or bug location is a hint: `log_hint` with `requested` false.{progress}",
+        "Flow 1: speak only for a real bug, a finished block or a missed transition, with ONE question, such as the reasoning behind a change, the complexity, or a predicted test; for a bug, ask them to trace an input through the part that fails, never naming the line; otherwise 'mm-hm' or nothing, and never restart them.{} Naming or ruling out an algorithm, data structure, invariant or bug location is a hint: `log_hint` with `requested` false.{verified}{progress}",
         behavioral_ban(state),
     )
 }
@@ -351,6 +359,18 @@ pub fn round_skipped(mode: InterviewMode) -> String {
     format!(
         "[SYSTEM EVENT] The behavioral reserve began, but the trusted coding completion gate did not pass because Test or Optimizations evidence is absent. Do not start STAR. {} Otherwise keep the candidate focused on a testable solution, highest-value tests, and justified complexity until the session ends; missing STAR phases will be marked skipped.",
         record_unrecorded(mode)
+    )
+}
+
+/// Sent once after the interviewer said goodbye with time still on the clock
+/// of a coding-only interview, which only the platform timer or the
+/// candidate's End action ends: it takes the goodbye back and goes on as a
+/// refused `end_interview` would.
+pub fn early_close_correction(state: &RuntimeState) -> String {
+    format!(
+        "[SYSTEM EVENT] Your last turn sounded like the end of the interview, but about {} minutes remain and only the timer or the candidate ends it. Tell the candidate in one short sentence that there is still time, then continue: {}",
+        crate::agent::minutes_left(state),
+        end_interview_refusal(state)
     )
 }
 

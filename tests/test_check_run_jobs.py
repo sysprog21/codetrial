@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Contract tests for scripts/check-run-jobs.sh against a stub `gh`."""
 
+import importlib.util
 import os
 import subprocess
 import tempfile
@@ -9,6 +10,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "check-run-jobs.sh"
+SPEC = importlib.util.spec_from_file_location(
+    "support", Path(__file__).with_name("support.py")
+)
+support = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(support)
 
 # Answers the three reads the script makes from RUNS: id -> (state, job names).
 # A job list of None makes the jobs read fail; a state of None, the run read.
@@ -26,9 +32,10 @@ esac
 def scan(runs, *args, listing="ok"):
     """Run the script over RUNS, {id: (state, jobs)}; return (status, stdout)."""
     with tempfile.TemporaryDirectory() as tmp:
-        gh = Path(tmp, "gh")
-        gh.write_text(STUB)
-        gh.chmod(0o755)
+        # Written by another process: one this process held open for writing
+        # would be "Text file busy" when another thread's fork runs it, which
+        # is how this suite failed as "run API error" on a loaded gate.
+        support.write_executable(Path(tmp, "gh"), STUB)
         env = {
             **os.environ,
             "PATH": f"{tmp}{os.pathsep}{os.environ['PATH']}",

@@ -10,8 +10,8 @@ use crate::agent::RuntimeState;
 use crate::gemini::{GeminiEvent, GeminiFunctionCall};
 use crate::livekit::turn::{RuntimeActivity, TurnProbes};
 use crate::runtime::{
-    TOOL_END_INTERVIEW, TOOL_LOG_HINT, TOOL_READ_BOARD, TOOL_READ_CONVERSATION, TOOL_READ_EDITOR,
-    TOOL_RECORD_FRAMEWORK_EVIDENCE,
+    TOOL_END_INTERVIEW, TOOL_LOG_HINT, TOOL_READ_BOARD, TOOL_READ_CONSTRAINTS,
+    TOOL_READ_CONVERSATION, TOOL_READ_EDITOR, TOOL_RECORD_FRAMEWORK_EVIDENCE,
 };
 
 use super::{GeminiEventContext, RoomLink, Segment};
@@ -22,6 +22,7 @@ pub(super) fn known_tool_name(name: &str) -> &'static str {
         TOOL_READ_EDITOR,
         TOOL_READ_BOARD,
         TOOL_READ_CONVERSATION,
+        TOOL_READ_CONSTRAINTS,
         TOOL_LOG_HINT,
         TOOL_RECORD_FRAMEWORK_EVIDENCE,
         TOOL_END_INTERVIEW,

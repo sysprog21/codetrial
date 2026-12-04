@@ -709,8 +709,10 @@ fn prompt_samples() -> Value {
         ),
         "testsSetupError": test_setup_error_reaction("The runner could not start.", None),
         "logHint": log_hint_text(2),
+        "unloggedHelpNote": codetrial::agent::unlogged_help_note(3),
         "hintRung": hint_rung_text(2, 2, "Compare the current value with what you recorded."),
         "hintRungWithheld": hint_rung_withheld_text(2),
+        "hintLadderUsed": hint_ladder_used_text(4),
         "hintRungHeld": ({ let mut state = RuntimeState { candidate_led_enabled: true, hint_ladder: &["Look at the ends."; 3], ..RuntimeState::default() }; record_hint(&mut state, true); record_hint(&mut state, true) }),
         "hintRungHeldForWork": ({ let mut state = RuntimeState { candidate_led_enabled: true, hint_ladder: &["Look at the ends."; 3], ..RuntimeState::default() }; record_hint(&mut state, true); for phase in ["repeat", "example", "algorithm"] { let said = json!({"phase": phase, "source": "candidate_speech", "kind": "observed", "confidence": 90, "summary": "Said it."}); record_framework_evidence(&mut state, &said).unwrap(); } record_hint(&mut state, true) }),
         "report": report_prompt(ReportPromptInput {
@@ -730,7 +732,7 @@ fn prompt_samples() -> Value {
             practice_level: None,
             evidence: &working_report,
             behavioral_round: BehavioralRound::Opened,
-            follow_ups_released: true,
+            follow_up_release: codetrial::agent::FollowUpRelease::All,
             communication_evidence: CommunicationEvidence::Sufficient,
         }),
         "boardReport": report_prompt(ReportPromptInput {
@@ -750,7 +752,7 @@ fn prompt_samples() -> Value {
             practice_level: None,
             evidence: "",
             behavioral_round: BehavioralRound::NotConfigured,
-            follow_ups_released: false,
+            follow_up_release: codetrial::agent::FollowUpRelease::Withheld,
             communication_evidence: CommunicationEvidence::Sufficient,
         }),
         "boardReportNoBoard": report_prompt(ReportPromptInput {
@@ -770,7 +772,7 @@ fn prompt_samples() -> Value {
             practice_level: None,
             evidence: "",
             behavioral_round: BehavioralRound::NotConfigured,
-            follow_ups_released: false,
+            follow_up_release: codetrial::agent::FollowUpRelease::Withheld,
             communication_evidence: CommunicationEvidence::Sufficient,
         }),
         "reportEmpty": report_prompt(ReportPromptInput {
@@ -790,7 +792,7 @@ fn prompt_samples() -> Value {
             practice_level: None,
             evidence: "",
             behavioral_round: BehavioralRound::NeverOpened,
-            follow_ups_released: false,
+            follow_up_release: codetrial::agent::FollowUpRelease::Withheld,
             communication_evidence: CommunicationEvidence::NoSpeech,
         }),
         "reportInsufficient": report_prompt(ReportPromptInput {
@@ -810,7 +812,7 @@ fn prompt_samples() -> Value {
             practice_level: None,
             evidence: "",
             behavioral_round: BehavioralRound::NeverOpened,
-            follow_ups_released: false,
+            follow_up_release: codetrial::agent::FollowUpRelease::Withheld,
             communication_evidence: CommunicationEvidence::Insufficient,
         }),
         "reportHalfElapsed": report_prompt(ReportPromptInput {
@@ -830,7 +832,7 @@ fn prompt_samples() -> Value {
             practice_level: None,
             evidence: "",
             behavioral_round: BehavioralRound::NotConfigured,
-            follow_ups_released: false,
+            follow_up_release: codetrial::agent::FollowUpRelease::Withheld,
             communication_evidence: CommunicationEvidence::NoSpeech,
         }),
 
@@ -870,7 +872,7 @@ fn prompt_samples() -> Value {
             practice_level: None,
             evidence: "",
             behavioral_round: BehavioralRound::Opened,
-            follow_ups_released: false,
+            follow_up_release: codetrial::agent::FollowUpRelease::Withheld,
             communication_evidence: CommunicationEvidence::Sufficient,
         }),
         "reportMultiline": report_prompt(ReportPromptInput {
@@ -890,10 +892,18 @@ fn prompt_samples() -> Value {
             practice_level: None,
             evidence: "",
             behavioral_round: BehavioralRound::Opened,
-            follow_ups_released: false,
+            follow_up_release: codetrial::agent::FollowUpRelease::Withheld,
             communication_evidence: CommunicationEvidence::Sufficient,
         }),
     });
+    prompts["openQuestionNote"] = json!(codetrial::agent::open_question_note(3));
+    prompts["earlyCloseCorrection"] =
+        json!(codetrial::agent::early_close_correction(&RuntimeState {
+            interview_loop: InterviewLoop::CodingOnly,
+            coding_minutes: 45,
+            behavioral_minutes: 0,
+            ..RuntimeState::default()
+        }));
 
     // Outside the literal because more keys there pass the json! macro's
     // recursion limit. The map is sorted, so where a key is added changes
@@ -1169,8 +1179,13 @@ fn past_the_coding_gate(state: &mut RuntimeState) {
 fn record_coding_gate_evidence(state: &mut RuntimeState) {
     receive_test_run(state);
     for phase in ["test", "optimizations"] {
-        record_framework_evidence(state, &json!({"phase": phase, "source": observed_source(phase), "kind": "observed", "confidence": 90, "summary": format!("candidate completed {phase}")})).unwrap();
+        record_observed(state, phase);
     }
+}
+
+/// Observed evidence for `phase` from its usual source.
+fn record_observed(state: &mut RuntimeState, phase: &str) {
+    record_framework_evidence(state, &json!({"phase": phase, "source": observed_source(phase), "kind": "observed", "confidence": 90, "summary": format!("candidate completed {phase}")})).unwrap();
 }
 
 /// Reports a test run of the code `state` holds, as the page submits it.
@@ -1278,7 +1293,7 @@ fn evaluation_reaction(case: &Value, state: &mut RuntimeState) -> String {
                 practice_level: None,
                 evidence: "",
                 behavioral_round: BehavioralRound::of(state),
-                follow_ups_released: false,
+                follow_up_release: codetrial::agent::FollowUpRelease::Withheld,
                 communication_evidence,
             }))
         }
@@ -1432,6 +1447,12 @@ mod prompts;
 
 #[path = "agent/framework.rs"]
 mod framework;
+
+#[path = "agent/follow_ups.rs"]
+mod follow_ups;
+
+#[path = "agent/pushback.rs"]
+mod pushback;
 
 #[path = "agent/wire.rs"]
 mod wire;

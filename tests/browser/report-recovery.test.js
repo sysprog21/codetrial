@@ -515,6 +515,8 @@ test("terminal room disconnect finalizes recovery before clearing the room", asy
   const mediaCleanup = [];
   page.scope.stopPreflight = (media, options) =>
     mediaCleanup.push([media, options]);
+  let dropped = 0;
+  page.scope.dropPendingPublishes = () => (dropped += 1);
   const disconnect = new Function(
     "scope",
     `with(scope) { return () => { ${body} }; }`,
@@ -527,6 +529,7 @@ test("terminal room disconnect finalizes recovery before clearing the room", asy
   ]);
   assert.equal(page.scope.state.room, null);
   assert.equal(page.scope.state.connected, false);
+  assert.equal(dropped, 1, "the disconnect drops the dead room's outage queue");
   assert.equal(page.scope.state.phase, "report");
   assert.equal(saveCount(page), 2);
   page.advance(500_000);

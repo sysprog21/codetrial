@@ -113,6 +113,11 @@
         "phases": {
           "items": {
             "properties": {
+              "evidence": {
+                "description": "The candidate's own words, code or test run that show this phase, quoted or pointed to; null when nothing shows it.",
+                "nullable": true,
+                "type": "STRING"
+              },
               "phase": {
                 "enum": [
                   "Repeat",
@@ -137,10 +142,12 @@
             },
             "propertyOrdering": [
               "phase",
+              "evidence",
               "score"
             ],
             "required": [
               "phase",
+              "evidence",
               "score"
             ],
             "type": "OBJECT"

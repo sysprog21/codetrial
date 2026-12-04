@@ -23,8 +23,8 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite::protocol::
 use crate::agent::InterviewMode;
 use crate::percent_encode_component;
 use crate::runtime::{
-    RuntimeBootstrap, TOOL_END_INTERVIEW, TOOL_LOG_HINT, TOOL_READ_BOARD, TOOL_READ_CONVERSATION,
-    TOOL_READ_EDITOR, TOOL_RECORD_FRAMEWORK_EVIDENCE,
+    RuntimeBootstrap, TOOL_END_INTERVIEW, TOOL_LOG_HINT, TOOL_READ_BOARD, TOOL_READ_CONSTRAINTS,
+    TOOL_READ_CONVERSATION, TOOL_READ_EDITOR, TOOL_RECORD_FRAMEWORK_EVIDENCE,
 };
 
 mod credentials;
@@ -1002,12 +1002,11 @@ fn redact_api_keys(text: &str, api_keys: &[String]) -> String {
         .fold(text.to_string(), |text, key| redact_api_key(&text, key))
 }
 
-/// The tools the live interviewer is offered, public so the behaviour check in
+/// The tools the live interviewer is offered; public so the behaviour check in
 /// `tests/interview_behavior.rs` offers a text model exactly the same ones.
 ///
-/// A coding-only session is not offered `end_interview` at all: only the
-/// timer or the candidate ends it, and a tool the platform always refuses
-/// only invites a goodbye before the refusal arrives.
+/// A coding-only session gets no `end_interview`: only the timer or the
+/// candidate ends it, and a tool always refused invites an early goodbye.
 ///
 /// The reading tool and the evidence sources follow the mode, and they follow
 /// it here rather than being offered together and refused later. A model that
@@ -1086,6 +1085,7 @@ pub fn live_tool_declarations(
                 "required": ["requested"]
             }
         }),
+        json!({ "name": TOOL_READ_CONSTRAINTS, "description": crate::protocol::READ_CONSTRAINTS_USE }),
     ];
 
     // Only where the platform cannot record every step itself; see

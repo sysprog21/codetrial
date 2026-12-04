@@ -182,7 +182,7 @@ pub const PROBLEM_RUBRICS: &[Problem] = &[
         difficulty: "Medium",
         summary: "Given an integer from 1 to 3999, return its Roman numeral representation.",
         optimal: "Greedily append symbols from largest to smallest, including subtractive entries like CM, XC, and IV in the table. O(1) time for the bounded range and O(1) extra space outside the output.",
-        pitfalls: "Omitting subtractive forms; generating repeated symbols like IIII or DCCCC; processing digits without place value; mishandling the upper bound near 3999.",
+        pitfalls: "Omitting subtractive forms; generating repeated symbols like IIII or DCCCC; processing digits without place value; mishandling values at the top of the allowed range.",
     },
     Problem {
         id: "length-of-last-word",
@@ -1351,7 +1351,7 @@ pub const PROBLEM_RUBRICS: &[Problem] = &[
         source: Some("427. Construct Quad Tree"),
         difficulty: "Medium",
         summary: "Given an n by n binary grid, build a quad tree whose leaves represent uniform square regions.",
-        optimal: "Use recursive divide and conquer. For each square, scan until a different value is found; if all cells match, return a leaf. Otherwise split into four equal quadrants in top-left, top-right, bottom-left, bottom-right order. With n <= 64, direct uniform scans are simple and fast enough.",
+        optimal: "Use recursive divide and conquer. For each square, scan until a different value is found; if all cells match, return a leaf. Otherwise split into four equal quadrants in top-left, top-right, bottom-left, bottom-right order. At the given grid sizes, direct uniform scans are simple and fast enough.",
         pitfalls: "Returning a leaf for only 1x1 cells; using the wrong child order; forgetting that internal node values are ignored; storing integers where the language starter expects booleans or vice versa; assuming non-power-of-two sizes.",
     },
     Problem {

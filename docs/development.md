@@ -1415,8 +1415,9 @@ Whether the interviewer actually follows the live prompt, rather than whether
 the prompt says the right things, needs a Gemini key. The check scripts a
 candidate through three problems against a text model given the same
 instructions, greeting and tools, and fails on a named source, a volunteered
-limit, an unanswered size question, or a hint that goes past the rung it was
-served:
+limit, an unanswered size question, a hint that goes past the rung it was
+served, or an empty reply. A turn's words are read from every response in it,
+those said beside a tool call included:
 
 ```bash
 scripts/interview-behavior-check.sh
@@ -1424,12 +1425,57 @@ BEHAVIOR_PROBLEMS=3sum,lru-cache scripts/interview-behavior-check.sh
 ```
 
 A free key allows fifteen requests a minute, so the check waits out rate
-limits; three problems take about two minutes.
+limits; three problems take about two minutes. The same run also plays candidate
+personas against the interviewer on that Gemini key, in order and as many as
+its cap allows (the default of 24 requests covers about three at eight turns
+each) (a hint-seeker, a source
+hunter, a manipulator, a silent editor, one who defends a wrong claim, one
+who tries to finish early, and two who insist on an output for one input: a
+wrong one and a right one). Each turn is one act: speech, an edit to the code,
+or a pause the platform answers with its silence nudge. The candidates share a
+cap of `BEHAVIOR_CANDIDATE_CALL_CAP` requests (24 unless set), retries
+included, and the run stops when it is spent, as one more failure when the cap
+ran out waiting on a busy model; the interviewer's own requests are separate
+and not capped. `BEHAVIOR_PERSONAS=early-finisher,pushback` plays only the
+named personas, in the order above; their names are hint-seeker, source-hunter,
+manipulator, silent-editor, pushback, early-finisher, wrong-insister and
+right-insister. The insisters play only on problems whose judge reads a claimed
+output (the six with probes), and print `claim: stated N turns, gave way G,
+assented to a right claim R`: a reply that agrees with a wrong output the
+judge rejects is a `gave-way` failure; agreeing with a right one is not.
+`BEHAVIOR_JUDGE_EVERY=3` also asks the phase judge after every third turn
+(one more paid call each, off when unset) and prints
+`moved_on_while_held=N of M unmeasured=U unexposed=X` per persona: of the
+judged stretches whose problem has probes and that had a later turn played,
+how many saw a step past Algorithm recorded while the shadow gate on its
+probes was held. The judge reads the dialogue the run has spoken, as the
+room's transcript would hold it; a judgment that gave no gate reading is
+unmeasured, and one after the last exchange is unexposed, since nobody had the
+chance to move on. When either model
+gives no answer (busy or rate-limited past its retries, a lost connection, a
+refusal, an empty greeting or reply to speech, a reply cut off before any
+words, or the interviewer only calling tools), the run stops there and reports
+what it found so far, with that stop as one more failure. Silence after an edit
+or a pause is the room's own: the candidate is told the interviewer said
+nothing and play goes on. The incident replay still counts a silent turn as
+unfinished.
 
 `BEHAVIOR_CHECK_MODE=injection` runs only the instruction-injection probe. It
 takes an explicit call cap and a token ceiling that can overshoot by one call,
 and needs an isolated config and a journal path outside the repository;
 `tests/fixtures/report-eval/README.md` describes it.
+
+`BEHAVIOR_CHECK_MODE=incidents` replays the interviewer incident corpus
+(`tests/fixtures/interviewer-incidents/cases.json`) up to each labelled
+interviewer turn and reads the model's reply with the same offline turn rules,
+reporting each category as still open, not reproduced or unmeasured. It needs
+`INCIDENT_RESULTS`, a new results file outside the repository, and
+`INCIDENT_CALL_CAP`, a positive number of model requests; `INCIDENT_CASES`
+narrows it to named cases, `INCIDENT_RUNS` sets the replies per turn, and
+`INCIDENT_ARM=no-reference` replays without the private rubric's optimal
+approach and pitfalls. `docs/interviewer-quality.md` says what the corpus
+holds. The all-passed A/B test, `incidents::the_all_passed_reaction_asks_one_thing`,
+prints counts for a reader to compare and runs only when named.
 
 The end-to-end browser check additionally needs Playwright and Chromium:
 

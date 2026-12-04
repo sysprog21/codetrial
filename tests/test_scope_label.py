@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Contract tests for scripts/scope-label.py against a stub `gh`."""
 
+import importlib.util
 import json
 import os
 import subprocess
@@ -8,6 +9,12 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+SUPPORT = importlib.util.spec_from_file_location(
+    "support", Path(__file__).with_name("support.py")
+)
+support = importlib.util.module_from_spec(SUPPORT)
+SUPPORT.loader.exec_module(support)
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "scope-label.py"
@@ -69,8 +76,7 @@ def sweep(
     back to back; (exit code, stdout, stderr, writes)."""
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
-        (tmp / "gh").write_text(STUB)
-        (tmp / "gh").chmod(0o755)
+        support.write_executable(tmp / "gh", STUB)
         chunks = [prs[i : i + per_page] for i in range(0, len(prs), per_page)] or [[]]
         text = ""
         for i, chunk in enumerate(chunks):

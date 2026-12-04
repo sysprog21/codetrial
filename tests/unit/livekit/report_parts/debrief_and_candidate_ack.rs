@@ -58,6 +58,18 @@ fn the_debrief_places_each_follow_up_judgment_beside_its_follow_up() {
         assert!(entry["assessment"].is_null(), "{entry}");
     }
 
+    // An early pass handed over the first alone, so only it is judged.
+    let first_only = RuntimeState {
+        early_follow_up: true,
+        ..RuntimeState::default()
+    };
+    let mut report = judged();
+    report["followUps"][1]["raised"] = serde_json::json!(true);
+    stamp_report_debrief(&mut report, &boot, &first_only);
+    assert_eq!(report["debrief"]["followUps"][0]["raised"], true);
+    assert_eq!(report["debrief"]["followUps"][1]["raised"], false);
+    assert_eq!(report["debrief"]["followUps"][2]["raised"], false);
+
     // A transcript cut at its opening cannot show a follow-up went unasked.
     let mut cut = released.clone();
     cut.transcript = vec![format!(

@@ -306,7 +306,7 @@ fn run_web(options: CliOptions) -> Result<(), String> {
     } else {
         None
     };
-    let values = load_values(&options)?;
+    let (values, config_path) = load_values(&options)?;
 
     let prepared = prepare(&values, &options)?;
     let max_concurrent = prepared.max_concurrent;
@@ -348,7 +348,10 @@ fn run_web(options: CliOptions) -> Result<(), String> {
     // at nothing else.
     clear_web_error_log(&options);
 
-    let agent_config = local_agent_config(values)?;
+    let mut agent_config = local_agent_config(values)?;
+    if let Some(agent) = &mut agent_config {
+        agent.config_path = Some(config_path);
+    }
 
     serve(
         listener,
@@ -612,7 +615,7 @@ fn select_provider(config: AgentConfig, room_name: &str) -> Result<AgentConfig, 
 }
 
 fn load_agent_config(options: &CliOptions) -> Result<AgentConfig, String> {
-    let values = load_values(options)?;
+    let (values, config_path) = load_values(options)?;
     let production = is_production(&values);
     let provider_order = value_or(&values, codetrial::config::PROVIDER_ORDER_KEY, "");
 
@@ -624,6 +627,7 @@ fn load_agent_config(options: &CliOptions) -> Result<AgentConfig, String> {
     }
     let mut config =
         codetrial::config::load_from_pairs(values).map_err(|error| error.to_string())?;
+    config.config_path = Some(config_path);
     extend_pool(
         &mut config.pool,
         production,

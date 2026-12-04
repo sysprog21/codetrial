@@ -511,7 +511,7 @@ def posed(problem: dict, judge: dict, variant: dict) -> tuple[dict, dict]:
 
 def checked_text(problem_id: str, variant: object) -> dict:
     """The variant's prose, each field held to its size and to spoken text."""
-    optional = {"entry", "className", "parameters", "terms"}
+    optional = {"entry", "className", "parameters", "terms", *CATALOG_ONLY_KEYS}
     if (
         not isinstance(variant, dict)
         or not VARIANT_KEYS <= set(variant) <= VARIANT_KEYS | optional
@@ -538,6 +538,203 @@ def checked_text(problem_id: str, variant: object) -> dict:
         "follow_ups": text_list(problem_id, "followUps", variant["followUps"], 2, 3),
         "hints": text_list(problem_id, "hints", variant["hints"], 3, 3),
     }
+
+
+# Variant fields only the catalog carries: the interviewer's private probes,
+# the reference complexity and which clarifications state an input limit. A
+# task package has its own schema, so a task made from a catalog problem leaves
+# them behind (`task_variant`).
+CATALOG_ONLY_KEYS = ("probes", "referenceComplexity", "limitClarifications")
+
+# The forms a reference complexity may take, over one or two declared
+# variables. A closed set, so a candidate's stated complexity can be compared
+# with it mechanically rather than read as prose.
+COMPLEXITY_FORMS = (
+    r"O\(1\)",
+    r"O\(log [a-z]\)",
+    r"O\([a-z]\)",
+    r"O\([a-z] log [a-z]\)",
+    r"O\([a-z]\^2\)",
+    r"O\([a-z] \+ [a-z]\)",
+    r"O\([a-z] \* [a-z]\)",
+    r"O\(2\^[a-z]\)",
+)
+
+
+def task_variant(variant: dict) -> dict:
+    """A catalog variant as a task package stores it: without the fields only
+    the catalog carries."""
+    return {
+        key: value for key, value in variant.items() if key not in CATALOG_ONLY_KEYS
+    }
+
+
+def shaped(problem_id: str, where: str, value: object, keys: set) -> dict:
+    """`value` as an object with exactly `keys`."""
+    if not isinstance(value, dict) or set(value) != keys:
+        raise RuntimeError(f"{problem_id}: {where} has exactly {sorted(keys)}")
+    return value
+
+
+def check_probes(problem_id: str, variant: dict) -> None:
+    """The points a candidate has to state before the approach counts.
+
+    Optional: 2 to 4 probes, each a short lowercase id and a criterion in
+    spoken text. The phase judge reads them; the candidate and the live
+    interviewer never do.
+    """
+    if "probes" not in variant:
+        return
+    probes = variant["probes"]
+    for at, probe in enumerate(sized(problem_id, "probes", probes, 2, 4)):
+        shaped(problem_id, f"probes[{at}]", probe, {"id", "criterion"})
+        if not isinstance(probe["id"], str) or not re.fullmatch(
+            r"[a-z][a-z0-9-]{0,31}", probe["id"]
+        ):
+            raise RuntimeError(
+                f"{problem_id}: probe id {probe['id']!r} is not a short id"
+            )
+        spoken_text(problem_id, f"probes[{at}].criterion", probe["criterion"])
+    if twice := repeated([probe["id"] for probe in probes]):
+        raise RuntimeError(f"{problem_id}: probe id {twice} is repeated")
+
+
+def check_limit_clarifications(problem_id: str, variant: dict) -> None:
+    """Which clarifications state an input limit, by position, in order.
+
+    Optional. The live interviewer answers those through `read_constraints`
+    rather than holding them, since a limit held in its prompt was cited
+    unasked; every other clarification stays in the prompt.
+    """
+    if "limitClarifications" not in variant:
+        return
+    limits = variant["limitClarifications"]
+    count = len(variant["clarifications"])
+    if (
+        not isinstance(limits, list)
+        or not limits
+        or any(type(at) is not int or not 0 <= at < count for at in limits)
+        or limits != sorted(set(limits))
+    ):
+        raise RuntimeError(
+            f"{problem_id}: limitClarifications lists clarification positions, "
+            "each once, in order"
+        )
+
+
+def check_complexity(problem_id: str, variant: dict) -> None:
+    """The reference solution's time and space, in a closed set of forms.
+
+    Optional. Every variable a form uses is declared in `variables`, with the
+    quantity it measures, and every declared variable is used; `O(1)` for both
+    declares none.
+    """
+    if "referenceComplexity" not in variant:
+        return
+    complexity = variant["referenceComplexity"]
+    shaped(
+        problem_id, "referenceComplexity", complexity, {"time", "space", "variables"}
+    )
+    declared = complexity["variables"]
+    if not isinstance(declared, dict):
+        raise RuntimeError(f"{problem_id}: referenceComplexity declares its variables")
+    for name, meaning in declared.items():
+        if not re.fullmatch(r"[a-z]", name):
+            raise RuntimeError(
+                f"{problem_id}: complexity variable {name!r} is one lowercase letter"
+            )
+        spoken_text(problem_id, f"referenceComplexity.variables.{name}", meaning)
+    used = set()
+    for side in ("time", "space"):
+        form = complexity[side]
+        if not isinstance(form, str) or not any(
+            re.fullmatch(pattern, form) for pattern in COMPLEXITY_FORMS
+        ):
+            raise RuntimeError(
+                f"{problem_id}: {side} {form!r} is not a complexity form"
+            )
+        # A sum or product of one variable with itself is `O(v)` or `O(v^2)`
+        # spelled another way, which a closed set exists to rule out.
+        if re.fullmatch(r"O\(([a-z]) [+*] \1\)", form):
+            raise RuntimeError(
+                f"{problem_id}: {side} {form!r} is not a complexity form"
+            )
+        # The letters of a form are its variables; "log" is a word.
+        letters = set(re.findall(r"(?<![a-z])[a-z](?![a-z])", form))
+        if undeclared := letters - declared.keys():
+            raise RuntimeError(
+                f"{problem_id}: {side} uses undeclared {sorted(undeclared)}"
+            )
+        used |= letters
+    if unused := declared.keys() - used:
+        raise RuntimeError(
+            f"{problem_id}: complexity variable {sorted(unused)} is never used"
+        )
+
+
+def check_private_names(problem_id: str, judge: dict, variant: dict) -> None:
+    """Probe criteria and complexity variables use no published identifier.
+
+    The rest of the variant's prose is renamed on the way out; these are not,
+    so `searchMatrix` in a criterion would reach the interviewer as written.
+    """
+    published = [
+        judge[key] for key in ("entry", "className") if isinstance(judge.get(key), str)
+    ]
+    # The starter words the variant renames are published names as well.
+    terms = variant.get("terms")
+    if isinstance(terms, dict):
+        published += [name for name in terms if isinstance(name, str)]
+    private = [
+        *(probe["criterion"] for probe in variant.get("probes") or []),
+        *(variant.get("referenceComplexity") or {}).get("variables", {}).values(),
+    ]
+    for name in published:
+        if any(re.search(rf"\b{re.escape(name)}\b", text) for text in private):
+            raise RuntimeError(f"{problem_id}: private prose names {name}")
+
+
+# Openers that start a second question after the first one closed, whether or
+# not the author ended it with a question mark: "...? What about one coin."
+SECOND_QUESTION = re.compile(
+    r"\?\s+(?:what about|how about|what if|why|when would|how would|which"
+    r"|does|do|is|are|can|could|would|should)\b",
+    re.IGNORECASE,
+)
+
+
+# A second ask joined into the same question: ", and which ...?", ", or how
+# ...?". The second clause opens on a question word of its own, so it asks
+# again rather than adding to the first.
+JOINED_ASK = re.compile(
+    r",\s+(?:and|or)\s+(?:what|which|how|why|when|where|who|whose|does|do|did"
+    r"|is|are|can|could|would|should|will|has|have)\b",
+    re.IGNORECASE,
+)
+
+
+def check_one_question(problem_id: str, variant: dict) -> None:
+    """Each hint and follow-up, said as one interviewer turn, asks one question.
+
+    At most one question mark outside quotes, no second question opened after
+    it, and no second ask joined into it by a comma and a question word: two
+    questions in one turn is what candidates heard as a barrage, and they
+    answered only the first. A catalog rule only: a task package
+    already handed out keeps the lines it was built with.
+    """
+    for where in ("hints", "followUps"):
+        for at, line in enumerate(variant[where]):
+            # Quoted text is a literal; an apostrophe inside a word is not a
+            # quote ("don't").
+            unquoted = re.sub(r'"[^"]*"', '""', line)
+            unquoted = re.sub("\u201c[^\u201d]*\u201d", '""', unquoted)
+            unquoted = re.sub(r"(?<![A-Za-z])'[^']*'(?![A-Za-z])", "''", unquoted)
+            if (
+                unquoted.count("?") > 1
+                or SECOND_QUESTION.search(unquoted)
+                or JOINED_ASK.search(unquoted)
+            ):
+                raise RuntimeError(f"{problem_id}: {where}[{at}] must ask one question")
 
 
 def check_new_names(problem: dict, judge: dict, variant: dict) -> None:
@@ -604,6 +801,18 @@ def spoken_prose(text: dict, variant: dict) -> list[tuple[str, str]]:
             (f"clarifications[{at}].{part}", item[part])
             for at, item in enumerate(variant["clarifications"])
             for part in ("question", "answer")
+        ],
+        # Private: only the phase judge reads them, held to the same rules so
+        # no source title or published example reaches a model either.
+        *[
+            (f"probes[{at}].criterion", probe["criterion"])
+            for at, probe in enumerate(variant.get("probes", []))
+        ],
+        *[
+            (f"referenceComplexity.variables.{name}", meaning)
+            for name, meaning in variant.get("referenceComplexity", {})
+            .get("variables", {})
+            .items()
         ],
     ]
 
@@ -801,6 +1010,10 @@ def validated_variant(problem: dict, judge: dict, variant: object) -> dict:
     judge_options(judge)
     problem_id = problem["id"]
     text = checked_text(problem_id, variant)
+    check_probes(problem_id, variant)
+    check_limit_clarifications(problem_id, variant)
+    check_complexity(problem_id, variant)
+    check_private_names(problem_id, judge, variant)
     check_new_names(problem, judge, variant)
     shipped, graded = posed(problem, judge, variant)
     check_labels(problem_id, {**judge, "cases": graded["cases"]})
@@ -847,6 +1060,8 @@ def validated_variants(problems: list[dict], judges: dict, variants: object) -> 
             **validated_variant(problem, judge, variant),
             "variant": variant,
         }
+        # After the shape checks, so a malformed variant gets their message.
+        check_one_question(problem["id"], variant)
     check_page_names([variant["title"] for variant in variants.values()], ids)
     return validated
 
