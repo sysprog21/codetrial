@@ -113,6 +113,10 @@ pub fn recording_summary(
 /// A delivery that ran out of attempts is due the retention window after its
 /// last failure, which is how long an operator has to retry it: it has no
 /// `expires_at`, and its Drive file, recipient and replay would otherwise stay.
+/// A failed row holding a Drive file is due the same way whatever its error,
+/// because the kill switch replaces `drive_failed` with `kill_switch` and the
+/// file its upload left is still there; keeping `drive_failed` instead would
+/// break the switch's rule that every row it fails says why it did.
 /// A deletion of it that fails moves it to `cleanup_failed` and replaces the
 /// error that made it due, so that state is due on its own while it has no
 /// `expires_at`.
@@ -131,7 +135,8 @@ pub fn due_for_deletion(accounts: &Accounts, now: i64) -> rusqlite::Result<Vec<R
           AND (egress_id IS NULL OR stopped_at IS NOT NULL)
           AND ((expires_at IS NOT NULL AND expires_at <= ?1)
                OR error = ?2
-               OR (state = 'failed' AND error = ?3 AND expires_at IS NULL
+               OR (state = 'failed' AND expires_at IS NULL
+                   AND (error = ?3 OR drive_file_id IS NOT NULL)
                    AND updated_at <= ?1 - ?4)
                OR (state = 'cleanup_failed' AND expires_at IS NULL)
                OR interview_id IN (

@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use codetrial::recording::{BoxFuture, Recorder, RecordingProvider, StartEgress};
 
+use crate::cleanup_script::CleanupScript;
 use crate::failure::{FakeDelivery, transferring};
 use crate::lifecycle::{FakeProvider, harness, start, state_of};
 
@@ -238,6 +239,102 @@ async fn an_exhausted_delivery_whose_deletion_failed_is_due_again() {
         1,
         "a partial deletion resumes on the next pass"
     );
+}
+
+/// A delivery the kill switch fails after its upload is due a retention window
+/// later.
+///
+/// The share failed, so the row was `transferring` with `drive_failed` and a
+/// Drive file. The switch replaces that error with `kill_switch`, and a clause
+/// keyed on `drive_failed` stopped matching the row, so its Drive file,
+/// recipient and replay stayed for good.
+#[tokio::test]
+async fn a_delivery_killed_after_its_upload_is_due_a_retention_window_later() {
+    let (_scratch, accounts, _provider, clock, mut recorder) = harness("killed-after-upload");
+    let recording = transferring(&accounts, &recorder).await;
+    enqueue_delivery(&accounts, &recording.id, clock.now()).unwrap();
+    let delivery = FakeDelivery::default();
+    *delivery.refuse_share.lock().unwrap() = true;
+    run_delivery_queue(&accounts, &recorder, &delivery).await;
+    let uploaded = recording_by_id(&accounts, &recording.id).unwrap().unwrap();
+    assert_eq!(uploaded.state, RecordingState::Transferring);
+    assert_eq!(uploaded.error.as_deref(), Some(Failure::Drive.as_str()));
+
+    recorder.config.kill_switch = true;
+    assert_eq!(sweep_recordings(&accounts, &recorder).await.failed, 1);
+    let killed = recording_by_id(&accounts, &recording.id).unwrap().unwrap();
+    assert_eq!(killed.state, RecordingState::Failed);
+    assert_eq!(killed.error.as_deref(), Some(Failure::KillSwitch.as_str()));
+
+    let killed_at = clock.now();
+    assert!(
+        due_for_deletion(&accounts, killed_at + RETENTION_SECONDS - 1)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        due_for_deletion(&accounts, killed_at + RETENTION_SECONDS)
+            .unwrap()
+            .len(),
+        1,
+        "the Drive file the upload left is deleted once the window has passed"
+    );
+}
+
+/// The operator's cleanup listing names the rows the sweeper would take.
+///
+/// The script restates the sweeper's rule in SQL, and a copy that missed the
+/// failed delivery holding a Drive file told an operator nothing was due while
+/// the sweeper was about to delete that file.
+#[tokio::test]
+async fn the_cleanup_script_lists_what_the_sweeper_takes() {
+    let Some(script) = CleanupScript::find() else {
+        return;
+    };
+    let (scratch, accounts, _provider, clock, mut recorder) = harness("cleanup-script-rule");
+    let recording = transferring(&accounts, &recorder).await;
+    enqueue_delivery(&accounts, &recording.id, clock.now()).unwrap();
+    let delivery = FakeDelivery::default();
+    *delivery.refuse_share.lock().unwrap() = true;
+    run_delivery_queue(&accounts, &recorder, &delivery).await;
+    recorder.config.kill_switch = true;
+    assert_eq!(sweep_recordings(&accounts, &recorder).await.failed, 1);
+
+    let listed = |now: i64| {
+        let out = script.run(scratch.path(), &["--now", &now.to_string()]);
+        assert!(out.status.success(), "{out:?}");
+        let due: Vec<String> = due_for_deletion(&accounts, now)
+            .unwrap()
+            .into_iter()
+            .map(|row| row.id)
+            .collect();
+        (String::from_utf8_lossy(&out.stdout).trim().to_string(), due)
+    };
+    let killed_at = clock.now();
+    let (early, due) = listed(killed_at + RETENTION_SECONDS - 1);
+    assert_eq!(
+        (early.as_str(), due.len()),
+        ("nothing is due for deletion", 0)
+    );
+    let (late, due) = listed(killed_at + RETENTION_SECONDS);
+    assert_eq!(due, [recording.id.as_str()]);
+    assert_eq!(
+        late, recording.id,
+        "the killed delivery's Drive file is due"
+    );
+
+    // A deletion that failed halfway is due on its own, with no deadline.
+    scratch
+        .open()
+        .execute(
+            "UPDATE recordings SET state = 'cleanup_failed', error = 'cleanup_failed'
+             WHERE id = ?1",
+            [&recording.id],
+        )
+        .unwrap();
+    let (resumed, due) = listed(killed_at);
+    assert_eq!(due, [recording.id.as_str()]);
+    assert_eq!(resumed, recording.id, "a partial deletion resumes");
 }
 
 /// A job adopted for a row that was deleted in the meantime is stopped.

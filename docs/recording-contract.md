@@ -1274,7 +1274,9 @@ The one failure that can leave a Drive file, `drive_failed`, is the exception:
 its row is due the retention window after its last failure, which is also how
 long an operator has to retry the delivery before the deletion pass takes the
 file, the address and the replay. A retry that fails again starts the window
-over.
+over. A failed row that holds a `drive_file_id` is due the same way whatever its
+error, because the kill switch replaces `drive_failed` on a delivery whose
+upload already left a file.
 
 `cleanup_failed` is an alert, not a state anything retries silently. It is also
 picked up by the next retention pass, so an outage that ends means the deletion
