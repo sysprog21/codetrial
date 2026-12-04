@@ -176,5 +176,17 @@ fn the_second_opinion_settings_are_kept_for_the_runner() {
         Some("pinned-model")
     );
     assert_eq!(config.second_opinion.len(), 2);
+    let codex = load_from_pairs(base().into_iter().chain([
+        ("CODETRIAL_SECOND_OPINION", "codex"),
+        ("CODETRIAL_CODEX_HOME", "/private/grade-login"),
+    ]))
+    .unwrap();
+    assert_eq!(
+        codex
+            .second_opinion
+            .get("CODETRIAL_CODEX_HOME")
+            .map(String::as_str),
+        Some("/private/grade-login")
+    );
     assert!(load_from_pairs(base()).unwrap().second_opinion.is_empty());
 }

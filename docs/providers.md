@@ -121,29 +121,54 @@ one dash to split on.
 
 ## Optional second-opinion tools
 
-The `claude` command-line tool can give a second opinion on a judgment the
-interviewer's own model makes, such as whether a candidate's complexity claim
-holds. Gemini stays the default and the only model the live voice turn uses;
-every behavior works, and the gate passes, without it. Its one caller so far
-is the help grade (`src/livekit/help_grade.rs`): when the runner is on, each
-grade goes to it first, with the grader's instruction and the graded turn, and
-only a grade the runner fails to give, or gives in no readable form, goes to
-the report model. The process
-builds one runner from the first configuration that asks for it and says once,
-in one line, whether it is on or why it is unavailable.
+A learner running CodeTrial locally can choose Claude or Codex for a second
+opinion. Both are off by default. The help grader sends the selected tool the
+grader's instructions, one interviewer turn, the candidate's reply, the
+exercise title and its private approach. Claude sends this excerpt to
+Anthropic under the learner's Claude account. Codex sends it to OpenAI under
+the learner's ChatGPT account. A successful grade uses the selected account's
+allowance. A refusal, failure or unreadable grade falls back to the Gemini
+report model. Gemini still provides the live voice turn.
 
-CodeTrial holds an API key for no model but Gemini, which has a free tier, so
-the tool runs on the learner's own `claude` login, for a learner running
-CodeTrial locally: Anthropic's terms do not allow one person's subscription to
-carry other people's requests, so a hosted deployment must leave it off. It is
-off unless `CODETRIAL_SECOND_OPINION=claude`, and it also needs
-`CODETRIAL_SECOND_OPINION_MODEL`, a pinned model name, a `claude` login on the
-server's account (`.credentials.json` in `CLAUDE_CONFIG_DIR` when set, else in
-`~/.claude`; run `claude` once to sign in), `bwrap` (bubblewrap) on the
-search path, and a `claude` at version 2.1.299 or later, read inside the boundary on the
-first call, within that call's own time limit, and read again after a check
-that failed to finish; a binary replaced since a version was read runs no
-call until the server restarts. A replacement in the instant between that
+The server builds one runner from the first configuration that asks for it
+and logs whether it is available. Both tools require a pinned model in
+`CODETRIAL_SECOND_OPINION_MODEL` and Linux bubblewrap (`bwrap`) on the search
+path. Use these tools only for your own local interviews. Anthropic's
+subscription terms rule out using one person's login for other learners.
+
+### Automatic selection
+
+Set `CODETRIAL_SECOND_OPINION=auto` to check the server's `PATH` for
+`claude`, `codex`, and `agy` on the first help grade. An unset setting,
+an empty value, or `off` disables discovery. An explicit provider checks
+only that provider.
+
+Auto logs a result for each CLI. Claude and Codex qualify when the executable,
+bubblewrap, pinned model setting, provider-specific configuration and local
+login files are present and the sandboxed version probe succeeds. Each
+version probe gets up to three seconds within its configured timeout. Discovery
+sends no interview text. Model access and account validity are checked when
+the selected CLI runs.
+
+Exactly one eligible CLI becomes the runner for the process. If none qualify,
+or several qualify, grades use Gemini. When several qualify, set the provider
+explicitly and restart the server to choose the account that receives the
+excerpt. Restart after changing the installation or configuration to repeat
+discovery.
+
+CodeTrial detects the `agy` executable and reports `agy adapter unavailable`.
+Its print mode and JSON schema flags support structured responses, but CodeTrial
+has no verified login and tool isolation adapter for it. Its presence alone
+does not make a selection ambiguous.
+
+### Claude
+
+Set `CODETRIAL_SECOND_OPINION=claude` and sign in with `claude` on the
+server account. The tool stores `.credentials.json` in `CLAUDE_CONFIG_DIR`
+when set, or in `~/.claude` by default. CodeTrial requires version 2.1.299
+or later. The first call checks the version inside the boundary within its
+deadline. A later call retries an incomplete check. Replacing the binary
+after a successful check makes the runner unavailable until server restart. A replacement in the instant between that
 check and the boundary opening the binary is not caught: it needs write
 access to the learner's own `claude` binary. Without the login, the model, the tool, a version it can read as
 recent enough, or `bwrap`, the second opinion is unavailable and its caller
@@ -157,29 +182,15 @@ plugins, so they cannot steer a judgment. It still writes its own session and
 telemetry files there, and a call ended mid-renewal (its deadline kills it)
 could leave the login to be signed in again. Renewals by calls running at once and by the learner's own `claude` are serialized by the tool's own lock in that directory. It is unavailable while `CLAUDE_SECURESTORAGE_CONFIG_DIR` is set, or
 `CLAUDE_CONFIG_DIR` is set but empty, since either could sign in another
-account, and when that directory holds the home or the server's working
-directory, which binding it read-write would expose.
+account. CodeTrial also refuses a profile that contains the home or the
+server's working directory, overlaps the active provider config directory, or
+contains the target of a symlinked primary config file.
 
-`CODETRIAL_SECOND_OPINION=codex` is refused. Codex has no switch to turn its
-tools off, and its read-only tools can read the credential it logs in with
-wherever that credential sits, so the credential could end up in a reply.
+The tool runs with `--no-session-persistence`. Its working directory and home
+are a tmpfs that ends with the call. Its own bookkeeping files land in its
+profile directory.
 
-What is sent: only the excerpt one judgment needs (a claim, a code excerpt or
-one interviewer turn; for the help grade, the graded turn, the candidate's
-reply to it, the exercise's title and its private approach), never the whole
-transcript, audio or recordings, so
-[the recording contract](recording-contract.md) is untouched. To whom and who
-pays: Anthropic, under the learner's own Claude plan. No conversation
-persists: the tool runs with `--no-session-persistence`, and its working
-directory, which is also its home, is a tmpfs inside the boundary that ends
-with the call; only its own bookkeeping files land in its directory. A verdict is an
-unsupported note under the
-[observable delivery policy](observable-delivery-policy.md) until the check
-that uses it has met its documented floor. A reply missing a field the schema
-requires, at any depth, is refused, and so is a reply to a prompt that could
-not be written to the tool whole.
-
-Each call runs with least privilege:
+Each Claude call uses the following restrictions.
 
 - Flags: no tools (`--tools ""`), no MCP servers, settings or slash commands, a
   pinned model and a spend cap. Not `--bare`, which reads auth only from a key
@@ -209,6 +220,50 @@ Each call runs with least privilege:
   reply; at it the process group is killed. Output past 64 KiB ends the call
   at once.
 
-The gap: `bwrap` shares the network, so the tool could reach hosts other than
-its provider. It is meant for a learner running CodeTrial locally on their own
-login, whose own excerpts it sends; a hosted deployment leaves it off.
+### Codex
+
+Set `CODETRIAL_SECOND_OPINION=codex` and choose a model available to your
+ChatGPT account in `CODETRIAL_SECOND_OPINION_MODEL`. Use Codex CLI **0.173.0**.
+The runner checks the exact version because it uses the experimental native
+`codex app-server` protocol. Leave `CODETRIAL_SECOND_OPINION_MAX_USD` unset.
+Codex has no per-call dollar limit and the runner refuses an explicit cap.
+
+Use two fresh directories outside the checkout and the server configuration
+directory. The login home holds Codex's ordinary setup files. Only the
+dedicated credential directory is made available to the runner. From the
+account that will run CodeTrial, create the directories and sign in to
+ChatGPT using the native CLI.
+
+```sh
+umask 077
+login_dir="$HOME/.local/share/codetrial-codex-login"
+auth_dir="$HOME/.local/share/codetrial-codex-auth"
+install -d -m 700 "$login_dir" "$auth_dir"
+ln -s "$auth_dir/auth.json" "$login_dir/auth.json"
+ln -s "$auth_dir/auth.lock" "$login_dir/auth.lock"
+CODEX_HOME="$login_dir" codex -c 'cli_auth_credentials_store="file"' login
+```
+
+The symlinks let the CLI create its credentials and use the same locks during
+sign-in and renewal. Set
+`CODETRIAL_CODEX_HOME` to the absolute path of the **credential directory**
+(`$auth_dir` in this example). Keep the login home separate for future
+sign-ins. The store is reserved for `auth.json` and the CLI's lock files
+(`auth.json.lock` and `auth.lock`). CodeTrial uses filesystem metadata to
+check the store. The native tool reads and renews the login itself.
+
+For each grade CodeTrial starts an ephemeral app-server thread in bubblewrap.
+The model receives one text turn and an output schema. The thread has no
+execution environments or client-supplied tools. The runner disables web
+search, apps, plugins, hooks, image generation and subagents. The checkout,
+server configuration and ordinary Codex home stay outside the boundary.
+An ephemeral thread limits local conversation storage. Provider-side retention
+is governed by the account.
+
+Both runners share the host network. Bubblewrap allows the CLI to reach
+its provider and also allows connections to other hosts. Neither runner
+receives the full transcript, audio or recordings. One deadline covers
+startup, the request and the reply, with a 64 KiB output ceiling. The runner rejects incomplete prompt writes and
+replies missing fields required anywhere in the schema. A verdict is an
+unsupported note until its check meets the documented floor. See the [observable delivery
+policy](observable-delivery-policy.md) and [recording contract](recording-contract.md).

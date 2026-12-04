@@ -124,7 +124,7 @@ fn serve(
         config_path: Some(settings.config.display().to_string()),
         ..Default::default()
     };
-    let mut values = load_values(&options)?;
+    let (mut values, config_path) = load_values(&options)?;
     values.insert(
         "CODETRIAL_DB_PATH".into(),
         settings.db().display().to_string(),
@@ -145,9 +145,10 @@ fn serve(
         LaunchedBy::Parent(None),
     )?;
     config.probe_provider_quota &= !settings.offline;
-    let agent = local_agent_config(values)?
+    let mut agent = local_agent_config(values)?
         .ok_or("the fixture hosts the interviewer and needs a Gemini key")?;
 
+    agent.config_path = Some(config_path);
     let arming = Arming::new(Limits {
         batches: 512,
         calls: 2048,

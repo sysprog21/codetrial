@@ -473,17 +473,24 @@ a judgment does not cool the key, so the judge cannot leave the final report
 without one, and neither does a rate limit on a peer transcription, which
 shares the report keys with the interviews running beside it.
 
-An optional second opinion from the `claude` command-line tool
-(`src/second_opinion.rs`, [providers](providers.md#optional-second-opinion-tools))
-is off unless `CODETRIAL_SECOND_OPINION=claude`, and spends nothing on
-Gemini; it runs on the learner's own `claude` login, so its use counts
-against the learner's Claude plan, never a key CodeTrial holds. Each call has a hard time limit (`CODETRIAL_SECOND_OPINION_TIMEOUT_S`,
-default 30 seconds, at most 120), writes at most 64 KiB, and carries a spend cap
-of its own (`--max-budget-usd`, `CODETRIAL_SECOND_OPINION_MAX_USD`, default
-0.10). The cap is checked against what the call has already spent, so the
-request that crosses it still completes and is billed; and `--json-schema`
-lets the tool retry a reply that misses the schema, so one call can be more
-than one request. At most `CODETRIAL_MAX_CONCURRENT_SECOND_OPINIONS` (default
+A local learner can send a help grade to Claude or Codex using
+`CODETRIAL_SECOND_OPINION=claude`, `codex`, or `auto`. Second opinions are off by
+default. Auto checks Claude, Codex and agy without a model call and selects a
+provider only when exactly one qualifies. The initial version probes add up to
+three seconds per configured backend before the first grade. Each
+call draws on the learner's own Claude or ChatGPT account. Both have a hard
+time limit (`CODETRIAL_SECOND_OPINION_TIMEOUT_S`, default 30 seconds, maximum
+120) and a 64 KiB output limit. See [second-opinion setup and data
+handling](providers.md#optional-second-opinion-tools).
+
+Claude also accepts a dollar cap (`CODETRIAL_SECOND_OPINION_MAX_USD`,
+default 0.10, passed as `--max-budget-usd`). Claude checks what the call has
+already spent, so the request that crosses the cap completes and is billed.
+Its structured-output mode may retry an invalid reply. Codex has no per-call
+dollar cap. Setting `CODETRIAL_SECOND_OPINION_MAX_USD` makes the Codex runner
+unavailable. The time and output limits do not guarantee a maximum charge.
+
+At most `CODETRIAL_MAX_CONCURRENT_SECOND_OPINIONS` (default
 2, at most 16) run at once across the process; a call past that is refused,
 not queued. A setting out of its range makes the second opinion unavailable
 rather than falling back to the default. A call that is refused, cut off or
@@ -493,10 +500,10 @@ a grade goes to it first and to Gemini only when it fails or answers with no
 readable grade. Both share one of the help grade's
 `CODETRIAL_MAX_TURN_MONITOR_CALLS` slots, so a grade the runner gives costs no
 Gemini call, and one it fails can cost both. A grade still running when the
-room closes runs until its own deadline. The process logs once, when the
-runner is first asked for, whether it is on (`second_opinion: on`), off, or
-why it is unavailable (`second_opinion: unavailable reason=`), and each
-fallback as `help_grade: cli fallback reason=`.
+room closes runs until its own deadline. On first use the process logs whether
+the configured runner is on (`second_opinion: on`) or why it is unavailable
+(`second_opinion: unavailable reason=`). Auto also logs eligibility for each
+CLI. A grade that falls back logs `help_grade: cli fallback reason=`.
 
 ## Candidate absence and room lifetime
 

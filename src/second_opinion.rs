@@ -1,28 +1,15 @@
-//! An optional second opinion from the `claude` command-line tool: one
+//! An optional second opinion from the Claude or Codex CLI: one
 //! judgment, under least privilege, with Gemini still the default.
 //!
-//! Off unless `CODETRIAL_SECOND_OPINION` names a tool. CodeTrial holds no key
-//! for any model but Gemini, and Anthropic's terms let no other program read
-//! or relay a Claude login's session tokens, so the unmodified tool signs in
-//! with the learner's own login itself: its own directory (`~/.claude`, or
-//! `CLAUDE_CONFIG_DIR`) is bound into the boundary, where it reads and renews
-//! its credentials as it always does. Each call gets only what one judgment
-//! needs: no tools, no file mentions, no settings, no saved session, a clean
-//! environment, a pinned model, and hard limits on time and output. What a
-//! flag cannot guarantee is closed off by a process boundary, and a privilege
-//! that cannot be removed makes the tool unavailable rather than accepted. So
-//! Claude runs only inside `bwrap`, which shows it nothing but its own binary,
-//! the system's libraries and public certificates, its own directory and an
-//! empty tmpfs as its home; an organization's managed hooks still run, and
-//! outside the boundary they would run with the user's access. The version is
-//! read once, inside the boundary, on the first call.
-//!
-//! `codex` is refused: its read-only tools can still read the credential it
-//! logs in with, wherever that credential is visible to it. A caller that gets
-//! [`Failure`] back uses its Gemini path, or skips. `docs/providers.md` says
-//! what is sent, to whom, and what the tool can still do.
+//! Claude runs once in print mode. Codex runs an ephemeral app-server turn
+//! without an execution environment. Each authenticates through its own CLI
+//! inside bubblewrap. The caller can fall back to Gemini on failure.
 
-use crate::child::{find_on, wait_until};
+mod codex;
+mod codex_boundary;
+mod codex_protocol;
+
+use crate::child::wait_until;
 use serde_json::Value;
 use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
@@ -68,9 +55,10 @@ impl Failure {
 
 /// The settings that configure the runner, by name: what `AgentConfig` keeps
 /// of the configuration for it.
-pub const SETTINGS: [&str; 5] = [
+pub const SETTINGS: [&str; 6] = [
     "CODETRIAL_SECOND_OPINION",
     "CODETRIAL_SECOND_OPINION_MODEL",
+    "CODETRIAL_CODEX_HOME",
     "CODETRIAL_SECOND_OPINION_TIMEOUT_S",
     "CODETRIAL_MAX_CONCURRENT_SECOND_OPINIONS",
     "CODETRIAL_SECOND_OPINION_MAX_USD",
@@ -81,24 +69,41 @@ pub const SETTINGS: [&str; 5] = [
 /// the settings leave it off or it is unavailable; either is said once, in one
 /// line, when it is first asked for. A configuration reloaded later does not
 /// rebuild it.
-pub fn shared(settings: &std::collections::BTreeMap<String, String>) -> Option<&'static Runner> {
+pub fn shared(
+    settings: &std::collections::BTreeMap<String, String>,
+    config_path: Option<&Path>,
+) -> Option<&'static Runner> {
     static RUNNER: std::sync::OnceLock<Option<Runner>> = std::sync::OnceLock::new();
     RUNNER
         .get_or_init(|| {
             let lookup = |name: &str| settings.get(name).cloned();
             let path = std::env::var_os("PATH");
-            let dir = claude_dir();
-            match Runner::from_settings(&lookup, path.as_deref(), dir.as_deref().ok()) {
+            let login = |tool| match tool {
+                "codex" => codex_boundary::login_dir(
+                    settings.get("CODETRIAL_CODEX_HOME").map(OsStr::new),
+                    config_path,
+                ),
+                "claude" => config_path
+                    .ok_or("unresolved server config")
+                    .and_then(claude_dir)
+                    .map(PathBuf::from),
+                _ => Err("agy adapter unavailable"),
+            };
+            match discover(&lookup, path.as_deref(), &login) {
                 Ok(None) => {
                     eprintln!("second_opinion: off");
                     None
                 }
                 Ok(Some(runner)) => {
-                    eprintln!("second_opinion: on tool=claude model={}", runner.model);
+                    eprintln!(
+                        "second_opinion: on tool={} model={}",
+                        runner.backend.name(),
+                        runner.model
+                    );
                     Some(runner)
                 }
                 Err(failure) => {
-                    let reason = unavailable_reason(&failure, &dir);
+                    let reason = failure.category();
                     eprintln!("second_opinion: unavailable reason={reason}");
                     None
                 }
@@ -107,13 +112,87 @@ pub fn shared(settings: &std::collections::BTreeMap<String, String>) -> Option<&
         .as_ref()
 }
 
-/// Why the runner is unavailable, as the one line says it: a directory
-/// refused before the lookup says why, not only that no login was found.
-fn unavailable_reason(failure: &Failure, dir: &Result<OsString, &'static str>) -> &'static str {
-    match (failure, dir) {
-        (Failure::Unavailable("not logged in"), Err(why)) => why,
-        _ => failure.category(),
+/// Discover installed tools without giving them a prompt. Only a configured
+/// backend with a supported sandboxed version can be selected automatically.
+fn discover(
+    lookup: &dyn Fn(&str) -> Option<String>,
+    path: Option<&OsStr>,
+    login: &dyn Fn(&'static str) -> Result<PathBuf, &'static str>,
+) -> Result<Option<Runner>, Failure> {
+    const TOOLS: [&str; 3] = ["claude", "codex", "agy"];
+    let choice = lookup("CODETRIAL_SECOND_OPINION");
+    let choice = choice.as_deref().map(str::trim).unwrap_or("");
+    if matches!(choice, "" | "off") {
+        return Ok(None);
     }
+    let candidate = |tool| {
+        let program = path
+            .and_then(|path| executable_on(tool, path))
+            .and_then(|p| p.canonicalize().ok())
+            .ok_or(Failure::Unavailable("not installed"))?;
+        if tool == "agy" {
+            return Err(Failure::Unavailable("agy adapter unavailable"));
+        }
+        Runner::candidate(
+            tool,
+            program,
+            lookup,
+            path,
+            login(tool).map_err(Failure::Unavailable)?,
+        )
+    };
+    if choice != "auto" {
+        let tool = TOOLS
+            .into_iter()
+            .find(|tool| *tool == choice)
+            .ok_or(Failure::Unavailable("unknown CODETRIAL_SECOND_OPINION"))?;
+        return candidate(tool).map(Some);
+    }
+    let mut eligible = None;
+    let mut ambiguous = false;
+    for tool in TOOLS {
+        let probed = candidate(tool).and_then(|runner| {
+            runner.check_version(Instant::now() + runner.timeout.min(Duration::from_secs(3)))?;
+            Ok(runner)
+        });
+        match probed {
+            Ok(runner) => {
+                eprintln!("second_opinion: auto tool={tool} eligible");
+                ambiguous |= eligible.is_some();
+                eligible = Some(runner);
+            }
+            Err(failure) => eprintln!(
+                "second_opinion: auto tool={tool} reason={}",
+                failure.category()
+            ),
+        }
+    }
+    if ambiguous {
+        return Err(Failure::Unavailable(
+            "multiple eligible CLIs; choose one explicitly",
+        ));
+    }
+    eligible
+        .map(Some)
+        .ok_or(Failure::Unavailable("no eligible CLI"))
+}
+
+fn executable_on(name: &str, path: &OsStr) -> Option<PathBuf> {
+    std::env::split_paths(path)
+        .map(|dir| dir.join(name))
+        .find(|file| {
+            std::fs::metadata(file).is_ok_and(|meta| {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    meta.is_file() && meta.permissions().mode() & 0o111 != 0
+                }
+                #[cfg(not(unix))]
+                {
+                    meta.is_file()
+                }
+            })
+        })
 }
 
 /// The default limit on one call's time, in seconds.
@@ -125,16 +204,16 @@ const DEFAULT_CONCURRENT: u64 = 2;
 /// The default spend cap of one call, in US dollars.
 const DEFAULT_MAX_USD: &str = "0.10";
 
-/// The `claude` CLI's own directory, where it keeps its login:
-/// `CLAUDE_CONFIG_DIR` when set, as the CLI reads it, else `~/.claude`; or why
-/// it cannot be used. It is bound read-write, so one that holds the home or
-/// the server's working directory, the checkout and `config/` included, is
-/// refused; so is a location that cannot be told: `CLAUDE_CONFIG_DIR` set but
-/// empty, which the CLI reads as its working directory, or
-/// `CLAUDE_SECURESTORAGE_CONFIG_DIR` set, which moves the credentials
-/// elsewhere. Either could sign in another account.
-fn claude_dir() -> Result<OsString, &'static str> {
-    claude_dir_in(&|name| std::env::var_os(name), std::env::current_dir().ok())
+/// The CLI uses `CLAUDE_CONFIG_DIR` or defaults to `~/.claude`. Its writable
+/// mount must exclude the home, the working directory and server config.
+/// An empty override names the CLI's working directory. A secure-storage
+/// override moves its login elsewhere. Either could sign in another account.
+fn claude_dir(config_path: &Path) -> Result<OsString, &'static str> {
+    claude_dir_in(
+        &|name| std::env::var_os(name),
+        std::env::current_dir().ok(),
+        config_path,
+    )
 }
 
 /// [`claude_dir`] for the environment `var` reads and the working directory
@@ -142,6 +221,7 @@ fn claude_dir() -> Result<OsString, &'static str> {
 fn claude_dir_in(
     var: &dyn Fn(&str) -> Option<OsString>,
     cwd: Option<PathBuf>,
+    config_path: &Path,
 ) -> Result<OsString, &'static str> {
     if var("CLAUDE_SECURESTORAGE_CONFIG_DIR").is_some() {
         return Err("credentials kept elsewhere");
@@ -152,16 +232,56 @@ fn claude_dir_in(
         Some(dir) => PathBuf::from(dir),
         None => Path::new(home.as_deref().ok_or("not logged in")?).join(".claude"),
     };
-    let held = |inner: Option<PathBuf>| {
-        inner
-            .and_then(|inner| inner.canonicalize().ok())
-            .zip(dir.canonicalize().ok())
-            .is_some_and(|(inner, dir)| inner.starts_with(dir))
-    };
-    if held(home.map(PathBuf::from)) || held(cwd) {
-        return Err("profile directory too broad");
+    checked_profile(
+        &dir,
+        home.as_deref().map(Path::new),
+        cwd.as_deref(),
+        config_path,
+    )
+    .map(PathBuf::into_os_string)
+}
+
+fn checked_profile(
+    dir: &Path,
+    home: Option<&Path>,
+    cwd: Option<&Path>,
+    config_path: &Path,
+) -> Result<PathBuf, &'static str> {
+    let dir = dir.canonicalize().map_err(|_| "not logged in")?;
+    for protected in [home, cwd].into_iter().flatten() {
+        if protected
+            .canonicalize()
+            .is_ok_and(|path| path.starts_with(&dir))
+        {
+            return Err("profile directory too broad");
+        }
     }
-    Ok(dir.into_os_string())
+    let config_path = std::path::absolute(config_path).map_err(|_| "unresolved server config")?;
+    let config_dir = config_path
+        .parent()
+        .and_then(|parent| parent.canonicalize().ok())
+        .ok_or("unresolved server config")?;
+    let primary = config_path
+        .canonicalize()
+        .map_err(|_| "unresolved server config")?;
+    if config_dir.starts_with(&dir) || dir.starts_with(config_dir) || primary.starts_with(&dir) {
+        return Err("profile overlaps server config");
+    }
+    Ok(dir)
+}
+
+enum Backend {
+    Claude { max_usd: String },
+    Codex,
+}
+
+impl Backend {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Claude { .. } => "claude",
+            Self::Codex => "codex",
+        }
+    }
 }
 
 /// A configured tool on the learner's own login.
@@ -169,56 +289,50 @@ pub struct Runner {
     /// The file the tool's binary resolves to, resolved once, so every call
     /// runs the binary that was checked even after an upgrade moves the link.
     program: PathBuf,
-    /// The `claude` CLI's own directory, bound into the boundary as its home's
-    /// `.claude`, so the tool signs in with the learner's login and keeps any
-    /// token it renews.
+    /// The writable login directory validated for this backend.
     login: PathBuf,
     model: String,
-    max_usd: String,
+    backend: Backend,
     timeout: Duration,
     concurrent: usize,
     /// Calls running now. One runner serves every interview of the process,
     /// so this is the cap across them.
     running: AtomicUsize,
-    /// Whether the tool is a version that honors
-    /// `CLAUDE_CODE_DISABLE_FILE_MENTIONS`, read on a call's blocking thread
-    /// and
-    /// inside the boundary, never on a room's task, with the identity of the
-    /// binary it read: a binary replaced since, which could be an older
-    /// version, runs no call until the server restarts. Kept once a version
-    /// was read; a check that timed out or failed to start is tried again.
-    recent_enough: std::sync::Mutex<Option<(BinaryId, bool)>>,
+    /// The binary identity and whether its version supports this backend's
+    /// isolation controls. A failed probe can be retried within a later call.
+    version_check: std::sync::Mutex<Option<(BinaryId, bool)>>,
     /// `bwrap`, without which no call runs.
     boundary: PathBuf,
 }
 
 impl Runner {
-    /// The runner the settings describe, `None` when it is off, or why there
-    /// is none. `lookup` reads a setting by name, so the server's config and
-    /// the tests use one path; `path` is the search path binaries are found on,
-    /// and `claude_dir` the directory the `claude` login is kept in.
-    pub fn from_settings(
+    fn candidate(
+        tool: &str,
+        program: PathBuf,
         lookup: &dyn Fn(&str) -> Option<String>,
         path: Option<&OsStr>,
-        claude_dir: Option<&OsStr>,
-    ) -> Result<Option<Self>, Failure> {
-        match lookup("CODETRIAL_SECOND_OPINION").as_deref().map(str::trim) {
-            None | Some("" | "off") => return Ok(None),
-            Some("claude") => {}
-            Some("codex") => return Err(Failure::Unavailable("codex can read its own key")),
-            Some(_) => return Err(Failure::Unavailable("unknown CODETRIAL_SECOND_OPINION")),
+        login_dir: PathBuf,
+    ) -> Result<Self, Failure> {
+        let program = if tool == "codex" {
+            codex::native_binary(program, std::env::consts::ARCH)?
+        } else {
+            program
+        };
+        let credential = if tool == "codex" {
+            "auth.json"
+        } else {
+            LOGIN_FILE
+        };
+        if !login_dir.join(credential).is_file() {
+            return Err(Failure::Unavailable("not logged in"));
         }
-        let find = |binary| path.and_then(|path| find_on(binary, path));
-        let program = find("claude")
-            .and_then(|link| link.canonicalize().ok())
-            .ok_or(Failure::Unavailable("not installed"))?;
-        let login = claude_dir
-            .map(PathBuf::from)
-            .filter(|dir| dir.join(LOGIN_FILE).is_file())
-            .and_then(|dir| dir.canonicalize().ok())
-            .ok_or(Failure::Unavailable("not logged in"))?;
+        let login = login_dir
+            .canonicalize()
+            .map_err(|_| Failure::Unavailable("not logged in"))?;
         let model = required(lookup, "CODETRIAL_SECOND_OPINION_MODEL", "no pinned model")?;
-        let boundary = find("bwrap").ok_or(Failure::Unavailable("no process boundary"))?;
+        let boundary = path
+            .and_then(|path| executable_on("bwrap", path))
+            .ok_or(Failure::Unavailable("no process boundary"))?;
         let timeout = in_range(
             lookup,
             "CODETRIAL_SECOND_OPINION_TIMEOUT_S",
@@ -231,27 +345,36 @@ impl Runner {
             1..=16,
             DEFAULT_CONCURRENT,
         )?;
-        let max_usd = match lookup("CODETRIAL_SECOND_OPINION_MAX_USD") {
-            None => DEFAULT_MAX_USD.to_string(),
-            Some(value) => {
-                let usd = value.trim().parse::<f64>().ok();
-                if !usd.is_some_and(|usd| usd.is_finite() && usd > 0.0) {
-                    return Err(Failure::Unavailable("bad CODETRIAL_SECOND_OPINION_MAX_USD"));
-                }
-                value.trim().to_string()
+        let budget = lookup("CODETRIAL_SECOND_OPINION_MAX_USD");
+        let backend = if tool == "codex" {
+            if budget.is_some() {
+                return Err(Failure::Unavailable("codex has no dollar cap"));
             }
+            Backend::Codex
+        } else {
+            let max_usd = match budget {
+                None => DEFAULT_MAX_USD.to_string(),
+                Some(value) => {
+                    let usd = value.trim().parse::<f64>().ok();
+                    if !usd.is_some_and(|usd| usd.is_finite() && usd > 0.0) {
+                        return Err(Failure::Unavailable("bad CODETRIAL_SECOND_OPINION_MAX_USD"));
+                    }
+                    value.trim().to_string()
+                }
+            };
+            Backend::Claude { max_usd }
         };
-        Ok(Some(Self {
+        Ok(Self {
             program,
             login,
             model,
-            max_usd,
+            backend,
             timeout: Duration::from_secs(timeout),
             concurrent: usize::try_from(concurrent).unwrap_or(1),
             running: AtomicUsize::new(0),
-            recent_enough: std::sync::Mutex::new(None),
+            version_check: std::sync::Mutex::new(None),
             boundary,
-        }))
+        })
     }
 
     /// One judgment: `prompt` on stdin, a reply that is a JSON object holding
@@ -266,11 +389,27 @@ impl Runner {
         // holds its caller no longer than any other.
         let deadline = Instant::now() + self.timeout;
 
+        self.check_version(deadline)?;
+        match &self.backend {
+            Backend::Claude { max_usd } => {
+                let schema_text = serde_json::to_string(schema).map_err(|_| Failure::Malformed)?;
+                let args = claude_args(&self.model, max_usd, &schema_text);
+                holds_required(claude_reply(&self.spawn(&args, prompt, deadline)?)?, schema)
+            }
+            Backend::Codex => {
+                let mut command = self.command()?;
+                codex::configure(&mut command);
+                codex_protocol::judgment(command, &self.model, prompt, schema, deadline)
+            }
+        }
+    }
+
+    fn check_version(&self, deadline: Instant) -> Result<(), Failure> {
         // A call that finds a check under way falls back at once rather than
         // spend its own time waiting on another's.
-        let (checked, recent_enough) = {
+        let (checked, supported) = {
             let mut cached = self
-                .recent_enough
+                .version_check
                 .try_lock()
                 .map_err(|_| Failure::Unavailable("version check under way"))?;
             match *cached {
@@ -279,39 +418,59 @@ impl Runner {
                     let id =
                         binary_id(&self.program).ok_or(Failure::Unavailable("tool unreadable"))?;
                     let version = self.spawn(&["--version".to_string()], "", deadline)?;
-                    *cached.insert((id, honors_no_file_mentions(&version)))
+                    let supported = match self.backend {
+                        Backend::Claude { .. } => honors_no_file_mentions(&version),
+                        Backend::Codex => codex::supported_version(&version),
+                    };
+                    *cached.insert((id, supported))
                 }
             }
         };
-        if !recent_enough {
-            return Err(Failure::Unavailable("too old"));
+        if !supported {
+            return Err(Failure::Unavailable(match self.backend {
+                Backend::Claude { .. } => "too old",
+                Backend::Codex => "unsupported codex version",
+            }));
         }
         if binary_id(&self.program) != Some(checked) {
             return Err(Failure::Unavailable("tool replaced"));
         }
-        let schema_text = serde_json::to_string(schema).map_err(|_| Failure::Malformed)?;
-        let args = claude_args(&self.model, &self.max_usd, &schema_text);
-        let output = self.spawn(&args, prompt, deadline)?;
-        claude_reply(&output).and_then(|reply| holds_required(reply, schema))
+        Ok(())
     }
 
-    /// Runs the tool once inside the boundary with `input` on stdin, and
-    /// returns its stdout. `deadline` covers writing the input, the run and
-    /// reading the output; output past the limit ends the run at once.
-    fn spawn(&self, args: &[String], input: &str, deadline: Instant) -> Result<Vec<u8>, Failure> {
+    fn command(&self) -> Result<Command, Failure> {
         let mut command = Command::new(&self.boundary);
         command
-            .args(boundary_args(&self.program, &self.login))
-            .arg("--")
-            .arg(TOOL_PATH)
-            .args(args)
+            .args(boundary_args(&self.program))
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
             .env("HOME", WORK_DIR)
             .env("TMPDIR", WORK_DIR)
-            .env("LANG", "C.UTF-8")
-            .env("CLAUDE_CODE_DISABLE_FILE_MENTIONS", "1")
-            .env("CLAUDE_CODE_SAFE_MODE", "1")
+            .env("LANG", "C.UTF-8");
+        match &self.backend {
+            Backend::Claude { .. } => {
+                command
+                    .arg("--bind")
+                    .arg(&self.login)
+                    .arg("/work/.claude")
+                    .env("CLAUDE_CODE_DISABLE_FILE_MENTIONS", "1")
+                    .env("CLAUDE_CODE_SAFE_MODE", "1");
+            }
+            Backend::Codex => {
+                command
+                    .args(codex_boundary::mount_args(&self.login).map_err(Failure::Unavailable)?)
+                    .env("CODEX_HOME", "/work/.codex");
+            }
+        }
+        command.arg("--").arg(TOOL_PATH);
+        Ok(command)
+    }
+
+    /// Runs a single command inside the boundary under the shared deadline.
+    fn spawn(&self, args: &[String], input: &str, deadline: Instant) -> Result<Vec<u8>, Failure> {
+        let mut command = self.command()?;
+        command
+            .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
@@ -473,13 +632,12 @@ const LOGIN_FILE: &str = ".credentials.json";
 const WORK_DIR: &str = "/work";
 
 /// The `bwrap` arguments that show the tool only [`SYSTEM_PATHS`], its own
-/// binary at [`TOOL_PATH`], an empty tmpfs at [`WORK_DIR`] as its home, and its
-/// own directory `login` as that home's `.claude`, which it may write, since it
-/// renews its login there: no checkout, no rest of the real home, no
+/// binary at [`TOOL_PATH`] and an empty tmpfs at [`WORK_DIR`] as its home: no
+/// checkout, no rest of the real home, no
 /// `config/`, no other installed version and no other host directory it could
 /// write to. The network is shared, since the tool must reach its provider;
 /// `bwrap` cannot narrow it to one host.
-fn boundary_args(program: &Path, login: &Path) -> Vec<OsString> {
+fn boundary_args(program: &Path) -> Vec<OsString> {
     let mut args: Vec<OsString> = [
         "--unshare-all",
         "--share-net",
@@ -501,11 +659,6 @@ fn boundary_args(program: &Path, login: &Path) -> Vec<OsString> {
         OsString::from(TOOL_PATH),
     ]);
     args.extend(["--tmpfs", WORK_DIR, "--chdir", WORK_DIR].map(OsString::from));
-    args.extend([
-        OsString::from("--bind"),
-        login.as_os_str().to_owned(),
-        OsString::from(format!("{WORK_DIR}/.claude")),
-    ]);
     args
 }
 

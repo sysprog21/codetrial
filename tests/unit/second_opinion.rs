@@ -111,6 +111,16 @@ fn settings<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<Stri
     }
 }
 
+fn configured(
+    lookup: &dyn Fn(&str) -> Option<String>,
+    path: Option<&std::ffi::OsStr>,
+    home: Option<&std::ffi::OsStr>,
+) -> Result<Option<Runner>, Failure> {
+    super::discover(lookup, path, &|_| {
+        home.map(PathBuf::from).ok_or("not logged in")
+    })
+}
+
 const CLAUDE: &[(&str, &str)] = &[
     ("CODETRIAL_SECOND_OPINION", "claude"),
     ("CODETRIAL_SECOND_OPINION_MODEL", "pinned-model"),
@@ -131,7 +141,7 @@ fn runner(stubs: &Stubs) -> Runner {
 fn runner_with(stubs: &Stubs, pairs: &[(&str, &str)]) -> Runner {
     let path = stubs.bounded();
     let home = stubs.logged_in();
-    Runner::from_settings(&settings(pairs), Some(path.as_os_str()), Some(&home))
+    configured(&settings(pairs), Some(path.as_os_str()), Some(&home))
         .unwrap()
         .unwrap()
 }
@@ -192,10 +202,10 @@ fn a_tool_that_cannot_be_held_to_least_privilege_is_unavailable() {
     let path = Some(path.as_os_str());
     let home = stubs.logged_in();
     let home = Some(home.as_os_str());
-    let off = Runner::from_settings(&settings(&[]), path, home).unwrap();
+    let off = configured(&settings(&[]), path, home).unwrap();
     assert!(off.is_none(), "off spawns nothing");
     for value in ["", " off "] {
-        let off = Runner::from_settings(
+        let off = configured(
             &settings(&[("CODETRIAL_SECOND_OPINION", value)]),
             path,
             home,
@@ -204,13 +214,13 @@ fn a_tool_that_cannot_be_held_to_least_privilege_is_unavailable() {
     }
     let unknown = [("CODETRIAL_SECOND_OPINION", "gemini")];
     assert_eq!(
-        Runner::from_settings(&settings(&unknown), path, home).err(),
+        configured(&settings(&unknown), path, home).err(),
         Some(Failure::Unavailable("unknown CODETRIAL_SECOND_OPINION"))
     );
-    let missing = Runner::from_settings(&settings(CLAUDE), path, home);
+    let missing = configured(&settings(CLAUDE), path, home);
     assert_eq!(missing.err(), Some(Failure::Unavailable("not installed")));
     stubs.script("claude", "exit 0");
-    let unbounded = Runner::from_settings(&settings(CLAUDE), path, home);
+    let unbounded = configured(&settings(CLAUDE), path, home);
     assert_eq!(
         unbounded.err(),
         Some(Failure::Unavailable("no process boundary")),
@@ -220,28 +230,22 @@ fn a_tool_that_cannot_be_held_to_least_privilege_is_unavailable() {
     let elsewhere = stubs.dir().join("elsewhere");
     for logged_out in [None, Some(elsewhere.as_os_str())] {
         assert_eq!(
-            Runner::from_settings(&settings(CLAUDE), path, logged_out).err(),
+            configured(&settings(CLAUDE), path, logged_out).err(),
             Some(Failure::Unavailable("not logged in")),
             "no key stands in for the operator's login"
         );
     }
     let unpinned = [CLAUDE[0]];
     assert_eq!(
-        Runner::from_settings(&settings(&unpinned), path, home).err(),
+        configured(&settings(&unpinned), path, home).err(),
         Some(Failure::Unavailable("no pinned model"))
     );
-    assert!(
-        Runner::from_settings(&settings(CLAUDE), path, home)
-            .unwrap()
-            .is_some()
-    );
+    assert!(configured(&settings(CLAUDE), path, home).unwrap().is_some());
     let padded = [
         CLAUDE[0],
         ("CODETRIAL_SECOND_OPINION_MODEL", "pinned-model "),
     ];
-    let trimmed = Runner::from_settings(&settings(&padded), path, home)
-        .unwrap()
-        .unwrap();
+    let trimmed = configured(&settings(&padded), path, home).unwrap().unwrap();
     assert_eq!(
         trimmed.model, "pinned-model",
         "a model read with a trailing newline is used without it"
@@ -251,8 +255,34 @@ fn a_tool_that_cannot_be_held_to_least_privilege_is_unavailable() {
         ("CODETRIAL_SECOND_OPINION_MODEL", "pinned-model"),
     ];
     assert_eq!(
-        Runner::from_settings(&settings(&codex), path, home).err(),
-        Some(Failure::Unavailable("codex can read its own key"))
+        configured(&settings(&codex), path, home).err(),
+        Some(Failure::Unavailable("not installed"))
+    );
+}
+
+#[test]
+fn codex_requires_its_own_login_and_refuses_an_unenforceable_budget() {
+    let stubs = Stubs::new();
+    stubs.script("codex", "exit 0");
+    stubs.script("bwrap", "exit 1");
+    let path = stubs.bare();
+    let home = stubs.logged_in();
+    let mut pairs = vec![
+        ("CODETRIAL_SECOND_OPINION", "codex"),
+        ("CODETRIAL_SECOND_OPINION_MODEL", "pinned-model"),
+    ];
+    let configured =
+        |pairs: &[(&str, &str)]| configured(&settings(pairs), Some(&path), Some(&home));
+    assert_eq!(
+        configured(&pairs).err(),
+        Some(Failure::Unavailable("not logged in"))
+    );
+    std::fs::write(Path::new(&home).join("auth.json"), "{}").unwrap();
+    assert!(configured(&pairs).unwrap().is_some());
+    pairs.push(("CODETRIAL_SECOND_OPINION_MAX_USD", "0.1"));
+    assert_eq!(
+        configured(&pairs).err(),
+        Some(Failure::Unavailable("codex has no dollar cap"))
     );
 }
 
@@ -274,7 +304,7 @@ fn a_setting_out_of_range_is_refused_rather_than_replaced() {
         ("CODETRIAL_SECOND_OPINION_MAX_USD", "0", &usd),
     ] {
         let pairs = [CLAUDE[0], CLAUDE[1], (name, value)];
-        let runner = Runner::from_settings(&settings(&pairs), Some(path.as_os_str()), Some(&home));
+        let runner = configured(&settings(&pairs), Some(path.as_os_str()), Some(&home));
         assert_eq!(runner.err().as_ref(), Some(refusal), "{name}={value}");
     }
     // A positive cap is taken as written.
@@ -283,11 +313,11 @@ fn a_setting_out_of_range_is_refused_rather_than_replaced() {
         CLAUDE[1],
         ("CODETRIAL_SECOND_OPINION_MAX_USD", " 0.5 "),
     ];
-    let runner = Runner::from_settings(&settings(&pairs), Some(path.as_os_str()), Some(&home))
+    let runner = configured(&settings(&pairs), Some(path.as_os_str()), Some(&home))
         .ok()
         .flatten()
         .expect("a positive cap is accepted");
-    assert_eq!(runner.max_usd, "0.5");
+    assert!(matches!(runner.backend, super::Backend::Claude { max_usd } if max_usd == "0.5"));
 }
 
 /// A failure is logged by its kind, which names it without the prompt or the
@@ -377,6 +407,7 @@ fn the_login_directory_is_the_clis_own_and_never_a_broad_one() {
     for dir in [&home, &profile, &inside] {
         std::fs::create_dir_all(dir).unwrap();
     }
+    std::fs::create_dir_all(home.join(".claude")).unwrap();
     let env = |pairs: Vec<(&'static str, OsString)>| {
         move |name: &str| {
             pairs
@@ -385,11 +416,17 @@ fn the_login_directory_is_the_clis_own_and_never_a_broad_one() {
                 .map(|(_, value)| value.clone())
         }
     };
-    let dir_in = |pairs, cwd: Option<PathBuf>| super::claude_dir_in(&env(pairs), cwd);
+    let primary = inside.join("codetrial.env.local");
+    std::fs::write(&primary, b"fixture").unwrap();
+    let dir_in = |pairs, cwd: Option<PathBuf>| super::claude_dir_in(&env(pairs), cwd, &primary);
     let home_os = home.clone().into_os_string();
     assert_eq!(
         dir_in(vec![("HOME", home_os.clone())], None),
-        Ok(home.join(".claude").into_os_string())
+        Ok(home
+            .join(".claude")
+            .canonicalize()
+            .unwrap()
+            .into_os_string())
     );
     assert_eq!(dir_in(vec![], None), Err("not logged in"));
     assert_eq!(
@@ -406,7 +443,7 @@ fn the_login_directory_is_the_clis_own_and_never_a_broad_one() {
     ];
     assert_eq!(
         dir_in(own, Some(inside.clone())),
-        Ok(profile.into_os_string())
+        Ok(profile.canonicalize().unwrap().into_os_string())
     );
     // One that holds the home, or only the working directory, is too broad.
     let broad = vec![
@@ -420,26 +457,57 @@ fn the_login_directory_is_the_clis_own_and_never_a_broad_one() {
         Err("profile directory too broad")
     );
     // The process's own answer is a real location or a reason, never empty.
-    assert_ne!(super::claude_dir(), Ok(OsString::new()));
+    assert_ne!(super::claude_dir(&primary), Ok(OsString::new()));
 }
 
-/// The one line that says the runner is unavailable names a refused
-/// directory's reason when the lookup only found no login.
+/// The login mount excludes provider files even when the operator uses a
+/// custom config path or either path reaches its directory through a link.
 #[test]
-fn an_unavailable_runner_says_why_its_directory_was_refused() {
-    let no_login = Failure::Unavailable("not logged in");
+fn the_login_mount_excludes_the_servers_configuration() {
+    let stubs = Stubs::new();
+    let root = stubs.dir();
+    let checkout = root.join("checkout");
+    let config = checkout.join("config");
+    let nested = config.join("profile");
+    std::fs::create_dir_all(&nested).unwrap();
+    let primary = config.join("codetrial.env.local");
+    std::fs::write(&primary, b"fixture").unwrap();
+    std::fs::write(config.join(super::LOGIN_FILE), b"fixture").unwrap();
+
+    let check = |profile: &Path, primary: &Path| {
+        let env = |name: &str| (name == "CLAUDE_CONFIG_DIR").then(|| profile.into());
+        super::claude_dir_in(&env, Some(root.to_owned()), primary)
+    };
+    for profile in [&config, &checkout, &nested] {
+        assert_eq!(
+            check(profile, &primary),
+            Err("profile overlaps server config")
+        );
+    }
     assert_eq!(
-        super::unavailable_reason(&no_login, &Err("empty CLAUDE_CONFIG_DIR")),
-        "empty CLAUDE_CONFIG_DIR"
+        check(&nested, &root.join("missing.env")),
+        Err("unresolved server config")
     );
-    assert_eq!(
-        super::unavailable_reason(&no_login, &Ok("dir".into())),
-        "not logged in"
-    );
-    assert_eq!(
-        super::unavailable_reason(&Failure::Timeout, &Err("x")),
-        "timeout"
-    );
+    #[cfg(unix)]
+    {
+        let alias = root.join("alias");
+        std::os::unix::fs::symlink(&nested, &alias).unwrap();
+        assert_eq!(
+            check(&alias, &primary),
+            Err("profile overlaps server config")
+        );
+
+        let profile = root.join("profile");
+        std::fs::create_dir(&profile).unwrap();
+        let linked_file = profile.join("custom.env");
+        std::fs::write(&linked_file, b"fixture").unwrap();
+        let config_link = config.join("custom.env");
+        std::os::unix::fs::symlink(&linked_file, &config_link).unwrap();
+        assert_eq!(
+            check(&profile, &config_link),
+            Err("profile overlaps server config")
+        );
+    }
 }
 
 #[test]
@@ -638,4 +706,332 @@ fn a_tool_replaced_after_its_check_runs_no_call() {
         runner.ask_blocking("p", &json!({})).err(),
         Some(Failure::Unavailable("tool replaced"))
     );
+}
+
+#[test]
+fn codex_uses_its_ephemeral_profile_and_reads_one_app_server_judgment() {
+    if !bwrap_works() {
+        return;
+    }
+    let stubs = Stubs::new();
+    let store = stubs.dir().join("auth");
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(&store).unwrap();
+    std::fs::write(store.join("auth.json"), "{}").unwrap();
+    let peer = r#"
+import json, os, sys
+def read():
+    return json.loads(input())
+def emit(**message):
+    print(json.dumps(message), flush=True)
+def respond(request, **fields):
+    emit(id=request["id"], result=fields)
+assert os.environ["CODEX_HOME"] == "/work/.codex"
+assert os.path.realpath("/work/.codex/auth.json") == "/login/auth.json"
+assert "CLAUDE_CODE_SAFE_MODE" not in os.environ
+assert sys.argv[1:3] == ["app-server", "--stdio"]
+assert "forced_login_method=\"chatgpt\"" in sys.argv
+assert "web_search=\"disabled\"" in sys.argv
+assert "shell_tool" in sys.argv
+respond(read(), userAgent="fixture")
+assert read()["method"] == "initialized"
+account = read()
+assert account["method"] == "account/read"
+respond(account, account={"type":"chatgpt"})
+thread = read()
+assert thread["params"]["environments"] == []
+respond(thread, thread={"id":"t","ephemeral":True}, approvalPolicy="never", sandbox={"type":"readOnly"}, model="pinned-model", modelProvider="openai", instructionSources=[])
+turn = read()
+assert turn["params"]["input"][0]["text"] == "only this grade"
+respond(turn, turn={"id":"u","status":"inProgress"})
+emit(method="item/completed", params={"threadId":"t","turnId":"u","item":{"id":"i","type":"agentMessage","text":"{\"score\":1}"}})
+emit(method="turn/completed", params={"threadId":"t","turn":{"id":"u","status":"completed","items":[]}})
+"#;
+
+    // The peer takes the protocol on stdin, so its program is a separate
+    // argument.
+    assert!(!peer.contains('\''));
+    stubs.raw_script(
+        "codex",
+        &format!(
+            r#"[ "$1" = --version ] && {{ echo 'codex-cli 0.173.0'; exit 0; }}
+exec python3 -I -c '{peer}' "$@""#
+        ),
+    );
+    let path = stubs.bounded();
+    let runner = configured(
+        &settings(&[("CODETRIAL_SECOND_OPINION", "codex"), CLAUDE[1]]),
+        Some(&path),
+        Some(store.as_os_str()),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        runner.ask_blocking("only this grade", &json!({"required":["score"]})),
+        Ok(json!({"score":1}))
+    );
+}
+
+#[test]
+fn codex_disables_tools_and_uses_only_the_file_backed_chatgpt_login() {
+    let mut command = std::process::Command::new("codex");
+    super::codex::configure(&mut command);
+    let argv: Vec<_> = command
+        .get_args()
+        .map(|arg| arg.to_str().unwrap())
+        .collect();
+    assert!(argv.starts_with(&["app-server", "--stdio", "--strict-config"]));
+    for setting in [
+        "forced_login_method=\"chatgpt\"",
+        "cli_auth_credentials_store=\"file\"",
+        "web_search=\"disabled\"",
+        "agents.enabled=false",
+        "skills.bundled.enabled=false",
+        "skills.include_instructions=false",
+        "project_doc_max_bytes=0",
+        "history.persistence=\"none\"",
+        "tools.update_plan.enabled=false",
+        "tools.experimental_request_user_input.enabled=false",
+    ] {
+        assert!(
+            argv.windows(2).any(|pair| pair == ["-c", setting]),
+            "{setting}"
+        );
+    }
+    for feature in [
+        "apps",
+        "plugins",
+        "remote_plugin",
+        "hooks",
+        "image_generation",
+        "browser_use",
+        "computer_use",
+        "in_app_browser",
+        "shell_tool",
+        "unified_exec",
+        "view_image",
+        "skill_search",
+        "tool_suggest",
+        "code_mode",
+        "multi_agent_v2",
+        "goals",
+        "sleep_tool",
+    ] {
+        assert!(
+            argv.windows(2).any(|pair| pair == ["--disable", feature]),
+            "{feature}"
+        );
+    }
+}
+
+#[test]
+fn codex_checks_the_exact_app_server_release() {
+    for version in [
+        "0.173.0",
+        "codex-cli 0.172.0",
+        "codex-cli 0.174.0",
+        "codex-cli 0.173.0-dev",
+    ] {
+        assert!(!super::codex::supported_version(version.as_bytes()));
+    }
+    assert!(super::codex::supported_version(b"codex-cli 0.173.0\n"));
+}
+
+#[test]
+fn npm_launcher_resolves_to_the_pinned_releases_native_executable() {
+    let stubs = Stubs::new();
+    let modules = stubs.dir().join("node_modules/@openai");
+    let package = modules.join("codex");
+    let launcher = package.join("bin/codex.js");
+    let missing = Failure::Unavailable("native codex binary missing");
+    for (arch, npm_arch) in [("x86_64", "x64"), ("aarch64", "arm64")] {
+        assert_eq!(
+            super::codex::native_binary(launcher.clone(), arch),
+            Err(missing.clone())
+        );
+        let relative = format!("vendor/{arch}-unknown-linux-musl/bin/codex");
+        for root in [
+            package.clone(),
+            modules.join(format!("codex-linux-{npm_arch}")),
+        ] {
+            let native = root.join(&relative);
+            std::fs::create_dir_all(native.parent().unwrap()).unwrap();
+            std::fs::write(&native, "native fixture").unwrap();
+            assert_eq!(
+                super::codex::native_binary(launcher.clone(), arch).unwrap(),
+                native.canonicalize().unwrap()
+            );
+        }
+    }
+    assert_eq!(
+        super::codex::native_binary(launcher, "riscv64"),
+        Err(missing)
+    );
+}
+
+#[test]
+fn auto_discovers_each_cli_and_requires_one_eligible_runner() {
+    let stubs = Stubs::new();
+    let path = stubs.bare();
+    let home = stubs.logged_in();
+    let store = stubs.dir().join("codex-login");
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(&store).unwrap();
+    std::fs::write(store.join("auth.json"), "{}").unwrap();
+    let select = |mode| {
+        super::discover(
+            &settings(&[("CODETRIAL_SECOND_OPINION", mode), CLAUDE[1]]),
+            Some(&path),
+            &|tool| {
+                Ok(if tool == "codex" {
+                    store.clone()
+                } else {
+                    PathBuf::from(&home)
+                })
+            },
+        )
+    };
+    assert_eq!(
+        select("auto").err(),
+        Some(Failure::Unavailable("no eligible CLI"))
+    );
+    stubs.script("agy", "exit 9");
+    assert_eq!(
+        select("agy").err(),
+        Some(Failure::Unavailable("agy adapter unavailable"))
+    );
+    assert_eq!(
+        select("auto").err(),
+        Some(Failure::Unavailable("no eligible CLI"))
+    );
+    if !bwrap_works() {
+        return;
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("/usr/bin/bwrap", stubs.dir().join("bwrap")).unwrap();
+    stubs.script("claude", "exit 9");
+    assert_eq!(select("auto").unwrap().unwrap().backend.name(), "claude");
+    stubs.script("codex", "echo codex-cli 0.172.0");
+    assert_eq!(select("auto").unwrap().unwrap().backend.name(), "claude");
+    stubs.script("codex", "echo codex-cli 0.173.0");
+    assert_eq!(
+        select("auto").err(),
+        Some(Failure::Unavailable(
+            "multiple eligible CLIs; choose one explicitly"
+        ))
+    );
+    assert_eq!(select("codex").unwrap().unwrap().backend.name(), "codex");
+    stubs.raw_script("claude", "echo 1.0.0");
+    assert_eq!(select("auto").unwrap().unwrap().backend.name(), "codex");
+}
+
+#[cfg(unix)]
+#[test]
+fn discovery_skips_nonexecutables_and_off_skips_login_lookup() {
+    let stubs = Stubs::new();
+    let second = Stubs::new();
+    std::fs::write(stubs.dir().join("claude"), "placeholder").unwrap();
+    second.script("claude", "exit 0");
+    let path = std::env::join_paths([stubs.dir(), second.dir()]).unwrap();
+    assert_eq!(
+        super::executable_on("claude", &path),
+        Some(second.dir().join("claude"))
+    );
+    let off = super::discover(&settings(&[]), Some(&path), &|_| {
+        panic!("off checked a login")
+    });
+    assert!(off.unwrap().is_none());
+    let bad = super::discover(&settings(CLAUDE), Some(&path), &|_| {
+        Err("profile overlaps server config")
+    });
+    assert_eq!(
+        bad.err(),
+        Some(Failure::Unavailable("profile overlaps server config"))
+    );
+}
+
+/// Each selection gets a fresh process because the production runner is
+/// initialized once. The npm launcher and the two login stores are distinct.
+#[cfg(unix)]
+#[test]
+fn shared_selects_each_tools_own_login_and_executable() {
+    use std::os::unix::fs::DirBuilderExt;
+
+    const SELECTED: &str = "CODETRIAL_TEST_SHARED_SECOND_OPINION";
+    if let Ok(tool) = std::env::var(SELECTED) {
+        let root = std::env::current_dir().unwrap();
+        let settings = std::collections::BTreeMap::from([
+            ("CODETRIAL_SECOND_OPINION".into(), tool.clone()),
+            ("CODETRIAL_SECOND_OPINION_MODEL".into(), "fixture".into()),
+            (
+                "CODETRIAL_CODEX_HOME".into(),
+                root.join("codex-login").to_str().unwrap().into(),
+            ),
+        ]);
+        let config = root.join("server/custom.env");
+        let runner = super::shared(&settings, Some(&config)).expect("fixture selects a runner");
+        assert_eq!(runner.login, root.join(format!("{tool}-login")));
+        assert_eq!(runner.backend.name(), tool);
+        let executable = std::env::var_os("CODETRIAL_TEST_EXPECTED_EXECUTABLE").unwrap();
+        assert_eq!(
+            runner.program,
+            PathBuf::from(executable).canonicalize().unwrap()
+        );
+        return;
+    }
+
+    let stubs = Stubs::new();
+    let root = stubs.dir();
+    let claude_login = stubs.logged_in();
+    stubs.script("bwrap", "exit 1");
+    stubs.script("claude", "exit 1");
+    std::fs::create_dir(root.join("server")).unwrap();
+    std::fs::write(root.join("server/custom.env"), "").unwrap();
+    let store = root.join("codex-login");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&store)
+        .unwrap();
+    std::fs::write(store.join("auth.json"), "{}").unwrap();
+
+    let codex = if matches!(std::env::consts::ARCH, "aarch64" | "x86_64") {
+        let package = root.join("package");
+        std::fs::create_dir_all(package.join("bin")).unwrap();
+        stubs.raw_script("package/bin/codex.js", "exit 1");
+        std::os::unix::fs::symlink(package.join("bin/codex.js"), root.join("codex")).unwrap();
+        let native = package.join(format!(
+            "vendor/{}-unknown-linux-musl/bin/codex",
+            std::env::consts::ARCH
+        ));
+        std::fs::create_dir_all(native.parent().unwrap()).unwrap();
+        std::fs::copy(root.join("bwrap"), &native).unwrap();
+        native
+    } else {
+        stubs.script("codex", "exit 1");
+        root.join("codex")
+    };
+
+    let name = "second_opinion::tests::shared_selects_each_tools_own_login_and_executable";
+    for (tool, executable) in [("claude", root.join("claude")), ("codex", codex)] {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env_clear()
+            .env("PATH", root)
+            .env("CLAUDE_CONFIG_DIR", &claude_login)
+            .env(SELECTED, tool)
+            .env("CODETRIAL_TEST_EXPECTED_EXECUTABLE", executable)
+            .current_dir(root)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+    }
 }

@@ -589,6 +589,7 @@ fn help_grade_schema() -> serde_json::Value {
     serde_json::json!({
         "type": "object",
         "required": ["level", "question"],
+        "additionalProperties": false,
         "properties": {
             "level": { "type": "integer", "minimum": 1, "maximum": 5 },
             "question": { "type": "string", "enum": ["answered", "declined", "open", "none"] }
@@ -637,17 +638,26 @@ fn spawn_grade(
     cli_prompt: String,
     interview: InterviewContext<'_>,
 ) -> tokio::task::JoinHandle<String> {
-    let Some(runner) = crate::second_opinion::shared(&interview.config.second_opinion) else {
+    let settings = &interview.config.second_opinion;
+    if settings
+        .get("CODETRIAL_SECOND_OPINION")
+        .is_none_or(|value| matches!(value.trim(), "" | "off"))
+    {
         return spawn_side_call(SideCallKind::HelpGrade, prompt, interview);
-    };
+    }
+    let settings = settings.clone();
+    let config_path = interview.config.config_path.clone();
     let keys = Arc::clone(interview.keys);
     let model = interview.boot.report_model.to_string();
     let room = interview.boot.room_name.to_string();
     tokio::spawn(async move {
         let asked = format!("{HELP_GRADE_SYSTEM}\n\n{cli_prompt}");
-        let answer =
-            tokio::task::spawn_blocking(move || runner.ask_blocking(&asked, &help_grade_schema()))
-                .await;
+        let answer = tokio::task::spawn_blocking(move || {
+            let runner = crate::second_opinion::shared(&settings, config_path.as_deref())
+                .ok_or(crate::second_opinion::Failure::Unavailable("no CLI runner"))?;
+            runner.ask_blocking(&asked, &help_grade_schema())
+        })
+        .await;
         if let Some(text) = cli_grade_text(answer, &room) {
             return text;
         }

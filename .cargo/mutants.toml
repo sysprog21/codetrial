@@ -375,13 +375,13 @@
 # `duplicate_agent_parts`, which take the kind, identity and metadata directly.
 # Only the whole-body and guard mutants of the SDK-bound callers are listed.
 #
-# `shared` in src/second_opinion.rs builds the process's one Claude runner
+# `shared` in src/second_opinion.rs builds the process's one second-opinion runner
 # behind a `OnceLock`, from the process's own PATH and HOME, read once. Its
 # `None` mutant is what a machine with no login answers anyway; telling the two
 # apart needs a stand-in binary and login on the process environment before the
 # first call, which tests sharing one process cannot set safely or in order.
 # The decision inside it is tested apart: `claude_dir_in` with a handed-over
-# environment, `unavailable_reason`, and `Runner::from_settings`.
+# environment, `discover`, and `Runner::candidate`.
 #
 # Keep this list short and each entry justified. An entry that is really "we
 # never got around to testing this" belongs in a test, not here.

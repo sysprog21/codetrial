@@ -416,9 +416,9 @@ fn the_eval_grades_the_labelled_reveals_first() {
 async fn the_grader_reads_the_incident_corpus() {
     let required =
         |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} is required"));
+    let config_path = std::path::PathBuf::from(required("HELP_GRADE_EVAL_CONFIG"));
     let config = crate::config::load_from_pairs(
-        crate::config::read_config_file(std::path::Path::new(&required("HELP_GRADE_EVAL_CONFIG")))
-            .expect("read the isolated config"),
+        crate::config::read_config_file(&config_path).expect("read the isolated config"),
     )
     .unwrap_or_else(|_| panic!("an invalid isolated config"));
     let cap = required("HELP_GRADE_EVAL_CAP")
@@ -433,7 +433,7 @@ async fn the_grader_reads_the_incident_corpus() {
     // `HELP_GRADE_EVAL_GRADER=cli` asks the second-opinion runner instead, as
     // production asks it first, with the same instruction and CLI excerpt.
     let runner = (std::env::var("HELP_GRADE_EVAL_GRADER").as_deref() == Ok("cli")).then(|| {
-        crate::second_opinion::shared(&config.second_opinion)
+        crate::second_opinion::shared(&config.second_opinion, Some(&config_path))
             .expect("HELP_GRADE_EVAL_GRADER=cli needs the second-opinion runner on in that config")
     });
     let corpus = corpus();
@@ -684,6 +684,7 @@ async fn a_cli_grade_is_read_like_gemini_and_a_failure_falls_back() {
         assert_eq!(cli_grade_text(Ok(Ok(unreadable)), "room"), None);
     }
     let schema = help_grade_schema();
+    assert_eq!(schema["additionalProperties"], false);
     assert_eq!(schema["properties"]["level"]["maximum"], 5);
     assert_eq!(schema["required"], serde_json::json!(["level", "question"]));
 }
@@ -692,7 +693,7 @@ async fn a_cli_grade_is_read_like_gemini_and_a_failure_falls_back() {
 /// to the report model as before.
 #[test]
 fn with_no_setting_there_is_no_cli_runner() {
-    assert!(crate::second_opinion::shared(&std::collections::BTreeMap::new()).is_none());
+    assert!(crate::second_opinion::shared(&std::collections::BTreeMap::new(), None).is_none());
 }
 
 /// The command-line runner's provider is sent the graded turn and its reply,

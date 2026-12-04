@@ -341,6 +341,9 @@ pub struct AgentConfig {
     /// `second_opinion::shared`. None of them is a key: the tool runs on the
     /// learner's own login.
     pub second_opinion: BTreeMap<String, String>,
+    /// Primary config file actually read, whose directory holds the provider
+    /// pool.
+    pub config_path: Option<std::path::PathBuf>,
     pub gemini_reply_timeout_s: u32,
     pub gemini_first_output_s: u32,
     pub pool: ProviderPool,
@@ -597,6 +600,7 @@ pub fn load_from_pairs(
         )
         .min(MAX_INTERIM_REVIEWS as u32) as usize,
         review_speech,
+        config_path: None,
         second_opinion: crate::second_opinion::SETTINGS
             .iter()
             .filter_map(|name| {
