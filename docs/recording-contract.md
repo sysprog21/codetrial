@@ -1048,6 +1048,12 @@ one, guarded in the statement rather than in the transition table: "failed for
 this one reason" is not a state the table has, and giving it one would make every
 other failure re-openable too. The bytes never left the staging bucket, which is
 why this is a delivery to retry rather than an interview to record again.
+The sweeper and the worker run side by side, so a deletion claims its row
+before it deletes anything, by writing `expires_at` on a row in `ready`,
+`failed` or `cleanup_failed`, and the reopen refuses a row with an
+`expires_at`. Whichever write lands first wins: a deletion that finds the row
+reopened leaves its file to the retry, and a retry that finds it claimed leaves
+it to the deletion.
 
 Enqueueing happens where a recording reaches `transferring`, and only when that
 transition moved the row. A webhook LiveKit sent twice must not become two
@@ -1270,20 +1276,29 @@ A recording whose Egress job was never confirmed stopped is not due, however old
 it is. Tombstoning gives up the room name, which is the only thing the orphan
 sweep has to stop that job with, and a job nobody can stop keeps writing media
 into a bucket the deletion has just emptied. The orphan sweep stops it first and
-the next retention pass takes the row.
+the next retention pass takes the row. The tombstone asks the same in its own
+write, because a start the provider was still answering when consent was
+withdrawn can name its job after the deletion claimed the row: the deletion
+then stops short of the tombstone, the row keeps its room name and its claim,
+and the pass after the sweep's stop deletes what the job wrote meanwhile.
 
 A recording is only due while it is `ready`, `failed` or `cleanup_failed`. One
 still `transferring` is being uploaded, and withdrawal moves it out of that
-state on its own. A recording that failed for some other reason and was never
-delivered has no deadline at all: its staged object is the bucket's lifecycle
-rule to collect, which is why that rule is provisioned rather than optional.
-The one failure that can leave a Drive file, `drive_failed`, is the exception:
-its row is due the retention window after its last failure, which is also how
-long an operator has to retry the delivery before the deletion pass takes the
-file, the address and the replay. A retry that fails again starts the window
-over. A failed row that holds a `drive_file_id` is due the same way whatever its
-error, because the kill switch replaces `drive_failed` on a delivery whose
-upload already left a file.
+state on its own. Besides withdrawal and an `expires_at` that has come, a
+failed row with no `expires_at` is due the retention window after its last
+failure when it may have left a Drive file: its error is `drive_failed`, or it
+holds a `drive_file_id` whatever its error, because the kill switch replaces
+`drive_failed` on a delivery whose upload already left a file. That window is
+also how long an operator has to retry the delivery before the deletion pass
+takes the file, the address and the replay, and a retry that fails again starts
+it over. A `cleanup_failed` row with no `expires_at` is due at once, because the
+failed deletion replaced the error that made it due. A failed row with neither
+reason, one that failed some other way and holds no Drive file, has no deadline
+at all: its staged object is the bucket's lifecycle rule to collect, which is
+why that rule is provisioned rather than optional. A deletion claims its row
+before it deletes anything by writing `expires_at`, now unless the row already
+had one ("The delivery queue" says why), so a row whose deletion did not finish
+stays due on every later pass.
 
 `cleanup_failed` is an alert, not a state anything retries silently. It is also
 picked up by the next retention pass, so an outage that ends means the deletion

@@ -25,6 +25,10 @@ pub(super) const SELECT_RECORDING: &str = "
         FROM recordings
 ";
 
+/// The states retention deletes a recording from, as an SQL list: the pass
+/// that picks the rows and the claim that takes one agree on it.
+pub(super) const DELETABLE_STATES: &str = "('ready', 'failed', 'cleanup_failed')";
+
 pub(super) fn row_to_recording(row: &rusqlite::Row<'_>) -> rusqlite::Result<Recording> {
     let state: String = row.get(5)?;
     Ok(Recording {
