@@ -2307,6 +2307,383 @@ BUNDLE_FILES = [
 ]
 
 
+class ScanChunksTests(unittest.TestCase):
+    def scan(self, files, *args):
+        """The scan-chunks report for a scratch repository holding `files`."""
+        with tempfile.TemporaryDirectory() as repo:
+            for path, text in files.items():
+                Path(repo, path).parent.mkdir(parents=True, exist_ok=True)
+                Path(repo, path).write_text(text)
+            for command in (
+                ["init", "-q", "-b", "main"],
+                ["add", "."],
+                ["commit", "-qm", "Start"],
+            ):
+                subprocess.run(
+                    ["git", "-c", "user.name=t", "-c", "user.email=t@t", *command],
+                    cwd=repo,
+                    check=True,
+                    capture_output=True,
+                )
+            done = subprocess.run(
+                [sys.executable, str(SKILLS / "codetrial-review" / "scan-chunks.py")]
+                + list(args),
+                cwd=repo,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(done.returncode, 0, done.stderr)
+            return json.loads(done.stdout)
+
+    def test_template_literal_lines_are_not_items(self):
+        js = (
+            "const STUBS = {\n"
+            "  cpp: `#include <vector>\n"
+            "class Node { public: int val; };\n"
+            "function inner() {}\n"
+            "`,\n"
+            "};\n"
+            "\n"
+            "// a ` in a comment\n"
+            "const QUOTE = '`';\n"
+            "function after() {\n}\n"
+        )
+        report = self.scan({"web/page.js": js}, "--lines", "50", "web")
+        names = [item["name"] for item in report["files"][0]["items"]]
+        self.assertEqual(names, ["const STUBS", "const QUOTE", "function after"])
+
+    def test_a_nested_template_keeps_its_lines_out_of_the_items(self):
+        js = (
+            "const PAGE = `\n"
+            "${rows.map((row) => `\n"
+            "function inNested() {}\n"
+            "${row}`)}\n"
+            "class InOuter {}\n"
+            "${{ a: 1 }.a}\n"
+            "const InOuterAgain = 1;\n"
+            "`;\n"
+            "function after() {}\n"
+        )
+        report = self.scan({"web/page.js": js}, "web")
+        names = [item["name"] for item in report["files"][0]["items"]]
+        self.assertEqual(names, ["const PAGE", "function after"])
+
+    def test_a_backtick_or_quote_in_a_regex_opens_nothing(self):
+        # A / that follows an operator, an opening bracket or a keyword opens
+        # a regex; after a name, a number, a ) or a ] it divides.
+        js = (
+            "const TICK = /`/;\n"
+            "const QUOTE = /['\"]/g;\n"
+            "const SLASH = /[/`]\\//;\n"
+            'const LABEL = `${name.replace(/`/g, "\'")}`;\n'
+            "function test(text) {\n"
+            "  return /`/.test(text);\n"
+            "}\n"
+            "const RATIO = n / 2 + `/` + (m) / 3;\n"
+            "function after() {}\n"
+        )
+        report = self.scan({"web/page.js": js}, "web")
+        names = [item["name"] for item in report["files"][0]["items"]]
+        self.assertEqual(
+            names,
+            [
+                "const TICK",
+                "const QUOTE",
+                "const SLASH",
+                "const LABEL",
+                "function test",
+                "const RATIO",
+                "function after",
+            ],
+        )
+
+    def test_destructured_and_anonymous_default_declarations_are_items(self):
+        js = (
+            "const { Room, RoomEvent } = globalThis.LivekitClient;\n"
+            "export const [first, second] = pair();\n"
+            "export default function () {}\n"
+            "export default class extends Base {}\n"
+            "export default function* () {}\n"
+            "const constant = 1;\n"
+        )
+        report = self.scan({"web/page.js": js}, "web")
+        names = [item["name"] for item in report["files"][0]["items"]]
+        self.assertEqual(
+            names,
+            [
+                "const { Room, RoomEvent }",
+                "const [first, second]",
+                "function",
+                "class",
+                "function*",
+                "const constant",
+            ],
+        )
+
+    def test_rust_string_and_comment_lines_are_not_items(self):
+        rust = (
+            'const HELP: &str = "usage:\n'
+            "fn in_a_string() {}\n"
+            '\\" still the string\n'
+            '";\n'
+            'const RAW: &str = r#"\n'
+            "fn in_a_raw_string() {}\n"
+            '"quoted" inside\n'
+            '"#;\n'
+            'const BYTES: &[u8] = br"\n'
+            "struct InBytes;\n"
+            '";\n'
+            "/* a block\n"
+            "fn in_a_comment() {}\n"
+            "/* nested */\n"
+            "fn still_in_it() {}\n"
+            "*/\n"
+            "const QUOTE: char = '\"';\n"
+            '// a " in a line comment\n'
+            "fn real<'a>(s: &'a str) -> &'a str {\n"
+            "    s\n"
+            "}\n"
+            "fn after() {}\n"
+        )
+        report = self.scan({"src/a.rs": rust}, "src")
+        names = [item["name"] for item in report["files"][0]["items"]]
+        self.assertEqual(
+            names,
+            [
+                "const HELP",
+                "const RAW",
+                "const BYTES",
+                "const QUOTE",
+                "fn real",
+                "fn after",
+            ],
+        )
+
+    def test_a_macro_rules_item_is_found_with_or_without_a_space(self):
+        rust = (
+            "macro_rules! spaced {\n"
+            "    () => {};\n"
+            "}\n"
+            "macro_rules!tight {\n"
+            "    () => {};\n"
+            "}\n"
+        )
+        report = self.scan({"src/a.rs": rust}, "src")
+        names = [item["name"] for item in report["files"][0]["items"]]
+        self.assertEqual(names, ["macro_rules! spaced", "macro_rules! tight"])
+
+    def test_multi_line_attribute_stays_with_its_item(self):
+        rust = (
+            "fn first() {}\n"
+            "\n"
+            "/// Signs in.\n"
+            "#[expect(\n"
+            "    clippy::result_large_err,\n"
+            '    reason = "the error is the response"\n'
+            ")]\n"
+            "async fn sign_in() {}\n"
+        )
+        report = self.scan({"src/a.rs": rust}, "src")
+        items = report["files"][0]["items"]
+        self.assertEqual([i["name"] for i in items], ["fn first", "fn sign_in"])
+        self.assertEqual(items[1]["start"], 3)
+        self.assertEqual(items[0]["end"], 1)
+
+    def test_python_docstring_lines_are_not_items(self):
+        py = (
+            "#!/usr/bin/env python3\n"
+            '"""Module docs.\n'
+            "\n"
+            "def in_the_docstring():\n"
+            '"""\n'
+            "\n"
+            "import os\n"
+            "\n"
+            "# Leads the first item.\n"
+            "@decorator\n"
+            "@another(\n"
+            "    arg,\n"
+            ")\n"
+            "def first():\n"
+            "    return r'''\n"
+            "class InRaw:\n"
+            "'''\n"
+            "\n"
+            "\n"
+            'HELP = f"""usage\n'
+            "def in_fstring(): '\n"
+            '"""\n'
+            'QUOTE = \'"""\'  # a """ in a comment\n'
+            "\n"
+            "\n"
+            "async def second():\n"
+            "    pass\n"
+            "\n"
+            "\n"
+            "class Third(Base):\n"
+            "    def method(self):\n"
+            "        pass\n"
+            "\n"
+            "\n"
+            'if __name__ == "__main__":\n'
+            "    main()\n"
+        )
+        report = self.scan({"scripts/tool.py": py}, "scripts")
+        items = report["files"][0]["items"]
+        self.assertEqual(
+            [i["name"] for i in items], ["def first", "def second", "class Third"]
+        )
+        # Comments and decorators belong to the item they precede, and the
+        # module-level statements after an item stay with it.
+        self.assertEqual(items[0]["start"], 9)
+        self.assertEqual(items[0]["end"], 23)
+        self.assertEqual(items[2]["end"], 36)
+
+    def test_shell_heredoc_lines_are_not_items(self):
+        sh = (
+            "#!/bin/sh\n"
+            "set -eu\n"
+            "\n"
+            "# Prints the usage.\n"
+            "usage() {\n"
+            "    cat <<EOF\n"
+            "inside() {\n"
+            "EOF\n"
+            "}\n"
+            "\n"
+            "function second {\n"
+            "\tcat <<-'END' >&2\n"
+            "\tnot_this () {\n"
+            "\tEND\n"
+            "}\n"
+            "\n"
+            "function third() {\n"
+            '    echo "<<NOT a heredoc" # don\'t <<EOF\n'
+            "    printf '%s\\n' \"two\n"
+            "lines() {\n"
+            '"\n'
+            "}\n"
+            "\n"
+            "fourth () {\n"
+            '    cat <<"X"\n'
+            "X () {\n"
+            "X\n"
+            "}\n"
+            'usage "$@"\n'
+        )
+        report = self.scan({"scripts/tool.sh": sh}, "scripts")
+        items = report["files"][0]["items"]
+        self.assertEqual(
+            [i["name"] for i in items],
+            ["function usage", "function second", "function third", "function fourth"],
+        )
+        self.assertEqual(items[0]["start"], 4)
+        self.assertEqual(items[3]["end"], 29)
+
+    def test_shell_scripts_without_an_extension_and_js_modules_are_read(self):
+        report = self.scan(
+            {
+                "scripts/hook": "#!/usr/bin/env bash\nrun() {\n  :\n}\n",
+                "scripts/dash-hook": "#!/bin/dash\nrun() { :; }\n",
+                "scripts/notes": "plain() {\n}\n",
+                "scripts/other": "#!/usr/bin/env perl\nsub run {}\n",
+                "scripts/b.bash": "run() {\n}\n",
+                "scripts/c.cjs": "function run() {}\n",
+                "scripts/d.mjs": "export const run = 1;\n",
+            },
+            "scripts",
+        )
+        names = {f["path"]: [i["name"] for i in f["items"]] for f in report["files"]}
+        self.assertEqual(
+            names,
+            {
+                "scripts/b.bash": ["function run"],
+                "scripts/c.cjs": ["function run"],
+                "scripts/d.mjs": ["const run"],
+                "scripts/dash-hook": ["function run"],
+                "scripts/hook": ["function run"],
+            },
+        )
+
+    def test_overlapping_paths_emit_each_file_once(self):
+        report = self.scan(
+            {"src/a.rs": "fn a() {}\n", "src/web/b.rs": "fn b() {}\n"},
+            "src",
+            "src/web",
+        )
+        self.assertEqual(
+            [f["path"] for f in report["files"]], ["src/a.rs", "src/web/b.rs"]
+        )
+
+    def test_chunks_hold_whole_items_and_skip_vendored_code(self):
+        with tempfile.TemporaryDirectory() as repo:
+
+            def git(*args):
+                return subprocess.run(
+                    ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                    cwd=repo,
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                ).stdout
+
+            def write(path, text):
+                Path(repo, path).parent.mkdir(parents=True, exist_ok=True)
+                Path(repo, path).write_text(text)
+
+            body = "".join("    let x{0} = {0};\n".format(i) for i in range(30))
+            rust = "use std::fmt;\n\n"
+            for name in ("one", "two", "three"):
+                rust += "/// Doc for {0}.\n#[inline]\nfn {0}() {{\n{1}}}\n\n".format(
+                    name, body
+                )
+            rust += "impl<T> fmt::Display for Wrapper<T> {\n}\n"
+            write("src/a.rs", rust)
+            write("web/page.js", "const A = 1;\n\nexport async function go() {\n}\n")
+            write("web/vendor/lib.js", "function vendored() {}\n")
+            write("src/notes.txt", "not source\n")
+            git("init", "-q", "-b", "main")
+            git("add", ".")
+            git("commit", "-qm", "Start")
+            script = SKILLS / "codetrial-review" / "scan-chunks.py"
+
+            def chunks(*args):
+                return subprocess.run(
+                    [sys.executable, str(script), *args],
+                    cwd=repo,
+                    capture_output=True,
+                    text=True,
+                )
+
+            done = chunks("--lines", "60", "src", "web")
+            self.assertEqual(done.returncode, 0, done.stderr)
+            report = json.loads(done.stdout)
+            files = {f["path"]: f for f in report["files"]}
+            self.assertEqual(sorted(files), ["src/a.rs", "web/page.js"])
+            rs = files["src/a.rs"]
+            names = [item["name"] for item in rs["items"]]
+            self.assertEqual(names, ["fn one", "fn two", "fn three", "impl Wrapper"])
+            # An item starts at its doc comment and attributes.
+            lines = rust.splitlines()
+            self.assertEqual(lines[rs["items"][0]["start"] - 1], "/// Doc for one.")
+            # Each 34-line function fills a 60-line chunk alone; the chunks
+            # tile the file with no gap and no item split between two.
+            self.assertEqual(
+                [c["items"] for c in rs["chunks"]],
+                [["fn one"], ["fn two"], ["fn three", "impl Wrapper"]],
+            )
+            self.assertEqual(rs["chunks"][0]["start"], 1)
+            for left, right in zip(rs["chunks"], rs["chunks"][1:]):
+                self.assertEqual(left["end"] + 1, right["start"])
+            self.assertEqual(rs["chunks"][-1]["end"], rs["lines"])
+            self.assertEqual(rs["chunks"][1]["id"], "src/a.rs#2")
+            js = [item["name"] for item in files["web/page.js"]["items"]]
+            self.assertEqual(js, ["const A", "function go"])
+            self.assertEqual(chunks("docs").returncode, 2)
+            self.assertNotEqual(chunks("--lines", "10", "src").returncode, 0)
+            self.assertNotEqual(chunks("../elsewhere").returncode, 0)
+
+
 class TestWithoutFixTests(unittest.TestCase):
     def without_fix(self, base, fix, env=None, *options):
         """The report for a repository committed at `base`, then at `fix`."""

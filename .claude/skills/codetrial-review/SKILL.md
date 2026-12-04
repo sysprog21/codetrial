@@ -26,6 +26,7 @@ and checking every finding at the head before anyone sees it.
 | --- | --- |
 | [lenses.md](lenses.md) | the brief every reviewer gets, the lenses that split the work, and the outside reviewers |
 | [verification.md](verification.md) | group competing leads and check their evidence |
+| [scan.md](scan.md) | review chosen subsystems whole, with no diff: contract map, two blind passes, P0 and P1 only (`scan-chunks.py` cuts Rust, JavaScript, Python and shell into chunks) |
 | [rules/](rules/) | path-scoped rules distilled from this repository's review threads; [rules/paths](rules/paths) maps a changed file to them |
 | [rules/false-positives.md](rules/false-positives.md) | what has been wrong here before, and what is never raised |
 | [comments.md](comments.md) | the text of a finding posted on GitHub |
