@@ -456,6 +456,13 @@ impl DeliveryProvider for ActsDuringDelete {
         self.inner.revoke(drive_file_id, permission_id)
     }
 
+    fn find_file<'a>(
+        &'a self,
+        recording_id: &'a str,
+    ) -> BoxFuture<'a, Result<Option<String>, String>> {
+        self.inner.find_file(recording_id)
+    }
+
     fn delete_file<'a>(&'a self, drive_file_id: &'a str) -> BoxFuture<'a, Result<(), String>> {
         (self.on_file)();
         self.inner.delete_file(drive_file_id)
@@ -644,5 +651,67 @@ async fn a_job_named_during_a_deletion_keeps_its_room() {
         delivery.calls(),
         ["delete_object object=codetrial/rec-1.mp4".to_string()],
         "what the job wrote after the first pass is deleted by the next"
+    );
+}
+
+/// A Drive file whose id was never written down is still deleted.
+///
+/// Drive can finish an upload and the process die before the row learns the
+/// file id. Without the kill switch the next attempt's duplicate search finds
+/// that file and carries on; with it the row is failed, nothing retries it,
+/// and only a search by the recording id can reach the file. The staged object
+/// on the row is what says a delivery got that far.
+#[tokio::test]
+async fn a_delivery_killed_before_its_file_id_was_written_deletes_the_file() {
+    let (scratch, accounts, _provider, clock, mut recorder) = harness("killed-before-file-id");
+    let recording = transferring(&accounts, &recorder).await;
+    enqueue_delivery(&accounts, &recording.id, clock.now()).unwrap();
+    scratch
+        .open()
+        .execute(
+            "UPDATE recordings SET gcs_object = 'codetrial/rec-1.mp4' WHERE id = 'rec-1'",
+            [],
+        )
+        .unwrap();
+    recorder.config.kill_switch = true;
+    assert_eq!(sweep_recordings(&accounts, &recorder).await.failed, 1);
+    let killed = recording_by_id(&accounts, &recording.id).unwrap().unwrap();
+    assert_eq!(killed.error.as_deref(), Some(Failure::KillSwitch.as_str()));
+
+    let killed_at = clock.now();
+    assert!(
+        due_for_deletion(&accounts, killed_at + RETENTION_SECONDS - 1)
+            .unwrap()
+            .is_empty()
+    );
+    let due = due_for_deletion(&accounts, killed_at + RETENTION_SECONDS).unwrap();
+    assert_eq!(due.len(), 1, "the upload may have left a file");
+
+    // A search that fails is a deletion that failed, not a file that is not
+    // there.
+    let delivery = FakeDelivery::default();
+    *delivery.drive_holds.lock().unwrap() = Some(Err("the search was refused".to_string()));
+    assert!(
+        delete_recording(&accounts, &recorder, &delivery, &due[0], "expiry")
+            .await
+            .is_err()
+    );
+    assert_eq!(delivery.calls(), ["find_file rec-1"]);
+    assert_eq!(state_of(&accounts, "rec-1"), RecordingState::CleanupFailed);
+
+    *delivery.drive_holds.lock().unwrap() = Some(Ok("drive-file-1".to_string()));
+    let due = due_for_deletion(&accounts, killed_at + RETENTION_SECONDS).unwrap();
+    assert_eq!(
+        delete_recording(&accounts, &recorder, &delivery, &due[0], "expiry").await,
+        Ok(RecordingState::Deleted)
+    );
+    assert_eq!(
+        delivery.calls(),
+        [
+            "find_file rec-1",
+            "find_file rec-1",
+            "delete_file file=drive-file-1",
+            "delete_object object=codetrial/rec-1.mp4",
+        ]
     );
 }

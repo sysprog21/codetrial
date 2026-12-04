@@ -500,8 +500,9 @@ pub(crate) mod lifecycle {
     use codetrial::accounts::{Accounts, GitHubLoginConfig};
     use codetrial::config::RecordingConfig;
     use codetrial::recording::{
-        Clock, Recorder, Recording, RecordingProvider, RecordingState, StartEgress, StartRefusal,
-        begin_recording, claim_webhook_event, recording_by_id, sweep_recordings, transition,
+        BoxFuture, Clock, Recorder, Recording, RecordingProvider, RecordingState, StartEgress,
+        StartRefusal, begin_recording, claim_webhook_event, recording_by_id, sweep_recordings,
+        transition,
     };
 
     use super::{Scratch, seed};
@@ -557,11 +558,7 @@ pub(crate) mod lifecycle {
     }
 
     impl RecordingProvider for FakeProvider {
-        fn start<'a>(
-            &'a self,
-            request: &'a StartEgress,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send + 'a>>
-        {
+        fn start<'a>(&'a self, request: &'a StartEgress) -> BoxFuture<'a, Result<String, String>> {
             Box::pin(async move {
                 self.started.lock().unwrap().push(request.clone());
                 if *self.refuse_start.lock().unwrap() {
@@ -577,8 +574,7 @@ pub(crate) mod lifecycle {
             &'a self,
             egress_id: &'a str,
             room_name: &'a str,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>
-        {
+        ) -> BoxFuture<'a, Result<(), String>> {
             Box::pin(async move {
                 self.stopped
                     .lock()
@@ -594,9 +590,7 @@ pub(crate) mod lifecycle {
         fn active_for_room<'a>(
             &'a self,
             _room_name: &'a str,
-        ) -> std::pin::Pin<
-            Box<dyn std::future::Future<Output = Result<Option<String>, String>> + Send + 'a>,
-        > {
+        ) -> BoxFuture<'a, Result<Option<String>, String>> {
             Box::pin(async move { Ok(self.adopt.lock().unwrap().clone()) })
         }
     }
@@ -1339,7 +1333,7 @@ mod failure {
 
     use codetrial::accounts::Accounts;
     use codetrial::recording::{
-        Clock, DeliveryProvider, Failure, Recorder, Recording, RecordingState,
+        BoxFuture, Clock, DeliveryProvider, Failure, Recorder, Recording, RecordingState,
         completed_with_output, delete_recording, deliver_recording, recording_by_id, stale_after,
         sweep_recordings, transition,
     };
@@ -1367,6 +1361,8 @@ mod failure {
         refuse_delete: Mutex<bool>,
         refuse_revoke: Mutex<bool>,
         refuse_object_delete: Mutex<bool>,
+        /// What the duplicate search answers: a file id or a refusal.
+        pub(crate) drive_holds: Mutex<Option<Result<String, String>>>,
         calls: Mutex<Vec<String>>,
     }
 
@@ -1382,8 +1378,7 @@ mod failure {
             _gcs_object: &'a str,
             _filename: &'a str,
             _recording_id: &'a str,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send + 'a>>
-        {
+        ) -> BoxFuture<'a, Result<String, String>> {
             Box::pin(async move {
                 self.calls.lock().unwrap().push("transfer".to_string());
                 if let Some(path) = self.preempt.lock().unwrap().as_ref() {
@@ -1408,8 +1403,7 @@ mod failure {
             _drive_file_id: &'a str,
             _recipient_email: &'a str,
             _expires_at: i64,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send + 'a>>
-        {
+        ) -> BoxFuture<'a, Result<String, String>> {
             Box::pin(async move {
                 self.calls.lock().unwrap().push("share".to_string());
                 if let Some(path) = self.preempt_share.lock().unwrap().as_ref() {
@@ -1433,8 +1427,7 @@ mod failure {
             drive_file_id: Option<&'a str>,
             permission: Option<(&'a str, &'a str)>,
             gcs_object: Option<&'a str>,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>
-        {
+        ) -> BoxFuture<'a, Result<(), String>> {
             Box::pin(async move {
                 // The arguments, not just the call. A cleanup that removed the
                 // Drive file and left the staged bytes would pass an assertion
@@ -1458,8 +1451,7 @@ mod failure {
             &'a self,
             drive_file_id: &'a str,
             permission_id: &'a str,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>
-        {
+        ) -> BoxFuture<'a, Result<(), String>> {
             Box::pin(async move {
                 self.calls.lock().unwrap().push(format!(
                     "revoke on={drive_file_id} permission={permission_id}"
@@ -1471,11 +1463,7 @@ mod failure {
             })
         }
 
-        fn delete_file<'a>(
-            &'a self,
-            drive_file_id: &'a str,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>
-        {
+        fn delete_file<'a>(&'a self, drive_file_id: &'a str) -> BoxFuture<'a, Result<(), String>> {
             Box::pin(async move {
                 self.calls
                     .lock()
@@ -1488,11 +1476,7 @@ mod failure {
             })
         }
 
-        fn delete_object<'a>(
-            &'a self,
-            gcs_object: &'a str,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>
-        {
+        fn delete_object<'a>(&'a self, gcs_object: &'a str) -> BoxFuture<'a, Result<(), String>> {
             Box::pin(async move {
                 self.calls
                     .lock()
@@ -1503,6 +1487,11 @@ mod failure {
                 }
                 Ok(())
             })
+        }
+
+        fn find_file<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<Option<String>, String>> {
+            self.calls.lock().unwrap().push(format!("find_file {id}"));
+            Box::pin(async move { self.drive_holds.lock().unwrap().clone().transpose() })
         }
     }
 
@@ -2582,7 +2571,9 @@ mod failure {
             );
 
             // The retry resumes rather than repeating: no second revoke on a
-            // permission that is already gone, which is what fails forever.
+            // permission that is already gone, which is what fails forever. The
+            // search is not a repeat: a row that cleared its file id reads like
+            // one that never learned it, and the search finds nothing.
             *delivery.refuse_object_delete.lock().unwrap() = false;
             let again = recording_by_id(&accounts, &ready.id).unwrap().unwrap();
             let before = delivery.calls().len();
@@ -2593,7 +2584,10 @@ mod failure {
             );
             assert_eq!(
                 delivery.calls()[before..],
-                ["delete_object object=codetrial/rec-1.mp4".to_string()],
+                [
+                    "find_file rec-1".to_string(),
+                    "delete_object object=codetrial/rec-1.mp4".to_string()
+                ],
                 "one step left, and only that step"
             );
             assert_eq!(state_of(&accounts, &ready.id), RecordingState::Deleted);

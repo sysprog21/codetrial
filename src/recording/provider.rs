@@ -407,6 +407,15 @@ pub trait DeliveryProvider: Send + Sync + 'static {
         permission_id: &'a str,
     ) -> BoxFuture<'a, Result<(), String>>;
 
+    /// The Shared Drive file this recording was uploaded as, found by the
+    /// recording id it carries rather than by a handle on the row: an upload
+    /// Drive finished and a process that died before writing the id down
+    /// leaves a file nothing else names.
+    fn find_file<'a>(
+        &'a self,
+        recording_id: &'a str,
+    ) -> BoxFuture<'a, Result<Option<String>, String>>;
+
     /// Delete the Shared Drive file.
     fn delete_file<'a>(&'a self, drive_file_id: &'a str) -> BoxFuture<'a, Result<(), String>>;
 

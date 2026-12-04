@@ -116,7 +116,10 @@ pub fn recording_summary(
 /// A failed row holding a Drive file is due the same way whatever its error,
 /// because the kill switch replaces `drive_failed` with `kill_switch` and the
 /// file its upload left is still there; keeping `drive_failed` instead would
-/// break the switch's rule that every row it fails says why it did.
+/// break the switch's rule that every row it fails says why it did. A failed
+/// row that staged its object is due the same way, because Drive can finish an
+/// upload whose file id the row never learned, and the deletion finds that
+/// file by the recording id.
 /// A deletion of it that fails moves it to `cleanup_failed` and replaces the
 /// error that made it due, so that state is due on its own while it has no
 /// `expires_at`.
@@ -136,7 +139,7 @@ pub fn due_for_deletion(accounts: &Accounts, now: i64) -> rusqlite::Result<Vec<R
           AND ((expires_at IS NOT NULL AND expires_at <= ?1)
                OR error = ?2
                OR (state = 'failed' AND expires_at IS NULL
-                   AND (error = ?3 OR drive_file_id IS NOT NULL)
+                   AND (error = ?3 OR drive_file_id IS NOT NULL OR gcs_object IS NOT NULL)
                    AND updated_at <= ?1 - ?4)
                OR (state = 'cleanup_failed' AND expires_at IS NULL)
                OR interview_id IN (

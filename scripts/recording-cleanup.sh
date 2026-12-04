@@ -150,7 +150,8 @@ WHERE deleted_at IS NULL
   AND ((expires_at IS NOT NULL AND expires_at <= $now)
        OR error = 'consent_withdrawn'
        OR (state = 'failed' AND expires_at IS NULL
-           AND (error = 'drive_failed' OR drive_file_id IS NOT NULL)
+           AND (error = 'drive_failed' OR drive_file_id IS NOT NULL
+                OR gcs_object IS NOT NULL)
            AND updated_at <= $now - $retention)
        OR (state = 'cleanup_failed' AND expires_at IS NULL)
        OR interview_id IN (SELECT id FROM interviews WHERE consent_withdrawn_at IS NOT NULL))

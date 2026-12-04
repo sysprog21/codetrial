@@ -69,6 +69,24 @@ pub async fn delete_recording(
         Err(error) => return Err(format!("could not claim the recording: {error}")),
     };
 
+    // A delivery that staged its object and names no Drive file may still have
+    // left one: Drive finished the upload and the process died before the id
+    // was written down. Nothing on the row names that file, so it is searched
+    // for by the recording id it was uploaded under, again on every pass until
+    // the staged object is gone.
+    let mut failed = None;
+    let found = match (&drive_file_id, &gcs_object) {
+        (None, Some(_)) => delivery
+            .find_file(&recording.id)
+            .await
+            .unwrap_or_else(|error| {
+                failed = Some(("find_file", error));
+                None
+            }),
+        _ => None,
+    };
+    let drive_file_id = drive_file_id.or(found);
+
     // Three steps, each written down as it succeeds. One call covering all
     // three records nothing between them, so a revoke that worked and a file
     // deletion that did not could only be retried from the start: the row still
@@ -118,7 +136,6 @@ pub async fn delete_recording(
         call: Call::DeleteObject(&gcs_object),
     });
 
-    let mut failed = None;
     for Release {
         step,
         clear_step,
@@ -126,6 +143,9 @@ pub async fn delete_recording(
         call,
     } in releases
     {
+        if failed.is_some() {
+            break;
+        }
         let made = match call {
             Call::Revoke {
                 drive_file_id,
