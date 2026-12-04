@@ -747,6 +747,103 @@ class FindingsTest(unittest.TestCase):
         self.assertFalse(verdict.exists())
         self.assertEqual(note.read_text(), "local note")
 
+    def test_a_prior_citation_needs_the_commenter_s_own_words(self):
+        said = "Returning zero here drops every positive input sum."
+        (self.bundle / "comments.json").write_text(
+            json.dumps(
+                [
+                    {"author": "maintainer", "body": "> quoted earlier\n\n" + said},
+                    {
+                        "author": "other",
+                        "body": "> "
+                        + "Quoted only: a stale lock on reconnect.\nAgreed.",
+                    },
+                ]
+            )
+        )
+        (self.bundle / "talk.json").write_text(
+            json.dumps({"reviews": [], "comments": []})
+        )
+
+        def cite(quote):
+            self.finding["prior"] = {"author": "maintainer", "quote": quote}
+            path = self.bundle / "scope.json"
+            path.write_text(json.dumps(self.data))
+            proc = subprocess.run(
+                [sys.executable, str(SCRIPT), str(self.bundle), str(path)],
+                text=True,
+                capture_output=True,
+            )
+            item = json.loads((self.bundle / "candidates.json").read_text())["items"][0]
+            return proc, item
+
+        proc, item = cite("drops  every positive input sum")
+        self.assertEqual((proc.returncode, proc.stdout), (0, ""))
+        self.assertEqual(item["prior"]["quote"], "drops  every positive input sum")
+        self.finding["prior"] = {"author": "other", "quote": said}
+        path = self.bundle / "scope.json"
+        path.write_text(json.dumps(self.data))
+        wrong_author = subprocess.run(
+            [sys.executable, str(SCRIPT), str(self.bundle), str(path)],
+            text=True,
+            capture_output=True,
+        )
+        self.assertIn("prior: uncited: no comment by other", wrong_author.stdout)
+        for quote, why in (
+            ("quoted earlier Returning zero here drops", "spans a quote"),
+            ("a stale lock on reconnect", "only quoted"),
+            ("Returning zero here drops every negative input", "not said"),
+            ("drops every", "too short"),
+        ):
+            proc, item = cite(quote)
+            self.assertEqual(proc.returncode, 0, why)
+            self.assertIn("prior: uncited:", proc.stdout, why)
+            self.assertNotIn("prior", item, why)
+            self.assertEqual(item["status"], "valid", why)
+
+    def cite_with(self, comments, talk, quote, author="maintainer"):
+        (self.bundle / "comments.json").write_text(json.dumps(comments))
+        (self.bundle / "talk.json").write_text(json.dumps(talk))
+        self.finding["prior"] = {"author": author, "quote": quote}
+        path = self.bundle / "scope.json"
+        path.write_text(json.dumps(self.data))
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPT), str(self.bundle), str(path)],
+            text=True,
+            capture_output=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return proc.stdout
+
+    def test_a_malformed_talk_file_is_no_discussion(self):
+        said = "Returning zero here drops every positive input sum."
+        comments = [{"author": "maintainer", "body": said}]
+        for talk in (
+            {"reviews": None, "comments": []},
+            {"reviews": [], "comments": {"body": said}},
+            {"reviews": "text", "comments": None},
+        ):
+            self.assertEqual(self.cite_with(comments, talk, said), "", talk)
+
+    def test_lazy_and_html_blockquotes_are_not_the_author_s_words(self):
+        lazy = "a lazy continuation of the quoted reviewer text"
+        html = "an HTML blockquote of the reviewer's earlier text"
+        own = "Returning zero here drops every positive input sum."
+        body = (
+            "> The reviewer said:\n"
+            + lazy
+            + "\n\n"
+            + own
+            + "\n<blockquote>\n"
+            + html
+            + "\n</blockquote>\nAfter the quote, my own closing words."
+        )
+        comments = [{"author": "maintainer", "body": body}]
+        for quote in (lazy, html, "The reviewer said: " + lazy):
+            self.assertIn("prior: uncited:", self.cite_with(comments, [], quote), quote)
+        for quote in (own, "After the quote, my own closing words."):
+            self.assertEqual(self.cite_with(comments, [], quote), "", quote)
+
     def test_committed_review_reports_an_undecodable_blob_unavailable(self):
         checkout, head = self.commit_checkout({"src": "original\n"})
         (checkout / "image.png").write_bytes(b"\x89PNG\r\n\xff\xfe\n")
@@ -764,6 +861,122 @@ class FindingsTest(unittest.TestCase):
                 out[0], "scope.json#1: path: unavailable: source unavailable", manifest
             )
             self.assertEqual(code, 0, out)
+
+    def test_verdicts_fail_while_a_valid_candidate_has_no_group(self):
+        # A plan derived from triage that was never checked leaves C2 with
+        # no group, so no verifier ever rules on it.
+        (self.bundle / "candidates.json").write_text(
+            json.dumps(
+                {
+                    "items": [
+                        dict(self.finding, id=cid, kind="finding", status=status)
+                        for cid, status in (
+                            ("C1", "valid"),
+                            ("C2", "proof-missing"),
+                            ("C3", "invalid"),
+                        )
+                    ]
+                }
+            )
+        )
+        self.plan([dict(group="G1", bucket="finding", source_ids=["C1"])])
+        entry = dict(
+            group="G1",
+            verdict="refuted",
+            evidence=[dict(path="a.py", line=2, quote="return 0")],
+            level=None,
+            level_reason=None,
+            revised=None,
+        )
+        code, out = self.verdicts([entry])
+        self.assertEqual((code, out), (1, ["verdicts#0: candidate: missing: C2"]))
+
+    def test_a_revised_finding_with_an_uncited_prior_fails_its_verdict(self):
+        (self.bundle / "candidates.json").write_text(
+            json.dumps(
+                {"items": [dict(self.finding, id="C1", kind="finding", status="valid")]}
+            )
+        )
+        self.plan([dict(group="G1", bucket="finding", source_ids=["C1"])])
+        revised = dict(self.finding, prior={"author": "nobody", "quote": "x" * 30})
+        code, out = self.verdicts(
+            [
+                dict(
+                    group="G1",
+                    verdict="confirmed",
+                    evidence=[dict(path="a.py", line=2, quote="return 0")],
+                    level=self.finding["level"],
+                    level_reason="Every positive input returns zero.",
+                    revised=revised,
+                )
+            ]
+        )
+        self.assertEqual(code, 1, out)
+        self.assertTrue(
+            any(
+                "prior: invalid:" in line and "revised finding" in line for line in out
+            ),
+            out,
+        )
+        saved = json.loads((self.bundle / "verify-0.json").read_text())
+        self.assertEqual(saved["verdicts"][0]["revised"]["prior"]["author"], "nobody")
+
+    def test_a_merged_group_with_distinct_triggers_needs_a_revised_finding(self):
+        def candidate(cid, trigger):
+            return dict(
+                self.finding, id=cid, kind="finding", status="valid", trigger=trigger
+            )
+
+        def verdicts(triggers, revised):
+            (self.bundle / "candidates.json").write_text(
+                json.dumps(
+                    {
+                        "items": [
+                            candidate("C%d" % n, t) for n, t in enumerate(triggers, 1)
+                        ]
+                    }
+                )
+            )
+            ids = ["C%d" % n for n in range(1, len(triggers) + 1)]
+            self.plan([dict(group="G1", bucket="finding", source_ids=ids)])
+            (self.bundle / "verify-0.json").write_text(
+                json.dumps(
+                    dict(
+                        plan=self.plan_id(),
+                        verdicts=[
+                            dict(
+                                group="G1",
+                                verdict="confirmed",
+                                evidence=[dict(path="a.py", line=2, quote="return 0")],
+                                level="P2",
+                                level_reason="Every positive input returns zero, P2.",
+                                revised=revised,
+                            )
+                        ],
+                    )
+                )
+            )
+            return subprocess.run(
+                [sys.executable, str(SCRIPT), "--verdicts", str(self.bundle)],
+                capture_output=True,
+                text=True,
+            )
+
+        warned = verdicts(["on mremap", "on munmap"], None)
+        self.assertEqual(warned.returncode, 0, warned.stderr)
+        self.assertEqual(
+            warned.stdout.splitlines(),
+            [
+                "verify-0.json#1: revised: merged: 2 distinct triggers"
+                " (C1, C2); name each in a revised finding or refute one"
+            ],
+        )
+        same = verdicts(["on  mremap", "on mremap"], None)
+        self.assertEqual(same.stdout, "")
+        cased = verdicts(['mode == "READ"', 'mode == "read"'], None)
+        self.assertIn("revised: merged: 2 distinct triggers", cased.stdout)
+        named = verdicts(["on mremap", "on munmap"], self.finding)
+        self.assertEqual(named.stdout, "")
 
     def test_verdict_accounting_and_worker_failure(self):
         self.plan(

@@ -22,7 +22,9 @@ effect is harmless cannot settle the question. A finding stays in a finding
 or open group even when several reviewers dismiss it.
 
 Keep competing findings and dismissals in open groups. Group by defect so
-each distinct claim receives its own verdict. Signals compete when
+each distinct claim receives its own verdict. Setup or registration paths and
+teardown or cleanup paths stay in separate groups even when they share a
+function. Signals compete when
 their anchors share a path and side within three lines, or the finding's quote
 matches a dismissal evidence quote after whitespace normalization. A mixed
 group or a dismissal missing proof always stays open. Give each open group a
@@ -82,7 +84,11 @@ worker cannot answer a group that was replanned.
 If a worker fails or times out, record returned=false and the current plan
 digest in its file and write an unproven verdict for each assigned group, with empty evidence, null level,
 null level_reason and null revised. Report the missing coverage. Run
-`python3 "$SK/findings-check.py" --verdicts "$bundle"` over all batches. For every result, the orchestrator re-reads
+`python3 "$SK/findings-check.py" --verdicts "$bundle"` over all batches. It
+also fails while a valid candidate sits in no triage group. Its
+`merged` warning marks a confirmed group whose findings name more than one
+trigger while `revised` is null: write a revised finding that names each one,
+or refute the one that fails. For every result, the orchestrator re-reads
 the quoted evidence and traces the trigger before accepting it. An unproven
 protected subject stays a question.
 

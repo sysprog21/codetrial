@@ -154,9 +154,85 @@ class Validator:
         self.items = []
         self.problems = []
 
+    def cited(self, prior):
+        """Whether `prior` quotes its author's own words on this PR.
+
+        A thread that raised a similar mistake elsewhere, someone else's
+        words, or a line the author only quoted does not settle this finding;
+        when the quote is not found the finding stands uncited and is raised.
+        """
+        quote = prior.get("quote") if isinstance(prior, dict) else None
+        author = prior.get("author") if isinstance(prior, dict) else None
+        if not isinstance(quote, str) or len(" ".join(quote.split())) < 24:
+            self.diagnostic("prior", "uncited", "quote at least 24 characters")
+            return False
+        if not isinstance(author, str) or not author.strip():
+            self.diagnostic("prior", "uncited", "name the comment's author")
+            return False
+        wanted = " ".join(quote.split())
+        if any(who == author and wanted in block for who, block in self.discussion()):
+            return True
+        self.diagnostic(
+            "prior",
+            "uncited",
+            "no comment by {} says it in its own words".format(author),
+        )
+        return False
+
+    @lru_cache(maxsize=1)
+    def discussion(self):
+        """(author, block) for each run of a comment's own, unquoted lines.
+
+        Splitting at quoted lines keeps a match from spanning the author's
+        words and someone else's.
+        """
+        blocks = []
+        bundle = self.sources.bundle
+        for name in ("comments.json", "talk.json"):
+            text = read_under(bundle, name)
+            try:
+                data = json.loads(text) if text else []
+            except ValueError:
+                data = []
+            if isinstance(data, dict):
+                # Any other shape is no discussion.
+                data = [
+                    entry
+                    for key in ("reviews", "comments")
+                    if isinstance(data.get(key), list)
+                    for entry in data[key]
+                ]
+            for entry in data if isinstance(data, list) else []:
+                if not isinstance(entry, dict) or not isinstance(
+                    entry.get("body"), str
+                ):
+                    continue
+                author = entry.get("author")
+                if isinstance(author, dict):
+                    author = author.get("login")
+                # An HTML blockquote is someone else's words, as is a lazy
+                # continuation: an unprefixed line that follows a quoted one
+                # before a blank line.
+                body = re.sub(
+                    r"<blockquote\b.*?</blockquote\s*>",
+                    "\n>\n",
+                    entry["body"],
+                    flags=re.I | re.S,
+                )
+                run, quoting = [], False
+                for line in body.splitlines() + [">"]:
+                    if line.lstrip().startswith(">") or quoting and line.strip():
+                        if run:
+                            blocks.append((author, " ".join(" ".join(run).split())))
+                        run, quoting = [], True
+                    else:
+                        run.append(line)
+                        quoting = False
+        return tuple(blocks)
+
     def diagnostic(self, field, code, detail):
         print("{}: {}: {}: {}".format(self.source, field, code, detail))
-        if code not in ("unavailable", "moved"):
+        if code not in ("unavailable", "moved", "merged", "uncited"):
             self.failed = True
             self.problems.append(field + ": " + detail)
 
@@ -273,7 +349,7 @@ class Validator:
         item["evidence"] = normalized
         return resolved
 
-    def entry(self, raw, kind, lens, over_cap):
+    def entry(self, raw, kind, lens, over_cap, revised=False):
         self.problems = []
         item = dict(raw) if isinstance(raw, dict) else {}
         if kind != "finding":
@@ -311,6 +387,18 @@ class Validator:
                 self.field(item, "preexisting", bool)
                 anchored = self.anchor(item, side)
                 self.evidence(item)
+                if "prior" in item and not self.cited(item["prior"]):
+                    if revised:
+                        # The verdict file is not rewritten, so a dropped
+                        # prior would survive there: fail the verdict instead.
+                        self.diagnostic(
+                            "prior",
+                            "invalid",
+                            "return a corrected revised finding: cite the "
+                            "commenter's own words or remove prior",
+                        )
+                    else:
+                        del item["prior"]
                 if (
                     self.problems
                     and isinstance(item.get("claim"), str)
@@ -417,6 +505,16 @@ def competes(finding, dismissal):
     )
 
 
+def eligible_candidates(items):
+    """The candidates triage must place: valid findings and dismissals."""
+    return {
+        item["id"]: item
+        for item in items
+        if item["kind"] in ("finding", "dismissal")
+        and item["status"] in ("valid", "proof-missing")
+    }
+
+
 def check_triage(bundle):
     with (bundle / "candidates.json").open() as source:
         items = json.load(source)["items"]
@@ -424,12 +522,7 @@ def check_triage(bundle):
         groups = json.load(source)["groups"]
     if not isinstance(groups, list):
         raise ValueError("groups must be an array")
-    eligible = {
-        item["id"]: item
-        for item in items
-        if item["kind"] in ("finding", "dismissal")
-        and item["status"] in ("valid", "proof-missing")
-    }
+    eligible = eligible_candidates(items)
     placements = {}
     names = set()
     errors = []
@@ -556,6 +649,32 @@ def write_plan(bundle, sweep):
     path.write_text(json.dumps(plan, indent=2) + "\n")
 
 
+def merged_triggers(bundle):
+    """Per group, one finding ID for each distinct trigger its findings name.
+
+    A merge that keeps one wording can drop a second path a reviewer traced,
+    such as a teardown beside a setup; the verdict then confirms half of it.
+    """
+    candidates = bundle / "candidates.json"
+    if not candidates.exists():
+        return {}
+    items = {
+        item.get("id"): item
+        for item in json.loads(candidates.read_text()).get("items", [])
+        if isinstance(item, dict) and item.get("kind") == "finding"
+    }
+    groups = json.loads((bundle / "triage.json").read_text())["groups"]
+    result = {}
+    for group in groups:
+        firsts = {}
+        for source in group.get("source_ids") or []:
+            trigger = items.get(source, {}).get("trigger")
+            if isinstance(trigger, str) and trigger.strip():
+                firsts.setdefault(" ".join(trigger.split()), source)
+        result[group.get("group")] = sorted(firsts.values())
+    return result
+
+
 def check_verdicts(bundle):
     validator = Validator(bundle)
     plan = json.loads((bundle / "verifier-plan.json").read_text())
@@ -566,6 +685,7 @@ def check_verdicts(bundle):
         for n, batch in enumerate(plan["batches"])
         for g in batch
     }
+    triggers = merged_triggers(bundle)
     seen = set()
     for path in verdict_files(bundle):
         validator.source = path.name + "#0"
@@ -650,9 +770,18 @@ def check_verdicts(bundle):
                     )
             if "revised" not in item:
                 validator.diagnostic("revised", "missing", "expected finding or null")
-            elif item["revised"] is not None:
+            elif item["revised"] is None:
+                distinct = triggers.get(item.get("group"), [])
+                if verdict == "confirmed" and len(distinct) > 1:
+                    validator.diagnostic(
+                        "revised",
+                        "merged",
+                        "{} distinct triggers ({}); name each in a revised finding"
+                        " or refute one".format(len(distinct), ", ".join(distinct)),
+                    )
+            else:
                 revised = item["revised"]
-                validator.entry(revised, "finding", "verifier", False)
+                validator.entry(revised, "finding", "verifier", False, revised=True)
                 if (
                     verdict == "confirmed"
                     and isinstance(revised, dict)
@@ -666,6 +795,18 @@ def check_verdicts(bundle):
     validator.source = "verdicts#0"
     for group in sorted(assigned.keys() - seen):
         validator.diagnostic("group", "missing", group)
+    # The plan follows triage as written, checked or not: a candidate no
+    # group holds would leave the verdicts complete without a ruling on it.
+    candidates = bundle / "candidates.json"
+    if candidates.exists():
+        placed = {
+            item_id
+            for group in json.loads((bundle / "triage.json").read_text())["groups"]
+            for item_id in group.get("source_ids") or []
+        }
+        items = json.loads(candidates.read_text())["items"]
+        for item_id in sorted(eligible_candidates(items).keys() - placed):
+            validator.diagnostic("candidate", "missing", item_id)
     return int(validator.failed)
 
 
