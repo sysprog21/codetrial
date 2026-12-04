@@ -1381,26 +1381,15 @@ async function isolateRustAgent(
     // going red for being run at a busy moment.
     page.setDefaultTimeout(120000);
     page.setDefaultNavigationTimeout(120000);
-    // One boolean, not every URL of the run. The avatar flow only asks whether
-    // the pinned model actually arrived, and accumulating thousands of request
-    // strings to answer that grew unboundedly for no gain.
-    //
-    // Read off the response and not the request, because that is the whole
-    // distinction the assertion below rests on: a request that never got a 200
-    // is an offline runner, which is allowed to fall back, while a 200 means
-    // the bytes were in the browser's hands and a neutral panel is a bug.
-    // 304 counts: a revalidated response is the browser being handed the model
-    // out of its own HTTP cache, which is delivery. Anything else, including a
-    // 4xx and a request that never got an answer, leaves this false.
-    let modelDelivered = false;
-    // Imported, not scraped. `model.js` owns the pinned URL and has no imports
-    // of its own, so a dynamic import reads the real value; matching a regex
-    // against the source would pin its formatting instead, and break on a
-    // reflow with an error about a missing export.
-    const { MODEL_URL } = await import("../web/avatar/model.js");
+    // Keep only registry URLs, so unrelated responses cannot satisfy delivery
+    // or grow the set throughout a long interview.
+    const { SUPPORTED_MODELS } = await import("../web/avatar/model.js");
+    const modelUrls = new Set(SUPPORTED_MODELS.map((model) => model.url));
+    const deliveredModels = new Set();
     page.on("response", (response) => {
       const delivered = response.status() === 200 || response.status() === 304;
-      if (response.url() === MODEL_URL && delivered) modelDelivered = true;
+      if (modelUrls.has(response.url()) && delivered)
+        deliveredModels.add(response.url());
     });
     // The avatar degrades to a neutral panel on every failure, by design, which
     // means a broken model and an absent one look identical from the DOM. The
@@ -1613,10 +1602,8 @@ async function isolateRustAgent(
         timeout,
       );
     }
-    // Flow-first, before the mode dispatch. This is the only check that can see
-    // WebGL at all; the node tests drive the same module with an injected
-    // loader and no renderer.
-    if (flow === "avatar") {
+    // Unlike the node tests' injected loader, this checks the real renderer.
+    async function checkAvatar(model) {
       // Explicit, because the avatar is hidden below a CSS breakpoint and
       // Playwright's default 1280x720 sits close enough to it that the check
       // would silently depend on a default nobody chose.
@@ -1626,6 +1613,8 @@ async function isolateRustAgent(
       await page.goto(interviewUrl(PROBLEM_IDS.twoSum), {
         waitUntil: "domcontentloaded",
       });
+      await page.locator("#audio-check").waitFor({ state: "visible" });
+      await page.locator("#interviewer-avatar").selectOption(model.id);
       await clearMediaGate(page);
       await page.locator("#jim-avatar").waitFor({ timeout: 30000 });
       // Leaving "loading" is the contract. Which terminal state it lands on is
@@ -1705,6 +1694,9 @@ async function isolateRustAgent(
         fallbackVisible,
         note,
       } = view;
+      const modelDelivered = deliveredModels.has(model.url);
+      if (requireModel && !modelDelivered)
+        throw new Error("the pinned avatar model was never delivered");
       if (avatarState === "ready") {
         if (canvases !== 1)
           throw new Error(
@@ -1727,8 +1719,6 @@ async function isolateRustAgent(
             `a degraded avatar must explain the performance fallback in the presence banner, got: ${banner}`,
           );
       } else if (avatarState === "unavailable") {
-        if (requireModel && !modelDelivered)
-          throw new Error("the pinned avatar model was never delivered");
         if (canvases !== 0)
           throw new Error(
             "an unavailable avatar must not leave a canvas behind",
@@ -1754,6 +1744,19 @@ async function isolateRustAgent(
         );
       } else {
         throw new Error(`unexpected avatar state: ${avatarState}`);
+      }
+    }
+
+    if (flow === "avatar") {
+      for (const model of SUPPORTED_MODELS) {
+        console.log(`avatar: checking ${model.id}`);
+        try {
+          await checkAvatar(model);
+        } catch (error) {
+          throw new Error(`avatar ${model.id}: ${error.message}`, {
+            cause: error,
+          });
+        }
       }
       return;
     }

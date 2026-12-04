@@ -144,15 +144,25 @@ import {
 } from "./lib.js";
 import {
   attachAvatarAnalyser,
+  avatarDisplayable,
   initAvatarStage,
   isAvatarAnalyserTrack,
+  observeAvatarDisplay,
+  preloadAvatar,
   releaseAvatarAnalyser,
   setAvatarExpression,
   setAvatarSpeaking,
   setStageCovered,
   startAvatar,
   stopAvatar,
+  stopPreloadAvatar,
 } from "./avatar/stage.js";
+import {
+  DEFAULT_MODEL_ID,
+  SUPPORTED_MODELS,
+  createModelPreload,
+  getAvatarModel,
+} from "./avatar/model.js";
 import {
   flushReplay,
   initReplay,
@@ -524,6 +534,7 @@ const interviewProfile = {
 };
 const interviewGrounding = consumeGroundingPacket(tabStorage);
 const state = {
+  interviewerAvatar: DEFAULT_MODEL_ID,
   candidateThinking: false,
   // Published by the agent; see `turnWindowMs`. Null draws no ring.
   turnWindowMs: null,
@@ -751,6 +762,8 @@ const nodes = {
   screenRecording: document.querySelector("#screen-recording"),
   interviewerAccent: document.querySelector("#interviewer-accent"),
   interviewerVoice: document.querySelector("#interviewer-voice"),
+  interviewerAvatar: document.querySelector("#interviewer-avatar"),
+  avatarVoiceSuggestion: document.querySelector("#avatar-voice-suggestion"),
   hideExamples: document.querySelector("#hide-examples"),
   recordingConsentStep: document.querySelector("#recording-consent-step"),
   recordingConsent: document.querySelector("#recording-consent"),
@@ -788,6 +801,17 @@ const nodes = {
   jimAvatarStatus: document.querySelector("#jim-avatar-status"),
 };
 
+nodes.interviewerAvatar.replaceChildren(
+  ...SUPPORTED_MODELS.map((model) => new Option(model.label, model.id)),
+);
+const avatarPreload = createModelPreload({ onStop: stopPreloadAvatar });
+function updateAvatarVoiceSuggestion() {
+  const { suggestedVoice } = getAvatarModel(nodes.interviewerAvatar.value);
+  nodes.avatarVoiceSuggestion.textContent = `Suggested voice: ${suggestedVoice}. You can choose any voice.`;
+}
+nodes.interviewerAvatar.addEventListener("change", updateAvatarVoiceSuggestion);
+updateAvatarVoiceSuggestion();
+
 // Jim's audio element. Named because setSinkId needs a stable target and the
 // avatar analyser will need the same one; an anonymous appendChild left neither
 // with a handle.
@@ -813,6 +837,10 @@ initReplay({ state, nodes, recordingEnabled, consentVersion, replayVersion });
 initCaptions({ nodes });
 initAvatarStage({
   nodes,
+  prepareModel: avatarPreload.prepare,
+  previewModel: avatarPreload.preview,
+  canRetryModel: avatarPreload.canRecover,
+  loadModel: avatarPreload.load,
   onRetired: (message) => setBanner("avatar", message),
 });
 // The preflight overlay is up from the first paint; the stage stays inert and
@@ -1062,22 +1090,14 @@ async function init() {
   const fitJimStage = compactJimStageBesideNarrowPanel(
     whiteboard ? nodes.boardPanel : nodes.editorPanel,
   );
-  // No enumeration here. Before the preflight grant the browser reports only a
-  // blank placeholder, so the list is discarded and repainted a few lines down;
-  // the `toggle` handler covers a panel opened while the preflight is still up.
-  // Checked before the media gate, not after: /api/token would refuse anyway,
-  // and making someone prove their microphone first only to bounce them is a
-  // waste of their time.
+  // Sign in before requesting media or prefetching the selected model.
   if (await signInRequired()) return;
-  // Before the media check, not after it. The media check is an overlay over an
-  // already laid out shell, so the mount is measurable here, and the candidate
-  // is about to spend ten to thirty seconds playing a tone and granting a
-  // camera. The avatar needs roughly that long: 10.9 MB of model and a few
-  // seconds of glTF parse. Starting it afterwards is why Jim's face turned up a
-  // dozen seconds into the interview, behind the neutral panel, which is
-  // indistinguishable from an avatar that is never coming.
-  startAvatar();
   const preflight = await runAudioCheck();
+  state.interviewerAvatar = preflight.interviewerAvatar;
+  // Recording setup can outlive a resize after preflight stopped observing.
+  // Release before committing so preflight can still dispose its model.
+  if (!avatarDisplayable()) avatarPreload.stop();
+  startAvatar(state.interviewerAvatar);
   state.localUserStream = preflight.userStream;
   // Before the room, so nothing downstream ever sees the camera: the publisher,
   // the watchers and the heartbeat all read the stream, and handing them a
@@ -1730,6 +1750,15 @@ function paintPreflight(state, hint) {
 /// the interviewer's voice plays, whether the candidate heard tone or speech.
 function runAudioCheck() {
   return new Promise((resolve) => {
+    const prefetchAvatar = () => {
+      if (nodes.interviewerAvatar.disabled) return;
+      if (avatarDisplayable()) {
+        avatarPreload.select(nodes.interviewerAvatar.value);
+        preloadAvatar(nodes.interviewerAvatar.value);
+      } else avatarPreload.stop();
+    };
+    nodes.interviewerAvatar.addEventListener("change", prefetchAvatar);
+    let stopAvatarDisplay = observeAvatarDisplay(prefetchAvatar);
     // Setup makes the sidebar inert, so recording notices belong in its dialog.
     const recordingStatus = nodes.localRecording.querySelector(
       "[data-local-status]",
@@ -1927,6 +1956,8 @@ function runAudioCheck() {
     // so a request still pending when this runs never lights the camera.
     const stopChecks = () => {
       finished = true;
+      stopAvatarDisplay();
+      nodes.interviewerAvatar.removeEventListener("change", prefetchAvatar);
       nodes.localRecording.append(recordingStatus);
       microphoneSelector.close();
       playbackRequest += 1;
@@ -1943,6 +1974,9 @@ function runAudioCheck() {
     const finish = async (recordLocally = false) => {
       if (finished || joining || !sampleReadiness().ready) return;
       joining = true;
+      const interviewerAvatar = nodes.interviewerAvatar.value;
+      nodes.interviewerAvatar.disabled = true;
+      stopAvatarDisplay();
       refresh();
       if (recordLocally) {
         state.localUserStream = pool.stream;
@@ -1952,13 +1986,20 @@ function runAudioCheck() {
           await localRecording.stop({ discard: true });
           if (finished) return;
           joining = false;
+          nodes.interviewerAvatar.disabled = false;
+          stopAvatarDisplay = observeAvatarDisplay(prefetchAvatar);
           refresh();
           return;
         }
       }
       stopChecks();
       nodes.audioCheck.hidden = true;
-      resolve({ userStream: pool.stream, cameraSkipped, cameraSkipReason });
+      resolve({
+        userStream: pool.stream,
+        cameraSkipped,
+        cameraSkipReason,
+        interviewerAvatar,
+      });
     };
 
     // The checks gate the room, not the page. A candidate who denied a device
@@ -1967,8 +2008,8 @@ function runAudioCheck() {
     // after the preflight should run on the way out.
     const leave = () => {
       stopChecks();
+      avatarPreload.stop();
       stopPreflight({ userStream: pool.stream });
-      stopAvatar();
       window.location.assign("/");
     };
 
@@ -3051,6 +3092,7 @@ function finalizeRecoveryOnPageHide(event) {
 
 window.addEventListener("pagehide", finalizeRecoveryOnPageHide);
 window.addEventListener("pagehide", () => mutedSpeech.stop());
+window.addEventListener("pagehide", () => avatarPreload.stop());
 
 /// `flushed` settles once the report receipt has had its chance to leave; the
 /// room stays up until then so the agent can stop retransmitting. Recovery's

@@ -1,0 +1,565 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import * as models from "../../web/avatar/model.js";
+
+const first = models.SUPPORTED_MODELS[0].id;
+const second = models.SUPPORTED_MODELS[1].id;
+const turn = () => new Promise((resolve) => setImmediate(resolve));
+
+async function downloadFailure(respond, deadline) {
+  const savedFetch = globalThis.fetch;
+  globalThis.fetch = respond;
+  let failure;
+  try {
+    await models.modelBytes(
+      "https://fixture.invalid/model.vrm",
+      null,
+      "0".repeat(64),
+      deadline,
+    );
+  } catch (error) {
+    failure = error;
+  } finally {
+    globalThis.fetch = savedFetch;
+  }
+  assert.ok(failure, "the real byte loader must produce the fixture failure");
+  return failure;
+}
+
+const NETWORK_FAILURE = await downloadFailure(async () => {
+  throw new TypeError("Network unavailable");
+});
+
+function fixture() {
+  const requests = [];
+  const rendered = [];
+  const warmed = [];
+  const model = { dispose() {} };
+  const preload = models.createModelPreload({
+    warmRenderer() {
+      warmed.push(true);
+      return Promise.resolve();
+    },
+    loadBytes(signal, id) {
+      let resolve, reject;
+      const promise = new Promise((yes, no) => {
+        resolve = yes;
+        reject = no;
+      });
+      requests.push({ signal, id, resolve, reject });
+      return promise;
+    },
+    async render(mount, signal, bytes) {
+      rendered.push({ mount, signal, bytes });
+      return model;
+    },
+  });
+  return { preload, requests, rendered, warmed, model };
+}
+
+test("preflight fetches bytes without constructing a renderer", async () => {
+  const f = fixture();
+  f.preload.select(first);
+  await turn();
+  assert.deepEqual(
+    f.requests.map((r) => r.id),
+    [first],
+  );
+  assert.deepEqual(f.rendered, []);
+  assert.equal(f.warmed.length, 1, "renderer import starts alongside bytes");
+  f.preload.select(first);
+  assert.equal(
+    f.requests.length,
+    1,
+    "selecting the same pending model shares its request",
+  );
+  assert.equal(f.warmed.length, 1, "the same pending selection is shared");
+  f.requests[0].resolve(new ArrayBuffer(1));
+});
+
+test("preflight observes a renderer import rejection without losing its byte selection", async () => {
+  const preload = models.createModelPreload({
+    warmRenderer: async () => {
+      throw new Error("renderer unavailable");
+    },
+    loadBytes: async () => new ArrayBuffer(1),
+  });
+  preload.select(first);
+  await turn();
+  assert.equal((await preload.prepare(undefined, first)).byteLength, 1);
+});
+
+test("preview retains a transient failure for one recovery at Start", async () => {
+  const f = fixture();
+  f.preload.select(first);
+  await turn();
+  f.requests[0].reject(NETWORK_FAILURE);
+  await assert.rejects(f.preload.preview(undefined, first));
+  assert.equal(
+    f.requests.length,
+    1,
+    "preflight must not spend the Start recovery",
+  );
+  const recovered = f.preload.prepare(undefined, first);
+  await turn();
+  assert.equal(f.requests.length, 2);
+  f.requests[1].resolve(new ArrayBuffer(2));
+  assert.equal((await recovered).byteLength, 2);
+});
+
+test("stopping or replacing a prefetch also releases its stage", async () => {
+  let stopped = 0;
+  const preload = models.createModelPreload({
+    onStop: () => stopped++,
+    warmRenderer: async () => {},
+    loadBytes: async () => new ArrayBuffer(1),
+  });
+  preload.select(first);
+  const initial = stopped;
+  preload.select(first);
+  assert.equal(stopped, initial);
+  preload.select(second);
+  assert.equal(stopped, initial + 1);
+  preload.stop();
+  assert.equal(stopped, initial + 2);
+});
+
+test(
+  "a parsed preview releases its bytes while retaining the selected ID",
+  { timeout: 5000 },
+  async () => {
+    const f = fixture();
+    f.preload.select(first);
+    await turn();
+    f.requests[0].resolve(new ArrayBuffer(2));
+    const bytes = await f.preload.preview(undefined, first);
+    await f.preload.load({}, undefined, first, bytes);
+    f.preload.select(first);
+    assert.equal(f.requests.length, 1);
+    const next = f.preload.prepare(undefined, first);
+    await turn();
+    assert.equal(
+      f.requests.length,
+      2,
+      "the parsed bytes are no longer retained",
+    );
+    const failed = assert.rejects(next);
+    f.requests[1].reject(NETWORK_FAILURE);
+    await failed;
+    assert.equal(
+      f.requests.length,
+      2,
+      "consumed bytes must not grant another recovery",
+    );
+  },
+);
+
+test("an abandoned render cannot release a newer selection's bytes", async () => {
+  let finish;
+  const requests = [];
+  const preload = models.createModelPreload({
+    warmRenderer: async () => {},
+    loadBytes: async (_signal, id) => {
+      requests.push(id);
+      return new ArrayBuffer(1);
+    },
+    render: () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  });
+  preload.select(first);
+  const old = await preload.preview(undefined, first);
+  const loading = preload.load({}, undefined, first, old);
+  await turn();
+  preload.select(second);
+  await turn();
+  preload.select(first);
+  const latest = await preload.preview(undefined, first);
+  finish({ dispose() {} });
+  await loading;
+  assert.equal(await preload.preview(undefined, first), latest);
+  assert.deepEqual(requests, [first, second, first]);
+});
+
+test("rendering prepared bytes does not download or prepare them twice", async () => {
+  const f = fixture();
+  f.preload.select(first);
+  await turn();
+  const bytes = new ArrayBuffer(3);
+  f.requests[0].resolve(bytes);
+  const prepared = await f.preload.prepare(undefined, first);
+  assert.equal(await f.preload.load({}, undefined, first, prepared), f.model);
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.rendered[0].bytes, bytes);
+  await assert.rejects(
+    f.preload.load({}, undefined, "unknown", prepared),
+    /unsupported avatar/,
+  );
+});
+
+for (const ready of [false, true]) {
+  test(`Start reuses ${ready ? "completed" : "pending"} bytes without a cache round-trip`, async () => {
+    const f = fixture();
+    const bytes = new ArrayBuffer(3);
+    f.preload.select(first);
+    await turn();
+    if (ready) {
+      f.requests[0].resolve(bytes);
+      await turn();
+    }
+    const mount = {};
+    const signal = new AbortController().signal;
+    const loaded = f.preload.load(mount, signal, first);
+    await turn();
+    assert.equal(f.requests.length, 1, "Start must not open a second download");
+    if (!ready) {
+      assert.deepEqual(f.rendered, []);
+      f.requests[0].resolve(bytes);
+    }
+    assert.equal(await loaded, f.model);
+    assert.equal(f.requests.length, 1);
+    assert.deepEqual(f.rendered, [{ mount, signal, bytes }]);
+  });
+}
+
+test("switching cancels old bytes and a late result cannot replace the selection", async () => {
+  const f = fixture();
+  f.preload.select(first);
+  await turn();
+  const abandoned = f.preload.load({}, undefined, first);
+  const rejected = assert.rejects(abandoned, { name: "AbortError" });
+  f.preload.select(second);
+  await turn();
+  assert.equal(f.requests[0].signal.aborted, true);
+  f.requests[0].resolve(new ArrayBuffer(1));
+  await rejected;
+  assert.deepEqual(f.rendered, []);
+  const bytes = new ArrayBuffer(2);
+  const adopted = f.preload.load({}, undefined, second);
+  f.requests[1].resolve(bytes);
+  await adopted;
+  assert.deepEqual(
+    f.rendered.map((r) => r.bytes),
+    [bytes],
+  );
+});
+
+test("stopping the preflight cancels its request", async () => {
+  const f = fixture();
+  f.preload.select(first);
+  await turn();
+  f.preload.stop();
+  assert.equal(f.requests[0].signal.aborted, true);
+  f.requests[0].reject(new DOMException("Left preflight", "AbortError"));
+  await turn();
+  assert.deepEqual(f.rendered, []);
+});
+
+test("hiding a loading avatar cancels the pending prefetch", async () => {
+  const f = fixture();
+  f.preload.select(first);
+  await turn();
+  const abort = new AbortController();
+  const loaded = f.preload.load({}, abort.signal, first);
+  const rejected = assert.rejects(loaded, { name: "AbortError" });
+  abort.abort();
+  assert.equal(f.requests[0].signal.aborted, true);
+  f.requests[0].reject(abort.signal.reason);
+  await rejected;
+  assert.deepEqual(f.rendered, []);
+});
+
+test("Show prepares fresh bytes after a preview download was cancelled", async () => {
+  const f = fixture();
+  f.preload.select(first);
+  await turn();
+  const hidden = new AbortController();
+  const preview = f.preload.preview(hidden.signal, first);
+  const cancelled = assert.rejects(preview, { name: "AbortError" });
+  hidden.abort();
+  assert.equal(f.requests[0].signal.aborted, true);
+  f.requests[0].reject(hidden.signal.reason);
+  await cancelled;
+  assert.equal(f.requests.length, 1, "Hide must not retry its cancelled load");
+
+  const shown = new AbortController();
+  const prepared = f.preload.prepare(shown.signal, first);
+  void prepared.catch(() => {});
+  await turn();
+  assert.equal(f.requests.length, 2, "Show must start a fresh download");
+  assert.equal(f.requests[1].signal, shown.signal);
+  assert.equal(f.requests[1].id, first);
+  const bytes = new ArrayBuffer(2);
+  f.requests[1].resolve(bytes);
+  assert.equal(await prepared, bytes);
+});
+
+test("an aborted Show cannot restart a cancelled preview download", async () => {
+  const f = fixture();
+  f.preload.select(first);
+  await turn();
+  const hidden = new AbortController();
+  const preview = f.preload.preview(hidden.signal, first);
+  const cancelled = assert.rejects(preview, { name: "AbortError" });
+  hidden.abort();
+  f.requests[0].reject(hidden.signal.reason);
+  await cancelled;
+
+  const shown = AbortSignal.abort();
+  await assert.rejects(f.preload.prepare(shown, first), { name: "AbortError" });
+  await turn();
+  assert.equal(f.requests.length, 1);
+  assert.deepEqual(f.rendered, []);
+});
+
+test("an already cancelled avatar neither downloads nor renders", async () => {
+  const f = fixture();
+  f.preload.select(first);
+  const abort = new AbortController();
+  abort.abort();
+  await assert.rejects(f.preload.load({}, abort.signal, first), {
+    name: "AbortError",
+  });
+  await turn();
+  assert.deepEqual(f.requests, []);
+  assert.deepEqual(f.rendered, []);
+});
+
+test("Start retries an already failed prefetch and renders the fresh bytes", async () => {
+  const f = fixture();
+  f.preload.select(first);
+  await turn();
+  f.requests[0].reject(NETWORK_FAILURE);
+  await turn();
+  const loaded = f.preload.load({}, undefined, first);
+  void loaded.catch(() => {});
+  await turn();
+  assert.equal(f.requests.length, 2);
+  assert.equal(f.requests[1].id, first);
+  const bytes = new ArrayBuffer(2);
+  f.requests[1].resolve(bytes);
+  assert.equal(await loaded, f.model);
+  assert.deepEqual(
+    f.rendered.map((entry) => entry.bytes),
+    [bytes],
+  );
+});
+
+test("reselecting the same model retains its failed prefetch until Start", async () => {
+  const f = fixture();
+  f.preload.select(first);
+  await turn();
+  f.requests[0].reject(NETWORK_FAILURE);
+  await turn();
+  f.preload.select(first);
+  await turn();
+  assert.equal(f.requests.length, 1);
+  const loaded = f.preload.load({}, undefined, first);
+  void loaded.catch(() => {});
+  await turn();
+  assert.equal(f.requests.length, 2);
+  f.requests[1].resolve(new ArrayBuffer(2));
+  await loaded;
+});
+
+test("a stale rejected prefetch cannot discard the newer selection", async () => {
+  const f = fixture();
+  f.preload.select(first);
+  await turn();
+  f.preload.select(second);
+  await turn();
+  f.requests[0].reject(new Error("late failure from the old selection"));
+  await turn();
+  const loaded = f.preload.load({}, undefined, second);
+  await turn();
+  assert.equal(f.requests.length, 2);
+  f.requests[1].resolve(new ArrayBuffer(2));
+  await loaded;
+  assert.equal(f.requests.length, 2);
+});
+
+test("Start recovers when its pending prefetch fails", async () => {
+  const f = fixture();
+  f.preload.select(first);
+  await turn();
+  const loaded = f.preload.load({}, undefined, first);
+  void loaded.catch(() => {});
+  f.requests[0].reject(NETWORK_FAILURE);
+  await turn();
+  assert.equal(f.requests.length, 2);
+  const bytes = new ArrayBuffer(2);
+  f.requests[1].resolve(bytes);
+  assert.equal(await loaded, f.model);
+  assert.deepEqual(
+    f.rendered.map((entry) => entry.bytes),
+    [bytes],
+  );
+});
+
+test("a failed recovery does not start a third load", async () => {
+  const f = fixture();
+  f.preload.select(first);
+  await turn();
+  const loaded = f.preload.load({}, undefined, first);
+  void loaded.catch(() => {});
+  f.requests[0].reject(NETWORK_FAILURE);
+  await turn();
+  assert.equal(f.requests.length, 2);
+  const failure = NETWORK_FAILURE;
+  const rejected = assert.rejects(loaded, (error) => error === failure);
+  f.requests[1].reject(failure);
+  await turn();
+  assert.equal(f.requests.length, 2);
+  await rejected;
+  assert.deepEqual(f.rendered, []);
+});
+
+test("hiding during recovery cancels the fresh load without another attempt", async () => {
+  const f = fixture();
+  f.preload.select(first);
+  await turn();
+  const controller = new AbortController();
+  const loaded = f.preload.load({}, controller.signal, first);
+  void loaded.catch(() => {});
+  f.requests[0].reject(NETWORK_FAILURE);
+  await turn();
+  assert.equal(f.requests.length, 2);
+  assert.equal(f.requests[1].signal, controller.signal);
+  const rejected = assert.rejects(loaded, { name: "AbortError" });
+  controller.abort();
+  assert.equal(f.requests[1].signal.aborted, true);
+  f.requests[1].reject(controller.signal.reason);
+  await rejected;
+  assert.equal(f.requests.length, 2);
+  assert.deepEqual(f.rendered, []);
+});
+
+for (const [name, failureFor] of [
+  [
+    "HTTP 404",
+    () => downloadFailure(async () => new Response(null, { status: 404 })),
+  ],
+  [
+    "HTTP 503",
+    () => downloadFailure(async () => new Response(null, { status: 503 })),
+  ],
+  [
+    "digest mismatch",
+    () => downloadFailure(async () => new Response("wrong bytes")),
+  ],
+  ["cancellation", async () => new DOMException("Cancelled", "AbortError")],
+  [
+    "size refusal",
+    () =>
+      downloadFailure(
+        async () =>
+          new Response(null, {
+            headers: { "content-length": String(models.MODEL_MAX_BYTES + 1) },
+          }),
+      ),
+  ],
+  ["unknown failure", async () => new Error("unexpected loader failure")],
+]) {
+  for (const ready of [true, false]) {
+    test(`Start does not recover from ${name} ${ready ? "before Start" : "while awaiting prefetch"}`, async () => {
+      const failure = await failureFor();
+      const f = fixture();
+      f.preload.select(first);
+      await turn();
+      if (ready) {
+        f.requests[0].reject(failure);
+        await turn();
+      }
+      const loaded = f.preload.load({}, undefined, first);
+      void loaded.catch(() => {});
+      if (!ready) f.requests[0].reject(failure);
+      await turn();
+      assert.equal(f.requests.length, 1, "Start must not ask for more bytes");
+      await assert.rejects(loaded, (error) => error === failure);
+      assert.deepEqual(f.rendered, []);
+    });
+  }
+}
+
+for (const causeName of ["TimeoutError", "AbortError"]) {
+  test(`an expired prefetch deadline permits recovery when fetch reports ${causeName}`, async () => {
+    const reason = new DOMException("Prefetch deadline expired", causeName);
+    const failure = await downloadFailure(async () => {
+      throw reason;
+    }, AbortSignal.abort(reason));
+    const f = fixture();
+    f.preload.select(first);
+    await turn();
+    f.requests[0].reject(failure);
+    await turn();
+    const loaded = f.preload.load({}, undefined, first);
+    void loaded.catch(() => {});
+    await turn();
+    assert.equal(f.requests.length, 2);
+    f.requests[1].resolve(new ArrayBuffer(2));
+    assert.equal(await loaded, f.model);
+  });
+}
+
+test("a dropped prefetch response body also permits recovery", async () => {
+  const failure = await downloadFailure(
+    async () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.error(new TypeError("Connection lost"));
+          },
+        }),
+      ),
+  );
+  const f = fixture();
+  f.preload.select(first);
+  await turn();
+  f.requests[0].reject(failure);
+  await turn();
+  const loaded = f.preload.load({}, undefined, first);
+  void loaded.catch(() => {});
+  await turn();
+  assert.equal(f.requests.length, 2);
+  f.requests[1].resolve(new ArrayBuffer(2));
+  assert.equal(await loaded, f.model);
+});
+
+test("an ordinary load without prefetch gets no extra recovery", async () => {
+  const f = fixture();
+  const loaded = f.preload.load({}, undefined, first);
+  const rejected = assert.rejects(loaded, (error) => error === NETWORK_FAILURE);
+  await turn();
+  f.requests[0].reject(NETWORK_FAILURE);
+  await turn();
+  assert.equal(f.requests.length, 1);
+  await rejected;
+  assert.deepEqual(f.rendered, []);
+});
+
+test("invalid selections cannot cancel a valid prefetch or provide a URL", async () => {
+  const f = fixture();
+  f.preload.select(first);
+  await turn();
+  assert.throws(
+    () => f.preload.select("https://outside.invalid/model.vrm"),
+    /unsupported avatar/,
+  );
+  assert.equal(f.requests[0].signal.aborted, false);
+  f.requests[0].resolve(new ArrayBuffer(1));
+});
+
+test("a later Show uses the ordinary loader after the prefetch is consumed", async () => {
+  const f = fixture();
+  f.preload.select(first);
+  await turn();
+  f.requests[0].resolve(new ArrayBuffer(1));
+  await f.preload.load({}, undefined, first);
+  const shown = f.preload.load({}, undefined, first);
+  await turn();
+  assert.equal(f.requests.length, 2);
+  assert.equal(f.requests[1].id, first);
+  f.requests[1].resolve(new ArrayBuffer(1));
+  await shown;
+});
