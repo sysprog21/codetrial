@@ -1325,6 +1325,8 @@ pub(crate) mod lifecycle {
 
 #[path = "recording/after_the_end.rs"]
 mod after_the_end;
+#[path = "recording/cleanup_script.rs"]
+mod cleanup_script;
 
 /// Every way a recording can fail, driven through an injected provider.
 ///
@@ -1361,7 +1363,7 @@ mod failure {
         /// race at the permission boundary.
         preempt_share: Mutex<Option<std::path::PathBuf>>,
         pub(crate) refuse_transfer: Mutex<bool>,
-        refuse_share: Mutex<bool>,
+        pub(crate) refuse_share: Mutex<bool>,
         refuse_delete: Mutex<bool>,
         refuse_revoke: Mutex<bool>,
         refuse_object_delete: Mutex<bool>,
@@ -2344,6 +2346,7 @@ mod failure {
 
         use super::super::lifecycle::{harness, state_of};
         use super::{FakeDelivery, transferring};
+        use crate::cleanup_script::CleanupScript;
 
         /// A delivered recording, ready and dated.
         async fn delivered(
@@ -2601,21 +2604,9 @@ mod failure {
             // `scripts/test.sh` runs `sh -n` over the scripts, which proves
             // they parse. This is the part that matters about this one: what it
             // selects, and that its default mode writes nothing.
-            if std::process::Command::new("sh")
-                .args(["-c", "command -v sqlite3"])
-                .output()
-                .map(|out| !out.status.success())
-                .unwrap_or(true)
-            {
-                // CI installs sqlite3, so a skip there hides a lost test.
-                assert_ne!(
-                    std::env::var("CI").as_deref(),
-                    Ok("true"),
-                    "sqlite3 is not installed, and CI must run this test"
-                );
-                eprintln!("skipping: sqlite3 is not installed");
+            let Some(script) = CleanupScript::find() else {
                 return;
-            }
+            };
 
             let (scratch, accounts, _provider, _clock, recorder) = harness("retention-script");
             let delivery = Arc::new(FakeDelivery::default());
@@ -2628,17 +2619,7 @@ mod failure {
                 )
                 .unwrap();
 
-            let listed = std::process::Command::new("sh")
-                .arg("./scripts/recording-cleanup.sh")
-                .args([
-                    "--db",
-                    scratch.path().to_str().unwrap(),
-                    "--now",
-                    "1000",
-                    "--dry-run",
-                ])
-                .output()
-                .unwrap();
+            let listed = script.run(scratch.path(), &["--now", "1000", "--dry-run"]);
             assert!(listed.status.success(), "{listed:?}");
             assert_eq!(
                 String::from_utf8_lossy(&listed.stdout).trim(),
