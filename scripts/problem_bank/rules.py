@@ -661,6 +661,88 @@ def check_entry_named(
             )
 
 
+def class_members(code: str, class_name: str) -> str | None:
+    """The member declarations of one class, with nested bodies blanked out.
+
+    A method body, a nested type or another class can declare an operation's
+    name too, so only text at the class's own brace depth is kept.
+    """
+    opened = re.search(
+        rf"\b(?:class|struct)[ \t]+{re.escape(class_name)}\b[^;{{]*\{{", code
+    )
+    if opened is None:
+        return None
+    kept, depth = [], 1
+    for char in code[opened.end() :]:
+        if char == "{":
+            kept.append(char if depth == 1 else " ")
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                break
+            kept.append(char if depth == 1 else " ")
+        else:
+            kept.append(char if depth == 1 or char == "\n" else " ")
+    return "".join(kept)
+
+
+def check_method_return_types(problem_id: str, shipped: dict, graded: dict) -> None:
+    """Each class operation's kind is the one its C++ starter declares.
+
+    `posed` infers the kind from the expected values alone, and every harness
+    drops what a void call returns. A value-returning operation whose cases all
+    expect null would ship as void and accept any return value in every
+    language, so each kind is held to the return type the C++ starter states.
+    """
+    if graded["kind"] != "class":
+        return
+    code = shipped["starterCode"].get("cpp")
+    if code is None:
+        raise RuntimeError(f"{problem_id}: a class judge needs a cpp starter")
+    # A brace in a comment or a literal would throw off the depth count that
+    # finds the class body, and a line inside a block comment can read as a
+    # declaration: a commented-out `int top();`.
+    code = re.sub(
+        r"\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'|/\*.*?\*/|//[^\n]*",
+        lambda m: '""' if m[0][0] in "\"'" else "",
+        code,
+        flags=re.DOTALL,
+    )
+    members = class_members(code, graded["className"])
+    if members is None:
+        raise RuntimeError(
+            f"{problem_id}: the cpp starter does not define {graded['className']}"
+        )
+    for operation, kind in graded["methodReturnTypes"].items():
+        declared = re.search(
+            rf"^[ \t]*(?P<type>[A-Za-z_][\w:<>, \t*&]*?[ \t*&])"
+            rf"{re.escape(operation)}[ \t]*\((?P<rest>[^{{;]*)",
+            members,
+            re.MULTILINE,
+        )
+        if declared is None:
+            raise RuntimeError(
+                f"{problem_id}: the cpp starter does not declare {operation}"
+            )
+        returned = " ".join(declared["type"].split())
+        if returned.split()[-1] == "auto":
+            # `auto top() -> void` states its type after the parameters.
+            trailing = re.search(r"\)[^)]*?->(?P<type>[^{;]+)$", declared["rest"])
+            if trailing is None:
+                raise RuntimeError(
+                    f"{problem_id}: the cpp starter declares {operation} as auto "
+                    "without a trailing return type"
+                )
+            returned = " ".join(trailing["type"].split())
+        starter_kind = "void" if returned.split()[-1] == "void" else "value"
+        if kind != starter_kind:
+            raise RuntimeError(
+                f"{problem_id}: the cases make {operation} {kind}, "
+                f"but the cpp starter returns {returned}"
+            )
+
+
 def check_c_return_size_ownership(problem_id: str, shipped: dict) -> None:
     """A C array returned through returnSize states who frees its storage."""
     code = shipped["starterCode"].get("c")
@@ -808,6 +890,7 @@ def validated_variant(problem: dict, judge: dict, variant: object) -> dict:
     if not original:
         check_source_absent(problem, variant, text, shipped, graded)
     check_entry_named(problem_id, text["brief"], shipped, graded)
+    check_method_return_types(problem_id, shipped, graded)
     check_c_return_size_ownership(problem_id, shipped)
     quotable, published = (
         published_cases(problem, judge) if not original else (set(), set())

@@ -45,6 +45,7 @@ from problem_bank.rules import (  # noqa: E402, F401 -- read by main, the tests 
     check_judge_case_coverage,
     check_judge_case_gaps,
     check_labels,
+    check_method_return_types,
     check_new_names,
     check_page_names,
     checked_text,
