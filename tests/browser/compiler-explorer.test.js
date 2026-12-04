@@ -3500,37 +3500,26 @@ test("factorial-trailing-zeroes checks repeated factors across the input range",
     }
     return total;
   };
-  const through = (limit) => (term, power) =>
-    power <= limit ? Math.floor(term) : 0;
-  const roundAt = (roundedPower) => (term, power) =>
-    power === roundedPower ? Math.round(term) : Math.floor(term);
-  const roundHigherPowers = (term, power) =>
-    power === 5 ? Math.floor(term) : Math.round(term);
-  for (const [label, n, name, take, wrongCount] of [
-    ["medium scheduling batch", 125, "stopping at 25", through(25), 30],
-    ["maximum job count", 10000, "stopping at 625", through(625), 2496],
-    [
-      "one fewer scheduled job",
-      124,
-      "rounding higher powers",
-      roundHigherPowers,
-      29,
-    ],
-    [
-      "two hundred scheduled jobs",
-      200,
-      "rounding the 125 term",
-      roundAt(125),
-      50,
-    ],
-    [
-      "thousand scheduled jobs",
-      1000,
-      "rounding the 625 term",
-      roundAt(625),
-      250,
-    ],
-    ["half capacity", 5000, "rounding the 3125 term", roundAt(3125), 1250],
+  const through = (limit) => ({
+    name: `stopping at ${limit}`,
+    take: (term, power) => (power <= limit ? Math.floor(term) : 0),
+  });
+  const roundAt = (roundedPower) => ({
+    name: `rounding the ${roundedPower} term`,
+    take: (term, power) =>
+      power === roundedPower ? Math.round(term) : Math.floor(term),
+  });
+  const roundHigherPowers = {
+    name: "rounding higher powers",
+    take: (term, power) => (power === 5 ? Math.floor(term) : Math.round(term)),
+  };
+  for (const [label, n, { name, take }, wrongCount] of [
+    ["medium scheduling batch", 125, through(25), 30],
+    ["maximum job count", 10000, through(625), 2496],
+    ["one fewer scheduled job", 124, roundHigherPowers, 29],
+    ["two hundred scheduled jobs", 200, roundAt(125), 50],
+    ["thousand scheduled jobs", 1000, roundAt(625), 250],
+    ["half capacity", 5000, roundAt(3125), 1250],
   ]) {
     assert.deepEqual(pinnedCase(problem, label).input, [n], label);
     const wrongSolution = countBy(take);
