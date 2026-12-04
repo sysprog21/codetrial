@@ -1,6 +1,7 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { launchChromium, startStaticServer } from "./source.js";
+import { until } from "./wait.js";
 let browser, server, base;
 before(async () => {
   browser = await launchChromium();
@@ -249,6 +250,8 @@ test("roster join request needs both confirmations and explicit observer consent
     .getByLabel("I agree to a silent AI observer and post-session suggestions")
     .check();
   await confirm.click();
+  // The route handler runs after the click resolves, so wait for its count.
+  await until(() => confirmed === 1, "the confirm request to reach its route");
   assert.equal(confirmed, 1);
   await page.setViewportSize({ width: 390, height: 844 });
   assert.equal(
