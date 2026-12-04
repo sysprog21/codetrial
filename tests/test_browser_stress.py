@@ -29,13 +29,15 @@ def stress(*args, sources=()):
             (directory / "case.test.mjs").write_text(source)
             files.append(str(directory / "case.test.mjs"))
         # A failing run keeps its log under TMPDIR; keep that in the scratch.
-        return subprocess.run(
+        result = subprocess.run(
             ["sh", str(STRESS), *args, *files],
             env={**os.environ, "TMPDIR": scratch},
             capture_output=True,
             text=True,
             check=False,
         )
+        result.scratch = scratch
+        return result
 
 
 @unittest.skipUnless(shutil.which("node"), "node is not installed")
@@ -50,6 +52,11 @@ class BrowserStressTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("2 of 2 runs failed", result.stdout)
         self.assertIn("output in", result.stdout)
+        # Under the caller's TMPDIR, so the scratch it cleans up holds it.
+        for line in result.stdout.splitlines():
+            if "output in " in line:
+                log = line.split("output in ")[1]
+                self.assertTrue(log.startswith(result.scratch + os.sep), log)
 
     def test_a_count_that_would_run_nothing_is_refused(self):
         for flag, value in (
