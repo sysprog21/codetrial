@@ -32,10 +32,11 @@
 #   since.diff, since.txt
 #                with --since, the diff from the head an earlier review read to
 #                this one, numbered the same way, when that head is an
-#                ancestor of this one; a merged base reads as a full review
-#                instead, and the manifest says why. After a rewrite on one
-#                base (a squash, an amend, a reorder), the tree diff between
-#                the two heads, and the manifest says rewritten
+#                ancestor of this one with no merge between. After a merge
+#                that brought in only the base, the tree diff from the old
+#                head replayed on that base to this one, and after a rewrite
+#                on one base (a squash, an amend, a reorder), the tree diff
+#                between the two heads; the manifest says rewritten for both
 #   since.range-diff.txt
 #                with --since, after a rewrite, git range-diff of the old
 #                commits against the new ones: after a rebase the manifest says
@@ -140,7 +141,8 @@ mkdir -p "$dir"
 # or at another head reads nothing an earlier one left: context reads pr.json
 # whenever it is there.
 rm -rf "$dir/head" "$dir/since.diff" "$dir/since.txt" \
-    "$dir/since.range-diff.txt" "$dir/since.range-diff.raw" "$dir/pr.json" \
+    "$dir/since.range-diff.txt" "$dir/since.range-diff.raw" "$dir/since.merge" \
+    "$dir/since.conflicts" "$dir/pr.json" \
     "$dir/talk.json" "$dir/comments.json" "$dir/threads.tsv" "$dir/history.md"
 
 # The diff with each right-side line numbered: " 42 +added", " 43 context", "
@@ -374,42 +376,48 @@ resolve_commit()
     printf '%s\n' "$expanded"
 }
 
-# What the author changed since a head this one does not descend from. Sets
-# rewrite, old_base and new_base, or returns nonzero with nothing to read. Its
-# caller is a condition, where set -e does not apply, so each step checks
-# itself. A fetch takes only a full SHA, so GitHub expands a short one first.
+# The one place a comparison gives up: it names the reason the manifest gives
+# and fails, so each caller gives up and returns in one step.
+give_up()
+{
+    compare_why=$1
+    return 1
+}
+
+# What the author changed since a head that GitHub did not answer for alone: a
+# rewrite, a merge, or any of them behind a compare call that failed. Sets
+# rewrite (ahead, rewritten or rebased), old_base and new_base, or gives up with
+# nothing to read and status resolved as far as the clone could. Its caller is a
+# condition, where set -e does not apply, so each step checks itself. A fetch
+# takes only a full SHA, so GitHub expands a short one first.
 compare_rewrite()
 {
+    old_base= new_base=
     case $status in
-        diverged | behind | unknown) ;;
-        merged)
-            compare_why="a merge since then brings in other work"
-            return 1
-            ;;
+        diverged | behind | merged | unknown) ;;
         *)
-            compare_why="the comparison with that head failed"
-            return 1
+            give_up "the comparison with that head failed"
+            return
             ;;
     esac
-    compare_why="the rewrite could not be compared"
     git rev-parse --git-dir > /dev/null 2>&1 || {
-        compare_why="no repository at the working directory to compare in"
-        return 1
+        give_up "no repository at the working directory to compare in"
+        return
     }
     if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
-        compare_why="a shallow clone cuts the history the comparison walks"
-        return 1
+        give_up "a shallow clone cuts the history the comparison walks"
+        return
     fi
 
     # A clone made with --filter marks its remote a promisor; older git set
     # extensions.partialClone instead.
     if git config --get-regexp '^(extensions\.partialclone|remote\..*\.promisor)$' > /dev/null; then
-        compare_why="a partial clone fetches the blobs the comparison reads"
-        return 1
+        give_up "a partial clone fetches the blobs the comparison reads"
+        return
     fi
     old=$(resolve_commit "$since") || {
-        compare_why="the old head cannot be found"
-        return 1
+        give_up "the old head cannot be found"
+        return
     }
     target=$(jq -r .baseRefOid "$dir/pr.json")
 
@@ -421,41 +429,77 @@ compare_rewrite()
     done
     [ "$#" -eq 0 ] || GIT_TERMINAL_PROMPT=0 git fetch -q --no-tags --no-write-fetch-head --no-auto-gc \
         "https://github.com/$repo.git" "$@" 2> /dev/null || {
-        compare_why="the commits to compare could not be fetched"
-        return 1
+        give_up "the commits to compare could not be fetched"
+        return
     }
-    # A failed compare call can hide a plain push, which is no rewrite.
+
+    # A failed compare call is answered from the clone, as GitHub would have: a
+    # head that descends from the old one is ahead, or merged when a merge lies
+    # between. Anything else is compared as a rewrite.
     if [ "$status" = unknown ] && git merge-base --is-ancestor "$old" "$head"; then
-        compare_why="the comparison with that head failed"
-        return 1
+        merges=$(git rev-list --merges "$old..$head") || {
+            give_up "the commits to compare could not be listed"
+            return
+        }
+        status=ahead
+        [ -z "$merges" ] || status=merged
     fi
+    case $status in
+        ahead)
+            git diff --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ \
+                "$old" "$head" > "$dir/since.diff" || {
+                give_up "the commits since that head could not be diffed"
+                return
+            }
+            number < "$dir/since.diff" > "$dir/since.txt" || {
+                give_up "the commits since that head could not be diffed"
+                return
+            }
+            rewrite=ahead
+            return
+            ;;
+        merged)
+            compare_merge
+            return
+            ;;
+    esac
     new_base=$(git merge-base "$head" "$target") || {
-        compare_why="the head shares no history with the base in this clone"
-        return 1
+        give_up "the head shares no history with the base in this clone"
+        return
     }
     old_base=$(git merge-base "$old" "$target") || {
-        compare_why="the old head shares no history with the base in this clone"
-        return 1
+        give_up "the old head shares no history with the base in this clone"
+        return
     }
     if [ "$old_base" = "$new_base" ]; then
         git diff --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ \
-            "$old" "$head" > "$dir/since.diff" || return 1
-        number < "$dir/since.diff" > "$dir/since.txt" || return 1
+            "$old" "$head" > "$dir/since.diff" || {
+            give_up "the rewrite could not be compared"
+            return
+        }
+        number < "$dir/since.diff" > "$dir/since.txt" || {
+            give_up "the rewrite could not be compared"
+            return
+        }
         rewrite=rewritten
     else
 
         # Each range alone: one rev-list over both excludes what either base
         # reaches from the other range. Into a variable, so a failed listing is
         # not read as no merges.
-        compare_why="the commits to compare could not be listed"
-        old_merges=$(git rev-list --merges "$old_base..$old") || return 1
-        new_merges=$(git rev-list --merges "$new_base..$head") || return 1
+        old_merges=$(git rev-list --merges "$old_base..$old") || {
+            give_up "the commits to compare could not be listed"
+            return
+        }
+        new_merges=$(git rev-list --merges "$new_base..$head") || {
+            give_up "the commits to compare could not be listed"
+            return
+        }
         if [ -n "$old_merges$new_merges" ]; then
-            compare_why="a merge in the rewritten commits cannot be compared"
-            return 1
+            give_up "a merge in the rewritten commits cannot be compared"
+            return
         fi
         rewrite=rebased
-        compare_why="the rewrite could not be compared"
     fi
 
     # A hook-driven rechain gives every rewritten commit a new Change-Id, which
@@ -466,7 +510,10 @@ compare_rewrite()
     # old SHA, so neither a message nor a subject can pass for one.
     git range-diff --no-color --creation-factor=100 \
         "$old_base..$old" "$new_base..$head" \
-        > "$dir/since.range-diff.raw" || return 1
+        > "$dir/since.range-diff.raw" || {
+        give_up "the rewrite could not be compared"
+        return
+    }
     awk '
         function flush(i)
         {
@@ -502,8 +549,81 @@ compare_rewrite()
         !/^    / && /^ *[0-9-]+: +[0-9a-f-]+ [=!<>] / { flush(); msg = files = 0 }
         { lines[++n] = $0 }
         END { flush() }
-    ' "$dir/since.range-diff.raw" > "$dir/since.range-diff.txt" || return 1
+    ' "$dir/since.range-diff.raw" > "$dir/since.range-diff.txt" || {
+        give_up "the rewrite could not be compared"
+        return
+    }
     rm -f "$dir/since.range-diff.raw"
+}
+
+# A merge that brought in only the base: the old head replayed on the base
+# merged in stands for what the author had, so the tree diff from there to the
+# head is the author's work since, resolutions included. Every parent but the
+# first of a merge on the head's first-parent chain has to be reachable from the
+# base, or the merge carried in other work. An old head off that chain sits
+# behind one of those parents, which the base then does not reach.
+compare_merge()
+{
+    merges=$(git rev-list --first-parent --merges --parents "$old..$head") || {
+        give_up "the commits to compare could not be listed"
+        return
+    }
+    for parent in $(printf '%s\n' "$merges" | cut -d' ' -f3-); do
+        git merge-base --is-ancestor "$parent" "$target" || {
+            give_up "a merge since then brings in other work"
+            return
+        }
+    done
+    new_base=$(git merge-base "$head" "$target") || {
+        give_up "the head shares no history with the base in this clone"
+        return
+    }
+    old_base=$(git merge-base "$old" "$target") || {
+        give_up "the old head shares no history with the base in this clone"
+        return
+    }
+
+    # On a conflict merge-tree exits 1 and still prints the tree first, then the
+    # conflicted paths. A text conflict leaves its markers in the tree, so the
+    # diff to the head shows how the author resolved it. A conflict with none (a
+    # file one side deleted, a binary file, a mode) leaves the old head's side,
+    # and a merge that kept it would show nothing: every conflicted path has to
+    # differ at the head. The list is NUL-separated, so xargs hands it to git as
+    # it is, and git names each path it finds changed on a line of its own.
+    git merge-tree --write-tree --no-messages --name-only -z "$old" "$new_base" \
+        > "$dir/since.merge"
+    case $? in
+        0 | 1) tree=$(tr '\0' '\n' < "$dir/since.merge" | sed -n 1p) ;;
+        *) tree= ;;
+    esac
+    [ -n "$tree" ] || {
+        give_up "the old head could not be replayed on the base merged in"
+        return
+    }
+    tail -c +$((${#tree} + 2)) "$dir/since.merge" > "$dir/since.conflicts"
+    conflicted=$(tr -cd '\0' < "$dir/since.conflicts" | wc -c)
+    if [ "$conflicted" -gt 0 ]; then
+        changed=$(xargs -0 git --literal-pathspecs diff --name-only --no-renames \
+            "$tree" "$head" -- < "$dir/since.conflicts") || {
+            give_up "the old head replayed on the base could not be compared"
+            return
+        }
+        [ "$(printf '%s' "$changed" | grep -c .)" -eq "$conflicted" ] || {
+            give_up "a conflict without markers was resolved to the old head's side"
+            return
+        }
+    fi
+    rm -f "$dir/since.merge" "$dir/since.conflicts"
+    git diff --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ \
+        "$tree" "$head" > "$dir/since.diff" || {
+        give_up "the old head replayed on the base could not be compared"
+        return
+    }
+    number < "$dir/since.diff" > "$dir/since.txt" || {
+        give_up "the old head replayed on the base could not be compared"
+        return
+    }
+    rewrite=rewritten
 }
 
 # An earlier review's head counts only when this head descends from it: then the
@@ -532,9 +652,12 @@ if [ -n "$since" ]; then
     elif compare_rewrite; then
         incremental=$(jq -n --arg from "$since" --arg status "$rewrite" \
             --arg old_base "$old_base" --arg new_base "$new_base" \
-            '{from: $from, status: $status, old_base: $old_base, new_base: $new_base}')
+            '{from: $from, status: $status}
+            + if $status == "ahead" then {}
+              else {old_base: $old_base, new_base: $new_base} end')
     else
-        rm -f "$dir/since.diff" "$dir/since.txt" "$dir/since.range-diff.txt" "$dir/since.range-diff.raw"
+        rm -f "$dir/since.diff" "$dir/since.txt" "$dir/since.range-diff.txt" "$dir/since.range-diff.raw" \
+            "$dir/since.merge" "$dir/since.conflicts"
         incremental=$(jq -n --arg from "$since" --arg status "$status" --arg why "$compare_why" \
             '{from: $from, status: $status, why: ($why + ", so the whole diff is reviewed")}')
     fi
