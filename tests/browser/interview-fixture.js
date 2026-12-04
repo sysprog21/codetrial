@@ -89,8 +89,11 @@ export function mediaAndRoom() {
   };
 }
 
+/// `voiceOnly` serves an avatar model that refuses to load, so the page takes
+/// its voice-only panel: for suites that test nothing about the avatar, where
+/// loading it in software WebGL only competes with the clicks under test.
 export async function openInterview(
-  { browser, base },
+  { browser, base, voiceOnly = false },
   t,
   query,
   handler,
@@ -123,6 +126,15 @@ export async function openInterview(
     }),
   );
   await page.route("**/api/token", handler);
+  if (voiceOnly)
+    await page.route("**/avatar/model.js", (route) =>
+      route.fulfill({
+        contentType: "text/javascript",
+        body: `export async function loadAvatarModel() {
+          throw new Error("voice-only fixture");
+        }`,
+      }),
+    );
   await page.addInitScript(mediaAndRoom);
   await page.goto(`${base}/interview.html?${query}`);
   return page;

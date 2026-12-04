@@ -181,7 +181,12 @@ async fn write_site_terminal_matrix(site: WriteSite, physical: bool, after: bool
         rig.loops.recovery_terminal = Some(probe);
         let (phase_probe, mut phases) = mpsc::unbounded_channel();
         rig.loops.recovery_phase = Some(phase_probe);
-        rig.loops.deadline_at = tokio::time::Instant::now() + Duration::from_secs(8);
+
+        // Bounds for a loaded machine. There the backpressure row, sending its
+        // 24 MB image, ran past an 8 s deadline and a 10 s run bound. The
+        // Deadline row reaches its bound on a paused clock, so neither costs a
+        // passing run any time; the run bound stays above the deadline.
+        rig.loops.deadline_at = tokio::time::Instant::now() + Duration::from_secs(60);
         let deadline = rig.loops.deadline_at;
         let presence_now = std::sync::Arc::new(std::sync::Mutex::new(Instant::now()));
         if matches!(cause, OpenStop::Absent) {
@@ -226,7 +231,7 @@ async fn write_site_terminal_matrix(site: WriteSite, physical: bool, after: bool
         }
         let fresh_state = std::cell::RefCell::new(None::<crate::gemini::LiveReaderInspection>);
         let running = async {
-            let flow = rig.run().await;
+            let flow = rig.run_within(Duration::from_secs(90)).await;
             assert!(old.is_finished());
             assert_eq!(old.pending_usage_count(), 0);
             let inspected = fresh_state.borrow();

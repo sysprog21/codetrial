@@ -71,7 +71,7 @@ def stub(name, interpreter=None):
     return text
 
 
-def write_executable(path, text):
+def write_executable(path, text, mode=0o755):
     """Write a stub a case will run, without this process ever holding it open.
 
     The runner runs cases on threads, and a file one thread has open for writing
@@ -82,7 +82,7 @@ def write_executable(path, text):
     source = path.with_name(path.name + ".source")
     source.write_text(text)
     subprocess.run(["cp", str(source), str(path)], check=True)
-    path.chmod(0o755)
+    path.chmod(mode)
 
 
 def quiet_meter(memory):

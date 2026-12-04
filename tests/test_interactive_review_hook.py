@@ -306,8 +306,7 @@ print(json.dumps(seen))
             if installed.name != "post-rewrite":
                 installed.unlink()
         local = self.repo / ".git/hooks/post-rewrite.local"
-        local.write_text("#!/bin/sh\ncat > rewrite-input\n")
-        local.chmod(0o755)
+        support.write_executable(local, "#!/bin/sh\ncat > rewrite-input\n")
         old = self.git("rev-parse", "HEAD").stdout.strip()
         (self.repo / "change.txt").write_text("an amended fixture\n")
         self.git("add", "change.txt")

@@ -747,7 +747,7 @@ gate scope-label-tests unittest_gate "$ROOT/tests/test_scope_label.py"
 
 # These cases enforce real one-second permit and process cleanup deadlines.
 # Thirty-two concurrent launchers starve their own guards on a loaded host.
-gate run-budget-tests unittest_gate --jobs 4 "$ROOT/tests/test_interview_run_budget.py"
+gate run-budget-tests unittest_gate --processes --jobs 4 "$ROOT/tests/test_interview_run_budget.py"
 gate recovery-matrix-tests unittest_gate "$ROOT/tests/test_check_recovery_matrix.py"
 gate gap-state-table "$PYTHON" "$ROOT/scripts/check-gap-state.py" check
 gate gap-state-tests unittest_gate "$ROOT/tests/test_check_gap_state.py"

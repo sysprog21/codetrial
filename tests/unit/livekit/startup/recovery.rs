@@ -191,7 +191,11 @@ impl Rig {
     }
 
     async fn run(&mut self) -> ControlFlow<()> {
-        tokio::time::timeout(Duration::from_secs(10), self.run_result())
+        self.run_within(Duration::from_secs(10)).await
+    }
+
+    async fn run_within(&mut self, bound: Duration) -> ControlFlow<()> {
+        tokio::time::timeout(bound, self.run_result())
             .await
             .expect("the real room recovery must be bounded in the test")
             .unwrap()

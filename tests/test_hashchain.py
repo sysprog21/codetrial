@@ -348,12 +348,13 @@ class HashchainTests(unittest.TestCase):
         bin_dir = self.repo / "bin"
         bin_dir.mkdir()
         executable = bin_dir / "git"
-        executable.write_text(
+        support.write_executable(
+            executable,
             f"#!{sys.executable}\nimport sys\nfrom pathlib import Path\n"
             "if sys.argv[1:]==['--version']:\n print('git version 2.44.0');sys.exit(0)\n"
-            "Path('history-was-read').touch();sys.exit(87)\n"
+            "Path('history-was-read').touch();sys.exit(87)\n",
+            0o700,
         )
-        executable.chmod(0o700)
         self.env["PATH"] = str(bin_dir) + os.pathsep + self.env["PATH"]
         result = self.chain("verify", check=False)
         self.assertNotEqual(result.returncode, 0)
@@ -868,8 +869,7 @@ class HookMergeSafetyTests(unittest.TestCase):
                     capture_output=True,
                 )
                 local = repo / ".git/hooks/post-commit.local"
-                local.write_text("#!/bin/sh\ntouch local-ran\n")
-                local.chmod(0o700)
+                support.write_executable(local, "#!/bin/sh\ntouch local-ran\n", 0o700)
                 git("merge", "--no-commit", tip)
                 self.assertTrue((repo / ".git/MERGE_HEAD").exists())
                 git("commit", "-qm", "Conclude integration")

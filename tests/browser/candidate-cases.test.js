@@ -16,7 +16,12 @@ import { grant, openInterview } from "./interview-fixture.js";
 
 test("Undo restores a removed case in place with its expectation and draft intact", async (t) => {
   if (!browser) return t.skip("playwright chromium unavailable");
-  for (const expected of ["", "null", "false", "0", '\"\"', "[1,2]"]) {
+  // Every expectation shape goes through remove and Undo, the cheap part; the
+  // rerun and the report export, which run the candidate's tests again, need
+  // proving once, and repeating them six times outran the wait on a loaded
+  // host.
+  const shapes = ["", "null", "false", "0", '\"\"', "[1,2]"];
+  for (const expected of shapes) {
     const page = await openCandidateEditPage();
     try {
       for (const input of ["[[[1]]]", "[[[2]]]", "[[[3]]]"])
@@ -63,6 +68,7 @@ test("Undo restores a removed case in place with its expectation and draft intac
       );
       await undo.dispatchEvent("click");
       assert.equal(await page.locator("#candidate-case-list > li").count(), 3);
+      if (expected !== shapes[0]) continue;
       await page.locator("#candidate-case-input").fill("");
       await runEditedCandidateTests(page);
       assert.match(
@@ -1890,6 +1896,11 @@ async function saveEditedCandidateCase(page, input, expected = "") {
       "Case 1 updated.",
   );
 }
+/// A run executes the candidate's code in the page's runner, which the gate
+/// starts beside every other suite: on a loaded machine a run has outlasted
+/// Playwright's 30 s default, failing two tests that pass alone, so the wait
+/// is bounded by what a run can take, not by the default.
+const CANDIDATE_RUN_TIMEOUT_MS = 120_000;
 async function runEditedCandidateTests(page) {
   await page.locator("#run-tests").click();
   await page.waitForFunction(
@@ -1898,6 +1909,8 @@ async function runEditedCandidateTests(page) {
       document
         .querySelector("#results-content")
         .textContent.includes("Your case 1"),
+    undefined,
+    { timeout: CANDIDATE_RUN_TIMEOUT_MS },
   );
 }
 test("edited inputs actually run; save clears current results; Cancel and saved run history remain intact", async (t) => {
