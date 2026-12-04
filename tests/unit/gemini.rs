@@ -1337,7 +1337,7 @@ fn drawing_credit_requests_repair_and_keeps_a_salvage() {
     assert!(!rescued.to_string().contains("example drawing"));
     assert!(matches!(
         attempt_for(&initial, 0, report_problem()),
-        ReportStep::Repair(_)
+        ReportStep::Repair(..)
     ));
     image_credit["improvementPlan"][0]["selfReview"] = json!(["Sound confident", "Uses evidence"]);
     assert!(
@@ -1608,7 +1608,7 @@ fn semantic_report_state_repairs_until_the_budget_is_out() {
     for used in 0..MAX_REPORT_REPAIRS {
         assert!(matches!(
             attempt_for("{}", used, report_problem()),
-            ReportStep::Repair(_)
+            ReportStep::Repair(..)
         ));
     }
     let error = last_attempt("{}").expect_err("the last attempt has no repair left");
@@ -1624,7 +1624,7 @@ fn semantic_report_state_repairs_until_the_budget_is_out() {
 fn report_naming_the_published_problem_is_repaired() {
     let mut report = valid_report();
     report["summary"] = json!("This is the classic 3 Sum problem.");
-    let ReportStep::Repair(repair) = attempt_for(
+    let ReportStep::Repair(repair, _) = attempt_for(
         &report.to_string(),
         0,
         crate::agent::get_problem(Some("3sum")),
@@ -1675,7 +1675,7 @@ fn star_content_in_a_round_that_never_opened_is_repaired() {
     })
     .step("original", &star, 0, report_problem())
     {
-        ReportStep::Repair(repair) => repair,
+        ReportStep::Repair(repair, _) => repair,
         _ => panic!("a STAR plan item in an unopened round must trigger a repair"),
     };
     for path in ["$.improvementPlan[2].phase", "$.improvementPlan[3].phase"] {
@@ -1707,7 +1707,7 @@ fn star_content_in_a_round_that_never_opened_is_repaired() {
 fn an_unsafe_self_review_check_is_repaired_while_repairs_remain() {
     let output = report_with_self_review(0, json!(["Check whether you appeared nervous."]));
     for used in 0..MAX_REPORT_REPAIRS {
-        let ReportStep::Repair(repair) = attempt_for(&output, used, report_problem()) else {
+        let ReportStep::Repair(repair, _) = attempt_for(&output, used, report_problem()) else {
             panic!("attempt {used} still has a repair to spend");
         };
         assert!(repair.contains(
@@ -4563,7 +4563,7 @@ fn success_criterion_repair_names_every_prohibited_phrase() {
     report["improvementPlan"][1]["successCriterion"] =
         json!("Maintain eye contact, avoid filler words, and never sound nervous.");
     let output = report.to_string();
-    let ReportStep::Repair(repair) = attempt_for(&output, 0, report_problem()) else {
+    let ReportStep::Repair(repair, _) = attempt_for(&output, 0, report_problem()) else {
         panic!("an unsafe success criterion must be repaired");
     };
     let diagnostic = "$.improvementPlan[1].successCriterion: unsupported delivery or personality judgment (\"filler words\", \"eye contact\", \"nervous\")";
@@ -4679,7 +4679,7 @@ fn every_rule_one_field_breaks_reaches_the_repair() {
     report["improvementPlan"][1]["successCriterion"] =
         json!("Speak clearly in English to avoid transcription ambiguity; never sound nervous.");
     let output = report.to_string();
-    let ReportStep::Repair(repair) = attempt_for(&output, 0, report_problem()) else {
+    let ReportStep::Repair(repair, _) = attempt_for(&output, 0, report_problem()) else {
         panic!("both policy rules must trigger a repair");
     };
     let errors = crate::agent::validate_report_for_round(
@@ -4766,5 +4766,5 @@ fn every_failing_path_is_named_before_a_second_error_on_one() {
 }
 
 include!("gemini_parts/tool_policy_and_reader_pressure.rs");
-
+include!("gemini_parts/report_refusal_pool.rs");
 include!("gemini_parts/scoped_report_endpoint.rs");

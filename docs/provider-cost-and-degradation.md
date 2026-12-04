@@ -370,7 +370,8 @@ regeneration after a 30-second cooldown, or for quota exhaustion until the first
 configured key leaves its cooldown, at most 60 seconds; a sole key waits the
 whole 60, and a usable backup only the 30. A repair call that fails after a
 refusal is judged by its own failure like any other call, so a rejected
-credential still offers nothing. A missed deadline and a refused report ask the
+credential still offers nothing. A repair that transient retries left no call
+for is not a failed call: the report is still refused, and offered as one. A missed deadline and a refused report ask the
 key rotation the same question,
 and so does an accepted request, so keys another interview sent back to quota during the wait
 answer `early` rather than spend the regeneration on a call that cannot start. It
