@@ -118,11 +118,13 @@
   min-height: 100%;
 }
 .peer-results {
-  white-space: pre-wrap;
   overflow-wrap: anywhere;
   font-family: var(--font-mono);
   max-height: 18rem;
   overflow: auto;
+}
+.peer-results pre {
+  white-space: pre-wrap;
 }
 .peer-guide {
   white-space: pre-wrap;

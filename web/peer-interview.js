@@ -15,7 +15,11 @@ import {
 } from "./workspace.js";
 import { loadProblem } from "./problem-data.js";
 import { runBrowserTests } from "./runners.js";
-import { problemMarkup, finalRunnerStatus } from "./render.js";
+import {
+  problemMarkup,
+  finalRunnerStatus,
+  mountResultsCopy,
+} from "./render.js";
 const byId = (id) => document.getElementById(id);
 const id = new URLSearchParams(location.search).get("session");
 const base = `/api/peer/sessions/${encodeURIComponent(id ?? "")}`;
@@ -27,6 +31,11 @@ const nodes = {
   resultsContent: byId("peer-results"),
   resultsLabel: byId("peer-results-label"),
 };
+const updateResultsCopy = mountResultsCopy(
+  nodes.resultsContent.parentElement,
+  nodes.resultsContent,
+  nodes.resultsLabel,
+);
 let state;
 let round = -1;
 let roundLoaded = false;
@@ -43,6 +52,7 @@ let snapshotRequest = 0;
 let language = "python";
 let problem;
 let tests = null;
+let runningRound = null;
 let testStatus = null;
 let dirty = false;
 let saveBusy = false;
@@ -75,6 +85,27 @@ function error(error) {
 function roundPath() {
   return `${base}/rounds/${round}`;
 }
+function resetResults() {
+  nodes.resultsLabel.textContent = "Tests";
+  updateResultsCopy(false);
+  nodes.resultsContent.textContent = "Run your code to see results.";
+}
+function copyableResultsMarkup() {
+  const content = nodes.resultsContent;
+  const status = content.querySelector("[data-runner-status]");
+  return status
+    ? content.innerHTML.replace(status.outerHTML, "")
+    : content.innerHTML;
+}
+function renderResults(status) {
+  // Snapshot restoration can remove a runner notice that copy already omits.
+  const previous = copyableResultsMarkup();
+  renderWorkspaceResults(nodes, tests, { status });
+  if (previous !== copyableResultsMarkup())
+    updateResultsCopy(
+      Boolean(tests.setupError) || Boolean(tests.cases?.length),
+    );
+}
 const workspace = mountWorkspace({
   nodes,
   readOnly: true,
@@ -83,7 +114,7 @@ const workspace = mountWorkspace({
     editVersion++;
     tests = null;
     testStatus = null;
-    byId("peer-results").textContent = "Run your code to see results.";
+    resetResults();
     byId("peer-save-status").textContent = "Unsaved changes";
     if (!previewTimer)
       previewTimer = setTimeout(() => {
@@ -104,22 +135,35 @@ const workspace = mountWorkspace({
       lease === runLease &&
       nodes.editor.value === runCode &&
       state.currentRound?.status === "active";
+    runningRound = runRound;
+    updateResultsCopy(false);
     testStatus = firstWorkspaceRunnerStatus(language);
     renderWorkspaceStatus(nodes, testStatus);
-    const result = await runBrowserTests(
-      problem.page,
-      nodes.editor.value,
-      language,
-      (status) => {
-        if (!currentRun()) return;
-        testStatus = status;
-        renderWorkspaceStatus(nodes, status);
-      },
-    );
-    if (!currentRun()) return;
+    let result;
+    try {
+      result = await runBrowserTests(
+        problem.page,
+        nodes.editor.value,
+        language,
+        (status) => {
+          if (!currentRun()) return;
+          testStatus = status;
+          renderWorkspaceStatus(nodes, status);
+        },
+      );
+    } finally {
+      if (runningRound === runRound) runningRound = null;
+    }
+    if (!currentRun()) {
+      if (!stopped && round === runRound) {
+        if (tests) renderResults(finalRunnerStatus(tests, null));
+        else resetResults();
+      }
+      return;
+    }
     tests = result;
     testStatus = finalRunnerStatus(tests, testStatus);
-    renderWorkspaceResults(nodes, tests, { status: testStatus });
+    renderResults(testStatus);
     dirty = true;
     await save(false);
   },
@@ -246,11 +290,9 @@ async function loadSnapshot() {
       ? (problem?.starterCode?.[language] ?? "")
       : (snapshot.code ?? ""),
   );
-  if (tests)
-    renderWorkspaceResults(nodes, tests, {
-      status: finalRunnerStatus(tests, null),
-    });
-  else byId("peer-results").textContent = "Run your code to see results.";
+  if (runningRound === round) return;
+  if (tests) renderResults(finalRunnerStatus(tests, null));
+  else resetResults();
 }
 async function recoverWriter() {
   const recoveringRound = round;
@@ -293,7 +335,7 @@ async function loadRound(nextRound) {
   tests = null;
   problem = null;
   byId("peer-notes").value = "";
-  byId("peer-results").textContent = "Run your code to see results.";
+  resetResults();
   const info = await peerApi(`${roundPath()}/problem`);
   problem = await loadProblem(info.page);
   language = state.settings?.language || language;

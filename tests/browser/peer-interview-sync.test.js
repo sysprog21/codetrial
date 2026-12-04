@@ -18,7 +18,14 @@ async function fixture(t, role, deferredRun = false, options = {}) {
   }
   const page = await browser.newPage();
   t.after(() => page.close());
-  await page.addInitScript(() => {
+  await page.addInitScript((missingClipboard) => {
+    window.peerCopies = [];
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: missingClipboard
+        ? undefined
+        : { writeText: async (text) => window.peerCopies.push(text) },
+    });
     window.peerTicks = [];
     window.watchTicks = [];
     const original = window.setInterval;
@@ -28,7 +35,7 @@ async function fixture(t, role, deferredRun = false, options = {}) {
         : ms === 20000
           ? (window.watchTicks.push(fn), 8888)
           : original(fn, ms, ...args);
-  });
+  }, options.missingClipboard);
   const state = {
     status: "active",
     version: 3,
@@ -81,6 +88,7 @@ async function fixture(t, role, deferredRun = false, options = {}) {
           return r.fulfill({ status: 409, json: { code: "version_conflict" } });
         snapshot.revision++;
         snapshot.code = body.code;
+        snapshot.tests = body.tests;
         return r.fulfill({ json: { revision: snapshot.revision } });
       }
       return r.fulfill({ status: 409, json: { code: "lease_lost" } });
@@ -111,7 +119,7 @@ async function fixture(t, role, deferredRun = false, options = {}) {
     await page.route("**/runners.js", (r) =>
       r.fulfill({
         contentType: "text/javascript",
-        body: `export async function runBrowserTests() { return new Promise(resolve => { window.finishPeerRun = () => resolve({passed:1,total:1,cases:[{label:"obsolete result",pass:true}]}); }); }`,
+        body: `export async function runBrowserTests(_problem, _code, _language, onStatus) { onStatus("running"); return new Promise(resolve => { window.finishPeerRun = (label = "obsolete result", setupError) => resolve(setupError ? {setupError} : {passed:1,total:1,cases:[{label,pass:true}]}); }); }`,
       }),
     );
   if (options.audio)
@@ -171,6 +179,303 @@ test("interviewer polling refreshes authoritative code and test results", async 
     await f.page.locator("#peer-results").textContent(),
     /fresh result/,
   );
+});
+
+test("peer Copy results copies displayed text, retries failures and clears with the snapshot", async (t) => {
+  const f = await fixture(t, "interviewer");
+  if (!f) return;
+  const { page } = f;
+  const button = page.getByRole("button", {
+    name: "Copy results",
+    exact: true,
+  });
+  assert.equal(await page.locator("[data-copy-results]").count(), 1);
+  assert.equal(await button.isVisible(), false);
+  f.snapshot.revision++;
+  f.snapshot.tests = {
+    passed: 1,
+    total: 2,
+    cases: [
+      {
+        label: "passing pair",
+        pass: true,
+        input: "[[2,7],9]",
+        expected: "[0,1]",
+        got: "[0,1]",
+        timeMs: 1,
+      },
+      {
+        label: "failed pair",
+        pass: false,
+        input: "[[3,2,4],6]",
+        expected: "[1,2]",
+        got: "[]",
+        timeMs: 2,
+      },
+    ],
+  };
+  await page.evaluate(() => window.peerTicks[0]());
+  await button.waitFor({ state: "visible" });
+  const original = await page.locator("#peer-results").innerHTML();
+  const code = await page.locator("#editor").inputValue();
+  await button.focus();
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => window.peerCopies.length === 1);
+  const copied = await page.evaluate(() => window.peerCopies[0]);
+  assert.equal(
+    copied,
+    "1/2 test cases passed\n\nOK passing pair 1ms\nFAIL failed pair 2ms\ninput [[3,2,4],6]\nexpected [1,2]\ngot []",
+  );
+  assert.match(copied, /1\/2 test cases passed/);
+  assert.match(copied, /OK passing pair/);
+  assert.match(copied, /FAIL failed pair/);
+  assert.match(copied, /input .*\nexpected .*\ngot /);
+  assert.doesNotMatch(copied, /Run finished\.|Copy results|Copied!/);
+  assert.equal(await page.locator("#peer-results").innerHTML(), original);
+  assert.equal(await page.locator("#editor").inputValue(), code);
+  await page.evaluate(() => {
+    navigator.clipboard.writeText = async () => {
+      throw new Error("Denied");
+    };
+  });
+  await button.click();
+  await page.waitForFunction(() =>
+    document
+      .querySelector("[data-copy-results-status]")
+      .textContent.includes("Could not copy results"),
+  );
+  await page.evaluate(() => {
+    navigator.clipboard.writeText = async (text) =>
+      window.peerCopies.push(text);
+  });
+  await button.click();
+  await page.waitForFunction(() => window.peerCopies.length === 2);
+  assert.equal(await page.evaluate(() => window.peerCopies[1]), copied);
+  await page.evaluate(() => {
+    navigator.clipboard.writeText = () =>
+      new Promise((resolve) => {
+        window.finishPeerCopy = resolve;
+      });
+  });
+  await button.click();
+  await repaintPeerSnapshot(page);
+  assert.equal(
+    await page.locator("[data-copy-results-status]").textContent(),
+    "Copying...",
+  );
+  assert.equal(await button.getAttribute("aria-disabled"), "true");
+  await page.evaluate(() => window.finishPeerCopy());
+  await page.waitForFunction(
+    () =>
+      document.querySelector("[data-copy-results-status]").textContent ===
+      "Copied!",
+  );
+  await button.focus();
+  await page.evaluate(() => {
+    window.headingAtFocus = [];
+    document
+      .querySelector("#peer-results-label")
+      .addEventListener("focus", (event) => {
+        window.headingAtFocus.push(event.target.textContent);
+      });
+  });
+  f.snapshot.revision++;
+  f.snapshot.tests = null;
+  await page.evaluate(() => window.peerTicks[0]());
+  await page.waitForFunction(
+    () =>
+      document.querySelector("#peer-results").textContent ===
+      "Run your code to see results.",
+  );
+  assert.equal(await button.isVisible(), false);
+  assert.equal(
+    await page.locator("#peer-results").textContent(),
+    "Run your code to see results.",
+  );
+  assert.equal(
+    await page.locator("[data-copy-results-status]").textContent(),
+    "",
+  );
+  assert.equal(
+    await page.evaluate(() => document.activeElement.id),
+    "peer-results-label",
+  );
+  assert.equal(
+    await page.locator("#peer-results-label").textContent(),
+    "Tests",
+  );
+  assert.deepEqual(await page.evaluate(() => window.headingAtFocus), ["Tests"]);
+});
+
+test("peer Copy results keeps the reader's scroll position", async (t) => {
+  const f = await fixture(t, "interviewer");
+  if (!f) return;
+  const { page } = f;
+  await page.setViewportSize({ width: 900, height: 500 });
+  f.snapshot.revision++;
+  f.snapshot.tests = {
+    passed: 1,
+    total: 1,
+    cases: [{ label: "example result", pass: true }],
+  };
+  await page.evaluate(() => window.peerTicks[0]());
+  const button = page.locator("[data-copy-results]");
+  await button.waitFor({ state: "visible" });
+  await button.click();
+  await page.waitForFunction(() => window.scrollY > 0);
+  await page.mouse.move(420, 220);
+  await page.mouse.wheel(0, -5000);
+  await page.waitForFunction(() => window.scrollY === 0);
+  const before = await page.evaluate(() => window.scrollY);
+  f.snapshot.revision++;
+  f.snapshot.tests = null;
+  f.snapshot.code = "const changed = 2;";
+  await page.evaluate(() => window.peerTicks[0]());
+  await button.waitFor({ state: "hidden" });
+  assert.equal(
+    await page.evaluate(() => document.activeElement.id),
+    "peer-results-label",
+  );
+  assert.equal(
+    await page.evaluate(() => window.scrollY),
+    before,
+    "snapshot invalidation must not scroll the reader's page",
+  );
+});
+
+test("peer Copy results is hidden during reruns and editing invalidates pending feedback", async (t) => {
+  const f = await fixture(t, "candidate", true, { cas: true });
+  if (!f) return;
+  const { page } = f;
+  const button = page.locator("[data-copy-results]");
+  assert.equal(await button.count(), 1);
+  assert.equal(await button.isVisible(), false);
+  for (let run = 0; run < 2; run++) {
+    if (run) assert.equal(await button.isVisible(), true);
+    await page.evaluate(() => {
+      window.finishPeerRun = null;
+    });
+    await page.locator("#peer-run").click();
+    await page.waitForFunction(
+      () => typeof window.finishPeerRun === "function",
+    );
+    assert.equal(await button.isVisible(), false);
+    await page.evaluate(() => window.finishPeerRun());
+    await page.waitForFunction(
+      () => !document.querySelector("#peer-run").disabled,
+    );
+    assert.equal(await button.isVisible(), true);
+  }
+  await page.evaluate(() => {
+    navigator.clipboard.writeText = (text) => {
+      window.peerCopies.push(text);
+      return new Promise((resolve) => {
+        window.finishPeerCopy = resolve;
+      });
+    };
+  });
+  await button.click();
+  assert.equal(
+    await page.locator("[data-copy-results-status]").textContent(),
+    "Copying...",
+  );
+  await page.locator("#editor").fill("const changed = 3;");
+  assert.equal(
+    await page.locator("#peer-results-label").textContent(),
+    "Tests",
+  );
+  assert.equal(await button.isVisible(), false);
+  assert.equal(
+    await page.locator("#peer-results").textContent(),
+    "Run your code to see results.",
+  );
+  await page.evaluate(() => window.finishPeerCopy());
+  assert.equal(
+    await page.locator("[data-copy-results-status]").textContent(),
+    "",
+  );
+});
+
+test("peer round loading invalidates Copy results before the next problem arrives", async (t) => {
+  const f = await fixture(t, "interviewer");
+  if (!f) return;
+  const { page } = f;
+  const button = page.locator("[data-copy-results]");
+  assert.equal(await button.count(), 1);
+  f.snapshot.revision++;
+  f.snapshot.tests = {
+    passed: 1,
+    total: 1,
+    cases: [{ label: "prior round", pass: true }],
+  };
+  await page.evaluate(() => window.peerTicks[0]());
+  await button.waitFor({ state: "visible" });
+  await page.evaluate(() => {
+    navigator.clipboard.writeText = () =>
+      new Promise((resolve) => {
+        window.finishPeerCopy = resolve;
+      });
+  });
+  await button.click();
+  await button.focus();
+  await page.evaluate(() => {
+    window.headingAtFocus = [];
+    document
+      .querySelector("#peer-results-label")
+      .addEventListener("focus", (event) => {
+        window.headingAtFocus.push(event.target.textContent);
+      });
+  });
+  assert.equal(
+    await page.locator("#peer-results-label").textContent(),
+    "Test results · 1/1",
+  );
+  let releaseProblem;
+  await page.route("**/api/peer/sessions/s/rounds/1/problem", async (route) => {
+    await new Promise((resolve) => {
+      releaseProblem = resolve;
+    });
+    await route.fulfill({
+      json: { page: "chargeback-pair-match", title: "Pair" },
+    });
+  });
+  await page.route("**/api/peer/sessions/s/rounds/1/guide", (route) =>
+    route.fulfill({ json: { contract: "Find pair" } }),
+  );
+  await page.route("**/api/peer/sessions/s/rounds/1/snapshot", (route) =>
+    route.fulfill({
+      json: { revision: 0, language: "javascript", code: "", tests: null },
+    }),
+  );
+  f.state.currentRound.index = 1;
+  const refreshing = page.evaluate(() => window.peerTicks[0]());
+  try {
+    await until(() => typeof releaseProblem === "function");
+    assert.equal(
+      await page.locator("#peer-results-label").textContent(),
+      "Tests",
+    );
+    assert.deepEqual(await page.evaluate(() => window.headingAtFocus), [
+      "Tests",
+    ]);
+    assert.equal(
+      await page.evaluate(() => document.activeElement.id),
+      "peer-results-label",
+    );
+    assert.equal(await button.isVisible(), false);
+    assert.equal(
+      await page.locator("#peer-results").textContent(),
+      "Run your code to see results.",
+    );
+    await page.evaluate(() => window.finishPeerCopy());
+    assert.equal(
+      await page.locator("[data-copy-results-status]").textContent(),
+      "",
+    );
+  } finally {
+    releaseProblem?.();
+    await refreshing;
+  }
 });
 for (const replaced of [false, true])
   test(`expired writer recovery preserves dirty code, takeover=${replaced}`, async (t) => {
@@ -720,4 +1025,398 @@ test("the late-feedback watch spends nothing while hidden and reads one at a tim
     await f.page.evaluate(() => window.watchTicks[0]());
     return reads > baseline + 1;
   }, "a read after the first finished, and a budget that hidden ticks left");
+});
+
+async function waitForPeerMutation(page, selector, options, action) {
+  const watch = await page.evaluateHandle(
+    ({ selector, options }) => {
+      const watch = { changed: false };
+      watch.observer = new MutationObserver(() => {
+        watch.changed = true;
+      });
+      watch.observer.observe(document.querySelector(selector), options);
+      return watch;
+    },
+    { selector, options },
+  );
+  try {
+    await action();
+    await until(
+      () => watch.evaluate((watch) => watch.changed),
+      `peer update at ${selector}`,
+    );
+  } finally {
+    await watch.evaluate(({ observer }) => observer.disconnect());
+    await watch.dispose();
+  }
+}
+
+async function repaintPeerSnapshot(page) {
+  await waitForPeerMutation(page, "#peer-results", { childList: true }, () =>
+    page.evaluate(() => window.peerTicks[0]()),
+  );
+}
+
+for (const rejectCopy of [false, true]) {
+  test(`peer autosave preserves pending copy ${rejectCopy ? "failure" : "success"} when results are unchanged`, async (t) => {
+    const f = await fixture(t, "interviewer");
+    if (!f) return;
+    const { page } = f;
+    f.snapshot.revision++;
+    f.snapshot.tests = {
+      passed: 1,
+      total: 1,
+      cases: [{ label: "saved result", pass: true }],
+    };
+    await repaintPeerSnapshot(page);
+    await page.evaluate((rejectCopy) => {
+      navigator.clipboard.writeText = (text) => {
+        window.peerCopies.push(text);
+        return new Promise((resolve, reject) => {
+          window.finishPeerCopy = () =>
+            rejectCopy ? reject(new Error("Denied")) : resolve();
+        });
+      };
+    }, rejectCopy);
+    const button = page.locator("[data-copy-results]");
+    const status = page.locator("[data-copy-results-status]");
+    await button.click();
+    f.snapshot.revision++;
+    await repaintPeerSnapshot(page);
+    assert.equal(await status.textContent(), "Copying...");
+    assert.equal(await button.getAttribute("aria-disabled"), "true");
+    await button.focus();
+    await page.keyboard.press("Enter");
+    assert.equal(await page.evaluate(() => window.peerCopies.length), 1);
+    await page.evaluate(() => window.finishPeerCopy());
+    const expected = rejectCopy
+      ? "Could not copy results. Select the results and copy them manually."
+      : "Copied!";
+    await page.waitForFunction(
+      (expected) =>
+        document.querySelector("[data-copy-results-status]").textContent ===
+        expected,
+      expected,
+    );
+    f.snapshot.revision++;
+    await repaintPeerSnapshot(page);
+    assert.equal(await status.textContent(), expected);
+    f.snapshot.revision++;
+    f.snapshot.tests.cases[0].label = "changed result";
+    await repaintPeerSnapshot(page);
+    assert.equal(await status.textContent(), "");
+    assert.equal(await button.isVisible(), true);
+    await button.click();
+    assert.equal(await page.evaluate(() => window.peerCopies.length), 2);
+    assert.match(
+      await page.evaluate(() => window.peerCopies[1]),
+      /changed result/,
+    );
+    await page.evaluate(() => window.finishPeerCopy());
+  });
+}
+
+test("peer restoration preserves a pending copy of unchanged diagnostics", async (t) => {
+  const f = await fixture(t, "candidate", true, { cas: true });
+  if (!f) return;
+  const { page } = f;
+  await page.locator("#peer-run").click();
+  await page.waitForFunction(() => typeof window.finishPeerRun === "function");
+  await page.evaluate(() => window.finishPeerRun("", "Compiler diagnostic"));
+  await page.waitForFunction(
+    () => !document.querySelector("#peer-run").disabled,
+  );
+  assert.equal(f.snapshot.tests.setupError, "Compiler diagnostic");
+  const notice = page.locator("#peer-results [data-runner-status]");
+  assert.equal(await notice.textContent(), "Running test cases...");
+  await page.evaluate(() => {
+    navigator.clipboard.writeText = (text) => {
+      window.peerCopies.push(text);
+      return new Promise((resolve) => {
+        window.finishPeerCopy = resolve;
+      });
+    };
+  });
+  const button = page.locator("[data-copy-results]");
+  const status = page.locator("[data-copy-results-status]");
+  await button.click();
+  assert.equal(await status.textContent(), "Copying...");
+  await page.evaluate(() => {
+    window.dispatchEvent(
+      new PageTransitionEvent("pagehide", { persisted: true }),
+    );
+    window.dispatchEvent(
+      new PageTransitionEvent("pageshow", { persisted: true }),
+    );
+  });
+  await page.waitForFunction(() => window.peerTicks.length === 4);
+  assert.equal(await notice.count(), 0);
+  assert.equal(await status.textContent(), "Copying...");
+  assert.equal(await button.getAttribute("aria-disabled"), "true");
+  await button.focus();
+  await page.keyboard.press("Enter");
+  assert.deepEqual(await page.evaluate(() => window.peerCopies), [
+    "Couldn't run your code\n\nCompiler diagnostic",
+  ]);
+  await page.evaluate(() => window.finishPeerCopy());
+  await page.waitForFunction(
+    () =>
+      document.querySelector("[data-copy-results-status]").textContent ===
+      "Copied!",
+  );
+});
+
+test("peer restoration during a rerun cannot copy the saved previous run", async (t) => {
+  const f = await fixture(t, "candidate", true, { cas: true });
+  if (!f) return;
+  const { page } = f;
+  await page.locator("#peer-run").click();
+  await page.waitForFunction(() => typeof window.finishPeerRun === "function");
+  await page.evaluate(() => window.finishPeerRun("saved result"));
+  await page.waitForFunction(
+    () => !document.querySelector("#peer-run").disabled,
+  );
+  const button = page.locator("[data-copy-results]");
+  assert.equal(await button.isVisible(), true);
+  await page.evaluate(() => {
+    window.finishPeerRun = null;
+  });
+  await page.locator("#peer-run").click();
+  await page.waitForFunction(() => typeof window.finishPeerRun === "function");
+  assert.equal(await button.isVisible(), false);
+  f.snapshot.revision++;
+  await page.evaluate(() => {
+    window.dispatchEvent(
+      new PageTransitionEvent("pagehide", { persisted: true }),
+    );
+    window.dispatchEvent(
+      new PageTransitionEvent("pageshow", { persisted: true }),
+    );
+  });
+  await page.waitForFunction(() => window.peerTicks.length === 4);
+  assert.equal(await button.isVisible(), false);
+  assert.doesNotMatch(
+    await page.locator("#peer-results").textContent(),
+    /saved result/,
+  );
+  await page.locator("[data-copy-results]").dispatchEvent("click");
+  assert.deepEqual(await page.evaluate(() => window.peerCopies), []);
+  await page.evaluate(() => window.finishPeerRun("rerun result"));
+  await page.waitForFunction(
+    () => !document.querySelector("#peer-run").disabled,
+  );
+  assert.equal(await button.isVisible(), true);
+  await button.click();
+  await page.waitForFunction(() => window.peerCopies.length === 1);
+  assert.match(await page.evaluate(() => window.peerCopies[0]), /rerun result/);
+  assert.doesNotMatch(
+    await page.evaluate(() => window.peerCopies[0]),
+    /saved result/,
+  );
+});
+
+for (const transition of ["feedback", "writer recovery"]) {
+  test(`discarding the first peer run after ${transition} clears its running status without a snapshot refresh`, async (t) => {
+    const f = await fixture(t, "candidate", true, { cas: true });
+    if (!f) return;
+    const { page } = f;
+    await page.route("**/api/peer/sessions/s/rounds/0/feedback", (route) =>
+      route.fulfill({ json: {} }),
+    );
+    await page.locator("#peer-run").click();
+    await page.waitForFunction(
+      () => typeof window.finishPeerRun === "function",
+    );
+    assert.equal(
+      await page.locator("#peer-results [data-runner-status]").textContent(),
+      "Running test cases...",
+    );
+    if (transition === "feedback") {
+      f.state.currentRound.status = "feedback";
+      await page.evaluate(() => window.peerTicks[0]());
+      await page.locator("#peer-feedback-panel").waitFor({ state: "visible" });
+    } else {
+      await page.route("**/api/peer/sessions/s/rounds/0/snapshot", (route) =>
+        route.request().method() === "PUT"
+          ? route.fulfill({ status: 409, json: { code: "lease_lost" } })
+          : route.fallback(),
+      );
+      await page.evaluate(() => window.peerTicks[1]());
+      const recover = page.locator("#peer-recover-writer");
+      await recover.waitFor({ state: "visible" });
+      await recover.click();
+      await recover.waitFor({ state: "hidden" });
+      assert.deepEqual(f.writerRequests, [{}, { previousLease: "original" }]);
+      assert.equal(f.state.currentRound.status, "active");
+    }
+    assert.equal(
+      await page.locator("#peer-results [data-runner-status]").textContent(),
+      "Running test cases...",
+    );
+    const reads = f.reads;
+    const writes = f.writes;
+    await page.evaluate(() => window.finishPeerRun("discarded first run"));
+    await page.waitForFunction(
+      () => document.querySelector("#peer-run").textContent === "Run tests",
+    );
+    assert.equal(
+      await page.locator("#peer-results").textContent(),
+      "Run your code to see results.",
+    );
+    assert.equal(f.reads, reads);
+    assert.equal(f.writes, writes);
+    assert.equal(f.snapshot.tests, null);
+    const copy = page.locator("[data-copy-results]");
+    assert.equal(await copy.isVisible(), false);
+    await copy.dispatchEvent("click");
+    assert.deepEqual(await page.evaluate(() => window.peerCopies), []);
+  });
+}
+
+for (const finishAction of [true, false]) {
+  test(`peer ${finishAction ? "Finish" : "deadline transition"} during a rerun restores the accepted results`, async (t) => {
+    const f = await fixture(t, "candidate", true, { cas: true });
+    if (!f) return;
+    const { page } = f;
+    await page.locator("#peer-run").click();
+    await page.waitForFunction(
+      () => typeof window.finishPeerRun === "function",
+    );
+    await page.evaluate(() => window.finishPeerRun("saved result"));
+    await page.waitForFunction(
+      () => !document.querySelector("#peer-run").disabled,
+    );
+    assert.equal(await page.locator("[data-copy-results]").isVisible(), true);
+    await page.evaluate(() => {
+      window.finishPeerRun = null;
+    });
+    await page.locator("#peer-run").click();
+    await page.waitForFunction(
+      () => typeof window.finishPeerRun === "function",
+    );
+    const writes = f.writes;
+    await waitForPeerMutation(
+      page,
+      "#peer-error",
+      { attributes: true, attributeFilter: ["data-tone"] },
+      async () => {
+        if (finishAction) {
+          await page.route(
+            "**/api/peer/sessions/s/rounds/0/finish",
+            (route) => {
+              f.state.currentRound.status = "finishing";
+              return route.fulfill({ json: {} });
+            },
+          );
+          await page.locator("#peer-finish").click();
+        } else {
+          f.state.currentRound.status = "finishing";
+          await page.evaluate(() => window.peerTicks[0]());
+        }
+        await until(() => f.writes > writes, "the final snapshot write");
+      },
+    );
+    await page.route("**/api/peer/sessions/s/rounds/0/feedback", (route) =>
+      route.fulfill({ json: {} }),
+    );
+    f.state.currentRound.status = "feedback";
+    await page.evaluate(() => window.peerTicks[0]());
+    await page.locator("#peer-feedback-panel").waitFor({ state: "visible" });
+    const finalWrites = f.writes;
+    await page.evaluate(() => window.finishPeerRun("discarded rerun"));
+    await page.waitForFunction(
+      () => document.querySelector("#peer-run").textContent === "Run tests",
+    );
+    await page.waitForFunction(() =>
+      document
+        .querySelector("#peer-results")
+        .textContent.includes("saved result"),
+    );
+    const button = page.locator("[data-copy-results]");
+    assert.equal(await button.isVisible(), true);
+    assert.equal(f.writes, finalWrites);
+    await button.click();
+    await page.waitForFunction(() => window.peerCopies.length === 1);
+    assert.match(
+      await page.evaluate(() => window.peerCopies[0]),
+      /saved result/,
+    );
+    assert.doesNotMatch(
+      await page.evaluate(() => window.peerCopies[0]),
+      /discarded rerun/,
+    );
+  });
+}
+
+test("peer Copy results is hidden without the Clipboard API", async (t) => {
+  const f = await fixture(t, "interviewer", false, { missingClipboard: true });
+  if (!f) return;
+  f.snapshot.revision++;
+  f.snapshot.tests = {
+    passed: 1,
+    total: 1,
+    cases: [{ label: "saved result", pass: true }],
+  };
+  await repaintPeerSnapshot(f.page);
+  assert.match(
+    await f.page.locator("#peer-results").textContent(),
+    /saved result/,
+  );
+  assert.equal(await f.page.locator("[data-copy-results]").isVisible(), false);
+  assert.equal(
+    await f.page.locator("[data-copy-results-status]").textContent(),
+    "",
+  );
+  assert.deepEqual(await f.page.evaluate(() => window.peerCopies), []);
+});
+
+test("a pending run from the old round cannot hide or replace new round results", async (t) => {
+  const f = await fixture(t, "candidate", true, { cas: true });
+  if (!f) return;
+  const { page } = f;
+  await page.locator("#peer-run").click();
+  await page.waitForFunction(() => typeof window.finishPeerRun === "function");
+  await page.route("**/api/peer/sessions/s/rounds/1/problem", (route) =>
+    route.fulfill({ json: { page: "chargeback-pair-match", title: "Pair" } }),
+  );
+  await page.route("**/api/peer/sessions/s/rounds/1/guide", (route) =>
+    route.fulfill({ json: { contract: "Find pair" } }),
+  );
+  await page.route("**/api/peer/sessions/s/rounds/1/snapshot", (route) =>
+    route.fulfill({
+      json: {
+        revision: 1,
+        language: "javascript",
+        code: "const nextRound = 1;",
+        tests: {
+          passed: 1,
+          total: 1,
+          cases: [{ label: "new round result", pass: true }],
+        },
+      },
+    }),
+  );
+  f.state.currentRound.index = 1;
+  f.state.currentRound.role = "interviewer";
+  await page.evaluate(() => window.peerTicks[0]());
+  await page.waitForFunction(
+    () => document.querySelector("#editor").value === "const nextRound = 1;",
+  );
+  assert.match(
+    await page.locator("#peer-results").textContent(),
+    /new round result/,
+  );
+  const button = page.locator("[data-copy-results]");
+  assert.equal(await button.isVisible(), true);
+  await page.evaluate(() => window.finishPeerRun("old round result"));
+  await button.click();
+  await page.waitForFunction(() => window.peerCopies.length === 1);
+  assert.match(
+    await page.evaluate(() => window.peerCopies[0]),
+    /new round result/,
+  );
+  assert.doesNotMatch(
+    await page.evaluate(() => window.peerCopies[0]),
+    /old round result/,
+  );
 });
