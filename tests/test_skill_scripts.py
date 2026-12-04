@@ -7,6 +7,7 @@ in a scratch repository whose Makefile, workflow and skills are written here, so
 a case names exactly what resolves and what does not.
 """
 
+import contextlib
 import fnmatch
 import hashlib
 import importlib.util
@@ -15,6 +16,7 @@ import os
 import pathlib
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -2303,6 +2305,653 @@ BUNDLE_FILES = [
     {"path": "web/old.js", "additions": 0, "deletions": 1, "status": "removed"},
     {"path": "web/gone.js", "additions": 1, "deletions": 0, "status": "added"},
 ]
+
+
+class TestWithoutFixTests(unittest.TestCase):
+    def without_fix(self, base, fix, env=None, *options):
+        """The report for a repository committed at `base`, then at `fix`."""
+        with tempfile.TemporaryDirectory() as repo:
+
+            def git(*args):
+                return subprocess.run(
+                    ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                    cwd=repo,
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                ).stdout.strip()
+
+            git("init", "-q", "-b", "main")
+            commits = []
+            for files in (base, fix):
+                for path, text in files.items():
+                    Path(repo, path).parent.mkdir(parents=True, exist_ok=True)
+                    Path(repo, path).write_text(text)
+                git("add", ".")
+                git("commit", "-qm", "commit")
+                commits.append(git("rev-parse", "HEAD"))
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(REVIEW / "test-without-fix.py"),
+                    "--base",
+                    commits[0],
+                    "--head",
+                    commits[1],
+                    *options,
+                ],
+                cwd=repo,
+                capture_output=True,
+                text=True,
+                env=dict(env or os.environ, PYTHONDONTWRITEBYTECODE="1"),
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+
+    def test_outcomes_name_their_cause_and_credit_only_a_passing_head(self):
+        # The runner loads a file by path, so a test finds lib.py at the root.
+        unit = (
+            "import sys\nimport unittest\nfrom pathlib import Path\n\n"
+            "sys.path.insert(0, str(Path(__file__).resolve().parents[1]))\n"
+            "{imports}\n\n\nclass T(unittest.TestCase):\n"
+            "    def test(self):\n        {check}\n"
+        )
+        base = {
+            "lib.py": "def half(n):\n    return n / 2\n",
+            "scripts/run-python-tests.py": (
+                ROOT / "scripts/run-python-tests.py"
+            ).read_text(),
+            "scripts/test.sh": 'gate iso unittest_gate --processes "$ROOT/tests/test_isolated.py"\n',
+        }
+        fix = {
+            "lib.py": "def half(n):\n    return n // 2\n",
+            "extra.py": "def twice(n):\n    return 2 * n\n",
+            "tests/test_catches.py": unit.format(
+                imports="import lib", check="self.assertEqual(lib.half(3), 1)"
+            ),
+            "tests/test_always.py": unit.format(
+                imports="import lib", check="self.assertEqual(lib.half(3), 99)"
+            ),
+            "tests/test_needs_api.py": unit.format(
+                imports="import extra", check="self.assertEqual(extra.twice(2), 4)"
+            ),
+            "tests/test_empty.py": "import unittest\n",
+            "tests/test_killed.py": unit.format(
+                imports="import os\nimport signal",
+                check="os.kill(os.getpid(), signal.SIGKILL)",
+            ),
+            "tests/test_isolated.py": unit.format(
+                imports="import multiprocessing",
+                check="self.assertIsNotNone(multiprocessing.parent_process())",
+            ),
+            "tests/test_env.py": unit.format(
+                imports="import os",
+                check="self.assertEqual(sorted(n for n in os.environ if n.startswith("
+                "('MY_', 'DB_', 'LIVEKIT_', 'GH_', 'GITHUB_', 'GOOGLE_'))), ['MY_PLAIN'])",
+            ),
+            # A scratch HOME and CARGO_HOME, with rustup still at the real one.
+            "tests/test_home.py": unit.format(
+                imports="import os",
+                check="self.assertEqual([os.environ['HOME'] != '/nonexistent/home', "
+                "os.path.isdir(os.environ['CARGO_HOME']), os.environ['CARGO_HOME'], "
+                "os.environ['RUSTUP_HOME']], [True, True, "
+                "os.path.join(os.environ['HOME'], '.cargo'), "
+                "'/nonexistent/home/.rustup'])",
+            ),
+        }
+        env = dict(
+            os.environ,
+            MY_API_KEY="k",
+            MY_PLAIN="kept",
+            MY_SERVICE_JSON="{}",
+            MY_ACCOUNT="a",
+            MY_AUTH_HEADER="Bearer x",
+            MY_COOKIE_JAR="c",
+            MY_SESSION="s",
+            MY_PEM="-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----\n",
+            HOME="/nonexistent/home",
+            DB_PASSWORD="p",
+            LIVEKIT_URL="wss://x",
+            GH_HOST="github.com",
+            GITHUB_REPOSITORY="o/r",
+            GOOGLE_APPLICATION_CREDENTIALS="/c.json",
+        )
+        for name in ("CARGO_HOME", "RUSTUP_HOME"):
+            env.pop(name, None)
+        report = self.without_fix(base, fix, env)
+        results = {r["entry"]: r for r in report["results"]}
+        self.assertEqual(
+            {entry: r["outcome"] for entry, r in results.items()},
+            {
+                "tests/test_catches.py": "fails-without-fix",
+                "tests/test_always.py": "fails-at-head",
+                "tests/test_needs_api.py": "cannot-isolate",
+                "tests/test_empty.py": "no-tests-ran",
+                "tests/test_killed.py": "inconclusive",
+                "tests/test_isolated.py": "passes-without-fix",
+                "tests/test_env.py": "passes-without-fix",
+                "tests/test_home.py": "passes-without-fix",
+            },
+        )
+        self.assertEqual(results["tests/test_catches.py"]["at_head"], "passes")
+        self.assertIn("--processes", results["tests/test_isolated.py"]["command"])
+        self.assertNotIn("--processes", results["tests/test_catches.py"]["command"])
+
+    def test_a_python_test_that_needs_what_the_fix_adds_cannot_isolate(self):
+        unit = (
+            "import subprocess\nimport sys\nimport unittest\nfrom pathlib import Path\n\n"
+            "ROOT = Path(__file__).resolve().parents[1]\n"
+            "sys.path.insert(0, str(ROOT))\nimport lib\n\n\n"
+            "class T(unittest.TestCase):\n{body}"
+        )
+        call = "    def test_call(self):\n        self.assertEqual(lib.third(3), 1)\n"
+        script = (
+            "    def test_script(self):\n"
+            "        done = subprocess.run([sys.executable, str(ROOT / 'scripts/tool.py')],"
+            " capture_output=True, text=True)\n"
+            "        self.assertEqual(done.returncode, 0, done.stderr)\n"
+        )
+        catches = "    def test_half(self):\n        self.assertEqual(lib.half(3), 1)\n"
+        report = self.without_fix(
+            {
+                "lib.py": "def half(n):\n    return n / 2\n",
+                "scripts/run-python-tests.py": (
+                    ROOT / "scripts/run-python-tests.py"
+                ).read_text(),
+            },
+            {
+                "lib.py": "def half(n):\n    return n // 2\n\n\n"
+                "def third(n):\n    return n // 3\n",
+                "scripts/tool.py": "print('ok')\n",
+                "tests/test_api.py": unit.format(body=call + script),
+                "tests/test_mixed.py": unit.format(body=call + catches),
+            },
+        )
+        self.assertEqual(
+            {r["entry"]: r["outcome"] for r in report["results"]},
+            {
+                "tests/test_api.py": "cannot-isolate",
+                "tests/test_mixed.py": "fails-without-fix",
+            },
+        )
+
+    @unittest.skipUnless(Path("/proc/self/stat").is_file(), "needs /proc")
+    def test_a_timeout_kills_every_process_the_runner_started(self):
+        hangs = (
+            "import os\nimport subprocess\nimport sys\nimport time\n"
+            "import unittest\n\n\nclass T(unittest.TestCase):\n"
+            "    def test(self):\n"
+            "        child = subprocess.Popen(\n"
+            "            [sys.executable, '-c', 'import time; time.sleep(120)']\n"
+            "        )\n"
+            "        with open(os.environ['WITHOUT_FIX_PIDS'], 'w') as out:\n"
+            "            out.write(str(child.pid))\n"
+            "        time.sleep(120)\n"
+        )
+        with tempfile.TemporaryDirectory() as scratch:
+            pids = Path(scratch, "pids")
+            report = self.without_fix(
+                {
+                    "lib.py": "X = 1\n",
+                    "scripts/run-python-tests.py": (
+                        ROOT / "scripts/run-python-tests.py"
+                    ).read_text(),
+                },
+                {"lib.py": "X = 2\n", "tests/test_hangs.py": hangs},
+                dict(os.environ, WITHOUT_FIX_PIDS=str(pids)),
+                "--timeout",
+                "5",
+            )
+            self.assertEqual([r["outcome"] for r in report["results"]], ["timeout"])
+            grandchild = int(pids.read_text())
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                try:
+                    state = Path("/proc", str(grandchild), "stat").read_text()
+                except OSError:
+                    break
+                if state.rsplit(")", 1)[1].split()[0] == "Z":
+                    break
+                time.sleep(0.1)
+            else:
+                os.kill(grandchild, 9)
+                self.fail("the runner's child outlived the timeout")
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_a_node_failure_is_setup_only_when_the_file_did_not_load(self):
+        check = (
+            'const test = require("node:test");\n'
+            'const { half } = require("../lib.js");\n'
+            'test("half", () => {\n'
+            '  if (half(3) !== 1) throw new Error("Cannot find module for " + half(3));\n'
+            "});\n"
+        )
+        report = self.without_fix(
+            {"lib.js": "exports.half = (n) => n / 2;\n"},
+            {
+                "lib.js": "exports.half = (n) => Math.floor(n / 2);\n",
+                "extra.js": "exports.twice = (n) => 2 * n;\n",
+                "web/half.test.js": check,
+                "web/load.test.js": 'require("../extra.js");\n' + check,
+            },
+        )
+        self.assertEqual(
+            {r["entry"]: r["outcome"] for r in report["results"]},
+            {
+                "web/half.test.js": "fails-without-fix",
+                "web/load.test.js": "cannot-isolate",
+            },
+        )
+
+    def test_a_module_under_a_test_directory_runs_its_cargo_target(self):
+        spec = importlib.util.spec_from_file_location(
+            "test_without_fix", REVIEW / "test-without-fix.py"
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as root:
+            # tests/unit/ holds unit test bodies a src/ module pulls in with
+            # #[path]; it has no main.rs and is no test target of its own.
+            files = {
+                "src/web/peer/observer.rs": "#[cfg(test)]\n"
+                '#[path = "../../../tests/unit/web/peer/observer.rs"]\n'
+                "mod tests;\n",
+                "tests/unit/web/peer/observer.rs": 'include!("observer/ticks.rs");\n',
+                "tests/unit/web/peer/observer/ticks.rs": "",
+                "tests/unit/web/peer/orphan.rs": "",
+                "tests/agent.rs": "",
+                "tests/common/mod.rs": "",
+            }
+            for path, text in files.items():
+                Path(root, path).parent.mkdir(parents=True, exist_ok=True)
+                Path(root, path).write_text(text)
+            entry = module.entry_point
+            self.assertEqual(
+                entry("tests/unit/web/peer/observer.rs", Path(root)),
+                ("cargo --lib", ["cargo", "test", "--locked", "--lib", "--bins"]),
+            )
+            self.assertEqual(
+                module.compiled_in(Path(root).resolve()),
+                {
+                    "tests/unit/web/peer/observer.rs",
+                    "tests/unit/web/peer/observer/ticks.rs",
+                },
+            )
+            self.assertEqual(
+                entry("tests/agent/turns.rs", Path(root))[0], "cargo --test agent"
+            )
+            self.assertEqual(
+                entry("tests/agent.rs", Path(root))[0], "cargo --test agent"
+            )
+            self.assertIsNone(entry("tests/common/mod.rs", Path(root)))
+
+    @unittest.skipUnless(shutil.which("cargo"), "cargo is not installed")
+    def test_a_unit_test_body_runs_with_the_library_it_is_compiled_into(self):
+        manifest = '[package]\nname = "clock"\nversion = "0.1.0"\nedition = "2021"\n'
+        lock = (
+            "# This file is automatically @generated by Cargo.\n"
+            "# It is not intended for manual editing.\n"
+            'version = 4\n\n[[package]]\nname = "clock"\nversion = "0.1.0"\n'
+        )
+        observer = (
+            "pub fn tick(n: u32) -> u32 {{\n    {body}\n}}\n{extra}\n"
+            "#[cfg(test)]\n"
+            '#[path = "../../../tests/unit/web/peer/observer.rs"]\n'
+            "mod tests;\n"
+        )
+        test = "use super::*;\n\n#[test]\nfn ticks() {{\n    {check}\n}}\n"
+        base = {
+            "Cargo.toml": manifest,
+            "Cargo.lock": lock,
+            "src/lib.rs": "pub mod web;\n",
+            "src/web.rs": "pub mod peer;\n",
+            "src/web/peer.rs": "pub mod observer;\n",
+            "src/web/peer/observer.rs": observer.format(body="n", extra=""),
+            "tests/unit/web/peer/observer.rs": test.format(
+                check="assert_eq!(tick(0), 0);"
+            ),
+        }
+        fixed = observer.format(
+            body="n + 1",
+            extra="pub fn tick_at(n: u32) -> u32 {\n    n + 2\n}\n",
+        )
+        # The workflow's RUSTFLAGS name a linker only its Rust lane installs;
+        # this crate links with the default one wherever the gate runs.
+        env = {k: v for k, v in os.environ.items() if k != "RUSTFLAGS"}
+        # A new body the fix also wires in: without the fix nothing compiles it.
+        caught = self.without_fix(
+            base,
+            {
+                "src/web/peer/observer.rs": fixed,
+                "src/web/peer.rs": "pub mod observer;\npub mod fresh;\n",
+                "src/web/peer/fresh.rs": '#[cfg(test)]\n#[path = "../../../tests/unit/web/peer/fresh.rs"]\nmod tests;\n',
+                "tests/unit/web/peer/fresh.rs": "#[test]\nfn fresh() {}\n",
+                "tests/unit/web/peer/observer.rs": test.format(
+                    check="assert_eq!(tick(1), 2);"
+                ),
+            },
+            env,
+        )
+        self.assertEqual(
+            {r["entry"]: r["outcome"] for r in caught["results"]},
+            {
+                "cargo --lib": "fails-without-fix",
+                "tests/unit/web/peer/fresh.rs": "cannot-isolate",
+            },
+        )
+        self.assertEqual(caught["unrunnable"], [])
+        self.assertEqual(caught["results"][0]["at_head"], "passes")
+
+    def test_a_body_that_needs_what_the_fix_adds_cannot_isolate(self):
+        # What cargo prints for a body that calls what the fix adds: it does
+        # not compile without the fix. Canned, so the gate builds no crate
+        # for it; the round trip above is the real cargo run.
+        spec = importlib.util.spec_from_file_location(
+            "test_without_fix", REVIEW / "test-without-fix.py"
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        output = (
+            "   Compiling clock v0.1.0 (/tmp/clock)\n"
+            "error[E0425]: cannot find function `tick_at` in this scope\n"
+            " --> src/web/peer/../../../tests/unit/web/peer/observer.rs:5:16\n"
+            "  |\n"
+            "5 |     assert_eq!(tick_at(1), 3);\n"
+            "  |                ^^^^^^^ not found in this scope\n\n"
+            "error: could not compile `clock` (lib test) due to 1 previous error\n"
+        )
+        command = [
+            sys.executable,
+            "-c",
+            "import sys; sys.stderr.write(sys.argv[1]); sys.exit(101)",
+            output,
+        ]
+        with tempfile.TemporaryDirectory() as tree:
+            outcome, printed = module.run(command, tree, 30, dict(os.environ))
+        self.assertEqual((outcome, printed), ("cannot-isolate", output))
+
+    def test_a_timeout_returns_when_a_child_escapes_the_group(self):
+        # A child in a session of its own is out of reach of the group kill,
+        # and it inherits the runner's output.
+        spec = importlib.util.spec_from_file_location(
+            "test_without_fix", REVIEW / "test-without-fix.py"
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as tree:
+            pid = Path(tree, "pid")
+            script = (
+                "import subprocess, sys, time\n"
+                "child = subprocess.Popen([sys.executable, '-c',"
+                " 'import time; time.sleep(20)'], start_new_session=True)\n"
+                "open(sys.argv[1], 'w').write(str(child.pid))\n"
+                "time.sleep(20)\n"
+            )
+            started = time.monotonic()
+            try:
+                outcome, _ = module.run(
+                    [sys.executable, "-c", script, str(pid)],
+                    tree,
+                    1,
+                    dict(os.environ),
+                )
+            finally:
+                if pid.exists():
+                    with contextlib.suppress(ProcessLookupError):
+                        os.kill(int(pid.read_text()), signal.SIGKILL)
+        self.assertEqual(outcome, "timeout")
+        self.assertLess(time.monotonic() - started, 10)
+
+    def test_cargo_home_reuses_the_caches_without_the_credentials(self):
+        spec = importlib.util.spec_from_file_location(
+            "test_without_fix", REVIEW / "test-without-fix.py"
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as scratch:
+            real = Path(scratch, "real-cargo")
+            (real / "registry" / "cache").mkdir(parents=True)
+            (real / "git" / "db").mkdir(parents=True)
+            (real / "bin").mkdir()
+            (real / ".package-cache").write_text("")
+            (real / "credentials.toml").write_text('[registry]\ntoken = "t"\n')
+            (real / "credentials").write_text('[registry]\ntoken = "t"\n')
+            (real / "config.toml").write_text(
+                '[registries.x]\nindex = "https://x"\ntoken = "t"\n'
+            )
+            (real / "config").write_text("[net]\noffline = true\n")
+            home = Path(scratch, "home")
+            home.mkdir()
+            env = module.test_env(
+                {"HOME": scratch, "CARGO_HOME": str(real), "PATH": "/bin"}, home
+            )
+            cargo = Path(env["CARGO_HOME"])
+            self.assertIn(home, cargo.parents)
+            self.assertEqual(
+                sorted(p.name for p in cargo.iterdir()),
+                [".package-cache", "bin", "config", "git", "registry"],
+            )
+            self.assertEqual((cargo / "registry").resolve(), real / "registry")
+            self.assertEqual((cargo / "config").read_text(), "[net]\noffline = true\n")
+
+    def test_git_config_overrides_do_not_reach_the_tests(self):
+        # Each of these leads git back to the developer's config or helpers.
+        spec = importlib.util.spec_from_file_location(
+            "test_without_fix", REVIEW / "test-without-fix.py"
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        overrides = {
+            "GIT_CONFIG_GLOBAL": "/real/.gitconfig",
+            "GIT_CONFIG_SYSTEM": "/real/system",
+            "GIT_CONFIG": "/real/config",
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": "credential.helper",
+            "GIT_CONFIG_VALUE_0": "store",
+            "GIT_CONFIG_PARAMETERS": "'credential.helper'='store'",
+            "GIT_CONFIG_NOSYSTEM": "0",
+            "GIT_ASKPASS": "/real/askpass",
+            "SSH_ASKPASS": "/real/askpass",
+            "GIT_SSH": "/real/ssh",
+            "GIT_SSH_COMMAND": "ssh -i /real/key",
+            "GCM_INTERACTIVE": "never",
+        }
+        with tempfile.TemporaryDirectory() as scratch:
+            home = Path(scratch, "home")
+            home.mkdir()
+            env = module.test_env(
+                {"HOME": scratch, "PATH": "/bin", "GIT_EDITOR": "true", **overrides},
+                home,
+            )
+            left = sorted(set(overrides) & set(env) - {"GIT_CONFIG_NOSYSTEM"})
+            self.assertEqual(left, [])
+            self.assertEqual(env["GIT_CONFIG_NOSYSTEM"], "1")
+            self.assertEqual(env["GIT_EDITOR"], "true")
+
+    def test_a_relative_cargo_home_links_to_the_real_caches(self):
+        # The tests run in another directory, so a relative CARGO_HOME is
+        # resolved against the caller's.
+        spec = importlib.util.spec_from_file_location(
+            "test_without_fix", REVIEW / "test-without-fix.py"
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as scratch:
+            real = Path(scratch, "real-cargo")
+            (real / "registry").mkdir(parents=True)
+            home = Path(scratch, "home")
+            home.mkdir()
+            cwd = os.getcwd()
+            os.chdir(scratch)
+            try:
+                env = module.test_env(
+                    {
+                        "HOME": scratch,
+                        "PATH": "/bin",
+                        "CARGO_HOME": "real-cargo",
+                        "RUSTUP_HOME": "rustup",
+                    },
+                    home,
+                )
+            finally:
+                os.chdir(cwd)
+            link = Path(env["CARGO_HOME"], "registry")
+            self.assertTrue(link.is_dir())
+            self.assertEqual(link.resolve(), real.resolve() / "registry")
+            rustup = Path(env["RUSTUP_HOME"])
+            self.assertTrue(rustup.is_absolute())
+            self.assertEqual(rustup.resolve(), Path(scratch).resolve() / "rustup")
+
+    def test_xdg_directories_follow_the_scratch_home(self):
+        # gh and git read their config through XDG_CONFIG_HOME when it is set.
+        spec = importlib.util.spec_from_file_location(
+            "test_without_fix", REVIEW / "test-without-fix.py"
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as scratch:
+            home = Path(scratch, "home")
+            home.mkdir()
+            names = ("CONFIG", "DATA", "STATE", "CACHE")
+            real = {f"XDG_{name}_HOME": f"{scratch}/{name}" for name in names}
+            env = module.test_env({"HOME": scratch, "PATH": "/bin", **real}, home)
+            for key in real:
+                self.assertIn(home, Path(env[key]).parents, key)
+            self.assertEqual(env["PATH"], "/bin")
+
+    def test_a_runner_the_run_removed_cannot_isolate(self):
+        # The change adds the Python runner, so without the fix it is gone.
+        spec = importlib.util.spec_from_file_location(
+            "test_without_fix", REVIEW / "test-without-fix.py"
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as tree:
+            command = [sys.executable, str(Path(tree, "scripts/run-python-tests.py"))]
+            gone = {"scripts/run-python-tests.py"}
+            outcome, _ = module.run(command, tree, 30, dict(os.environ), gone)
+            self.assertEqual(outcome, "cannot-isolate")
+            outcome, _ = module.run(command, tree, 30, dict(os.environ))
+            self.assertEqual(outcome, "inconclusive")
+
+    def test_an_unexpected_success_beside_missing_api_is_a_failure(self):
+        # What scripts/run-python-tests.py prints when one test needs a file
+        # the run put back and another, marked expectedFailure, passes.
+        spec = importlib.util.spec_from_file_location(
+            "test_without_fix", REVIEW / "test-without-fix.py"
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        output = (
+            "\n" + "=" * 70 + "\nFAIL: tests.test_a.T.test_new\n" + "-" * 70 + "\n"
+            "Traceback (most recent call last):\n"
+            "AttributeError: module 'extra' has no attribute 'twice'\n"
+            "\n" + "=" * 70 + "\nUNEXPECTED SUCCESS: tests.test_a.T.test_old\n"
+            "Ran 2 tests in 0.010s across 1 jobs\n"
+            "FAILED (failures=1, unexpected successes=1)\n"
+        )
+        command = [
+            sys.executable,
+            "-c",
+            "import sys; sys.stderr.write(sys.argv[1]); sys.exit(1)",
+            output,
+        ]
+        with tempfile.TemporaryDirectory() as tree:
+            outcome, _ = module.run(
+                command, tree, 30, dict(os.environ), gone=["extra.py"]
+            )
+        self.assertEqual(outcome, "fails-without-fix")
+
+    def test_each_added_test_runs_against_the_unfixed_code(self):
+        with tempfile.TemporaryDirectory() as repo:
+
+            def git(*args):
+                return subprocess.run(
+                    ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                    cwd=repo,
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                ).stdout.strip()
+
+            def write(path, text):
+                Path(repo, path).parent.mkdir(parents=True, exist_ok=True)
+                Path(repo, path).write_text(text)
+
+            git("init", "-q", "-b", "main")
+            write("lib.py", "def half(n):\n    return n / 2\n")
+            write("notes.py", "NOTE = 'kept for the base'\n" * 3)
+            write(
+                "scripts/run-python-tests.py",
+                (ROOT / "scripts/run-python-tests.py").read_text(),
+            )
+            git("add", ".")
+            git("commit", "-qm", "Start")
+            base = git("rev-parse", "HEAD")
+            # The fix: integer halving, plus a helper only the fix adds.
+            write("lib.py", "def half(n):\n    return n // 2\n")
+            write("extra.py", "def twice(n):\n    return 2 * n\n")
+            # The runner loads a file by path, so a test finds lib.py at the root.
+            test = (
+                "import sys\nimport unittest\nfrom pathlib import Path\n\n"
+                "sys.path.insert(0, str(Path(__file__).resolve().parents[1]))\n"
+                "import {mod}\n\n\nclass T(unittest.TestCase):\n"
+                "    def test(self):\n        {check}\n"
+            )
+            write(
+                "tests/test_catches.py",
+                test.format(mod="lib", check="self.assertEqual(lib.half(3), 1)"),
+            )
+            write(
+                "tests/test_blind.py",
+                test.format(mod="lib", check="self.assertEqual(lib.half(4), 2)"),
+            )
+            write(
+                "tests/test_needs_api.py",
+                test.format(mod="extra", check="self.assertEqual(extra.twice(2), 4)"),
+            )
+            write(
+                "tests/test_skips.py",
+                "import unittest\n\n\nclass T(unittest.TestCase):\n"
+                "    @unittest.skip('later')\n    def test(self):\n        pass\n",
+            )
+            write("tests/data.txt", "fixture\n")
+            # A helper moved into tests/: its old path is a fix to restore.
+            git("mv", "notes.py", "tests/notes.py")
+            git("add", ".")
+            git("commit", "-qm", "Fix halving")
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(REVIEW / "test-without-fix.py"),
+                    "--base",
+                    base,
+                    "--head",
+                    "HEAD",
+                ],
+                cwd=repo,
+                capture_output=True,
+                text=True,
+                env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"),
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            report = json.loads(result.stdout)
+            self.assertEqual(
+                {r["entry"]: r["outcome"] for r in report["results"]},
+                {
+                    "tests/test_catches.py": "fails-without-fix",
+                    "tests/test_blind.py": "passes-without-fix",
+                    "tests/test_needs_api.py": "cannot-isolate",
+                    "tests/test_skips.py": "no-tests-ran",
+                },
+            )
+            self.assertEqual(
+                sorted(report["restored"]), ["extra.py", "lib.py", "notes.py"]
+            )
+            self.assertEqual(report["unrunnable"], ["tests/data.txt", "tests/notes.py"])
+            # The scratch worktree is gone and the checkout is untouched.
+            self.assertEqual(git("worktree", "list").count("\n"), 0)
+            self.assertIn("//", Path(repo, "lib.py").read_text())
 
 
 @unittest.skipUnless(shutil.which("jq"), "jq is not installed")

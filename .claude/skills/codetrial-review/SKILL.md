@@ -326,6 +326,20 @@ a throwaway copy and record the command, the input, the result and the
 revision, as execution evidence kept apart from source tracing. When it
 cannot run, say what was not executed; never present a reading as a run.
 
+When the diff fixes a defect and adds or changes tests, run
+`python3 "$SK/test-without-fix.py" --base <base> --head <head>` from a
+checkout that has both commits. It executes the head's code: for a pull
+request from outside the maintainers, run it only where you would run that
+contributor's gate, a container or throwaway account with no credentials and
+no write access to your own checkout, and otherwise say it was not run. It runs each changed test entry point in a
+scratch worktree where every changed file outside `tests/` is back at the
+base. A `passes-without-fix` test does not pin the fix: report it under the
+test lens with the run as execution evidence. `cannot-isolate` (the test needs
+API the fix adds), `fails-at-head` (it fails with the fix too), `no-tests-ran`,
+`inconclusive` and `timeout` prove nothing either way, and `not_isolated`
+names unit tests that change with the fix itself. Cargo entry points rebuild
+the crate, so allow for that time or skip them and say so.
+
 Then hold each confirmed finding against the history. If a ruling changes or
 suppresses a finding, cite its link and say whether the head still matches it;
 otherwise no separate historical-impact narrative is required. A finding that a
