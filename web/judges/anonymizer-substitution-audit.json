@@ -58,6 +58,54 @@
         "b"
       ],
       "expected": true
+    },
+    {
+      "label": "repeated positions differ",
+      "input": [
+        "aab",
+        "abb"
+      ],
+      "expected": false
+    },
+    {
+      "label": "mixed character pairs",
+      "input": [
+        "A1!",
+        "b2?"
+      ],
+      "expected": true
+    },
+    {
+      "label": "different earlier occurrences",
+      "input": [
+        "abca",
+        "xyzy"
+      ],
+      "expected": false
+    },
+    {
+      "label": "partially unchanged string",
+      "input": [
+        "abca",
+        "axya"
+      ],
+      "expected": true
+    },
+    {
+      "label": "third occurrence changes",
+      "input": [
+        "aaa",
+        "xxy"
+      ],
+      "expected": false
+    },
+    {
+      "label": "swapped second appearances",
+      "input": [
+        "abba",
+        "abab"
+      ],
+      "expected": false
     }
   ],
   "paramNames": [
