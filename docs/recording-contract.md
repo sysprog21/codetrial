@@ -562,6 +562,12 @@ uploading again. It cannot make the same promise about a permission: a crash
 between Drive accepting the share and the write that records it leaves one
 nothing names. Deleting the file removes its permissions, so retention still
 reaches it, and the delivery queue's claim is what closes the window.
+A recorded `drive_permission_id` is kept with its
+`drive_permission_expires_at` while more than `MIN_GRANT_REMAINING_SECONDS`
+(`RETENTION_SECONDS - DELIVERY_CLAIM_SECONDS`, twenty-three hours of the
+twenty-four-hour retention window) remains before that deadline, or revoked and
+cleared with `drive_permission_expires_at` before sharing when less remains or
+`drive_permission_expires_at` is null.
 
 Each Drive handle is written on its own and only while the row is still
 `transferring`. A withdrawal that wins the race leaves a file this delivery
@@ -615,6 +621,8 @@ parsed, and these lines belong wherever the provider's own logs belong.
 | `recording_failed` | `reason`, `recovery` |
 | `recording_delivery_failed` | `step`, `error`, `reason`, `recovery` |
 | `recording_delivery_lost` | `step` |
+| `recording_delivery_reopened` | `reason` |
+| `recording_delivery_reopen_refused` | `reason`, `deleted_by` |
 | `recording_ready` | |
 | `recording_deleted` | `by` |
 | `recording_cleanup_failed` | `step`, `error`, `reason`, `action`, and `media` when the bytes were already gone |
@@ -1030,7 +1038,10 @@ never stored, which finishes a file with a hole in it.
 
 `retry_delivery`, the recovery `drive_failed` names, is an operator inserting a
 queue row by hand. The worker reopens a `drive_failed` recording when it claims
-one, guarded in the statement rather than in the transition table: "failed for
+one, while its media is still present and `deleted_by` is null (so a row an
+operator already marked with `--expire` is refused with
+`recording_delivery_reopen_refused` rather than reopened),
+guarded in the statement rather than in the transition table: "failed for
 this one reason" is not a state the table has, and giving it one would make every
 other failure re-openable too. The bytes never left the staging bucket, which is
 why this is a delivery to retry rather than an interview to record again.
@@ -1100,7 +1111,11 @@ in the queue's schedule would reuse the same rejected token.
 The permission's expiry is read off the clock at the share rather than when the
 delivery was queued. Twenty-four hours means twenty-four hours of readable file,
 and an upload that took forty minutes would otherwise hand the candidate
-twenty-three hours and twenty minutes of it.
+twenty-three hours and twenty minutes of it; a retry that reuses a grant an
+earlier attempt already made keeps that grant's original deadline while more
+than `MIN_GRANT_REMAINING_SECONDS` (`RETENTION_SECONDS - DELIVERY_CLAIM_SECONDS`)
+remains on it, and revokes and shares a fresh twenty-four-hour grant once a
+claim window has elapsed.
 
 A resumable session that is never finished creates no file. That is why an
 attempt that dies mid-upload leaves nothing for the duplicate search to find and
@@ -1126,10 +1141,12 @@ retention mechanism: the deletion at expiry is what actually removes the media,
 and the permission expiring is what covers the gap if a deletion is late.
 
 A cleanup that deletes a file this delivery uploaded also clears the row's
-`drive_file_id` and `drive_permission_id`, when the whole cleanup succeeded. A
+`drive_file_id` and `drive_permission_id`, when the whole cleanup succeeded, and
+one revoking a retried row's grant clears the permission and
+`drive_permission_expires_at`. A
 cleanup whose file deletion worked and whose staging deletion did not leaves the
 row naming a file that is gone; that row is one whose recording has already
-moved on, which is the only reason this cleanup runs, so nothing will read the
+moved on, which is the only reason that cleanup runs, so nothing will read the
 handle again. A handle naming a file that is gone
 is worse than no handle: a later attempt reads it, skips the upload, and tries
 to share something that is not there.
@@ -1261,13 +1278,13 @@ the next retention pass takes the row.
 A recording is only due while it is `ready`, `failed` or `cleanup_failed`. One
 still `transferring` is being uploaded, and withdrawal moves it out of that
 state on its own. A recording that failed for some other reason and was never
-delivered has no deadline at all: its staged object is the bucket's lifecycle
-rule to collect, which is why that rule is provisioned rather than optional.
-The one failure that can leave a Drive file, `drive_failed`, is the exception:
-its row is due the retention window after its last failure, which is also how
-long an operator has to retry the delivery before the deletion pass takes the
-file, the address and the replay. A retry that fails again starts the window
-over.
+delivered has no retention deadline unless an operator brings it forward with
+`--expire`: its staged object is the bucket's lifecycle rule to collect, which
+is why that rule is provisioned rather than optional. The one failure that can
+leave a Drive file, `drive_failed`, is the exception: its row is due the
+retention window after its last failure, which is also how long an operator has
+to retry the delivery before the deletion pass takes the file, the address and
+the replay. A retry that fails again starts the window over.
 
 `cleanup_failed` is an alert, not a state anything retries silently. It is also
 picked up by the next retention pass, so an outage that ends means the deletion
@@ -1387,6 +1404,7 @@ failure that has no symptom until it has a bad one.
 | `gcs_object` | TEXT | yes | `{prefix}/{recording_id}.mp4`, once staged |
 | `drive_file_id` | TEXT | yes | set by the transfer |
 | `drive_permission_id` | TEXT | yes | set when the reader permission is granted |
+| `drive_permission_expires_at` | INTEGER | yes | the Drive grant's expiry, copied into `expires_at` when the row becomes `ready` |
 | `recipient_email` | TEXT | yes | the verified address the file was shared with, copied at start; cleared when tombstoned |
 | `state` | TEXT | no | the lifecycle state; the transition table above is its authority |
 | `error` | TEXT | yes | a short machine code, never a provider message |

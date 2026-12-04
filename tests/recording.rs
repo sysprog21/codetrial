@@ -173,6 +173,7 @@ fn recording_schema_columns() {
         "gcs_object",
         "drive_file_id",
         "drive_permission_id",
+        "drive_permission_expires_at",
         "error",
         "duration_seconds",
         "started_at",
@@ -1363,9 +1364,10 @@ mod failure {
         pub(crate) refuse_transfer: Mutex<bool>,
         refuse_share: Mutex<bool>,
         refuse_delete: Mutex<bool>,
-        refuse_revoke: Mutex<bool>,
+        pub(crate) refuse_revoke: Mutex<bool>,
         refuse_object_delete: Mutex<bool>,
         calls: Mutex<Vec<String>>,
+        pub(crate) shared_expires_at: Mutex<Vec<i64>>,
     }
 
     impl FakeDelivery {
@@ -1405,11 +1407,12 @@ mod failure {
             &'a self,
             _drive_file_id: &'a str,
             _recipient_email: &'a str,
-            _expires_at: i64,
+            expires_at: i64,
         ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send + 'a>>
         {
             Box::pin(async move {
                 self.calls.lock().unwrap().push("share".to_string());
+                self.shared_expires_at.lock().unwrap().push(expires_at);
                 if let Some(path) = self.preempt_share.lock().unwrap().as_ref() {
                     rusqlite::Connection::open(path)
                         .unwrap()
@@ -2618,6 +2621,7 @@ mod failure {
             }
 
             let (scratch, accounts, _provider, _clock, recorder) = harness("retention-script");
+            let db = scratch.path().to_str().unwrap();
             let delivery = Arc::new(FakeDelivery::default());
             let ready = delivered(&accounts, &recorder, &delivery).await;
             scratch
@@ -2630,13 +2634,7 @@ mod failure {
 
             let listed = std::process::Command::new("sh")
                 .arg("./scripts/recording-cleanup.sh")
-                .args([
-                    "--db",
-                    scratch.path().to_str().unwrap(),
-                    "--now",
-                    "1000",
-                    "--dry-run",
-                ])
+                .args(["--db", db, "--now", "1000", "--dry-run"])
                 .output()
                 .unwrap();
             assert!(listed.status.success(), "{listed:?}");
@@ -2668,14 +2666,7 @@ mod failure {
             // arriving.
             let marked = std::process::Command::new("sh")
                 .arg("./scripts/recording-cleanup.sh")
-                .args([
-                    "--db",
-                    scratch.path().to_str().unwrap(),
-                    "--now",
-                    "1000",
-                    "--expire",
-                    &ready.id,
-                ])
+                .args(["--db", db, "--now", "1000", "--expire", &ready.id])
                 .output()
                 .unwrap();
             assert!(marked.status.success(), "{marked:?}");
@@ -2711,12 +2702,7 @@ mod failure {
             // An id nobody has is a failure rather than a quiet success.
             let missing = std::process::Command::new("sh")
                 .arg("./scripts/recording-cleanup.sh")
-                .args([
-                    "--db",
-                    scratch.path().to_str().unwrap(),
-                    "--expire",
-                    "rec-nobody",
-                ])
+                .args(["--db", db, "--expire", "rec-nobody"])
                 .output()
                 .unwrap();
             assert!(!missing.status.success());
