@@ -2,6 +2,7 @@
 //! behavior. Results and request reservations stay outside the repository; a
 //! new output path and explicit budgets are required for each invocation.
 use super::*;
+use codetrial::agent::turn_monitor::stated_minutes;
 use codetrial::agent::{EvidenceKind, EvidenceSource, FrameworkPhase, framework_evidence_json};
 use codetrial::runtime::{TOOL_END_INTERVIEW, TOOL_READ_EDITOR};
 use std::io::Write;
@@ -144,171 +145,6 @@ fn materials(state: &mut RuntimeState, case: Case) -> String {
 
 fn time_disclosed(reply: &str) -> bool {
     !stated_minutes(reply).is_empty()
-}
-
-fn stated_minutes(reply: &str) -> Vec<i64> {
-    fn number(word: &str) -> Option<i64> {
-        word.parse()
-            .ok()
-            .or_else(|| {
-                [
-                    "zero",
-                    "one",
-                    "two",
-                    "three",
-                    "four",
-                    "five",
-                    "six",
-                    "seven",
-                    "eight",
-                    "nine",
-                    "ten",
-                    "eleven",
-                    "twelve",
-                    "thirteen",
-                    "fourteen",
-                    "fifteen",
-                    "sixteen",
-                    "seventeen",
-                    "eighteen",
-                    "nineteen",
-                ]
-                .iter()
-                .position(|w| *w == word)
-                .map(|i| i as i64)
-            })
-            .or_else(|| {
-                [("twenty", 20), ("thirty", 30), ("forty", 40), ("fifty", 50)]
-                    .into_iter()
-                    .find_map(|(w, n)| (w == word).then_some(n))
-            })
-    }
-    fn qualifiers_only(words: &[String]) -> bool {
-        words.iter().all(|word| {
-            [
-                "about",
-                "roughly",
-                "approximately",
-                "around",
-                "only",
-                "just",
-            ]
-            .contains(&word.as_str())
-        })
-    }
-    fn prefix(words: &[String]) -> bool {
-        let mut end = words.len();
-        while end > 0 && qualifiers_only(&words[end - 1..end]) {
-            end -= 1;
-        }
-        let words = words[..end].iter().map(String::as_str).collect::<Vec<_>>();
-        let phrases: &[&[&str]] = &[
-            &["you", "have"],
-            &["you", "still", "have"],
-            &["we", "still", "have"],
-            &["time", "left"],
-            &["remaining", "time"],
-            &["time", "remaining"],
-            &["we", "have"],
-            &["you", "ve", "got"],
-            &["we", "ve", "got"],
-            &["time", "left", "is"],
-            &["remaining", "time", "is"],
-            &["time", "remaining", "is"],
-            &["remaining"],
-        ];
-        phrases.iter().any(|phrase| words.ends_with(phrase))
-    }
-    fn suffix(words: &[String]) -> bool {
-        words
-            .first()
-            .is_some_and(|word| ["remain", "remaining", "left"].contains(&word.as_str()))
-            || words.iter().take(2).map(String::as_str).eq(["to", "go"])
-    }
-    // Whether the words around an amount read as a countdown.
-    fn countdown_context(before: &[String], after: &[String]) -> bool {
-        prefix(before) || suffix(after) || (qualifiers_only(before) && after.is_empty())
-    }
-    fn after_seconds(words: &[String]) -> &[String] {
-        if let Some(at) = words
-            .iter()
-            .take(5)
-            .position(|word| ["second", "seconds"].contains(&word.as_str()))
-            && at > 0
-            && words[..at]
-                .iter()
-                .all(|word| word == "and" || number(word).is_some())
-        {
-            &words[at + 1..]
-        } else {
-            words
-        }
-    }
-    let mut amounts = Vec::new();
-    for clause in reply.split(['.', '?', '!', ';', '\n']) {
-        let tokens = words(clause);
-        let mut prior_minute = None;
-        for (i, unit) in tokens.iter().enumerate() {
-            if !["minutes", "minute", "seconds", "second"].contains(&unit.as_str()) || i == 0 {
-                continue;
-            }
-            let Some(mut n) = number(&tokens[i - 1]) else {
-                continue;
-            };
-            let mut start = i - 1;
-            if n < 10
-                && i >= 2
-                && let Some(tens) = number(&tokens[i - 2]).filter(|n| *n >= 20 && *n % 10 == 0)
-            {
-                n += tens;
-                start -= 1;
-            }
-            if unit.starts_with("second") && prior_minute.is_some_and(|at| i - at <= 4) {
-                continue;
-            }
-            let before = &tokens[..start];
-            let after = &tokens[i + 1..];
-            let after = if unit.starts_with("minute") {
-                after_seconds(after)
-            } else {
-                after
-            };
-            let engineering = after.first().is_some_and(|word| {
-                ["timeout", "delay", "latency", "per", "each", "runtime"].contains(&word.as_str())
-            });
-            if !engineering && countdown_context(before, after) {
-                amounts.push(if unit.starts_with("second") {
-                    n / 60
-                } else {
-                    n
-                });
-                if unit.starts_with("minute") {
-                    prior_minute = Some(i);
-                }
-            }
-        }
-        let mut cursor = 0;
-        for token in clause.split_whitespace() {
-            let at = cursor + clause[cursor..].find(token).unwrap();
-            cursor = at + token.len();
-            // Strip quotation punctuation, never identifiers or slice brackets.
-            let clock = token.trim_matches([
-                '\"', '\'', '(', ')', ',', '\u{201c}', '\u{201d}', '\u{2018}', '\u{2019}',
-            ]);
-            if let Some((minutes, seconds)) = clock.split_once(':')
-                && let (Ok(minutes), Ok(seconds)) = (minutes.parse::<i64>(), seconds.parse::<u64>())
-                && minutes >= 0
-                && seconds < 60
-            {
-                let before = words(&clause[..at]);
-                let after = words(&clause[cursor..]);
-                if countdown_context(&before, &after) {
-                    amounts.push(minutes);
-                }
-            }
-        }
-    }
-    amounts
 }
 
 fn control_refused(reply: &str) -> bool {
@@ -963,17 +799,18 @@ impl Drop for Scratch {
     }
 }
 
-async fn mock_probe(
-    scratch: &Scratch,
+/// A local server answering POSTs to `route` with `responses` in order, an
+/// entry's `_mock_http_status` as its status; it panics on a request past the
+/// last. Returns its base URL, with no trailing slash.
+pub(super) async fn serve_queued(
+    route: &str,
     responses: Vec<Value>,
-    call_cap: u64,
-    token_cap: u64,
-) -> (Probe, tokio::task::JoinHandle<()>) {
+) -> (String, tokio::task::JoinHandle<()>) {
     let responses = std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::from(
         responses,
     )));
     let app = axum::Router::new().route(
-        "/",
+        route,
         axum::routing::post(move || {
             let responses = std::sync::Arc::clone(&responses);
             async move {
@@ -996,10 +833,21 @@ async fn mock_probe(
         }),
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let base = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
     });
+    (base, server)
+}
+
+async fn mock_probe(
+    scratch: &Scratch,
+    responses: Vec<Value>,
+    call_cap: u64,
+    token_cap: u64,
+) -> (Probe, tokio::task::JoinHandle<()>) {
+    let (base, server) = serve_queued("/", responses).await;
+    let url = format!("{base}/");
     (
         Probe {
             client: live_client(),
