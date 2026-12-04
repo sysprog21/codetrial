@@ -2,7 +2,7 @@ use rusqlite::OptionalExtension;
 
 use crate::accounts::Accounts;
 
-use super::store::{SELECT_RECORDING, row_to_recording};
+use super::store::{DELETABLE_STATES, SELECT_RECORDING, row_to_recording};
 use super::{Failure, RETENTION_SECONDS, Recording, RecordingState};
 
 /// One page of an account's recordings, newest first.
@@ -131,7 +131,7 @@ pub fn due_for_deletion(accounts: &Accounts, now: i64) -> rusqlite::Result<Vec<R
         let mut statement = connection.prepare(&format!(
             "{SELECT_RECORDING}
         WHERE deleted_at IS NULL
-          AND state IN ('ready', 'failed', 'cleanup_failed')
+          AND state IN {DELETABLE_STATES}
           AND (egress_id IS NULL OR stopped_at IS NOT NULL)
           AND ((expires_at IS NOT NULL AND expires_at <= ?1)
                OR error = ?2

@@ -3,13 +3,13 @@
 
 use codetrial::recording::{
     Clock, DELIVERY_BACKOFF_SECONDS, Failure, RETENTION_SECONDS, RecordingState, delete_recording,
-    deliver_recording, due_for_deletion, enqueue_delivery, record_egress_id, recording_by_id,
-    run_delivery_queue, sweep_recordings,
+    deliver_recording, due_for_deletion, enqueue_delivery, mark_stopped, record_egress_id,
+    recording_by_id, reopen_delivery, run_delivery_queue, sweep_recordings, unstopped_jobs,
 };
 
 use std::sync::Arc;
 
-use codetrial::recording::{BoxFuture, Recorder, RecordingProvider, StartEgress};
+use codetrial::recording::{BoxFuture, DeliveryProvider, Recorder, RecordingProvider, StartEgress};
 
 use crate::cleanup_script::CleanupScript;
 use crate::failure::{FakeDelivery, transferring};
@@ -337,6 +337,176 @@ async fn the_cleanup_script_lists_what_the_sweeper_takes() {
     assert_eq!(resumed, recording.id, "a partial deletion resumes");
 }
 
+/// A retention pass that read a row as due leaves it alone once a retry has
+/// reopened it.
+///
+/// The sweeper and the delivery worker run side by side. A retry queued for an
+/// exhausted delivery whose window had passed, by an operator or by a queue row
+/// a crash left behind across a restart, reopened the row while the pass was
+/// working through the list it had already read, and the pass then deleted the
+/// Drive file the retry was sharing and tombstoned a `transferring` row.
+#[tokio::test]
+async fn a_delivery_reopened_after_the_due_read_keeps_its_drive_file() {
+    let (scratch, accounts, _provider, clock, recorder) = harness("reopened-after-due");
+    let recording = transferring(&accounts, &recorder).await;
+    enqueue_delivery(&accounts, &recording.id, clock.now()).unwrap();
+    let delivery = FakeDelivery::default();
+    *delivery.refuse_share.lock().unwrap() = true;
+    for backoff in DELIVERY_BACKOFF_SECONDS {
+        run_delivery_queue(&accounts, &recorder, &delivery).await;
+        clock.advance(backoff);
+    }
+    run_delivery_queue(&accounts, &recorder, &delivery).await;
+    clock.advance(RETENTION_SECONDS);
+    let due = due_for_deletion(&accounts, clock.now()).unwrap();
+    assert_eq!(due.len(), 1, "the exhausted delivery is due");
+
+    let reopened = reopen_delivery(&accounts, clock.as_ref(), &recording.id).unwrap();
+    assert!(reopened.is_some(), "the retry reopens it first");
+    let before = delivery.calls().len();
+    let outcome = delete_recording(&accounts, &recorder, &delivery, &due[0], "expiry").await;
+    assert_eq!(outcome, Ok(RecordingState::Transferring), "not this pass's");
+    assert!(
+        delivery.calls()[before..].is_empty(),
+        "nothing is deleted under a delivery: {:?}",
+        &delivery.calls()[before..]
+    );
+    let file: Option<String> = scratch
+        .open()
+        .query_row(
+            "SELECT drive_file_id FROM recordings WHERE id = ?1",
+            [&recording.id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(file.is_some(), "the retry still has its file");
+    assert_eq!(
+        state_of(&accounts, &recording.id),
+        RecordingState::Transferring
+    );
+}
+
+/// A retention pass that read a row as due leaves it alone once a retry has
+/// delivered it, even though the row is back in a state retention deletes from.
+#[tokio::test]
+async fn a_delivery_redelivered_after_the_due_read_is_not_deleted() {
+    let (_scratch, accounts, _provider, clock, recorder) = harness("redelivered-after-due");
+    let recording = transferring(&accounts, &recorder).await;
+    enqueue_delivery(&accounts, &recording.id, clock.now()).unwrap();
+    let delivery = FakeDelivery::default();
+    *delivery.refuse_share.lock().unwrap() = true;
+    for backoff in DELIVERY_BACKOFF_SECONDS {
+        run_delivery_queue(&accounts, &recorder, &delivery).await;
+        clock.advance(backoff);
+    }
+    run_delivery_queue(&accounts, &recorder, &delivery).await;
+    clock.advance(RETENTION_SECONDS);
+    let due = due_for_deletion(&accounts, clock.now()).unwrap();
+    assert_eq!(due.len(), 1, "the exhausted delivery is due");
+
+    *delivery.refuse_share.lock().unwrap() = false;
+    enqueue_delivery(&accounts, &recording.id, clock.now()).unwrap();
+    run_delivery_queue(&accounts, &recorder, &delivery).await;
+    assert_eq!(state_of(&accounts, &recording.id), RecordingState::Ready);
+
+    let before = delivery.calls().len();
+    let outcome = delete_recording(&accounts, &recorder, &delivery, &due[0], "expiry").await;
+    assert_eq!(outcome, Ok(RecordingState::Ready), "not this pass's");
+    assert!(
+        delivery.calls()[before..].is_empty(),
+        "nothing is deleted from a fresh delivery: {:?}",
+        &delivery.calls()[before..]
+    );
+    assert_eq!(state_of(&accounts, &recording.id), RecordingState::Ready);
+}
+
+/// The fake delivery, with something run while its Drive file or its staged
+/// object is being deleted: where a reopen, or a start the provider was still
+/// answering, lands in the middle of a retention pass.
+struct ActsDuringDelete {
+    inner: FakeDelivery,
+    on_file: Box<dyn Fn() + Send + Sync>,
+    on_object: Box<dyn Fn() + Send + Sync>,
+}
+
+impl DeliveryProvider for ActsDuringDelete {
+    fn transfer<'a>(
+        &'a self,
+        gcs_object: &'a str,
+        filename: &'a str,
+        recording_id: &'a str,
+    ) -> BoxFuture<'a, Result<String, String>> {
+        self.inner.transfer(gcs_object, filename, recording_id)
+    }
+
+    fn share<'a>(
+        &'a self,
+        drive_file_id: &'a str,
+        recipient_email: &'a str,
+        expires_at: i64,
+    ) -> BoxFuture<'a, Result<String, String>> {
+        self.inner.share(drive_file_id, recipient_email, expires_at)
+    }
+
+    fn revoke<'a>(
+        &'a self,
+        drive_file_id: &'a str,
+        permission_id: &'a str,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        self.inner.revoke(drive_file_id, permission_id)
+    }
+
+    fn delete_file<'a>(&'a self, drive_file_id: &'a str) -> BoxFuture<'a, Result<(), String>> {
+        (self.on_file)();
+        self.inner.delete_file(drive_file_id)
+    }
+
+    fn delete_object<'a>(&'a self, gcs_object: &'a str) -> BoxFuture<'a, Result<(), String>> {
+        (self.on_object)();
+        self.inner.delete_object(gcs_object)
+    }
+}
+
+/// A retry that lands while a retention pass is deleting the row is refused.
+#[tokio::test]
+async fn a_delivery_being_deleted_is_not_reopened() {
+    let (_scratch, accounts, _provider, clock, recorder) = harness("deleting-not-reopened");
+    let recording = transferring(&accounts, &recorder).await;
+    enqueue_delivery(&accounts, &recording.id, clock.now()).unwrap();
+    let delivery = FakeDelivery::default();
+    *delivery.refuse_share.lock().unwrap() = true;
+    for backoff in DELIVERY_BACKOFF_SECONDS {
+        run_delivery_queue(&accounts, &recorder, &delivery).await;
+        clock.advance(backoff);
+    }
+    run_delivery_queue(&accounts, &recorder, &delivery).await;
+    clock.advance(RETENTION_SECONDS);
+    let due = due_for_deletion(&accounts, clock.now()).unwrap();
+
+    let reopened = Arc::new(std::sync::Mutex::new(None));
+    let retrying = ActsDuringDelete {
+        inner: delivery,
+        on_object: Box::new(|| {}),
+        on_file: Box::new({
+            let (accounts, clock) = (Arc::clone(&accounts), Arc::clone(&clock));
+            let (id, reopened) = (recording.id.clone(), Arc::clone(&reopened));
+            move || {
+                let row = reopen_delivery(&accounts, clock.as_ref(), &id).unwrap();
+                *reopened.lock().unwrap() = Some(row.is_some());
+            }
+        }),
+    };
+    assert_eq!(
+        delete_recording(&accounts, &recorder, &retrying, &due[0], "expiry").await,
+        Ok(RecordingState::Deleted)
+    );
+    assert_eq!(
+        *reopened.lock().unwrap(),
+        Some(false),
+        "a row whose media is being deleted is not delivered again"
+    );
+}
+
 /// A job adopted for a row that was deleted in the meantime is stopped.
 ///
 /// The row no longer names the job and the tombstone gave up the room, so
@@ -375,4 +545,104 @@ async fn an_adopted_job_is_stopped_when_its_row_was_deleted() {
         "the job nothing names is stopped: {stops:?}"
     );
     assert!(stops[0].starts_with("EG_orphan@"), "{stops:?}");
+}
+
+/// A claim whose write did not commit is not a claim.
+///
+/// The claim is one `UPDATE ... RETURNING`, and its row comes back before the
+/// write is committed. A commit that then fails rolls the claim back, and a
+/// deletion that went on regardless would delete the media under a row that a
+/// retry is still free to reopen. A deferred foreign key stands in for any
+/// failure at commit: it is checked there and nowhere earlier.
+#[tokio::test]
+async fn a_claim_that_did_not_commit_deletes_nothing() {
+    let (scratch, accounts, _provider, _clock, recorder) = harness("claim-not-committed");
+    let recording = transferring(&accounts, &recorder).await;
+    scratch
+        .open()
+        .execute_batch(
+            "
+            UPDATE recordings SET state = 'failed', error = 'consent_withdrawn' WHERE id = 'rec-1';
+            CREATE TABLE claim_parent (id INTEGER PRIMARY KEY);
+            CREATE TABLE claim_child (
+                parent INTEGER REFERENCES claim_parent (id) DEFERRABLE INITIALLY DEFERRED
+            );
+            CREATE TRIGGER claim_fails_at_commit AFTER UPDATE OF expires_at ON recordings
+            BEGIN INSERT INTO claim_child (parent) VALUES (1); END;
+            ",
+        )
+        .unwrap();
+    let row = recording_by_id(&accounts, &recording.id).unwrap().unwrap();
+
+    let delivery = FakeDelivery::default();
+    let outcome = delete_recording(&accounts, &recorder, &delivery, &row, "consent").await;
+    assert!(outcome.is_err(), "{outcome:?}");
+    assert_eq!(
+        delivery.calls(),
+        Vec::<String>::new(),
+        "nothing is deleted under a claim that rolled back"
+    );
+    assert_eq!(state_of(&accounts, "rec-1"), RecordingState::Failed);
+}
+
+/// A job a pending start names while its row is being deleted keeps the room
+/// that stops it.
+///
+/// A withdrawal fails a recording whose start is still waiting on the provider,
+/// with no job named yet, so retention takes the row at once. The start can
+/// come back between the claim and the tombstone and name its job on the row,
+/// and if stopping that job then fails, a tombstone would clear the room name
+/// the orphan sweep stops it by. The row waits for the sweep instead, and the
+/// next pass deletes what the job wrote in the meantime.
+#[tokio::test]
+async fn a_job_named_during_a_deletion_keeps_its_room() {
+    let (scratch, accounts, _provider, clock, recorder) = harness("job-during-delete");
+    start(&accounts, &recorder, "int-1", "rec-1").unwrap();
+    scratch
+        .open()
+        .execute(
+            "UPDATE recordings SET state = 'failed', error = 'consent_withdrawn' WHERE id = 'rec-1'",
+            [],
+        )
+        .unwrap();
+    let due = due_for_deletion(&accounts, clock.now()).unwrap();
+
+    let starting = ActsDuringDelete {
+        inner: FakeDelivery::default(),
+        on_file: Box::new(|| {}),
+        on_object: Box::new({
+            let (accounts, clock) = (Arc::clone(&accounts), Arc::clone(&clock));
+            move || {
+                assert!(
+                    record_egress_id(&accounts, clock.as_ref(), "rec-1", "EG_late").unwrap(),
+                    "the row is not tombstoned yet, so it names the job"
+                );
+            }
+        }),
+    };
+    let outcome = delete_recording(&accounts, &recorder, &starting, &due[0], "consent").await;
+    assert_ne!(outcome, Ok(RecordingState::Deleted));
+    let orphans: Vec<String> = unstopped_jobs(&accounts)
+        .unwrap()
+        .into_iter()
+        .map(|row| row.id)
+        .collect();
+    assert_eq!(
+        orphans,
+        ["rec-1"],
+        "the orphan sweep can still stop the job"
+    );
+
+    mark_stopped(&accounts, clock.as_ref(), "rec-1").unwrap();
+    let due = due_for_deletion(&accounts, clock.now()).unwrap();
+    let delivery = FakeDelivery::default();
+    assert_eq!(
+        delete_recording(&accounts, &recorder, &delivery, &due[0], "consent").await,
+        Ok(RecordingState::Deleted)
+    );
+    assert_eq!(
+        delivery.calls(),
+        ["delete_object object=codetrial/rec-1.mp4".to_string()],
+        "what the job wrote after the first pass is deleted by the next"
+    );
 }

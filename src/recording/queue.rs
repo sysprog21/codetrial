@@ -487,6 +487,8 @@ pub fn requeue_orphaned_deliveries(accounts: &Accounts, now: i64) -> rusqlite::R
 /// Only from `failed` with `drive_failed`, and only while the media is still
 /// there: a tombstoned row has nothing to deliver, and a recording that failed
 /// for any other reason has no file in the staging bucket to try again with.
+/// Nor once a deletion has claimed it by writing its `expires_at`: that
+/// deletion is already taking the file this attempt would share.
 ///
 /// Returns the reopened row, or `None` when the guard refused, so the caller
 /// works from what the database says rather than from what it asked for.
@@ -501,6 +503,7 @@ pub fn reopen_delivery(
         UPDATE recordings
         SET state = 'transferring', updated_at = ?2
         WHERE id = ?1 AND state = 'failed' AND error = ?3 AND deleted_at IS NULL
+          AND expires_at IS NULL
         ",
             (recording_id, clock.now(), Failure::Drive.as_str()),
         )?;
