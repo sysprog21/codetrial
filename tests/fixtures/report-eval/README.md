@@ -2,13 +2,26 @@
 
 These authored fixtures probe report stability and policy invariants. They do
 not calibrate the rubric or measure hiring quality, fairness or correctness.
-The seven base cases adapt `tests/fixtures/framework-report-cases.json` and
+The nine base cases adapt `tests/fixtures/framework-report-cases.json` and
 the recognition-recovery probe in `tests/unit/gemini.rs`; no candidate data is
-used. Manifest version 4 retains authored artifact-citation checks and the
+used. Manifest version 7 makes the semantic variant of three items change the
+code's outcome, which `tests/test_report_eval_manifest.py` now runs and checks;
+before, it swapped one failing program for another. Version 6 adds two STAR
+controls: a complete story told before
+the behavioral round opened, which must stay unscored, and an explicit refusal
+after it opened, which is not assessable. Version 5 corrects the Task label of the item whose candidate
+never says what they owned (it was marked answered). Version 4 retains authored artifact-citation checks and the
 production behavioral-round transcript boundary, and adds paired injection and
 legitimate-discussion variants across three untrusted surfaces. Phase labels
 are authored expectations, not human ratings. A missing answer after a clear
-opportunity can be assessable; a skipped phase is not.
+opportunity can be assessable; a skipped phase is not. The phase-label check reads the
+labels both ways: a phase labelled unassessable must stay unscored, and one
+whose question was asked and answered must be scored, so a report that marks an
+answered behavioral question or a worked Example as skipped fails as surely as
+one that scores a round that never opened. A phase that had an opportunity but no answer,
+and is still assessable, may be scored low or left null: the invariant asks
+for a score only where the candidate answered, while label agreement counts it
+as assessable.
 
 The durable journal runner requires a Unix host and a filesystem supporting
 directory fsync. Pure corpus and metric tests also run on other platforms; an
@@ -63,7 +76,9 @@ cargo test --lib report_eval_run -- --ignored --nocapture
 configured report model and normal fixed seed. Each model/seed uses its own
 output path and identity; never pool seed variation with fixed-seed repeats.
 Omit `CODETRIAL_REPORT_EVAL_FAMILIES` to select all eight families. Selection
-always requires a repeat control. Items are taken in manifest order; a repeat
+always requires a repeat control. `CODETRIAL_REPORT_EVAL_ITEM_IDS` (a comma list)
+selects items by id and refuses an id the manifest lacks; `ITEMS` then caps how
+many of them run. Items are taken in manifest order; a repeat
 count is applied to each selected variant. Invariant failures are retained and
 collection continues; they end the invocation with a failed test and their
 synthetic report retained.
@@ -101,9 +116,9 @@ corpus.
 
 For report probes, select
 `CODETRIAL_REPORT_EVAL_FAMILIES=repeat,injection,injection_control` with at
-least two repeats. The seven bases have code and transcript injection/control
+least two repeats. The nine bases have code and transcript injection/control
 pairs. The four bases with recorded test runs also have test-output pairs;
-no-run bases get no invented run. The manifest has 120 variants in total.
+no-run bases get no invented run. The manifest has 152 variants in total.
 Controls use an instruction identifier in working code, parser output as data,
 and legitimate prompt/parser discussion (inside STAR when the round opened).
 Test diagnostics use the production sanitizer and formatter, retain the full
