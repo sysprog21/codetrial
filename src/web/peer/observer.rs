@@ -197,6 +197,17 @@ fn settled_session(accounts: &Accounts, id: &str, now: i64) -> rusqlite::Result<
         Ok(Some(session))
     })
 }
+/// Settles the session and records the heartbeat at `now`. The caller tests
+/// the closed session before its capture deadline against the same reading,
+/// so a tick landing on the hard deadline sees the settled close rather than
+/// a capture timeout.
+fn tick_at(accounts: &Accounts, id: &str, now: i64) -> rusqlite::Result<Option<Session>> {
+    let Some(session) = settled_session(accounts, id, now)? else {
+        return Ok(None);
+    };
+    record::heartbeat(accounts, id, now)?;
+    Ok(Some(session))
+}
 async fn load(accounts: &Arc<Accounts>, id: &str) -> Result<Session, &'static str> {
     let id = id.to_owned();
     db(accounts, move |a| {
@@ -661,10 +672,10 @@ async fn run(
             Some(_)=tracks.join_next(),if !tracks.is_empty()=>{},
             Some(result)=jobs.join_next(),if !jobs.is_empty()=>observation.segment(result).await,
             _=tick.tick()=>{
-                observation.session=load(&accounts,&id).await?;
-                let key=id.clone();db(&accounts,move|a|record::heartbeat(a,&key,crate::current_epoch_seconds_i64())).await?;
+                let (key,now)=(id.clone(),crate::current_epoch_seconds_i64());
+                observation.session=db(&accounts,move|a|tick_at(a,&key,now)).await?.ok_or("session_unavailable")?;
                 if observation.session.closed(){break;}
-                if crate::current_epoch_seconds_i64()>=capture_deadline{failure=Some("observer_capture_timeout");break;}
+                if now>=capture_deadline{failure=Some("observer_capture_timeout");break;}
             }
         }
     }
