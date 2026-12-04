@@ -1,5 +1,6 @@
 """Exercise the reviewer output validator through its command line."""
 
+import importlib.util
 import json
 from pathlib import Path
 import subprocess
@@ -10,6 +11,12 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / ".claude/skills/codetrial-review/findings-check.py"
 FIXTURE = ROOT / "tests/fixtures/review-findings/scope.json"
+
+SPEC = importlib.util.spec_from_file_location(
+    "support", Path(__file__).with_name("support.py")
+)
+support = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(support)
 
 
 class FindingsTest(unittest.TestCase):
@@ -433,18 +440,12 @@ class FindingsTest(unittest.TestCase):
         checkout.mkdir()
 
         def git(*args):
-            return subprocess.check_output(
-                ["git", *args], cwd=checkout, text=True
-            ).strip()
+            return support.git(checkout, *args)
 
         git("init", "-q")
         (checkout / "src").write_text("original\n")
         git("add", "src")
         git(
-            "-c",
-            "user.name=Review",
-            "-c",
-            "user.email=review@example.org",
             "commit",
             "-qm",
             "base",
@@ -452,10 +453,6 @@ class FindingsTest(unittest.TestCase):
         head = git("rev-parse", "HEAD")
         (checkout / "src").write_text("new head\n")
         git(
-            "-c",
-            "user.name=Review",
-            "-c",
-            "user.email=review@example.org",
             "commit",
             "-qam",
             "advance checkout",
@@ -1096,9 +1093,7 @@ class FindingsTest(unittest.TestCase):
         checkout.mkdir(exist_ok=True)
 
         def git(*args):
-            return subprocess.check_output(
-                ["git", *args], cwd=checkout, text=True
-            ).strip()
+            return support.git(checkout, *args)
 
         if not (checkout / ".git").exists():
             git("init", "-q")
@@ -1107,10 +1102,6 @@ class FindingsTest(unittest.TestCase):
             (checkout / name).write_text(text)
         git("add", "-A")
         git(
-            "-c",
-            "user.name=Review",
-            "-c",
-            "user.email=review@example.org",
             "commit",
             "-qm",
             "commit",

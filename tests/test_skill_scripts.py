@@ -2319,12 +2319,7 @@ class ScanChunksTests(unittest.TestCase):
                 ["add", "."],
                 ["commit", "-qm", "Start"],
             ):
-                subprocess.run(
-                    ["git", "-c", "user.name=t", "-c", "user.email=t@t", *command],
-                    cwd=repo,
-                    check=True,
-                    capture_output=True,
-                )
+                support.git(repo, *command)
             done = subprocess.run(
                 [sys.executable, str(SKILLS / "codetrial-review" / "scan-chunks.py")]
                 + list(args),
@@ -2619,13 +2614,7 @@ class ScanChunksTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as repo:
 
             def git(*args):
-                return subprocess.run(
-                    ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
-                    cwd=repo,
-                    check=True,
-                    capture_output=True,
-                    text=True,
-                ).stdout
+                return support.git(repo, *args)
 
             def write(path, text):
                 Path(repo, path).parent.mkdir(parents=True, exist_ok=True)
@@ -2690,13 +2679,7 @@ class TestWithoutFixTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as repo:
 
             def git(*args):
-                return subprocess.run(
-                    ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
-                    cwd=repo,
-                    check=True,
-                    capture_output=True,
-                    text=True,
-                ).stdout.strip()
+                return support.git(repo, *args)
 
             git("init", "-q", "-b", "main")
             commits = []
@@ -3243,13 +3226,7 @@ class TestWithoutFixTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as repo:
 
             def git(*args):
-                return subprocess.run(
-                    ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
-                    cwd=repo,
-                    check=True,
-                    capture_output=True,
-                    text=True,
-                ).stdout.strip()
+                return support.git(repo, *args)
 
             def write(path, text):
                 Path(repo, path).parent.mkdir(parents=True, exist_ok=True)
@@ -3558,13 +3535,7 @@ class ReviewBundleTests(unittest.TestCase):
         """A branch at old on main0; main1 adds a file, main2 changes its line."""
 
         def git(*args):
-            return subprocess.run(
-                ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
-                cwd=repo,
-                check=True,
-                capture_output=True,
-                text=True,
-            ).stdout.strip()
+            return support.git(repo, *args)
 
         def commit(text, subject, change_id=None, path="a.js", body="Why it changes."):
             Path(repo, path).write_text(text)
@@ -3711,13 +3682,7 @@ class ReviewBundleTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as repo:
 
             def git(*args):
-                return subprocess.run(
-                    ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
-                    cwd=repo,
-                    check=True,
-                    capture_output=True,
-                    text=True,
-                ).stdout.strip()
+                return support.git(repo, *args)
 
             def commit(files):
                 for path, text in files.items():
@@ -5163,12 +5128,7 @@ class ReviewBundleTests(unittest.TestCase):
         ):
 
             def git(*args):
-                subprocess.run(
-                    ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
-                    cwd=repo,
-                    check=True,
-                    capture_output=True,
-                )
+                return support.git(repo, *args)
 
             git("init", "-q")
             git("config", "user.email", "t@t")
@@ -5176,9 +5136,7 @@ class ReviewBundleTests(unittest.TestCase):
             Path(repo, "web", "a.js").write_text("one\n")
             git("add", ".")
             git("commit", "-qm", "base")
-            base = subprocess.run(
-                ["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True
-            ).stdout.strip()
+            base = git("rev-parse", "HEAD")
             Path(repo, "web", "a.js").write_text("one\ntwo\n")
             git("commit", "-qam", "branch")
 

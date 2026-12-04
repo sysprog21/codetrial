@@ -1,5 +1,6 @@
 """Replay inputs expose only the reviewed revision and the chosen kit."""
 
+import importlib.util
 import json
 import os
 import sqlite3
@@ -13,6 +14,12 @@ import re
 KIT = Path(__file__).resolve().parents[1] / ".claude/skills/codetrial-review"
 REPLAY = KIT / "replay"
 
+SPEC = importlib.util.spec_from_file_location(
+    "support", Path(__file__).with_name("support.py")
+)
+support = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(support)
+
 
 class ReplayTest(unittest.TestCase):
     def setUp(self):
@@ -22,8 +29,6 @@ class ReplayTest(unittest.TestCase):
         self.repo = self.root / "repo"
         self.repo.mkdir()
         self.git("init", "-q", "-b", "main")
-        self.git("config", "user.email", "test@example.org")
-        self.git("config", "user.name", "test")
         self.db = self.root / "catalog.db"
         subprocess.run(
             [sys.executable, KIT / "memory.py", "--db", self.db, "status"],
@@ -53,7 +58,7 @@ class ReplayTest(unittest.TestCase):
         }
 
     def git(self, *args):
-        return subprocess.check_output(["git", *args], cwd=self.repo, text=True).strip()
+        return support.git(self.repo, *args)
 
     def commit(self, number, title, content):
         (self.repo / "app.py").write_text(content)
