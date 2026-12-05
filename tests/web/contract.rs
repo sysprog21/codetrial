@@ -811,6 +811,7 @@ fn static_problem_bank_and_judges_cover_each_problem() {
             "search-in-rotated-sorted-array",
             "wrapped pair with target last",
         ),
+        ("search-a-2d-matrix", "target in a later row"),
         ("linked-list-cycle", "tail points to itself"),
         ("add-two-numbers", "carry extends result"),
         ("merge-two-sorted-lists", "negative values"),
