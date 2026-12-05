@@ -17,16 +17,16 @@ repo carries only its hash and its license record.
 
 ## Model
 
-| Field | Value |
-|---|---|
-| Source | Fetched by the browser from the pinned URL in `web/avatar/model.js` |
-| Size | 10,917,800 bytes (10.92 MB) |
-| SHA-256 | `624d0d554bc205bbdc33e22a68a2c3c20edebb3e573011ead8878a65e5329b23` |
-| Spec version | VRM 1.0 |
-| Triangles | 45,058 |
-| Materials | 17 |
-| Texture resolution | 1024x1024 maximum |
-| glTF extensions | `VRMC_vrm`, `VRMC_springBone`, `VRMC_node_constraint`, `VRMC_materials_mtoon`, `KHR_materials_unlit`, `KHR_texture_transform`, `KHR_materials_emissive_strength` |
+| Field              | Value                                                                                                                                                            |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Source             | Fetched by the browser from the pinned URL in `web/avatar/model.js`                                                                                              |
+| Size               | 10,917,800 bytes (10.92 MB)                                                                                                                                      |
+| SHA-256            | `624d0d554bc205bbdc33e22a68a2c3c20edebb3e573011ead8878a65e5329b23`                                                                                               |
+| Spec version       | VRM 1.0                                                                                                                                                          |
+| Triangles          | 45,058                                                                                                                                                           |
+| Materials          | 17                                                                                                                                                               |
+| Texture resolution | 1024x1024 maximum                                                                                                                                                |
+| glTF extensions    | `VRMC_vrm`, `VRMC_springBone`, `VRMC_node_constraint`, `VRMC_materials_mtoon`, `KHR_materials_unlit`, `KHR_texture_transform`, `KHR_materials_emissive_strength` |
 
 See the [model license record](../web/vendor/avatar/LICENSE-jim-vrm.txt) for the
 model's source, attribution, and license terms.
@@ -102,13 +102,13 @@ avatar too: it reaches the same vendored bundle and has no import map.
 `#jim-avatar` carries `data-avatar-state`, and that attribute is the contract.
 `web/avatar/avatar.js` owns the value; `web/styles.css` owns the appearance.
 
-| State | Meaning | What the candidate sees |
-|---|---|---|
-| `loading` | the page is asking whether a model exists | neutral panel |
-| `ready` | a VRM is loaded and rendering | the canvas |
-| `unavailable` | no model, no WebGL, a load failure, or a load timeout | neutral panel, with the reason in `#jim-avatar-note` |
-| `degraded` | Jim's audio was arriving late, or the live render budget was exceeded | the box is removed and the yellow presence banner explains |
-| `stopped` | the interview ended, the room was left, or the candidate hid the avatar | the box is removed when the candidate hid it; neutral panel when the interview ended or the room was left |
+| State         | Meaning                                                                 | What the candidate sees                                                                                   |
+| ------------- | ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `loading`     | the page is asking whether a model exists                               | neutral panel                                                                                             |
+| `ready`       | a VRM is loaded and rendering                                           | the canvas                                                                                                |
+| `unavailable` | no model, no WebGL, a load failure, or a load timeout                   | neutral panel, with the reason in `#jim-avatar-note`                                                      |
+| `degraded`    | Jim's audio was arriving late, or the live render budget was exceeded   | the box is removed and the yellow presence banner explains                                                |
+| `stopped`     | the interview ended, the room was left, or the candidate hid the avatar | the box is removed when the candidate hid it; neutral panel when the interview ended or the room was left |
 
 Only `ready` hides the neutral panel, so a state nobody has invented yet
 degrades to the panel rather than to an empty box.
@@ -198,19 +198,19 @@ Phase 1 reads only `lk.agent.state`, the three values LiveKit already publishes:
 `src/agent.rs` to publish a documented `lk.avatar.state`; inventing them in the
 browser would be the avatar guessing at the interviewer's intent.
 
-| Constant | Value | Why |
-|---|---|---|
-| `ANALYSER_FFT_SIZE` | 512 | ~10.7 ms at 48 kHz |
-| `ANALYSER_WINDOW` | 5 frames | smooths syllable gaps without lagging speech |
-| `MOUTH_OPEN_THRESHOLD` | 0.04 | below this is room tone |
-| `MOUTH_FULL_AMPLITUDE` | 0.32 | above this the jaw is already open |
-| `BLINK_INTERVAL_MS` | 4200 | |
-| `BLINK_DURATION_MS` | 140 | |
-| `BREATH_PERIOD_MS` | 4000 | |
-| `BREATH_AMPLITUDE` | 0.02 | radians of head pitch |
-| `GAZE_BOUND` | 0.35 rad | |
-| `HEAD_TILT_BOUND` | 0.12 rad | the head follows the eyes at a third of the travel |
-| `TRANSITION_MS` | 200 | a time constant, not a deadline: ~63% applied after one, visually done at three |
+| Constant               | Value    | Why                                                                             |
+| ---------------------- | -------- | ------------------------------------------------------------------------------- |
+| `ANALYSER_FFT_SIZE`    | 512      | ~10.7 ms at 48 kHz                                                              |
+| `ANALYSER_WINDOW`      | 5 frames | smooths syllable gaps without lagging speech                                    |
+| `MOUTH_OPEN_THRESHOLD` | 0.04     | below this is room tone                                                         |
+| `MOUTH_FULL_AMPLITUDE` | 0.32     | above this the jaw is already open                                              |
+| `BLINK_INTERVAL_MS`    | 4200     |                                                                                 |
+| `BLINK_DURATION_MS`    | 140      |                                                                                 |
+| `BREATH_PERIOD_MS`     | 4000     |                                                                                 |
+| `BREATH_AMPLITUDE`     | 0.02     | radians of head pitch                                                           |
+| `GAZE_BOUND`           | 0.35 rad |                                                                                 |
+| `HEAD_TILT_BOUND`      | 0.12 rad | the head follows the eyes at a third of the travel                              |
+| `TRANSITION_MS`        | 200      | a time constant, not a deadline: ~63% applied after one, visually done at three |
 
 Blink and breath are deterministic functions of the clock, which is the only
 reason a fake-clock test can assert them exactly. A random blink interval would
@@ -355,7 +355,14 @@ in full, without `CAPTION_MAX_CHARS` truncation or an idle timeout. It stays
 until the candidate's next transcribed speech or an edit that changes the code
 text. Speech replaces it with the candidate's caption; a code text change hides
 the bar. Clicking or focusing the editor and switching languages preserve Jim's
-caption. A new Jim turn replaces the previous one.
+caption. A new Jim turn replaces the previous one. Ending the interview
+(whether the candidate clicks End, the timer expires, or the agent sends
+an `interview_ending` control notice before its wrap-up) retires the
+active interviewer or candidate turn and any caption stream already opened
+before the end, stops reveal and idle timers, and hides the bar and
+Unclear button while preserving recorded Unclear marks. Jim's closing
+lines still show as a new turn on the lifted stage during the evaluation
+wait.
 
 While a Jim turn reveals, the bar follows its newest words. Only the
 candidate's scrolling changes that: scrolling up to reread stops the follow,

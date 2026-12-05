@@ -1397,6 +1397,11 @@ pub(super) fn thinking_state_message(thinking: bool) -> serde_json::Value {
     serde_json::json!({"type": "thinking_state", "thinking": thinking})
 }
 
+/// `web/interview.js` is the consumer, and both sides test this exact shape.
+pub(super) fn interview_ending_message(reason: &str) -> serde_json::Value {
+    serde_json::json!({"type": "interview_ending", "reason": reason})
+}
+
 /// Tells the page what `take_thinking_notice` holds, if anything. A page left
 /// showing the wrong button is corrected by the next click.
 pub(super) async fn flush_thinking_notice(room: &RoomLink, state: &mut RuntimeState) {
