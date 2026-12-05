@@ -1304,3 +1304,98 @@ test("Space or Enter on Unclear keeps focus on the button", async (t) => {
   assert.equal(button.attributes["aria-pressed"], "true");
   assert.equal(document.activeElement, button);
 });
+test("clearCaptions stops an active reveal, suppresses late chunks, and allows closing lines", async (t) => {
+  const { captions, nodes } = await setupCaptions(t);
+  const opening = "Hi, I'm Jim. Your task is to build a shortlist of fares.";
+  captions.updateCaptions("interviewer", opening, "turn-1");
+  t.mock.timers.tick(300);
+  assert.equal(nodes.captionsBar.hidden, false);
+  assert.notEqual(nodes.captionsText.textContent, `[Jim]: ${opening}`);
+
+  captions.clearCaptions();
+  assert.equal(nodes.captionsBar.hidden, true);
+  assert.equal(nodes.captionsText.textContent, "");
+
+  // Advancing timers or receiving late chunks for the retired turn must not
+  // re-show the pre-end caption.
+  t.mock.timers.tick(3000);
+  captions.updateCaptions("interviewer", `${opening} Ask anything.`, "turn-1", {
+    final: true,
+  });
+  t.mock.timers.tick(300);
+  assert.equal(nodes.captionsBar.hidden, true);
+  assert.equal(nodes.captionsText.textContent, "");
+
+  // Closing lines arrive as a new turn ID and still display normally.
+  const closing = "Thanks for walking through your solution today.";
+  captions.updateCaptions("interviewer", closing, "turn-closing", {
+    final: true,
+  });
+  finishJim(t, nodes, closing);
+  assert.equal(nodes.captionsBar.hidden, false);
+});
+
+test("clearCaptions hides a persistent turn while preserving unclear line marks", async (t) => {
+  const { captions, nodes } = await setupCaptions(t);
+  let clickHandler = null;
+  nodes.captionUnclear = {
+    hidden: true,
+    title: "",
+    setAttribute() {},
+    addEventListener(type, fn) {
+      if (type === "click") clickHandler = fn;
+    },
+  };
+  captions.initCaptions({ nodes });
+
+  const line = "Feel free to review the code or ask any last questions.";
+  captions.updateCaptions("interviewer", line, "turn-final", { final: true });
+  finishJim(t, nodes, line);
+  clickHandler({ detail: 0 });
+  assert.deepEqual(captions.unclearLineIds(), ["turn-final"]);
+
+  // Without editing code, the turn stays persistent until cleared on end.
+  t.mock.timers.tick(15000);
+  assert.equal(nodes.captionsBar.hidden, false);
+
+  captions.clearCaptions();
+  assert.equal(nodes.captionsBar.hidden, true);
+  assert.equal(nodes.captionsText.textContent, "");
+  assert.equal(nodes.captionUnclear.hidden, true);
+  assert.deepEqual(captions.unclearLineIds(), ["turn-final"]);
+});
+
+test("clearCaptions retires an active candidate caption", async (t) => {
+  const { captions, nodes } = await setupCaptions(t);
+  captions.updateCaptions(
+    "you",
+    "Let me trace the edge cases first.",
+    "cand-1",
+  );
+  assert.equal(nodes.captionsBar.hidden, false);
+
+  captions.clearCaptions();
+  assert.equal(nodes.captionsBar.hidden, true);
+  assert.equal(nodes.captionsText.textContent, "");
+
+  captions.updateCaptions(
+    "you",
+    "Let me trace the edge cases first, actually.",
+    "cand-1",
+    { finalStream: true },
+  );
+  assert.equal(nodes.captionsBar.hidden, true);
+  assert.equal(nodes.captionsText.textContent, "");
+});
+
+test("endInterview clears captions before opening the ending overlay", () => {
+  const ending = functionBody(read("web/interview.js"), "endInterview");
+  const clearIndex = ending.indexOf("clearCaptions()");
+  const overlayIndex = ending.indexOf("nodes.ending.hidden = false");
+  assert.notEqual(clearIndex, -1, "endInterview must call clearCaptions()");
+  assert.notEqual(overlayIndex, -1);
+  assert.ok(
+    clearIndex < overlayIndex,
+    "clearCaptions() must run before opening the ending overlay",
+  );
+});
