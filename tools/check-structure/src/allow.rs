@@ -184,11 +184,12 @@ impl AllowList {
     /// Allowed entries that no finding in `diagnostics` has exactly: fixed, or
     /// a circle that has shrunk and is now listed under another key. A shrunk
     /// circle is still allowed, but its entry is out of date.
-    pub fn stale_count(&self, diagnostics: &[Diagnostic]) -> usize {
+    pub fn stale(&self, diagnostics: &[Diagnostic]) -> Vec<String> {
         self.entries
             .keys()
             .filter(|(lint, key)| !diagnostics.iter().any(|d| d.lint == *lint && d.key == *key))
-            .count()
+            .map(|(lint, key)| format!("{} {key}", lint.name()))
+            .collect()
     }
 }
 
@@ -256,9 +257,9 @@ mod tests {
         assert!(allow.is_allowed(&tangle("a::X,b::Z")));
         assert!(!allow.is_allowed(&tangle("a::W,a::X,a::Y,b::Z")));
         // Allowed, but the entry is out of date: the circle is smaller.
-        assert_eq!(allow.stale_count(&[tangle("a::X,a::Y")]), 1);
-        assert_eq!(allow.stale_count(&[tangle("a::X,a::Y,b::Z")]), 0);
-        assert_eq!(allow.stale_count(&[]), 1);
+        assert_eq!(allow.stale(&[tangle("a::X,a::Y")]).len(), 1);
+        assert_eq!(allow.stale(&[tangle("a::X,a::Y,b::Z")]).len(), 0);
+        assert_eq!(allow.stale(&[]).len(), 1);
     }
 
     #[test]

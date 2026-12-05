@@ -343,7 +343,9 @@ pub struct TaskSession {
     pub active_target_id: Option<String>,
     pub hint_rungs_used: usize,
     support_opportunities: BTreeMap<String, SupportOpportunity>,
-
+    /// Support Jim was granted during the reply in progress, which follows
+    /// the learner turn that reply completes.
+    granted_in_reply: Vec<String>,
     targeted_followups: usize,
     pub capture_overflow: bool,
     pub dropped_run_revision_ids: BTreeSet<String>,
@@ -451,6 +453,7 @@ impl TaskSession {
             hint_rungs_used: 0,
             acknowledged_capture_request_id: None,
             support_opportunities: BTreeMap::new(),
+            granted_in_reply: Vec::new(),
             targeted_followups: 0,
             capture_overflow: false,
             dropped_run_revision_ids: BTreeSet::new(),
@@ -944,7 +947,9 @@ impl TaskSession {
     /// learner must have answered since the item opened and since the last
     /// hint. `speaking` is when the learner began speech not yet captured as
     /// a turn: Jim reserves a hint while replying to an answer that is
-    /// captured only when his reply completes.
+    /// captured only when his reply completes. Speech whose transcription
+    /// is still on its way is not known here; `reply_completed` places the
+    /// hint after it.
     pub fn defense_hint(
         &mut self,
         item: &str,
@@ -976,6 +981,7 @@ impl TaskSession {
         let (on_item, total) = slot.give_hint(item)?;
         self.answers_at_last_hint = Some(answers);
         let id = format!("defense-hint-{total}");
+        self.granted_in_reply.push(id.clone());
         self.support_opportunities.insert(
             id.clone(),
             SupportOpportunity {
@@ -989,6 +995,35 @@ impl TaskSession {
             json!({"supportRequestId": id, "item": item, "hintOnItem": on_item,
             "instruction": "Granted: give the hint now, as your hint policy says, then ask the learner to improve their answer."}),
         )
+    }
+
+    /// Jim's reply completed, after the learner turn it answers was captured.
+    /// Support granted during the reply follows that turn, even when the
+    /// turn's transcription reached the room only after the grant: the Live
+    /// API does not order input transcription against the model's calls.
+    pub fn reply_completed(&mut self) {
+        self.settle_reply(self.turns.len());
+    }
+
+    /// A replaced socket sends no turn completion. Its buffered answer will
+    /// be captured later, so reserve its ordinal before the next reply.
+    pub(crate) fn reply_retired(&mut self, transcript: &str) {
+        let answered = self.turns.len() + usize::from(!transcript.trim().is_empty());
+        self.settle_reply(answered);
+    }
+
+    fn settle_reply(&mut self, answered: usize) {
+        for id in std::mem::take(&mut self.granted_in_reply) {
+            let Some(opportunity) = self.support_opportunities.get_mut(&id) else {
+                continue;
+            };
+            opportunity.after_turn = opportunity.after_turn.max(answered);
+
+            // The same answer earns one defense hint.
+            if opportunity.kind == Support::ConceptualHint {
+                self.answers_at_last_hint = self.answers_at_last_hint.max(Some(answered));
+            }
+        }
     }
 
     /// Whether Jim was granted any hint in this defense.
@@ -1009,6 +1044,9 @@ impl TaskSession {
         })
     }
 
+    /// A targeted follow-up on `check_id`. Jim asks while replying to an
+    /// answer captured only when his reply completes, and that answer is not
+    /// one to the follow-up: `reply_completed` places it after that answer.
     pub fn targeted_followup(&mut self, check_id: &str) -> Result<Value, TaskError> {
         // A defense offers no follow-up, and its review is told so.
         if !self.phase.is_active()
@@ -1020,6 +1058,7 @@ impl TaskSession {
         }
         self.targeted_followups += 1;
         let id = format!("followup-{}", self.targeted_followups);
+        self.granted_in_reply.push(id.clone());
         self.support_opportunities.insert(
             id.clone(),
             SupportOpportunity {

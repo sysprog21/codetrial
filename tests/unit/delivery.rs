@@ -276,6 +276,84 @@ async fn the_duplicate_search_returns_the_file_it_found() {
     assert_eq!(delivery.existing_file("rec-1", "token").await, Ok(None));
 }
 
+/// Drive may answer a search with an empty page and a token for the next one.
+/// Read as "no file", the search uploaded a second copy, and retention deleted
+/// the staged object while the file it searched for stayed in the Drive.
+#[tokio::test]
+async fn the_duplicate_search_reads_past_empty_pages_and_reports_incomplete_absence() {
+    use axum::response::IntoResponse;
+    for last_file in [None, Some("drive-file-7")] {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = Arc::clone(&seen);
+        let router = axum::Router::new().fallback(move |uri: axum::http::Uri| async move {
+            let query = uri.query().unwrap_or("").to_string();
+            log.lock().unwrap().push(query.clone());
+            let page = if query.contains("pageToken=page-3") {
+                match last_file {
+                    Some(id) => json!({ "files": [{ "id": id }] }),
+                    None => json!({ "files": [] }),
+                }
+            } else if query.contains("pageToken=page-2") {
+                json!({ "files": [], "nextPageToken": "page-3" })
+            } else {
+                json!({ "files": [], "incompleteSearch": true, "nextPageToken": "page-2" })
+            };
+            axum::Json(page).into_response()
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let delivery = delivery_reading_from(format!("http://{address}"));
+
+        let found = delivery.existing_file("rec-1", "token").await;
+        if let Some(id) = last_file {
+            assert_eq!(found, Ok(Some(id.to_string())));
+        } else {
+            assert!(found.is_err(), "incomplete search reported {found:?}");
+        }
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 3, "{seen:?}");
+        assert!(seen[0].contains("nextPageToken"), "{seen:?}");
+        assert!(seen[0].contains("incompleteSearch"), "{seen:?}");
+    }
+}
+
+/// A search Drive never finishes is not an answer: retention would delete the
+/// staged object on it and lose the file.
+#[tokio::test]
+async fn a_duplicate_search_without_an_end_fails() {
+    use axum::response::IntoResponse;
+    let (base, seen) = storage_stub(|| {
+        axum::Json(json!({ "files": [], "nextPageToken": "again" })).into_response()
+    })
+    .await;
+    let delivery = delivery_reading_from(base);
+    assert!(delivery.existing_file("rec-1", "token").await.is_err());
+    assert_eq!(seen.lock().unwrap().len(), SEARCH_PAGES);
+}
+
+/// Retention searches with the same query when the row names no file, so a
+/// search that answered `None` regardless would leave the file in the Drive.
+#[tokio::test]
+async fn retention_finds_a_file_by_its_recording_id() {
+    use axum::response::IntoResponse;
+    let (base, seen) =
+        storage_stub(|| axum::Json(json!({ "files": [{ "id": "drive-file-7" }] })).into_response())
+            .await;
+    let delivery = delivery_reading_from(base);
+    *delivery.token.lock().await = Some(CachedToken {
+        value: "cached-token".into(),
+        expires_at: 3600,
+    });
+    assert_eq!(
+        delivery.find_file("rec-1").await,
+        Ok(Some("drive-file-7".to_string()))
+    );
+    let seen = seen.lock().unwrap();
+    assert!(seen[0].starts_with("/drive/v3/files?q="), "{seen:?}");
+    assert!(seen[0].contains("rec-1"), "{seen:?}");
+}
+
 /// The chunks go to the URI the session answered with, so any other one sends
 /// the recording nowhere.
 #[tokio::test]

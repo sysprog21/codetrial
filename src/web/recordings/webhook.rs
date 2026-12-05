@@ -89,9 +89,9 @@ pub(crate) async fn recording_webhook_handler(
         );
     };
 
-    // Claimed before anything is acted on. A retry is a fresh, validly signed
-    // message with the same id, and acting on it twice is how one recording
-    // gets stopped, transferred, or failed more than once.
+    // Claimed before anything is acted on. A retry resends the same validly
+    // signed event, and acting on it twice is how one recording gets stopped,
+    // transferred, or failed more than once.
     //
     // The ceiling: two identical deliveries arriving at once both find the
     // claim unapplied and both apply it. That is deliberate, because the
@@ -105,8 +105,9 @@ pub(crate) async fn recording_webhook_handler(
     match fresh {
         Ok(true) => {}
 
-        // A duplicate is a success. LiveKit retries anything it did not get a
-        // 2xx for, so answering anything else asks for it forever.
+        // A duplicate is a success: the first delivery dealt with it. LiveKit
+        // resends after a 429, a 5xx other than 501 or a connection error, so
+        // an error here would only buy resends of an event needing nothing.
         Ok(false) => return StatusCode::OK.into_response(),
         Err(error) => {
             eprintln!("could not record a webhook event: {error}");
@@ -118,9 +119,10 @@ pub(crate) async fn recording_webhook_handler(
     }
 
     if !apply_webhook(&state, &accounts, &recorder, &event, &api_key).await {
-        // Not marked applied, so LiveKit's retry gets another attempt at it.
-        // There is no compensating write here on purpose: the earlier version
-        // deleted the claim, and a delete that itself failed lost the event.
+        // Not marked applied, and a 503 is one LiveKit resends, so its retry
+        // gets another attempt at it. There is no compensating write here on
+        // purpose: the earlier version deleted the claim, and a delete that
+        // itself failed lost the event.
         return json_response(
             StatusCode::SERVICE_UNAVAILABLE,
             json!({ "error": "webhook_not_applied" }),

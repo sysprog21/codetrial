@@ -318,6 +318,13 @@ pub fn livekit_token_issuer(authorization: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// How far `exp` and `nbf` are stretched to forgive the sender's clock. LiveKit
+/// stamps `nbf` with its own now and its verifier allows a minute either side
+/// (`tokenLeeway` in `livekit/protocol`'s `auth/verifier.go`); without the same
+/// minute, a server whose clock trails LiveKit's refuses `egress_ended` with a
+/// 401 that is never resent.
+const CLOCK_SKEW_LEEWAY_SECONDS: u64 = 60;
+
 /// The claims of a token this server's own secret vouches for, or why it does
 /// not.
 ///
@@ -371,7 +378,9 @@ fn verified_claims(
         .and_then(Value::as_u64)
         .ok_or(WebhookRejection::Malformed)?;
     let not_before = claims.get("nbf").and_then(Value::as_u64).unwrap_or(0);
-    if now_seconds >= expires_at || now_seconds < not_before {
+    if now_seconds >= expires_at.saturating_add(CLOCK_SKEW_LEEWAY_SECONDS)
+        || now_seconds.saturating_add(CLOCK_SKEW_LEEWAY_SECONDS) < not_before
+    {
         return Err(WebhookRejection::Expired);
     }
     Ok(claims)

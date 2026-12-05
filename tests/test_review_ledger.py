@@ -92,6 +92,224 @@ class Case(unittest.TestCase):
         )
         return p.returncode, p.stdout, p.stderr
 
+    def test_audit_distinguishes_placement_from_disposition(self):
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+
+        def advance_head():
+            subprocess.run(
+                [
+                    "git",
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.org",
+                    "commit",
+                    "--allow-empty",
+                    "-qm",
+                    "Fix caller",
+                ],
+                cwd=self.root,
+                check=True,
+            )
+
+        advance_head()
+        sha = subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"], cwd=self.root, text=True
+        ).strip()
+        audit = f"# Audit {sha}\n- a.rs on line 2: fixed - caller now rejects it\n"
+        completed = f"# Completed\n- gone at {sha}, fixed in {sha}, `cargo test`\n"
+        ruling = "- accepted by https://github.com/owner/repo/pull/12#discussion_r123\n"
+        self.ledger.write_text(pending(2, "two") + audit + completed + ruling)
+        self.assertEqual(self.cli("--check"), (0, "", ""))
+        link = "https://github.com/owner/repo/pull/12#discussion_r123"
+        # A maintainer may rule in a review's summary rather than a thread.
+        review = "https://github.com/owner/repo/pull/12#pullrequestreview-456"
+        for reference in (link, f"<{link}>", review, f"<{review}>"):
+            with self.subTest(reference=reference):
+                ruling_audit = audit.replace(
+                    "fixed -", f"still-present, accepted by {reference} -"
+                )
+                self.ledger.write_text(
+                    pending(2, "two")
+                    + ruling_audit
+                    + completed
+                    + "- ruling: "
+                    + reference
+                    + "\n"
+                )
+                self.assertEqual(self.cli("--check"), (0, "", ""))
+        advance_head()
+        self.ledger.write_text(pending(2, "two") + audit)
+        code, out, _ = self.cli("--check")
+        self.assertEqual(code, 1)
+        self.assertIn("audit head", out)
+        self.ledger.write_text(
+            pending(2, "two")
+            + audit
+            + f"# Audit {sha}\n"
+            + "- a.rs on line 3: resolved - unchecked\n"
+            + completed.replace(sha, "deadbee")
+            + f"- fixed in {sha}\n"
+        )
+        code, out, _ = self.cli("--check")
+        self.assertEqual(code, 1)
+        for reason in (
+            "missing audit",
+            "invalid audit",
+            "unknown commit",
+            "missing command",
+        ):
+            self.assertIn(reason, out)
+
+    def git_head(self):
+        """Make ROOT a repository with one commit and return its short head."""
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        subprocess.run(
+            [
+                "git",
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.org",
+                "commit",
+                "--allow-empty",
+                "-qm",
+                "Start",
+            ],
+            cwd=self.root,
+            check=True,
+        )
+        return subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"], cwd=self.root, text=True
+        ).strip()
+
+    def test_an_accepted_completed_entry_cites_head_evidence_and_a_command(self):
+        sha = self.git_head()
+        accepted = (
+            "- [P2] a.rs on line 3: declined by author; accepted - the guard at "
+            "a.rs:%d rejects the input (`sed -n 3p a.rs`)\n"
+        )
+        head = "# Audit %s\n# Completed\n" % sha
+        self.ledger.write_text(head + accepted % 3)
+        self.assertEqual(self.cli("--check"), (0, "", ""))
+        for broken, reason in (
+            (accepted % 99, "missing evidence"),
+            (accepted % 7, "missing evidence"),
+            (accepted.replace("a.rs:%d", "gone.rs:%d") % 3, "missing evidence"),
+            ((accepted % 3).replace("(`sed -n 3p a.rs`)", ""), "missing command"),
+        ):
+            with self.subTest(reason=reason):
+                self.ledger.write_text(head + broken)
+                code, out, _ = self.cli("--check")
+                self.assertEqual(code, 1)
+                self.assertIn(reason, out)
+
+    def test_moving_one_of_two_findings_on_a_line_keeps_both_audit_entries(self):
+        sha = self.git_head()
+        audit = (
+            "# Audit %s\n- a.rs on line 2: still-present - caller reaches it\n"
+            "- a.rs on line 2: question - needs the maintainer\n" % sha
+        )
+        both = pending(2, "two") + '- [P2] a.rs on line 2: other - "two"\n'
+        self.ledger.write_text(both + audit)
+        self.assertEqual(self.cli("--check"), (0, "", ""))
+        moved = '# Questions\n- [P2] a.rs on line 2: other - "two" (at %s)\n' % sha
+        self.ledger.write_text(pending(2, "two") + moved + audit)
+        self.assertEqual(self.cli("--check"), (0, "", ""))
+
+    def test_a_stale_finding_moved_with_the_audit_head_keeps_its_entry(self):
+        # A stale bullet keeps the stamp of the head it was last placed at;
+        # moved with that stamp it would leave two entries on a.rs line 2
+        # for the one finding still pending there.
+        sha = self.git_head()
+        audit = (
+            "# Audit %s\n- a.rs on line 2: still-present - caller reaches it\n"
+            "- a.rs on line 2: fixed - the call went with the code\n" % sha
+        )
+        stale = '- [P2] a.rs on line 2: gone - "removed_call()" (at %s)'
+        self.ledger.write_text(pending(2, "two") + stale % OLD + "\n" + audit)
+        self.assertEqual(self.cli("--check"), (0, "", ""))
+        completed = "# Completed\n" + stale + ", fixed in %s, `git show %s`\n"
+        self.ledger.write_text(pending(2, "two") + completed % (OLD, sha, sha) + audit)
+        code, out, _ = self.cli("--check")
+        self.assertEqual(code, 1, out)
+        self.assertIn("duplicate audit: a.rs on line 2", out)
+        self.ledger.write_text(pending(2, "two") + completed % (sha, sha, sha) + audit)
+        self.assertEqual(self.cli("--check"), (0, "", ""))
+
+    def test_an_audit_entry_whose_finding_was_dropped_is_refused(self):
+        sha = self.git_head()
+        audit = "# Audit %s\n- a.rs on line 2: fixed - caller now rejects it\n" % sha
+        self.ledger.write_text(pending(2, "two") + audit)
+        self.assertEqual(self.cli("--check"), (0, "", ""))
+        # Deleted from Pending instead of moved, it took its evidence along.
+        self.ledger.write_text("# Pending\n" + audit)
+        code, out, _ = self.cli("--check")
+        self.assertEqual(code, 1, out)
+        self.assertIn("audit without a finding: a.rs on line 2", out)
+
+    def test_two_audit_entries_for_one_pending_finding_are_refused(self):
+        sha = self.git_head()
+        audit = (
+            "# Audit %s\n- a.rs on line 2: fixed - caller now rejects it\n"
+            "- a.rs on line 2: still-present - caller reaches it\n" % sha
+        )
+        self.ledger.write_text(pending(2, "two") + audit)
+        code, out, _ = self.cli("--check")
+        self.assertEqual(code, 1)
+        self.assertIn("duplicate audit: a.rs on line 2", out)
+
+    def test_an_older_question_at_the_anchor_does_not_excuse_a_duplicate(self):
+        sha = self.git_head()
+        audit = (
+            "# Audit %s\n- a.rs on line 2: fixed - caller now rejects it\n"
+            "- a.rs on line 2: still-present - caller reaches it\n" % sha
+        )
+        older = '# Questions\n- [P2] a.rs on line 2: earlier - "two" (at 0abcdef)\n'
+        self.ledger.write_text(pending(2, "two") + older + audit)
+        code, out, _ = self.cli("--check")
+        self.assertEqual(code, 1, out)
+        self.assertIn("duplicate audit: a.rs on line 2", out)
+        # The same entry moved in this audit, at its head, is one of the two.
+        current = older.replace("0abcdef", sha)
+        self.ledger.write_text(pending(2, "two") + current + audit)
+        self.assertEqual(self.cli("--check"), (0, "", ""))
+
+    def test_moved_whole_file_findings_keep_a_suffixed_file_name(self):
+        sha = self.git_head()
+        (self.root / "scripts").mkdir()
+        (self.root / "scripts" / "tool-2").write_text("x\n")
+        audit = (
+            "# Audit %s\n- scripts/tool-2: question - needs a run\n"
+            "- scripts/tool-2: question - needs a second run\n" % sha
+        )
+        moved = (
+            "# Questions\n- [P2] scripts/tool-2: first\n- [P3] scripts/tool-2: second\n"
+        )
+        self.ledger.write_text("# Pending\n" + moved + audit)
+        self.assertEqual(self.cli("--check"), (0, "", ""))
+
+    def test_an_older_stamped_whole_file_finding_does_not_cover_the_audit(self):
+        sha = self.git_head()
+        audit = "# Audit %s\n- a.rs: fixed - the newer finding is gone\n" % sha
+        moved = (
+            "# Pending\n# Completed\n"
+            "- [P2] a.rs: earlier finding (at %s), fixed in %s, `git show %s`\n"
+        )
+        self.ledger.write_text(moved % (OLD, sha, sha) + audit)
+        code, out, _ = self.cli("--check")
+        self.assertEqual(code, 1, out)
+        self.assertIn("audit without a finding: a.rs", out)
+        self.ledger.write_text(moved % (sha, sha, sha) + audit)
+        self.assertEqual(self.cli("--check"), (0, "", ""))
+
+    def test_the_audit_head_is_checked_when_pending_is_empty(self):
+        self.git_head()
+        self.ledger.write_text("# Pending\n# Audit deadbee\n")
+        code, out, _ = self.cli("--check")
+        self.assertEqual(code, 1)
+        self.assertIn("audit head does not match checkout: deadbee", out)
+
     # placement
 
     def test_states(self):

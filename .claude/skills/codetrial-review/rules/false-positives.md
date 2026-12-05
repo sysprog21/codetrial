@@ -18,7 +18,8 @@ raises.
   finding.
 - **Unchanged code.** A hunk that only moved a function between files, or code
   identical on the base, is not this PR's to fix. Compare with the base before
-  raising anything on moved lines; a defect there is a separate issue.
+  raising anything on moved lines. Route a verified related defect to the
+  Related pre-existing section and keep it out of line comments.
 - **A race that cannot interleave.** In one page, nothing runs between two
   JavaScript statements with no `await` (or callback boundary) between them,
   and in Rust a check and an act under one held guard do not race. Name the
@@ -30,7 +31,9 @@ raises.
   Python version syntax, what `gh` accepts, what a workflow context holds, the
   Playwright library's default timeout, which runner has which tool. Read the
   pinned version's source or docs, or the CI log, before asserting it, and
-  never say a test fails without a run that shows it failing.
+  never say a test fails without a run that shows it failing. For dependency
+  behavior, verify what the pinned release does in its own source or docs
+  before relying on a remembered default.
 - **Already moot.** The file was reverted, the cause fixed one level down, or
   the test replaced after a rebase. Re-read the head, not the first diff seen.
 - **Problem-bank material as leakage.** Judge files keep published cases on

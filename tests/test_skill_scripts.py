@@ -7,6 +7,7 @@ in a scratch repository whose Makefile, workflow and skills are written here, so
 a case names exactly what resolves and what does not.
 """
 
+import contextlib
 import fnmatch
 import hashlib
 import importlib.util
@@ -15,6 +16,7 @@ import os
 import pathlib
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -1888,6 +1890,49 @@ class VerifyScriptTests(unittest.TestCase):
             "Notes.\n\nweb/a.js:40: outside every hunk\n\nweb/a.js:11: starts outside",
         )
 
+    def test_preexisting_comment_stays_out_of_public_payload(self):
+        comment = {
+            "path": "web/a.js",
+            "line": 11,
+            "side": "RIGHT",
+            "body": "change defect",
+        }
+        payload = {
+            "body": "Notes.",
+            "comments": [
+                comment,
+                dict(comment, preexisting=True, body="existing defect"),
+                dict(comment, preexisting="true", body="malformed flag"),
+            ],
+        }
+        result = run_fake(
+            REVIEW / "review-anchors.sh",
+            [5, "$FAKE_PAYLOAD"],
+            FAKE_GH_FAILS,
+            {"REVIEW_DIFF": DIFF, "FAKE_PAYLOAD": json.dumps(payload)},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        checked = json.loads(result.stdout)
+        self.assertEqual(checked["comments"], [comment])
+        self.assertEqual(checked["body"], "Notes.")
+        self.assertEqual(
+            checked["moved"],
+            [
+                dict(
+                    comment,
+                    preexisting=True,
+                    body="existing defect",
+                    reason="preexisting",
+                ),
+                dict(
+                    comment,
+                    preexisting=True,
+                    body="malformed flag",
+                    reason="preexisting",
+                ),
+            ],
+        )
+
     def test_review_anchors_place_by_quote_and_never_by_a_guessed_line(self):
         # Two hunks of one file that each add the line "dup".
         diff = DIFF + (
@@ -1997,6 +2042,19 @@ class PostReviewTests(unittest.TestCase):
             env=env,
         )
 
+    def test_preexisting_only_is_omitted_without_moving_text_into_body(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            posted = Path(scratch, "posted.json")
+            result = self.post(
+                comments=[
+                    dict(path="web/a.js", line=11, body="existing", preexisting=True)
+                ],
+                env={"FAKE_POSTED": str(posted)},
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            review = json.loads(posted.read_text())
+        self.assertEqual((review["comments"], review["body"]), ([], "Notes."))
+
     def test_posts_when_the_pr_is_where_the_user_read_it(self):
         result = self.post()
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -2090,6 +2148,14 @@ class PostInlineTests(unittest.TestCase):
             },
             env=env,
         )
+
+    def test_preexisting_drop_reports_the_reason(self):
+        result = self.post(
+            [dict(path="web/a.js", line=11, body="existing", preexisting=True)]
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("dropped web/a.js:11, preexisting", result.stderr)
 
     def test_a_hunk_cubic_commented_on_is_skipped_and_the_file_is_not(self):
         def note(path, line):
@@ -2241,6 +2307,1112 @@ BUNDLE_FILES = [
 ]
 
 
+class ScanChunksTests(unittest.TestCase):
+    def scan(self, files, *args):
+        """The scan-chunks report for a scratch repository holding `files`."""
+        with tempfile.TemporaryDirectory() as repo:
+            for path, text in files.items():
+                Path(repo, path).parent.mkdir(parents=True, exist_ok=True)
+                Path(repo, path).write_text(text)
+            for command in (
+                ["init", "-q", "-b", "main"],
+                ["add", "."],
+                ["commit", "-qm", "Start"],
+            ):
+                support.git(repo, *command)
+            done = subprocess.run(
+                [sys.executable, str(SKILLS / "codetrial-review" / "scan-chunks.py")]
+                + list(args),
+                cwd=repo,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(done.returncode, 0, done.stderr)
+            return json.loads(done.stdout)
+
+    def test_template_literal_lines_are_not_items(self):
+        js = (
+            "const STUBS = {\n"
+            "  cpp: `#include <vector>\n"
+            "class Node { public: int val; };\n"
+            "function inner() {}\n"
+            "`,\n"
+            "};\n"
+            "\n"
+            "// a ` in a comment\n"
+            "const QUOTE = '`';\n"
+            "function after() {\n}\n"
+        )
+        report = self.scan({"web/page.js": js}, "--lines", "50", "web")
+        names = [item["name"] for item in report["files"][0]["items"]]
+        self.assertEqual(names, ["const STUBS", "const QUOTE", "function after"])
+
+    def test_a_nested_template_keeps_its_lines_out_of_the_items(self):
+        js = (
+            "const PAGE = `\n"
+            "${rows.map((row) => `\n"
+            "function inNested() {}\n"
+            "${row}`)}\n"
+            "class InOuter {}\n"
+            "${{ a: 1 }.a}\n"
+            "const InOuterAgain = 1;\n"
+            "`;\n"
+            "function after() {}\n"
+        )
+        report = self.scan({"web/page.js": js}, "web")
+        names = [item["name"] for item in report["files"][0]["items"]]
+        self.assertEqual(names, ["const PAGE", "function after"])
+
+    def test_a_backtick_or_quote_in_a_regex_opens_nothing(self):
+        # A / that follows an operator, an opening bracket or a keyword opens
+        # a regex; after a name, a number, a ) or a ] it divides.
+        js = (
+            "const TICK = /`/;\n"
+            "const QUOTE = /['\"]/g;\n"
+            "const SLASH = /[/`]\\//;\n"
+            'const LABEL = `${name.replace(/`/g, "\'")}`;\n'
+            "function test(text) {\n"
+            "  return /`/.test(text);\n"
+            "}\n"
+            "const RATIO = n / 2 + `/` + (m) / 3;\n"
+            "function after() {}\n"
+        )
+        report = self.scan({"web/page.js": js}, "web")
+        names = [item["name"] for item in report["files"][0]["items"]]
+        self.assertEqual(
+            names,
+            [
+                "const TICK",
+                "const QUOTE",
+                "const SLASH",
+                "const LABEL",
+                "function test",
+                "const RATIO",
+                "function after",
+            ],
+        )
+
+    def test_destructured_and_anonymous_default_declarations_are_items(self):
+        js = (
+            "const { Room, RoomEvent } = globalThis.LivekitClient;\n"
+            "export const [first, second] = pair();\n"
+            "export default function () {}\n"
+            "export default class extends Base {}\n"
+            "export default function* () {}\n"
+            "const constant = 1;\n"
+        )
+        report = self.scan({"web/page.js": js}, "web")
+        names = [item["name"] for item in report["files"][0]["items"]]
+        self.assertEqual(
+            names,
+            [
+                "const { Room, RoomEvent }",
+                "const [first, second]",
+                "function",
+                "class",
+                "function*",
+                "const constant",
+            ],
+        )
+
+    def test_rust_string_and_comment_lines_are_not_items(self):
+        rust = (
+            'const HELP: &str = "usage:\n'
+            "fn in_a_string() {}\n"
+            '\\" still the string\n'
+            '";\n'
+            'const RAW: &str = r#"\n'
+            "fn in_a_raw_string() {}\n"
+            '"quoted" inside\n'
+            '"#;\n'
+            'const BYTES: &[u8] = br"\n'
+            "struct InBytes;\n"
+            '";\n'
+            "/* a block\n"
+            "fn in_a_comment() {}\n"
+            "/* nested */\n"
+            "fn still_in_it() {}\n"
+            "*/\n"
+            "const QUOTE: char = '\"';\n"
+            '// a " in a line comment\n'
+            "fn real<'a>(s: &'a str) -> &'a str {\n"
+            "    s\n"
+            "}\n"
+            "fn after() {}\n"
+        )
+        report = self.scan({"src/a.rs": rust}, "src")
+        names = [item["name"] for item in report["files"][0]["items"]]
+        self.assertEqual(
+            names,
+            [
+                "const HELP",
+                "const RAW",
+                "const BYTES",
+                "const QUOTE",
+                "fn real",
+                "fn after",
+            ],
+        )
+
+    def test_a_macro_rules_item_is_found_with_or_without_a_space(self):
+        rust = (
+            "macro_rules! spaced {\n"
+            "    () => {};\n"
+            "}\n"
+            "macro_rules!tight {\n"
+            "    () => {};\n"
+            "}\n"
+        )
+        report = self.scan({"src/a.rs": rust}, "src")
+        names = [item["name"] for item in report["files"][0]["items"]]
+        self.assertEqual(names, ["macro_rules! spaced", "macro_rules! tight"])
+
+    def test_multi_line_attribute_stays_with_its_item(self):
+        rust = (
+            "fn first() {}\n"
+            "\n"
+            "/// Signs in.\n"
+            "#[expect(\n"
+            "    clippy::result_large_err,\n"
+            '    reason = "the error is the response"\n'
+            ")]\n"
+            "async fn sign_in() {}\n"
+        )
+        report = self.scan({"src/a.rs": rust}, "src")
+        items = report["files"][0]["items"]
+        self.assertEqual([i["name"] for i in items], ["fn first", "fn sign_in"])
+        self.assertEqual(items[1]["start"], 3)
+        self.assertEqual(items[0]["end"], 1)
+
+    def test_python_docstring_lines_are_not_items(self):
+        py = (
+            "#!/usr/bin/env python3\n"
+            '"""Module docs.\n'
+            "\n"
+            "def in_the_docstring():\n"
+            '"""\n'
+            "\n"
+            "import os\n"
+            "\n"
+            "# Leads the first item.\n"
+            "@decorator\n"
+            "@another(\n"
+            "    arg,\n"
+            ")\n"
+            "def first():\n"
+            "    return r'''\n"
+            "class InRaw:\n"
+            "'''\n"
+            "\n"
+            "\n"
+            'HELP = f"""usage\n'
+            "def in_fstring(): '\n"
+            '"""\n'
+            'QUOTE = \'"""\'  # a """ in a comment\n'
+            "\n"
+            "\n"
+            "async def second():\n"
+            "    pass\n"
+            "\n"
+            "\n"
+            "class Third(Base):\n"
+            "    def method(self):\n"
+            "        pass\n"
+            "\n"
+            "\n"
+            'if __name__ == "__main__":\n'
+            "    main()\n"
+        )
+        report = self.scan({"scripts/tool.py": py}, "scripts")
+        items = report["files"][0]["items"]
+        self.assertEqual(
+            [i["name"] for i in items], ["def first", "def second", "class Third"]
+        )
+        # Comments and decorators belong to the item they precede, and the
+        # module-level statements after an item stay with it.
+        self.assertEqual(items[0]["start"], 9)
+        self.assertEqual(items[0]["end"], 23)
+        self.assertEqual(items[2]["end"], 36)
+
+    def test_shell_heredoc_lines_are_not_items(self):
+        sh = (
+            "#!/bin/sh\n"
+            "set -eu\n"
+            "\n"
+            "# Prints the usage.\n"
+            "usage() {\n"
+            "    cat <<EOF\n"
+            "inside() {\n"
+            "EOF\n"
+            "}\n"
+            "\n"
+            "function second {\n"
+            "\tcat <<-'END' >&2\n"
+            "\tnot_this () {\n"
+            "\tEND\n"
+            "}\n"
+            "\n"
+            "function third() {\n"
+            '    echo "<<NOT a heredoc" # don\'t <<EOF\n'
+            "    printf '%s\\n' \"two\n"
+            "lines() {\n"
+            '"\n'
+            "}\n"
+            "\n"
+            "fourth () {\n"
+            '    cat <<"X"\n'
+            "X () {\n"
+            "X\n"
+            "}\n"
+            'usage "$@"\n'
+        )
+        report = self.scan({"scripts/tool.sh": sh}, "scripts")
+        items = report["files"][0]["items"]
+        self.assertEqual(
+            [i["name"] for i in items],
+            ["function usage", "function second", "function third", "function fourth"],
+        )
+        self.assertEqual(items[0]["start"], 4)
+        self.assertEqual(items[3]["end"], 29)
+
+    def test_shell_scripts_without_an_extension_and_js_modules_are_read(self):
+        report = self.scan(
+            {
+                "scripts/hook": "#!/usr/bin/env bash\nrun() {\n  :\n}\n",
+                "scripts/dash-hook": "#!/bin/dash\nrun() { :; }\n",
+                "scripts/notes": "plain() {\n}\n",
+                "scripts/other": "#!/usr/bin/env perl\nsub run {}\n",
+                "scripts/b.bash": "run() {\n}\n",
+                "scripts/c.cjs": "function run() {}\n",
+                "scripts/d.mjs": "export const run = 1;\n",
+            },
+            "scripts",
+        )
+        names = {f["path"]: [i["name"] for i in f["items"]] for f in report["files"]}
+        self.assertEqual(
+            names,
+            {
+                "scripts/b.bash": ["function run"],
+                "scripts/c.cjs": ["function run"],
+                "scripts/d.mjs": ["const run"],
+                "scripts/dash-hook": ["function run"],
+                "scripts/hook": ["function run"],
+            },
+        )
+
+    def names(self, path, text):
+        """The item names scan-chunks finds in one file at `path`."""
+        report = self.scan({path: text}, path.split("/")[0])
+        return [i["name"] for i in report["files"][0]["items"]]
+
+    def test_overlapping_paths_emit_each_file_once(self):
+        report = self.scan(
+            {"src/a.rs": "fn a() {}\n", "src/web/b.rs": "fn b() {}\n"},
+            "src",
+            "src/web",
+        )
+        self.assertEqual(
+            [f["path"] for f in report["files"]], ["src/a.rs", "src/web/b.rs"]
+        )
+
+    def test_git_counts_only_lf_as_a_line_break(self):
+        report = self.scan(
+            {
+                "src/a.rs": 'const SEP: &str = "\u2028";\r\nfn after() {}',
+                "scripts/hook": "#!/bin/sh\nprintf '%s' '\r'\nrun() { :; }\n\n",
+                "src/empty.rs": "",
+            },
+            "src",
+            "scripts",
+        )
+        files = {entry["path"]: entry for entry in report["files"]}
+        self.assertEqual(files["src/a.rs"]["lines"], 2)
+        self.assertEqual(files["src/a.rs"]["items"][-1]["start"], 2)
+        self.assertEqual(files["scripts/hook"]["lines"], 4)
+        self.assertEqual(files["scripts/hook"]["items"][0]["start"], 3)
+        self.assertEqual(files["scripts/hook"]["chunks"][-1]["end"], 4)
+        self.assertEqual(files["src/empty.rs"]["lines"], 0)
+        self.assertEqual(files["src/empty.rs"]["chunks"], [])
+
+    def test_continued_strings_do_not_declare_items(self):
+        files = {
+            "src/a.py": 'text = "\\\ndef fake(): ...\\\n"\ndef real(): ...\n',
+            "src/b.js": 'const text = "\\\nfunction fake() {}\\\n";\nfunction real() {}\n',
+        }
+        report = self.scan(files, "src")
+        self.assertEqual(
+            [[item["name"] for item in entry["items"]] for entry in report["files"]],
+            [["def real"], ["const text", "function real"]],
+        )
+        py = 'X = "abc\\\ndef inside():\n"\n\n\ndef real():\n    pass\n'
+        self.assertEqual(self.names("scripts/a.py", py), ["def real"])
+
+    def test_a_language_comment_can_end_inside_a_git_line(self):
+        files = {
+            "src/a.js": "// note\u2028const text = `\nfunction fake() {}\n`;\nfunction real() {}\n",
+            "src/a.py": '# note\rtext = """\ndef fake(): ...\n"""\ndef real(): ...\n',
+        }
+        report = self.scan(files, "src")
+        self.assertEqual(
+            [entry["items"] for entry in report["files"]],
+            [
+                [{"name": "function real", "start": 4, "end": 4}],
+                [{"name": "def real", "start": 4, "end": 4}],
+            ],
+        )
+
+    def test_a_shell_arithmetic_shift_opens_no_heredoc(self):
+        report = self.scan(
+            {
+                "scripts/a.sh": "value=$((\n    (one << two)\n))\n"
+                "run() { :; }\n((value <<= 1))\nlast() { :; }\n",
+            },
+            "scripts",
+        )
+        self.assertEqual(
+            [item["name"] for item in report["files"][0]["items"]],
+            ["function run", "function last"],
+        )
+        sh = (
+            "first() {\n  echo $((x << 1))\n}\n"
+            "second() {\n  (( y <<= 2 ))\n}\n"
+            "third() {\n  :\n}\n"
+        )
+        self.assertEqual(
+            self.names("scripts/a.sh", sh),
+            ["function first", "function second", "function third"],
+        )
+
+    def test_an_item_inside_multi_line_shell_arithmetic_is_text(self):
+        sh = "value=$((\n  1 +\nfake() { :; }\n))\nreal() { :; }\n"
+        self.assertEqual(self.names("scripts/a.sh", sh), ["function real"])
+
+    def test_a_backslash_in_a_javascript_block_comment_escapes_nothing(self):
+        js = "/* a path C:\\*/\nfunction real() {}\n"
+        self.assertEqual(self.names("web/a.js", js), ["function real"])
+
+    def test_a_paren_in_a_decorator_string_keeps_the_decorator(self):
+        py = 'X = 1\n\n\n@route(\n    "a)",\n)\ndef handler():\n    pass\n'
+        report = self.scan({"scripts/a.py": py}, "scripts")
+        self.assertEqual(report["files"][0]["items"][0]["start"], 4)
+
+    def test_a_heredoc_delimiter_is_its_whole_word(self):
+        sh = (
+            "first() {\n  cat <<END: >&2\ninside() {\nEND:\n}\n"
+            "second() {\n  cat <<'A'B\" C\";\nA\nnot() {\nAB C\n}\n"
+            "third() {\n  :\n}\n"
+        )
+        self.assertEqual(
+            self.names("scripts/a.sh", sh),
+            ["function first", "function second", "function third"],
+        )
+
+    def test_an_env_option_before_the_shell_names_a_shell_script(self):
+        sh = "#!/usr/bin/env -S bash -eu\nrun() {\n  :\n}\n"
+        self.assertEqual(self.names("scripts/hook", sh), ["function run"])
+
+    def test_a_dotfile_with_a_shell_shebang_is_read(self):
+        sh = "#!/bin/sh\nrun() {\n  :\n}\n"
+        self.assertEqual(self.names("scripts/.profile", sh), ["function run"])
+
+    def test_chunks_hold_whole_items_and_skip_vendored_code(self):
+        with tempfile.TemporaryDirectory() as repo:
+
+            def git(*args):
+                return support.git(repo, *args)
+
+            def write(path, text):
+                Path(repo, path).parent.mkdir(parents=True, exist_ok=True)
+                Path(repo, path).write_text(text)
+
+            body = "".join("    let x{0} = {0};\n".format(i) for i in range(30))
+            rust = "use std::fmt;\n\n"
+            for name in ("one", "two", "three"):
+                rust += "/// Doc for {0}.\n#[inline]\nfn {0}() {{\n{1}}}\n\n".format(
+                    name, body
+                )
+            rust += "impl<T> fmt::Display for Wrapper<T> {\n}\n"
+            write("src/a.rs", rust)
+            write("web/page.js", "const A = 1;\n\nexport async function go() {\n}\n")
+            write("web/vendor/lib.js", "function vendored() {}\n")
+            write("src/notes.txt", "not source\n")
+            git("init", "-q", "-b", "main")
+            git("add", ".")
+            git("commit", "-qm", "Start")
+            script = SKILLS / "codetrial-review" / "scan-chunks.py"
+
+            def chunks(*args):
+                return subprocess.run(
+                    [sys.executable, str(script), *args],
+                    cwd=repo,
+                    capture_output=True,
+                    text=True,
+                )
+
+            done = chunks("--lines", "60", "src", "web")
+            self.assertEqual(done.returncode, 0, done.stderr)
+            report = json.loads(done.stdout)
+            files = {f["path"]: f for f in report["files"]}
+            self.assertEqual(sorted(files), ["src/a.rs", "web/page.js"])
+            rs = files["src/a.rs"]
+            names = [item["name"] for item in rs["items"]]
+            self.assertEqual(names, ["fn one", "fn two", "fn three", "impl Wrapper"])
+            # An item starts at its doc comment and attributes.
+            lines = rust.splitlines()
+            self.assertEqual(lines[rs["items"][0]["start"] - 1], "/// Doc for one.")
+            # Each 34-line function fills a 60-line chunk alone; the chunks
+            # tile the file with no gap and no item split between two.
+            self.assertEqual(
+                [c["items"] for c in rs["chunks"]],
+                [["fn one"], ["fn two"], ["fn three", "impl Wrapper"]],
+            )
+            self.assertEqual(rs["chunks"][0]["start"], 1)
+            for left, right in zip(rs["chunks"], rs["chunks"][1:]):
+                self.assertEqual(left["end"] + 1, right["start"])
+            self.assertEqual(rs["chunks"][-1]["end"], rs["lines"])
+            self.assertEqual(rs["chunks"][1]["id"], "src/a.rs#2")
+            js = [item["name"] for item in files["web/page.js"]["items"]]
+            self.assertEqual(js, ["const A", "function go"])
+            self.assertEqual(chunks("docs").returncode, 2)
+            self.assertNotEqual(chunks("--lines", "10", "src").returncode, 0)
+            self.assertNotEqual(chunks("../elsewhere").returncode, 0)
+
+
+class TestWithoutFixTests(unittest.TestCase):
+    def without_fix(self, base, fix, env=None, *options):
+        """The report for a repository committed at `base`, then at `fix`."""
+        with tempfile.TemporaryDirectory() as repo:
+
+            def git(*args):
+                return support.git(repo, *args)
+
+            git("init", "-q", "-b", "main")
+            commits = []
+            for files in (base, fix):
+                for path, text in files.items():
+                    Path(repo, path).parent.mkdir(parents=True, exist_ok=True)
+                    Path(repo, path).write_text(text)
+                git("add", ".")
+                git("commit", "-qm", "commit")
+                commits.append(git("rev-parse", "HEAD"))
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(REVIEW / "test-without-fix.py"),
+                    "--base",
+                    commits[0],
+                    "--head",
+                    commits[1],
+                    *options,
+                ],
+                cwd=repo,
+                capture_output=True,
+                text=True,
+                env=dict(env or os.environ, PYTHONDONTWRITEBYTECODE="1"),
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+
+    def test_outcomes_name_their_cause_and_credit_only_a_passing_head(self):
+        # The runner loads a file by path, so a test finds lib.py at the root.
+        unit = (
+            "import sys\nimport unittest\nfrom pathlib import Path\n\n"
+            "sys.path.insert(0, str(Path(__file__).resolve().parents[1]))\n"
+            "{imports}\n\n\nclass T(unittest.TestCase):\n"
+            "    def test(self):\n        {check}\n"
+        )
+        base = {
+            "lib.py": "def half(n):\n    return n / 2\n",
+            "scripts/run-python-tests.py": (
+                ROOT / "scripts/run-python-tests.py"
+            ).read_text(),
+            "scripts/test.sh": 'gate iso unittest_gate --processes "$ROOT/tests/test_isolated.py"\n',
+        }
+        fix = {
+            "lib.py": "def half(n):\n    return n // 2\n",
+            "extra.py": "def twice(n):\n    return 2 * n\n",
+            "tests/test_catches.py": unit.format(
+                imports="import lib", check="self.assertEqual(lib.half(3), 1)"
+            ),
+            "tests/test_always.py": unit.format(
+                imports="import lib", check="self.assertEqual(lib.half(3), 99)"
+            ),
+            "tests/test_needs_api.py": unit.format(
+                imports="import extra", check="self.assertEqual(extra.twice(2), 4)"
+            ),
+            "tests/test_empty.py": "import unittest\n",
+            "tests/test_killed.py": unit.format(
+                imports="import os\nimport signal",
+                check="os.kill(os.getpid(), signal.SIGKILL)",
+            ),
+            "tests/test_isolated.py": unit.format(
+                imports="import multiprocessing",
+                check="self.assertIsNotNone(multiprocessing.parent_process())",
+            ),
+            "tests/test_env.py": unit.format(
+                imports="import os",
+                check="self.assertEqual(sorted(n for n in os.environ if n.startswith("
+                "('MY_', 'DB_', 'LIVEKIT_', 'GH_', 'GITHUB_', 'GOOGLE_'))), ['MY_PLAIN'])",
+            ),
+            # A scratch HOME and CARGO_HOME, with rustup still at the real one.
+            "tests/test_home.py": unit.format(
+                imports="import os",
+                check="self.assertEqual([os.environ['HOME'] != '/nonexistent/home', "
+                "os.path.isdir(os.environ['CARGO_HOME']), os.environ['CARGO_HOME'], "
+                "os.environ['RUSTUP_HOME']], [True, True, "
+                "os.path.join(os.environ['HOME'], '.cargo'), "
+                "'/nonexistent/home/.rustup'])",
+            ),
+        }
+        env = dict(
+            os.environ,
+            MY_API_KEY="k",
+            MY_PLAIN="kept",
+            MY_SERVICE_JSON="{}",
+            MY_ACCOUNT="a",
+            MY_AUTH_HEADER="Bearer x",
+            MY_COOKIE_JAR="c",
+            MY_SESSION="s",
+            MY_PEM="-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----\n",
+            HOME="/nonexistent/home",
+            DB_PASSWORD="p",
+            LIVEKIT_URL="wss://x",
+            GH_HOST="github.com",
+            GITHUB_REPOSITORY="o/r",
+            GOOGLE_APPLICATION_CREDENTIALS="/c.json",
+        )
+        for name in ("CARGO_HOME", "RUSTUP_HOME"):
+            env.pop(name, None)
+        report = self.without_fix(base, fix, env)
+        results = {r["entry"]: r for r in report["results"]}
+        self.assertEqual(
+            {entry: r["outcome"] for entry, r in results.items()},
+            {
+                "tests/test_catches.py": "fails-without-fix",
+                "tests/test_always.py": "fails-at-head",
+                "tests/test_needs_api.py": "cannot-isolate",
+                "tests/test_empty.py": "no-tests-ran",
+                "tests/test_killed.py": "inconclusive",
+                "tests/test_isolated.py": "passes-without-fix",
+                "tests/test_env.py": "passes-without-fix",
+                "tests/test_home.py": "passes-without-fix",
+            },
+        )
+        self.assertEqual(results["tests/test_catches.py"]["at_head"], "passes")
+        self.assertIn("--processes", results["tests/test_isolated.py"]["command"])
+        self.assertNotIn("--processes", results["tests/test_catches.py"]["command"])
+
+    def test_a_python_test_that_needs_what_the_fix_adds_cannot_isolate(self):
+        unit = (
+            "import subprocess\nimport sys\nimport unittest\nfrom pathlib import Path\n\n"
+            "ROOT = Path(__file__).resolve().parents[1]\n"
+            "sys.path.insert(0, str(ROOT))\nimport lib\n\n\n"
+            "class T(unittest.TestCase):\n{body}"
+        )
+        call = "    def test_call(self):\n        self.assertEqual(lib.third(3), 1)\n"
+        script = (
+            "    def test_script(self):\n"
+            "        done = subprocess.run([sys.executable, str(ROOT / 'scripts/tool.py')],"
+            " capture_output=True, text=True)\n"
+            "        self.assertEqual(done.returncode, 0, done.stderr)\n"
+        )
+        catches = "    def test_half(self):\n        self.assertEqual(lib.half(3), 1)\n"
+        report = self.without_fix(
+            {
+                "lib.py": "def half(n):\n    return n / 2\n",
+                "scripts/run-python-tests.py": (
+                    ROOT / "scripts/run-python-tests.py"
+                ).read_text(),
+            },
+            {
+                "lib.py": "def half(n):\n    return n // 2\n\n\n"
+                "def third(n):\n    return n // 3\n",
+                "scripts/tool.py": "print('ok')\n",
+                "tests/test_api.py": unit.format(body=call + script),
+                "tests/test_mixed.py": unit.format(body=call + catches),
+            },
+        )
+        self.assertEqual(
+            {r["entry"]: r["outcome"] for r in report["results"]},
+            {
+                "tests/test_api.py": "cannot-isolate",
+                "tests/test_mixed.py": "fails-without-fix",
+            },
+        )
+
+    @unittest.skipUnless(Path("/proc/self/stat").is_file(), "needs /proc")
+    def test_a_timeout_kills_every_process_the_runner_started(self):
+        hangs = (
+            "import os\nimport subprocess\nimport sys\nimport time\n"
+            "import unittest\n\n\nclass T(unittest.TestCase):\n"
+            "    def test(self):\n"
+            "        child = subprocess.Popen(\n"
+            "            [sys.executable, '-c', 'import time; time.sleep(120)']\n"
+            "        )\n"
+            "        with open(os.environ['WITHOUT_FIX_PIDS'], 'w') as out:\n"
+            "            out.write(str(child.pid))\n"
+            "        time.sleep(120)\n"
+        )
+        with tempfile.TemporaryDirectory() as scratch:
+            pids = Path(scratch, "pids")
+            report = self.without_fix(
+                {
+                    "lib.py": "X = 1\n",
+                    "scripts/run-python-tests.py": (
+                        ROOT / "scripts/run-python-tests.py"
+                    ).read_text(),
+                },
+                {"lib.py": "X = 2\n", "tests/test_hangs.py": hangs},
+                dict(os.environ, WITHOUT_FIX_PIDS=str(pids)),
+                "--timeout",
+                "5",
+            )
+            self.assertEqual([r["outcome"] for r in report["results"]], ["timeout"])
+            grandchild = int(pids.read_text())
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                try:
+                    state = Path("/proc", str(grandchild), "stat").read_text()
+                except OSError:
+                    break
+                if state.rsplit(")", 1)[1].split()[0] == "Z":
+                    break
+                time.sleep(0.1)
+            else:
+                os.kill(grandchild, 9)
+                self.fail("the runner's child outlived the timeout")
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_a_node_failure_is_setup_only_when_the_file_did_not_load(self):
+        check = (
+            'const test = require("node:test");\n'
+            'const { half } = require("../lib.js");\n'
+            'test("half", () => {\n'
+            '  if (half(3) !== 1) throw new Error("Cannot find module for " + half(3));\n'
+            "});\n"
+        )
+        report = self.without_fix(
+            {"lib.js": "exports.half = (n) => n / 2;\n"},
+            {
+                "lib.js": "exports.half = (n) => Math.floor(n / 2);\n",
+                "extra.js": "exports.twice = (n) => 2 * n;\n",
+                "web/half.test.js": check,
+                "web/load.test.js": 'require("../extra.js");\n' + check,
+            },
+        )
+        self.assertEqual(
+            {r["entry"]: r["outcome"] for r in report["results"]},
+            {
+                "web/half.test.js": "fails-without-fix",
+                "web/load.test.js": "cannot-isolate",
+            },
+        )
+
+    def test_a_module_under_a_test_directory_runs_its_cargo_target(self):
+        spec = importlib.util.spec_from_file_location(
+            "test_without_fix", REVIEW / "test-without-fix.py"
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as root:
+            # tests/unit/ holds unit test bodies a src/ module pulls in with
+            # #[path]; it has no main.rs and is no test target of its own.
+            files = {
+                "src/web/peer/observer.rs": "#[cfg(test)]\n"
+                '#[path = "../../../tests/unit/web/peer/observer.rs"]\n'
+                "mod tests;\n",
+                "tests/unit/web/peer/observer.rs": 'include!("observer/ticks.rs");\n',
+                "tests/unit/web/peer/observer/ticks.rs": "",
+                "tests/unit/web/peer/orphan.rs": "",
+                "tests/agent.rs": "",
+                "tests/common/mod.rs": "",
+            }
+            for path, text in files.items():
+                Path(root, path).parent.mkdir(parents=True, exist_ok=True)
+                Path(root, path).write_text(text)
+            entry = module.entry_point
+            self.assertEqual(
+                entry("tests/unit/web/peer/observer.rs", Path(root)),
+                ("cargo --lib", ["cargo", "test", "--locked", "--lib", "--bins"]),
+            )
+            self.assertEqual(
+                module.compiled_in(Path(root).resolve()),
+                {
+                    "tests/unit/web/peer/observer.rs",
+                    "tests/unit/web/peer/observer/ticks.rs",
+                },
+            )
+            self.assertEqual(
+                entry("tests/agent/turns.rs", Path(root))[0], "cargo --test agent"
+            )
+            self.assertEqual(
+                entry("tests/agent.rs", Path(root))[0], "cargo --test agent"
+            )
+            self.assertIsNone(entry("tests/common/mod.rs", Path(root)))
+
+    @unittest.skipUnless(shutil.which("cargo"), "cargo is not installed")
+    def test_a_unit_test_body_runs_with_the_library_it_is_compiled_into(self):
+        manifest = '[package]\nname = "clock"\nversion = "0.1.0"\nedition = "2021"\n'
+        lock = (
+            "# This file is automatically @generated by Cargo.\n"
+            "# It is not intended for manual editing.\n"
+            'version = 4\n\n[[package]]\nname = "clock"\nversion = "0.1.0"\n'
+        )
+        observer = (
+            "pub fn tick(n: u32) -> u32 {{\n    {body}\n}}\n{extra}\n"
+            "#[cfg(test)]\n"
+            '#[path = "../../../tests/unit/web/peer/observer.rs"]\n'
+            "mod tests;\n"
+        )
+        test = "use super::*;\n\n#[test]\nfn ticks() {{\n    {check}\n}}\n"
+        base = {
+            "Cargo.toml": manifest,
+            "Cargo.lock": lock,
+            "src/lib.rs": "pub mod web;\n",
+            "src/web.rs": "pub mod peer;\n",
+            "src/web/peer.rs": "pub mod observer;\n",
+            "src/web/peer/observer.rs": observer.format(body="n", extra=""),
+            "tests/unit/web/peer/observer.rs": test.format(
+                check="assert_eq!(tick(0), 0);"
+            ),
+        }
+        fixed = observer.format(
+            body="n + 1",
+            extra="pub fn tick_at(n: u32) -> u32 {\n    n + 2\n}\n",
+        )
+        # The workflow's RUSTFLAGS name a linker only its Rust lane installs;
+        # this crate links with the default one wherever the gate runs.
+        env = {k: v for k, v in os.environ.items() if k != "RUSTFLAGS"}
+        # A new body the fix also wires in: without the fix nothing compiles it.
+        caught = self.without_fix(
+            base,
+            {
+                "src/web/peer/observer.rs": fixed,
+                "src/web/peer.rs": "pub mod observer;\npub mod fresh;\n",
+                "src/web/peer/fresh.rs": '#[cfg(test)]\n#[path = "../../../tests/unit/web/peer/fresh.rs"]\nmod tests;\n',
+                "tests/unit/web/peer/fresh.rs": "#[test]\nfn fresh() {}\n",
+                "tests/unit/web/peer/observer.rs": test.format(
+                    check="assert_eq!(tick(1), 2);"
+                ),
+            },
+            env,
+        )
+        self.assertEqual(
+            {r["entry"]: r["outcome"] for r in caught["results"]},
+            {
+                "cargo --lib": "fails-without-fix",
+                "tests/unit/web/peer/fresh.rs": "cannot-isolate",
+            },
+        )
+        self.assertEqual(caught["unrunnable"], [])
+        self.assertEqual(caught["results"][0]["at_head"], "passes")
+
+    def test_a_body_that_needs_what_the_fix_adds_cannot_isolate(self):
+        # What cargo prints for a body that calls what the fix adds: it does
+        # not compile without the fix. Canned, so the gate builds no crate
+        # for it; the round trip above is the real cargo run.
+        spec = importlib.util.spec_from_file_location(
+            "test_without_fix", REVIEW / "test-without-fix.py"
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        output = (
+            "   Compiling clock v0.1.0 (/tmp/clock)\n"
+            "error[E0425]: cannot find function `tick_at` in this scope\n"
+            " --> src/web/peer/../../../tests/unit/web/peer/observer.rs:5:16\n"
+            "  |\n"
+            "5 |     assert_eq!(tick_at(1), 3);\n"
+            "  |                ^^^^^^^ not found in this scope\n\n"
+            "error: could not compile `clock` (lib test) due to 1 previous error\n"
+        )
+        command = [
+            sys.executable,
+            "-c",
+            "import sys; sys.stderr.write(sys.argv[1]); sys.exit(101)",
+            output,
+        ]
+        with tempfile.TemporaryDirectory() as tree:
+            outcome, printed = module.run(command, tree, 30, dict(os.environ))
+        self.assertEqual((outcome, printed), ("cannot-isolate", output))
+
+    def test_a_timeout_returns_when_a_child_escapes_the_group(self):
+        # A child in a session of its own is out of reach of the group kill,
+        # and it inherits the runner's output.
+        spec = importlib.util.spec_from_file_location(
+            "test_without_fix", REVIEW / "test-without-fix.py"
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as tree:
+            pid = Path(tree, "pid")
+            script = (
+                "import subprocess, sys, time\n"
+                "child = subprocess.Popen([sys.executable, '-c',"
+                " 'import time; time.sleep(20)'], start_new_session=True)\n"
+                "open(sys.argv[1], 'w').write(str(child.pid))\n"
+                "time.sleep(20)\n"
+            )
+            started = time.monotonic()
+            try:
+                outcome, _ = module.run(
+                    [sys.executable, "-c", script, str(pid)],
+                    tree,
+                    1,
+                    dict(os.environ),
+                )
+            finally:
+                if pid.exists():
+                    with contextlib.suppress(ProcessLookupError):
+                        os.kill(int(pid.read_text()), signal.SIGKILL)
+        self.assertEqual(outcome, "timeout")
+        self.assertLess(time.monotonic() - started, 10)
+
+    def test_cargo_home_reuses_the_caches_without_the_credentials(self):
+        spec = importlib.util.spec_from_file_location(
+            "test_without_fix", REVIEW / "test-without-fix.py"
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as scratch:
+            real = Path(scratch, "real-cargo")
+            (real / "registry" / "cache").mkdir(parents=True)
+            (real / "git" / "db").mkdir(parents=True)
+            (real / "bin").mkdir()
+            (real / ".package-cache").write_text("")
+            (real / "credentials.toml").write_text('[registry]\ntoken = "t"\n')
+            (real / "credentials").write_text('[registry]\ntoken = "t"\n')
+            (real / "config.toml").write_text(
+                '[registries.x]\nindex = "https://x"\ntoken = "t"\n'
+            )
+            (real / "config").write_text("[net]\noffline = true\n")
+            home = Path(scratch, "home")
+            home.mkdir()
+            env = module.test_env(
+                {"HOME": scratch, "CARGO_HOME": str(real), "PATH": "/bin"}, home
+            )
+            cargo = Path(env["CARGO_HOME"])
+            self.assertIn(home, cargo.parents)
+            self.assertEqual(
+                sorted(p.name for p in cargo.iterdir()),
+                [".package-cache", "bin", "config", "git", "registry"],
+            )
+            self.assertEqual((cargo / "registry").resolve(), real / "registry")
+            self.assertEqual((cargo / "config").read_text(), "[net]\noffline = true\n")
+
+    def test_git_config_overrides_do_not_reach_the_tests(self):
+        # Each of these leads git back to the developer's config or helpers.
+        spec = importlib.util.spec_from_file_location(
+            "test_without_fix", REVIEW / "test-without-fix.py"
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        overrides = {
+            "GIT_CONFIG_GLOBAL": "/real/.gitconfig",
+            "GIT_CONFIG_SYSTEM": "/real/system",
+            "GIT_CONFIG": "/real/config",
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": "credential.helper",
+            "GIT_CONFIG_VALUE_0": "store",
+            "GIT_CONFIG_PARAMETERS": "'credential.helper'='store'",
+            "GIT_CONFIG_NOSYSTEM": "0",
+            "GIT_ASKPASS": "/real/askpass",
+            "SSH_ASKPASS": "/real/askpass",
+            "GIT_SSH": "/real/ssh",
+            "GIT_SSH_COMMAND": "ssh -i /real/key",
+            "GCM_INTERACTIVE": "never",
+        }
+        with tempfile.TemporaryDirectory() as scratch:
+            home = Path(scratch, "home")
+            home.mkdir()
+            env = module.test_env(
+                {"HOME": scratch, "PATH": "/bin", "GIT_EDITOR": "true", **overrides},
+                home,
+            )
+            left = sorted(set(overrides) & set(env) - {"GIT_CONFIG_NOSYSTEM"})
+            self.assertEqual(left, [])
+            self.assertEqual(env["GIT_CONFIG_NOSYSTEM"], "1")
+            self.assertEqual(env["GIT_EDITOR"], "true")
+
+    def test_a_relative_cargo_home_links_to_the_real_caches(self):
+        # The tests run in another directory, so a relative CARGO_HOME is
+        # resolved against the caller's.
+        spec = importlib.util.spec_from_file_location(
+            "test_without_fix", REVIEW / "test-without-fix.py"
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as scratch:
+            real = Path(scratch, "real-cargo")
+            (real / "registry").mkdir(parents=True)
+            home = Path(scratch, "home")
+            home.mkdir()
+            cwd = os.getcwd()
+            os.chdir(scratch)
+            try:
+                env = module.test_env(
+                    {
+                        "HOME": scratch,
+                        "PATH": "/bin",
+                        "CARGO_HOME": "real-cargo",
+                        "RUSTUP_HOME": "rustup",
+                    },
+                    home,
+                )
+            finally:
+                os.chdir(cwd)
+            link = Path(env["CARGO_HOME"], "registry")
+            self.assertTrue(link.is_dir())
+            self.assertEqual(link.resolve(), real.resolve() / "registry")
+            rustup = Path(env["RUSTUP_HOME"])
+            self.assertTrue(rustup.is_absolute())
+            self.assertEqual(rustup.resolve(), Path(scratch).resolve() / "rustup")
+
+    def test_xdg_directories_follow_the_scratch_home(self):
+        # gh and git read their config through XDG_CONFIG_HOME when it is set.
+        spec = importlib.util.spec_from_file_location(
+            "test_without_fix", REVIEW / "test-without-fix.py"
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as scratch:
+            home = Path(scratch, "home")
+            home.mkdir()
+            names = ("CONFIG", "DATA", "STATE", "CACHE")
+            real = {f"XDG_{name}_HOME": f"{scratch}/{name}" for name in names}
+            env = module.test_env({"HOME": scratch, "PATH": "/bin", **real}, home)
+            for key in real:
+                self.assertIn(home, Path(env[key]).parents, key)
+            self.assertEqual(env["PATH"], "/bin")
+
+    def test_a_runner_the_run_removed_cannot_isolate(self):
+        # The change adds the Python runner, so without the fix it is gone.
+        spec = importlib.util.spec_from_file_location(
+            "test_without_fix", REVIEW / "test-without-fix.py"
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as tree:
+            command = [sys.executable, str(Path(tree, "scripts/run-python-tests.py"))]
+            gone = {"scripts/run-python-tests.py"}
+            outcome, _ = module.run(command, tree, 30, dict(os.environ), gone)
+            self.assertEqual(outcome, "cannot-isolate")
+            outcome, _ = module.run(command, tree, 30, dict(os.environ))
+            self.assertEqual(outcome, "inconclusive")
+
+    def test_an_unexpected_success_beside_missing_api_is_a_failure(self):
+        # What scripts/run-python-tests.py prints when one test needs a file
+        # the run put back and another, marked expectedFailure, passes.
+        spec = importlib.util.spec_from_file_location(
+            "test_without_fix", REVIEW / "test-without-fix.py"
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        output = (
+            "\n" + "=" * 70 + "\nFAIL: tests.test_a.T.test_new\n" + "-" * 70 + "\n"
+            "Traceback (most recent call last):\n"
+            "AttributeError: module 'extra' has no attribute 'twice'\n"
+            "\n" + "=" * 70 + "\nUNEXPECTED SUCCESS: tests.test_a.T.test_old\n"
+            "Ran 2 tests in 0.010s across 1 jobs\n"
+            "FAILED (failures=1, unexpected successes=1)\n"
+        )
+        command = [
+            sys.executable,
+            "-c",
+            "import sys; sys.stderr.write(sys.argv[1]); sys.exit(1)",
+            output,
+        ]
+        with tempfile.TemporaryDirectory() as tree:
+            outcome, _ = module.run(
+                command, tree, 30, dict(os.environ), gone=["extra.py"]
+            )
+        self.assertEqual(outcome, "fails-without-fix")
+
+    def test_each_added_test_runs_against_the_unfixed_code(self):
+        with tempfile.TemporaryDirectory() as repo:
+
+            def git(*args):
+                return support.git(repo, *args)
+
+            def write(path, text):
+                Path(repo, path).parent.mkdir(parents=True, exist_ok=True)
+                Path(repo, path).write_text(text)
+
+            git("init", "-q", "-b", "main")
+            write("lib.py", "def half(n):\n    return n / 2\n")
+            write("notes.py", "NOTE = 'kept for the base'\n" * 3)
+            write(
+                "scripts/run-python-tests.py",
+                (ROOT / "scripts/run-python-tests.py").read_text(),
+            )
+            git("add", ".")
+            git("commit", "-qm", "Start")
+            base = git("rev-parse", "HEAD")
+            # The fix: integer halving, plus a helper only the fix adds.
+            write("lib.py", "def half(n):\n    return n // 2\n")
+            write("extra.py", "def twice(n):\n    return 2 * n\n")
+            # The runner loads a file by path, so a test finds lib.py at the root.
+            test = (
+                "import sys\nimport unittest\nfrom pathlib import Path\n\n"
+                "sys.path.insert(0, str(Path(__file__).resolve().parents[1]))\n"
+                "import {mod}\n\n\nclass T(unittest.TestCase):\n"
+                "    def test(self):\n        {check}\n"
+            )
+            write(
+                "tests/test_catches.py",
+                test.format(mod="lib", check="self.assertEqual(lib.half(3), 1)"),
+            )
+            write(
+                "tests/test_blind.py",
+                test.format(mod="lib", check="self.assertEqual(lib.half(4), 2)"),
+            )
+            write(
+                "tests/test_needs_api.py",
+                test.format(mod="extra", check="self.assertEqual(extra.twice(2), 4)"),
+            )
+            write(
+                "tests/test_skips.py",
+                "import unittest\n\n\nclass T(unittest.TestCase):\n"
+                "    @unittest.skip('later')\n    def test(self):\n        pass\n",
+            )
+            write("tests/data.txt", "fixture\n")
+            # A helper moved into tests/: its old path is a fix to restore.
+            git("mv", "notes.py", "tests/notes.py")
+            git("add", ".")
+            git("commit", "-qm", "Fix halving")
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(REVIEW / "test-without-fix.py"),
+                    "--base",
+                    base,
+                    "--head",
+                    "HEAD",
+                ],
+                cwd=repo,
+                capture_output=True,
+                text=True,
+                env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"),
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            report = json.loads(result.stdout)
+            self.assertEqual(
+                {r["entry"]: r["outcome"] for r in report["results"]},
+                {
+                    "tests/test_catches.py": "fails-without-fix",
+                    "tests/test_blind.py": "passes-without-fix",
+                    "tests/test_needs_api.py": "cannot-isolate",
+                    "tests/test_skips.py": "no-tests-ran",
+                },
+            )
+            self.assertEqual(
+                sorted(report["restored"]), ["extra.py", "lib.py", "notes.py"]
+            )
+            self.assertEqual(report["unrunnable"], ["tests/data.txt", "tests/notes.py"])
+            # The scratch worktree is gone and the checkout is untouched.
+            self.assertEqual(git("worktree", "list").count("\n"), 0)
+            self.assertIn("//", Path(repo, "lib.py").read_text())
+
+
 @unittest.skipUnless(shutil.which("jq"), "jq is not installed")
 class ReviewBundleTests(unittest.TestCase):
     def bundle(
@@ -2302,6 +3474,10 @@ class ReviewBundleTests(unittest.TestCase):
         self.assertEqual(written["head/web/a.js"], "at head\n")
         self.assertEqual(written["head/web/a b.txt"], "spaced\n")
         self.assertEqual(manifest["not_at_head"], ["web/gone.js", "web/old.js"])
+        statuses = {entry["path"]: entry["status"] for entry in manifest["files"]}
+        self.assertEqual(
+            (statuses["web/gone.js"], statuses["web/old.js"]), ("added", "removed")
+        )
         self.assertNotIn("not read", result.stderr)
         self.assertEqual(len(written["threads.tsv"].splitlines()), 2)
         # The sweep's resolve and refine steps address a thread by id and url.
@@ -2369,6 +3545,38 @@ class ReviewBundleTests(unittest.TestCase):
                                 path,
                             )
 
+    def test_a_symbol_route_matches_whole_identifiers_of_the_file_language(self):
+        # In JavaScript `$` is an identifier character, so `$NAME` is not NAME;
+        # in Rust `$name` is a macro metavariable and still names `name`.
+        diff = "".join(
+            f"diff --git a/{p} b/{p}\n--- a/{p}\n+++ b/{p}\n@@ -1,0 +1,1 @@\n+{t}\n"
+            for p, t in (
+                ("web/a.js", "const $MEDIA_ERR_SRC_NOT_SUPPORTED = 4;"),
+                ("web/b.js", "if (e.code === MEDIA_ERR_SRC_NOT_SUPPORTED) {}"),
+                ("src/m.rs", "($MEDIA_ERR_SRC_NOT_SUPPORTED:expr) => {}"),
+            )
+        )
+        with tempfile.TemporaryDirectory() as scratch:
+            scratch = Path(scratch)
+            (scratch / "files.json").write_text(
+                json.dumps([{"path": p} for p in ("web/a.js", "web/b.js", "src/m.rs")])
+            )
+            (scratch / "pr.diff").write_text(diff)
+            (scratch / "paths").write_text(
+                "symbol:MEDIA_ERR_SRC_NOT_SUPPORTED browser.md\n"
+            )
+            result = subprocess.run(
+                [sys.executable, str(REVIEW / "route-rules.py")]
+                + [str(scratch / n) for n in ("files.json", "pr.diff", "paths")],
+                capture_output=True,
+                text=True,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            {f["path"]: f["rules"] for f in json.loads(result.stdout)},
+            {"web/a.js": [], "web/b.js": ["browser.md"], "src/m.rs": ["browser.md"]},
+        )
+
     def test_an_earlier_head_gives_the_new_work_only_when_it_is_an_ancestor(self):
         result, written = self.bundle("--since", "c0ffee1")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -2432,13 +3640,7 @@ class ReviewBundleTests(unittest.TestCase):
         """A branch at old on main0; main1 adds a file, main2 changes its line."""
 
         def git(*args):
-            return subprocess.run(
-                ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
-                cwd=repo,
-                check=True,
-                capture_output=True,
-                text=True,
-            ).stdout.strip()
+            return support.git(repo, *args)
 
         def commit(text, subject, change_id=None, path="a.js", body="Why it changes."):
             Path(repo, path).write_text(text)
@@ -2477,6 +3679,37 @@ class ReviewBundleTests(unittest.TestCase):
                     self.assertIn("+four", written["since.txt"])
                     self.assertIn("since.range-diff.txt", written)
 
+    def test_a_base_that_moved_on_the_pr_gets_a_full_review(self):
+        # The base rewinds past a commit the old head was built on, and the
+        # contributor folds that commit into the PR with the same tree. Today's
+        # base gives both heads one merge base, so the tree diff is empty
+        # although the folded lines were never reviewed.
+        with tempfile.TemporaryDirectory() as repo:
+            git, commit, at = self.history(repo)
+            git("checkout", "-qb", "dropped", at["main0"])
+            commit("one\ntwo\nthree\n", "Add a file", path="c.js")
+            old = commit("one\nTWO\nthree\n", "Change two", "a")
+            git("checkout", "-qb", "new", at["main0"])
+            git("checkout", "-q", old, "--", ".")
+            head = commit("one\nTWO\nthree\n", "Change two", "b")
+            for compare in ("diverged", "ahead 0"):
+                with self.subTest(compare=compare):
+                    result, written = self.rewritten_bundle(
+                        repo,
+                        old,
+                        head,
+                        at["main0"],
+                        compare=compare,
+                        env={"FAKE_BASE_MOVES": "1"},
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    since = json.loads(result.stdout)["since"]
+                    self.assertEqual(since["status"], "base-moved")
+                    self.assertIn("whole diff is reviewed", since["why"])
+                    self.assertNotIn("since.diff", written)
+            result, _ = self.rewritten_bundle(repo, old, head, at["main0"])
+            self.assertEqual(json.loads(result.stdout)["since"]["status"], "rewritten")
+
     def test_a_conflict_free_rebase_shows_every_commit_unchanged(self):
         with tempfile.TemporaryDirectory() as repo:
             git, commit, at = self.history(repo)
@@ -2489,10 +3722,685 @@ class ReviewBundleTests(unittest.TestCase):
             self.assertEqual(since["status"], "rebased")
             self.assertEqual(since["old_base"], at["main0"])
             self.assertEqual(since["new_base"], at["main1"])
+            self.assertTrue(since["unchanged"])
+            self.assertEqual(since["base_touch"], ["b.js"])
             lines = written["since.range-diff.txt"].splitlines()
             self.assertEqual(len(lines), 1, lines)
             self.assertIn(" = ", lines[0])
             self.assertNotIn("since.diff", written)
+
+    def test_a_test_directory_belongs_to_the_tool_that_builds_it(self):
+        # tools/check-structure declares tests/check-structure/end_to_end.rs
+        # as its own test; the root crate never compiles it.
+        with tempfile.TemporaryDirectory() as repo:
+
+            def git(*args):
+                return support.git(repo, *args)
+
+            def commit(files):
+                for path, text in files.items():
+                    Path(repo, path).parent.mkdir(parents=True, exist_ok=True)
+                    Path(repo, path).write_text(text)
+                git("add", ".")
+                git("commit", "-qm", "commit")
+                return git("rev-parse", "HEAD")
+
+            git("init", "-q", "-b", "main")
+            main0 = commit(
+                {
+                    "tools/check-structure/Cargo.toml": "start\n",
+                    "tools/check-structure/src/lib.rs": "start\n",
+                    "tests/check-structure/end_to_end.rs": "start\n",
+                    "src/main.rs": "start\n",
+                }
+            )
+            pr = {"tests/check-structure/end_to_end.rs": "changed\n"}
+            git("checkout", "-qb", "old")
+            old = commit(pr)
+            git("checkout", "-q", "main")
+            main1 = commit(
+                {
+                    "tools/check-structure/src/lib.rs": "moved\n",
+                    "src/main.rs": "moved\n",
+                }
+            )
+            git("checkout", "-qb", "new")
+            new = commit(pr)
+            result, _ = self.rewritten_bundle(repo, old, new, main1)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            since = json.loads(result.stdout)["since"]
+            self.assertEqual(since["old_base"], main0)
+            self.assertEqual(since["base_touch"], ["tools/check-structure/src/lib.rs"])
+
+    def test_a_base_change_anywhere_in_the_prs_code_tree_blocks_reuse(self):
+        with tempfile.TemporaryDirectory() as repo:
+
+            def git(*args):
+                return support.git(repo, *args)
+
+            def commit(files):
+                for path, text in files.items():
+                    Path(repo, path).parent.mkdir(parents=True, exist_ok=True)
+                    Path(repo, path).write_text(text)
+                git("add", ".")
+                git("commit", "-qm", "commit")
+                return git("rev-parse", "HEAD")
+
+            paths = [
+                "Cargo.lock",
+                "src/token.rs",
+                "src/web/token.rs",
+                "tests/web/token.rs",
+                "web/page.js",
+                "tools/x/src/lib.rs",
+                "tools/x/Cargo.toml",
+                "tools/y/src/lib.rs",
+                "README.md",
+            ]
+            git("init", "-q", "-b", "main")
+            main0 = commit({path: "start\n" for path in paths})
+            pr = {"src/token.rs": "changed\n", "tools/x/src/lib.rs": "changed\n"}
+            git("checkout", "-qb", "old")
+            old = commit(pr)
+            git("checkout", "-q", "main")
+            # A caller in another directory of src/, its test, and the rest.
+            main1 = commit({path: "moved\n" for path in paths if path not in pr})
+            git("checkout", "-qb", "new")
+            new = commit(pr)
+            result, _ = self.rewritten_bundle(repo, old, new, main1)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            since = json.loads(result.stdout)["since"]
+            self.assertEqual(since["old_base"], main0)
+            self.assertTrue(since["unchanged"])
+            self.assertEqual(
+                sorted(since["base_touch"]),
+                [
+                    "Cargo.lock",
+                    "src/web/token.rs",
+                    "tests/web/token.rs",
+                    "tools/x/Cargo.toml",
+                ],
+            )
+
+    def test_a_base_change_to_the_other_side_of_the_wire_blocks_reuse(self):
+        # web/lib.js and the TOPIC_ constants in src/ are one wire, so a base
+        # change to either side can make an unchanged patch disagree.
+        with tempfile.TemporaryDirectory() as repo:
+
+            def git(*args):
+                return support.git(repo, *args)
+
+            def commit(files):
+                for path, text in files.items():
+                    Path(repo, path).parent.mkdir(parents=True, exist_ok=True)
+                    Path(repo, path).write_text(text)
+                git("add", ".")
+                git("commit", "-qm", "commit")
+                return git("rev-parse", "HEAD")
+
+            paths = ["src/protocol.rs", "src/runtime.rs", "src/other.rs"]
+            git("init", "-q", "-b", "main")
+            main0 = commit({path: "start\n" for path in [*paths, "web/lib.js"]})
+            pr = {"web/lib.js": "changed\n"}
+            git("checkout", "-qb", "old")
+            old = commit(pr)
+            git("checkout", "-q", "main")
+            main1 = commit({path: "moved\n" for path in paths})
+            git("checkout", "-qb", "new")
+            new = commit(pr)
+            result, _ = self.rewritten_bundle(repo, old, new, main1)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            since = json.loads(result.stdout)["since"]
+            self.assertEqual(since["old_base"], main0)
+            self.assertTrue(since["unchanged"])
+            self.assertEqual(
+                sorted(since["base_touch"]), ["src/protocol.rs", "src/runtime.rs"]
+            )
+
+    def test_every_routine_hygiene_text_is_one_hygiene_sh_posts(self):
+        # clean-rebase.py keeps its own copy of the requests; one hygiene.sh
+        # reworded would turn the routine post into new discussion.
+        spec = importlib.util.spec_from_file_location(
+            "clean_rebase", SKILLS / "codetrial-triage" / "clean-rebase.py"
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        posted = (
+            (SKILLS / "codetrial-triage" / "hygiene.sh")
+            .read_text()
+            .replace("'\\''", "'")
+            .replace('\\"', '"')
+        )
+        for text in module.HYGIENE:
+            with self.subTest(text=text):
+                self.assertIn('"' + text + '"', posted)
+
+    def test_rebase_skip_needs_current_evidence_and_complete_discussion(self):
+        import sqlite3
+
+        with (
+            tempfile.TemporaryDirectory() as repo,
+            tempfile.TemporaryDirectory() as out,
+        ):
+            git, commit, at = self.history(repo)
+            git("checkout", "-qb", "unrelated", at["main0"])
+            kit_dir = Path(repo, ".claude/skills/codetrial-review")
+            kit_dir.mkdir(parents=True)
+            base = commit(
+                "base change",
+                "unrelated helper",
+                path=".claude/skills/codetrial-review/helper.py",
+            )
+            git("checkout", "-qb", "new", base)
+            head = commit("one\nTWO\nthree\n", "Change two", "b")
+            result, _ = self.rewritten_bundle(repo, at["old"][:9], head, base, out=out)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            bundle = Path(out)
+            manifest = json.loads((bundle / "manifest.json").read_text())
+            self.assertEqual(
+                (manifest["since"]["unchanged"], manifest["since"]["base_touch"]),
+                (True, []),
+            )
+            manifest.update(files_complete=True)
+            (bundle / "manifest.json").write_text(json.dumps(manifest))
+            db_path = bundle / "review.db"
+            report = dict(
+                pr=5,
+                kit_base_fingerprint=manifest["kit_base_fingerprint"],
+                kit_worktree_fingerprint=manifest.get("kit_worktree_fingerprint"),
+                models={"orchestrator": "model-a"},
+                lenses=["scope", "contracts", "trust", "failure"]
+                + ["latency", "tests", "register", "ui"],
+            )
+            now = datetime.now(timezone.utc).replace(microsecond=0)
+            reviewed = (now - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            report["discussion_read_at"] = (now - timedelta(days=2)).strftime(
+                "%Y-%m-%dT%H:%M:%SZ"
+            )
+            later = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+            api = {
+                "data": {
+                    "viewer": {"login": "maint"},
+                    "repository": {
+                        "pullRequest": {
+                            "headRefOid": head,
+                            "baseRefOid": base,
+                            "updatedAt": manifest["updatedAt"],
+                            "lastEditedAt": None,
+                            "closingIssuesReferences": {"totalCount": 0, "nodes": []},
+                            "timelineItems": {"filteredCount": 0, "nodes": []},
+                            "reviews": {"totalCount": 0, "nodes": []},
+                            "comments": {"totalCount": 0, "nodes": []},
+                        }
+                    },
+                }
+            }
+            rest = dict(
+                head=dict(sha=head),
+                base=dict(sha=base),
+                updated_at=manifest["updatedAt"],
+                review_comments=0,
+            )
+            (bundle / "comments.json").write_text("[]")
+            (bundle / "talk.json").write_text('{"reviews":[],"comments":[]}')
+
+            def decide():
+                proc = run_fake(
+                    REVIEW_PICK,
+                    ["--unchanged", out, "model-a"],
+                    '#!/bin/sh\nif [ "$2" = graphql ]; then printf %s "$4" > "$QUERY"; '
+                    'cat "$GRAPH"; else cat "$REST"; fi\n',
+                    {"GRAPH": json.dumps(api), "REST": json.dumps(rest)},
+                    cwd=repo,
+                    env={"CODETRIAL_MEMORY": str(db_path), "QUERY": str(bundle / "q")},
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.last_decision = json.loads(proc.stdout)
+                return self.last_decision["skip"]
+
+            self.assertFalse(decide())
+            old_bundle = bundle / "old-review"
+            old_bundle.mkdir()
+            (old_bundle / "manifest.json").write_text(
+                json.dumps(
+                    dict(
+                        manifest,
+                        head=at["old"],
+                        base=at["main0"],
+                        discussion_read_at=report["discussion_read_at"],
+                    )
+                )
+            )
+            (old_bundle / "pr.diff").write_text(git("diff", at["main0"], at["old"]))
+            (old_bundle / "report.json").write_text(
+                json.dumps(
+                    dict(
+                        schema_version=1,
+                        head=at["old"],
+                        outcome="complete",
+                        models={"orchestrator": "model-a"},
+                        lenses=report["lenses"],
+                        findings=[],
+                    )
+                )
+            )
+            lifecycle = [sys.executable, str(REVIEW / "review-lifecycle.py")]
+            for args in (
+                ["begin"],
+                [
+                    "finish",
+                    "--report",
+                    str(old_bundle / "report.json"),
+                    "--db",
+                    str(db_path),
+                ],
+            ):
+                proc = subprocess.run(
+                    [*lifecycle, *args, "--bundle", str(old_bundle)],
+                    cwd=repo,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertTrue(decide(), self.last_decision)
+            with sqlite3.connect(db_path) as db:
+                run_id, raw = db.execute(
+                    "SELECT run_id,report FROM local_review_runs"
+                ).fetchone()
+                payload = json.loads(raw)
+                self.assertEqual(payload["report"]["pr"], 5)
+                self.assertEqual(
+                    payload["report"]["discussion_read_at"],
+                    report["discussion_read_at"],
+                )
+
+                def record(data, at=reviewed):
+                    db.execute(
+                        "UPDATE local_review_runs SET created=?,report=?",
+                        (at, json.dumps(dict(payload, report=data))),
+                    )
+                    db.commit()
+
+                record(report)
+                self.assertTrue(decide(), self.last_decision)
+                for data in (
+                    dict(report, pr=7),
+                    dict(report, kit_base_fingerprint="b" * 16),
+                    dict(report, models={"orchestrator": "other"}),
+                    {"pr": 5},
+                    # A review that ran fewer lenses than the sweep plan
+                    # selects for this diff does not stand in for a full one.
+                    dict(report, lenses=["scope"]),
+                    {k: v for k, v in report.items() if k != "lenses"},
+                ):
+                    record(data)
+                    self.assertFalse(decide())
+                record(
+                    report, (now - timedelta(days=91)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                )
+                self.assertFalse(decide())
+                record(report)
+                db.execute(
+                    "INSERT INTO local_review_cases(run_id,verdict) VALUES(?,'confirmed')",
+                    (run_id,),
+                )
+                db.commit()
+                self.assertFalse(decide())
+                db.execute("DELETE FROM local_review_cases")
+                # A related pre-existing defect is not this PR's: the report
+                # keeps it out of the findings, so it does not veto the run.
+                db.execute(
+                    "INSERT INTO local_review_cases(run_id,case_key,verdict) "
+                    "VALUES(?,'r','confirmed')",
+                    (run_id,),
+                )
+                related = [{"case_key": "r", "related": True}]
+                db.execute(
+                    "UPDATE local_review_runs SET report=?",
+                    (json.dumps(dict(payload, report=report, cases=related)),),
+                )
+                db.commit()
+                self.assertTrue(decide(), self.last_decision)
+                record(report)
+                self.assertFalse(decide())
+                db.execute("DELETE FROM local_review_cases")
+                db.commit()
+                # The newest review of the head decides: a later one that
+                # confirmed a defect, under any model, outweighs the clean one.
+                (old_head,) = db.execute(
+                    "SELECT head FROM local_review_runs"
+                ).fetchone()
+                newer = (now - timedelta(hours=12)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                # A confirmed run recorded in the same second as the clean one
+                # also vetoes it: a tie resolves toward review.
+                for outcome, newer in (
+                    ("complete", newer),
+                    ("incomplete", newer),
+                    ("complete", reviewed),
+                ):
+                    with self.subTest(newer_confirmed=outcome, created=newer):
+                        db.execute(
+                            "INSERT INTO local_review_runs(run_id,skill,head,outcome,"
+                            "created,report) VALUES('newer','codetrial-review',?,?,?,?)",
+                            (
+                                old_head,
+                                outcome,
+                                newer,
+                                json.dumps(
+                                    dict(
+                                        payload,
+                                        report=dict(
+                                            report, models={"orchestrator": "other"}
+                                        ),
+                                    )
+                                ),
+                            ),
+                        )
+                        db.execute(
+                            "INSERT INTO local_review_cases(run_id,verdict) "
+                            "VALUES('newer','confirmed')"
+                        )
+                        db.commit()
+                        try:
+                            self.assertFalse(decide(), self.last_decision)
+                        finally:
+                            db.execute("DELETE FROM local_review_cases")
+                            db.execute(
+                                "DELETE FROM local_review_runs WHERE run_id='newer'"
+                            )
+                            db.commit()
+                self.assertTrue(decide(), self.last_decision)
+                api["data"]["repository"]["pullRequest"]["reviews"]["totalCount"] = 1
+                self.assertFalse(decide())
+                api["data"]["repository"]["pullRequest"]["reviews"]["totalCount"] = 0
+                rest["review_comments"] = 1
+                (bundle / "comments.json").write_text(
+                    json.dumps(
+                        [dict(author="maint", body="incomplete", created_at=later)]
+                    )
+                )
+                self.assertFalse(decide())
+                during = (now - timedelta(hours=36)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                (bundle / "comments.json").write_text(
+                    json.dumps(
+                        [
+                            dict(
+                                author="contributor",
+                                body="During review",
+                                created_at=during,
+                            )
+                        ]
+                    )
+                )
+                self.assertFalse(decide())
+                script_text = (
+                    (REVIEW_PICK.parent / "hygiene.sh")
+                    .read_text()
+                    .replace("'\\''", "'")
+                    .replace('\\"', '"')
+                )
+                templates = [
+                    line.split('"', 1)[1].rsplit('"', 1)[0]
+                    for line in script_text.splitlines()
+                    if line.strip().startswith(
+                        (
+                            '"This pull request is opened',
+                            '"Do not merge',
+                            '"Improve git commit',
+                            '"Remove AI agent',
+                            '"Rebase the current branch',
+                            '"CI fails on',
+                        )
+                    )
+                ]
+                templates += [
+                    line.split('text: "', 1)[1].split('"', 1)[0]
+                    for line in script_text.splitlines()
+                    if 'text: "Add screenshots' in line
+                ]
+                self.assertEqual(len(templates), 7)
+                templates += [
+                    (REVIEW_PICK.parent / (name + ".md")).read_text().strip()
+                    for name in ("refine", "rebase")
+                ]
+                refine = templates[7]
+                templates += ["Thank @contributor for contributing!\n"]
+                # Only a body made wholly of routine texts is exempt: the
+                # hygiene review joins its requests, and the refine reminder
+                # lists the open threads and the head it checked.
+                routine = templates + [
+                    "\n\n".join(templates[:3]),
+                    refine
+                    + "\n\nNot addressed at the current head:\n"
+                    + "- https://github.com/o/r/pull/5#discussion_r1 (`src/a.rs`)\n"
+                    + "\nAddressed at the current head; reply with what changed "
+                    + "and resolve:\n"
+                    + "- https://github.com/o/r/pull/5#discussion_r2 (`web/b.js`)\n"
+                    + "\nChecked at "
+                    + "a" * 40
+                    + ".\n",
+                ]
+                for body, skip in [(b, True) for b in routine] + [
+                    (b + "\nPlease investigate the failure", False) for b in routine
+                ]:
+                    with self.subTest(body=body):
+                        (bundle / "comments.json").write_text(
+                            json.dumps(
+                                [
+                                    dict(
+                                        author="maint",
+                                        body=body,
+                                        created_at=later,
+                                    )
+                                ]
+                            )
+                        )
+                        self.assertEqual(decide(), skip, self.last_decision)
+                (bundle / "comments.json").write_text(
+                    json.dumps(
+                        [
+                            dict(
+                                author="contributor",
+                                body=templates[0],
+                                created_at=later,
+                            )
+                        ]
+                    )
+                )
+                self.assertFalse(decide())
+                rest["review_comments"] = 0
+                (bundle / "comments.json").write_text("[]")
+                self.assertTrue(decide(), self.last_decision)
+                graph = api["data"]["repository"]["pullRequest"]
+                earlier = (now - timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                # An edit after the cutoff is new discussion, however old the
+                # comment, the review or the inline comment it changed.
+                (bundle / "talk.json").write_text(
+                    json.dumps(
+                        {
+                            "reviews": [
+                                dict(author="contributor", body="", created_at=earlier)
+                            ],
+                            "comments": [
+                                dict(
+                                    author="contributor", body="Ok", created_at=earlier
+                                )
+                            ],
+                        }
+                    )
+                )
+                (bundle / "comments.json").write_text(
+                    json.dumps(
+                        [dict(author="contributor", body="Hm", created_at=earlier)]
+                    )
+                )
+                rest["review_comments"] = 1
+                graph["comments"] = {"totalCount": 1, "nodes": [{"lastEditedAt": None}]}
+                graph["reviews"] = {
+                    "totalCount": 1,
+                    "nodes": [
+                        {
+                            "lastEditedAt": None,
+                            "comments": {
+                                "totalCount": 1,
+                                "nodes": [{"lastEditedAt": None}],
+                            },
+                        }
+                    ],
+                }
+                self.assertTrue(decide(), self.last_decision)
+                for edited in (
+                    graph["comments"]["nodes"][0],
+                    graph["reviews"]["nodes"][0],
+                    graph["reviews"]["nodes"][0]["comments"]["nodes"][0],
+                ):
+                    with self.subTest(edited=edited):
+                        edited["lastEditedAt"] = earlier
+                        self.assertTrue(decide(), self.last_decision)
+                        edited["lastEditedAt"] = later
+                        self.assertFalse(decide(), self.last_decision)
+                        # An edit of the viewer's own post to exactly a
+                        # routine text is exempt, as a new one would be.
+                        edited.update(author={"login": "maint"}, body=templates[0])
+                        self.assertTrue(decide(), self.last_decision)
+                        edited["body"] = templates[0] + "\n\nPlease also fix x"
+                        self.assertFalse(decide(), self.last_decision)
+                        edited.update(
+                            author={"login": "contributor"}, body=templates[0]
+                        )
+                        self.assertFalse(decide(), self.last_decision)
+                        edited["lastEditedAt"] = None
+
+                def issue(
+                    edited=None,
+                    created=None,
+                    comment_edited=None,
+                    total=None,
+                    deleted=None,
+                    deletions=None,
+                    renamed=None,
+                ):
+                    nodes = (
+                        [{"createdAt": created, "lastEditedAt": comment_edited}]
+                        if created
+                        else []
+                    )
+                    events = [
+                        {"createdAt": at} for at in (deleted, renamed) if at is not None
+                    ]
+                    return {
+                        "lastEditedAt": edited,
+                        "comments": {
+                            "totalCount": len(nodes) if total is None else total,
+                            "nodes": nodes,
+                        },
+                        "timelineItems": {
+                            "filteredCount": (
+                                len(events) if deletions is None else deletions
+                            ),
+                            "nodes": events,
+                        },
+                    }
+
+                # A title renamed after the cutoff is one more timeline event,
+                # which GitHub keeps out of the body's lastEditedAt.
+                query = (bundle / "q").read_text()
+                self.assertEqual(query.count("RENAMED_TITLE_EVENT"), 2)
+                self.assertEqual(
+                    query.count("... on RenamedTitleEvent { createdAt }"), 2
+                )
+                self.assertEqual(query.count("COMMENT_DELETED_EVENT"), 2)
+                self.assertEqual(
+                    query.count("... on CommentDeletedEvent { createdAt }"), 2
+                )
+                # A body edit, a linked issue edited, or an issue linked or
+                # unlinked after the cutoff changes the specification read.
+                for key, value in (
+                    ("lastEditedAt", later),
+                    (
+                        "closingIssuesReferences",
+                        {"totalCount": 1, "nodes": [issue(edited=later)]},
+                    ),
+                    (
+                        "closingIssuesReferences",
+                        {"totalCount": 1, "nodes": [issue(renamed=later)]},
+                    ),
+                    # A comment on a linked issue, new or edited, may clarify
+                    # its scope; a truncated comment list hides one.
+                    (
+                        "closingIssuesReferences",
+                        {"totalCount": 1, "nodes": [issue(created=later)]},
+                    ),
+                    (
+                        "closingIssuesReferences",
+                        {
+                            "totalCount": 1,
+                            "nodes": [issue(created=earlier, comment_edited=later)],
+                        },
+                    ),
+                    (
+                        "closingIssuesReferences",
+                        {"totalCount": 1, "nodes": [issue(created=earlier, total=101)]},
+                    ),
+                    # A comment deleted from a linked issue leaves no comment
+                    # behind to date, only the event that removed it.
+                    (
+                        "closingIssuesReferences",
+                        {"totalCount": 1, "nodes": [issue(deleted=later)]},
+                    ),
+                    (
+                        "closingIssuesReferences",
+                        {
+                            "totalCount": 1,
+                            "nodes": [issue(deleted=earlier, deletions=101)],
+                        },
+                    ),
+                    (
+                        "timelineItems",
+                        {"filteredCount": 1, "nodes": [{"createdAt": later}]},
+                    ),
+                    (
+                        "timelineItems",
+                        {"filteredCount": 101, "nodes": [{"createdAt": earlier}]},
+                    ),
+                ):
+                    with self.subTest(changed=key):
+                        kept = graph[key]
+                        graph[key] = value
+                        self.assertFalse(decide(), self.last_decision)
+                        graph[key] = kept
+                graph["lastEditedAt"] = earlier
+                graph["closingIssuesReferences"] = {
+                    "totalCount": 1,
+                    "nodes": [
+                        issue(
+                            edited=earlier,
+                            created=earlier,
+                            deleted=earlier,
+                            renamed=earlier,
+                        )
+                    ],
+                }
+                graph["timelineItems"] = {
+                    "filteredCount": 1,
+                    "nodes": [{"createdAt": earlier}],
+                }
+                self.assertTrue(decide(), self.last_decision)
+                rest["review_comments"] = 0
+                (bundle / "comments.json").write_text("[]")
+                for changed in (
+                    dict(manifest["since"], unchanged=False),
+                    dict(manifest["since"], base_touch=["caller.rs"]),
+                ):
+                    (bundle / "manifest.json").write_text(
+                        json.dumps(dict(manifest, since=changed))
+                    )
+                    self.assertFalse(decide())
+
+            changed_head = commit("one\nTWo\nthree\n", "One character differs")
+            changed, _ = self.rewritten_bundle(repo, at["old"], changed_head, base)
+            self.assertEqual(changed.returncode, 0, changed.stderr)
+            self.assertFalse(json.loads(changed.stdout)["since"]["unchanged"])
 
     def test_a_rebase_with_a_merge_in_either_range_is_not_compared(self):
         # range-diff skips merge commits, so a resolution made in one would
@@ -2575,7 +4483,9 @@ class ReviewBundleTests(unittest.TestCase):
             )
             result, written = self.rewritten_bundle(repo, at["old"], head, at["main1"])
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(json.loads(result.stdout)["since"]["status"], "rebased")
+            since = json.loads(result.stdout)["since"]
+            self.assertEqual(since["status"], "rebased")
+            self.assertFalse(since["unchanged"])
             shown = written["since.range-diff.txt"]
             self.assertIn(" ! ", shown.splitlines()[0])
             self.assertIn("A reworded reason.", shown)
@@ -2699,6 +4609,7 @@ class ReviewBundleTests(unittest.TestCase):
             since = json.loads(result.stdout)["since"]
             self.assertEqual(since["status"], "rewritten")
             self.assertEqual(since["from"], "abcdef1")
+            self.assertEqual(since["old"], at["old"])
             self.assertTrue(written["since.diff"])
 
     def test_a_short_sha_means_what_github_says_not_a_clone_prefix_match(self):
@@ -2852,11 +4763,38 @@ class ReviewBundleTests(unittest.TestCase):
             )
             result, written = self.rewritten_bundle(repo, at["old"], head, at["main0"])
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(json.loads(result.stdout)["since"]["status"], "rewritten")
+            since = json.loads(result.stdout)["since"]
+            self.assertEqual(since["status"], "rewritten")
+            self.assertFalse(since["unchanged"])
             self.assertEqual(written["since.diff"], "")
             shown = written["since.range-diff.txt"]
             self.assertIn(" ! ", shown.splitlines()[0], shown)
             self.assertIn("A reworded reason.", shown)
+
+    def test_a_same_tree_rewrite_still_compares_the_commit_structure(self):
+        with tempfile.TemporaryDirectory() as repo:
+            git, commit, at = self.history(repo)
+            git("checkout", "-qb", "pair", at["old"])
+            old = commit("new file\n", "Add a file", path="c.js")
+            git("checkout", "-qb", "reordered", at["main0"])
+            commit("new file\n", "Add a file", path="c.js")
+            reordered = commit("one\nTWO\nthree\n", "Change two", "b")
+            git("checkout", "-qb", "squashed", at["main0"])
+            Path(repo, "c.js").write_text("new file\n")
+            squashed = commit("one\nTWO\nthree\n", "Combine both changes")
+            git("checkout", "-qb", "merged", at["old"])
+            git("merge", "-q", "--no-ff", "-m", "Merge the same series", old)
+            merged = git("rev-parse", "HEAD")
+            for head in (reordered, squashed, merged):
+                with self.subTest(head=head):
+                    result, written = self.rewritten_bundle(
+                        repo, old, head, at["main0"]
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(written["since.diff"], "")
+                    since = json.loads(result.stdout)["since"]
+                    self.assertEqual(since["status"], "rewritten")
+                    self.assertFalse(since["unchanged"])
 
     def test_an_amend_that_only_joins_two_paragraphs_shows_the_reword(self):
         # A blank message line has no text of its own, but dropping one is a
@@ -3176,6 +5114,21 @@ class ReviewBundleTests(unittest.TestCase):
     def test_a_rerun_into_one_directory_keeps_nothing_stale(self):
         with tempfile.TemporaryDirectory() as out:
             self.bundle("--since", "c0ffee1", out=out)
+            generated = (
+                "plan.json",
+                "candidates.json",
+                "triage.json",
+                "verifier-plan.json",
+                "verify-0.json",
+                "verify-12.json",
+            )
+            personal = (
+                "verify-notes.json",
+                "verify-1-backup.json",
+                "my-candidates.json",
+            )
+            for name in generated + personal:
+                Path(out, name).write_text("prior review")
             # The next head deletes the only file the first one changed.
             only = [BUNDLE_FILES[2]]
             result, written = self.bundle(files=only, out=out)
@@ -3183,6 +5136,10 @@ class ReviewBundleTests(unittest.TestCase):
         self.assertEqual(json.loads(result.stdout)["not_at_head"], ["web/old.js"])
         self.assertFalse([name for name in written if name.startswith("head/")])
         self.assertNotIn("since.txt", written)
+        for name in generated:
+            self.assertNotIn(name, written)
+        for name in personal:
+            self.assertEqual(written[name], "prior review")
         with tempfile.TemporaryDirectory() as stale:
             Path(stale, "since.range-diff.txt").write_text("stale\n")
             Path(stale, "since.range-diff.raw").write_text("stale\n")
@@ -3203,6 +5160,84 @@ class ReviewBundleTests(unittest.TestCase):
                 result = run_fake(BUNDLE, args, FAKE_GH_FAILS, {})
                 self.assertEqual(result.returncode, 2, result.stderr)
 
+    def test_local_symbol_routing_reads_changed_lines(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            repo = root / "repo"
+            repo.mkdir()
+            skill = root / "skill"
+            shutil.copytree(REVIEW, skill)
+            (skill / "rules/paths").write_text(
+                "both.c agent.md\nsymbol:TOPIC_* agent.md\nsymbol:xCAFE_BABE agent.md\n"
+            )
+            git = [
+                "git",
+                "-C",
+                str(repo),
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=t@t",
+            ]
+            subprocess.run([*git, "init", "-q"], check=True)
+            for name in ("both.c", "added\t\u00e9.c", "context.c"):
+                (repo / name).write_text(
+                    "void TOPIC_FUNC() {\n" + "  // filler\n" * 8 + "}\n"
+                )
+            (repo / "removed.c").write_text("TOPIC_FOO();\n")
+            context = repo / "context.c"
+            context.write_text(
+                context.read_text().replace("}\n", "  TOPIC_CONTEXT();\n}\n")
+            )
+            subprocess.run([*git, "add", "."], check=True)
+            subprocess.run([*git, "commit", "-qm", "base"], check=True)
+            (repo / "removed.c").unlink()
+            for name in ("both.c", "added\t\u00e9.c", "context.c"):
+                path = repo / name
+                body = path.read_text().replace(
+                    "}\n",
+                    "  "
+                    + (
+                        "use_0(0xCAFE_BABE); other"
+                        if name == "context.c"
+                        else "TOPIC_FOO"
+                    )
+                    + "();\n}\n",
+                )
+                path.write_text(body)
+            result = subprocess.run(
+                [skill / "review-bundle.sh", "--local", root / "out"],
+                cwd=repo,
+                text=True,
+                capture_output=True,
+                check=True,
+            )
+            files = {f["path"]: f for f in json.loads(result.stdout)["files"]}
+            symbol = {
+                "rule": "agent.md",
+                "via": "symbol",
+                "pattern": "TOPIC_*",
+                "matched": "TOPIC_FOO",
+            }
+            self.assertEqual(files["added\t\u00e9.c"]["rule_reasons"], [symbol])
+            self.assertEqual(files["removed.c"]["rule_reasons"], [symbol])
+            self.assertEqual(files["context.c"]["rules"], [])
+            self.assertEqual(files["both.c"]["rules"], ["agent.md"])
+            self.assertEqual(
+                files["both.c"]["rule_reasons"],
+                [{"rule": "agent.md", "via": "path", "pattern": "both.c"}, symbol],
+            )
+
+            (skill / "rules/paths").write_text("# rules\nwrong row shape\n")
+            invalid = subprocess.run(
+                [skill / "review-bundle.sh", "--local", root / "out"],
+                cwd=repo,
+                text=True,
+                capture_output=True,
+            )
+            self.assertNotEqual(invalid.returncode, 0)
+            self.assertIn("paths:2: expected a pattern and rule", invalid.stderr)
+
     def test_local_reviews_the_dirty_tree_or_the_branch(self):
         with (
             tempfile.TemporaryDirectory() as repo,
@@ -3210,12 +5245,7 @@ class ReviewBundleTests(unittest.TestCase):
         ):
 
             def git(*args):
-                subprocess.run(
-                    ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
-                    cwd=repo,
-                    check=True,
-                    capture_output=True,
-                )
+                return support.git(repo, *args)
 
             git("init", "-q")
             git("config", "user.email", "t@t")
@@ -3223,9 +5253,7 @@ class ReviewBundleTests(unittest.TestCase):
             Path(repo, "web", "a.js").write_text("one\n")
             git("add", ".")
             git("commit", "-qm", "base")
-            base = subprocess.run(
-                ["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True
-            ).stdout.strip()
+            base = git("rev-parse", "HEAD")
             Path(repo, "web", "a.js").write_text("one\ntwo\n")
             git("commit", "-qam", "branch")
 
@@ -4123,6 +6151,54 @@ class SkillRefsTests(unittest.TestCase):
                 [sys.executable, str(script)], cwd=repo, capture_output=True, text=True
             )
 
+    def test_rule_identifiers_resolve_in_tracked_source(self):
+        result = self.check(
+            RESOLVING,
+            {
+                ".claude/skills/fixture/rules/sample.md": (
+                    "`docOnlyName` `testOnlyName` `noSuchFunctionAnywhere` "
+                    "`realFunction` `realFunc` `PREFIX_*` `NO_SUCH_*` "
+                    "`MediaError` `local_pkg::gone_fn` `external_pkg::gone_fn` "
+                    "`std::mem::take` `Owner::member` `Owner::realFunction` "
+                    "`EntirelyFictitiousOwner::member` `split_mod::inner_fn` "
+                    "`dir_mod::dir_fn` `split_mod::absent_fn` "
+                    "`nonexistent_outer::split_mod::inner_fn` "
+                    "`dir_mod::nested_mod::nested_fn` "
+                    "`crate::split_mod::inner_fn`\n"
+                ),
+                "Cargo.lock": '[[package]]\nname = "local-pkg"\n'
+                '[[package]]\nname = "external-pkg"\nsource = "registry+test"\n',
+                "src/notes.md": "docOnlyName",
+                "src/tests/data.rs": "testOnlyName",
+                "web/lib.js": "function realFunction() { return PREFIX_ONE; }",
+                "src/owner.rs": "impl Owner { fn member() {} }",
+                "src/lib.rs": "mod split_mod;\nmod dir_mod;\n",
+                "src/split_mod.rs": "pub fn inner_fn() {}",
+                "src/dir_mod/mod.rs": "pub fn dir_fn() {}",
+                "src/dir_mod/nested_mod.rs": "pub fn nested_fn() {}",
+            },
+        )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(
+            set(result.stdout.splitlines()),
+            {
+                f".claude/skills/fixture/rules/sample.md: identifier {name}"
+                for name in (
+                    "docOnlyName",
+                    "testOnlyName",
+                    "noSuchFunctionAnywhere",
+                    "realFunc",
+                    "NO_SUCH_*",
+                    "MediaError",
+                    "local_pkg::gone_fn",
+                    "Owner::realFunction",
+                    "EntirelyFictitiousOwner::member",
+                    "split_mod::absent_fn",
+                    "nonexistent_outer::split_mod::inner_fn",
+                )
+            },
+        )
+
     def test_a_check_script_nothing_runs_or_names_is_reported(self):
         unrun = {
             "scripts/check-orphan.py": "",
@@ -4242,7 +6318,8 @@ class SkillRefsTests(unittest.TestCase):
             RESOLVING,
             {
                 rules + "paths": "# comment\n  # indented\nsrc/* code.md\n"
-                "src/* gone.md\nweb/*.mjs code.md\nsrc/* code.md extra.md\n",
+                "src/* gone.md\nweb/*.mjs code.md\nsrc/* code.md extra.md\n"
+                "symbol:TOPIC_* absent.md\nsymbol:abcde* code.md\nsymbol:config code.md\n",
                 # Rule files sit a level down and are checked like any other.
                 rules + "code.md": "# Code\n\n[gone](../missing.md)\n",
             },
@@ -4255,6 +6332,9 @@ class SkillRefsTests(unittest.TestCase):
                 f"{rules}paths: rule gone.md",
                 f"{rules}paths: pattern web/*.mjs",
                 f"{rules}paths: line src/* code.md extra.md",
+                f"{rules}paths: rule absent.md",
+                f"{rules}paths: symbol abcde*",
+                f"{rules}paths: symbol config",
             ],
         )
 

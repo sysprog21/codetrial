@@ -7,6 +7,8 @@ import importlib.util
 import json
 from pathlib import Path
 import sqlite3
+import subprocess
+import sys
 from types import SimpleNamespace
 
 SPEC = importlib.util.spec_from_file_location(
@@ -90,6 +92,15 @@ class ExperienceTests(fixtures.MemoryCase):
         shown = json.loads(
             self.run_memory("experience", "show", result["run_id"]).stdout
         )
+        legacy = shown["report"]["report"]
+        self.assertEqual(legacy["models"]["orchestrator"], "unknown")
+        for field in (
+            "kit_base_ref",
+            "kit_base_fingerprint",
+            "kit_worktree_fingerprint",
+            "kit_dirty",
+        ):
+            self.assertEqual(legacy[field], "unknown")
         self.assertFalse(shown["report"]["binding"])
         self.assertEqual(shown["report"]["trust"], "local-agent")
         self.assertIn("nonbinding", shown["notice"])
@@ -105,6 +116,259 @@ class ExperienceTests(fixtures.MemoryCase):
         self.assertEqual(after["documents"], before["documents"])
         self.assertEqual(after["raw"], before["raw"])
         self.assertEqual(after["local_experience"]["runs"], 1)
+
+    def test_level_reason_is_optional_in_legacy_case_key(self):
+        report = self.report()
+
+        def record_case(identifier):
+            self.record(report, run_id=identifier)
+            return json.loads(self.run_memory("experience", "show", identifier).stdout)[
+                "report"
+            ]["cases"][0]
+
+        legacy = record_case("1" * 32)
+        original = dict(report["findings"][0], source_keys=[])
+        self.assertEqual(
+            legacy["case_key"],
+            hashlib.sha256(json.dumps(original, sort_keys=True).encode()).hexdigest(),
+        )
+        reason = "Every retry can cancel a live interview, P1."
+        old_case = dict(report["findings"][0], claim="another retry path")
+        report["findings"][0]["level_reason"] = reason
+        self.assertEqual(record_case("2" * 32)["level_reason"], reason)
+        report["findings"].append(old_case)
+        self.assertIn("level_reason", self.record(report, ok=False).stderr)
+        report["findings"].pop()
+        report["findings"][0]["level_reason"] = ""
+        self.assertIn("level_reason", self.record(report, ok=False).stderr)
+        del report["findings"][0]["level_reason"]
+        self.assertEqual(record_case("3" * 32)["case_key"], legacy["case_key"])
+
+    def test_stats_count_each_defect_once_per_reviewer(self):
+        report = self.report()
+        case = report["findings"][0]
+        legacy = dict(case, claim="another defect on this line")
+        case.update(
+            group="g1",
+            sources=[
+                {"id": "F1", "reviewer": "alpha", "lens": "trust"},
+                {"id": "F2", "reviewer": "beta", "lens": "failure"},
+            ],
+        )
+        report["findings"].append(legacy)
+        self.record(report)
+        case_id = self.search(case["claim"])["results"][0]["id"]
+        evidence = self.dir / "evidence.json"
+        evidence.write_text('["verified at the new head"]')
+        for outcome in ("still-present", "fixed"):
+            self.run_memory(
+                "experience",
+                "resolve",
+                "--case",
+                str(case_id),
+                "--status",
+                outcome,
+                "--head",
+                "a" * 40,
+                "--evidence",
+                str(evidence),
+            )
+        for flags in ([], ["--history"]):
+            result = json.loads(
+                self.run_memory(
+                    "experience", "stats", "--json", "--by", "reviewer", *flags
+                ).stdout
+            )
+            counts = dict(
+                raised=1,
+                confirmed=1,
+                refuted=0,
+                unproven=0,
+                exclusive=0,
+                outcomes={
+                    "fixed": 1,
+                    "still-present": int(bool(flags)),
+                    "not-reproduced": 0,
+                    "accepted-risk": 0,
+                },
+            )
+            self.assertEqual(
+                result,
+                {
+                    "notice": "Local agent assertions; not recall.",
+                    "binding": False,
+                    "by": "reviewer",
+                    "groups": {
+                        "alpha": counts,
+                        "beta": counts,
+                        "unknown": dict(
+                            counts,
+                            exclusive=1,
+                            outcomes=dict.fromkeys(counts["outcomes"], 0),
+                        ),
+                    },
+                },
+            )
+
+    def test_stats_review_flag_and_filters(self):
+        report = self.report()
+        report["kit_worktree_fingerprint"] = "a" * 64
+        case = report["findings"][0]
+        case.update(verdict="refuted", rule="clock")
+        report["findings"].append(dict(case, claim="second finding"))
+        self.record(report)
+        evidence = self.dir / "evidence.json"
+        evidence.write_text('["head disproves the claim"]')
+        for row in self.search()["results"]:
+            self.run_memory(
+                "experience",
+                "resolve",
+                "--case",
+                str(row["id"]),
+                "--status",
+                "not-reproduced",
+                "--head",
+                "f" * 40,
+                "--evidence",
+                str(evidence),
+            )
+
+        def stats(*args):
+            return json.loads(
+                self.run_memory("experience", "stats", "--json", *args).stdout
+            )["groups"]
+
+        self.assertEqual(stats("--fingerprint", "a" * 64)["clock"]["flag"], "review")
+        self.assertEqual(stats("--fingerprint", "b" * 64), {})
+        self.assertEqual(stats("--since", "9999-01-01"), {})
+
+    def test_history_does_not_count_a_refuted_case_twice_for_the_rule_flag(self):
+        report = self.report()
+        case = report["findings"][0]
+        case.update(
+            verdict="refuted",
+            rule="clock",
+            sources=[
+                dict(id="A", reviewer="one", lens="trust"),
+                dict(id="B", reviewer="two", lens="failure", rule="clock"),
+            ],
+        )
+        self.record(report)
+        evidence = self.dir / "evidence.json"
+        evidence.write_text('["checked the clock"]')
+        row = self.search()["results"][0]
+        for head in ("f" * 40, "1" * 40):
+            self.run_memory(
+                "experience",
+                "resolve",
+                "--case",
+                str(row["id"]),
+                "--status",
+                "not-reproduced",
+                "--head",
+                head,
+                "--evidence",
+                str(evidence),
+            )
+
+        def stats(*args):
+            return json.loads(
+                self.run_memory("experience", "stats", "--json", *args).stdout
+            )["groups"]
+
+        result = stats("--since", "2000-01-01", "--history")
+        invalid = self.run_memory(
+            "experience", "stats", "--since", "20000101", ok=False
+        )
+        self.assertNotEqual(invalid.returncode, 0)
+        self.assertEqual(set(result), {"clock"})
+        self.assertEqual(result["clock"]["exclusive"], 1)
+        self.assertEqual(result["clock"]["outcomes"]["not-reproduced"], 2)
+        self.assertNotIn("flag", result["clock"])
+        self.assertEqual(set(stats("--by", "lens")), {"trust", "failure"})
+        self.assertIn(
+            "binding: false",
+            self.run_memory("experience", "stats").stdout.splitlines()[0],
+        )
+        with sqlite3.connect(self.dir / "memory.db") as db:
+            db.execute(
+                "UPDATE local_review_runs SET report=json_remove(report, '$.cases[0].sources[1].rule')"
+            )
+        self.assertEqual(set(stats()), {"clock"})
+        with sqlite3.connect(self.dir / "memory.db") as db:
+            db.execute(
+                "UPDATE local_review_runs SET report=json_remove(report, '$.cases[0].case_key')"
+            )
+        self.assertEqual(stats()["unknown"]["raised"], 1)
+
+    def test_duplicate_case_with_different_sources_is_not_silently_discarded(self):
+        report = self.report()
+        entry = report["findings"][0]
+        report["findings"].append(
+            dict(entry, sources=[dict(id="A", reviewer="one", lens="trust")])
+        )
+        self.assertIn("conflicting attribution", self.record(report, ok=False).stderr)
+
+    def test_lifecycle_records_related_case_outside_changed_files(self):
+        report = self.report()
+        entry = dict(
+            path="src/other.rs",
+            line=4,
+            claim="retry drops input",
+            level="P1",
+            relation="SameCode",
+            anchor=dict(path="src/livekit.rs", line=2),
+            evidence=["src/other.rs:4 drops pending data"],
+        )
+        report["related"] = [entry]
+        report["findings"][0]["level_reason"] = (
+            "Every retry after the deadline can interrupt the interview, P1."
+        )
+        self.assertIn("level_reason", self.record(report, ok=False).stderr)
+        entry["level_reason"] = "Each retry can discard a candidate answer, P1."
+
+        def run(*args):
+            return subprocess.check_output(
+                [
+                    sys.executable,
+                    str(fixtures.MEMORY.with_name("review-lifecycle.py")),
+                    *args,
+                ],
+                cwd=self.repo,
+                text=True,
+            )
+
+        (self.dir / "manifest.json").write_text(
+            json.dumps({"head": report["head"], "files": [{"path": "src/livekit.rs"}]})
+        )
+        (self.dir / "pr.diff").write_text("test diff")
+        run("begin", "--bundle", str(self.dir))
+        receipt = json.loads(
+            run(
+                "finish",
+                "--bundle",
+                str(self.dir),
+                "--report",
+                str(self.write_report(report)),
+                "--db",
+                str(self.dir / "memory.db"),
+            )
+        )
+        shown = json.loads(
+            self.run_memory("experience", "show", receipt["run_id"]).stdout
+        )
+        changed, related = shown["report"]["cases"]
+        self.assertEqual(changed["level_reason"], report["findings"][0]["level_reason"])
+        for key, value in dict(entry, related=True, verdict="confirmed").items():
+            self.assertEqual(related[key], value)
+        self.assertTrue(
+            self.search("retry", "--file", "src/other.rs")["results"][0]["related"]
+        )
+        (self.dir / "manifest.json").write_text(
+            json.dumps(dict(head=report["head"], files=[dict(path="src/other.rs")]))
+        )
+        _, context = self.experience_context(self.dir)
+        self.assertIn("Related pre-existing", context)
 
     def test_record_makes_existing_history_database_owner_only(self):
         self.run_memory("backfill")
@@ -769,6 +1033,35 @@ class ExperienceTests(fixtures.MemoryCase):
             )
         )
         return bundle
+
+    def test_finish_records_latency_case(self):
+        report = self.report()
+        report["findings"][0]["lens"] = "latency"
+        bundle = self.context_bundle(head=report["head"])
+        (bundle / "pr.diff").write_text("a diff\n")
+        command = [sys.executable, fixtures.MEMORY.with_name("review-lifecycle.py")]
+        for args in (
+            ["begin"],
+            [
+                "finish",
+                "--report",
+                self.write_report(report),
+                "--db",
+                self.dir / "memory.db",
+            ],
+        ):
+            result = subprocess.run(
+                [*command, *args, "--bundle", bundle],
+                cwd=self.repo,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+        run_id = json.loads((bundle / "experience-start.json").read_text())["run_id"]
+        stored = json.loads(self.run_memory("experience", "show", run_id).stdout)
+        self.assertEqual(
+            [case["lens"] for case in stored["report"]["cases"]], ["latency"]
+        )
 
     def experience_context(self, bundle):
         result = json.loads(

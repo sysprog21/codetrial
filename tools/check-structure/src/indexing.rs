@@ -25,29 +25,68 @@ use crate::{Error, TOOL};
 
 /// The index of one configuration of `workspace`.
 pub fn index(workspace: &Workspace, configuration: &Configuration) -> Result<Vec<u8>, Error> {
-    configuration.check(&workspace.root)?;
-    let cfgs = configuration.cfgs(&workspace.root);
-    let directory = cache_dir(workspace, configuration, &cfgs);
-    let index = directory.join("index.scip");
-    let stamp_path = directory.join("index.stamp");
-    // rust-analyzer's settings: the target and features, none by default.
-    let ra_config = configuration.settings().to_string();
-    let stamp = stamp(workspace, &ra_config, &cfgs)?;
-    let last_stamp = std::fs::read_to_string(&stamp_path).ok();
-    if last_stamp.as_deref() != Some(stamp.as_str()) || !index.exists() {
-        if configuration.is_default() {
-            eprintln!("{TOOL}: indexing workspace...");
-        } else {
-            eprintln!("{TOOL}: indexing workspace with {configuration}...");
-        }
-        std::fs::create_dir_all(&directory).map_err(|e| io_error(&directory, e))?;
-        remove_if_present(&stamp_path)?;
-        let config = directory.join("ra-config.json");
-        std::fs::write(&config, &ra_config).map_err(|e| io_error(&config, e))?;
-        run_rust_analyzer(&workspace.root, &config, &index)?;
-        std::fs::write(&stamp_path, &stamp).map_err(|e| io_error(&stamp_path, e))?;
+    let cache = Cache::open(workspace, configuration)?;
+    if let Some(bytes) = cache.cached()? {
+        return Ok(bytes);
     }
+    if configuration.is_default() {
+        eprintln!("{TOOL}: indexing workspace...");
+    } else {
+        eprintln!("{TOOL}: indexing workspace with {configuration}...");
+    }
+    std::fs::create_dir_all(&cache.directory).map_err(|e| io_error(&cache.directory, e))?;
+    let stamp_path = cache.stamp_path();
+    remove_if_present(&stamp_path)?;
+    let config = cache.directory.join("ra-config.json");
+    std::fs::write(&config, &cache.ra_config).map_err(|e| io_error(&config, e))?;
+    let index = cache.index_path();
+    run_rust_analyzer(&workspace.root, &config, &index)?;
+    std::fs::write(&stamp_path, cache.stamp).map_err(|e| io_error(&stamp_path, e))?;
     std::fs::read(&index).map_err(|e| io_error(&index, e))
+}
+
+pub struct Cache {
+    directory: PathBuf,
+    /// The settings rust-analyzer is given, as JSON.
+    ra_config: String,
+    stamp: String,
+}
+
+impl Cache {
+    pub fn open(workspace: &Workspace, configuration: &Configuration) -> Result<Self, Error> {
+        configuration.check(&workspace.root)?;
+        let cfgs = configuration.cfgs(&workspace.root);
+        let ra_config = configuration.settings().to_string();
+        Ok(Self {
+            directory: cache_dir(workspace, configuration, &cfgs),
+            stamp: stamp(workspace, &ra_config, &cfgs)?,
+            ra_config,
+        })
+    }
+
+    fn stamp_path(&self) -> PathBuf {
+        self.directory.join("index.stamp")
+    }
+
+    fn index_path(&self) -> PathBuf {
+        self.directory.join("index.scip")
+    }
+
+    pub fn cached(&self) -> Result<Option<Vec<u8>>, Error> {
+        let path = self.stamp_path();
+        match std::fs::read(&path) {
+            Ok(stamp) if stamp == self.stamp.as_bytes() => (),
+            Ok(_) => return Ok(None),
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(io_error(&path, e)),
+        }
+        let path = self.index_path();
+        match std::fs::read(&path) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(io_error(&path, e)),
+        }
+    }
 }
 
 /// Where the index of `configuration` of `workspace` is kept, when cargo
@@ -70,12 +109,25 @@ fn cache_dir(workspace: &Workspace, configuration: &Configuration, cfgs: &str) -
 /// builds the index differently bumps its own version, so an index an older
 /// one built, such as one without the standard library, is built again.
 fn stamp(workspace: &Workspace, ra_config: &str, cfgs: &str) -> Result<String, Error> {
-    let version = Command::new("rust-analyzer")
-        .arg("--version")
+    // The PATH entry may be rustup's proxy. Include its active component as
+    // well, so a toolchain switch invalidates an index without executing RA.
+    let tool = format!("rust-analyzer{}", std::env::consts::EXE_SUFFIX);
+    let executable = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|path| path.join(&tool))
+        .find(|path| path.is_file());
+    let component = Command::new("rustup")
+        .args(["which", "rust-analyzer"])
+        .current_dir(&workspace.root)
         .output()
-        .map_err(missing_rust_analyzer)?;
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| PathBuf::from(String::from_utf8_lossy(&output.stdout).trim()));
     let mut stamp = format!("{TOOL} {}\n", env!("CARGO_PKG_VERSION"));
-    stamp += &String::from_utf8_lossy(&version.stdout);
+    for path in executable.into_iter().chain(component) {
+        let meta = std::fs::metadata(&path).map_err(|e| io_error(&path, e))?;
+        let modified = meta.modified().map_err(|e| io_error(&path, e))?;
+        stamp += &format!("{} {} {modified:?}\n", path.display(), meta.len());
+    }
     stamp += ra_config;
     stamp.push('\n');
     stamp += cfgs;
@@ -155,6 +207,37 @@ fn io_error(path: &Path, error: std::io::Error) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_requires_matching_stamp_and_index_in_the_configuration_directory() {
+        let directory =
+            std::env::temp_dir().join(format!("check-structure-test-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let cache = Cache {
+            directory: directory.clone(),
+            ra_config: String::new(),
+            stamp: "current".to_owned(),
+        };
+        let index = directory.join("index.scip");
+        let stamp = directory.join("index.stamp");
+        std::fs::write(&index, b"scip").unwrap();
+        assert_eq!(cache.cached().unwrap(), None);
+        std::fs::write(&stamp, "stale").unwrap();
+        assert_eq!(cache.cached().unwrap(), None);
+        std::fs::write(&stamp, [0xff]).unwrap();
+        assert_eq!(cache.cached().unwrap(), None);
+        std::fs::write(&stamp, "current").unwrap();
+        assert_eq!(cache.cached().unwrap().as_deref(), Some(&b"scip"[..]));
+        let other = Cache {
+            directory: directory.join("another-config"),
+            ra_config: String::new(),
+            stamp: "current".into(),
+        };
+        assert_eq!(other.cached().unwrap(), None);
+        std::fs::remove_file(&index).unwrap();
+        assert_eq!(cache.cached().unwrap(), None);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
 
     #[test]
     fn each_configuration_keeps_its_index_apart_whether_flags_or_cargo_choose_it() {

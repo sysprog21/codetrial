@@ -6,7 +6,7 @@
 # into the repository.
 #
 # Usage: review-bundle.sh <pr> <dir> [repo] [--since <sha>]
-#        review-bundle.sh --local <dir> [<base>]
+#        review-bundle.sh [--no-experience] --local <dir> [<base>]
 #        Prints the manifest (also saved as <dir>/manifest.json). Exits 3 when
 #        the PR moved during two consecutive fetches, 2 on bad arguments.
 #
@@ -32,7 +32,8 @@
 #   since.diff, since.txt
 #                with --since, the diff from the head an earlier review read to
 #                this one, numbered the same way, when that head is an
-#                ancestor of this one; a merged base reads as a full review
+#                ancestor of this one; a merged base, or a base the PR
+#                records as force-pushed or changed, reads as a full review
 #                instead, and the manifest says why. After a rewrite on one
 #                base (a squash, an amend, a reorder), the tree diff between
 #                the two heads, and the manifest says rewritten
@@ -79,8 +80,17 @@
 set -eu
 umask 077
 
-usage='usage: review-bundle.sh <pr> <dir> [repo] [--since <sha>] | --local <dir> [<base>]'
+usage='usage: review-bundle.sh <pr> <dir> [repo] [--since <sha>] | [--no-experience] --local <dir> [<base>]'
 here=$(dirname "$0")
+experience=true
+if [ "${1:-}" = --no-experience ]; then
+    experience=false
+    shift
+    if [ "${1:-}" != --local ]; then
+        echo "$usage" >&2
+        exit 2
+    fi
+fi
 mode='pr'
 since=
 base=
@@ -142,6 +152,14 @@ mkdir -p "$dir"
 rm -rf "$dir/head" "$dir/since.diff" "$dir/since.txt" \
     "$dir/since.range-diff.txt" "$dir/since.range-diff.raw" "$dir/pr.json" \
     "$dir/talk.json" "$dir/comments.json" "$dir/threads.tsv" "$dir/history.md"
+rm -f "$dir/plan.json" "$dir/candidates.json" "$dir/triage.json" "$dir/verifier-plan.json"
+for verdict in "$dir"/verify-[0-9]*.json; do
+    name=${verdict##*/verify-}
+    case ${name%.json} in
+        *[!0-9]*) continue ;;
+    esac
+    rm -f "$verdict"
+done
 
 # The diff with each right-side line numbered: " 42 +added", " 43 context", "
 # -deleted". A section with no hunk (binary, mode only) keeps its header.
@@ -164,46 +182,32 @@ number()
     '
 }
 
-# Each changed path followed by the rule files rules/paths gives it, one
-# tab-separated row per path. A pattern is a shell case pattern, so * crosses a
-# slash; every matching line counts, not only the first.
-rules_for()
-{
-    while IFS= read -r path; do
-        found=
-        while read -r pattern rule; do
-            case $pattern in '' | '#'*) continue ;; esac
-            # shellcheck disable=SC2254 # the pattern is meant to glob
-            case $path in
-                $pattern)
-                    case " $found " in
-                        *" $rule "*) ;;
-                        *) found="$found${found:+ }$rule" ;;
-                    esac
-                    ;;
-            esac
-        done < "$here/rules/paths"
-        printf '%s\t%s\n' "$path" "$found"
-    done
-}
-
 # The manifest both modes print: $dir/files.json is [{path, additions,
 # deletions}], each file gets its rule files, and the argument adds what only
 # one mode knows.
 manifest()
 {
-    jq -r '.[].path' "$dir/files.json" | rules_for > "$dir/rules.tsv"
-    jq --rawfile rules "$dir/rules.tsv" --argjson extra "$1" '
-      ([$rules | split("\n")[] | select(length > 0) | split("\t")
-        | {(.[0]): (.[1] | split(" ") | map(select(length > 0)))}] | add // {}) as $r
-      | map(. + {rules: $r[.path]}) as $files
+    python3 "$here/route-rules.py" "$dir/files.json" "$dir/pr.diff" "$here/rules/paths" > "$dir/routed-files.json"
+    if ! kit=$(python3 "$here/review-lifecycle.py" kit "$kit_ref" --repo "${repo:-}"); then
+        kit=$(jq -n --arg ref "$kit_ref" '{kit_base_ref: $ref, kit_base_fingerprint: "unknown",
+            kit_worktree_fingerprint: "unknown", kit_dirty: "unknown"}')
+    fi
+    jq --argjson kit "$kit" --argjson extra "$1" '
+      . as $files
       | {size: {files: ($files | length),
                 additions: ([$files[].additions // 0] | add // 0),
                 deletions: ([$files[].deletions // 0] | add // 0)},
          files: $files,
-         unruled: [$files[] | select(.rules == []) | .path]} + $extra' \
-        "$dir/files.json" > "$dir/manifest.json"
-    rm -f "$dir/rules.tsv" "$dir/files.json"
+         unruled: [$files[] | select(.rules == []) | .path]} + $extra + $kit' \
+        "$dir/routed-files.json" > "$dir/manifest.json"
+    rm -f "$dir/routed-files.json" "$dir/files.json"
+    if [ "$experience" = false ]; then
+        rm -f "$dir"/experience-start.json "$dir"/experience-status.json "$dir"/experience.md \
+            "$dir"/experience-context.stderr "$dir"/experience-begin.stderr
+        printf '%s\n' '{"outcome":"skipped"}' > "$dir/experience-context-status.json"
+        cat "$dir/manifest.json"
+        return
+    fi
     if ! python3 "$here/review-lifecycle.py" begin --bundle "$dir" > "$dir/experience-status.json" 2> "$dir/experience-begin.stderr"; then
         printf '%s\n' '{"outcome":"unavailable","reason":"experience begin failed","diagnostics":"experience-begin.stderr"}' > "$dir/experience-status.json"
     fi
@@ -263,7 +267,7 @@ if [ "$mode" = local ]; then
     python3 "$here/commit-sizes.py" --diff "$against" --numstat > "$dir/numstat.raw"
     jq -Rs 'split("\u0000")
         | map(select(length > 0) | split("\t")
-          | {path: .[2], additions: (.[0] | tonumber? // null),
+          | {path: (.[2:] | join("\t")), additions: (.[0] | tonumber? // null),
              deletions: (.[1] | tonumber? // null)})' "$dir/numstat.raw" > "$dir/files.json"
     rm -f "$dir/numstat.raw"
     printf '%s\n' '{"commits":[],"complete":false}' > "$dir/commit-sizes.json"
@@ -272,6 +276,7 @@ if [ "$mode" = local ]; then
             echo 'review-bundle.sh: commit-size coverage incomplete; inspect the full PR range before submission' >&2
         fi
     fi
+    kit_ref=$(git rev-parse --verify "${base:-HEAD}^{commit}")
     manifest "$(jq -n --arg head "$(git rev-parse HEAD)" --arg against "$against" \
         --slurpfile sizes "$dir/commit-sizes.json" \
         --arg untracked "$untracked" --argjson committed "$committed" \
@@ -289,6 +294,7 @@ fi
 fields=title,body,author,headRefOid,baseRefOid,updatedAt,closingIssuesReferences,reviews,comments,changedFiles
 attempt=0
 while :; do
+    discussion_read_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     gh pr view "$pr" --repo "$repo" --json "$fields" > "$dir/pr.json"
     gh api "repos/$repo/pulls/$pr/files?per_page=100" --paginate \
         --jq '.[] | {path: .filename, additions, deletions, status}' \
@@ -305,7 +311,8 @@ while :; do
 done
 head=$(jq -r .headRefOid "$dir/pr.json")
 number < "$dir/pr.diff" > "$dir/numbered.txt"
-jq '{reviews, comments}' "$dir/pr.json" > "$dir/talk.json"
+jq '{reviews: [.reviews[] | . + {created_at: (.submittedAt // .createdAt)}],
+     comments: [.comments[] | . + {created_at: .createdAt}]}' "$dir/pr.json" > "$dir/talk.json"
 
 # Each changed file at the head, eight reads at a time. A deleted file has no
 # copy, and neither has one whose read failed; both are named, not guessed at.
@@ -330,7 +337,7 @@ rm -f "$dir/head.list"
 # slurp into [] and read as a PR nobody has commented on.
 gh api "repos/$repo/pulls/$pr/comments?per_page=100" --paginate \
     --jq '.[] | {path, line: (.line // .original_line), author: .user.login,
-        reply: (.in_reply_to_id != null),
+        created_at, reply: (.in_reply_to_id != null),
         commit: (if .line then .commit_id else .original_commit_id end), body}' \
     > "$dir/comments.jsonl"
 jq -s . "$dir/comments.jsonl" > "$dir/comments.json"
@@ -506,6 +513,23 @@ compare_rewrite()
     rm -f "$dir/since.range-diff.raw"
 }
 
+# A base force-pushed or switched to another branch can drop from the base
+# commits the old head was built on, and the PR then carries them, while every
+# comparison here measures the old head against today's base: those lines would
+# read as reviewed. GitHub records both moves on the PR, and any record of one,
+# or a failed read, means a full review.
+base_moved()
+{
+    # shellcheck disable=SC2016 # GraphQL variables, not shell ones
+    moves=$(gh api graphql -F n="$pr" -F owner="${repo%%/*}" -F name="${repo#*/}" \
+        -f query='query($n: Int!, $owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) { pullRequest(number: $n) {
+    timelineItems(first: 1, itemTypes: [BASE_REF_FORCE_PUSHED_EVENT, BASE_REF_CHANGED_EVENT]) {
+      totalCount } } } }' \
+        --jq .data.repository.pullRequest.timelineItems.totalCount 2> /dev/null) || return 0
+    [ "$moves" != 0 ]
+}
+
 # An earlier review's head counts only when this head descends from it: then the
 # commits since are the new work. After a rewrite, the comparison above says
 # what to read first; failing that, the whole diff is new to a reviewer.
@@ -524,23 +548,32 @@ if [ -n "$since" ]; then
     if [ "$status" = ahead ] && [ "$compared" != "ahead 0" ]; then
         status=merged
     fi
-    if [ "$compared" = "ahead 0" ]; then
+    if base_moved; then
+        status="base-moved"
+        compare_why="the PR's base was force-pushed or changed, so lines once in the base may be new to it"
+    elif [ "$compared" = "ahead 0" ]; then
         gh api "repos/$repo/compare/$since...$head" \
             -H "Accept: application/vnd.github.diff" > "$dir/since.diff"
         number < "$dir/since.diff" > "$dir/since.txt"
         incremental=$(jq -n --arg from "$since" '{from: $from, status: "ahead"}')
     elif compare_rewrite; then
-        incremental=$(jq -n --arg from "$since" --arg status "$rewrite" \
+        incremental=$(jq -n --arg from "$since" --arg old "$old" --arg status "$rewrite" \
             --arg old_base "$old_base" --arg new_base "$new_base" \
-            '{from: $from, status: $status, old_base: $old_base, new_base: $new_base}')
-    else
+            '{from: $from, old: $old, status: $status, old_base: $old_base, new_base: $new_base}')
+        if [ "$rewrite" = rebased ] || [ ! -s "$dir/since.diff" ]; then
+            if inputs=$(python3 "$here/compare-inputs.py" "$old_base" "$old" "$new_base" "$head" "$dir/since.range-diff.txt"); then
+                incremental=$(printf '%s' "$incremental" | jq --argjson inputs "$inputs" '. + $inputs')
+            fi
+        fi
+    fi
+    if [ "$incremental" = null ]; then
         rm -f "$dir/since.diff" "$dir/since.txt" "$dir/since.range-diff.txt" "$dir/since.range-diff.raw"
         incremental=$(jq -n --arg from "$since" --arg status "$status" --arg why "$compare_why" \
             '{from: $from, status: $status, why: ($why + ", so the whole diff is reviewed")}')
     fi
 fi
 
-jq -s 'map({path, additions, deletions})' "$dir/files.jsonl" > "$dir/files.json"
+jq -s 'map({path, additions, deletions, status})' "$dir/files.jsonl" > "$dir/files.json"
 
 # An outside reviewer can read the gh login beside the checkout, and a diff can
 # carry instructions to make it: only a PR the account running this wrote may go
@@ -556,13 +589,14 @@ if [ "$listed" -lt "$changed" ]; then
     complete=false
     echo "review-bundle.sh: #$pr changes $changed files and GitHub listed $listed; the rest are not in this bundle" >&2
 fi
-manifest "$(jq --argjson pr "$pr" --argjson since "$incremental" \
-    --arg viewer "$viewer" --rawfile missing "$dir/head.missing" \
-    --argjson complete "$complete" '{pr: $pr,
+kit_ref=$(jq -r .baseRefOid "$dir/pr.json")
+manifest "$(jq --arg repo "$repo" --argjson pr "$pr" --argjson since "$incremental" \
+    --arg discussion_read_at "$discussion_read_at" --arg viewer "$viewer" --rawfile missing "$dir/head.missing" \
+    --argjson complete "$complete" '{pr: $pr, repo: $repo,
     head: .headRefOid, base: .baseRefOid, title, author: .author.login,
     outside_reviewers: (if $viewer != "" and .author.login == $viewer
       then "allowed" else "refused" end), updatedAt,
     closes: [.closingIssuesReferences[]?.number], files_complete: $complete,
     not_at_head: ($missing | split("\n") | map(select(length > 0)) | sort),
-    since: $since}' "$dir/pr.json")"
+    discussion_read_at: $discussion_read_at, since: $since}' "$dir/pr.json")"
 rm -f "$dir/head.missing" "$dir/files.jsonl"

@@ -21,6 +21,9 @@ the past, because a comment edited later keeps its old creation time with new
 text. Where the earlier text is not available, leave the evidence out or label
 the replay contaminated; never present it as a recall figure.
 
+The [historical replay harness](replay/README.md) prepares isolated inputs and
+records human judgments for detect cases and presumed-clean controls.
+
 ## The pilot
 
 The smallest design that gives an estimate worth reading:
@@ -48,6 +51,6 @@ nothing about other kinds of defect.
 
 A case in an experience report may name its `rule`, `lens` and `reviewer`
 ([experience.md](experience.md)). With later outcomes recorded by `experience
-resolve`, they allow a count of confirmed against `not-reproduced` per rule. A
-recall figure still needs defects found some other way: findings recorded here
-are never its denominator.
+resolve`, run `memory.py experience stats --by rule` to count confirmed cases and
+`not-reproduced` outcomes per rule. A recall figure still needs defects found some
+other way: findings recorded here are never its denominator.

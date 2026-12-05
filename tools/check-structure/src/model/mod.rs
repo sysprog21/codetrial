@@ -47,6 +47,12 @@ pub struct Item {
     /// The module it is, for a module.
     pub module: Option<NodeId>,
     pub file: Option<FileId>,
+    /// Inclusive, one-based lines of the full definition.
+    pub span: Option<(u32, u32)>,
+    pub definition_line: Option<u32>,
+    /// The innermost item whose definition holds this one's: a type, for
+    /// its fields; an `impl` block, for its functions.
+    pub enclosing: Option<ItemId>,
     pub kind: ItemKind,
     /// What it is written for: a type, for its fields, variants, associated
     /// items and methods, wherever their `impl` block is; a variant, for its
@@ -197,6 +203,9 @@ pub mod tests {
                 owner,
                 module: None,
                 file: file.map(FileId::new),
+                span: None,
+                definition_line: None,
+                enclosing: None,
                 kind,
                 parent: None,
                 trait_impl: false,

@@ -9,6 +9,7 @@ mod indexing;
 mod lint;
 mod model;
 mod progress;
+mod query;
 mod scip;
 mod source;
 mod workspace;
@@ -16,11 +17,10 @@ mod workspace;
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use allow::AllowList;
 use configuration::Configuration;
-use model::Model;
 use workspace::Workspace;
 
 pub const TOOL: &str = env!("CARGO_BIN_NAME");
@@ -44,6 +44,9 @@ struct Options {
     scope: Option<String>,
     allow: Option<PathBuf>,
     update_allow: Option<PathBuf>,
+    json: bool,
+    refs: Option<query::Query>,
+    no_index: bool,
     keys: bool,
     ratchet: bool,
     timings: bool,
@@ -55,12 +58,13 @@ fn usage() -> String {
     format!(
         "\
 usage: {TOOL} [crate_or_mod] [--allow <path> [--ratchet]] [--update-allow <path>] [--keys]
+       [--format text|json]
        [--timings] [--all-ties] [--target <triple>] [-F, --features <features>] [--all-features]
        [--no-default-features]
 
 Runs architectural lints (module-cycle, tangle, field-leak, shallow-module,
-wide-directory) on the Cargo workspace. Under GitHub Actions each error is also
-written as a workflow annotation.
+wide-directory) on the Cargo workspace. In text mode under GitHub Actions, each
+error is also written as a workflow annotation.
 
 options:
   <crate_or_mod>               check only one crate or module (e.g. my-crate)
@@ -73,6 +77,9 @@ options:
                                <crate_or_mod>, which would drop the rest
   --keys                       print `<lint> <key>` for each finding, the form an
                                allowlist entry starts with, and exit 0
+  --refs <file:start-end,...>   list references into and out of the changed items
+  --no-index                   with --refs, exit 3 if the index is not warm
+  --format text|json           choose the diagnostic format (default: text)
   --timings                    print on stderr how long the index, the model and the
                                lints took
   --all-ties                   list every tie of a circle, not the first seven
@@ -96,8 +103,11 @@ A flag's value is the next word, or follows `=`: `--target=<triple>`.
 }
 
 /// The flags, and whether each takes a value. `-F` is `--features`.
-const FLAGS: [(&str, bool); 10] = [
+const FLAGS: [(&str, bool); 13] = [
     ("--allow", true),
+    ("--refs", true),
+    ("--no-index", false),
+    ("--format", true),
     ("--keys", false),
     ("--ratchet", false),
     ("--timings", false),
@@ -118,6 +128,9 @@ fn parse_arguments(arguments: &[String]) -> Result<Options, String> {
         scope: None,
         allow: None,
         update_allow: None,
+        json: false,
+        refs: None,
+        no_index: false,
         keys: false,
         ratchet: false,
         timings: false,
@@ -153,6 +166,15 @@ fn parse_arguments(arguments: &[String]) -> Result<Options, String> {
         match flag {
             "--allow" => options.allow = Some(PathBuf::from(value)),
             "--update-allow" => options.update_allow = Some(PathBuf::from(value)),
+            "--refs" => options.refs = Some(query::Query::parse(value)?),
+            "--no-index" => options.no_index = true,
+            "--format" => {
+                options.json = match value {
+                    "text" => false,
+                    "json" => true,
+                    _ => return Err(format!("unknown format '{value}'; expected text or json")),
+                }
+            }
             "--keys" => options.keys = true,
             "--ratchet" => options.ratchet = true,
             "--timings" => options.timings = true,
@@ -169,6 +191,20 @@ fn parse_arguments(arguments: &[String]) -> Result<Options, String> {
     }
     if options.keys && (options.allow.is_some() || options.update_allow.is_some()) {
         return Err("'--keys' only lists findings, so it takes no allowlist".to_owned());
+    }
+    if options.no_index && options.refs.is_none() {
+        return Err("--no-index needs --refs".to_owned());
+    }
+    if options.refs.is_some()
+        && (options.scope.is_some()
+            || options.allow.is_some()
+            || options.update_allow.is_some()
+            || options.keys)
+    {
+        return Err("--refs takes no module scope, allowlist or --keys".to_owned());
+    }
+    if options.json && (options.keys || options.update_allow.is_some()) {
+        return Err("JSON output cannot be combined with --keys or --update-allow".to_owned());
     }
     if options.ratchet && options.allow.is_none() {
         return Err("'--ratchet' needs '--allow'".to_owned());
@@ -216,8 +252,7 @@ fn main() -> ExitCode {
         }
     };
     match run(options) {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => ExitCode::FAILURE,
+        Ok(status) => status,
         Err(error) => {
             eprintln!("{TOOL}: {error}");
             ExitCode::from(2)
@@ -225,10 +260,42 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(options: Options) -> Result<bool, Error> {
-    let started = Instant::now();
+fn run(options: Options) -> Result<ExitCode, Error> {
     let workspace = Workspace::discover()?;
-    let (model, indexed, modelled) = load_model(&workspace, &options.configuration)?;
+    let started = Instant::now();
+    let bytes = if options.no_index {
+        let cache = indexing::Cache::open(&workspace, &options.configuration)?;
+        let Some(bytes) = cache.cached()? else {
+            eprintln!("{TOOL}: index not warm");
+            return Ok(ExitCode::from(3));
+        };
+        bytes
+    } else {
+        indexing::index(&workspace, &options.configuration)?
+    };
+    let indexed = started.elapsed();
+    let modelling = Instant::now();
+    let index =
+        scip::read(&bytes).map_err(|e| Error::new(format!("rust-analyzer's index: {e}")))?;
+    let model = model::build(&index, &workspace)?;
+    let modelled = modelling.elapsed();
+    if let Some(query) = &options.refs {
+        let querying = Instant::now();
+        let report = query.report(&model).map_err(Error::new)?;
+        if options.timings {
+            eprintln!(
+                "{TOOL}: timings: index {indexed:.1?}, model {modelled:.1?}, references {:.1?}, total {:.1?}",
+                querying.elapsed(),
+                started.elapsed()
+            );
+        }
+        if options.json {
+            println!("{report}");
+        } else {
+            print!("{}", query::text(&report));
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
     let model_ready = Instant::now();
     let scope = match &options.scope {
         Some(query) => Some(
@@ -252,7 +319,7 @@ fn run(options: Options) -> Result<bool, Error> {
         for diagnostic in &all {
             println!("{} {}", diagnostic.lint.name(), diagnostic.key);
         }
-        return Ok(true);
+        return Ok(ExitCode::SUCCESS);
     }
 
     // A key is a directory (`src/web/`) or starts with the crate it is in; a
@@ -302,7 +369,7 @@ fn run(options: Options) -> Result<bool, Error> {
                     allow.len(),
                     path.display()
                 );
-                Ok(true)
+                Ok(ExitCode::SUCCESS)
             }
             Err(new) => {
                 for diagnostic in &new {
@@ -315,36 +382,50 @@ fn run(options: Options) -> Result<bool, Error> {
                     );
                 }
                 eprintln!("{TOOL}: {} left unchanged", path.display());
-                Ok(false)
+                Ok(ExitCode::FAILURE)
             }
         };
     }
 
-    let (reported, fixed_allowed, allow_shown) = match allow {
+    let total = all.len();
+    let (reported, stale, allow_shown) = match allow {
         Some((path, allow)) => {
             // Under a scope the findings are only some of the workspace's, so
             // an entry the scope does not reach is not one that was fixed.
             let fixed = if scope.is_some() {
-                0
+                Vec::new()
             } else {
-                allow.stale_count(&all)
+                allow.stale(&all)
             };
             let active: Vec<_> = all.into_iter().filter(|d| !allow.is_allowed(d)).collect();
             (active, fixed, Some(path.display().to_string()))
         }
-        None => (all, 0, None),
+        None => (all, Vec::new(), None),
     };
 
-    print!(
-        "{}",
-        format::render(
-            &format::Output::from_env(),
-            &reported,
-            fixed_allowed,
-            allow_shown.as_deref(),
-            options.all_ties
-        )
-    );
+    let fixed_allowed = stale.len();
+    if options.json {
+        println!(
+            "{}",
+            format::json_report(
+                &options.configuration,
+                &reported,
+                total - reported.len(),
+                if options.ratchet { &stale } else { &[] },
+            )
+        );
+    } else {
+        print!(
+            "{}",
+            format::render(
+                &format::Output::from_env(),
+                &reported,
+                fixed_allowed,
+                allow_shown.as_deref(),
+                options.all_ties
+            )
+        );
+    }
     let tight = !options.ratchet || fixed_allowed == 0;
     if !tight && let Some(path) = &options.allow {
         eprintln!(
@@ -354,23 +435,11 @@ fn run(options: Options) -> Result<bool, Error> {
             path.display()
         );
     }
-    Ok(reported.is_empty() && tight)
-}
-
-/// The model, and how long its two steps took: the index (read from the cache
-/// or built by rust-analyzer) and the model made from it.
-fn load_model(
-    workspace: &Workspace,
-    configuration: &Configuration,
-) -> Result<(Model, Duration, Duration), Error> {
-    let started = Instant::now();
-    let bytes = indexing::index(workspace, configuration)?;
-    let indexed = started.elapsed();
-    let modelling = Instant::now();
-    let index =
-        scip::read(&bytes).map_err(|e| Error::new(format!("rust-analyzer's index: {e}")))?;
-    let model = model::build(&index, workspace)?;
-    Ok((model, indexed, modelling.elapsed()))
+    Ok(if reported.is_empty() && tight {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
 }
 
 #[cfg(test)]
@@ -393,6 +462,30 @@ mod tests {
         assert_eq!((options.allow, options.update_allow), (None, None));
         assert!(!options.ratchet && !options.timings && !options.all_ties);
         assert!(options.configuration.is_default());
+    }
+
+    #[test]
+    fn refs_accepts_several_ranges_and_reports_a_definition_without_a_span() {
+        use crate::model::{ItemKind, tests::Sample};
+
+        let options = parsed(&[
+            "--refs",
+            "src/lib.rs:7-7,20-21",
+            "--format=json",
+            "--no-index",
+        ])
+        .unwrap();
+        assert!(options.json && options.no_index);
+        let mut sample = Sample::new();
+        let owner = sample.module("");
+        let item = sample.item(owner, "value", ItemKind::Constant);
+        sample.model.items[item.index()].definition_line = Some(20);
+        let report = options.refs.unwrap().report(&sample.model).unwrap();
+        let results = report["items"].as_array().unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0]["name"], "p::value");
+        assert_eq!(results[0]["status"], "no span");
+        assert!(results[0]["span"].is_null());
     }
 
     #[test]
@@ -483,6 +576,17 @@ mod tests {
             &["--allow", "a", "--ratchet", "--ratchet"],
             &["my-crate", "--update-allow", "a"],
             &["my-crate", "--allow", "a", "--ratchet"],
+            &["--format", "xml"],
+            &["--keys", "--format=json"],
+            &["--format=json", "--update-allow", "some.allow"],
+            &["--refs", "a:0-1"],
+            &["--refs", "a:2-1"],
+            &["--refs", "a:1-1,"],
+            &["--refs", "a:1-2", "--keys"],
+            &["--refs", "a:1-2", "--allow", "debt"],
+            &["--refs", "a:1-2", "--update-allow", "debt"],
+            &["--refs", "a:1-2", "module"],
+            &["--no-index"],
             &["--release"],
             &["-p", "my-crate"],
             &["my-crate", "other-crate"],

@@ -100,6 +100,11 @@ pub(super) trait ReportTransport {
 
     /// Told each time a response is refused and a repair is asked for.
     fn answer_refused(&mut self) {}
+
+    /// Whether the pool has no call left for the repair a refusal asks for.
+    fn out_of_calls(&self) -> bool {
+        false
+    }
 }
 
 /// What a report call grades besides its prompt: the surface the interview was
@@ -186,6 +191,10 @@ impl ReportTransport for ReportCalls<'_> {
             .refused
             .store(true, std::sync::atomic::Ordering::Relaxed);
     }
+
+    fn out_of_calls(&self) -> bool {
+        self.budget.is_exhausted()
+    }
 }
 
 /// The report, and the line that records its use when it is a salvage.
@@ -214,8 +223,14 @@ pub(super) async fn report_attempts(
         };
         match attempts.step(prompt, &output, semantic_attempt, problem) {
             ReportStep::Complete(report) => return Ok((report, None)),
-            ReportStep::Repair(repair) => {
+
+            // Transient retries can spend the call a repair was owed, and that
+            // leaves a refusal its repairs never fixed, not an outage.
+            ReportStep::Repair(repair, refusal) => {
                 transport.answer_refused();
+                if transport.out_of_calls() {
+                    return attempts.finish(problem, "no_repair_left", refusal);
+                }
                 request_prompt = repair;
             }
             ReportStep::Failed(error) => {
@@ -268,7 +283,9 @@ pub(super) struct ReportAttempts {
 
 pub(super) enum ReportStep {
     Complete(Value),
-    Repair(String),
+    /// The repair prompt, and what the response fails with if no call is left
+    /// to send it.
+    Repair(String, Box<dyn std::error::Error + Send + Sync>),
     Failed(Box<dyn std::error::Error + Send + Sync>),
 }
 
@@ -305,21 +322,11 @@ impl ReportAttempts {
                 }
             },
         };
+        let failure = report_schema_failure(semantic_attempt, &errors);
         if semantic_attempt < MAX_REPORT_REPAIRS {
-            return ReportStep::Repair(repair_prompt(prompt, output, &errors));
+            return ReportStep::Repair(repair_prompt(prompt, output, &errors), failure);
         }
-
-        // Naming the rules that failed, because this string is the whole of
-        // what the candidate and the logs get when a report is lost. "failed
-        // schema validation" said only that something was wrong. The rules are
-        // ours and so are the paths, but `unknown field` quotes a key the model
-        // chose, so this reaches the report card as model-authored text: the
-        // browser escapes the summary it lands in, and `fallback_report` bounds
-        // how much of it is shown.
-        ReportStep::Failed(Box::new(ReportSchemaFailure(format!(
-            "Gemini report failed schema validation after {MAX_REPORT_REPAIRS} repairs: {}",
-            bounded_errors(&errors).join("; ")
-        ))))
+        ReportStep::Failed(failure)
     }
 
     /// The held salvage if there is one, or `error`. When a salvage is used the
@@ -359,6 +366,26 @@ impl ReportAttempts {
         );
         Ok((salvage.report, Some(line)))
     }
+}
+
+/// The failure that names the rules broken, because this string is the whole of
+/// what the candidate and the logs get when a report is lost. "failed schema
+/// validation" said only that something was wrong. The rules are ours and so
+/// are the paths, but `unknown field` quotes a key the model chose, so this
+/// reaches the report card as model-authored text: the browser escapes the
+/// summary it lands in, and `fallback_report` bounds how much of it is shown.
+///
+/// `repairs` counts the ones sent, which is fewer than `MAX_REPORT_REPAIRS`
+/// when transient retries spent the calls the rest were owed.
+fn report_schema_failure(
+    repairs: usize,
+    errors: &[String],
+) -> Box<dyn std::error::Error + Send + Sync> {
+    let noun = if repairs == 1 { "repair" } else { "repairs" };
+    Box::new(ReportSchemaFailure(format!(
+        "Gemini report failed schema validation after {repairs} {noun}: {}",
+        bounded_errors(errors).join("; ")
+    )))
 }
 
 /// A response that is a report once its unsafe self-review checks and
@@ -602,7 +629,9 @@ pub(super) fn repair_prompt(original: &str, invalid: &str, errors: &[String]) ->
 /// since its retry policy is the one that knows whether a key can answer:
 /// rewrapped, a quota error on a sole key was offered a retry before its
 /// cooldown, and a rejected credential one it never had. The refusal reaches
-/// recovery through `ReportRun::refused` instead, which picks the seed.
+/// recovery through `ReportRun::refused` instead, which picks the seed. A
+/// repair the shared pool has no call left for never fails at all, so the
+/// refusal it was owed for is what the report fails with.
 #[derive(Debug)]
 struct ReportSchemaFailure(String);
 

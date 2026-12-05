@@ -25,6 +25,10 @@ pub(super) const SELECT_RECORDING: &str = "
         FROM recordings
 ";
 
+/// The states retention deletes a recording from, as an SQL list: the pass
+/// that picks the rows and the claim that takes one agree on it.
+pub(super) const DELETABLE_STATES: &str = "('ready', 'failed', 'cleanup_failed')";
+
 pub(super) fn row_to_recording(row: &rusqlite::Row<'_>) -> rusqlite::Result<Recording> {
     let state: String = row.get(5)?;
     Ok(Recording {
@@ -420,10 +424,10 @@ pub fn stale_active(
 
 /// Whether this webhook still needs dealing with.
 ///
-/// `false` means it has already been applied. LiveKit retries anything it did
-/// not get a 2xx for, and a retry is a fresh, validly signed message with a new
-/// `createdAt` and the same `id`, so the id is the only thing that can tell
-/// them apart.
+/// `false` means it has already been applied. LiveKit resends an event it got a
+/// 429, a 5xx other than 501 or a connection error for, and the same event can
+/// also arrive again under a new `createdAt`, so the `id` is the only thing
+/// that can tell a redelivery from a new event.
 ///
 /// An event that was claimed and never applied comes back `true`. Deleting the
 /// claim on failure was the first answer and it had a hole: if the delete

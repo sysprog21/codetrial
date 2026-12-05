@@ -50,7 +50,38 @@ number already listed is someone else's, so leave that PR to them. Remove your
 line once the PR is finished or given up, and also when an error or an
 interrupted session stops the run, or no later sweep picks the PR up.
 
-Two cases need no review agent: `since` equals `head`, which the digest marks
+After bundling a moved head, run the following with the model performing this
+review. An unknown model takes the full review path.
+
+```sh
+.claude/skills/codetrial-triage/review-pick.sh --unchanged "$dir" "$orchestrator_model"
+```
+
+When skip is true, perform the similar-work and open-thread checks in step 2
+and finish an empty inline draft. List the PR separately under skipped-unchanged
+with the returned reason, "unchanged since the clean review at <sha>". The picker
+checks the durable clean record, kit and model, patch and commit series, base
+inputs, and live discussion coverage. The normalized range-diff must account
+for each commit in the same position, so a reworded, split, reordered or
+squashed series, or one that gained a merge commit, gets another review.
+A base input is a file the base changed under `docs/`,
+among the review kit's inputs (its rules included), in a directory the PR changes, or
+anywhere in a code tree the PR changes, since a caller need not share its
+directory: `src/` together with `tests/`, `Cargo.toml`, `Cargo.lock` and
+`build.rs`, then `web/`, and each `tools/<name>/`, or on the other side of
+a data-channel wire the PR touches (`src/protocol.rs`, `src/runtime.rs` and
+`web/lib.js`, the one area `review-plan.py` names). The newest review of the old head decides, so a later
+confirmed finding outweighs an earlier clean run, one recorded in the same
+second included, and the clean run must list in `lenses` every lens the sweep
+plan selects for the diff. Any post, review or inline comment written or edited
+after the clean review's discussion read, unless it is wholly a fixed routine
+text of the viewer's (hygiene requests, rebase.md, refine.md with its thread
+list, the thanks), and a renamed title or an edited body of the PR or a
+linked issue, a comment deleted from either, a comment written or edited on a
+linked issue, or an issue linked or unlinked since, means a review.
+When it cannot establish any condition, review the diff.
+
+Two other cases need no review agent: `since` equals `head`, which the digest marks
 `needs_agent` false (the ledger read this very head and only the open-thread
 count moved, with no push), and a head that a full review by hand or by another
 skill (a manual `/gh-review`, or `post-review.sh`) already covered this session,
@@ -208,7 +239,9 @@ each of this PR's entries in outdated, or none>.
 
 3. Run codetrial-review on the bundle from the scope checklist in its step 1
    through step 4: the linked issue's accepted scope, the owners in `docs/`,
-   and the lenses with the rule files the manifest names. This agent is the
+   and the lenses with the rule files the manifest names. Run
+   `python3 .claude/skills/codetrial-review/review-plan.py "$dir" --mode sweep`
+   with the applicable subjects and read its plan.json. This agent is the
    one reviewer and takes the lenses in turn itself, so a sweep never nests
    agents inside agents. The outside reviewers in
    [lenses.md](../codetrial-review/lenses.md#other-reviewers) do not run: a
@@ -243,7 +276,10 @@ each of this PR's entries in outdated, or none>.
    only what the agent alone knows: the held back and dropped findings,
    security findings and the maintainer's calls, each in a line. The sweep adds
    the posted links, and the agent recaps neither the scope checklist nor the
-   code paths traced that held up.
+   code paths traced that held up. For each full review, the orchestrator
+   finishes the bundle through the review's [experience workflow](../codetrial-review/experience.md),
+   recording the actual model, the lenses that ran in `lenses` (a list of
+   names), and every confirmed case, including held-back cases. A skipped diff does not produce a new clean review record.
 
    The comment text, the summary rule and what never goes on a public thread
    are [comments.md](../codetrial-review/comments.md): a security finding goes
@@ -381,6 +417,9 @@ addresses are resolved as above; anything else stays open until its author or
 reviewer resolves it.
 
 ## Report
+
+List skipped-unchanged PRs separately with their recorded head and the reason
+the review inputs and discussion still match.
 
 Per PR: the comments posted with their links, the findings held back (over the
 cap, unproven, or the maintainer's call) and the ones dropped and why, the

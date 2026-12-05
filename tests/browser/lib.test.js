@@ -1967,6 +1967,255 @@ test("a partial improvement plan is rejected instead of hiding an emitted weakne
   assert.deepEqual(report.improvementPlan, []);
 });
 
+test("feedback the agent accepts at 400 code points keeps its plan row", () => {
+  // One astral character per item, so a UTF-16 count would run past 400.
+  const text = (tag, length) => `\u{1F600}${tag}`.padEnd(length + 1, "x");
+  const lists = (length) => ({
+    codingFeedback: {
+      strengths: [text("coding strength", length)],
+      improvements: [text("coding improvement", length)],
+    },
+    communicationFeedback: {
+      strengths: [text("communication strength", length)],
+      improvements: [text("communication improvement", length)],
+    },
+  });
+  const row = (weakness) => ({
+    phase: "Test",
+    weakness,
+    impact: "high",
+    frequency: 1,
+    drill: "Build a boundary test table",
+    durationMin: 10,
+    successCriterion: "Cover boundary cases",
+    selfReview: ["Check boundaries"],
+  });
+  const feedback = (report) => [
+    ...report.codingFeedback.strengths,
+    ...report.codingFeedback.improvements,
+    ...report.communicationFeedback.strengths,
+    ...report.communicationFeedback.improvements,
+  ];
+
+  const sent = lists(400);
+  assert.ok(feedback(sent).every((item) => Array.from(item).length === 400));
+  const report = sanitizeReport({
+    ...sent,
+    improvementPlan: [
+      row(sent.codingFeedback.improvements[0]),
+      row(sent.communicationFeedback.improvements[0]),
+    ],
+  });
+  assert.deepEqual(feedback(report), feedback(sent));
+  assert.deepEqual(
+    report.improvementPlan.map((item) => item.weakness),
+    [
+      sent.codingFeedback.improvements[0],
+      sent.communicationFeedback.improvements[0],
+    ],
+  );
+
+  // One past the bound is cut to it, code point by code point.
+  const long = lists(401);
+  assert.deepEqual(
+    feedback(sanitizeReport(long)),
+    feedback(long).map((item) => Array.from(item).slice(0, 400).join("")),
+  );
+});
+
+test("improvements that sanitize to one string keep a plan row each, blank ones none", () => {
+  // The agent matches a plan row to its improvement before anything strips
+  // the zero-width space, so these are two improvements with two rows. One
+  // that strips to nothing or to spaces shows nothing a row could name, so it
+  // needs no row of its own.
+  const half = "i".repeat(160);
+  const plain = `${half}${half}`;
+  const marked = `${half}\u200B${half}`;
+  const row = (weakness, drill) => ({
+    phase: "Test",
+    weakness,
+    impact: "high",
+    frequency: 1,
+    drill,
+    durationMin: 10,
+    successCriterion: "Cover boundary cases",
+    selfReview: ["Check boundaries"],
+  });
+  const report = sanitizeReport({
+    codingFeedback: {
+      improvements: ["\u200B", "\u200B \u200B", plain, marked],
+    },
+    communicationFeedback: { improvements: [] },
+    improvementPlan: [
+      row("\u200B", "Invisible weakness"),
+      row("\u200B \u200B", "Blank weakness"),
+      row(plain, "First drill"),
+      row(marked, "Second drill"),
+    ],
+  });
+  assert.deepEqual(
+    report.improvementPlan.map((item) => [
+      item.weakness,
+      item.drill,
+      item.weaknessIndex,
+    ]),
+    [
+      [plain, "First drill", undefined],
+      [plain, "Second drill", 3],
+    ],
+  );
+  // The page saves this sanitized copy, and replay and progress sanitize it
+  // again, so the saved report has to show the drills the live one did.
+  const saved = sanitizeReport(JSON.parse(JSON.stringify(report)));
+  assert.deepEqual(saved.improvementPlan, report.improvementPlan);
+  assert.deepEqual(saved.codingFeedback, report.codingFeedback);
+});
+
+test("a saved plan row's index names only an improvement it matches", () => {
+  // An edited or corrupted saved copy can point a row at another
+  // improvement; the row then binds by its own text, as the agent's do.
+  const row = (weakness, drill, weaknessIndex) => ({
+    phase: "Test",
+    weakness,
+    ...(weaknessIndex !== undefined && { weaknessIndex }),
+    impact: "high",
+    frequency: 1,
+    drill,
+    durationMin: 10,
+    successCriterion: "Cover boundary cases",
+    selfReview: ["Check boundaries"],
+  });
+  const report = sanitizeReport({
+    codingFeedback: { improvements: ["Trace the loop", "Name the invariant"] },
+    communicationFeedback: { improvements: [] },
+    improvementPlan: [
+      row("Trace the loop", "Loop drill", 1),
+      row("Name the invariant", "Invariant drill"),
+    ],
+  });
+  assert.deepEqual(
+    report.improvementPlan.map((item) => [
+      item.weakness,
+      item.drill,
+      item.weaknessIndex,
+    ]),
+    [
+      ["Trace the loop", "Loop drill", undefined],
+      ["Name the invariant", "Invariant drill", undefined],
+    ],
+  );
+});
+
+test("improvements the page rewrites cost no more to save", () => {
+  // A tab is shown as a space, so the text shown is not the text the agent
+  // matched. Eight such improvements with a row each, at the agent's bounds,
+  // fit the account POST limit only if the saved copy does not carry the
+  // matched text a second time.
+  const improvement = (tag, gap) => `${tag}${gap}`.padEnd(400, `word${gap}`);
+  const long = (tag) => tag.padEnd(400, "y");
+  const raw = (gap) => {
+    const coding = ["a", "b", "c", "d"].map((tag) => improvement(tag, gap));
+    const communication = ["e", "f", "g", "h"].map((tag) =>
+      improvement(tag, gap),
+    );
+    return {
+      codingFeedback: {
+        strengths: ["a", "b", "c", "d"].map(long),
+        improvements: coding,
+      },
+      communicationFeedback: {
+        strengths: ["e", "f", "g", "h"].map(long),
+        improvements: communication,
+      },
+      improvementPlan: [...coding, ...communication].map((weakness) => ({
+        phase: "Test",
+        weakness,
+        impact: "high",
+        frequency: 1,
+        drill: long("drill"),
+        durationMin: 10,
+        successCriterion: long("criterion"),
+        selfReview: ["a", "b", "c", "d"].map((tag) => long(tag).slice(0, 240)),
+      })),
+    };
+  };
+  const size = (value) =>
+    new TextEncoder().encode(JSON.stringify(value)).length;
+  const tabbed = sanitizeReport(raw("\t"));
+  const spaced = sanitizeReport(raw(" "));
+  assert.equal(tabbed.improvementPlan.length, 8);
+  assert.equal(size(tabbed), size(spaced));
+  // Each improvement shows as its own text, so no row needs its position, and
+  // none carries a copy of the text in any other field.
+  for (const row of tabbed.improvementPlan) {
+    assert.deepEqual(Object.keys(row), [
+      "phase",
+      "weakness",
+      "impact",
+      "frequency",
+      "drill",
+      "durationMin",
+      "successCriterion",
+      "selfReview",
+    ]);
+  }
+  assert.ok(size({ report: tabbed }) <= MAX_REPORT_BODY_BYTES);
+  const saved = sanitizeReport(JSON.parse(JSON.stringify(tabbed)));
+  assert.deepEqual(saved.improvementPlan, tabbed.improvementPlan);
+});
+
+test("a plan row matches its improvement as the agent trims it", () => {
+  // `str::trim` in src/agent/report.rs strips what `char::is_whitespace`
+  // names, which is not what `String.prototype.trim` strips: U+0085 is
+  // whitespace only to Rust, U+FEFF only to JavaScript.
+  const rust = [
+    ...Array.from({ length: 5 }, (_, i) => 0x09 + i),
+    0x20,
+    0x85,
+    0xa0,
+    0x1680,
+    ...Array.from({ length: 11 }, (_, i) => 0x2000 + i),
+    0x2028,
+    0x2029,
+    0x202f,
+    0x205f,
+    0x3000,
+  ].map((point) => String.fromCodePoint(point));
+  const row = (weakness) => ({
+    phase: "Test",
+    weakness,
+    impact: "high",
+    frequency: 1,
+    drill: `Drill for ${weakness.length}`,
+    durationMin: 10,
+    successCriterion: "Cover boundary cases",
+    selfReview: ["Check boundaries"],
+  });
+  const planned = (improvements, weaknesses) =>
+    sanitizeReport({
+      codingFeedback: { improvements },
+      communicationFeedback: { improvements: [] },
+      improvementPlan: weaknesses.map(row),
+    }).improvementPlan.length;
+
+  for (const space of rust) {
+    const name = `U+${space.codePointAt(0).toString(16)}`;
+    assert.equal(
+      planned([`${space}Name the invariant${space}`], ["Name the invariant"]),
+      1,
+      name,
+    );
+  }
+  // Two improvements to Rust, each with its row.
+  assert.equal(
+    planned(
+      ["\uFEFFSplit the loop", "Split the loop"],
+      ["\uFEFFSplit the loop", "Split the loop"],
+    ),
+    2,
+  );
+});
+
 test("timer, clamp, and placeholder helpers", () => {
   assert.equal(formatTime(0), "00:00");
   assert.equal(formatTime(65), "01:05");

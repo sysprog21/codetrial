@@ -372,23 +372,38 @@ impl Source {
 
     /// The index past the `>` that closes the `<` at `at`.
     fn past_angles(&self, at: usize) -> Option<usize> {
-        let end = self.past_angles_in(&self.tokens, at);
-        (end <= self.tokens.len()).then_some(end)
+        self.angle_list_end(&self.tokens, at)
     }
 
     fn past_angles_in(&self, tokens: &[Token], at: usize) -> usize {
-        let mut depth = 0;
-        for (index, token) in tokens.iter().enumerate().skip(at) {
-            match self.text(*token) {
-                "<" => depth += 1,
-                ">" => depth -= 1,
+        self.angle_list_end(tokens, at).unwrap_or(tokens.len())
+    }
+
+    /// The index after a balanced angle list, skipping bracketed const
+    /// expressions that may contain comparison or shift operators.
+    fn angle_list_end(&self, tokens: &[Token], mut at: usize) -> Option<usize> {
+        let mut depth = 0usize;
+        while let Some(&token) = tokens.get(at) {
+            match token.kind {
+                Kind::Open => {
+                    at = self.matching_in(tokens, at)? + 1;
+                    continue;
+                }
+                Kind::Close => return None,
                 _ => {}
             }
+            match self.text(token) {
+                "<" => depth += 1,
+                ">" => depth -= 1,
+                ";" => return None,
+                _ => {}
+            }
+            at += 1;
             if depth == 0 {
-                return index + 1;
+                return Some(at);
             }
         }
-        tokens.len()
+        None
     }
 
     /// The bracket that closes the one at `open`.

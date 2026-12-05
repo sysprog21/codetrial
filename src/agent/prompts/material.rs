@@ -239,12 +239,14 @@ pub fn changed_excerpt(language: &str, previous: &str, current: &str) -> Option<
     let whole = total <= MAX_WHOLE_BUFFER_LINES && current.len() <= MAX_WHOLE_BUFFER_BYTES;
 
     // A deletion leaves no changed line in the new buffer, so the context
-    // either side of where it was is all there is to show.
+    // either side of where it was is all there is to show. A change among the
+    // blank lines at the end starts past the last line measured, and its
+    // context is counted back from that line.
     let (first, last) = if whole {
         (0, total)
     } else {
         let last = (changed_end + EXCERPT_CONTEXT_LINES).min(total);
-        (prefix.saturating_sub(EXCERPT_CONTEXT_LINES).min(last), last)
+        (prefix.min(last).saturating_sub(EXCERPT_CONTEXT_LINES), last)
     };
     let cap = if whole { total } else { MAX_EXCERPT_LINES };
     let shown = (last - first).min(cap);

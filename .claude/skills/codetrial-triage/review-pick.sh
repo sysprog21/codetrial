@@ -23,7 +23,11 @@
 
 set -eu
 
-usage='usage: review-pick.sh <sweep.json>'
+if [ "$#" -eq 3 ] && [ "$1" = --unchanged ]; then
+    common=$(git rev-parse --git-common-dir)
+    exec python3 "$(dirname "$0")/clean-rebase.py" "$2" "$3" "${CODETRIAL_MEMORY:-$common/codetrial-review/memory.db}"
+fi
+usage='usage: review-pick.sh <sweep.json> | --unchanged <bundle> <orchestrator-model>'
 [ $# -eq 1 ] || {
     echo "$usage" >&2
     exit 2

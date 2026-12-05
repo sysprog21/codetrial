@@ -213,7 +213,7 @@ impl Source {
 
     /// Whether the token before the one at `at` ends an operand, so that an
     /// operator at `at` stands between two.
-    fn ends_operand_before(&self, at: usize) -> bool {
+    pub(super) fn ends_operand_before(&self, at: usize) -> bool {
         at > 0 && self.ends_operand(self.tokens[at - 1])
     }
 

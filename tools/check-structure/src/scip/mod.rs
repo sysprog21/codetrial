@@ -54,6 +54,12 @@ pub struct Range {
 }
 
 impl Range {
+    pub fn lines(self) -> (u32, u32) {
+        let first = self.start.line + 1;
+        let last = self.end.line + u32::from(self.end.column != 0);
+        (first, last.max(first))
+    }
+
     pub fn holds(self, other: Range) -> bool {
         self.start <= other.start && other.end <= self.end
     }

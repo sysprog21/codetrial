@@ -1,0 +1,6 @@
+{
+  "findings": [{"path":"a.py","quote":"return 0","line":2,"lens":"scope","level":"P2","claim":"wrong result","trigger":"positive input","evidence":[{"path":"a.py","line":2,"quote":"return 0"}],"fix":"return the sum","rule":null}],
+  "dismissed": [],
+  "questions": [],
+  "checklist": []
+}

@@ -1,0 +1,171 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "detect"
+        },
+        "case_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "introduced_commit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "introduced_pr": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "base_commit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "accepted_by": {
+          "type": "string",
+          "minLength": 1
+        },
+        "fix_commit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "fix_pr": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "problem_description": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "type",
+        "case_id",
+        "introduced_commit",
+        "introduced_pr",
+        "base_commit",
+        "files",
+        "accepted_by",
+        "fix_commit",
+        "fix_pr",
+        "problem_description"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "control"
+        },
+        "case_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "introduced_commit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "introduced_pr": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "base_commit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "accepted_by": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "type",
+        "case_id",
+        "introduced_commit",
+        "introduced_pr",
+        "base_commit",
+        "files",
+        "accepted_by"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "suppress"
+        },
+        "case_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "introduced_commit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "introduced_pr": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "base_commit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "accepted_by": {
+          "type": "string",
+          "minLength": 1
+        },
+        "refuted_claim": {
+          "type": "string",
+          "minLength": 1
+        },
+        "refuted_by": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "type",
+        "case_id",
+        "introduced_commit",
+        "introduced_pr",
+        "base_commit",
+        "files",
+        "accepted_by",
+        "refuted_claim",
+        "refuted_by"
+      ],
+      "additionalProperties": false
+    }
+  ]
+}

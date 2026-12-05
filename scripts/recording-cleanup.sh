@@ -8,9 +8,10 @@ set -eu
 #
 # The listing rule is the sweeper's own, restated in SQL rather than
 # reimplemented in it: a recording is due when its retention deadline has
-# passed, when it failed with `consent_withdrawn`, or when its interview's
-# consent was withdrawn, and never while its Egress job has not been confirmed
-# stopped.
+# passed, when it failed with `consent_withdrawn`, when its interview's consent
+# was withdrawn, when a failed delivery that may hold a Drive file has waited
+# out the retention window, or when a deletion of it failed halfway, and never
+# while its Egress job has not been confirmed stopped.
 #
 # What this does not do is talk to Drive or GCS. Deleting media needs the
 # service account, the ordering and the per-step progress the server already
@@ -105,6 +106,9 @@ command -v sqlite3 > /dev/null 2>&1 || {
     exit 2
 }
 
+# The retention window, `RETENTION_SECONDS` in src/recording/queue.rs.
+retention=86400
+
 quote()
 {
     # One id per argument, single-quoted for SQL, with any embedded quote
@@ -145,6 +149,11 @@ WHERE deleted_at IS NULL
   AND (egress_id IS NULL OR stopped_at IS NOT NULL)
   AND ((expires_at IS NOT NULL AND expires_at <= $now)
        OR error = 'consent_withdrawn'
+       OR (state = 'failed' AND expires_at IS NULL
+           AND (error = 'drive_failed' OR drive_file_id IS NOT NULL
+                OR gcs_object IS NOT NULL)
+           AND updated_at <= $now - $retention)
+       OR (state = 'cleanup_failed' AND expires_at IS NULL)
        OR interview_id IN (SELECT id FROM interviews WHERE consent_withdrawn_at IS NOT NULL))
 ORDER BY id
 ")

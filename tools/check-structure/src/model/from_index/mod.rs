@@ -68,6 +68,9 @@ struct Unit<'a> {
     document: &'a Document<'a>,
     source: Source,
     impl_blocks: Vec<ImplBlock>,
+    test_blocks: Vec<Range>,
+    /// What a `cfg` that holds only when `test` does is written on.
+    test_regions: Vec<Range>,
     inline_modules: Blocks<NodeId>,
     /// The items whose definitions hold code: functions, types, fields,
     /// constants.
@@ -175,6 +178,7 @@ impl<'a> Builder<'a> {
         let declarations = source.module_declarations();
         let mut inline_modules = Vec::new();
         let mut holders = Vec::new();
+        let mut test_blocks = Vec::new();
         let mut named_modules = Vec::new();
         let mut declared_modules = Vec::new();
         for occurrence in &document.occurrences[1..] {
@@ -199,6 +203,9 @@ impl<'a> Builder<'a> {
             if let Some(module) = item_module {
                 inline_modules.push((block, module));
             } else {
+                if source.test_definition(block) {
+                    test_blocks.push(block);
+                }
                 holders.push((block, item));
                 self.definitions
                     .entry(item)
@@ -206,10 +213,20 @@ impl<'a> Builder<'a> {
                     .or_insert(Some((at, block)));
             }
         }
+        let impl_blocks = source.impl_blocks();
+        let test_regions = source.test_regions();
+        test_blocks.extend(
+            impl_blocks
+                .iter()
+                .filter(|b| test_regions.iter().any(|region| region.holds(b.block)))
+                .map(|b| b.block),
+        );
         let unit = Unit {
             file,
             document,
-            impl_blocks: source.impl_blocks(),
+            impl_blocks,
+            test_blocks,
+            test_regions,
             source,
             inline_modules: Blocks::new(inline_modules),
             holders: Blocks::new(holders),
@@ -238,7 +255,15 @@ impl<'a> Builder<'a> {
             return Ok(());
         };
         if occurrence.definition {
-            self.items[item.index()].file.get_or_insert(unit.file);
+            let definition = &mut self.items[item.index()];
+            if definition.file.is_none() {
+                definition.file = Some(unit.file);
+                definition.definition_line = Some(occurrence.range.start.line + 1);
+                definition.span = occurrence.enclosing.map(|range| range.lines());
+                definition.enclosing = occurrence
+                    .enclosing
+                    .and_then(|range| unit.holders.innermost(range));
+            }
             return Ok(());
         }
         let before = imports.partition_point(|import| import.start <= occurrence.range.start);
@@ -256,7 +281,11 @@ impl<'a> Builder<'a> {
             holder: unit.holders.innermost(occurrence.range),
             item,
             copies: false,
-            test: false,
+            test: unit
+                .test_regions
+                .iter()
+                .chain(&unit.test_blocks)
+                .any(|region| region.holds(occurrence.range)),
         });
         let access = if self.functions.contains(&item) {
             unit.source.call_access(occurrence.range)
@@ -375,6 +404,9 @@ impl<'a> Builder<'a> {
                 owner,
                 module: Some(module),
                 file: None,
+                span: None,
+                definition_line: None,
+                enclosing: None,
                 kind: ItemKind::Module,
                 parent: None,
                 trait_impl: false,
@@ -395,6 +427,9 @@ impl<'a> Builder<'a> {
             owner,
             module: None,
             file: None,
+            span: None,
+            definition_line: None,
+            enclosing: None,
             kind,
             parent: None,
             trait_impl,
@@ -499,7 +534,7 @@ impl<'a> Builder<'a> {
                     || (test_modules.contains(&id) && !non_test_modules.contains(&id)));
         }
         for reference in &mut self.references {
-            reference.test =
+            reference.test |=
                 self.files[reference.file.index()].test || self.tree.is_test(reference.from);
         }
     }
