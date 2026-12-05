@@ -499,6 +499,16 @@ const assertRejects = (problem, label, run, message) => {
   );
 };
 
+test("search-a-2d-matrix cases reject first-row-only lookups", () => {
+  const firstRowOnly = (matrix, target) => matrix[0].includes(target);
+  assertRejects(
+    "search-a-2d-matrix",
+    "target in a later row",
+    firstRowOnly,
+    '"target in a later row" must reject looking only at the first row',
+  );
+});
+
 test("minimum-size-subarray-sum cases reject window shortcuts", () => {
   const problem = "minimum-size-subarray-sum";
   const shortest = (
