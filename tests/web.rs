@@ -308,6 +308,21 @@ fn clears_state_cookie(headers: &reqwest::header::HeaderMap) -> bool {
     })
 }
 
+/// The page every refused callback answers with: its status, HTML, and
+/// `no-store`. Returns the body for the caller's message checks.
+async fn failure_page(response: reqwest::Response, status: u16) -> String {
+    assert_eq!(response.status(), status);
+    let headers = response.headers();
+    assert!(
+        headers["content-type"]
+            .to_str()
+            .unwrap()
+            .starts_with("text/html")
+    );
+    assert_eq!(headers["cache-control"], "no-store");
+    response.text().await.unwrap()
+}
+
 /// Stop accepting requests and drain connections before removing a database.
 /// Aborting only the listener leaves Axum's connection tasks holding SQLite
 /// files open, which Windows refuses to unlink.
@@ -1425,6 +1440,9 @@ mod peer_auth;
 
 #[path = "web/accounts.rs"]
 mod accounts;
+
+#[path = "web/oauth_callback.rs"]
+mod oauth_callback;
 
 #[path = "web/login_form.rs"]
 mod login_form;
