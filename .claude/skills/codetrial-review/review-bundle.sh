@@ -561,7 +561,7 @@ if [ -n "$since" ]; then
             --arg old_base "$old_base" --arg new_base "$new_base" \
             '{from: $from, old: $old, status: $status, old_base: $old_base, new_base: $new_base}')
         if [ "$rewrite" = rebased ] || [ ! -s "$dir/since.diff" ]; then
-            if inputs=$(python3 "$here/compare-inputs.py" "$old_base" "$old" "$new_base" "$head"); then
+            if inputs=$(python3 "$here/compare-inputs.py" "$old_base" "$old" "$new_base" "$head" "$dir/since.range-diff.txt"); then
                 incremental=$(printf '%s' "$incremental" | jq --argjson inputs "$inputs" '. + $inputs')
             fi
         fi

@@ -289,6 +289,20 @@ class Case(unittest.TestCase):
         self.ledger.write_text("# Pending\n" + moved + audit)
         self.assertEqual(self.cli("--check"), (0, "", ""))
 
+    def test_an_older_stamped_whole_file_finding_does_not_cover_the_audit(self):
+        sha = self.git_head()
+        audit = "# Audit %s\n- a.rs: fixed - the newer finding is gone\n" % sha
+        moved = (
+            "# Pending\n# Completed\n"
+            "- [P2] a.rs: earlier finding (at %s), fixed in %s, `git show %s`\n"
+        )
+        self.ledger.write_text(moved % (OLD, sha, sha) + audit)
+        code, out, _ = self.cli("--check")
+        self.assertEqual(code, 1, out)
+        self.assertIn("audit without a finding: a.rs", out)
+        self.ledger.write_text(moved % (sha, sha, sha) + audit)
+        self.assertEqual(self.cli("--check"), (0, "", ""))
+
     def test_the_audit_head_is_checked_when_pending_is_empty(self):
         self.git_head()
         self.ledger.write_text("# Pending\n# Audit deadbee\n")

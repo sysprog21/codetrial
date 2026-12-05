@@ -28,6 +28,7 @@ Runs on Python 3.8 and later.
 
 import argparse
 import json
+import posixpath
 import re
 import subprocess
 import sys
@@ -53,13 +54,23 @@ SH_ITEM = re.compile(
     r"^(?:(function)\s+([A-Za-z_][\w:.-]*)\s*(?:\(\s*\))?"
     r"|([A-Za-z_][\w:.-]*)\s*\(\s*\))"
 )
-SHEBANG = re.compile(r"#!\s*(?:/usr/bin/env\s+)?(?:\S*/)?(?:sh|bash|dash)(?:\s.*)?$")
+# env may take options (-S, -i) before the interpreter.
+SHEBANG = re.compile(
+    r"#!\s*(?:/usr/bin/env\s+(?:-\S*\s+)*)?(?:\S*/)?(?:sh|bash|dash)(?:\s.*)?$"
+)
 
 
 def git(*args):
-    return subprocess.run(
-        ["git", *args], capture_output=True, text=True, errors="replace", check=True
-    ).stdout
+    return subprocess.check_output(["git", *args]).decode("utf-8", errors="replace")
+
+
+def blob_lines(rev, path):
+    """Split on Git's LF boundaries, preserving lone CRs in the source."""
+    blob = git("cat-file", "blob", "{}:{}".format(rev, path))
+    lines = blob.replace("\r\n", "\n").split("\n")
+    if lines[-1] == "":
+        lines.pop()
+    return lines
 
 
 # What a / that opens a regex literal follows on its line: nothing, an
@@ -70,6 +81,7 @@ REGEX_AFTER = re.compile(
     r"|(?<![\w$.])(?:return|typeof|instanceof|in|of|new|delete|void|throw"
     r"|case|do|else|yield|await))\s*$"
 )
+JS_LINE_END = re.compile(r"[\r\u2028\u2029]")
 
 
 def regex_end(text, start):
@@ -102,19 +114,19 @@ def in_template(lines):
     """
     # Each entry is None for an open template, or the depth of braces opened
     # inside an interpolation.
-    stack, comment, result = [], False, []
+    stack, comment, quote, result = [], False, None, []
     for text in lines:
-        result.append(bool(stack) or comment)
-        quote, i = None, 0
+        result.append(bool(stack) or comment or quote is not None)
+        i = 0
         while i < len(text):
             char = text[i]
-            if char == "\\":
-                i += 2
-                continue
             if comment:
                 if text.startswith("*/", i):
                     comment = False
                     i += 1
+            elif char == "\\":
+                i += 2
+                continue
             elif stack and stack[-1] is None:
                 if char == "`":
                     stack.pop()
@@ -129,7 +141,11 @@ def in_template(lines):
             elif char == "`":
                 stack.append(None)
             elif text.startswith("//", i):
-                break
+                # JavaScript can end a comment before Git ends the line.
+                end = JS_LINE_END.search(text, i + 2)
+                if end is None:
+                    break
+                i = end.start()
             elif text.startswith("/*", i):
                 comment = True
                 i += 1
@@ -143,6 +159,8 @@ def in_template(lines):
                 else:
                     stack.pop()
             i += 1
+        if i == len(text):
+            quote = None
     return result
 
 
@@ -209,44 +227,49 @@ PY_QUOTE = re.compile(r"\"\"\"|'''|\"|'")
 
 
 def in_python_literal(lines):
-    """Whether each Python line starts inside a triple-quoted string, so a
-    column-zero `def` in a docstring is text, not an item.
+    """Whether each Python line starts inside a string, so a column-zero
+    `def` inside a docstring or a continued literal is text, not an item.
 
-    Tracks triple-quoted strings of either quote (an r, b, f or u prefix
-    does not change where they end), and the ordinary strings and comments
-    on a line, so a quote in them opens nothing.
+    Tracks strings of either quote, triple or not (an r, b, f or u prefix
+    does not change where they end), and comments, so a quote in them opens
+    nothing. An ordinary string ends with its line unless a backslash
+    continues it.
     """
-    triple, result = None, []
+    quote, result = None, []
     for text in lines:
-        result.append(triple is not None)
+        result.append(quote is not None)
         i = 0
         while i < len(text):
-            if triple:
+            if quote:
                 if text[i] == "\\":
                     i += 2
-                elif text.startswith(triple, i):
-                    i += 3
-                    triple = None
+                elif text.startswith(quote, i):
+                    i += len(quote)
+                    quote = None
                 else:
                     i += 1
                 continue
             if text[i] == "#":
-                break
+                end = text.find("\r", i + 1)
+                if end == -1:
+                    break
+                i = end + 1
+                continue
             opened = PY_QUOTE.match(text, i)
             if not opened:
                 i += 1
-            elif len(opened.group()) == 3:
-                triple = opened.group()
-                i += 3
             else:
-                i += 1
-                while i < len(text) and text[i] != opened.group():
-                    i += 2 if text[i] == "\\" else 1
-                i += 1
+                quote = opened.group()
+                i = opened.end()
+        if quote and len(quote) == 1 and i == len(text):
+            quote = None
     return result
 
 
-HEREDOC = re.compile(r"<<(-?)\s*(?:'([^']*)'|\"([^\"]*)\"|\\?([\w.-]+))")
+# The delimiter is one shell word: quoted parts, escapes and any other
+# character up to a blank or a metacharacter.
+HEREDOC = re.compile(r"<<(-?)[ \t]*((?:'[^']*'|\"[^\"]*\"|\\.|[^\s;&|<>()'\"\\])+)")
+UNQUOTE = re.compile(r"'([^']*)'|\"([^\"]*)\"|\\(.)")
 
 
 def in_shell_literal(lines):
@@ -254,11 +277,12 @@ def in_shell_literal(lines):
     string, so a column-zero `name() {` there is text, not an item.
 
     A here-document opened by <<WORD, <<'WORD' or <<"WORD" ends at the line
-    that is WORD; after <<- leading tabs are dropped first. Several opened on
-    one line follow one another. A # at the start of a word begins a comment,
-    so a quote or << in it opens nothing.
+    that is WORD with its quotes removed; after <<- leading tabs are dropped
+    first. Several opened on one line follow one another. A # at the start of
+    a word begins a comment, so a quote or << in it opens nothing. Inside
+    ((...)), << is a shift.
     """
-    quote, pending, result = None, [], []
+    quote, arithmetic_depth, pending, result = None, 0, [], []
     for text in lines:
         if pending:
             result.append(True)
@@ -266,7 +290,7 @@ def in_shell_literal(lines):
             if (text.lstrip("\t") if strip else text) == word:
                 pending.pop(0)
             continue
-        result.append(quote is not None)
+        result.append(quote is not None or arithmetic_depth > 0)
         i = 0
         while i < len(text):
             char = text[i]
@@ -282,16 +306,27 @@ def in_shell_literal(lines):
                 quote = char
             elif char == "#" and (i == 0 or text[i - 1] in " \t;&|("):
                 break
+            elif arithmetic_depth:
+                arithmetic_depth += (char == "(") - (char == ")")
+            elif text.startswith("((", i):
+                arithmetic_depth = 2
+                i += 1
             elif text.startswith("<<<", i):
                 i += 2
             elif text.startswith("<<", i):
                 opened = HEREDOC.match(text, i)
                 if opened:
-                    word = next(g for g in opened.groups()[1:] if g is not None)
+                    word = UNQUOTE.sub(
+                        lambda m: next(g for g in m.groups() if g is not None),
+                        opened.group(2),
+                    )
                     pending.append((opened.group(1) == "-", word))
                     i = opened.end() - 1
             i += 1
     return result
+
+
+PY_STRING = re.compile(r"\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'")
 
 
 def decorator_start(lines, last):
@@ -302,6 +337,7 @@ def decorator_start(lines, last):
         text = lines[index]
         if not text.strip():
             return None
+        text = PY_STRING.sub("", text)
         depth += sum(text.count(c) for c in ")]}")
         depth -= sum(text.count(c) for c in "([{")
         if depth <= 0:
@@ -333,7 +369,7 @@ def language(path, first):
         return "python"
     if path.endswith((".sh", ".bash")):
         return "shell"
-    if "." not in path.rsplit("/", 1)[-1] and SHEBANG.match(first):
+    if not posixpath.splitext(path)[1] and SHEBANG.match(first):
         return "shell"
     return None
 
@@ -404,6 +440,8 @@ def items(lines, lang):
 
 def chunks(path, found, total, size):
     """Pack whole items into chunks of about `size` lines."""
+    if total == 0:
+        return []
     result, current = [], None
     start = 1
     for item in found:
@@ -450,8 +488,8 @@ def main():
                 continue
             lines = None
             # A file with no extension is a shell script by its shebang.
-            if "." not in name.rsplit("/", 1)[-1]:
-                lines = git("show", "{}:{}".format(rev, name)).splitlines()
+            if not posixpath.splitext(name)[1]:
+                lines = blob_lines(rev, name)
             lang = language(name, lines[0] if lines else "")
             if lang:
                 sources.append((name, lang, lines))
@@ -464,7 +502,7 @@ def main():
                 continue
             seen.add(name)
             if lines is None:
-                lines = git("show", "{}:{}".format(rev, name)).splitlines()
+                lines = blob_lines(rev, name)
             found = items(lines, lang)
             report["files"].append(
                 {

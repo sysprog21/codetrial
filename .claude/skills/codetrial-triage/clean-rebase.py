@@ -174,8 +174,9 @@ def unchanged(bundle, model, database):
           headRefOid baseRefOid updatedAt lastEditedAt
           closingIssuesReferences(first:50) { totalCount nodes { lastEditedAt
             comments(last:100) { totalCount nodes { createdAt lastEditedAt } }
-            timelineItems(last:100, itemTypes:[COMMENT_DELETED_EVENT]) {
-              filteredCount nodes { ... on CommentDeletedEvent { createdAt } } } } }
+            timelineItems(last:100, itemTypes:[COMMENT_DELETED_EVENT, RENAMED_TITLE_EVENT]) {
+              filteredCount nodes { ... on CommentDeletedEvent { createdAt }
+                                    ... on RenamedTitleEvent { createdAt } } } } }
           timelineItems(last:100, itemTypes:[CONNECTED_EVENT, DISCONNECTED_EVENT,
                                              RENAMED_TITLE_EVENT, COMMENT_DELETED_EVENT]) {
             filteredCount nodes { ... on ConnectedEvent { createdAt }

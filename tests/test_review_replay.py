@@ -251,26 +251,56 @@ class ReplayTest(unittest.TestCase):
             )
         self.assertNotEqual(*fingerprints)
 
-    def test_each_kit_routes_rules_with_its_own_router(self):
+    def test_each_kit_routes_rules_with_its_own_diff_parser(self):
+        comparison = self.root / "kit"
+        (comparison / "rule-files").mkdir(parents=True)
+        (comparison / "rules").symlink_to("rule-files", target_is_directory=True)
+        (comparison / "SKILL.md").write_text("comparison brief")
+        self.git("checkout", "-qb", "parser-fixture", self.base)
+        historical = self.repo / ".claude/skills/codetrial-review"
+        for kit, symbol in ((historical, "history"), (comparison, "comparison")):
+            (kit / "rules/paths").write_text(f"symbol:{symbol} {symbol}.md\n")
+            (kit / "route-rules.py").write_bytes((KIT / "route-rules.py").read_bytes())
+            (kit / "diffmodel.py").write_text(
+                "def parse(diff):\n"
+                "    return ([dict(path='app.py', hunks=[dict(lines=["
+                f"dict(k='a', t='{symbol}')])])], [])\n"
+            )
+        base = self.commit(4, "Set up historical parser", "old\n")
+        intro = self.commit(5, "Introduce the defect", "new\nold\n")
+        case = self.save(
+            "truth.json", dict(self.case, introduced_commit=intro, base_commit=base)
+        )
+        for symbol, options in (("history", []), ("comparison", ["--kit", comparison])):
+            with self.subTest(symbol=symbol):
+                output = self.root / symbol
+                self.run_script("prepare.sh", *options, case, output)
+                manifest = json.loads((output / "bundle/manifest.json").read_text())
+                self.assertEqual(
+                    [f["rules"] for f in manifest["files"]], [[f"{symbol}.md"]]
+                )
+                inputs = json.loads((output / "inputs.json").read_text())
+                self.assertEqual(
+                    manifest["kit_worktree_fingerprint"], inputs["kit_fingerprint"]
+                )
+
+    def test_a_kit_router_without_its_parser_is_refused(self):
         comparison = self.root / "kit"
         (comparison / "rules").mkdir(parents=True)
-        (comparison / "rules/paths").write_text("*.py general.md\n")
+        (comparison / "rules/paths").write_text("")
         (comparison / "SKILL.md").write_text("comparison brief")
-        (comparison / "route-rules.py").write_text(
-            "import json\nimport sys\n"
-            "files = json.load(open(sys.argv[1]))\n"
-            "print(json.dumps([dict(f, rules=['comparison.md']) for f in files]))\n"
+        (comparison / "route-rules.py").write_bytes(
+            (KIT / "route-rules.py").read_bytes()
         )
-        output = self.root / "comparison"
-        self.run_script(
-            "prepare.sh",
-            "--kit",
-            comparison,
-            self.save("truth.json", self.case),
-            output,
+        case = self.save("truth.json", self.case)
+        result = subprocess.run(
+            ["sh", REPLAY / "prepare.sh", "--kit", comparison, case, self.root / "out"],
+            cwd=self.repo,
+            text=True,
+            capture_output=True,
         )
-        manifest = json.loads((output / "bundle/manifest.json").read_text())
-        self.assertEqual([f["rules"] for f in manifest["files"]], [["comparison.md"]])
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("diffmodel.py", result.stderr)
 
     def test_a_suppress_case_counts_a_repeated_refuted_claim(self):
         suppress = {

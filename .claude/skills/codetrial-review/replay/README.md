@@ -34,6 +34,14 @@ uses the review kit and contracts present at the introducing commit. A
 comparison run takes `--kit DIR` before the case path, where DIR contains the
 replacement review skill. Compare two kits on the same frozen cases and model.
 Record the fingerprint and mode in each arm's private run log.
+The bundle routes rules with the selected kit's router and its diff parser.
+A kit without `route-rules.py` predates the router, so the preparer's own
+router and parser read the selected routing table. Those two files then
+count toward the kit fingerprint in the bundle's manifest.json, which
+therefore differs from the `kit_fingerprint` in inputs.json, taken from the
+kit alone. The score takes the one in inputs.json.
+A kit whose router imports `diffmodel.py` but lacks it is refused with exit
+2, since another parser would route by rules that router never saw.
 
 Give a fresh reviewer only OUTDIR in an isolated read-only environment with
 network access disabled. The preparer imports just the introducing revision

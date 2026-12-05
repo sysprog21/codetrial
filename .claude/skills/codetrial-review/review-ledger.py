@@ -283,11 +283,13 @@ def check_accepted(rest, line, root):
     return errors
 
 
-def stamped(line, head):
-    """Whether `line` is stamped with `head`, either one possibly abbreviated."""
-    return any(
-        sha.startswith(head) or head.startswith(sha)
-        for sha in STAMP.findall(line[MOVED_ENTRY.match(line).end() :])
+def moved_in_audit(placed, line, head):
+    """Match the audit head, while accepting unstamped whole-file entries."""
+    stamps = STAMP.findall(line[placed.end() :])
+    if not stamps:
+        return placed.group("line") is None
+    return head is not None and any(
+        sha.startswith(head) or head.startswith(sha) for sha in stamps
     )
 
 
@@ -320,12 +322,10 @@ def audit(visible, results, root):
         placed = MOVED_ENTRY.match(line)
         if section in ("completed", "questions") and placed:
             moved.append((placed, line))
-    # A moved entry belongs to this audit when it is stamped with the audit
-    # head. A whole-file finding carries no stamp, so it always counts.
     moved_anchors = Counter(
         anchor(placed.group("path"), placed.group("line"))
         for placed, line in moved
-        if not placed.group("line") or audit_head and stamped(line, audit_head)
+        if moved_in_audit(placed, line, audit_head)
     )
     audited = Counter()
     for line in newest:

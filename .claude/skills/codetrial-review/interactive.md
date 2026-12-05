@@ -140,8 +140,9 @@ and command instead, as shown above. A ruling can
 instead link the GitHub review or issue comment. Move questions to Questions
 and retain the audit as the record of the earlier Pending list. Move a bullet
 whole and set its `(at ...)` to the audit head, adding one if it has none,
-even when it is stale: the check counts a moved entry that names a line
-toward the newest audit only when it carries that audit's head. Run the same
+even when it is stale. The check counts a moved entry toward the newest audit
+when its stamp matches that audit's head. It also accepts older whole-file
+entries without a stamp. Run the same
 check again after the moves; it refuses an audit entry whose finding was
 deleted rather than moved. Both checks validate every Completed entry.
 For an older entry or a rebased fix, verify the fix at an available commit

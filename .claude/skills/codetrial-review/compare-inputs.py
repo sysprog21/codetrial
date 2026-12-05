@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare two PR ranges and report nearby files changed between their bases."""
+"""Compare two PR ranges using the normalized range-diff from the bundle."""
 
 import json
 import os
@@ -49,6 +49,24 @@ def patch(base, head):
     return identity[:1], normalized
 
 
+def same_series(range_diff, *ranges):
+    lines = Path(range_diff).read_bytes().splitlines()
+    for position, line in enumerate(lines, 1):
+        paired = re.match(
+            rb" *([0-9]+): +[0-9a-f]+ = +([0-9]+): +[0-9a-f]+(?: |$)", line
+        )
+        expected = str(position).encode()
+        if paired is None or paired.groups() != (expected, expected):
+            return False
+
+    # Git range-diff omits merges, whose presence matters to the register lens
+    # even when their trees match and every non-merge commit pairs up.
+    return bool(lines) and all(
+        int(subprocess.check_output(["git", "rev-list", "--count", span])) == len(lines)
+        for span in ranges
+    )
+
+
 def tools(head):
     """The names of the directories under tools/ at `head`."""
     listed = subprocess.check_output(
@@ -73,7 +91,7 @@ def tree(path, tool_names=()):
     return None
 
 
-def compare(old_base, old_head, new_base, new_head):
+def compare(old_base, old_head, new_base, new_head, range_diff):
     # Ask the fingerprint producer which review files are kit inputs.
     lifecycle = runpy.run_path(str(Path(__file__).with_name("review-lifecycle.py")))
     prefix = lifecycle["KIT_PREFIX"]
@@ -97,7 +115,10 @@ def compare(old_base, old_head, new_base, new_head):
         or (p.startswith(prefix) and lifecycle["kit_file"](p[len(prefix) :]))
     ]
     return {
-        "unchanged": patch(old_base, old_head) == patch(new_base, new_head),
+        "unchanged": patch(old_base, old_head) == patch(new_base, new_head)
+        and same_series(
+            range_diff, f"{old_base}..{old_head}", f"{new_base}..{new_head}"
+        ),
         "base_touch": touches,
     }
 
