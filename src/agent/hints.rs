@@ -66,6 +66,40 @@ impl RuntimeState {
     }
 }
 
+/// Why a requested rung was not given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HeldBack {
+    Held,
+    KeyStep,
+}
+
+impl HeldBack {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Held => "held",
+            Self::KeyStep => "key_step",
+        }
+    }
+}
+
+/// What one `log_hint` call did, as the evidence ledger records it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HintOutcome {
+    Given,
+    Withheld(HeldBack),
+    /// No reason: the debrief already shows every rung given.
+    LadderUsed,
+}
+
+impl HintOutcome {
+    pub(crate) fn reason(self) -> Option<&'static str> {
+        match self {
+            Self::Withheld(held) => Some(held.as_str()),
+            Self::Given | Self::LadderUsed => None,
+        }
+    }
+}
+
 /// Count a hint and, when the candidate asked for it, hand out the next rung.
 ///
 /// The last rung names the key step, so it waits until the candidate has an
@@ -85,9 +119,7 @@ pub fn record_hint(state: &mut RuntimeState, requested: bool) -> String {
     if clue.is_some() {
         let mark = state.hint_attempt.mark;
         if state.candidate_led_enabled && mark.is_some_and(|mark| !state.acted_since_hint(mark)) {
-            state
-                .evidence_ledger
-                .record_hint(receipt_timestamp_ms, requested, false);
+            withhold(state, receipt_timestamp_ms, HeldBack::Held);
             let spoken = phase_judge_open(state)
                 .into_iter()
                 .any(|id| id != phase_id(FrameworkPhase::Coding));
@@ -98,9 +130,7 @@ pub fn record_hint(state: &mut RuntimeState, requested: bool) -> String {
             item.phase == FrameworkPhase::Algorithm && item.kind == EvidenceKind::Observed
         }) || phases_evidenced(state, &[FrameworkPhase::Coding]);
         if last && !approach_stated {
-            state
-                .evidence_ledger
-                .record_hint(receipt_timestamp_ms, requested, false);
+            withhold(state, receipt_timestamp_ms, HeldBack::KeyStep);
             return hint_rung_withheld_text(state.hints_used);
         }
     }
@@ -110,7 +140,7 @@ pub fn record_hint(state: &mut RuntimeState, requested: bool) -> String {
     if clue.is_none() && requested {
         state
             .evidence_ledger
-            .record_hint(receipt_timestamp_ms, requested, false);
+            .record_hint(receipt_timestamp_ms, true, HintOutcome::LadderUsed);
         return hint_ladder_used_text(state.hints_used);
     }
     if !requested {
@@ -123,16 +153,25 @@ pub fn record_hint(state: &mut RuntimeState, requested: bool) -> String {
             if state.candidate_led_enabled {
                 state.hint_attempt.mark = Some(state.hint_mark());
             }
+            state.hint_attempt.held_back = None;
             state
                 .evidence_ledger
-                .record_hint(receipt_timestamp_ms, requested, true);
+                .record_hint(receipt_timestamp_ms, requested, HintOutcome::Given);
             hint_rung_text(state.hints_used, state.hint_rungs_given, clue)
         }
         None => {
             state
                 .evidence_ledger
-                .record_hint(receipt_timestamp_ms, requested, true);
+                .record_hint(receipt_timestamp_ms, requested, HintOutcome::Given);
             log_hint_text(state.hints_used)
         }
     }
+}
+
+/// Refuses a requested rung: the ledger and the debrief both keep why.
+fn withhold(state: &mut RuntimeState, receipt_timestamp_ms: u64, held: HeldBack) {
+    state.hint_attempt.held_back = Some(held);
+    state
+        .evidence_ledger
+        .record_hint(receipt_timestamp_ms, true, HintOutcome::Withheld(held));
 }

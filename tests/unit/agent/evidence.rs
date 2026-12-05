@@ -1106,7 +1106,7 @@ fn a_hint_entry_is_stamped_with_the_clock_and_not_the_sequence() {
         "value = 1\n",
         true,
     );
-    ledger.record_hint(1_770_000_000_500, true, true);
+    ledger.record_hint(1_770_000_000_500, true, super::hints::HintOutcome::Given);
     assert_eq!(ledger.entries[1].receipt_timestamp_ms, 1_770_000_000_500);
     assert_eq!(ledger.hints.last_hint_sequence, Some(2));
 }
@@ -1411,9 +1411,9 @@ fn the_prompt_view_is_bounded_by_construction() {
     ] {
         ledger.record_test(Some(99), 99, &setup_failure(category));
     }
-    ledger.record_hint(100, true, true);
-    ledger.record_hint(101, false, true);
-    ledger.record_hint(102, true, false);
+    ledger.record_hint(100, true, super::hints::HintOutcome::Given);
+    ledger.record_hint(101, false, super::hints::HintOutcome::Given);
+    ledger.record_hint(102, true, super::hints::HintOutcome::LadderUsed);
     for purpose in [ViewFor::Watch, ViewFor::Interim, ViewFor::Report] {
         let view = ledger.prompt_view(purpose).join("\n");
         assert!(
@@ -3210,9 +3210,9 @@ fn each_prompt_gets_only_the_lines_it_does_not_already_state() {
     ledger.record_test(Some(4), 4_000, &failing_run(1));
     ledger.record_test(Some(5), 5_000, &failing_run(1));
     ledger.record_test(Some(6), 6_000, &setup_failure("syntax"));
-    ledger.record_hint(7_000, true, true);
-    ledger.record_hint(7_100, false, true);
-    ledger.record_hint(7_200, true, false);
+    ledger.record_hint(7_000, true, super::hints::HintOutcome::Given);
+    ledger.record_hint(7_100, false, super::hints::HintOutcome::Given);
+    ledger.record_hint(7_200, true, super::hints::HintOutcome::LadderUsed);
     ledger.record_conversation_turn(8_000, "candidate");
     ledger.record_lifecycle(9_000, LifecycleTransition::BehavioralStarted);
 
@@ -3316,20 +3316,20 @@ fn the_test_line_states_differences_only_against_an_earlier_run() {
 /// A hint line for any hint, whichever counter it moved.
 #[test]
 fn a_hint_line_appears_for_any_hint() {
-    for (requested, delivered, line) in [
+    for (requested, outcome, line) in [
         (
             false,
-            true,
+            super::hints::HintOutcome::Given,
             "hints: 0 requested, 1 volunteered, 0 withheld, ladder at rung 0",
         ),
         (
             true,
-            false,
+            super::hints::HintOutcome::LadderUsed,
             "hints: 1 requested, 0 volunteered, 1 withheld, ladder at rung 0",
         ),
     ] {
         let mut hinted = EvidenceLedger::default();
-        hinted.record_hint(100, requested, delivered);
+        hinted.record_hint(100, requested, outcome);
         assert!(
             hinted
                 .prompt_view(ViewFor::Watch)

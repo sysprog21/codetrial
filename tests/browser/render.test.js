@@ -1608,6 +1608,7 @@ test("the report shows the debrief collapsed", () => {
         pitfalls: "Do not reuse a position.",
         hints: [
           { text: "What should the map remember?", given: true },
+          { text: "Try the last clue.", given: false, reason: "held" },
           { text: "Check before inserting.", given: false },
         ],
         followUps: [
@@ -1631,6 +1632,7 @@ test("the report shows the debrief collapsed", () => {
   assert.match(body, /Spaced review will bring this problem back/);
   assert.match(body, /Given:<\/strong> What should the map remember\?/);
   assert.match(body, /Held back:<\/strong> Check before inserting\./);
+  assert.match(body, /before trying the previous hint:<\/strong> Try the/);
   assert.match(body, /Follow-ups this problem offers/);
 });
 
@@ -1776,7 +1778,7 @@ test("the markdown report states the hint rung", () => {
     debrief: {
       hints: [
         { text: "First", given: true },
-        { text: "Second", given: false },
+        { text: "Second", given: false, reason: "key_step" },
         { text: "Third", given: false },
       ],
     },
@@ -1790,7 +1792,7 @@ test("the markdown report states the hint rung", () => {
       transcript: [],
       at: "now",
     }),
-    /Reached hint 1 of 3/,
+    /hint 1 of 3[^]*before an approach of your own \(said or coded\):\*\* Second\n- \*\*Held back:\*\* Third/,
   );
 });
 
