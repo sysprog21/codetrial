@@ -900,7 +900,7 @@ const textEncoder = new TextEncoder();
 /// function-local, moving it left the whole suite green with the supported-card
 /// branch no longer rendering, which is the defect a local constant invites.
 export const ACTIVE_CONTRACT = {
-  bundleVersion: 49,
+  bundleVersion: 50,
   livePromptVersion: 37,
   reportPromptVersion: 27,
   reportSchemaVersion: 4,
@@ -1129,6 +1129,20 @@ export function endReason(raw) {
   return END_REASONS.includes(raw) ? raw : null;
 }
 
+/// Why a rung was not given; only these keys survive the sanitizer.
+const HINT_HELD_BACK = {
+  held: "Held back, waiting for a try at the previous hint",
+  key_step: "Held back, waiting for an approach of your own (said or coded)",
+};
+
+/// The label beside one debrief hint, shared by the page and the export.
+export function hintLabel(hint) {
+  if (hint.given) return "Given";
+  return Object.hasOwn(HINT_HELD_BACK, hint.reason)
+    ? HINT_HELD_BACK[hint.reason]
+    : "Held back";
+}
+
 function reportDebrief(raw) {
   if (raw?.debrief === undefined) return undefined;
   const debrief = raw?.debrief;
@@ -1147,6 +1161,10 @@ function reportDebrief(raw) {
             text:
               typeof hint?.text === "string" ? boundedText(hint.text, 400) : "",
             given: hint?.given === true,
+            ...(typeof hint?.reason === "string" &&
+              Object.hasOwn(HINT_HELD_BACK, hint.reason) && {
+                reason: hint.reason,
+              }),
           }))
           .filter((hint) => hint.text)
       : [],

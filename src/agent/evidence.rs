@@ -865,12 +865,11 @@ impl EvidenceLedger {
         &mut self,
         receipt_timestamp_ms: u64,
         requested: bool,
-        delivered: bool,
+        outcome: super::hints::HintOutcome,
     ) {
+        let delivered = outcome == super::hints::HintOutcome::Given;
         if requested {
             self.record_sequence("hint_request");
-        }
-        if requested {
             self.hints.requested += 1;
         } else {
             self.hints.volunteered += 1;
@@ -889,6 +888,7 @@ impl EvidenceLedger {
             serde_json::json!({
                 "requested": requested,
                 "delivered": delivered,
+                "reason": outcome.reason(),
                 "level": self.hints.current_level,
             }),
         );
