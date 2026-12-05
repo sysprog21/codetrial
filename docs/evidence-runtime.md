@@ -11,7 +11,10 @@ packet and is never taken from the packet: `at` is the browser's claim, and the
 receipt is the one timestamp in the ledger that is not. Its reduced code state
 holds a digest and an explicit parser status, never editor text. Its test state
 holds claimed totals, deltas, a regression flag and a bounded failure digest;
-browser-reported test results are observations, not a grading verdict.
+browser-reported test results are observations, not a grading verdict. A
+requested rung not given records why as the hint's `reason`: `held` while
+Candidate-led coding waits for a try at the rung before, `key_step` while the
+last rung waits for the candidate's own approach; a spent ladder records none.
 
 A run that reports no cases at all did not execute. It is recorded as an
 attempt, with its diagnostic, and it does not move the deltas or the progress

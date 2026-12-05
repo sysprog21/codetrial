@@ -1515,7 +1515,11 @@ test("sanitizeReport keeps the stamped fields on a normal report", () => {
       scenarioContract: "Return one matching pair.",
       approach: "Scan once with a map in O(n) time.",
       pitfalls: "Do not reuse one position.",
-      hints: [{ text: "What would you remember?", given: true }],
+      hints: [
+        { text: "What would you remember?", given: true, reason: "toString" },
+        { text: "Try it.", given: false, reason: "held" },
+        { text: "Say it.", given: false, reason: "key_step" },
+      ],
       followUps: ["How would the design change with many queries?"],
     },
     topics: ["Array", "Hash Table"],
@@ -1523,9 +1527,16 @@ test("sanitizeReport keeps the stamped fields on a normal report", () => {
   });
   assert.deepEqual(report.debrief.hints, [
     { text: "What would you remember?", given: true },
+    { text: "Try it.", given: false, reason: "held" },
+    { text: "Say it.", given: false, reason: "key_step" },
   ]);
   assert.deepEqual(report.topics, ["Array", "Hash Table"]);
   assert.equal(report.practiceLevel, "staff");
+  for (const reason of [["held"], { toString: null }]) {
+    const hints = [{ text: "Odd.", given: false, reason }];
+    const odd = sanitizeReport({ incomplete: true, debrief: { hints } });
+    assert.equal("reason" in odd.debrief.hints[0], false);
+  }
 });
 
 test("sanitizeReport reads judged follow-ups and the bare text schema 2 stored", () => {
