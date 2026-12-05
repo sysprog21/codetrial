@@ -3493,64 +3493,32 @@ test("factorial-trailing-zeroes checks repeated factors across the input range",
     }
     assert.equal(factors, expected, `trailing zero count for ${n}`);
   }
-  const countBy = (take) => (n) => {
-    let total = 0;
-    for (let power = 5; power <= n; power *= 5) {
-      total += take(n / power, power);
-    }
-    return total;
-  };
-  const through = (limit) => (term, power) =>
-    power <= limit ? Math.floor(term) : 0;
-  const roundAt = (roundedPower) => (term, power) =>
-    power === roundedPower ? Math.round(term) : Math.floor(term);
-  const roundHigherPowers = (term, power) =>
-    power === 5 ? Math.floor(term) : Math.round(term);
-  for (const [label, n, name, take, wrongCount] of [
-    ["medium scheduling batch", 125, "stopping at 25", through(25), 30],
-    ["maximum job count", 10000, "stopping at 625", through(625), 2496],
-    [
-      "one fewer scheduled job",
-      124,
-      "rounding higher powers",
-      roundHigherPowers,
-      29,
-    ],
-    [
-      "two hundred scheduled jobs",
-      200,
-      "rounding the 125 term",
-      roundAt(125),
-      50,
-    ],
-    [
-      "thousand scheduled jobs",
-      1000,
-      "rounding the 625 term",
-      roundAt(625),
-      250,
-    ],
-    ["half capacity", 5000, "rounding the 3125 term", roundAt(3125), 1250],
-  ]) {
-    assert.deepEqual(pinnedCase(problem, label).input, [n], label);
-    const wrongSolution = countBy(take);
-    assert.equal(
-      wrongSolution(n),
-      wrongCount,
-      `${name} must return ${wrongCount} at ${n}`,
+  // Each wrong solution names itself from the same argument that shapes it.
+  const termwise = (name, take) => ({
+    name,
+    solve: (n) => {
+      let total = 0;
+      for (let power = 5; power <= n; power *= 5) {
+        total += take(n / power, power);
+      }
+      return total;
+    },
+  });
+  const through = (limit) =>
+    termwise(`stopping at ${limit}`, (term, power) =>
+      power <= limit ? Math.floor(term) : 0,
     );
-    const message = `"${label}" must reject ${name} (returns ${wrongCount} at ${n})`;
-    assertRejects(problem, label, wrongSolution, message);
-  }
-
+  const roundAt = (roundedPower) =>
+    termwise(`rounding the ${roundedPower} term`, (term, power) =>
+      power === roundedPower ? Math.round(term) : Math.floor(term),
+    );
+  const roundHigherPowers = termwise("rounding higher powers", (term, power) =>
+    power === 5 ? Math.floor(term) : Math.round(term),
+  );
   // Truncating the running product discards twos needed by the five factors of five at 3125.
-  const label = "large odd batch";
-  assert.deepEqual(pinnedCase(problem, label).input, [3125]);
-  for (const [modulus, wrongCount] of [
-    [1000, 779],
-    [10000, 780],
-  ]) {
-    const truncatedProduct = (n) => {
+  const truncatedProduct = (modulus) => ({
+    name: `keeping the product modulo ${modulus}`,
+    solve: (n) => {
       let zeros = 0;
       let product = 1;
       for (let i = 2; i <= n; i++) {
@@ -3562,14 +3530,26 @@ test("factorial-trailing-zeroes checks repeated factors across the input range",
         product %= modulus;
       }
       return zeros;
-    };
-    assert.equal(truncatedProduct(3125), wrongCount, `modulo ${modulus}`);
-    assertRejects(
-      problem,
-      label,
-      truncatedProduct,
-      `keeping the product modulo ${modulus} undercounts at 3125`,
+    },
+  });
+  for (const [label, n, { name, solve }, wrongCount] of [
+    ["medium scheduling batch", 125, through(25), 30],
+    ["maximum job count", 10000, through(625), 2496],
+    ["one fewer scheduled job", 124, roundHigherPowers, 29],
+    ["two hundred scheduled jobs", 200, roundAt(125), 50],
+    ["thousand scheduled jobs", 1000, roundAt(625), 250],
+    ["half capacity", 5000, roundAt(3125), 1250],
+    ["large odd batch", 3125, truncatedProduct(1000), 779],
+    ["large odd batch", 3125, truncatedProduct(10000), 780],
+  ]) {
+    assert.deepEqual(pinnedCase(problem, label).input, [n], label);
+    assert.equal(
+      solve(n),
+      wrongCount,
+      `${name} must return ${wrongCount} at ${n}`,
     );
+    const message = `"${label}" must reject ${name} (returns ${wrongCount} at ${n})`;
+    assertRejects(problem, label, solve, message);
   }
 });
 
