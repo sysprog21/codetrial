@@ -185,6 +185,7 @@ import {
   stopIntegrityWorker,
 } from "./integrity.js";
 import {
+  clearCaptions,
   dismissCaptions,
   initCaptions,
   showCaptions,
@@ -4932,6 +4933,9 @@ function endInterview(reason) {
   mutedSpeech.stop();
   // The reminder is about being heard in the interview, which is over.
   nodes.mutedSpeechReminder.hidden = true;
+  // Drop the live turn so an interrupted reveal or stale prompt does not linger
+  // on the wait overlay; Jim's closing lines arrive as a new turn if he speaks.
+  clearCaptions();
   localRecording.finish(nodes.ending);
   // The hint outranks the ending overlay in the stacking order, so a candidate
   // who ends while it is still up would read the report status through it.

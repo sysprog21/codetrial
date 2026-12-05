@@ -222,7 +222,29 @@ export function dismissCaptions() {
   releaseUnclearFocus();
   if (nodes.captionsBar) nodes.captionsBar.hidden = true;
 }
-
+/// Drop whatever turn is on the bar when the interview ends, without blocking
+/// a new turn for Jim's closing lines during the evaluation wait.
+export function clearCaptions() {
+  if (!nodes) return;
+  retireInterviewerCaption();
+  interviewerCaption = {
+    id: null,
+    text: "",
+    shown: 0,
+    timer: null,
+    final: false,
+    pendingDismissal: false,
+    following: true,
+  };
+  retireCandidateCaption();
+  candidateCaption = { id: null, text: "", replaced: false };
+  clearTimeout(captionIdleTimer);
+  captionIdleTimer = null;
+  showUnclearButton(false);
+  jimOnBar = false;
+  if (nodes.captionsText) nodes.captionsText.textContent = "";
+  if (nodes.captionsBar) nodes.captionsBar.hidden = true;
+}
 /// Takes Jim's caption off the bar at once, mid-reveal, rather than after its
 /// reveal ends as a dismissal does: for a line that must not be shown.
 function withdrawInterviewerCaption() {
