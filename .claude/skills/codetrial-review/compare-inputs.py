@@ -1,13 +1,25 @@
 #!/usr/bin/env python3
-"""Compare two PR ranges and report nearby files changed between their bases."""
+"""Compare two PR ranges using the normalized range-diff from the bundle."""
 
+import functools
+import importlib.util
 import json
 import os
 from pathlib import Path
 import re
-import runpy
 import subprocess
 import sys
+
+
+@functools.lru_cache(maxsize=None)
+def lifecycle():
+    """review-lifecycle.py beside this file, loaded by path and kept. Its
+    load_sibling loads the other siblings this script reads."""
+    path = Path(__file__).with_name("review-lifecycle.py")
+    spec = importlib.util.spec_from_file_location("review-lifecycle", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def diff(base, head, *options):
@@ -34,19 +46,32 @@ def paths(base, head):
 
 
 def patch(base, head):
+    """The diff without what a rebase alone changes. Two equal results have
+    equal git patch-ids too, which ignore more (whitespace among it)."""
     content = diff(base, head, "--binary", "--full-index")
-    identity = subprocess.run(
-        ["git", "patch-id", "--stable"],
-        input=content,
-        stdout=subprocess.PIPE,
-        check=True,
-    ).stdout.split()
     # Ignore only Git metadata. A source line always carries a hunk prefix.
     normalized = re.sub(
         rb"(?m)^index [0-9a-f]+\.\.[0-9a-f]+(?: [0-7]+)?\n", b"", content
     )
-    normalized = re.sub(rb"(?m)^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@", b"@@", normalized)
-    return identity[:1], normalized
+    return re.sub(rb"(?m)^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@", b"@@", normalized)
+
+
+def same_series(range_diff, *ranges):
+    lines = Path(range_diff).read_bytes().splitlines()
+    for position, line in enumerate(lines, 1):
+        paired = re.match(
+            rb" *([0-9]+): +[0-9a-f]+ = +([0-9]+): +[0-9a-f]+(?: |$)", line
+        )
+        expected = str(position).encode()
+        if paired is None or paired.groups() != (expected, expected):
+            return False
+
+    # Git range-diff omits merges, whose presence matters to the register lens
+    # even when their trees match and every non-merge commit pairs up.
+    return bool(lines) and all(
+        int(subprocess.check_output(["git", "rev-list", "--count", span])) == len(lines)
+        for span in ranges
+    )
 
 
 def tools(head):
@@ -73,10 +98,10 @@ def tree(path, tool_names=()):
     return None
 
 
-def compare(old_base, old_head, new_base, new_head):
+def compare(old_base, old_head, new_base, new_head, range_diff):
     # Ask the fingerprint producer which review files are kit inputs.
-    lifecycle = runpy.run_path(str(Path(__file__).with_name("review-lifecycle.py")))
-    prefix = lifecycle["KIT_PREFIX"]
+    kit = lifecycle()
+    prefix = kit.KIT_PREFIX
     changed = paths(new_base, new_head)
     directories = {os.path.dirname(p) for p in changed}
     # A caller or callee need not share the PR's directory (src/web/token.rs
@@ -85,7 +110,7 @@ def compare(old_base, old_head, new_base, new_head):
     trees = {tree(p, names) for p in changed} - {None}
     # Both sides of the data-channel wire are one area, as the plan treats
     # them: a base change to either can make an unchanged side disagree.
-    wire = runpy.run_path(str(Path(__file__).with_name("review-plan.py")))["WIRE"]
+    wire = kit.load_sibling("review-plan").WIRE
     on_wire = any(p in wire for p in changed)
     touches = [
         p
@@ -94,13 +119,24 @@ def compare(old_base, old_head, new_base, new_head):
         or tree(p, names) in trees
         or (on_wire and p in wire)
         or p.startswith("docs/")
-        or (p.startswith(prefix) and lifecycle["kit_file"](p[len(prefix) :]))
+        or (p.startswith(prefix) and kit.kit_file(p[len(prefix) :]))
     ]
     return {
-        "unchanged": patch(old_base, old_head) == patch(new_base, new_head),
+        # The series check reads a file and counts commits; the diffs can be
+        # large, so they come second.
+        "unchanged": same_series(
+            range_diff, f"{old_base}..{old_head}", f"{new_base}..{new_head}"
+        )
+        and patch(old_base, old_head) == patch(new_base, new_head),
         "base_touch": touches,
     }
 
 
 if __name__ == "__main__":
+    if len(sys.argv) != 6:
+        print(
+            "usage: compare-inputs.py OLD_BASE OLD_HEAD NEW_BASE NEW_HEAD RANGE_DIFF",
+            file=sys.stderr,
+        )
+        sys.exit(2)
     print(json.dumps(compare(*sys.argv[1:])))

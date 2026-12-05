@@ -20,6 +20,11 @@ SCRIPT = ROOT / ".claude" / "skills" / "codetrial-review" / "review-ledger.py"
 SPEC = importlib.util.spec_from_file_location("review_ledger", SCRIPT)
 ledger = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(ledger)
+SUPPORT = importlib.util.spec_from_file_location(
+    "support", Path(__file__).with_name("support.py")
+)
+support = importlib.util.module_from_spec(SUPPORT)
+SUPPORT.loader.exec_module(support)
 
 OLD, NEW = "1111111", "2222222"
 
@@ -68,7 +73,7 @@ class Case(unittest.TestCase):
     def run_ledger(self, text=None, write=False, head=None):
         if text is not None:
             self.ledger.write_bytes(text.encode())
-        return ledger.run(str(self.ledger), str(self.root), write, head)
+        return ledger.run(str(self.ledger), str(self.root), write, head)[0]
 
     def states(self, text):
         return [(r["state"], r["from"], r["to"]) for r in self.run_ledger(text)]
@@ -93,29 +98,7 @@ class Case(unittest.TestCase):
         return p.returncode, p.stdout, p.stderr
 
     def test_audit_distinguishes_placement_from_disposition(self):
-        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
-
-        def advance_head():
-            subprocess.run(
-                [
-                    "git",
-                    "-c",
-                    "user.name=Test",
-                    "-c",
-                    "user.email=test@example.org",
-                    "commit",
-                    "--allow-empty",
-                    "-qm",
-                    "Fix caller",
-                ],
-                cwd=self.root,
-                check=True,
-            )
-
-        advance_head()
-        sha = subprocess.check_output(
-            ["git", "rev-parse", "--short", "HEAD"], cwd=self.root, text=True
-        ).strip()
+        sha = self.git_head()
         audit = f"# Audit {sha}\n- a.rs on line 2: fixed - caller now rejects it\n"
         completed = f"# Completed\n- gone at {sha}, fixed in {sha}, `cargo test`\n"
         ruling = "- accepted by https://github.com/owner/repo/pull/12#discussion_r123\n"
@@ -138,7 +121,7 @@ class Case(unittest.TestCase):
                     + "\n"
                 )
                 self.assertEqual(self.cli("--check"), (0, "", ""))
-        advance_head()
+        support.git(self.root, "commit", "--allow-empty", "-qm", "Fix caller")
         self.ledger.write_text(pending(2, "two") + audit)
         code, out, _ = self.cli("--check")
         self.assertEqual(code, 1)
@@ -163,25 +146,9 @@ class Case(unittest.TestCase):
 
     def git_head(self):
         """Make ROOT a repository with one commit and return its short head."""
-        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
-        subprocess.run(
-            [
-                "git",
-                "-c",
-                "user.name=Test",
-                "-c",
-                "user.email=test@example.org",
-                "commit",
-                "--allow-empty",
-                "-qm",
-                "Start",
-            ],
-            cwd=self.root,
-            check=True,
-        )
-        return subprocess.check_output(
-            ["git", "rev-parse", "--short", "HEAD"], cwd=self.root, text=True
-        ).strip()
+        support.git(self.root, "init", "-q")
+        support.git(self.root, "commit", "--allow-empty", "-qm", "Start")
+        return support.git(self.root, "rev-parse", "--short", "HEAD")
 
     def test_an_accepted_completed_entry_cites_head_evidence_and_a_command(self):
         sha = self.git_head()
@@ -287,6 +254,20 @@ class Case(unittest.TestCase):
             "# Questions\n- [P2] scripts/tool-2: first\n- [P3] scripts/tool-2: second\n"
         )
         self.ledger.write_text("# Pending\n" + moved + audit)
+        self.assertEqual(self.cli("--check"), (0, "", ""))
+
+    def test_an_older_stamped_whole_file_finding_does_not_cover_the_audit(self):
+        sha = self.git_head()
+        audit = "# Audit %s\n- a.rs: fixed - the newer finding is gone\n" % sha
+        moved = (
+            "# Pending\n# Completed\n"
+            "- [P2] a.rs: earlier finding (at %s), fixed in %s, `git show %s`\n"
+        )
+        self.ledger.write_text(moved % (OLD, sha, sha) + audit)
+        code, out, _ = self.cli("--check")
+        self.assertEqual(code, 1, out)
+        self.assertIn("audit without a finding: a.rs", out)
+        self.ledger.write_text(moved % (sha, sha, sha) + audit)
         self.assertEqual(self.cli("--check"), (0, "", ""))
 
     def test_the_audit_head_is_checked_when_pending_is_empty(self):

@@ -7,6 +7,7 @@ remain separate kinds of evidence.
 """
 
 from datetime import date
+import functools
 import hashlib
 import importlib.util
 import json
@@ -39,28 +40,31 @@ CREATE INDEX IF NOT EXISTS local_review_outcomes_case ON local_review_outcomes(c
 CREATE VIRTUAL TABLE IF NOT EXISTS local_review_fts USING fts5(
     claim,trigger,lesson,paths,tokenize="unicode61 tokenchars '_'");
 """
-KIT_FIELDS = (
-    "kit_base_ref",
-    "kit_base_fingerprint",
-    "kit_worktree_fingerprint",
-    "kit_dirty",
-)
 MAX_PATHS = 10000
 SHA = re.compile(r"[0-9a-f]{40}")
 RUN = re.compile(r"[0-9a-f]{32}(?:[0-9a-f]{32})?")
 
 
-def review_plan():
-    spec = importlib.util.spec_from_file_location(
-        "codetrial_review_plan", Path(__file__).with_name("review-plan.py")
-    )
+@functools.lru_cache(maxsize=None)
+def lifecycle():
+    """review-lifecycle.py beside this file, loaded by path and kept. Its
+    load_sibling loads the other siblings this script reads."""
+    path = Path(__file__).with_name("review-lifecycle.py")
+    spec = importlib.util.spec_from_file_location("review-lifecycle", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
-# The lenses review-plan.py can select, in its order.
-LENSES = tuple(name for group in review_plan().GROUPS for name in group)
+def lenses():
+    """The lenses review-plan.py can select, in its order."""
+    return tuple(
+        name
+        for group in lifecycle().load_sibling("review-plan").GROUPS
+        for name in group
+    )
+
+
 SKILL = re.compile(r"[a-z][a-z0-9-]{0,79}")
 SOURCE_KEY = re.compile(r"(?:body|review|review_comment|issue_comment):[0-9]+")
 
@@ -239,6 +243,7 @@ def normalize(report, args, api):
         "unsupported experience report",
     )
     original = report
+    known_lenses = lenses()
     check_report_paths(report, api)
     report = clean(report, api)
     models = report.get("models", {})
@@ -399,7 +404,7 @@ def normalize(report, args, api):
             for field, limit in (("rule", 80), ("lens", 16), ("reviewer", 64)):
                 if field in entry:
                     case[field] = text(entry[field], "case " + field, True, limit)
-            need(case.get("lens", "scope") in LENSES, "unknown review lens")
+            need(case.get("lens", "scope") in known_lenses, "unknown review lens")
             case["case_key"] = hashlib.sha256(
                 json.dumps(case, sort_keys=True).encode()
             ).hexdigest()
@@ -426,7 +431,7 @@ def normalize(report, args, api):
                         text(source.get(field), "source " + field, True, limit)
                     if "rule" in source:
                         text(source["rule"], "source rule", True, 80)
-                    need(source["lens"] in LENSES, "unknown review lens")
+                    need(source["lens"] in known_lenses, "unknown review lens")
                     need(source["id"] not in ids, "duplicate candidate ID")
                     ids.add(source["id"])
                 case["sources"] = sources
@@ -769,10 +774,7 @@ def counts(db):
     }
 
 
-OUTCOMES = ("fixed", "still-present", "not-reproduced", "accepted-risk")
-
-
-def stats(db, args):
+def stats(db, args, api):
     groups = {}
     result = {
         "notice": "Local agent assertions; not recall.",
@@ -816,7 +818,7 @@ def stats(db, args):
                     refuted=0,
                     unproven=0,
                     exclusive=0,
-                    outcomes=dict.fromkeys(OUTCOMES, 0),
+                    outcomes=dict.fromkeys(api.OUTCOMES, 0),
                 )
             counts = groups[key]
             if case_id != previous:
@@ -900,7 +902,7 @@ def run(path, args, api):
                 "binding": False,
             }
         elif args.action == "stats":
-            result = stats(db, args)
+            result = stats(db, args, api)
             if not args.json:
                 print("Local agent assertions, binding: false, not recall.")
                 for key, row in sorted(result["groups"].items()):
@@ -914,7 +916,7 @@ def run(path, args, api):
             need(row is not None, "review run not found")
             stored = json.loads(row[0])
             details = stored["report"]
-            for field in KIT_FIELDS:
+            for field in lifecycle().KIT_FIELDS:
                 details.setdefault(field, "unknown")
             if not isinstance(details.get("models"), dict):
                 details["models"] = {}

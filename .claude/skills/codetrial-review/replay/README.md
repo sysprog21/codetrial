@@ -34,6 +34,14 @@ uses the review kit and contracts present at the introducing commit. A
 comparison run takes `--kit DIR` before the case path, where DIR contains the
 replacement review skill. Compare two kits on the same frozen cases and model.
 Record the fingerprint and mode in each arm's private run log.
+The bundle routes rules with the selected kit's router and its diff parser.
+A kit without `route-rules.py` predates the router, so the preparer's own
+router and parser read the selected routing table. Those two files then
+count toward the kit fingerprint in the bundle's manifest.json, which
+therefore differs from the `kit_fingerprint` in inputs.json, taken from the
+kit alone. The score takes the one in inputs.json.
+A kit whose router imports `diffmodel.py` but lacks it is refused with exit
+2, since another parser would route by rules that router never saw.
 
 Give a fresh reviewer only OUTDIR in an isolated read-only environment with
 network access disabled. The preparer imports just the introducing revision
@@ -52,7 +60,8 @@ on. Give the scorer the ground truth and these numbered claims under anonymous
 arm names. For controls, reproduce every unexpected claim and label it valid,
 false or unresolved. For a detect case, record DETECTED or PARTIAL with its
 finding IDs, or MISSED with not_raised, wrongly_dismissed or preexisting_filtered
-as the miss reason. A wrongly dismissed claim also names the dismissal ID.
+as the miss reason. A wrongly dismissed claim also names the dismissal ID;
+a not_raised miss names no item.
 For a suppress case, list in `raised` the findings that repeat the refuted
 claim. Any listed finding counts as FALSE_POSITIVE; an empty list counts as
 SUPPRESSED. A review with no findings at all is also SUPPRESSED, and the

@@ -4,6 +4,7 @@
 import argparse
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
+import functools
 import importlib.util
 import json
 from pathlib import Path
@@ -33,6 +34,28 @@ REFINE_TAIL = (
 )
 
 
+# gh pr view can truncate either nested connection. GitHub's REST PR
+# counts inline review comments (including replies) separately.
+QUERY = """query($owner:String!, $name:String!, $pr:Int!) {
+    viewer { login } repository(owner:$owner,name:$name) { pullRequest(number:$pr) {
+      headRefOid baseRefOid updatedAt lastEditedAt
+      closingIssuesReferences(first:50) { totalCount nodes { lastEditedAt
+        comments(last:100) { totalCount nodes { createdAt lastEditedAt } }
+        timelineItems(last:100, itemTypes:[COMMENT_DELETED_EVENT, RENAMED_TITLE_EVENT]) {
+          filteredCount nodes { ... on CommentDeletedEvent { createdAt }
+                                ... on RenamedTitleEvent { createdAt } } } } }
+      timelineItems(last:100, itemTypes:[CONNECTED_EVENT, DISCONNECTED_EVENT,
+                                         RENAMED_TITLE_EVENT, COMMENT_DELETED_EVENT]) {
+        filteredCount nodes { ... on ConnectedEvent { createdAt }
+                              ... on DisconnectedEvent { createdAt }
+                              ... on RenamedTitleEvent { createdAt }
+                              ... on CommentDeletedEvent { createdAt } } }
+      comments(last:100) { totalCount nodes { lastEditedAt author { login } body } }
+      reviews(last:100) { totalCount nodes { lastEditedAt author { login } body
+        comments(last:100) { totalCount nodes {
+          lastEditedAt author { login } body } } } } } } }"""
+
+
 def stamp(text):
     result = datetime.fromisoformat(text.replace("Z", "+00:00"))
     if result.tzinfo is None:
@@ -52,8 +75,9 @@ def gh(*args):
     )
 
 
+@functools.lru_cache(maxsize=None)
 def review_script(name):
-    """A script of codetrial-review, loaded as a module."""
+    """A script of codetrial-review, loaded as a module and kept."""
     spec = importlib.util.spec_from_file_location(
         name.replace("-", "_"), HERE.parent / "codetrial-review" / (name + ".py")
     )
@@ -166,30 +190,11 @@ def unchanged(bundle, model, database):
         return False, "no matching recent clean review"
     talk = read_json(bundle / "talk.json")
     inline = read_json(bundle / "comments.json")
-    # gh pr view can truncate either nested connection. GitHub's REST PR
-    # counts inline review comments (including replies) separately.
     owner, name = repo.split("/")
-    query = """query($owner:String!, $name:String!, $pr:Int!) {
-        viewer { login } repository(owner:$owner,name:$name) { pullRequest(number:$pr) {
-          headRefOid baseRefOid updatedAt lastEditedAt
-          closingIssuesReferences(first:50) { totalCount nodes { lastEditedAt
-            comments(last:100) { totalCount nodes { createdAt lastEditedAt } }
-            timelineItems(last:100, itemTypes:[COMMENT_DELETED_EVENT]) {
-              filteredCount nodes { ... on CommentDeletedEvent { createdAt } } } } }
-          timelineItems(last:100, itemTypes:[CONNECTED_EVENT, DISCONNECTED_EVENT,
-                                             RENAMED_TITLE_EVENT, COMMENT_DELETED_EVENT]) {
-            filteredCount nodes { ... on ConnectedEvent { createdAt }
-                                  ... on DisconnectedEvent { createdAt }
-                                  ... on RenamedTitleEvent { createdAt }
-                                  ... on CommentDeletedEvent { createdAt } } }
-          comments(last:100) { totalCount nodes { lastEditedAt author { login } body } }
-          reviews(last:100) { totalCount nodes { lastEditedAt author { login } body
-            comments(last:100) { totalCount nodes {
-              lastEditedAt author { login } body } } } } } } }"""
     live = gh(
         "graphql",
         "-f",
-        "query=" + query,
+        "query=" + QUERY,
         "-F",
         "pr=" + str(pr),
         "-f",
@@ -274,6 +279,9 @@ def unchanged(bundle, model, database):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) != 4:
+        print("usage: clean-rebase.py BUNDLE MODEL DATABASE", file=sys.stderr)
+        sys.exit(2)
     try:
         skip, reason = unchanged(Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3]))
     except (

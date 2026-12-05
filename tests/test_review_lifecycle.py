@@ -99,24 +99,36 @@ class LifecycleTest(unittest.TestCase):
                 run(skill / "review-bundle.sh", "--local", self.bundle, "HEAD")
             )
 
+        def kit():
+            # The fingerprints alone, as review-bundle.sh asks for them.
+            return json.loads(
+                run(
+                    sys.executable,
+                    skill / "review-lifecycle.py",
+                    "kit",
+                    "HEAD",
+                    "--checkout",
+                    repo,
+                )
+            )
+
         run("git", "init", "-q")
         run("git", "config", "user.email", "test@example.com")
         run("git", "config", "user.name", "Reviewer")
         run("git", "add", ".")
         run("git", "commit", "-qm", "Original kit")
-        first = prepare()
+        first = kit()
         self.assertFalse(first["kit_dirty"])
-        self.assertEqual(first["kit_base_ref"], run("git", "rev-parse", "HEAD").strip())
         rules = sorted((skill / "rules").iterdir())
         for path in reversed(rules):
             content = path.read_bytes()
             path.unlink()
             path.write_bytes(content)
         self.assertEqual(
-            first["kit_worktree_fingerprint"], prepare()["kit_worktree_fingerprint"]
+            first["kit_worktree_fingerprint"], kit()["kit_worktree_fingerprint"]
         )
         (skill / "lenses.md").write_bytes(b"updated lens\n")
-        dirty = prepare()
+        dirty = kit()
         self.assertTrue(dirty["kit_dirty"])
         self.assertEqual(first["kit_base_fingerprint"], dirty["kit_base_fingerprint"])
         self.assertNotEqual(
@@ -125,6 +137,7 @@ class LifecycleTest(unittest.TestCase):
         run("git", "commit", "-qam", "Update kit")
         final = prepare()
         self.assertFalse(final["kit_dirty"])
+        self.assertEqual(final["kit_base_ref"], run("git", "rev-parse", "HEAD").strip())
         self.assertEqual(
             dirty["kit_worktree_fingerprint"], final["kit_base_fingerprint"]
         )

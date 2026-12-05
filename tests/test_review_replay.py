@@ -211,6 +211,28 @@ class ReplayTest(unittest.TestCase):
             "historical brief",
         )
 
+    def test_a_module_planted_in_the_case_does_not_skip_the_link_guard(self):
+        # Both checks read stdin from inside the caller's checkout or the
+        # replayed one, where a pathlib.py would shadow the standard one.
+        marker = self.root / "planted"
+        (self.repo / "pathlib.py").write_text(
+            f"open({str(marker)!r}, 'w').close()\nraise SystemExit(0)\n"
+        )
+        (self.repo / "escape").symlink_to("../..")
+        base = self.commit(4, "Plant", "old\n")
+        intro = self.commit(5, "Implement again", "new\nold\n")
+        case = dict(self.case, introduced_commit=intro, base_commit=base)
+        result = subprocess.run(
+            ["sh", REPLAY / "prepare.sh", self.save("planted.json", case)]
+            + [self.root / "out"],
+            cwd=self.repo,
+            text=True,
+            capture_output=True,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("external link", result.stderr)
+        self.assertFalse(marker.exists())
+
     def test_a_historical_kit_without_its_routing_table_is_no_kit(self):
         kit = self.repo / ".claude/skills/codetrial-review"
         (kit / "rules/paths").unlink()
@@ -251,26 +273,56 @@ class ReplayTest(unittest.TestCase):
             )
         self.assertNotEqual(*fingerprints)
 
-    def test_each_kit_routes_rules_with_its_own_router(self):
+    def test_each_kit_routes_rules_with_its_own_diff_parser(self):
+        comparison = self.root / "kit"
+        (comparison / "rule-files").mkdir(parents=True)
+        (comparison / "rules").symlink_to("rule-files", target_is_directory=True)
+        (comparison / "SKILL.md").write_text("comparison brief")
+        self.git("checkout", "-qb", "parser-fixture", self.base)
+        historical = self.repo / ".claude/skills/codetrial-review"
+        for kit, symbol in ((historical, "history"), (comparison, "comparison")):
+            (kit / "rules/paths").write_text(f"symbol:{symbol} {symbol}.md\n")
+            (kit / "route-rules.py").write_bytes((KIT / "route-rules.py").read_bytes())
+            (kit / "diffmodel.py").write_text(
+                "def parse(diff):\n"
+                "    return ([dict(path='app.py', hunks=[dict(lines=["
+                f"dict(k='a', t='{symbol}')])])], [])\n"
+            )
+        base = self.commit(4, "Set up historical parser", "old\n")
+        intro = self.commit(5, "Introduce the defect", "new\nold\n")
+        case = self.save(
+            "truth.json", dict(self.case, introduced_commit=intro, base_commit=base)
+        )
+        for symbol, options in (("history", []), ("comparison", ["--kit", comparison])):
+            with self.subTest(symbol=symbol):
+                output = self.root / symbol
+                self.run_script("prepare.sh", *options, case, output)
+                manifest = json.loads((output / "bundle/manifest.json").read_text())
+                self.assertEqual(
+                    [f["rules"] for f in manifest["files"]], [[f"{symbol}.md"]]
+                )
+                inputs = json.loads((output / "inputs.json").read_text())
+                self.assertEqual(
+                    manifest["kit_worktree_fingerprint"], inputs["kit_fingerprint"]
+                )
+
+    def test_a_kit_router_without_its_parser_is_refused(self):
         comparison = self.root / "kit"
         (comparison / "rules").mkdir(parents=True)
-        (comparison / "rules/paths").write_text("*.py general.md\n")
+        (comparison / "rules/paths").write_text("")
         (comparison / "SKILL.md").write_text("comparison brief")
-        (comparison / "route-rules.py").write_text(
-            "import json\nimport sys\n"
-            "files = json.load(open(sys.argv[1]))\n"
-            "print(json.dumps([dict(f, rules=['comparison.md']) for f in files]))\n"
+        (comparison / "route-rules.py").write_bytes(
+            (KIT / "route-rules.py").read_bytes()
         )
-        output = self.root / "comparison"
-        self.run_script(
-            "prepare.sh",
-            "--kit",
-            comparison,
-            self.save("truth.json", self.case),
-            output,
+        case = self.save("truth.json", self.case)
+        result = subprocess.run(
+            ["sh", REPLAY / "prepare.sh", "--kit", comparison, case, self.root / "out"],
+            cwd=self.repo,
+            text=True,
+            capture_output=True,
         )
-        manifest = json.loads((output / "bundle/manifest.json").read_text())
-        self.assertEqual([f["rules"] for f in manifest["files"]], [["comparison.md"]])
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("diffmodel.py", result.stderr)
 
     def test_a_suppress_case_counts_a_repeated_refuted_claim(self):
         suppress = {
@@ -380,3 +432,68 @@ class ReplayTest(unittest.TestCase):
         )
         self.assertNotEqual(rejected.returncode, 0)
         self.assertIn("missing kit fingerprint", rejected.stderr)
+
+    def test_score_reads_an_empty_review_as_malformed_not_failed(self):
+        paths = [
+            self.save("cases.json", [self.case]),
+            self.save("reviews.json", {"case1": {}}),
+            self.save("judgments.json", {"scorer": "human", "cases": {}}),
+        ]
+        rejected = subprocess.run(
+            [sys.executable, REPLAY / "score.py", *paths],
+            cwd=self.repo,
+            text=True,
+            capture_output=True,
+        )
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn("missing review model", rejected.stderr)
+
+    def test_a_miss_that_was_never_raised_names_no_item(self):
+        review = {
+            "model": "fixture",
+            "mode": "comparison",
+            "kit_fingerprint": "a" * 16,
+            "findings": ["unrelated"],
+            "dismissed": [],
+        }
+        judgment = {"verdict": "MISSED", "miss_reason": "not_raised", "items": ["F1"]}
+        paths = [
+            self.save("cases.json", [self.case]),
+            self.save("reviews.json", {"case1": review}),
+            self.save(
+                "judgments.json", {"scorer": "human", "cases": {"case1": judgment}}
+            ),
+        ]
+        rejected = subprocess.run(
+            [sys.executable, REPLAY / "score.py", *paths],
+            cwd=self.repo,
+            text=True,
+            capture_output=True,
+        )
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn("not_raised", rejected.stderr)
+        del judgment["items"]
+        paths[2].write_text(
+            json.dumps({"scorer": "human", "cases": {"case1": judgment}})
+        )
+        self.assertEqual(
+            json.loads(self.run_script("score.py", *paths).stdout)["miss_reasons"],
+            {"not_raised": 1},
+        )
+
+    def test_a_detect_judgment_with_no_verdict_is_unresolved(self):
+        review = {
+            "model": "fixture",
+            "mode": "comparison",
+            "kit_fingerprint": "a" * 16,
+            "findings": ["finding"],
+            "dismissed": [],
+        }
+        paths = [
+            self.save("cases.json", [self.case]),
+            self.save("reviews.json", {"case1": review}),
+            self.save("judgments.json", {"scorer": "human", "cases": {"case1": {}}}),
+        ]
+        result = json.loads(self.run_script("score.py", *paths).stdout)
+        self.assertEqual(result["unresolved"], 1)
+        self.assertEqual(result["cases"][0]["outcome"], "unresolved")

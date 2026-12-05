@@ -144,10 +144,11 @@ def rewrite(line, b, new, head):
     return AT.sub(stamp, line) if AT.search(line) else line + stamp
 
 
-def run(ledger_path, root, write, head, visible=None):
+def run(ledger_path, root, write, head):
+    """The result for each pending bullet, and the lines outside code fences."""
     with open(ledger_path, encoding="utf-8", newline="") as f:
         original = f.read().split("\n")
-    out, results, files, pending = [], [], {}, False
+    out, results, visible, files, pending = [], [], [], {}, False
     fence, opener, in_fence = None, "", []
     for raw in original:
         line = raw.rstrip()
@@ -170,7 +171,7 @@ def run(ledger_path, root, write, head, visible=None):
                 in_fence.append(line.strip())
             out.append(raw)
             continue
-        if visible is not None and not m:
+        if not m:
             visible.append(line)
         h = SECTION.match(line)
         if h:
@@ -198,7 +199,7 @@ def run(ledger_path, root, write, head, visible=None):
         results.extend(unparsed(line) for line in in_fence)
     if write and out != original:
         replace_file(ledger_path, "\n".join(out))
-    return results
+    return results, visible
 
 
 def unparsed(line):
@@ -283,11 +284,13 @@ def check_accepted(rest, line, root):
     return errors
 
 
-def stamped(line, head):
-    """Whether `line` is stamped with `head`, either one possibly abbreviated."""
-    return any(
-        sha.startswith(head) or head.startswith(sha)
-        for sha in STAMP.findall(line[MOVED_ENTRY.match(line).end() :])
+def moved_in_audit(placed, line, head):
+    """Match the audit head, while accepting unstamped whole-file entries."""
+    stamps = STAMP.findall(line[placed.end() :])
+    if not stamps:
+        return placed.group("line") is None
+    return head is not None and any(
+        sha.startswith(head) or head.startswith(sha) for sha in stamps
     )
 
 
@@ -320,12 +323,10 @@ def audit(visible, results, root):
         placed = MOVED_ENTRY.match(line)
         if section in ("completed", "questions") and placed:
             moved.append((placed, line))
-    # A moved entry belongs to this audit when it is stamped with the audit
-    # head. A whole-file finding carries no stamp, so it always counts.
     moved_anchors = Counter(
         anchor(placed.group("path"), placed.group("line"))
         for placed, line in moved
-        if not placed.group("line") or audit_head and stamped(line, audit_head)
+        if moved_in_audit(placed, line, audit_head)
     )
     audited = Counter()
     for line in newest:
@@ -388,8 +389,7 @@ def main(argv):
         print("review-ledger.py: %s is not a directory" % args.root, file=sys.stderr)
         return 2
     try:
-        visible = [] if args.check else None
-        results = run(args.ledger, args.root, args.write, args.head, visible)
+        results, visible = run(args.ledger, args.root, args.write, args.head)
         if args.check:
             errors = audit(visible, results, args.root)
             for error in errors:

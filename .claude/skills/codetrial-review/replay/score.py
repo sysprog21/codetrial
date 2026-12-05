@@ -74,10 +74,13 @@ def score(cases, reviews, judgments):
         accepted += 1
         detects += int(case["type"] == "detect")
         review = reviews.get(key)
-        if not review or review.get("failed"):
+        # Only a missing review or a failed field is a failed run; anything
+        # else has to be a whole review.
+        if review is None or (isinstance(review, dict) and review.get("failed")):
             failed += 1
             results.append({"case_id": key, "outcome": "failed"})
             continue
+        require(isinstance(review, dict), "invalid review")
         require(
             isinstance(review.get("model"), str) and review["model"].strip(),
             "missing review model",
@@ -127,7 +130,12 @@ def score(cases, reviews, judgments):
             controls.update(rating.values())
             unresolved += int("unresolved" in rating.values())
         else:
-            verdict = rating["verdict"]
+            # A judgment with no verdict yet was never adjudicated.
+            verdict = rating.get("verdict")
+            if verdict is None:
+                unresolved += 1
+                results.append({"case_id": key, "outcome": "unresolved", **provenance})
+                continue
             require(verdict in detect, "invalid detect verdict")
             items = rating.get("items", [])
             require(
@@ -145,6 +153,10 @@ def score(cases, reviews, judgments):
                 require(
                     reason != "wrongly_dismissed" or labels["D"].intersection(items),
                     "missing dismissal",
+                )
+                require(
+                    reason != "not_raised" or not items,
+                    "a not_raised miss names no item",
                 )
                 reasons[reason] += 1
             else:

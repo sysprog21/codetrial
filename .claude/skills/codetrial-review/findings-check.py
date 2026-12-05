@@ -5,13 +5,23 @@ import argparse
 from collections import Counter
 from functools import cached_property, lru_cache
 import hashlib
+import importlib.util
 import json
 from pathlib import Path
 import re
-import runpy
 import subprocess
 
 LEVELS = ("P0", "P1", "P2", "P3")
+
+
+@lru_cache(maxsize=None)
+def load_sibling(name):
+    """A module that sits beside this file, loaded by path and kept."""
+    path = Path(__file__).with_name(f"{name}.py")
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def git(*args, strict=False):
@@ -54,8 +64,7 @@ def git_lines(text):
 def diff_files(diff):
     if not diff:
         return {}
-    parse = runpy.run_path(str(Path(__file__).with_name("diffmodel.py")))["parse"]
-    files, problems = parse(diff)
+    files, problems = load_sibling("diffmodel").parse(diff)
     return {
         file["old_path"]: (file, not problems) for file in files if file["old_path"]
     }

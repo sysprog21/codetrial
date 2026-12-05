@@ -38,8 +38,7 @@ UI = ("web/*.html", "web/*.css", "web/*.js")
 WIRE = ("src/protocol.rs", "src/runtime.rs", "web/lib.js")
 
 
-def outside(manifest, mode, lines, cross_check, subjects):
-    complete = manifest.get("files_complete") is not False
+def outside(manifest, mode, lines, complete, cross_check, subjects):
     if mode == "sweep":
         return False, "sweep keeps review within the per-PR agent"
     if manifest.get("outside_reviewers") != "allowed":
@@ -107,7 +106,7 @@ def plan(manifest, args):
     if args.mode == "sweep" or complete and lines < 150 and len(areas) == 1:
         groups = [names]
     eligible, reason = outside(
-        manifest, args.mode, lines, args.cross_check, args.subject
+        manifest, args.mode, lines, complete, args.cross_check, args.subject
     )
     return dict(
         changed_lines=lines,

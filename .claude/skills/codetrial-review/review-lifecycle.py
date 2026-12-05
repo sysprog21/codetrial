@@ -25,12 +25,23 @@ MAX_JSON = 1024 * 1024
 LOCK_WAIT = 5.0
 
 
-@functools.lru_cache(maxsize=1)
-def memory_api():
-    spec = importlib.util.spec_from_file_location("lifecycle_memory", MEMORY)
+# review-experience.py and compare-inputs.py load this file by path and
+# reach their other siblings through this loader. findings-check.py and
+# workbench.py keep their own copy: they never read this module, and tests
+# load each script by path, so a loader shared through an import would still
+# need one of its own to load the module it lives in.
+@functools.lru_cache(maxsize=None)
+def load_sibling(name):
+    """A module that sits beside this file, loaded by path and kept."""
+    path = Path(__file__).with_name(f"{name}.py")
+    spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def memory_api():
+    return load_sibling("memory")
 
 
 def load(path, maximum=MAX_JSON, with_hash=False):
@@ -216,6 +227,17 @@ def read_base_kit(ref, checkout_root, repo):
         return None
 
 
+# The provenance fields kit_provenance returns, in its order. finish copies
+# them from the manifest, review-experience.py fills them in on show, and
+# review-bundle.sh writes the same names when this script cannot run.
+KIT_FIELDS = (
+    "kit_base_ref",
+    "kit_base_fingerprint",
+    "kit_worktree_fingerprint",
+    "kit_dirty",
+)
+
+
 def kit_provenance(ref, checkout_root=None, repo=None):
     checkout = (
         Path(checkout_root) / KIT_PREFIX
@@ -241,12 +263,13 @@ def kit_provenance(ref, checkout_root=None, repo=None):
                 + data
             )
     available = originals is not None
-    return {
-        "kit_base_ref": ref,
-        "kit_base_fingerprint": base.hexdigest()[:16] if available else "unknown",
-        "kit_worktree_fingerprint": worktree.hexdigest()[:16],
-        "kit_dirty": base.digest() != worktree.digest() if available else "unknown",
-    }
+    values = (
+        ref,
+        base.hexdigest()[:16] if available else "unknown",
+        worktree.hexdigest()[:16],
+        base.digest() != worktree.digest() if available else "unknown",
+    )
+    return dict(zip(KIT_FIELDS, values))
 
 
 def begin(bundle):
@@ -322,7 +345,7 @@ def finish(args, api):
         report["pr"] = manifest["pr"]
     else:
         report.pop("pr", None)
-    for key in (*api.experience_module().KIT_FIELDS, "discussion_read_at"):
+    for key in (*KIT_FIELDS, "discussion_read_at"):
         if key in manifest:
             report[key] = api.experience_module().clean(manifest[key], api)
         else:

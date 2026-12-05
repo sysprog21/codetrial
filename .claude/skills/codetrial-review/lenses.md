@@ -211,8 +211,8 @@ lens decides what is looked for, not how bad it is.
 Use the groups that [review-plan.py](review-plan.py) selects. Lenses that
 trace the same code share a reviewer. One reviewer can follow a small change
 within one area through each lens. The cap bounds orchestration cost on large
-changes. In a sweep the agent walks the groups serially. Launch the groups together and keep
-the results per lens. Each reviewer gets only the
+changes. In a sweep the agent walks the groups serially; outside one,
+launch the groups together. Either way keep the results per lens. Each reviewer gets only the
 rule files of the files its lenses concern (ui:
 [browser.md](rules/browser.md) and [styles.md](rules/styles.md); tests:
 [tests.md](rules/tests.md) and the rules of the code the tests pin).

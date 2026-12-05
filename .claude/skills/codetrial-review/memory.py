@@ -3855,6 +3855,11 @@ def memory_status(db):
     return counts
 
 
+# What a resolved local review case turned out to be. memory.py holds them
+# because it parses resolve --status without loading review-experience.py.
+OUTCOMES = ("fixed", "still-present", "not-reproduced", "accepted-risk")
+
+
 @functools.lru_cache(maxsize=1)
 def experience_module():
     spec = importlib.util.spec_from_file_location(
@@ -3882,6 +3887,7 @@ def experience_api():
         "now",
         "memory_status",
         "mark",
+        "OUTCOMES",
     )
     return SimpleNamespace(**{name: globals()[name] for name in names})
 
@@ -4140,7 +4146,7 @@ def main(argv=None):
     resolution.add_argument("--case", type=int, required=True)
     resolution.add_argument(
         "--status",
-        choices=("fixed", "still-present", "not-reproduced", "accepted-risk"),
+        choices=OUTCOMES,
         required=True,
     )
     resolution.add_argument("--head", required=True)

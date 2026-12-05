@@ -2600,6 +2600,11 @@ class ScanChunksTests(unittest.TestCase):
             },
         )
 
+    def names(self, path, text):
+        """The item names scan-chunks finds in one file at `path`."""
+        report = self.scan({path: text}, path.split("/")[0])
+        return [i["name"] for i in report["files"][0]["items"]]
+
     def test_overlapping_paths_emit_each_file_once(self):
         report = self.scan(
             {"src/a.rs": "fn a() {}\n", "src/web/b.rs": "fn b() {}\n"},
@@ -2609,6 +2614,106 @@ class ScanChunksTests(unittest.TestCase):
         self.assertEqual(
             [f["path"] for f in report["files"]], ["src/a.rs", "src/web/b.rs"]
         )
+
+    def test_git_counts_only_lf_as_a_line_break(self):
+        report = self.scan(
+            {
+                "src/a.rs": 'const SEP: &str = "\u2028";\r\nfn after() {}',
+                "scripts/hook": "#!/bin/sh\nprintf '%s' '\r'\nrun() { :; }\n\n",
+                "src/empty.rs": "",
+            },
+            "src",
+            "scripts",
+        )
+        files = {entry["path"]: entry for entry in report["files"]}
+        self.assertEqual(files["src/a.rs"]["lines"], 2)
+        self.assertEqual(files["src/a.rs"]["items"][-1]["start"], 2)
+        self.assertEqual(files["scripts/hook"]["lines"], 4)
+        self.assertEqual(files["scripts/hook"]["items"][0]["start"], 3)
+        self.assertEqual(files["scripts/hook"]["chunks"][-1]["end"], 4)
+        self.assertEqual(files["src/empty.rs"]["lines"], 0)
+        self.assertEqual(files["src/empty.rs"]["chunks"], [])
+
+    def test_continued_strings_do_not_declare_items(self):
+        files = {
+            "src/a.py": 'text = "\\\ndef fake(): ...\\\n"\ndef real(): ...\n',
+            "src/b.js": 'const text = "\\\nfunction fake() {}\\\n";\nfunction real() {}\n',
+        }
+        report = self.scan(files, "src")
+        self.assertEqual(
+            [[item["name"] for item in entry["items"]] for entry in report["files"]],
+            [["def real"], ["const text", "function real"]],
+        )
+        py = 'X = "abc\\\ndef inside():\n"\n\n\ndef real():\n    pass\n'
+        self.assertEqual(self.names("scripts/a.py", py), ["def real"])
+
+    def test_a_language_comment_can_end_inside_a_git_line(self):
+        files = {
+            "src/a.js": "// note\u2028const text = `\nfunction fake() {}\n`;\nfunction real() {}\n",
+            "src/a.py": '# note\rtext = """\ndef fake(): ...\n"""\ndef real(): ...\n',
+        }
+        report = self.scan(files, "src")
+        self.assertEqual(
+            [entry["items"] for entry in report["files"]],
+            [
+                [{"name": "function real", "start": 4, "end": 4}],
+                [{"name": "def real", "start": 4, "end": 4}],
+            ],
+        )
+
+    def test_a_shell_arithmetic_shift_opens_no_heredoc(self):
+        report = self.scan(
+            {
+                "scripts/a.sh": "value=$((\n    (one << two)\n))\n"
+                "run() { :; }\n((value <<= 1))\nlast() { :; }\n",
+            },
+            "scripts",
+        )
+        self.assertEqual(
+            [item["name"] for item in report["files"][0]["items"]],
+            ["function run", "function last"],
+        )
+        sh = (
+            "first() {\n  echo $((x << 1))\n}\n"
+            "second() {\n  (( y <<= 2 ))\n}\n"
+            "third() {\n  :\n}\n"
+        )
+        self.assertEqual(
+            self.names("scripts/a.sh", sh),
+            ["function first", "function second", "function third"],
+        )
+
+    def test_an_item_inside_multi_line_shell_arithmetic_is_text(self):
+        sh = "value=$((\n  1 +\nfake() { :; }\n))\nreal() { :; }\n"
+        self.assertEqual(self.names("scripts/a.sh", sh), ["function real"])
+
+    def test_a_backslash_in_a_javascript_block_comment_escapes_nothing(self):
+        js = "/* a path C:\\*/\nfunction real() {}\n"
+        self.assertEqual(self.names("web/a.js", js), ["function real"])
+
+    def test_a_paren_in_a_decorator_string_keeps_the_decorator(self):
+        py = 'X = 1\n\n\n@route(\n    "a)",\n)\ndef handler():\n    pass\n'
+        report = self.scan({"scripts/a.py": py}, "scripts")
+        self.assertEqual(report["files"][0]["items"][0]["start"], 4)
+
+    def test_a_heredoc_delimiter_is_its_whole_word(self):
+        sh = (
+            "first() {\n  cat <<END: >&2\ninside() {\nEND:\n}\n"
+            "second() {\n  cat <<'A'B\" C\";\nA\nnot() {\nAB C\n}\n"
+            "third() {\n  :\n}\n"
+        )
+        self.assertEqual(
+            self.names("scripts/a.sh", sh),
+            ["function first", "function second", "function third"],
+        )
+
+    def test_an_env_option_before_the_shell_names_a_shell_script(self):
+        sh = "#!/usr/bin/env -S bash -eu\nrun() {\n  :\n}\n"
+        self.assertEqual(self.names("scripts/hook", sh), ["function run"])
+
+    def test_a_dotfile_with_a_shell_shebang_is_read(self):
+        sh = "#!/bin/sh\nrun() {\n  :\n}\n"
+        self.assertEqual(self.names("scripts/.profile", sh), ["function run"])
 
     def test_chunks_hold_whole_items_and_skip_vendored_code(self):
         with tempfile.TemporaryDirectory() as repo:
@@ -3472,6 +3577,71 @@ class ReviewBundleTests(unittest.TestCase):
             {"web/a.js": [], "web/b.js": ["browser.md"], "src/m.rs": ["browser.md"]},
         )
 
+    def test_a_renamed_file_reads_removed_lines_in_their_old_language(self):
+        # A Rust file renamed to JavaScript: its removed `$name` is a macro
+        # metavariable naming `name`, not a JavaScript `$name`.
+        diff = (
+            "diff --git a/src/m.rs b/web/m.js\nsimilarity index 50%\n"
+            "rename from src/m.rs\nrename to web/m.js\n--- a/src/m.rs\n"
+            "+++ b/web/m.js\n@@ -1,1 +1,1 @@\n"
+            "-($MEDIA_ERR_SRC_NOT_SUPPORTED:expr) => {}\n+const a = 1;\n"
+        )
+        with tempfile.TemporaryDirectory() as scratch:
+            scratch = Path(scratch)
+            (scratch / "files.json").write_text(json.dumps([{"path": "web/m.js"}]))
+            (scratch / "pr.diff").write_text(diff)
+            (scratch / "paths").write_text(
+                "symbol:MEDIA_ERR_SRC_NOT_SUPPORTED browser.md\n"
+            )
+            result = subprocess.run(
+                [sys.executable, str(REVIEW / "route-rules.py")]
+                + [str(scratch / n) for n in ("files.json", "pr.diff", "paths")],
+                capture_output=True,
+                text=True,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)[0]["rules"], ["browser.md"])
+
+    def test_a_malformed_hunk_fails_routing_instead_of_dropping_its_symbols(self):
+        # The hunk promises two added lines and the diff ends after one, so
+        # the symbol on a line the parser never read could select a rule.
+        diff = "diff --git a/src/m.rs b/src/m.rs\n@@ -1,0 +1,2 @@\n+let a = 1;\n"
+        with tempfile.TemporaryDirectory() as scratch:
+            scratch = Path(scratch)
+            (scratch / "files.json").write_text(json.dumps([{"path": "src/m.rs"}]))
+            (scratch / "pr.diff").write_text(diff)
+            (scratch / "paths").write_text("symbol:MEDIA_* browser.md\n")
+            result = subprocess.run(
+                [sys.executable, str(REVIEW / "route-rules.py")]
+                + [str(scratch / n) for n in ("files.json", "pr.diff", "paths")],
+                capture_output=True,
+                text=True,
+            )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("src/m.rs: the diff ends inside a hunk", result.stderr)
+
+    def test_positional_scripts_print_usage_on_a_wrong_argument_count(self):
+        for script, count in (
+            (REVIEW / "compare-inputs.py", 5),
+            (REVIEW / "route-rules.py", 3),
+            (SKILLS / "codetrial-triage" / "clean-rebase.py", 3),
+        ):
+            for argv in (["x"] * (count - 1), ["x"] * (count + 1)):
+                with self.subTest(script=script.name, given=len(argv)):
+                    result = subprocess.run(
+                        [sys.executable, str(script), *argv],
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertEqual(
+                        (result.returncode, result.stdout), (2, ""), result.stderr
+                    )
+                    self.assertTrue(
+                        result.stderr.startswith("usage: " + script.name),
+                        result.stderr,
+                    )
+
     def test_an_earlier_head_gives_the_new_work_only_when_it_is_an_ancestor(self):
         result, written = self.bundle("--since", "c0ffee1")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -3632,50 +3802,33 @@ class ReviewBundleTests(unittest.TestCase):
             def git(*args):
                 return support.git(repo, *args)
 
-            def commit(files):
-                for path, text in files.items():
-                    Path(repo, path).parent.mkdir(parents=True, exist_ok=True)
-                    Path(repo, path).write_text(text)
-                git("add", ".")
-                git("commit", "-qm", "commit")
-                return git("rev-parse", "HEAD")
-
             git("init", "-q", "-b", "main")
-            main0 = commit(
+            main0 = support.commit_files(
+                repo,
                 {
                     "tools/check-structure/Cargo.toml": "start\n",
                     "tools/check-structure/src/lib.rs": "start\n",
                     "tests/check-structure/end_to_end.rs": "start\n",
                     "src/main.rs": "start\n",
-                }
+                },
             )
             pr = {"tests/check-structure/end_to_end.rs": "changed\n"}
             git("checkout", "-qb", "old")
-            old = commit(pr)
+            old = support.commit_files(repo, pr)
             git("checkout", "-q", "main")
-            main1 = commit(
+            main1 = support.commit_files(
+                repo,
                 {
                     "tools/check-structure/src/lib.rs": "moved\n",
                     "src/main.rs": "moved\n",
-                }
+                },
             )
             git("checkout", "-qb", "new")
-            new = commit(pr)
-            done = subprocess.run(
-                [
-                    sys.executable,
-                    str(REVIEW / "compare-inputs.py"),
-                    main0,
-                    old,
-                    main1,
-                    new,
-                ],
-                cwd=repo,
-                capture_output=True,
-                text=True,
-                check=True,
-            )
-            since = json.loads(done.stdout)
+            new = support.commit_files(repo, pr)
+            result, _ = self.rewritten_bundle(repo, old, new, main1)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            since = json.loads(result.stdout)["since"]
+            self.assertEqual(since["old_base"], main0)
             self.assertEqual(since["base_touch"], ["tools/check-structure/src/lib.rs"])
 
     def test_a_base_change_anywhere_in_the_prs_code_tree_blocks_reuse(self):
@@ -3683,14 +3836,6 @@ class ReviewBundleTests(unittest.TestCase):
 
             def git(*args):
                 return support.git(repo, *args)
-
-            def commit(files):
-                for path, text in files.items():
-                    Path(repo, path).parent.mkdir(parents=True, exist_ok=True)
-                    Path(repo, path).write_text(text)
-                git("add", ".")
-                git("commit", "-qm", "commit")
-                return git("rev-parse", "HEAD")
 
             paths = [
                 "Cargo.lock",
@@ -3704,30 +3849,21 @@ class ReviewBundleTests(unittest.TestCase):
                 "README.md",
             ]
             git("init", "-q", "-b", "main")
-            main0 = commit({path: "start\n" for path in paths})
+            main0 = support.commit_files(repo, {path: "start\n" for path in paths})
             pr = {"src/token.rs": "changed\n", "tools/x/src/lib.rs": "changed\n"}
             git("checkout", "-qb", "old")
-            old = commit(pr)
+            old = support.commit_files(repo, pr)
             git("checkout", "-q", "main")
             # A caller in another directory of src/, its test, and the rest.
-            main1 = commit({path: "moved\n" for path in paths if path not in pr})
-            git("checkout", "-qb", "new")
-            new = commit(pr)
-            done = subprocess.run(
-                [
-                    sys.executable,
-                    str(REVIEW / "compare-inputs.py"),
-                    main0,
-                    old,
-                    main1,
-                    new,
-                ],
-                cwd=repo,
-                capture_output=True,
-                text=True,
-                check=True,
+            main1 = support.commit_files(
+                repo, {path: "moved\n" for path in paths if path not in pr}
             )
-            since = json.loads(done.stdout)
+            git("checkout", "-qb", "new")
+            new = support.commit_files(repo, pr)
+            result, _ = self.rewritten_bundle(repo, old, new, main1)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            since = json.loads(result.stdout)["since"]
+            self.assertEqual(since["old_base"], main0)
             self.assertTrue(since["unchanged"])
             self.assertEqual(
                 sorted(since["base_touch"]),
@@ -3747,39 +3883,22 @@ class ReviewBundleTests(unittest.TestCase):
             def git(*args):
                 return support.git(repo, *args)
 
-            def commit(files):
-                for path, text in files.items():
-                    Path(repo, path).parent.mkdir(parents=True, exist_ok=True)
-                    Path(repo, path).write_text(text)
-                git("add", ".")
-                git("commit", "-qm", "commit")
-                return git("rev-parse", "HEAD")
-
             paths = ["src/protocol.rs", "src/runtime.rs", "src/other.rs"]
             git("init", "-q", "-b", "main")
-            main0 = commit({path: "start\n" for path in [*paths, "web/lib.js"]})
+            main0 = support.commit_files(
+                repo, {path: "start\n" for path in [*paths, "web/lib.js"]}
+            )
             pr = {"web/lib.js": "changed\n"}
             git("checkout", "-qb", "old")
-            old = commit(pr)
+            old = support.commit_files(repo, pr)
             git("checkout", "-q", "main")
-            main1 = commit({path: "moved\n" for path in paths})
+            main1 = support.commit_files(repo, {path: "moved\n" for path in paths})
             git("checkout", "-qb", "new")
-            new = commit(pr)
-            done = subprocess.run(
-                [
-                    sys.executable,
-                    str(REVIEW / "compare-inputs.py"),
-                    main0,
-                    old,
-                    main1,
-                    new,
-                ],
-                cwd=repo,
-                capture_output=True,
-                text=True,
-                check=True,
-            )
-            since = json.loads(done.stdout)
+            new = support.commit_files(repo, pr)
+            result, _ = self.rewritten_bundle(repo, old, new, main1)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            since = json.loads(result.stdout)["since"]
+            self.assertEqual(since["old_base"], main0)
             self.assertTrue(since["unchanged"])
             self.assertEqual(
                 sorted(since["base_touch"]), ["src/protocol.rs", "src/runtime.rs"]
@@ -4206,13 +4325,16 @@ class ReviewBundleTests(unittest.TestCase):
                     total=None,
                     deleted=None,
                     deletions=None,
+                    renamed=None,
                 ):
                     nodes = (
                         [{"createdAt": created, "lastEditedAt": comment_edited}]
                         if created
                         else []
                     )
-                    events = [{"createdAt": deleted}] if deleted else []
+                    events = [
+                        {"createdAt": at} for at in (deleted, renamed) if at is not None
+                    ]
                     return {
                         "lastEditedAt": edited,
                         "comments": {
@@ -4230,8 +4352,10 @@ class ReviewBundleTests(unittest.TestCase):
                 # A title renamed after the cutoff is one more timeline event,
                 # which GitHub keeps out of the body's lastEditedAt.
                 query = (bundle / "q").read_text()
-                self.assertRegex(query, r"itemTypes:\[[^]]*RENAMED_TITLE_EVENT")
-                self.assertIn("... on RenamedTitleEvent { createdAt }", query)
+                self.assertEqual(query.count("RENAMED_TITLE_EVENT"), 2)
+                self.assertEqual(
+                    query.count("... on RenamedTitleEvent { createdAt }"), 2
+                )
                 self.assertEqual(query.count("COMMENT_DELETED_EVENT"), 2)
                 self.assertEqual(
                     query.count("... on CommentDeletedEvent { createdAt }"), 2
@@ -4243,6 +4367,10 @@ class ReviewBundleTests(unittest.TestCase):
                     (
                         "closingIssuesReferences",
                         {"totalCount": 1, "nodes": [issue(edited=later)]},
+                    ),
+                    (
+                        "closingIssuesReferences",
+                        {"totalCount": 1, "nodes": [issue(renamed=later)]},
                     ),
                     # A comment on a linked issue, new or edited, may clarify
                     # its scope; a truncated comment list hides one.
@@ -4291,7 +4419,14 @@ class ReviewBundleTests(unittest.TestCase):
                 graph["lastEditedAt"] = earlier
                 graph["closingIssuesReferences"] = {
                     "totalCount": 1,
-                    "nodes": [issue(edited=earlier, created=earlier, deleted=earlier)],
+                    "nodes": [
+                        issue(
+                            edited=earlier,
+                            created=earlier,
+                            deleted=earlier,
+                            renamed=earlier,
+                        )
+                    ],
                 }
                 graph["timelineItems"] = {
                     "filteredCount": 1,
@@ -4395,7 +4530,9 @@ class ReviewBundleTests(unittest.TestCase):
             )
             result, written = self.rewritten_bundle(repo, at["old"], head, at["main1"])
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(json.loads(result.stdout)["since"]["status"], "rebased")
+            since = json.loads(result.stdout)["since"]
+            self.assertEqual(since["status"], "rebased")
+            self.assertFalse(since["unchanged"])
             shown = written["since.range-diff.txt"]
             self.assertIn(" ! ", shown.splitlines()[0])
             self.assertIn("A reworded reason.", shown)
@@ -4673,11 +4810,38 @@ class ReviewBundleTests(unittest.TestCase):
             )
             result, written = self.rewritten_bundle(repo, at["old"], head, at["main0"])
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(json.loads(result.stdout)["since"]["status"], "rewritten")
+            since = json.loads(result.stdout)["since"]
+            self.assertEqual(since["status"], "rewritten")
+            self.assertFalse(since["unchanged"])
             self.assertEqual(written["since.diff"], "")
             shown = written["since.range-diff.txt"]
             self.assertIn(" ! ", shown.splitlines()[0], shown)
             self.assertIn("A reworded reason.", shown)
+
+    def test_a_same_tree_rewrite_still_compares_the_commit_structure(self):
+        with tempfile.TemporaryDirectory() as repo:
+            git, commit, at = self.history(repo)
+            git("checkout", "-qb", "pair", at["old"])
+            old = commit("new file\n", "Add a file", path="c.js")
+            git("checkout", "-qb", "reordered", at["main0"])
+            commit("new file\n", "Add a file", path="c.js")
+            reordered = commit("one\nTWO\nthree\n", "Change two", "b")
+            git("checkout", "-qb", "squashed", at["main0"])
+            Path(repo, "c.js").write_text("new file\n")
+            squashed = commit("one\nTWO\nthree\n", "Combine both changes")
+            git("checkout", "-qb", "merged", at["old"])
+            git("merge", "-q", "--no-ff", "-m", "Merge the same series", old)
+            merged = git("rev-parse", "HEAD")
+            for head in (reordered, squashed, merged):
+                with self.subTest(head=head):
+                    result, written = self.rewritten_bundle(
+                        repo, old, head, at["main0"]
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(written["since.diff"], "")
+                    since = json.loads(result.stdout)["since"]
+                    self.assertEqual(since["status"], "rewritten")
+                    self.assertFalse(since["unchanged"])
 
     def test_an_amend_that_only_joins_two_paragraphs_shows_the_reword(self):
         # A blank message line has no text of its own, but dropping one is a

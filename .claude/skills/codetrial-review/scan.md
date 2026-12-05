@@ -47,7 +47,8 @@ reads the same code.
 Reviewers read the code at that revision too (`git show "$rev":<path>`, with
 `$rev` passed into each brief), never the checkout, whose files can differ
 from the chunks' line numbers. `scan-chunks.py` cuts Rust, JavaScript
-(`.js`, `.cjs`, `.mjs`), Python and shell. Group the chunks into areas of
+(`.js`, `.cjs`, `.mjs`), Python and shell into chunks of about 400 lines of
+whole top-level items; `--lines N` (at least 50) changes the size. Group the chunks into areas of
 about 3000 lines that share callers (one Rust module and its children, one
 browser page and its helpers, one script and the modules it imports, one
 skill's scripts). Record the areas, and later every chunk as done, failed or

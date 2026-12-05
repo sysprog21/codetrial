@@ -60,8 +60,11 @@ review. An unknown model takes the full review path.
 When skip is true, perform the similar-work and open-thread checks in step 2
 and finish an empty inline draft. List the PR separately under skipped-unchanged
 with the returned reason, "unchanged since the clean review at <sha>". The picker
-checks the durable clean record, kit and model, patch and base inputs, and live
-discussion coverage. A base input is a file the base changed under `docs/`,
+checks the durable clean record, kit and model, patch and commit series, base
+inputs, and live discussion coverage. The normalized range-diff must account
+for each commit in the same position, so a reworded, split, reordered or
+squashed series, or one that gained a merge commit, gets another review.
+A base input is a file the base changed under `docs/`,
 among the review kit's inputs (its rules included), in a directory the PR changes, or
 anywhere in a code tree the PR changes, since a caller need not share its
 directory: `src/` together with `tests/`, `Cargo.toml`, `Cargo.lock` and
@@ -73,9 +76,9 @@ second included, and the clean run must list in `lenses` every lens the sweep
 plan selects for the diff. Any post, review or inline comment written or edited
 after the clean review's discussion read, unless it is wholly a fixed routine
 text of the viewer's (hygiene requests, rebase.md, refine.md with its thread
-list, the thanks), and any edit of the PR body or a linked issue, a comment
-written or edited on a linked issue, or an issue linked or unlinked since,
-means a review.
+list, the thanks), and a renamed title or an edited body of the PR or a
+linked issue, a comment deleted from either, a comment written or edited on a
+linked issue, or an issue linked or unlinked since, means a review.
 When it cannot establish any condition, review the diff.
 
 Two other cases need no review agent: `since` equals `head`, which the digest marks

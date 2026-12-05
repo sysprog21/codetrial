@@ -17,7 +17,7 @@ fi
     echo 'usage: prepare.sh [--kit DIR] CASE OUTDIR' >&2
     exit 2
 }
-python3 - "$here/replay" "$1" << 'PYTHON'
+python3 -I - "$here/replay" "$1" << 'PYTHON'
 import json
 import sys
 from pathlib import Path
@@ -45,7 +45,7 @@ git -c advice.detachedHead=false checkout -q --detach "$head"
 
 # Resolve links before opening historical files or copying a comparison kit. An
 # escaping link would expose files outside the blind input set.
-python3 - "$PWD" "${kit:-$PWD}" << 'PYTHON'
+python3 -I - "$PWD" "${kit:-$PWD}" << 'PYTHON'
 import os
 import sys
 from pathlib import Path
@@ -79,12 +79,24 @@ fi
 # prepared for a historical kit which predates the no-experience flag.
 tools=$(mktemp -d)
 trap 'rm -rf "$tools"' EXIT
-cp "$here"/*.py "$here"/review-bundle.sh "$here"/diff-path.awk "$tools/"
+cp "$here"/commit-sizes.py "$here"/review-lifecycle.py "$here"/memory.py "$here"/review-bundle.sh "$here"/diff-path.awk "$tools/"
 chosen=${kit:-$PWD/$rel}
-cp -R "$chosen/rules" "$tools/"
-for file in SKILL.md lenses.md comments.md verification.md route-rules.py; do
+cp -RL "$chosen/rules" "$tools/"
+for file in SKILL.md lenses.md comments.md verification.md review-plan.py findings-check.py; do
     [ ! -f "$chosen/$file" ] || cp "$chosen/$file" "$tools/"
 done
+router=$chosen
+if [ ! -f "$router/route-rules.py" ]; then
+    router=$here
+fi
+cp "$router/route-rules.py" "$tools/"
+if [ -f "$router/diffmodel.py" ]; then
+    cp "$router/diffmodel.py" "$tools/"
+elif grep -q '^import diffmodel' "$router/route-rules.py"; then
+    # Another parser would route by rules this router never saw.
+    echo "kit route-rules.py needs its diffmodel.py: $router" >&2
+    exit 2
+fi
 sh "$tools/review-bundle.sh" --no-experience --local "$out/bundle" "$base" > /dev/null
 if [ "$mode" = comparison ]; then
     # Swap after bundling so the kit comparison cannot become part of the diff.

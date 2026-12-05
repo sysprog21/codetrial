@@ -189,6 +189,7 @@ manifest()
 {
     python3 "$here/route-rules.py" "$dir/files.json" "$dir/pr.diff" "$here/rules/paths" > "$dir/routed-files.json"
     if ! kit=$(python3 "$here/review-lifecycle.py" kit "$kit_ref" --repo "${repo:-}"); then
+        # The names are KIT_FIELDS in review-lifecycle.py, which just failed.
         kit=$(jq -n --arg ref "$kit_ref" '{kit_base_ref: $ref, kit_base_fingerprint: "unknown",
             kit_worktree_fingerprint: "unknown", kit_dirty: "unknown"}')
     fi
@@ -561,7 +562,7 @@ if [ -n "$since" ]; then
             --arg old_base "$old_base" --arg new_base "$new_base" \
             '{from: $from, old: $old, status: $status, old_base: $old_base, new_base: $new_base}')
         if [ "$rewrite" = rebased ] || [ ! -s "$dir/since.diff" ]; then
-            if inputs=$(python3 "$here/compare-inputs.py" "$old_base" "$old" "$new_base" "$head"); then
+            if inputs=$(python3 "$here/compare-inputs.py" "$old_base" "$old" "$new_base" "$head" "$dir/since.range-diff.txt"); then
                 incremental=$(printf '%s' "$incremental" | jq --argjson inputs "$inputs" '. + $inputs')
             fi
         fi

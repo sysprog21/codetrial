@@ -40,6 +40,17 @@ def git(cwd, *args):
     ).stdout.strip()
 
 
+def commit_files(repo, files):
+    """Write `files` (path to text) under `repo`, commit them all, and
+    return the new commit's full hash."""
+    for path, text in files.items():
+        Path(repo, path).parent.mkdir(parents=True, exist_ok=True)
+        Path(repo, path).write_text(text)
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "commit")
+    return git(repo, "rev-parse", "HEAD")
+
+
 def sh(script, cwd):
     """Run `script` under sh in `cwd` with the isolated git environment."""
     return subprocess.run(
