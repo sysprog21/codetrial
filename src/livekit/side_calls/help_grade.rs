@@ -63,6 +63,49 @@ impl HelpGrades {
         self.used += 1;
     }
 
+    /// Starts the grade of the turn at `line`, claimed before it goes out.
+    fn start(&mut self, line: usize, hints_at: u32, grade: tokio::task::JoinHandle<String>) {
+        self.claim(line, hints_at);
+        self.call.start(grade);
+    }
+
+    /// The grade that finished and the turn it was for, both taken.
+    fn take_finished(&mut self) -> Option<(tokio::task::JoinHandle<String>, Pending)> {
+        let handle = self.call.finished()?;
+        Some((handle, self.pending.take()?))
+    }
+
+    /// The turn due a grade now and the transcript it was read in, moving the
+    /// first line not yet considered past every turn settled. Lines before the
+    /// candidate is solving are passed over unread; a turn whose reply is
+    /// missing or open, or whose audio still plays, is considered again later.
+    fn next_due<'s>(
+        &mut self,
+        state: &'s RuntimeState,
+        problem: &Problem,
+        turns: &SpeakerTurns,
+    ) -> Option<(usize, std::borrow::Cow<'s, [String]>)> {
+        if !solving(state) {
+            self.considered_to = state.transcript.len();
+            return None;
+        }
+        // Nothing new since the last look: no transcript copy on this tick.
+        if self.considered_to >= state.transcript.len() {
+            return None;
+        }
+        let lines = help_transcript(state);
+        let brief = problem.variant().brief_text();
+        let open = turns.open_lines();
+        let (due, considered) = due_help_grade(&lines, self.considered_to, &brief, &open);
+        self.considered_to = considered;
+        let line = due?;
+        if state.interviewer_delivery.is_playing(line, Instant::now()) {
+            self.considered_to = line;
+            return None;
+        }
+        Some((line, lines))
+    }
+
     /// Notes the hint count for a transcript of `lines` lines, once per length.
     fn sample_hints(&mut self, lines: usize, hints: u32) {
         if self
@@ -490,11 +533,10 @@ fn help_transcript(state: &RuntimeState) -> std::borrow::Cow<'_, [String]> {
 /// and the status, never the words.
 pub(in crate::livekit) async fn tick(
     context: &mut GeminiEventContext<'_>,
+    grades: &mut HelpGrades,
     interview: InterviewContext<'_>,
 ) {
-    let grades = &mut context.activity.help_grades;
-    if let Some(handle) = grades.call.finished()
-        && let Some(pending) = grades.pending.take()
+    if let Some((handle, pending)) = grades.take_finished()
         && let Some(grade) = handle.await.ok().as_deref().and_then(parse_help_grade)
     {
         // A line cut while its grade was in flight was never heard whole, so
@@ -551,36 +593,14 @@ pub(in crate::livekit) async fn tick(
     if !grades.can_start(cap) {
         return;
     }
-    if !solving(context.state) {
-        grades.considered_to = context.state.transcript.len();
-        return;
-    }
-    // Nothing new since the last look: no transcript copy on this tick.
-    if grades.considered_to >= context.state.transcript.len() {
-        return;
-    }
-    let lines = help_transcript(context.state);
-    let brief = interview.boot.problem.variant().brief_text();
-    let open = context.turns.open_lines();
-    let (due, considered) = due_help_grade(&lines, grades.considered_to, &brief, &open);
-    grades.considered_to = considered;
-    let Some(line) = due else {
+    let problem = interview.boot.problem;
+    let Some((line, lines)) = grades.next_due(context.state, problem, context.turns) else {
         return;
     };
-    if context
-        .state
-        .interviewer_delivery
-        .is_playing(line, Instant::now())
-    {
-        grades.considered_to = line;
-        return;
-    }
-    let prompt = help_grade_prompt(interview.boot.problem, &lines, line);
-    let cli_prompt = help_grade_prompt_for_cli(interview.boot.problem, &lines, line);
-    grades.claim(line, context.state.hints_used);
-    grades
-        .call
-        .start(spawn_grade(prompt, cli_prompt, interview));
+    let prompt = help_grade_prompt(problem, &lines, line);
+    let cli_prompt = help_grade_prompt_for_cli(problem, &lines, line);
+    let grade = spawn_grade(prompt, cli_prompt, interview);
+    grades.start(line, context.state.hints_used, grade);
 }
 
 /// What a grade from the command-line runner must hold, the shape
@@ -675,5 +695,5 @@ fn spawn_grade(
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/livekit/help_grade.rs"]
+#[path = "../../../tests/unit/livekit/side_calls/help_grade.rs"]
 pub(in crate::livekit) mod tests;

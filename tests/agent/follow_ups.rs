@@ -3,7 +3,7 @@
 //! list at the gate, and only those reach the report.
 
 use super::*;
-use codetrial::agent::FollowUpRelease;
+use codetrial::agent::{FollowUpRelease, follow_up_release};
 
 /// The release the early pass appends to its reaction, by its wording.
 const EARLY: &str = "you may raise this follow-up";
@@ -51,7 +51,7 @@ fn an_early_pass_on_the_code_on_screen_releases_the_first_follow_up_once() {
         !failing.contains(EARLY),
         "a failing run releases nothing: {failing}"
     );
-    assert_eq!(state.follow_up_release(), FollowUpRelease::Withheld);
+    assert_eq!(follow_up_release(&state), FollowUpRelease::Withheld);
 
     let passing = run_tests(&mut state, 3, 3).generate_reply.unwrap();
     assert!(
@@ -59,7 +59,7 @@ fn an_early_pass_on_the_code_on_screen_releases_the_first_follow_up_once() {
         "{passing}"
     );
     assert!(!passing.contains(second), "the first alone: {passing}");
-    assert_eq!(state.follow_up_release(), FollowUpRelease::First);
+    assert_eq!(follow_up_release(&state), FollowUpRelease::First);
     let again = run_tests(&mut state, 3, 3)
         .generate_reply
         .unwrap_or_default();
@@ -99,7 +99,7 @@ fn a_pass_the_candidate_no_longer_sees_or_did_not_submit_releases_nothing() {
     let mut state = two_sum();
     state.follow_ups = &[];
     run_tests(&mut state, 3, 3);
-    assert_eq!(state.follow_up_release(), FollowUpRelease::Withheld);
+    assert_eq!(follow_up_release(&state), FollowUpRelease::Withheld);
 }
 
 #[test]
@@ -114,7 +114,7 @@ fn the_gate_releases_the_rest_and_says_the_first_went_earlier() {
     let mut state = two_sum();
     run_tests(&mut state, 3, 3);
     pass_the_gate(&mut state);
-    assert_eq!(state.follow_up_release(), FollowUpRelease::All);
+    assert_eq!(follow_up_release(&state), FollowUpRelease::All);
     let released = released_follow_ups(&state).unwrap();
     assert!(
         released.contains("The first was offered earlier"),
@@ -157,7 +157,7 @@ fn a_whiteboard_releases_no_follow_up_from_a_run() {
         ..two_sum()
     };
     run_tests(&mut state, 3, 3);
-    assert_eq!(state.follow_up_release(), FollowUpRelease::Withheld);
+    assert_eq!(follow_up_release(&state), FollowUpRelease::Withheld);
 }
 
 /// A fix that passes inside the reaction cooldown after a failing run is
@@ -183,7 +183,7 @@ fn a_quick_fix_inside_the_cooldown_still_releases_the_first_follow_up() {
         .unwrap();
     assert!(reply.contains(EARLY), "{reply}");
     assert!(!reply.contains("repeats a result"), "{reply}");
-    assert_eq!(state.follow_up_release(), FollowUpRelease::First);
+    assert_eq!(follow_up_release(&state), FollowUpRelease::First);
 
     // Once released, a later pass inside the cooldown is not reacted to.
     let reply = apply_data_event(&mut state, TOPIC_TEST_RESULTS, &packet, 5.0);

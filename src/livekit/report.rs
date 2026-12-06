@@ -1059,7 +1059,9 @@ fn stamp_report_debrief(
     let judged = report
         .as_object_mut()
         .and_then(|object| object.remove("followUps"));
-    let released = state.follow_up_release().released(variant.follow_ups).len();
+    let released = crate::agent::follow_up_release(state)
+        .released(variant.follow_ups)
+        .len();
     let cut = crate::agent::report_transcript_cut(&crate::agent::report_transcript_lines(state))
         || state.interviewer_delivery.any_uncertain_from(0);
     let judgment = |number: usize| {
@@ -1261,7 +1263,7 @@ fn report_prompt_text(
         practice_level: boot.profile.seniority.map(crate::agent::Seniority::as_str),
         evidence: &evidence,
         behavioral_round: crate::agent::BehavioralRound::of(state),
-        follow_up_release: state.follow_up_release(),
+        follow_up_release: crate::agent::follow_up_release(state),
         communication_evidence: crate::agent::communication::report_communication_evidence(
             state, &lines,
         ),

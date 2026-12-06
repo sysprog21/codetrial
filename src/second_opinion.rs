@@ -95,11 +95,7 @@ pub fn shared(
                     None
                 }
                 Ok(Some(runner)) => {
-                    eprintln!(
-                        "second_opinion: on tool={} model={}",
-                        runner.backend.name(),
-                        runner.model
-                    );
+                    eprintln!("second_opinion: on {runner}");
                     Some(runner)
                 }
                 Err(failure) => {
@@ -152,7 +148,7 @@ fn discover(
     let mut ambiguous = false;
     for tool in TOOLS {
         let probed = candidate(tool).and_then(|runner| {
-            runner.check_version(Instant::now() + runner.timeout.min(Duration::from_secs(3)))?;
+            runner.check_version_to_discover()?;
             Ok(runner)
         });
         match probed {
@@ -195,6 +191,8 @@ fn executable_on(name: &str, path: &OsStr) -> Option<PathBuf> {
         })
 }
 
+/// The longest discovery waits on one tool's version check.
+const DISCOVERY_CHECK: Duration = Duration::from_secs(3);
 /// The default limit on one call's time, in seconds.
 const DEFAULT_TIMEOUT_S: u64 = 30;
 /// The most bytes of output one call may write.
@@ -305,6 +303,13 @@ pub struct Runner {
     boundary: PathBuf,
 }
 
+/// The tool and the model it runs, as a log line names them.
+impl std::fmt::Display for Runner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "tool={} model={}", self.backend.name(), self.model)
+    }
+}
+
 impl Runner {
     fn candidate(
         tool: &str,
@@ -402,6 +407,13 @@ impl Runner {
                 codex_protocol::judgment(command, &self.model, prompt, schema, deadline)
             }
         }
+    }
+
+    /// The version check discovery makes of each installed tool: within the
+    /// call time limit, and never longer than `DISCOVERY_CHECK`, so a slow
+    /// tool does not hold up the choice among the others.
+    fn check_version_to_discover(&self) -> Result<(), Failure> {
+        self.check_version(Instant::now() + self.timeout.min(DISCOVERY_CHECK))
     }
 
     fn check_version(&self, deadline: Instant) -> Result<(), Failure> {
@@ -769,5 +781,5 @@ impl Drop for Slot<'_> {
 }
 
 #[cfg(test)]
-#[path = "../tests/unit/second_opinion.rs"]
+#[path = "../tests/unit/second_opinion/mod.rs"]
 mod tests;

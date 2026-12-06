@@ -86,9 +86,10 @@ pub(super) async fn tick(
         &prompt,
     )
     .await;
-    match super::record_event_prompt(context.activity, context.probes, &prompt, sent, now) {
+    match sent {
         Ok(()) => {
-            context.activity.last_interjection = now;
+            context.probes.latency.prompt(now);
+            context.activity.mark_interjected(now, &prompt);
             context.state.early_close_answered = Some(line);
             eprintln!(
                 "early_close: answered line={line} at={} room={}",
@@ -103,5 +104,5 @@ pub(super) async fn tick(
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/livekit/early_close.rs"]
+#[path = "../../../tests/unit/livekit/side_calls/early_close.rs"]
 mod tests;

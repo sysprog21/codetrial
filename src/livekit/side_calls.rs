@@ -28,11 +28,8 @@ pub(super) fn spawn_interim_review(
     spawn_side_call(SideCallKind::SideCall, prompt, interview)
 }
 
-#[path = "early_close.rs"]
 mod early_close;
-#[path = "help_grade.rs"]
 pub(super) mod help_grade;
-#[path = "review_watch.rs"]
 mod review_watch;
 
 /// Which side call `spawn_side_call` makes. Its label opens the log line a
@@ -114,6 +111,7 @@ pub(super) fn spawn_phase_judge(
 /// none is running, and the help grade, which collects its own.
 pub(super) async fn start_due_side_calls(
     context: &mut GeminiEventContext<'_>,
+    help_grades: &mut help_grade::HelpGrades,
     interview: InterviewContext<'_>,
     tick_at: Instant,
     presence: &super::CandidatePresence,
@@ -128,7 +126,7 @@ pub(super) async fn start_due_side_calls(
     // Both the help grade and the early-close correction use the delivery of
     // closed turns, including audio that finished playing since the last tick.
     crate::agent::turn_monitor::observe_and_log(context.state, &context.turns.open_lines());
-    help_grade::tick(context, interview).await;
+    help_grade::tick(context, help_grades, interview).await;
     early_close::tick(context, interview, presence, tick_at).await;
     review_watch::tick(context, interview);
 }

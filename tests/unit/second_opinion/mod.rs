@@ -1035,3 +1035,20 @@ fn shared_selects_each_tools_own_login_and_executable() {
         assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
     }
 }
+
+/// A log names the runner by its tool and model.
+#[test]
+fn a_runner_names_its_tool_and_model() {
+    let runner = Runner {
+        program: PathBuf::from("/usr/bin/codex"),
+        login: PathBuf::new(),
+        model: "pinned-model".to_string(),
+        backend: super::Backend::Codex,
+        timeout: std::time::Duration::from_secs(1),
+        concurrent: 1,
+        running: AtomicUsize::new(0),
+        version_check: std::sync::Mutex::new(None),
+        boundary: PathBuf::new(),
+    };
+    assert_eq!(runner.to_string(), "tool=codex model=pinned-model");
+}

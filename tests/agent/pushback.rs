@@ -144,18 +144,26 @@ fn the_live_prompt_holds_no_limit_figure_and_the_tool_serves_them() {
     for problem in PROBLEMS {
         let prompt = flat(&instructions(problem, 45));
         let mut state = RuntimeState::for_problem(problem);
-        let served = codetrial::livekit::execute_tool_call(&mut state, &call)["result"]
+        let raw = codetrial::livekit::execute_tool_call(&mut state, &call)["result"]
             .as_str()
-            .map(flat)
+            .map(str::to_string)
             .expect("a text answer");
+        let served = flat(&raw);
         let variant = problem.variant();
-        for constraint in variant.constraints {
-            assert!(
-                served.contains(&flat(constraint)),
-                "{}: {constraint}",
-                problem.id
-            );
-        }
+        let mut answer_lines = raw.split('\n');
+        assert_eq!(
+            answer_lines.next(),
+            Some(variant.constraints.join("; ").as_str())
+        );
+        let limits: Vec<String> = variant
+            .limit_clarifications
+            .iter()
+            .map(|at| {
+                let (question, answer) = variant.clarifications[*at];
+                format!("Asked: {question} Answer: {answer}")
+            })
+            .collect();
+        assert_eq!(answer_lines.collect::<Vec<_>>(), limits, "{}", problem.id);
         for (at, (question, answer)) in variant.clarifications.iter().enumerate() {
             let (question, answer) = (flat(question), flat(answer));
             let marked = prompt.contains(&format!("Asked: {question} Lookup: `read_constraints`"));

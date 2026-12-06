@@ -462,7 +462,8 @@ async fn publication_presence(watch_first: bool) {
 
         // The virtual clock controls presence/publication only. Keep the
         // unrelated idle watchdog at the current virtual interview age.
-        turn.activity = runtime_activity(&config, tokio::time::Instant::now().into_std(), 7);
+        turn.activity =
+            readiness::runtime_activity(&config, tokio::time::Instant::now().into_std(), 7);
         let (room, sent) = RoomLink::recording(boot.room_name);
         let ready = startup_ready_notice(ready_at, Some(7));
         let (release, released) = tokio::sync::oneshot::channel();

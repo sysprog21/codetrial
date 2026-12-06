@@ -244,7 +244,7 @@ pub fn observe(
             continue;
         }
         state.turn_monitor.checked.insert(line);
-        let Some(heard_until) = state.interviewer_delivery.unobserved_audio.remove(&line) else {
+        let Some(heard_until) = state.interviewer_delivery.take_unobserved_audio(line) else {
             if spoken_by(state, line, crate::agent::INTERVIEWER_SPEAKER).is_some() {
                 state.turn_monitor.silent.insert(line);
             }
@@ -267,7 +267,7 @@ pub fn observe(
             continue;
         }
         // Audio queued for the line after it was checked extends its playout.
-        if let Some(later) = delivery.unobserved_audio.remove(&pending.line) {
+        if let Some(later) = delivery.take_unobserved_audio(pending.line) {
             pending.heard_until = pending.heard_until.max(later);
         }
         if pending.heard_until > now {
@@ -277,10 +277,7 @@ pub fn observe(
         }
     }
     // A checked line no flag waits on has no use for audio queued since.
-    let checked = &state.turn_monitor.checked;
-    delivery
-        .unobserved_audio
-        .retain(|line, _| !checked.contains(line));
+    delivery.forget_unobserved_audio(&state.turn_monitor.checked);
     state.turn_monitor.pending = waiting;
     for (line, flags) in &settled {
         state.turn_monitor.flags.insert(*line, flags.clone());

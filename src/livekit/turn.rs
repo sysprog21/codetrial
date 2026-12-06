@@ -471,8 +471,7 @@ pub(super) struct RuntimeActivity {
     /// The quota is fixed when the interview starts. A later config reload
     /// must not change how much of this interview may spend the report model.
     pub(super) max_interim_reviews: usize,
-    pub(super) review_speech: crate::config::ReviewSpeech,
-    pub(super) help_grades: super::side_calls::help_grade::HelpGrades,
+    review_speech: crate::config::ReviewSpeech,
     pub(super) interim_reviews: usize,
     /// When the phase judge was last started, and how many times; see
     /// `claim_phase_judge`.
@@ -744,7 +743,6 @@ impl RuntimeActivity {
             last_interim: now,
             max_interim_reviews,
             review_speech: crate::config::ReviewSpeech::default(),
-            help_grades: Default::default(),
             interim_reviews: 0,
             last_phase_judge: None,
             phase_judges: 0,

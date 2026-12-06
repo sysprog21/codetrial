@@ -30,7 +30,9 @@ mod framework;
 mod hints;
 mod integrity;
 mod phase_judge;
+mod problem_cases;
 mod problem_guides;
+mod problem_probes;
 mod problem_rubrics;
 mod problem_topics;
 mod problem_variants;
@@ -38,7 +40,7 @@ pub(crate) mod problems;
 mod prompts;
 pub(crate) mod report;
 mod runtime_state;
-pub use runtime_state::{FollowUpRelease, RuntimeState, TurnNote};
+pub use runtime_state::TurnNote;
 mod transcript;
 pub mod turn_monitor;
 mod value;
@@ -120,12 +122,12 @@ pub use communication::{CommunicationEvidence, communication_evidence};
 pub use framework::TestRecord;
 use framework::record_evidence;
 pub use framework::{
-    HintAttempt, REACTO_PHASE_IDS, RECEIVED_TEST_SUMMARY, STAR_PHASE_IDS, framework_evidence_json,
-    framework_progress, record_framework_evidence,
+    FollowUpRelease, HintAttempt, REACTO_PHASE_IDS, RECEIVED_TEST_SUMMARY, STAR_PHASE_IDS,
+    follow_up_release, framework_evidence_json, framework_progress, record_framework_evidence,
 };
 pub(crate) use framework::{
-    RecordOutcome, coding_continues_past_gate, coding_round_complete, evidence_kind_id,
-    evidence_source_id, phase_id, phases_evidenced, reconcile_received_test,
+    RecordOutcome, coding_continues_past_gate, coding_round_complete, early_follow_up_due,
+    evidence_kind_id, evidence_source_id, phase_id, phases_evidenced, reconcile_received_test,
     record_framework_evidence_outcome, skip_unassessed_star, test_record_after_run,
 };
 pub use hints::record_hint;
@@ -136,12 +138,12 @@ pub use phase_judge::{
 #[cfg(test)]
 pub(crate) use prompts::editor_update_execution_status;
 pub(crate) use transcript::{
-    EARLIER_OMITTED, assessed_speech, has_recognized_candidate_turn, is_unrecognized_speech,
-    report_transcript_cut, speaker_speech,
+    DeliveryCut, EARLIER_OMITTED, assessed_speech, has_recognized_candidate_turn,
+    is_unrecognized_speech, report_transcript_cut, speaker_speech,
 };
 pub use transcript::{
-    MAX_TRANSCRIPT_BYTES, UNRECOGNIZED_TURN, mark_unrecognized_turns, transcript_for_report,
-    transcript_tail,
+    InterviewerDelivery, MAX_TRANSCRIPT_BYTES, SpeakerTurn, UNRECOGNIZED_TURN,
+    mark_unrecognized_turns, transcript_for_report, transcript_tail,
 };
 use transcript::{is_unrecognized_turn, tail_start, tail_within};
 // Read by the test modules; nothing else needs them here.
@@ -301,6 +303,22 @@ impl ProblemVariant {
     pub fn brief_text(&self) -> String {
         self.brief.join(" ")
     }
+}
+
+/// A probed problem's judge cases, as JSON text, and the checker that reads
+/// them: `exact`, or `indexPair` for two indices whose values make the target.
+pub(crate) struct Cases {
+    pub checker: &'static str,
+    pub cases: &'static [(&'static str, &'static str)],
+}
+
+/// One point a candidate has to state before their approach counts, from the
+/// variant's private `probes` (`docs/adding-a-problem.md`). Read by the phase
+/// judge only; never sent to the browser or the live interviewer.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Probe {
+    pub id: &'static str,
+    pub criterion: &'static str,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -656,305 +674,286 @@ fn bounded_profile_text(value: Option<&serde_json::Value>, max_chars: usize) -> 
     normalized.chars().take(max_chars).collect()
 }
 
-/// What Gemini's transcription emits where the audio carried no such word.
-///
-/// One string rather than a list, because one is what has actually been
-/// observed and a list invites guesses about what else might show up. It
-/// reaches the candidate's own live transcript and the report prompt, so it is
-/// dropped at the point the turn is assembled rather than at either reader.
-const TRANSCRIPTION_ARTIFACT: &str = "#hashtag";
-
-/// The assembled turn as it should be shown and written down.
-///
-/// Cleaned here and never in [`SpeakerTurn::text`]'s accumulator: fragments
-/// have to concatenate exactly as they arrived, and the artifact can arrive
-/// split across two of them, so a per-fragment filter would miss it and a
-/// per-fragment trim would glue words together.
-///
-/// The `#` guard is the whole test for "is there anything here to clean", and
-/// it is deliberately loose: "C#" trips it, and so does any other octothorpe a
-/// candidate says out loud. All that costs is that runs of spaces in such a
-/// line come back as single spaces, which nobody reading an interview
-/// transcript can tell. Splicing the token out by byte offset would preserve
-/// them exactly and buys nothing for the length it adds.
-fn spoken_text(text: &str) -> String {
-    let text = text.trim();
-    if !text.contains('#') {
-        return text.to_string();
-    }
-    text.split_whitespace()
-        .filter(|word| {
-            // Trailing punctuation only: the leading `#` is what separates the
-            // artifact from "hashtag" said out loud, and from the "hash map"
-            // and "hash table" a candidate says all interview.
-            !word
-                .trim_end_matches(|c: char| c.is_ascii_punctuation())
-                .eq_ignore_ascii_case(TRANSCRIPTION_ARTIFACT)
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-/// One speaker's turn, assembled from the fragments Gemini emits as it
-/// recognizes speech.
-///
-/// Publishing each fragment as its own finished segment is what forced the
-/// browser to guess where sentences began, and it left the report prompt
-/// reading a stack of one-clause lines. The agent is the only place that knows
-/// where a turn ends, so it accumulates here: the segment id stays stable for
-/// the whole turn, the published text is cumulative, and [`finish`] closes it.
-///
-/// [`finish`]: SpeakerTurn::finish
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct SpeakerTurn {
-    index: u64,
-    text: String,
-    line: Option<usize>,
-}
-
-impl SpeakerTurn {
-    /// Adds a fragment to this turn and to the session transcript, replacing
-    /// the line the turn already owns rather than appending another one.
-    /// Returns the whole turn so far, which is what gets published.
-    pub fn record(
-        &mut self,
-        transcript: &mut Vec<String>,
-        speaker: &str,
-        fragment: &str,
-    ) -> String {
-        // Concatenated exactly as received. Gemini emits transcription as
-        // incremental pieces that already carry their own leading spaces and
-        // may split mid-word, so inserting a separator turns "Hey, I'm" + ",
-        // so" into "Hey, I'm , so" and "Hel" + "lo" into "Hel lo". Only the
-        // assembled turn is cleaned.
-        //
-        // A turn is one transcript line, and every prompt that quotes the
-        // transcript relies on each line opening with its speaker. A break
-        // inside the recognized text would start a line with whatever the
-        // candidate said, which is how a spoken fence marker would close an
-        // untrusted block, so breaks become spaces as each fragment arrives.
-        self.text.extend(fragment.chars().map(|character| {
-            if value::breaks_a_prompt_line(character) {
-                ' '
-            } else {
-                character
-            }
-        }));
-        let spoken = spoken_text(&self.text);
-
-        // A turn that is nothing but artifact has not said anything yet.
-        // Opening a line for it puts a speaker with no words into the report
-        // and publishes an empty live segment; the line opens when the first
-        // real word arrives, which for a split token is the next fragment.
-        if spoken.is_empty() {
-            return spoken;
-        }
-        let line = format!("{speaker}: {spoken}");
-        match self.line {
-            Some(index) => transcript[index] = line,
-            None => {
-                self.line = Some(transcript.len());
-                transcript.push(line);
-            }
-        }
-        spoken
-    }
-
-    /// The start of what this speaker has said in the turn so far.
+/// The state one interview carries from its first turn to its report. An open
+/// record: the agent modules and the room loop each read and settle their own
+/// fields of it, so all of them are public.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RuntimeState {
+    pub started_at: std::time::Instant,
+    pub interview_loop: InterviewLoop,
+    /// Which surface the candidate works on. A whiteboard interview never
+    /// publishes a code update or a test run, so `code`, `code_templates`,
+    /// `last_test_run` and `test_runs` below stay at their defaults for its
+    /// whole life, and every gate that reads them has to ask this first.
+    pub interview_mode: InterviewMode,
+    pub code_execution_disabled: bool,
+    pub example_drawing_enabled: bool,
+    /// The candidate opted to lead the Algorithm and Coding steps; see
+    /// `prompts::candidate_led_policy` and the nudge it tells `silence_nudge`
+    /// to send instead of naming the next step.
+    pub candidate_led_enabled: bool,
+    pub coding_minutes: u32,
+    pub behavioral_minutes: u32,
+    pub round_transition_seen: bool,
+    /// The one five-minute warning the interviewer has accepted, so a warning
+    /// that arrives twice does not become a second interruption.
+    pub time_warning_seen: bool,
+    pub behavioral_round_started: bool,
+    /// Where the behavioral round begins in `transcript`. A cold restart whose
+    /// bounded tail no longer reaches back this far cannot see whether the one
+    /// follow-up was used or the candidate declined, so it asks for neither.
+    pub behavioral_round_transcript_start: usize,
+    /// The last interviewer entry when the round opened. An in-flight turn can
+    /// grow in place, even with a candidate entry after it, without adding a
+    /// transcript line. Recovery must include that turn if its text changed.
+    pub behavioral_round_prior_turn: Option<(usize, String)>,
+    /// Thinking keeps media and editor evidence live, but suppresses replies.
+    /// Changed only through the methods in `turn_taking`.
+    pub thinking_hold: ThinkingHold,
+    /// When the Thinking button last ended a hold, so toggling it cannot make
+    /// the interviewer answer every click; see `THINKING_RELEASE_COOLDOWN`.
+    pub thinking_released_at: Option<std::time::Instant>,
+    /// The declared hold state the page has not been told yet; see
+    /// `take_thinking_notice`.
+    pub thinking_notice: Option<bool>,
+    /// The checklist the page was last told, cleared when the candidate
+    /// rejoins with an empty one; see `framework_progress_unpublished`.
+    pub framework_published: Vec<&'static str>,
+    /// A reply the hold dropped is still in the model's history, and the
+    /// release has to say so; see `thinking_resume`.
+    pub thinking_unheard_reply: bool,
+    /// A recovery briefing, sent at once or held for the end of a hold, asked
+    /// for a reply that has not ended yet. Its answer proves
+    /// nothing about the socket, so it does not reset the restart budget.
+    pub recovery_reply_pending: bool,
+    pub framework_evidence: Vec<FrameworkEvidence>,
+    /// Deterministic, bounded facts derived from the live session.  The ledger
+    /// deliberately holds no editor text or runner diagnostics: those remain
+    /// at their existing boundary and are available to a model only on demand.
+    pub evidence_ledger: EvidenceLedger,
+    pub code: String,
+    /// Kept only while an editor buffer is syntactically invalid, keyed by
+    /// language so switching tabs cannot overwrite another tab's recovery
+    /// baseline. These runtime-only recovery baselines never enter the
+    /// evidence ledger.
+    pub last_parseable_code: std::collections::BTreeMap<String, String>,
+    /// The last buffer parsed and its tree, so the next update does not parse
+    /// it again. Runtime-only for the same reason as the baselines above.
+    pub parse_cache: ParseCache,
+    /// The byte rate editor parsing is held to; see `ParseBudget`.
+    pub parse_budget: ParseBudget,
+    /// Whether the candidate has typed, as opposed to the browser having
+    /// published a template. See `apply_code_update`.
+    pub code_edited: bool,
+    /// Each language's starter, seeded from the problem by
+    /// [`RuntimeState::for_problem`] and never overwritten, because the browser
+    /// keeps a buffer per tab and switching back restores the candidate's
+    /// work, and because an emptied editor followed by a paste is work too.
+    /// What the candidate wrote is measured against it; see `code_written`.
+    pub code_templates: std::collections::BTreeMap<String, String>,
+    pub language: String,
+    /// Whether `language` is a choice the candidate made, as opposed to the
+    /// default this state starts in. The two are indistinguishable in the field
+    /// itself, and a cold-restarted interviewer that reads the default as a
+    /// choice tells a candidate who wanted C++ that they picked Python and is
+    /// forbidden from asking again.
+    pub language_chosen: bool,
+    /// How many board snapshots have reached the interviewer, and when the
+    /// last one did in milliseconds since the interview started.
     ///
-    /// For the log only, and bounded: a full turn in a log line is not
-    /// diagnosable, and the start is where the words that caused a cut are.
-    /// Taken from the cleaned turn: room noise arrives as the transcription
-    /// artifact, and quoting it would make a cut with no words read as one
-    /// with words.
-    pub fn head(&self, max: usize) -> String {
-        self.text().chars().take(max).collect()
-    }
-
-    /// Stable for the life of one turn, so the browser patches one row instead
-    /// of appending a new one per fragment.
-    pub fn segment_id(&self, speaker: &str) -> String {
-        format!("{speaker}-{}", self.index)
-    }
-
-    /// Which transcript line this turn owns, which is also when it started
-    /// speaking relative to the other speaker. `None` until the turn has said
-    /// a real word.
-    pub fn transcript_line(&self) -> Option<usize> {
-        self.line
-    }
-
-    /// Whether this turn has said anything. Asked of the cleaned text, because
-    /// a turn holding only an artifact published no segment and owes no line.
-    pub fn is_open(&self) -> bool {
-        !self.text().is_empty()
-    }
-
-    pub fn text(&self) -> String {
-        spoken_text(&self.text)
-    }
-
-    /// Ends the turn. The next fragment starts a new segment id and a new
-    /// transcript line.
+    /// The image itself is not here. It lives beside the Gemini socket in
+    /// `livekit::board`, because nothing that can read this state is able to
+    /// send one, and a copy here would be a megabyte of JPEG on a struct the
+    /// report path clones.
+    pub board_snapshots: u32,
+    /// Ink strokes on the board the interviewer last saw, as the browser
+    /// counted them. The candidate's own claim about their own work, exactly
+    /// like the editor contents: it gates nothing that a lie about it would
+    /// win. What the interviewer is told about the board now, and so it falls
+    /// to zero when the candidate clears it.
+    pub board_strokes: u32,
+    /// Whether any board so far carried `MIN_BOARD_STROKES`. Sticky, unlike
+    /// `board_strokes`, because it is what `written_work` asks: clearing the
+    /// board between steps is how a whiteboard is used, and work the
+    /// candidate drew and then wiped is still work they did.
+    pub board_drawn: bool,
+    pub last_board_at_ms: Option<u64>,
+    /// `read_board` asking the room loop to put the latest board in front of
+    /// the model again. A tool response carries JSON and cannot carry an
+    /// image, so what the tool can do is ask, the same way `end_requested`
+    /// asks for the interview to be closed.
+    pub board_resend_requested: bool,
+    pub transcript: Vec<String>,
+    /// Local delivery evidence; raw transcript text retains recognition and
+    /// independence provenance even when queued output is cancelled.
+    pub interviewer_delivery: InterviewerDelivery,
+    /// Observation-only flags on delivered interviewer turns.
+    pub turn_monitor: turn_monitor::TurnMonitor,
+    pub last_test_run: Option<serde_json::Value>,
+    /// Submitted source belonging to the displayed report, including runs
+    /// that earned no Test credit. Missing submission leaves provenance
+    /// unknown.
+    pub last_test_run_code: Option<TestedCode>,
+    pub test_runs: u32,
+    /// The language and code of the latest run that executed cases against
+    /// code the candidate wrote, as the browser submitted it to the runner.
+    /// Test is judged against this snapshot rather than a flag, so a run of an
+    /// early stub, or of another language's buffer, does not vouch for code
+    /// written after it.
+    pub tested_code: Option<TestedCode>,
+    /// Whether every case passed in the run that owns `tested_code`. Later
+    /// outages, empty runs or uncredited submissions may replace the displayed
+    /// test report without changing this execution's outcome.
+    pub tested_passed: Option<bool>,
+    /// What the complexity analysis last recorded describes, so a later run is
+    /// judged against the solution that analysis described rather than against
+    /// whatever ran before it.
+    pub analysis: Option<Analysis>,
+    /// The language whose latest run said the platform could not run tests at
+    /// all: the judge is missing or the execution service could not start a
+    /// run. A trace of the written code in that language can complete Test
+    /// while it is unavailable; switching to a language whose runner works
+    /// does not inherit the exception.
+    pub runner_unavailable: Option<String>,
+    pub hints_used: u32,
+    pub volunteered_hints: u32,
+    /// Notes sent about heard interviewer turns the help grade read as strong
+    /// help with no hint recorded around them. Logged only.
+    pub detected_hints: u32,
+    /// The note owed to the interviewer about the latest such turn, until it is
+    /// sent, the turn is recorded, or it goes stale.
+    pub pending_turn_note: Option<TurnNote>,
+    /// The line of the latest coding question the candidate's reply left
+    /// open, owed one private note allowing a narrower re-ask, until it is
+    /// sent or goes stale; and whether one was sent, which is once a session.
+    pub pending_reask: Option<usize>,
+    pub reasked: bool,
+    /// The interviewer line whose early goodbye was answered: one a session.
+    pub early_close_answered: Option<usize>,
+    /// The latest revision a `review_opportunity:` line named, so each is
+    /// named once.
+    pub review_opportunity_logged: u64,
+    /// Served one rung per request by `record_hint`, never held in the live
+    /// prompt: a model holding all three leads with the third, undetected.
+    pub hint_ladder: &'static [&'static str],
+    /// What `read_constraints` answers when the candidate asks: the problem's
+    /// input limits and guarantees, then each clarification the bank marks as
+    /// stating a limit. Never held in the live prompt: a model holding the
+    /// figures cited them unasked in four played runs, whatever the prompt
+    /// said.
+    pub constraints_answer: String,
+    pub hint_rungs_given: usize,
+    pub hint_attempt: HintAttempt,
+    /// The variant's follow-ups: the first released by an early passing run,
+    /// all by the evidence call that completes the coding round; see
+    /// `released_follow_ups` and `early_follow_up_due`.
+    pub follow_ups: &'static [&'static str],
+    /// The first follow-up was released early, by a reacted run that passed on
+    /// the code on screen before the coding round completed. Set once.
+    pub early_follow_up: bool,
+    pub integrity_events: Vec<serde_json::Value>,
+    /// The chain cursor, held apart from the evidence above.
     ///
-    /// Clearing and advancing are separate questions. Anything at all has to be
-    /// cleared or it concatenates into the next turn, but only a turn that
-    /// reached the transcript gives up its id: one that was nothing but
-    /// artifact never published a segment under it.
-    pub fn finish(&mut self) {
-        if self.text.trim().is_empty() {
-            return;
-        }
-        if self.is_open() {
-            self.index += 1;
-        }
-        self.text.clear();
-        self.line = None;
-    }
-}
-
-/// Local cancellation evidence is separate from recognition text: raw text
-/// still establishes who supplied an idea first, but not whether it was heard.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct InterviewerDelivery {
-    pub(crate) uncertain: std::collections::BTreeSet<usize>,
-    current: Option<usize>,
-    pending_audio: Option<std::time::Instant>,
-    queued: std::collections::BTreeMap<usize, std::time::Instant>,
-    /// Last playout deadline per line, kept until the live monitor checks it.
-    unobserved_audio: std::collections::BTreeMap<usize, std::time::Instant>,
-    /// While open, every fragment is marked as possibly cut output.
-    window: Option<FragmentWindow>,
-    /// The marked line that fragments in the open window may still extend.
-    /// Every other marked line is sealed; see `accepts`.
-    extendable: Option<usize>,
-}
-
-/// How long fragments after a cut stay marked.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FragmentWindow {
-    /// A running generation was cut: its fragments can still arrive, up to
-    /// the next completion.
-    UntilCompletion,
-    /// Completed output was cut while queued: transcription trails audio, so
-    /// a fragment arriving before the next generation's audio may be its tail.
-    UntilNextAudio,
-}
-
-/// What a local cut stopped, as `cut_off_turn` and the stale playout drop
-/// see it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DeliveryCut {
-    /// Nothing was generating or still queued: nothing is marked.
-    Idle,
-    /// Output that had completed was still queued, or its transcription was
-    /// still arriving.
-    Playout,
-    /// A generation was cut while it was still producing output.
-    Generation,
-}
-
-impl InterviewerDelivery {
-    pub(crate) fn transcript(&mut self, line: usize) {
-        self.current = Some(line);
-        if self.window.is_some() {
-            self.uncertain.insert(line);
-            self.extendable = Some(line);
-        }
-        if let Some(deadline) = self.pending_audio.take() {
-            self.audio(deadline);
-        }
-    }
-
-    /// Whether an open interviewer line may take another fragment. A cut
-    /// seals the line it marks, and so does the end of the window that marked
-    /// it: words after either belong on a new line, never inside text every
-    /// model reader omits.
-    pub(crate) fn accepts(&self, line: usize) -> bool {
-        !self.is_uncertain(line) || self.extendable == Some(line)
-    }
-
-    pub(crate) fn is_uncertain(&self, line: usize) -> bool {
-        self.uncertain.contains(&line)
-    }
-
-    /// Whether any line from `start` on is marked.
-    pub(crate) fn any_uncertain_from(&self, start: usize) -> bool {
-        self.uncertain.range(start..).next().is_some()
-    }
-
-    pub(crate) fn audio(&mut self, deadline: std::time::Instant) {
-        // Completed output has no audio left to send, so audio after a cut of
-        // it belongs to the next generation, whose words open their own line.
-        if self.window == Some(FragmentWindow::UntilNextAudio) {
-            self.window = None;
-            self.extendable = None;
-        }
-        if self.current.is_some_and(|line| !self.accepts(line)) {
-            self.current = None;
-        }
-        self.prune(std::time::Instant::now());
-        if let Some(line) = self.current {
-            self.unobserved_audio.insert(line, deadline);
-            self.queued.insert(line, deadline);
-        } else {
-            self.pending_audio = Some(deadline);
-        }
-    }
-
-    /// Forgets lines whose audio has finished playing by `now`: audio that
-    /// ends at a cut was heard.
-    fn prune(&mut self, now: std::time::Instant) {
-        self.queued.retain(|_, end| *end > now);
-    }
-
-    /// A generation completed. It ends a generation cut's window, but not a
-    /// playout cut's: a completion with no audio says nothing about whether
-    /// the cut output's trailing words are still to come.
-    pub(crate) fn complete(&mut self) {
-        self.current = None;
-        self.pending_audio = None;
-        if self.window == Some(FragmentWindow::UntilCompletion) {
-            self.window = None;
-            self.extendable = None;
-        }
-    }
-
-    /// The provider socket was replaced: nothing the old one generated can
-    /// arrive on the new one, so every window ends.
-    pub(crate) fn replace(&mut self) {
-        self.complete();
-        self.window = None;
-        self.extendable = None;
-    }
-
-    /// Marks every line with audio still queued, and the open line when
-    /// something was cut: without word alignment its words may describe the
-    /// cut output. Nothing generating and nothing queued marks nothing.
-    pub(crate) fn cancel(&mut self, cut: DeliveryCut, now: std::time::Instant) {
-        self.prune(now);
-        self.uncertain
-            .extend(std::mem::take(&mut self.queued).into_keys());
-
-        if let Some(line) = self.current.take()
-            && cut != DeliveryCut::Idle
-        {
-            self.uncertain.insert(line);
-        }
-        self.unobserved_audio
-            .retain(|line, _| !self.uncertain.contains(line));
-        self.pending_audio = None;
-        self.extendable = None;
-        match cut {
-            DeliveryCut::Idle => {}
-            DeliveryCut::Playout => {
-                if self.window != Some(FragmentWindow::UntilCompletion) {
-                    self.window = Some(FragmentWindow::UntilNextAudio);
-                }
-            }
-            DeliveryCut::Generation => self.window = Some(FragmentWindow::UntilCompletion),
-        }
-    }
+    /// Verification is the producer's contract and eviction is this process's
+    /// housekeeping, and they used to share one vector. Dropping an event to
+    /// stay under `MAX_INTEGRITY_EVENTS` therefore moved the sequence the next
+    /// event had to match, so the chain died on the retention policy rather
+    /// than on anything the browser did.
+    pub integrity_chain: Option<(u64, String)>,
+    /// The ends of the heartbeat run, kept out of the evidence above.
+    ///
+    /// A heartbeat is the only periodic record of analyzer state, so it is not
+    /// disposable, but one arrives every five seconds and evidence does not.
+    /// Sharing one capped vector meant either heartbeats crowded the evidence
+    /// out or the eviction had to keep pushing them back out again. Two samples
+    /// say what the whole run said: what the devices and the analyzer looked
+    /// like when the interview started, and when it ended.
+    ///
+    /// Two fields rather than a pair, so that one heartbeat is one `Some` and
+    /// nobody has to ask whether the two ends are the same event.
+    pub integrity_first_heartbeat: Option<serde_json::Value>,
+    pub integrity_last_heartbeat: Option<serde_json::Value>,
+    /// Whether the interviewer owes this candidate a cold-restart briefing.
+    ///
+    /// Set when a cold briefing failed to send, so the socket that replaces
+    /// this one gives it. A socket resumed from the cold one inherits the debt,
+    /// since its memory starts from that cold session.
+    pub needs_cold_brief: bool,
+    /// A replacement socket took over from a session that owed a reply while
+    /// a thinking hold kept the interviewer quiet. The reply cannot be asked
+    /// for then, since it would be discarded; ending the hold asks for it.
+    /// Hold the raw event, not its formatted request, so recovery cannot nest
+    /// briefings. Some(None) owes a reply without a known event; None owes no
+    /// reply.
+    pub owed_reply_on_resume: Option<Option<String>>,
+    /// Observations a reviewer recorded in the pauses, while the interview was
+    /// still running. Held apart from `framework_evidence`, which is the
+    /// interviewer's own bookkeeping about which phase happened: these are the
+    /// reading of it, and only the final report consumes them.
+    pub interim_notes: Vec<String>,
+    /// How many transcript lines an idle-window reviewer has already been
+    /// shown. The window it gets is everything after this, so a pause that
+    /// arrives with nothing new said costs no call at all.
+    pub interim_transcript_lines: usize,
+    /// How many transcript lines the phase judge has been shown, and the
+    /// editor it last read; a call is due only when one of them moved. See
+    /// `phase_judge_due`.
+    pub judged_transcript_lines: usize,
+    pub judged_last_turn: String,
+    /// Where the transcript the judge was last shown began, so a behavioral
+    /// round found to open earlier is read again from there.
+    pub judged_round_from: usize,
+    pub judged_code: String,
+    pub judged_language: String,
+    /// What the judgment in flight was asked for, so a call that fails opens
+    /// again only what it read: an editor-only call that failed is retried as
+    /// one, at the editor's pace and against its cap, not as a speech call.
+    pub judged_for: PhaseJudgeDue,
+    /// Whether Algorithm was open when the latest judgment was sent, which is
+    /// when the judge was shown the problem's probes: read when it comes back,
+    /// since the interviewer may have recorded Algorithm meanwhile.
+    pub judged_algorithm_open: bool,
+    /// Whether the phase judge found the candidate declining the behavioral
+    /// question. The steps of that probe stay unassessed rather than skipped
+    /// at the end, which in a session without the evidence tool the platform
+    /// writes on the interviewer's behalf.
+    pub star_declined: bool,
+    /// The editor the last idle-window review was sent. A review whose code
+    /// has not changed since says so instead of sending up to four kilobytes
+    /// a note on record already read; like the transcript cursor, it moves
+    /// when the call goes out.
+    pub interim_code: String,
+    /// The earlier steps an evidence reply has already named as open, so each
+    /// is named once; see `unrecorded_earlier_phases`. A reminder written into
+    /// a reply waits in `earlier_steps_pending` until that reply is delivered,
+    /// so one that never reaches the model does not use up the naming; see
+    /// `settle_earlier_steps`.
+    pub earlier_steps_named: Vec<&'static str>,
+    pub earlier_steps_pending: Vec<&'static str>,
+    /// The buffer the Live model was last shown, whole or around a change: by a
+    /// watch prompt, a test reaction, `read_editor`, a requested hint or a
+    /// cold-restart briefing. The next watch prompt or test reaction shows the
+    /// change since this, and says the editor is unchanged when there is none,
+    /// rather than sending code the model holds or telling it to read the
+    /// editor again. Runtime-only, like the recovery baselines above.
+    pub code_shown: String,
+    /// The interviewer said the session is over. Read by the room loop, which
+    /// ends the interview through the same packet the browser sends, so this is
+    /// a request and not the end itself; `ended` is the end itself.
+    pub end_requested: bool,
+    pub ended: bool,
+    /// The Live session's explicit compression window, if it has one: the one
+    /// case in which older dialogue can leave the model's context, so tool
+    /// answers then carry the pending utterance and the room watches for cuts.
+    /// Held here alone, so the checkpoint and the tool answers cannot disagree
+    /// about whether compression is on.
+    pub context_compression: Option<crate::config::GeminiContextCompression>,
+    /// Whether the next input could be the one the provider cuts the context
+    /// on, as the room last measured it. Under compression the continuity a
+    /// cut needs rides beside every input, and stays in the context billed
+    /// again each turn, so it is attached only while this holds. True until
+    /// something has been measured.
+    pub context_cut_plausible: bool,
 }
 
 /// Defined as a macro so the prompts that describe the marker can `concat!`

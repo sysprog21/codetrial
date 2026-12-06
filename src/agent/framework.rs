@@ -359,6 +359,55 @@ pub(crate) fn coding_round_complete(state: &RuntimeState) -> bool {
     )
 }
 
+/// Which of the variant's follow-ups the interviewer was handed, so the report
+/// judges only those: a follow-up it never held cannot have been raised.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FollowUpRelease {
+    Withheld,
+    /// The first alone, by an early passing run.
+    First,
+    /// The whole list, once the coding round completed.
+    All,
+}
+
+impl FollowUpRelease {
+    /// The follow-ups of `listed` that were handed over: always a prefix.
+    pub fn released<'a>(self, listed: &'a [&'a str]) -> &'a [&'a str] {
+        let count = match self {
+            Self::Withheld => 0,
+            Self::First => listed.len().min(1),
+            Self::All => listed.len(),
+        };
+        &listed[..count]
+    }
+}
+
+/// Which follow-ups the interviewer holds now: all once the coding round
+/// completed, else the first if an early pass released it.
+pub fn follow_up_release(state: &RuntimeState) -> FollowUpRelease {
+    if coding_round_complete(state) {
+        FollowUpRelease::All
+    } else if state.early_follow_up {
+        FollowUpRelease::First
+    } else {
+        FollowUpRelease::Withheld
+    }
+}
+
+/// The first follow-up a credited run that passed on the exact code on screen
+/// would release, if none was released yet. A whiteboard has no runner, so
+/// editor packets sent there release nothing.
+pub(crate) fn early_follow_up_due(
+    state: &RuntimeState,
+    credited_pass: bool,
+) -> Option<&'static str> {
+    let due = credited_pass
+        && follow_up_release(state) == FollowUpRelease::Withheld
+        && !state.interview_mode.is_whiteboard()
+        && tested_code_is_exact(state);
+    state.follow_ups.first().copied().filter(|_| due)
+}
+
 /// Past the coding gate in a session that keeps going anyway: a coding-only
 /// session's time belongs to the candidate until the timer or their End, so
 /// every prompt that would wrap up a two-round coding round asks this instead.

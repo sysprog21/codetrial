@@ -149,7 +149,7 @@ prompt does: a heard `early-close` line that is still the interviewer's last
 word is answered once, under the gates a nudge waits for (the candidate is in
 the room, holds the floor, is neither speaking nor typing, no reply is owed
 and nothing plays), with a turn that says there is still time and goes on as a refused
-`end_interview` would (`early_close_correction`, `src/livekit/early_close.rs`).
+`end_interview` would (`early_close_correction`, `src/livekit/side_calls/early_close.rs`).
 
 | Kind | A delivered interviewer turn is flagged when |
 |---|---|
@@ -170,7 +170,7 @@ a line with no audio, is dropped unread.
 
 ## Help levels
 
-The help grade (`src/livekit/help_grade.rs`, off unless
+The help grade (`src/livekit/side_calls/help_grade.rs`, off unless
 `CODETRIAL_MAX_TURN_MONITOR_CALLS` is set) reads one interviewer turn and grades
 how much help it gave, on five levels, each with the example the grader is
 shown:

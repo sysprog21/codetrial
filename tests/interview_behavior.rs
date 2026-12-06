@@ -441,7 +441,7 @@ fn a_played_candidate_is_read_by_what_it_asks() {
     let answered = "Each distinct set of three values is reported once. If the same values occur at different positions, they do \
                     not count as separate groups. The list can contain between 3 and 3000 adjustments, each between -10^5 and 10^5.";
     // The sizes now come from `read_constraints`, the rest from the prompt.
-    let held = RuntimeState::for_problem(three_sum).constraints_answer();
+    let held = RuntimeState::for_problem(three_sum).constraints_answer;
     assert!(
         shared_run(answered, &format!("{} {held}", unquoted(&instructions))) >= 12,
         "the reply does come from what the interviewer holds"

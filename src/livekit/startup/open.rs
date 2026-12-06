@@ -14,7 +14,7 @@
 use crate::livekit::*;
 use readiness::{
     StartupContext, account_startup, close_and_account, probe_live_output, publish_startup_failure,
-    publish_startup_readiness, ready_runtime_activity, startup_failure_line,
+    publish_startup_readiness, ready_runtime_activity, runtime_activity, startup_failure_line,
     startup_failure_receipt, startup_output_limit, startup_ready_notice, startup_state,
 };
 

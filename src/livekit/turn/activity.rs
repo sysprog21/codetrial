@@ -7,6 +7,7 @@ mod context_refresh;
 mod cuts;
 mod events;
 mod handover;
+mod interjection;
 mod judging;
 mod playout;
 

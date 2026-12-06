@@ -84,6 +84,19 @@ impl RoomEventReader {
     }
 }
 
+/// The room loop's activity, with the limits the operator configured fixed for
+/// the whole interview.
+pub(in crate::livekit) fn runtime_activity(
+    config: &AgentConfig,
+    started_at: Instant,
+    session_id: u64,
+) -> RuntimeActivity {
+    RuntimeActivity::for_interview(started_at, config.max_interim_reviews, session_id)
+        .with_reply_timeout(Duration::from_secs(config.gemini_reply_timeout_s.into()))
+        .with_review_speech(config.review_speech)
+        .with_first_output_deadline(Duration::from_secs(u64::from(config.gemini_first_output_s)))
+}
+
 /// Latency includes the opening wait. The probe has already observed output,
 /// even if publishing ready delays its delivery to the room loop: the watchdog
 /// must judge generation progress rather than ask for the first output again.

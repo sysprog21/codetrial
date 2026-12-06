@@ -85,6 +85,7 @@ pub(crate) fn room_loop(restarts: usize) -> RoomLoop {
         deferred_restart: DeferredRestart::default(),
         resume_recovery: ResumeRecovery::default(),
         interim_review: SideCall::default(),
+        help_grades: Default::default(),
         presence: CandidatePresence::default(),
     }
 }

@@ -11,28 +11,7 @@
 //! clarifications, follow-ups and hints for it, are in `problem_variants.rs`,
 //! generated from `problem-bank/variants.json`.
 
-use super::{Problem, ProblemVariant};
-
-#[path = "problem_cases.rs"]
-mod problem_cases;
-#[path = "problem_probes.rs"]
-mod problem_probes;
-
-/// A probed problem's judge cases, as JSON text, and the checker that reads
-/// them: `exact`, or `indexPair` for two indices whose values make the target.
-pub(crate) struct Cases {
-    pub checker: &'static str,
-    pub cases: &'static [(&'static str, &'static str)],
-}
-
-/// One point a candidate has to state before their approach counts, from the
-/// variant's private `probes` (`docs/adding-a-problem.md`). Read by the phase
-/// judge only; never sent to the browser or the live interviewer.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Probe {
-    pub id: &'static str,
-    pub criterion: &'static str,
-}
+use super::{Probe, Problem, ProblemVariant, problem_cases, problem_probes};
 
 /// How a judgment read each of the problem's probes, in its order: the probe's
 /// own id and `met`, `open` or `declined`. Logged only. An entry naming no

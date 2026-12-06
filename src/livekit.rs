@@ -313,15 +313,6 @@ fn interview_packet<'a>(
     Some((topic, serde_json::from_slice(payload).ok()?))
 }
 
-/// The room loop's activity, with the limits the operator configured fixed for
-/// the whole interview.
-fn runtime_activity(config: &AgentConfig, started_at: Instant, session_id: u64) -> RuntimeActivity {
-    RuntimeActivity::for_interview(started_at, config.max_interim_reviews, session_id)
-        .with_reply_timeout(Duration::from_secs(config.gemini_reply_timeout_s.into()))
-        .with_review_speech(config.review_speech)
-        .with_first_output_deadline(Duration::from_secs(u64::from(config.gemini_first_output_s)))
-}
-
 /// Prepared-write gates a test hosting the real room loop arms before it
 /// starts. `run_room_with_slot` builds its own `RoomLoop`, so this is the only
 /// way a fixture reaches the gates the recovery matrices set on a hand-built
@@ -412,6 +403,8 @@ struct RoomLoop {
     /// A tick of latency on a note nobody is waiting for is not worth an arm
     /// in the select.
     interim_review: SideCall,
+    /// The help grades, collected and started on the watch tick.
+    help_grades: side_calls::help_grade::HelpGrades,
 
     /// Checked on the watch tick rather than given its own timer arm: the tick
     /// already runs, and a resolution of one tick is plenty for a ninety-second
@@ -698,7 +691,8 @@ async fn on_watch_tick(
     // A judgment collected above, a page that rejoined, or a publish that
     // failed: the tick is where all three reach the page.
     session::flush_framework_progress(room, context.state).await;
-    side_calls::start_due_side_calls(context, interview, tick_at, &presence).await;
+    let grades = &mut loops.help_grades;
+    side_calls::start_due_side_calls(context, grades, interview, tick_at, &presence).await;
 
     if let Some(review) = loops.interim_review.finished() {
         match review.await {
@@ -1381,6 +1375,7 @@ pub(crate) async fn run_room_with_slot(
         deferred_restart: DeferredRestart::default(),
         resume_recovery: ResumeRecovery::default(),
         interim_review: SideCall::default(),
+        help_grades: Default::default(),
         presence: CandidatePresence::default(),
     };
 

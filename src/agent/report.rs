@@ -478,10 +478,17 @@ impl ReportRounds {
         self.communication_evidence == super::CommunicationEvidence::Sufficient
     }
 
+    /// How many of `problem`'s follow-ups the report judges.
+    fn judged_follow_ups(self, problem: &Problem) -> usize {
+        self.follow_up_release
+            .released(problem.variant().follow_ups)
+            .len()
+    }
+
     pub fn of(state: &super::RuntimeState) -> Self {
         Self {
             behavioral_opened: super::BehavioralRound::of(state).opened(),
-            follow_up_release: state.follow_up_release(),
+            follow_up_release: super::follow_up_release(state),
             communication_evidence: super::communication::report_communication_evidence(
                 state,
                 &super::report_transcript_lines(state),
@@ -512,10 +519,7 @@ pub fn validate_report_for_round(
     mode: InterviewMode,
     drawing_received: bool,
 ) -> Result<serde_json::Value, Vec<String>> {
-    let judged = rounds
-        .follow_up_release
-        .released(problem.variant().follow_ups)
-        .len();
+    let judged = rounds.judged_follow_ups(problem);
     let report = validate_report_judging(raw, problem, judged, rounds.communication_assessed())
         .and_then(|report| {
             let errors = example_drawing_judgments(&report, problem, mode, drawing_received);
