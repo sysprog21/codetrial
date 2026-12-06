@@ -175,7 +175,7 @@ sha2 = "0.11.1"
 # Borrowed socket inspection for real loopback transport fixtures, and the
 # bounded loopback startup backpressure that avoids oversized microphone frames.
 socket2 = "0.6.5"
-livekit-protocol = "0.9.0"
+livekit-protocol = "0.10.0"
 # LiveKit's transport, reached directly to check the vendored proxy path.
 livekit-net = "0.2.0"
 # The paused clock, so the Live socket's keepalive and idle limits are tested
