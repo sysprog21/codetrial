@@ -634,6 +634,17 @@ async fn a_transfer_refreshes_after_duplicate_search() {
     assert_transfer_refreshes_after("search").await;
 }
 
+#[tokio::test(start_paused = true)]
+async fn waiting_for_a_token_spends_the_transfer_deadline() {
+    let delivery = delivery_reading_from(String::new());
+    let token = delivery.token.lock().await;
+    let (result, ()) = tokio::join!(delivery.transfer("object", "file", "rec-1"), async move {
+        tokio::time::sleep(Duration::from_secs(1801)).await;
+        drop(token);
+    });
+    assert_eq!(result, Err("the transfer outran its deadline".to_owned()));
+}
+
 #[tokio::test]
 async fn a_transfer_refreshes_after_metadata() {
     assert_transfer_refreshes_after("metadata").await;
@@ -847,12 +858,23 @@ async fn transfer_whose_chunk_is_answered(
                 .into_response(),
             "/session" if method == Method::PUT => {
                 stub.chunks.fetch_add(1, Ordering::SeqCst);
-                (
+                let mut response = (
                     StatusCode::from_u16(stub.chunk).unwrap(),
                     [(axum::http::header::CONTENT_TYPE, "application/json")],
                     stub.chunk_body,
                 )
-                    .into_response()
+                    .into_response();
+
+                // A `308` here acknowledges the whole three-byte object, the
+                // answer a session gives when it holds every byte and the one
+                // naming the file never arrives.
+                if stub.chunk == 308 {
+                    response.headers_mut().insert(
+                        axum::http::header::RANGE,
+                        axum::http::HeaderValue::from_static("bytes=0-2"),
+                    );
+                }
+                response
             }
             "/drive/v3/files" => axum::Json(json!({"files": []})).into_response(),
             "/b/staging/o/recording.mp4" if uri.query() == Some("alt=media") => {
@@ -945,4 +967,20 @@ async fn a_finished_chunk_answer_without_a_file_id_fails_the_transfer() {
             .unwrap_err()
             .starts_with("the upload answer was not JSON: ")
     );
+}
+
+/// A session that acknowledges every byte without naming the file has nothing
+/// left to be sent.
+///
+/// Sending again would ask for a range that starts past the end of the object
+/// and announce bytes the object does not have, so the transfer stops after the
+/// one chunk and says the answer never came.
+#[tokio::test]
+async fn a_session_holding_every_byte_without_an_answer_is_not_sent_more() {
+    let (result, chunks) = transfer_whose_chunk_is_answered(308, "", 404, "{}").await;
+    assert_eq!(
+        result,
+        Err("the upload finished without an answer".to_string())
+    );
+    assert_eq!(chunks, 1, "nothing past the end of the object is sent");
 }

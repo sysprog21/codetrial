@@ -68,7 +68,7 @@ const UPLOAD_RETRY_BUDGET: u32 = 8;
 /// against the same recording is exactly the duplicate the claim exists to
 /// prevent. Half an hour is more than any recording this pipeline produces
 /// needs.
-pub const TRANSFER_DEADLINE_SECONDS: i64 = 1800;
+const TRANSFER_DEADLINE: Duration = Duration::from_mins(30);
 
 /// Longer than the shared client's thirty seconds: a chunk is eight megabytes,
 /// and a link slow enough to need more than that is still a link worth
@@ -598,7 +598,7 @@ impl DeliveryProvider for GoogleDelivery {
         filename: &'a str,
         recording_id: &'a str,
     ) -> BoxFuture<'a, Result<String, String>> {
-        Box::pin(async move {
+        let transfer = async move {
             let token = self.access_token().await?;
 
             // Before anything is uploaded. A restart mid-transfer must find its
@@ -619,14 +619,7 @@ impl DeliveryProvider for GoogleDelivery {
 
             let mut sent = 0u64;
             let mut budget = UPLOAD_RETRY_BUDGET;
-            let deadline = (self.now)() + TRANSFER_DEADLINE_SECONDS;
             while sent < total {
-                if (self.now)() >= deadline {
-                    // Given up rather than run on. The session dies with this
-                    // attempt and creates no file, so the queue's next attempt
-                    // starts clean instead of racing this one.
-                    return Err("the upload outran its deadline".to_string());
-                }
                 let end = (sent + UPLOAD_CHUNK_BYTES).min(total) - 1;
                 let token = self.access_token().await?;
                 let chunk = self.object_range(gcs_object, &token, sent, end).await?;
@@ -707,6 +700,11 @@ impl DeliveryProvider for GoogleDelivery {
                 }
             }
             Err("the upload finished without an answer".to_string())
+        };
+        Box::pin(async move {
+            tokio::time::timeout(TRANSFER_DEADLINE, transfer)
+                .await
+                .map_err(|_| "the transfer outran its deadline".to_string())?
         })
     }
 

@@ -1102,8 +1102,9 @@ one never runs out. Everything else is an answer rather than a hiccup, and
 attempts beyond the budget belong to the delivery queue, because a retry a
 worker cannot see is a retry nobody can bound.
 
-One transfer runs for at most half an hour, which is bounded below the queue's
-claim window on purpose: a transfer that outlived its claim would still be
+One transfer runs for at most half an hour, including the duplicate lookup and
+upload setup. This is bounded below the queue's claim window: a transfer that
+outlived its claim would still be
 running while another worker started a second one, and two resumable sessions
 against one recording is exactly the duplicate the claim exists to prevent.
 
