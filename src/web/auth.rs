@@ -9,7 +9,7 @@ use std::time::Instant;
 use axum::body::Body;
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderValue, Request, StatusCode, header};
-use axum::response::{AppendHeaders, IntoResponse, Response};
+use axum::response::{AppendHeaders, Html, IntoResponse, Response};
 use serde_json::{Value, json};
 
 use crate::accounts::{
@@ -34,6 +34,7 @@ const OAUTH_STATE_COOKIE: &str = "codetrial_oauth_state";
 /// the polls that redeem it.
 const DEVICE_COOKIE: &str = "codetrial_device";
 const OAUTH_STATE_TTL_SECONDS: i64 = 60 * 10;
+const OAUTH_RETURN_TTL_SECONDS: i64 = 60 * 60;
 
 /// `read:user` alone returns whatever address the person made public, which is
 /// usually none. Delivery needs the primary verified one, and that is a
@@ -111,6 +112,7 @@ pub(crate) async fn login_handler(
             json!({ "error": "Could not create login state." }),
         );
     };
+
     let cookie = set_cookie(
         OAUTH_STATE_COOKIE,
         &signed_cookie_value(
@@ -142,24 +144,33 @@ pub(crate) async fn login_handler(
             .and_then(|path| super::tasks::task_return_path(path))
             .unwrap_or_else(|| "/".to_owned())
     };
+
+    let cookie_for = |path: &str| {
+        set_cookie(
+            OAUTH_RETURN_COOKIE,
+            &signed_cookie_value(
+                OAUTH_RETURN_COOKIE,
+                &format!("{state_token}:{path}"),
+                &accounts.config().session_secret,
+            ),
+            OAUTH_RETURN_TTL_SECONDS,
+            state.config.production,
+        )
+    };
+
+    // The whole header is measured, which is stricter than the name and value
+    // limit browsers enforce; a long but valid `site` can reach it.
+    let mut return_cookie = cookie_for(&return_path);
+    if return_cookie.len() > 4096 {
+        return_cookie = cookie_for("/");
+    }
+
     (
         StatusCode::FOUND,
         [(header::LOCATION, location)],
         AppendHeaders([
             (header::SET_COOKIE, cookie),
-            (
-                header::SET_COOKIE,
-                set_cookie(
-                    OAUTH_RETURN_COOKIE,
-                    &signed_cookie_value(
-                        OAUTH_RETURN_COOKIE,
-                        &format!("{state_token}:{return_path}"),
-                        &accounts.config().session_secret,
-                    ),
-                    OAUTH_STATE_TTL_SECONDS,
-                    state.config.production,
-                ),
-            ),
+            (header::SET_COOKIE, return_cookie),
         ]),
     )
         .into_response()
@@ -257,12 +268,9 @@ pub(crate) async fn record_login_handler(
 /// The reason goes to the log and not to the page: it can be a GitHub error
 /// code or an upstream address, and the candidate can act on neither. The two
 /// legs keep distinct messages so a 502 still says which one failed.
-fn github_failure(what: &str, error: impl std::fmt::Display) -> Response {
-    eprintln!("{what}: {error}");
-    json_response(
-        StatusCode::BAD_GATEWAY,
-        json!({ "error": format!("{what}.") }),
-    )
+fn github_failure(what: &'static str, error: impl std::fmt::Display) -> (StatusCode, &'static str) {
+    eprintln!("{}: {error}", what.trim_end_matches('.'));
+    (StatusCode::BAD_GATEWAY, what)
 }
 
 /// The state cookie is cleared on every answer, not only on success: a state
@@ -274,90 +282,185 @@ pub(crate) async fn callback_handler(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     request: Request<Body>,
 ) -> Response {
+    // Only the head is read. Borrowing the whole request across an await would
+    // make the handler's future not `Send`, since the body is not `Sync`.
+    let (request, _) = request.into_parts();
+
     // Each pass that reaches GitHub spends the OAuth app's quota with its
     // client secret, so it is charged to the login bucket before any call.
-    let client = client_ip(request.headers(), peer, state.config.trusted_proxy_hops);
-    if !state.login_limit.allow(client, Instant::now()) {
-        return rate_limited_response("Too many login attempts. Wait a minute and try again.");
-    }
+    let client = client_ip(&request.headers, peer, state.config.trusted_proxy_hops);
+    let limited = !state.login_limit.allow(client, Instant::now());
     let production = state.config.production;
-    let mut response = callback_response(state, request).await;
+
+    let result = if limited {
+        Err((
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many login attempts. Wait a minute and try again.",
+        ))
+    } else {
+        callback_response(&state, &request).await
+    };
+
+    let mut response = match result {
+        Ok(response) => response,
+        Err((status, message)) => {
+            let retry_href = state.accounts.as_ref().map_or_else(
+                || "/api/login".to_owned(),
+                |accounts| oauth_retry_href(&request.headers, &accounts.config().session_secret),
+            );
+            oauth_callback_error_page(status, message, retry_href)
+        }
+    };
+
+    // A limited callback never presented its state, so the browser keeps it for
+    // a retry once the minute is up.
+    if limited {
+        response
+            .headers_mut()
+            .insert(header::RETRY_AFTER, super::retry_after());
+        return response;
+    }
     if let Ok(cookie) = HeaderValue::from_str(&clear_cookie(OAUTH_STATE_COOKIE, production)) {
         response.headers_mut().append(header::SET_COOKIE, cookie);
     }
     response
 }
 
-async fn callback_response(state: AppState, request: Request<Body>) -> Response {
+fn oauth_return_destination(payload: &str) -> Option<(&str, String)> {
+    let (state, path) = payload.split_once(':')?;
+
+    let path = if path == "/peer-lobby" {
+        path.to_owned()
+    } else {
+        super::tasks::task_return_path(path)?
+    };
+
+    Some((state, path))
+}
+
+fn oauth_retry_href(headers: &header::HeaderMap, secret: &str) -> String {
+    let Some(payload) = verified_cookie(headers, OAUTH_RETURN_COOKIE, secret) else {
+        return "/api/login".to_owned();
+    };
+
+    match oauth_return_destination(&payload) {
+        Some((_, path)) if path == "/peer-lobby" => "/api/login?next=peer-join".to_owned(),
+        Some((_, path)) => {
+            format!("/api/login?returnTo={}", percent_encode_component(&path))
+        }
+        None => "/api/login".to_owned(),
+    }
+}
+
+fn oauth_callback_error_page(
+    status: StatusCode,
+    message: &'static str,
+    retry_href: impl AsRef<str>,
+) -> Response {
+    let retry_href = retry_href
+        .as_ref()
+        .replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;");
+    (
+        status,
+        [(header::CACHE_CONTROL, "no-store")],
+        Html(format!(
+            r#"<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>GitHub sign-in failed</title>
+</head>
+<body>
+    <main>
+        <h1>GitHub sign-in failed</h1>
+        <p>{message}</p>
+        <a href="{retry_href}" referrerpolicy="no-referrer">Try signing in again</a>
+    </main>
+</body>
+</html>"#
+        )),
+    )
+        .into_response()
+}
+
+/// The response for a callback that got through, or the status and message of
+/// the failure, which `callback_handler` turns into the sign-in failure page.
+/// The two unconfigured answers stay JSON: there is no sign-in to retry.
+async fn callback_response(
+    state: &AppState,
+    request: &axum::http::request::Parts,
+) -> Result<Response, (StatusCode, &'static str)> {
     let Some(accounts) = state.accounts.clone() else {
-        return state.accounts_error();
+        return Ok(state.accounts_error());
     };
     // Without an OAuth app there is no code to exchange.
     let Some(oauth) = accounts.config().oauth.clone() else {
-        return oauth_not_configured_response();
+        return Ok(oauth_not_configured_response());
     };
-    let query = query_pairs(request.uri().query().unwrap_or(""));
+    let query = query_pairs(request.uri.query().unwrap_or(""));
+
     let Some(code) = query.get("code").filter(|value| !value.is_empty()) else {
-        return json_response(
-            StatusCode::BAD_REQUEST,
-            json!({ "error": "Missing GitHub callback code." }),
-        );
+        eprintln!("GitHub callback error: {:?}", query.get("error"));
+        let message = if query
+            .get("error")
+            .is_some_and(|error| error == "access_denied")
+        {
+            "GitHub sign-in was cancelled."
+        } else {
+            "GitHub did not return an authorization code."
+        };
+
+        return Err((StatusCode::BAD_REQUEST, message));
     };
+
     let Some(state_token) = query.get("state").filter(|value| !value.is_empty()) else {
-        return json_response(
+        return Err((
             StatusCode::BAD_REQUEST,
-            json!({ "error": "Missing GitHub callback state." }),
-        );
+            "The GitHub sign-in verification state is missing. Please try again.",
+        ));
     };
+
     let Some(cookie_state) = verified_cookie(
-        request.headers(),
+        &request.headers,
         OAUTH_STATE_COOKIE,
         &accounts.config().session_secret,
     )
     .and_then(|payload| unexpired_state(&payload, crate::current_epoch_seconds_i64())) else {
-        return json_response(
+        return Err((
             StatusCode::UNAUTHORIZED,
-            json!({ "error": "Login state is missing or expired." }),
-        );
+            "Your GitHub sign-in expired, or it started at a different address of this site. Use the link below to sign in again from this address.",
+        ));
     };
+
     if cookie_state != *state_token {
-        return json_response(
+        return Err((
             StatusCode::UNAUTHORIZED,
-            json!({ "error": "Login state did not match." }),
-        );
+            "The GitHub sign-in verification state did not match. Please try signing in again.",
+        ));
     }
 
     let access_token = match github_access_token(accounts.config(), &oauth, code).await {
         Ok(access_token) => access_token,
-        Err(error) => return github_failure("GitHub token exchange failed", error),
-    };
-    let return_path = cookie_value(request.headers(), OAUTH_RETURN_COOKIE)
-        .and_then(|value| {
-            verified_cookie_value(
-                OAUTH_RETURN_COOKIE,
-                &value,
-                &accounts.config().session_secret,
-            )
-        })
-        .and_then(|value| {
-            value
-                .strip_prefix(&format!("{state_token}:"))
-                .map(str::to_owned)
-        })
-        .and_then(|path| {
-            if path == "/peer-lobby" {
-                Some(path)
-            } else {
-                super::tasks::task_return_path(&path)
-            }
-        })
-        .unwrap_or_else(|| "/".to_owned());
-    let session = match sign_in(&state, accounts, &access_token).await {
-        Ok(session) => session,
-        Err(refusal) => return refusal,
+        Err(error) => return Err(github_failure("GitHub token exchange failed.", error)),
     };
 
-    (
+    let return_path = verified_cookie(
+        &request.headers,
+        OAUTH_RETURN_COOKIE,
+        &accounts.config().session_secret,
+    )
+    .and_then(|payload| {
+        let (return_state, path) = oauth_return_destination(&payload)?;
+        (return_state == state_token.as_str()).then_some(path)
+    })
+    .unwrap_or_else(|| "/".to_owned());
+
+    let session = sign_in(state, accounts, &access_token).await?;
+
+    Ok((
         StatusCode::FOUND,
         [(header::LOCATION, return_path)],
         AppendHeaders([
@@ -368,7 +471,7 @@ async fn callback_response(state: AppState, request: Request<Body>) -> Response 
             ),
         ]),
     )
-        .into_response()
+        .into_response())
 }
 
 /// The GitHub app id the device flow signs in with: the configured
@@ -515,7 +618,9 @@ pub(crate) async fn device_poll_handler(
     };
     let session = match sign_in(&state, accounts, access_token).await {
         Ok(session) => session,
-        Err(refusal) => return refusal,
+        Err((status, message)) => {
+            return json_response(status, json!({ "error": message }));
+        }
     };
     (
         StatusCode::OK,
@@ -533,16 +638,12 @@ pub(crate) async fn device_poll_handler(
 
 /// Where the browser and the device sign-ins both end: GitHub's profile for
 /// `access_token`, recorded as a signed-in account. The session cookie to
-/// set, or the response saying why there is none.
-#[expect(
-    clippy::result_large_err,
-    reason = "the error is the response sent to the client"
-)]
+/// set, or the status and message explaining why there is none.
 async fn sign_in(
     state: &AppState,
     accounts: Arc<Accounts>,
     access_token: &str,
-) -> Result<String, Response> {
+) -> Result<String, (StatusCode, &'static str)> {
     let profile = match github_profile(
         accounts.config(),
         access_token,
@@ -551,13 +652,15 @@ async fn sign_in(
     .await
     {
         Ok(profile) => profile,
-        Err(error) => return Err(github_failure("GitHub profile request failed", error)),
+        Err(error) => {
+            return Err(github_failure("GitHub profile request failed.", error));
+        }
     };
     let session_secret = accounts.config().session_secret.clone();
     let Ok(session_id) = blocking(move || create_session(&accounts, &profile)).await else {
-        return Err(json_response(
+        return Err((
             StatusCode::INTERNAL_SERVER_ERROR,
-            json!({ "error": "Could not create account session." }),
+            "Could not create account session.",
         ));
     };
     Ok(session_cookie(
