@@ -74,7 +74,7 @@ That note applies only to arrays returned through `returnSize`.
 
 Applies to: `problem-bank/judges.json`, `web/judges/*.json`,
 `tests/golden/task-posed.json`, `tests/web/contract.rs`,
-`tests/browser/compiler-explorer.test.js`, `scripts/problem_bank/rules.py`
+`tests/browser/compiler-explorer*`, `scripts/problem_bank/rules.py`
 
 A pull request that closes a hole in a judge (a wrong solution the cases let
 pass) is only as good as the wrong solutions it was checked against. Run every

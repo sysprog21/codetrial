@@ -19,8 +19,9 @@ test("every judge case expects an answer its own checker accepts", () => {
   // indexPair and friends) read little or none of `expected`, so a wrong
   // expected value can sit in a judge unnoticed while the results panel
   // shows it as the answer. Membership only: for the palindrome judge, the
-  // run of centre expansion over every case in compiler-explorer.test.js
-  // is what pins how long an answer must be.
+  // run of centre expansion over every case in
+  // compiler-explorer-longest-palindromic-substring.test.js is what pins
+  // how long an answer must be.
   for (const [problemId, { page }] of Object.entries(counts.problemPages)) {
     const spec = JSON.parse(
       fs.readFileSync(

@@ -23,7 +23,7 @@ import {
 // candidate is a stub that returns zero, which exercises the helpers that
 // build inputs and look nodes up, and leaves the serializers on an empty
 // result; a test that needs a real answer still goes through runJudge in
-// tests/browser/compiler-explorer.test.js.
+// tests/browser/compiler-explorer-toolchain.js.
 //
 // It is its own gate and not a browser test: the browser lane is sharded by
 // file size, which would put this wherever the sizes happen to fall, and the
