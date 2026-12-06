@@ -3486,21 +3486,7 @@ async fn finalize_speech_handoff_for_test(
         events: &events,
         slot: None,
     };
-    let mut loops = RoomLoop {
-        pending_round_notice: None,
-        recovery_terminal: None,
-        recovery_inputs: None,
-        recovery_phase: None,
-        recovery_reader: None,
-        recovery_writes: Default::default(),
-        recovery_after: Default::default(),
-        deadline_at: tokio::time::Instant::now() + Duration::from_secs(3600),
-        restarts: 0,
-        deferred_restart: Default::default(),
-        resume_recovery: Default::default(),
-        interim_review: Default::default(),
-        presence: Default::default(),
-    };
+    let mut loops = startup::room_loop(0);
     let mut turn = hold_turn(std::mem::take(state));
     let (mut output, _frames) = test_output_audio();
     let mut board = board::Board::new();
@@ -5448,7 +5434,7 @@ fn the_room_loop_runs_on_the_configured_limits() {
         ("CODETRIAL_MAX_INTERIM_REVIEWS", "3"),
     ])
     .unwrap();
-    let activity = runtime_activity(&config, Instant::now(), 7);
+    let activity = readiness::runtime_activity(&config, Instant::now(), 7);
     assert_eq!(activity.reply_timeout, Duration::from_secs(70));
     assert_eq!(activity.max_interim_reviews, 3);
 }

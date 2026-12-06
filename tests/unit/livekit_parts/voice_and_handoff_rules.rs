@@ -598,15 +598,7 @@ async fn an_idle_goaway_resumes_on_a_replacement_socket() {
         let mut board = board::Board::new();
         let mut media = CandidateMedia::new();
         let (room, recorder) = room_link::RoomLink::recording("room-test");
-        let mut loops = RoomLoop { pending_round_notice: None,
-            recovery_terminal: None, recovery_inputs: None, recovery_phase: None, recovery_reader: None, recovery_writes: Default::default(), recovery_after: Default::default(),
-            deadline_at: tokio::time::Instant::now() + Duration::from_secs(3600),
-            restarts: 0,
-            deferred_restart: DeferredRestart::default(),
-            resume_recovery: ResumeRecovery::default(),
-            interim_review: SideCall::default(),
-            presence: CandidatePresence::default(),
-        };
+        let mut loops = crate::livekit::tests::startup::room_loop(0);
         let flow = on_gemini_event(
             &room,
             &mut turn.context(&mut output, &mut gemini, &mut board, &mut media),

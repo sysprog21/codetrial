@@ -222,7 +222,7 @@ pub struct GeminiContextCompression {
 }
 
 /// The most help grades an interview may spend on the report keys; see
-/// `src/livekit/help_grade.rs`.
+/// `src/livekit/side_calls/help_grade.rs`.
 pub const MAX_TURN_MONITOR_CALLS: u32 = 12;
 
 /// The longest quiet a review may be set to wait for: past it the review would
@@ -335,7 +335,8 @@ pub struct AgentConfig {
     pub gemini_tool_ack: bool,
     pub max_interim_reviews: usize,
     pub review_speech: ReviewSpeech,
-    /// Help grades an interview may spend; see `src/livekit/help_grade.rs`.
+    /// Help grades an interview may spend; see
+    /// `src/livekit/side_calls/help_grade.rs`.
     pub max_turn_monitor_calls: u32,
     /// The settings `second_opinion::SETTINGS` names, as configured, for
     /// `second_opinion::shared`. None of them is a key: the tool runs on the

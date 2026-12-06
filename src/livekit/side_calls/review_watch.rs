@@ -24,13 +24,13 @@ use crate::config::{ReviewSpeech, ReviewSpeechClock};
 /// reads it. Read once a tick, as the watcher reads it, so two edits between
 /// ticks are one chance.
 fn review_opportunity(state: &RuntimeState, reviewed: u64) -> Option<u64> {
-    let code = &state.evidence_ledger.code;
-    let revision = code.substantive_revision;
+    let revision = state.evidence_ledger.code.substantive_revision;
     (!state.behavioral_round_started
         && !state.interviewer_silenced()
         && revision > reviewed
         && revision > state.review_opportunity_logged
-        && code.parser_observation == Some(crate::agent::CodeObservation::Parsed))
+        && state.evidence_ledger.code.parser_observation
+            == Some(crate::agent::CodeObservation::Parsed))
     .then_some(revision)
 }
 
@@ -57,7 +57,7 @@ pub(super) fn tick(context: &mut GeminiEventContext<'_>, interview: InterviewCon
         "{}",
         opportunity_line(
             revision,
-            &context.activity.review_speech,
+            &interview.config.review_speech,
             &log_clock(context.state),
             interview.boot.room_name,
         )
@@ -65,5 +65,5 @@ pub(super) fn tick(context: &mut GeminiEventContext<'_>, interview: InterviewCon
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/livekit/review_watch.rs"]
+#[path = "../../../tests/unit/livekit/side_calls/review_watch.rs"]
 mod tests;

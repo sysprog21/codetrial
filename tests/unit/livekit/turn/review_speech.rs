@@ -76,7 +76,7 @@ fn reviews(settings: &[(&'static str, &'static str)], candidate_ago: u64, agent_
     let config = crate::gemini::tests::live_config(settings);
     let start = Instant::now();
     let now = start + Duration::from_secs(600);
-    let mut activity = crate::livekit::runtime_activity(&config, start, 7);
+    let mut activity = crate::livekit::readiness::runtime_activity(&config, start, 7);
     activity.last_code_change = now - Duration::from_secs(60);
     activity.last_user_speech = now - Duration::from_secs(candidate_ago);
     activity.last_agent_speech = now - Duration::from_secs(agent_ago);

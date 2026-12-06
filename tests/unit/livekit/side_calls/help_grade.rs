@@ -54,7 +54,7 @@ fn the_grader_is_given_every_anchor() {
     let flat = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
     let (prompt, doc) = (
         flat(HELP_GRADE_SYSTEM),
-        flat(include_str!("../../../docs/interviewer-quality.md")),
+        flat(include_str!("../../../../docs/interviewer-quality.md")),
     );
     for example in [
         "Keep each amount in a map and look up the partner.",
@@ -345,7 +345,7 @@ fn recorded_turns(corpus: &serde_json::Value, journal: &str, only: Option<&str>)
 
 fn corpus() -> serde_json::Value {
     serde_json::from_str(include_str!(
-        "../../fixtures/interviewer-incidents/cases.json"
+        "../../../fixtures/interviewer-incidents/cases.json"
     ))
     .unwrap()
 }
@@ -1102,7 +1102,7 @@ async fn a_tick_grades_an_answered_turn_and_waits_for_an_open_reply() {
     open.tick(&CandidatePresence::default(), Instant::now())
         .await;
     assert!(
-        !open.turn.activity.help_grades.call.is_running(),
+        !open.help_grades.call.is_running(),
         "the reply is still open"
     );
 
@@ -1112,10 +1112,7 @@ async fn a_tick_grades_an_answered_turn_and_waits_for_an_open_reply() {
     silent
         .tick(&CandidatePresence::default(), Instant::now())
         .await;
-    assert_eq!(
-        silent.turn.activity.help_grades.used, 0,
-        "no audio was queued"
-    );
+    assert_eq!(silent.help_grades.used, 0, "no audio was queued");
 
     answered.interviewer_delivery.transcript(0);
     answered
@@ -1126,10 +1123,7 @@ async fn a_tick_grades_an_answered_turn_and_waits_for_an_open_reply() {
     closed
         .tick(&CandidatePresence::default(), Instant::now())
         .await;
-    assert_eq!(
-        closed.turn.activity.help_grades.used, 0,
-        "audio still queued"
-    );
+    assert_eq!(closed.help_grades.used, 0, "audio still queued");
 
     let delivery = &mut closed.turn.state.interviewer_delivery;
     delivery.transcript(0);
@@ -1138,7 +1132,7 @@ async fn a_tick_grades_an_answered_turn_and_waits_for_an_open_reply() {
     closed
         .tick(&CandidatePresence::default(), Instant::now())
         .await;
-    assert!(closed.turn.activity.help_grades.call.is_running());
+    assert!(closed.help_grades.call.is_running());
 }
 
 /// A tick past the end of the interview samples and grades nothing, though
@@ -1155,11 +1149,30 @@ async fn an_ended_interview_takes_no_hint_sample() {
 
     let mut live = crate::livekit::side_calls::tests::Rig::new(noted(&lines, 1, 0)).await;
     live.tick(&presence, now).await;
-    assert!(!live.turn.activity.help_grades.hint_samples.is_empty());
+    assert!(!live.help_grades.hint_samples.is_empty());
 
     let mut state = noted(&lines, 1, 0);
     state.ended = true;
     let mut ended = crate::livekit::side_calls::tests::Rig::new(state).await;
     ended.tick(&presence, now).await;
-    assert!(ended.turn.activity.help_grades.hint_samples.is_empty());
+    assert!(ended.help_grades.hint_samples.is_empty());
+}
+
+/// A grade that finished is collected on the next tick: an open question the
+/// candidate heard is owed a re-ask.
+#[tokio::test]
+async fn a_finished_grade_is_collected_on_the_next_tick() {
+    let lines = ["Interviewer: What would you try next?", "Candidate: Hmm."];
+    let mut state = noted(&lines, 0, 0);
+    state.pending_turn_note = None;
+    let mut rig = super::super::tests::Rig::new(state).await;
+    let grade = tokio::spawn(async { r#"{"level":1,"question":"open"}"#.to_string() });
+    while !grade.is_finished() {
+        tokio::task::yield_now().await;
+    }
+    rig.help_grades.start(0, 0, grade);
+    assert_eq!(rig.turn.state.pending_reask, None);
+    rig.tick(&CandidatePresence::default(), Instant::now())
+        .await;
+    assert_eq!(rig.turn.state.pending_reask, Some(0));
 }

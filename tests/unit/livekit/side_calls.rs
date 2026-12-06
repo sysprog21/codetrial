@@ -8,6 +8,8 @@ use crate::agent::turn_monitor::MonitorFlag;
 pub(in crate::livekit) struct Rig {
     pub(in crate::livekit) turn: TurnState,
     pub(in crate::livekit) output: OutputAudio,
+    /// The help grades the room loop would hold beside the turn.
+    pub(in crate::livekit) help_grades: help_grade::HelpGrades,
     _queued: tokio::sync::mpsc::Receiver<crate::livekit::media::QueuedOutputFrame>,
     gemini: GeminiLiveSession,
     board: crate::livekit::board::Board,
@@ -40,6 +42,7 @@ impl Rig {
         Self {
             turn: crate::livekit::tests::hold_turn(state),
             output,
+            help_grades: Default::default(),
             _queued: queued,
             gemini,
             board: crate::livekit::board::Board::new(),
@@ -70,7 +73,7 @@ impl Rig {
             &mut self.board,
             &mut self.media,
         );
-        start_due_side_calls(&mut context, interview, at, presence).await;
+        start_due_side_calls(&mut context, &mut self.help_grades, interview, at, presence).await;
     }
 }
 
@@ -198,6 +201,21 @@ async fn an_early_goodbye_is_answered_only_with_every_gate_open() {
     ] {
         assert_eq!(early_close_with(gate).await, None, "{gate:?}");
     }
+}
+
+/// A correction that went out is owed its reply like any prompt, and starts
+/// the interjection cooldown that a nudge or a review starts.
+#[tokio::test]
+async fn an_answered_early_goodbye_starts_the_interjection_cooldown() {
+    let mut rig = Rig::new(said_goodbye()).await;
+    let now = Instant::now();
+    rig.turn.activity.last_code_change = now - Duration::from_mins(1);
+    rig.turn.activity.last_interjection = now - Duration::from_mins(5);
+    rig.tick(&CandidatePresence::default(), now).await;
+    assert_eq!(rig.turn.state.early_close_answered, Some(1));
+    assert_eq!(rig.turn.activity.last_interjection, now);
+    assert_eq!(rig.turn.activity.prompted_at, Some(now));
+    assert_eq!(rig.turn.probes.latency.owed_origin(), Some("prompt"));
 }
 
 /// A tick names a reviewable revision once, in the state the watcher reads.
