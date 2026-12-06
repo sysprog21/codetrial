@@ -500,6 +500,34 @@ const assertRejects = (problem, label, run, message) => {
   );
 };
 
+test("length-of-last-word cases reject the longest word", () => {
+  const label = "last word shorter than the first";
+  const widths = (s) =>
+    s
+      .split(" ")
+      .filter(Boolean)
+      .map((w) => w.length);
+  for (const [name, run] of [
+    ["the longest word", (s) => Math.max(...widths(s))],
+    [
+      "the larger of the last two widths",
+      (s) => Math.max(...widths(s).slice(-2)),
+    ],
+  ]) {
+    assertRejects(
+      "length-of-last-word",
+      label,
+      run,
+      `"${label}" must reject ${name}`,
+    );
+  }
+  assertSolves(
+    "length-of-last-word",
+    (s) => s.trimEnd().split(" ").pop().length,
+    (caseLabel) => `"${caseLabel}" must accept the last word's length`,
+  );
+});
+
 test("minimum-size-subarray-sum cases reject window shortcuts", () => {
   const problem = "minimum-size-subarray-sum";
   const shortest = (
