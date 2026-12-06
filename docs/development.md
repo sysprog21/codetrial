@@ -466,7 +466,9 @@ It is deliberately not in the pre-commit hook, the pre-push hook or the gate
 lanes of `check.yml`: a cold index takes about a quarter of an hour, and a hook
 or lane that slow gets bypassed. `.github/workflows/structure.yml` runs it once
 a day on main, with the tool's own tests, and a red run means a finding the
-debt list does not name or a listed one that is now fixed. Only `structure-fmt`,
+debt list does not name or a listed one that is now fixed. A red run opens or
+updates the issue "Structure check fails on main" with the findings, and the
+next green run closes it. Only `structure-fmt`,
 the tool's formatting, is a gate in `scripts/test.sh`. Run it yourself before a
 refactor that moves code between modules, with the command in the tool's README.
 

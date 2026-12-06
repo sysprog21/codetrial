@@ -5,6 +5,8 @@ name: structure
 # neither the pre-commit hook nor the gate lanes in check.yml run them. A
 # failure here means a structure finding that tools/check-structure/debt.allow
 # does not list, or a listed one that has been fixed and must leave the list.
+# A red run opens or updates the issue "Structure check fails on main", and the
+# next green run closes it.
 on:
   schedule:
     - cron: '31 3 * * *'
@@ -21,6 +23,10 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    # Only trusted main code may update the repository's tracking issue.
+    permissions:
+      contents: read
+      issues: write
     env:
       CARGO_TERM_COLOR: always
     steps:
@@ -60,16 +66,113 @@ jobs:
       # --no-fail-fast: one failing test binary would otherwise hide the
       # failures of the next until the first is fixed.
       - name: The tool's own tests
+        id: tests
         run: >-
           cargo test --locked --no-fail-fast
           --manifest-path tools/check-structure/Cargo.toml
           --target-dir target/structure-tool
+      # The status is kept rather than raised here, so the issue can say what
+      # failed; the last step fails the job with it.
       - name: Structure lints against the debt list
-        run: >-
-          cargo run --release --locked --quiet
-          --manifest-path tools/check-structure/Cargo.toml
-          --target-dir target/structure-tool --
-          --timings --allow tools/check-structure/debt.allow --ratchet
+        id: lints
+        run: |
+          status=0
+          cargo run --release --locked --quiet \
+            --manifest-path tools/check-structure/Cargo.toml \
+            --target-dir target/structure-tool -- \
+            --timings --allow tools/check-structure/debt.allow --ratchet \
+            > "$RUNNER_TEMP/structure.txt" || status=$?
+          cat "$RUNNER_TEMP/structure.txt"
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+      # One issue tracks the failure, as the security audit's does: a run whose
+      # findings match the issue's fingerprint only refreshes it, a changed set
+      # comments so subscribers hear of it, and a green run closes it.
+      - name: Track the failure in an issue
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TESTS: ${{ steps.tests.outcome }}
+          STATUS: ${{ steps.lints.outputs.status }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title='Structure check fails on main'
+          body="$RUNNER_TEMP/issue.md"
+          fingerprint() { sed -n '/^Findings fingerprint:/p'; }
+          # The finding and stale-entry headlines, without the colors the job
+          # turns on for its log; none when the lints did not run.
+          # The stale-entry note leads, so the cap below never cuts it.
+          headlines="$RUNNER_TEMP/headlines.txt"
+          plain="$RUNNER_TEMP/plain.txt"
+          touch "$RUNNER_TEMP/structure.txt"
+          sed 's/\x1b\[[0-9;]*m//g' "$RUNNER_TEMP/structure.txt" > "$plain"
+          {
+            grep -E '^note: [0-9]+ allowed ' "$plain" || true
+            grep -E '^error\[' "$plain" | sort || true
+          } > "$headlines"
+          case "$TESTS/$STATUS" in
+            */0) reason= ;;
+            */1) reason='a finding tools/check-structure/debt.allow does not list, or a listed one that is now fixed' ;;
+            */2) reason='the tool could not index or read the workspace' ;;
+            */?*) reason="the lint step exited $STATUS, so the tool did not build or did not finish" ;;
+            failure/*) reason="the tool's own tests failed" ;;
+            *) reason='a step before the lints failed' ;;
+          esac
+          if [ -z "$reason" ]; then
+            printf 'The daily structure check passes on main again.\n\nRun: %s\n' "$RUN_URL" > "$body"
+          else
+            {
+              echo "The daily structure check failed on main: $reason."
+              echo
+              echo "Run: $RUN_URL"
+              if [ "$STATUS" = 1 ]; then
+                count=$(wc -l < "$headlines")
+                echo
+                echo '```text'
+                sed -n '1,200p' "$headlines"
+                [ "$count" -le 200 ] || echo "... and $((count - 200)) more in the run's log"
+                echo '```'
+              fi
+              echo
+              echo "Findings fingerprint: $({ echo "$reason"; cat "$headlines"; } | sha256sum | cut -c1-16)"
+            } > "$body"
+          fi
+          # gh refuses --slurp with --jq, so filter the slurped pages with jq.
+          # Closed issues count too: reopening keeps existing subscribers.
+          found=$(gh api --paginate --slurp --method GET "repos/$GH_REPO/issues" \
+            -f state=all -f 'creator=github-actions[bot]' -f per_page=100 \
+            | jq -r --arg title "$title" '[.[][] | select(.pull_request == null and .user.login == "github-actions[bot]" and .title == $title)][0] // empty | "\(.number) \(.state) \(.closed_at // "")"')
+          read -r issue state closed <<< "$found"
+          if [ -z "$reason" ]; then
+            # The clean body drops the fingerprint, so a failure that returns
+            # later counts as a change and notifies again.
+            if [ "$state" = open ]; then
+              gh issue edit "$issue" --body-file "$body"
+              gh issue close "$issue" --reason completed
+            fi
+            exit 0
+          fi
+          if [ -z "$issue" ]; then
+            gh issue create --title "$title" --body-file "$body"
+            exit 0
+          fi
+          current=$(fingerprint < "$body")
+          previous=$(gh issue view "$issue" --json body --jq .body | fingerprint)
+          # Keep the old fingerprint until notification succeeds so a failure
+          # retries, but skip the comment if a failed edit left it posted. Only
+          # comments since a close count, so a recurring failure notifies again.
+          if [ "$previous" != "$current" ]; then
+            notified=$(gh api --paginate --slurp "repos/$GH_REPO/issues/$issue/comments" \
+              | jq -r --arg since "$closed" '[.[][] | select(.user.login == "github-actions[bot]" and .created_at > $since)] | last | .body // ""' \
+              | fingerprint)
+            if [ "$notified" != "$current" ]; then
+              gh issue comment "$issue" --body-file "$body"
+            fi
+          fi
+          gh issue edit "$issue" --body-file "$body"
+          if [ "$state" = closed ]; then
+            gh issue reopen "$issue"
+          fi
       - name: Save build cache
         if: ${{ !cancelled() && steps.build-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v6
@@ -83,3 +186,8 @@ jobs:
             target/debug/.fingerprint
             target/structure-tool
           key: ${{ steps.build-cache.outputs.cache-primary-key }}
+      - name: Fail on what the lints found
+        if: ${{ !cancelled() && steps.lints.outputs.status != '' && steps.lints.outputs.status != '0' }}
+        env:
+          STATUS: ${{ steps.lints.outputs.status }}
+        run: exit "$STATUS"
