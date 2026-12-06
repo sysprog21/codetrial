@@ -343,5 +343,5 @@ fn before<T>(receiver: &Receiver<T>, deadline: Instant) -> Result<T, Failure> {
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/second_opinion_codex_protocol.rs"]
+#[path = "../../tests/unit/second_opinion/codex_protocol.rs"]
 mod tests;

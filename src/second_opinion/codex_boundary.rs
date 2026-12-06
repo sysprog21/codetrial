@@ -83,5 +83,5 @@ pub(super) fn mount_args(login: &Path) -> Result<Vec<OsString>, &'static str> {
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/second_opinion_codex_boundary.rs"]
+#[path = "../../tests/unit/second_opinion/codex_boundary.rs"]
 mod tests;
