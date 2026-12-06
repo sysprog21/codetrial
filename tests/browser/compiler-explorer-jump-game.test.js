@@ -12,7 +12,7 @@ test("jump-game cases reject each hop-by-hop shortcut", () => {
     return true;
   };
   const last = (nums) => nums.length - 1;
-  const largestRange = (pickLaterTie) => (nums, at) => {
+  const largestJump = (pickLaterTie) => (nums, at) => {
     if (at + nums[at] >= last(nums)) return last(nums);
     const beats = pickLaterTie ? (a, b) => a >= b : (a, b) => a > b;
     let best = at + 1;
@@ -37,13 +37,13 @@ test("jump-game cases reject each hop-by-hop shortcut", () => {
       "second relay clears two zeros",
     ],
     [
-      "the reachable relay with the largest range",
-      largestRange(false),
+      "the reachable relay with the largest jump",
+      largestJump(false),
       "far small relay beats a near big one",
     ],
     [
-      "the reachable relay with the largest range, the later one on a tie",
-      largestRange(true),
+      "the reachable relay with the largest jump, the later one on a tie",
+      largestJump(true),
       "far small relay beats a near big one",
     ],
   ]) {

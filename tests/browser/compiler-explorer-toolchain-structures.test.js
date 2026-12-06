@@ -109,7 +109,8 @@ describe("toolchain harnesses: structures", { concurrency: 4 }, () => {
             args = ["-cp", dir, "Main"];
           }
           const { results } = parseCompilerResults(
-            (await run(command, args, { encoding: "utf8" })).stdout,
+            (await run(command, args, { encoding: "utf8", timeout: 30000 }))
+              .stdout,
           );
           judges["merge-two-sorted-lists"].cases.forEach((testCase, index) => {
             const result = results[index];

@@ -66,7 +66,16 @@ test("insert-interval cases reject an early last-block read and a kept block sta
     );
   }
   // Both miss the case above the same way. A new block ending where the old
-  // one begins separates them: only the inclusive test keeps the old start.
-  assert.deepEqual(inclusive([[3, 5]], [1, 3]), [[3, 5]]);
-  assert.deepEqual(strict([[3, 5]], [1, 3]), [[1, 5]]);
+  // one begins separates them: only the inclusive test keeps the old start,
+  // and the judge's comparison must tell the two results apart.
+  const boundary = {
+    label: "new block ends where the old one starts",
+    input: [[[3, 5]], [1, 3]],
+    expected: [[1, 5]],
+  };
+  const judge = judges["insert-interval"];
+  const answer = (solve) =>
+    checkAnswer(judge, boundary, solve(...structuredClone(boundary.input)));
+  assert.equal(answer(inclusive), false, "the inclusive test keeps [3, 5]");
+  assert.equal(answer(strict), true, "the strict test merges to [1, 5]");
 });
