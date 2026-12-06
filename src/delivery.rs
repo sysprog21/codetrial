@@ -729,8 +729,9 @@ impl DeliveryProvider for GoogleDelivery {
             let response = self
                 .http
                 .post(format!(
-                    "{}/drive/v3/files/{drive_file_id}/permissions?supportsAllDrives=true&sendNotificationEmail=false",
-                    self.google_api
+                    "{}/drive/v3/files/{}/permissions?supportsAllDrives=true&sendNotificationEmail=false",
+                    self.google_api,
+                    percent_encode_component(drive_file_id),
                 ))
                 .bearer_auth(&token)
                 .json(&json!({
@@ -761,8 +762,10 @@ impl DeliveryProvider for GoogleDelivery {
             let response = self
                 .http
                 .delete(format!(
-                    "{}/drive/v3/files/{drive_file_id}/permissions/{permission_id}?supportsAllDrives=true",
-                    self.google_api
+                    "{}/drive/v3/files/{}/permissions/{}?supportsAllDrives=true",
+                    self.google_api,
+                    percent_encode_component(drive_file_id),
+                    percent_encode_component(permission_id),
                 ))
                 .bearer_auth(&token)
                 .send()
@@ -779,8 +782,9 @@ impl DeliveryProvider for GoogleDelivery {
             let response = self
                 .http
                 .delete(format!(
-                    "{}/drive/v3/files/{drive_file_id}?supportsAllDrives=true",
-                    self.google_api
+                    "{}/drive/v3/files/{}?supportsAllDrives=true",
+                    self.google_api,
+                    percent_encode_component(drive_file_id),
                 ))
                 .bearer_auth(&token)
                 .send()

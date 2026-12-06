@@ -1040,3 +1040,33 @@ async fn a_created_file_without_an_id_is_refused() {
         ["/drive/v3/files?supportsAllDrives=true&fields=id "]
     );
 }
+
+/// A Drive file id or permission id is one path segment, so the share, the
+/// revoke and the deletion escape it as the upload session does; a raw `/`,
+/// `?` or `#` in one would address another resource or drop the query.
+#[tokio::test]
+async fn drive_ids_are_escaped_as_one_path_segment() {
+    use axum::response::IntoResponse;
+    let (base, seen) = storage_stub(|| axum::Json(json!({ "id": "perm-1" })).into_response()).await;
+    let delivery = delivery_reading_from(base);
+    *delivery.token.lock().await = Some(CachedToken {
+        value: "cached-token".into(),
+        expires_at: 3600,
+    });
+    let file = "a/b?c#d";
+
+    assert_eq!(
+        delivery.share(file, "reviewer@example.test", 7200).await,
+        Ok("perm-1".to_string())
+    );
+    assert_eq!(delivery.revoke(file, "p/1").await, Ok(()));
+    assert_eq!(delivery.delete_file(file).await, Ok(()));
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [
+            "/drive/v3/files/a%2Fb%3Fc%23d/permissions?supportsAllDrives=true&sendNotificationEmail=false ",
+            "/drive/v3/files/a%2Fb%3Fc%23d/permissions/p%2F1?supportsAllDrives=true ",
+            "/drive/v3/files/a%2Fb%3Fc%23d?supportsAllDrives=true ",
+        ]
+    );
+}
