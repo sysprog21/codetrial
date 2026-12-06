@@ -952,13 +952,10 @@ pub(super) async fn probe_credentials(
         }
     };
 
-    // Same proof as `check-gemini`: open a real session.
-    // `CODETRIAL_GEMINI_LIVE_URL` lets tests redirect this away from the real
-    // endpoint.
+    // Same proof as `check-gemini`: open a real session, on the same endpoint.
     let room_name = format!("{}-smoke", config.room_prefix);
     let boot = bootstrap(&config, &room_name, None, config.default_duration_min);
-    let url = std::env::var("CODETRIAL_GEMINI_LIVE_URL")
-        .unwrap_or_else(|_| gemini_live_websocket_url(google_api_key));
+    let url = gemini_live_websocket_url(google_api_key);
     match open_live_session_at(&url, &boot, None).await {
         Ok(session) => {
             let _ = session.close().await;

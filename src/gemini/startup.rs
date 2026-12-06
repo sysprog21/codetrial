@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use super::{
     ApiFailure, ApiSurface, CredentialFailure, FIRST_OPEN_LIMIT, GEMINI_EVENT_QUEUE, GeminiEvent,
-    GeminiKeys, GeminiLiveSession, LIVE_WEBSOCKET_ENDPOINT, LiveSession, credential_failure,
-    credentials, live_session_with_keys_at,
+    GeminiKeys, GeminiLiveSession, LiveSession, credential_failure, credentials, live_endpoint,
+    live_session_with_keys_at,
 };
 
 /// Bounds `open` by `limit`, the way `FIRST_OPEN_LIMIT` bounds a first open.
@@ -40,7 +40,7 @@ pub async fn check_live_session(
     keys: &GeminiKeys,
     boot: &dyn LiveSession,
 ) -> Result<GeminiLiveSession, Box<dyn std::error::Error + Send + Sync>> {
-    check_live_session_at(LIVE_WEBSOCKET_ENDPOINT, keys, boot).await
+    check_live_session_at(live_endpoint(), keys, boot).await
 }
 
 pub(crate) async fn check_live_session_at(

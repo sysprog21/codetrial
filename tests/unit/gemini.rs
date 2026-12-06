@@ -2870,6 +2870,23 @@ fn gemini_live_websocket_url_escapes_api_key_query_value() {
 }
 
 #[test]
+fn live_endpoint_prefers_a_set_live_url() {
+    assert_eq!(live_endpoint_from(None), LIVE_WEBSOCKET_ENDPOINT);
+    assert_eq!(
+        live_endpoint_from(Some("  ".into())),
+        LIVE_WEBSOCKET_ENDPOINT
+    );
+    assert_eq!(
+        live_endpoint_from(Some(" ws://127.0.0.1:9000/live ".into())),
+        "ws://127.0.0.1:9000/live"
+    );
+    assert_eq!(
+        live_endpoint_from(Some("ws://127.0.0.1:9000".into())),
+        "ws://127.0.0.1:9000/"
+    );
+}
+
+#[test]
 fn report_generation_request_matches_python_report_model_config() {
     assert_eq!(
         gemini_generate_content_url("models/gemini-report"),
