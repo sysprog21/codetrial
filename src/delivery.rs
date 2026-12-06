@@ -43,7 +43,7 @@ pub const RETRYABLE_STATUSES: [u16; 5] = [429, 500, 502, 503, 504];
 enum SessionState {
     /// It holds this many bytes.
     Holds(u64),
-    /// The upload finished, and this is the file it made.
+    /// The upload finished and names its updated file.
     Finished(String),
     /// The service answered with a retryable status, so nothing is known.
     Unwell,
@@ -59,16 +59,6 @@ enum SessionState {
 /// the same offset hands back a chunk to re-send, and a counter that starts
 /// again with each one never runs out.
 const UPLOAD_RETRY_BUDGET: u32 = 8;
-
-/// How long one transfer may run before it gives the row back.
-///
-/// Bounded below the delivery queue's claim window, and that is the whole
-/// reason for the number: a transfer that outlived its claim would be running
-/// while another worker started a second one, and two resumable sessions
-/// against the same recording is exactly the duplicate the claim exists to
-/// prevent. Half an hour is more than any recording this pipeline produces
-/// needs.
-const TRANSFER_DEADLINE: Duration = Duration::from_mins(30);
 
 /// Longer than the shared client's thirty seconds: a chunk is eight megabytes,
 /// and a link slow enough to need more than that is still a link worth
@@ -400,12 +390,7 @@ impl GoogleDelivery {
         Ok(bytes.to_vec())
     }
 
-    /// Open a resumable session and return the URI the chunks go to.
-    ///
-    /// A session that is never finished creates no file, which is why an
-    /// attempt that dies mid-upload leaves nothing behind for the duplicate
-    /// search to find and nothing in the Drive for retention to chase.
-    async fn upload_session(
+    async fn post_file(
         &self,
         filename: &str,
         recording_id: &str,
@@ -414,7 +399,7 @@ impl GoogleDelivery {
         let response = self
             .http
             .post(format!(
-                "{}/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true",
+                "{}/drive/v3/files?supportsAllDrives=true&fields=id",
                 self.google_api
             ))
             .bearer_auth(token)
@@ -424,6 +409,33 @@ impl GoogleDelivery {
                 "mimeType": "video/mp4",
                 "appProperties": { RECORDING_ID_PROPERTY: recording_id },
             }))
+            .send()
+            .await
+            .map_err(|error| format!("the Drive file could not be created: {error}"))?;
+        self.note_status(&response).await;
+        read_json(response, "the Drive file creation")
+            .await?
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| "the created Drive file carried no id".to_string())
+    }
+
+    /// Open a resumable session and return the URI the chunks go to.
+    ///
+    /// Binds the session to **updating** a file retention can already delete.
+    async fn upload_session(&self, file: &str, total: u64, token: &str) -> Result<String, String> {
+        let response = self
+            .http
+            .patch(format!(
+                "{}/upload/drive/v3/files/{}?uploadType=resumable&supportsAllDrives=true&fields=id",
+                self.google_api,
+                percent_encode_component(file),
+            ))
+            .bearer_auth(token)
+            .header("X-Upload-Content-Type", "video/mp4")
+            .header("X-Upload-Content-Length", total)
+            .header(reqwest::header::CONTENT_LENGTH, "0")
             .send()
             .await
             .map_err(|error| format!("the upload session could not be opened: {error}"))?;
@@ -592,30 +604,27 @@ impl DeliveryProvider for GoogleDelivery {
         })
     }
 
-    fn transfer<'a>(
+    fn create_file<'a>(
         &'a self,
-        gcs_object: &'a str,
         filename: &'a str,
         recording_id: &'a str,
     ) -> BoxFuture<'a, Result<String, String>> {
-        let transfer = async move {
+        Box::pin(async move {
             let token = self.access_token().await?;
+            self.post_file(filename, recording_id, &token).await
+        })
+    }
 
-            // Before anything is uploaded. A restart mid-transfer must find its
-            // own file rather than make a second one, and the row's
-            // `drive_file_id` cannot answer for an upload that finished and
-            // then failed to be written down.
-            if let Some(existing) = self.existing_file(recording_id, &token).await? {
-                return Ok(existing);
-            }
-
-            // Each preceding provider call may have taken long enough to cross
-            // the expiry margin. Recheck before the next authenticated call
-            // instead of carrying one token through the whole transfer.
+    fn transfer<'a>(
+        &'a self,
+        gcs_object: &'a str,
+        drive_file_id: &'a str,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        let transfer = async move {
             let token = self.access_token().await?;
             let total = self.object_size(gcs_object, &token).await?;
             let token = self.access_token().await?;
-            let session = self.upload_session(filename, recording_id, &token).await?;
+            let session = self.upload_session(drive_file_id, total, &token).await?;
 
             let mut sent = 0u64;
             let mut budget = UPLOAD_RETRY_BUDGET;
@@ -692,8 +701,7 @@ impl DeliveryProvider for GoogleDelivery {
                     // session: try the chunk again on the budget already spent.
                     SessionState::Unwell => {}
 
-                    // Gone. The duplicate search on the next attempt is what
-                    // finds out whether it finished first.
+                    // The next attempt can reopen a session on the same file.
                     SessionState::Gone => {
                         return Err("the upload session is no longer open".to_string());
                     }
@@ -702,9 +710,11 @@ impl DeliveryProvider for GoogleDelivery {
             Err("the upload finished without an answer".to_string())
         };
         Box::pin(async move {
-            tokio::time::timeout(TRANSFER_DEADLINE, transfer)
-                .await
-                .map_err(|_| "the transfer outran its deadline".to_string())?
+            let uploaded = transfer.await?;
+            if uploaded != drive_file_id {
+                return Err("the upload answer named a different Drive file".to_string());
+            }
+            Ok(())
         })
     }
 

@@ -1,8 +1,10 @@
-use rusqlite::OptionalExtension;
+use rusqlite::{OptionalExtension, named_params};
 
 use crate::accounts::Accounts;
 
-use super::store::{DELETABLE_STATES, SELECT_RECORDING, row_to_recording};
+use super::store::{
+    CREATE_UNSETTLED, DELETABLE_STATES, DELIVERY_CLAIM_SECONDS, SELECT_RECORDING, row_to_recording,
+};
 use super::{Failure, RETENTION_SECONDS, Recording, RecordingState};
 
 /// One page of an account's recordings, newest first.
@@ -124,6 +126,12 @@ pub fn recording_summary(
 /// error that made it due, so that state is due on its own while it has no
 /// `expires_at`.
 ///
+/// A row waiting on a create that may still finish a file it does not name,
+/// with no staged object left to delete, is not due until that create
+/// settles: its deletion would only wait, and claiming it each pass costs a
+/// write for nothing. The deletion still checks for itself when its claim
+/// reads the row again.
+///
 /// A recording whose Egress job was never confirmed stopped is not due, however
 /// old it is. Tombstoning gives up the room name, which is the only thing the
 /// orphan sweep has to stop that job with, and a job nobody can stop keeps
@@ -136,11 +144,13 @@ pub fn due_for_deletion(accounts: &Accounts, now: i64) -> rusqlite::Result<Vec<R
         WHERE deleted_at IS NULL
           AND state IN {DELETABLE_STATES}
           AND (egress_id IS NULL OR stopped_at IS NOT NULL)
-          AND ((expires_at IS NOT NULL AND expires_at <= ?1)
-               OR error = ?2
+          AND NOT (gcs_object IS NULL AND {CREATE_UNSETTLED})
+          AND ((expires_at IS NOT NULL AND expires_at <= :now)
+               OR error = :withdrawn
                OR (state = 'failed' AND expires_at IS NULL
-                   AND (error = ?3 OR drive_file_id IS NOT NULL OR gcs_object IS NOT NULL)
-                   AND updated_at <= ?1 - ?4)
+                   AND (error = :drive_failed OR drive_file_id IS NOT NULL
+                        OR gcs_object IS NOT NULL)
+                   AND updated_at <= :now - :retention)
                OR (state = 'cleanup_failed' AND expires_at IS NULL)
                OR interview_id IN (
                    SELECT id FROM interviews WHERE consent_withdrawn_at IS NOT NULL
@@ -150,12 +160,13 @@ pub fn due_for_deletion(accounts: &Accounts, now: i64) -> rusqlite::Result<Vec<R
         ))?;
         let rows = statement
             .query_map(
-                (
-                    now,
-                    Failure::ConsentWithdrawn.as_str(),
-                    Failure::Drive.as_str(),
-                    RETENTION_SECONDS,
-                ),
+                named_params! {
+                    ":now": now,
+                    ":withdrawn": Failure::ConsentWithdrawn.as_str(),
+                    ":drive_failed": Failure::Drive.as_str(),
+                    ":retention": RETENTION_SECONDS,
+                    ":claim_floor": now - DELIVERY_CLAIM_SECONDS,
+                },
                 row_to_recording,
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;

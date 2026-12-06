@@ -3,14 +3,27 @@
 //! later part did not.
 
 use std::sync::Arc;
+use std::time::Duration;
+
+use rusqlite::OptionalExtension;
 
 use crate::accounts::{Accounts, blocking};
 
-use super::store::delivery_handles;
+use super::store::{
+    CONSENT_PRESENT, DELIVERY_CLAIM_SECONDS, DeliveryHandles, FORGET_DRIVE_FILE, delivery_handles,
+};
 use super::{
     Clock, DeliveryProvider, Failure, Recorder, Recording, RecordingState, audit, gcs_object_path,
-    recording_by_id,
 };
+
+/// Keeps the upload inside the delivery queue's claim window: reading the
+/// handles, the duplicate lookup, the metadata creation, the media and the
+/// writes that record them. A claim that lapsed under a running upload would
+/// hand the row to a second worker while the first still sends bytes. What a
+/// stopped upload owes, a lost race's cleanup included, runs after the
+/// deadline and is not cut off by it.
+const UPLOAD_DEADLINE: Duration = Duration::from_mins(30);
+const _: () = assert!(UPLOAD_DEADLINE.as_secs() < DELIVERY_CLAIM_SECONDS.unsigned_abs());
 
 pub async fn deliver_recording(
     accounts: &Arc<Accounts>,
@@ -28,19 +41,26 @@ pub async fn deliver_recording(
         gcs_object: gcs_object_path(&recorder.config.gcs_prefix, &recording.id),
     };
 
-    transfer.stage_object().await?;
-    let uploaded = transfer.upload_file().await?;
+    let delivered = async {
+        transfer.stage_object().await?;
+        let uploaded = match tokio::time::timeout(UPLOAD_DEADLINE, transfer.upload_file()).await {
+            Ok(uploaded) => uploaded?,
+            Err(_) => return Err(transfer.stop("upload", "the upload outran its deadline")),
+        };
 
-    // Read from the clock here rather than taken from the caller. The deadline
-    // is twenty-four hours of readable file, and an upload that took forty
-    // minutes would otherwise hand the candidate twenty-three hours and twenty
-    // minutes of it.
-    let expires_at = recorder.clock.now() + retention_seconds;
-    let shared = transfer
-        .share_file(&uploaded, recipient_email, expires_at)
-        .await?;
-
-    transfer.finish(&uploaded, &shared, expires_at).await?;
+        // Read from the clock here rather than taken from the caller. The
+        // deadline is twenty-four hours of readable file, and an upload that
+        // took forty minutes would otherwise hand the candidate twenty-three
+        // hours and twenty minutes of it.
+        let expires_at = recorder.clock.now() + retention_seconds;
+        let shared = transfer
+            .share_file(&uploaded, recipient_email, expires_at)
+            .await?;
+        transfer.finish(&uploaded, &shared, expires_at).await
+    };
+    if let Err(stopped) = delivered.await {
+        return Err(transfer.settle(stopped).await);
+    }
     audit("recording_ready", &recording.id, &[]);
     Ok(RecordingState::Ready)
 }
@@ -81,11 +101,31 @@ struct Shared {
     made_here: bool,
 }
 
+/// Why a step stopped the delivery, and what is still owed once the upload
+/// deadline no longer applies. Both are already audited.
+enum Stopped {
+    /// A failed step: the row's retry count and reason are owed.
+    Failed,
+    /// A lost race: the cleanup of what this call made, if anything, is owed,
+    /// and nothing is written over the row somebody else moved. The
+    /// permission carries the file it is on, which this call may not have
+    /// made.
+    Lost {
+        step: &'static str,
+        file: Option<String>,
+        permission: Option<(String, String)>,
+        /// The send time this call wrote before the create that answered with
+        /// `file`. Once that file is deleted no create is left for a deletion
+        /// to wait on.
+        create_sent_at: Option<i64>,
+    },
+}
+
 impl Transfer<'_> {
-    /// The audit line every failed step writes, and the failure it returns. One
-    /// method because the four steps have to agree on the reason and the
-    /// recovery they hand an operator; only the step and the error differ.
-    fn failed(&self, step: &str, error: &str) -> Failure {
+    /// The audit line every failed step writes. One method because the four
+    /// steps have to agree on the reason and the recovery they hand an
+    /// operator; only the step and the error differ.
+    fn failed(&self, step: &str, error: &str) {
         audit(
             "recording_delivery_failed",
             &self.recording.id,
@@ -96,31 +136,18 @@ impl Transfer<'_> {
                 ("recovery", Failure::Drive.recovery()),
             ],
         );
-        Failure::Drive
     }
 
-    /// Records the failure against the row, so the retry count and the reason
-    /// belong to this delivery.
-    async fn record_failure(&self) {
-        record_delivery_failure(self.accounts, self.recorder, &self.recording.id).await;
-    }
-
-    /// Undoes the parts of this delivery that landed, for a row somebody else
-    /// has already moved on from.
-    async fn clean_up_after_losing(
-        &self,
-        step: &str,
-        handles: (Option<&str>, Option<(&str, &str)>),
-    ) {
-        clean_up_after_losing(
-            self.accounts,
-            self.delivery,
-            &self.recording.id,
-            step,
-            handles,
-            &self.gcs_object,
-        )
-        .await;
+    /// Runs `task` against this delivery's row in the blocking pool, which
+    /// takes only what it can own.
+    async fn on_row<T, F>(&self, task: F) -> rusqlite::Result<T>
+    where
+        F: FnOnce(&Accounts, &str) -> rusqlite::Result<T> + Send + 'static,
+        T: Send + 'static,
+    {
+        let accounts = Arc::clone(self.accounts);
+        let id = self.recording.id.clone();
+        blocking(move || task(&accounts, &id)).await
     }
 
     /// Writes the staged object down before anything remote happens.
@@ -129,127 +156,254 @@ impl Transfer<'_> {
     /// from the row, and a delivery that ended anywhere except success used to
     /// leave that column empty: the bytes stayed in the bucket with nothing
     /// naming them.
-    async fn stage_object(&self) -> Result<(), Failure> {
-        let recorded = {
-            let accounts = Arc::clone(self.accounts);
-            let id = self.recording.id.clone();
-            let gcs_object = self.gcs_object.clone();
-            blocking(move || set_gcs_object(&accounts, &id, &gcs_object)).await
-        };
-        let error = match recorded {
-            Ok(true) => return Ok(()),
+    async fn stage_object(&self) -> Result<(), Stopped> {
+        let gcs_object = self.gcs_object.clone();
+        let recorded = self
+            .on_row(move |accounts, id| set_gcs_object(accounts, id, &gcs_object))
+            .await;
+        match recorded {
+            Ok(true) => Ok(()),
 
             // `Err` is not `Ok(false)`. A database failure is not a confirmed
             // state race, and treating it as one sends the cleanup path after
             // media that is still wanted.
-            Err(_) => "the staged object could not be written down",
+            Err(error) => Err(self.stop_on(
+                "record_object",
+                "the staged object could not be written down",
+                &error,
+            )),
 
             // Nothing remote happens until this is written down, and it is
             // written only for a recording that is still transferring. Creating
             // media whose cleanup handle was never recorded, or creating it at
             // all for a recording that already ended, are the two failures this
             // ordering exists to prevent.
-            Ok(false) => "the staged object could not be written to a transferring recording",
-        };
-        let failure = self.failed("record_object", error);
-        self.record_failure().await;
-        Err(failure)
+            Ok(false) => Err(self.stop(
+                "record_object",
+                "the staged object could not be written to a transferring recording",
+            )),
+        }
     }
 
-    /// Puts the media in the Shared Drive, or finds what an earlier attempt put
-    /// there, and writes the file id down before the share can name it.
-    async fn upload_file(&self) -> Result<Uploaded, Failure> {
-        // An earlier attempt may have uploaded and then failed to share.
-        // Uploading again would leave that file in the Shared Drive with
-        // nothing naming it.
-        let handles = {
-            let accounts = Arc::clone(self.accounts);
-            let id = self.recording.id.clone();
-            blocking(move || delivery_handles(&accounts, &id)).await
+    /// Writes media only to a Drive file whose ID is already on the row.
+    ///
+    /// Drive may finish a final chunk after our request times out. Retention
+    /// deletes the target of an update even while its last request is in
+    /// flight, on an assumption about Drive no test here checks: an update to a
+    /// deleted file fails rather than creating the file again.
+    ///
+    /// Runs under the upload deadline, so a step that stops here only says what
+    /// is owed; [`Self::settle`] pays it outside the deadline.
+    async fn upload_file(&self) -> Result<Uploaded, Stopped> {
+        let handles = self.on_row(delivery_handles).await;
+        let DeliveryHandles {
+            drive_file_id: existing,
+            drive_permission_id: existing_permission,
+            upload_pending: pending,
+        } = match handles {
+            Ok(Some(handles)) => handles,
+
+            // Withdrawn or moved on since the object was staged. Nothing was
+            // made yet, so only what the recording's end releases goes.
+            Ok(None) => {
+                return Err(self.lost(
+                    "read_handles",
+                    "the recording is no longer a transferring one with consent",
+                    None,
+                    None,
+                ));
+            }
+            Err(error) => {
+                return Err(self.stop_on(
+                    "read_handles",
+                    "the delivery handles could not be read",
+                    &error,
+                ));
+            }
         };
-        let Ok((existing, existing_permission, _)) = handles else {
-            // Not knowing whether a file exists is not permission to make
-            // another one. A read failure read as "no file" is how the
-            // no-orphan guarantee stops holding during exactly the trouble it
-            // is for.
-            let failure = self.failed("read_handles", "the delivery handles could not be read");
-            self.record_failure().await;
-            return Err(failure);
-        };
+
         let made_here = existing.is_none();
         let drive_file_id = match existing {
-            Some(drive_file_id) => drive_file_id,
+            Some(id) => id,
+            None => self.prepare_file().await?,
+        };
+        let uploaded = Uploaded {
+            drive_file_id,
+            made_here,
+            existing_permission,
+        };
+        if made_here || pending {
+            self.write_media(&uploaded).await?;
+        }
+        Ok(uploaded)
+    }
+
+    async fn prepare_file(&self) -> Result<String, Stopped> {
+        // Before anything is created. A retry must find its own file rather
+        // than make a second one, and the row's `drive_file_id` cannot answer
+        // for a file that was created and never written down. A search that
+        // fails sends no create and writes no send time: writing it would hold
+        // the retry and the deletion back for a file that cannot exist.
+        let found = self
+            .delivery
+            .find_file(&self.recording.id)
+            .await
+            .map_err(|error| self.stop("prepare_file", &error))?;
+        let (file, sent_at) = match found {
+            Some(file) => (file, None),
             None => {
+                let sent_at = self.mark_create_sent().await?;
                 let filename = format!("{}.mp4", self.recording.id);
-                match self
+                let file = self
                     .delivery
-                    .transfer(&self.gcs_object, &filename, &self.recording.id)
+                    .create_file(&filename, &self.recording.id)
                     .await
-                {
-                    Ok(id) => id,
-                    Err(error) => {
-                        let failure = self.failed("transfer", &error);
-                        self.record_failure().await;
-                        return Err(failure);
-                    }
-                }
+                    .map_err(|error| self.stop("prepare_file", &error))?;
+                (file, Some(sent_at))
             }
         };
-
-        // Written before the share, and its failure stops the delivery. A file
-        // in the Shared Drive that no row names is a file nothing can find and
-        // nothing can delete, and going on to share it would hand somebody a
-        // link to it.
-        //
-        // Only when this call uploaded. Reusing an id the row already holds and
-        // then writing it again would fail the `IS NULL` guard and send this
-        // delivery off to delete the file it was reusing.
-        let stored = if made_here {
-            let accounts = Arc::clone(self.accounts);
-            let id = self.recording.id.clone();
-            let drive_file_id = drive_file_id.clone();
-            blocking(move || set_drive_file(&accounts, &id, &drive_file_id)).await
-        } else {
-            Ok(true)
+        let stored = {
+            let file = file.clone();
+            self.on_row(move |accounts, id| reserve_drive_file(accounts, id, &file, sent_at))
+                .await
         };
         match stored {
-            Ok(true) => Ok(Uploaded {
-                drive_file_id,
-                made_here,
-                existing_permission,
-            }),
-            Err(_) => {
-                // A write that failed is not a state race. The file stays where
-                // it is, because the row may still want it and the next attempt
-                // reuses the id once this can be written down.
-                let failure =
-                    self.failed("record_file", "the Drive file id could not be written down");
-                self.record_failure().await;
-                Err(failure)
+            Ok(true) => Ok(file),
+            Ok(false) => Err(self.lost(
+                "record_file",
+                "the Drive file id could not be written to a transferring recording",
+                Some(file),
+                sent_at,
+            )),
+            Err(error) => Err(self.stop_on(
+                "record_file",
+                "the Drive file id could not be written down",
+                &error,
+            )),
+        }
+    }
+
+    /// Writes down that a Drive create is about to be sent, as the last step
+    /// before it is. Drive can finish a create whose answer this worker never
+    /// reads, and nothing then names the file; a retry and a deletion both
+    /// wait on this time before they search for it, whether or not the queue
+    /// still holds this delivery. The write also asks that the row still names
+    /// no file and is still a transferring recording with consent, so a create
+    /// is never sent for a row that cannot record its answer.
+    async fn mark_create_sent(&self) -> Result<i64, Stopped> {
+        let sent_at = self.recorder.clock.now();
+        let marked = self
+            .on_row(move |accounts, id| mark_create_sent(accounts, id, sent_at))
+            .await;
+        match marked {
+            Ok(true) => Ok(sent_at),
+            Ok(false) => Err(self.lost(
+                "record_create",
+                "the Drive create could not be written to a transferring recording",
+                None,
+                None,
+            )),
+            Err(error) => Err(self.stop_on(
+                "record_create",
+                "the Drive create could not be written down",
+                &error,
+            )),
+        }
+    }
+
+    async fn write_media(&self, uploaded: &Uploaded) -> Result<(), Stopped> {
+        let drive_file_id = uploaded.drive_file_id.as_str();
+        self.delivery
+            .transfer(&self.gcs_object, drive_file_id)
+            .await
+            .map_err(|error| self.stop("transfer", &error))?;
+        let stored = {
+            let file = drive_file_id.to_string();
+            self.on_row(move |accounts, id| mark_file_uploaded(accounts, id, &file))
+                .await
+        };
+        match stored {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(self.lost(
+                "record_upload",
+                "the recording no longer owns the unfinished upload",
+                uploaded.made_here.then(|| drive_file_id.to_string()),
+                None,
+            )),
+            Err(error) => Err(self.stop_on(
+                "record_upload",
+                "the completed upload could not be written down",
+                &error,
+            )),
+        }
+    }
+
+    /// A failed step, audited; its row write is owed.
+    fn stop(&self, step: &'static str, error: &str) -> Stopped {
+        self.failed(step, error);
+        Stopped::Failed
+    }
+
+    /// A step the database failed, audited with the database's own error after
+    /// what was not read or written. Without it the line cannot tell a locked
+    /// database from a full disk, and those are different things to fix.
+    fn stop_on(&self, step: &'static str, what: &str, error: &rusqlite::Error) -> Stopped {
+        self.stop(step, &format!("{what}: {error}"))
+    }
+
+    /// A lost race in the upload, audited; the cleanup of `file` is owed,
+    /// and `create_sent_at` is the send time of the create that answered with
+    /// it when the row may still carry that time.
+    fn lost(
+        &self,
+        step: &'static str,
+        error: &str,
+        file: Option<String>,
+        create_sent_at: Option<i64>,
+    ) -> Stopped {
+        self.failed(step, error);
+        Stopped::Lost {
+            step,
+            file,
+            permission: None,
+            create_sent_at,
+        }
+    }
+
+    /// Does what a stopped delivery owes, outside the upload deadline. A
+    /// cleanup cut off by that deadline would leave the file this delivery
+    /// reserved in the Drive with nothing naming it.
+    ///
+    /// A failure is recorded against the row, so the retry count and the
+    /// reason belong to this delivery. A lost race undoes the parts of this
+    /// delivery that landed, for a row somebody else has already moved on from.
+    async fn settle(&self, stopped: Stopped) -> Failure {
+        match stopped {
+            Stopped::Failed => {
+                record_delivery_failure(self.accounts, self.recorder, &self.recording.id).await;
             }
-
-            // The row left `transferring` while the upload ran, which a
-            // withdrawal or a kill switch does. The file this call created
-            // belongs to nobody, so it goes rather than sitting in the Shared
-            // Drive with nothing naming it.
-            Ok(false) => {
-                let failure = self.failed(
-                    "record_file",
-                    "the Drive file id could not be written to a transferring recording",
-                );
-
-                // No `record_failure` here. That write is guarded on
-                // `transferring`, which is the state the row that beat this one
-                // is in, so recording a failure would put this delivery's error
-                // and retry count on somebody else's delivery.
-                self.clean_up_after_losing(
-                    "record_file",
-                    (made_here.then_some(drive_file_id.as_str()), None),
+            Stopped::Lost {
+                step,
+                file,
+                permission,
+                create_sent_at,
+            } => {
+                let permission = permission
+                    .as_ref()
+                    .map(|(file, permission)| (file.as_str(), permission.as_str()));
+                clean_up_after_losing(
+                    self.accounts,
+                    self.delivery,
+                    &self.recording.id,
+                    step,
+                    (file.as_deref(), permission),
+                    create_sent_at,
+                    &self.gcs_object,
                 )
                 .await;
-                Err(failure)
             }
         }
+        Failure::Drive
     }
 
     /// Grants the recipient time-limited access, or keeps the grant an earlier
@@ -259,7 +413,7 @@ impl Transfer<'_> {
         uploaded: &Uploaded,
         recipient_email: &str,
         expires_at: i64,
-    ) -> Result<Shared, Failure> {
+    ) -> Result<Shared, Stopped> {
         let drive_file_id = uploaded.drive_file_id.as_str();
         let made_here = uploaded.existing_permission.is_none();
         let permission_id = match uploaded.existing_permission.clone() {
@@ -270,21 +424,16 @@ impl Transfer<'_> {
                 .await
             {
                 Ok(id) => id,
-                Err(error) => {
-                    let failure = self.failed("share", &error);
-                    self.record_failure().await;
-                    return Err(failure);
-                }
+                Err(error) => return Err(self.stop("share", &error)),
             },
         };
 
         // The permission id first, on its own, for the same reason the file id
         // was: a permission nothing names is one nothing can revoke.
         let stored = if made_here {
-            let accounts = Arc::clone(self.accounts);
-            let id = self.recording.id.clone();
             let permission_id = permission_id.clone();
-            blocking(move || set_drive_permission(&accounts, &id, &permission_id)).await
+            self.on_row(move |accounts, id| set_drive_permission(accounts, id, &permission_id))
+                .await
         } else {
             Ok(true)
         };
@@ -293,28 +442,22 @@ impl Transfer<'_> {
                 permission_id,
                 made_here,
             }),
-            Err(_) => {
-                let failure = self.failed(
-                    "record_permission",
-                    "the permission id could not be written down",
-                );
-                self.record_failure().await;
-                Err(failure)
-            }
+            Err(error) => Err(self.stop_on(
+                "record_permission",
+                "the permission id could not be written down",
+                &error,
+            )),
             Ok(false) => {
-                let failure = self.failed(
+                self.failed(
                     "record_permission",
                     "the permission id could not be written to a transferring recording",
                 );
-                self.clean_up_after_losing(
-                    "record_permission",
-                    (
-                        uploaded.made_here.then_some(drive_file_id),
-                        made_here.then_some((drive_file_id, permission_id.as_str())),
-                    ),
-                )
-                .await;
-                Err(failure)
+                Err(Stopped::Lost {
+                    step: "record_permission",
+                    file: uploaded.made_here.then(|| drive_file_id.to_string()),
+                    permission: made_here.then(|| (drive_file_id.to_string(), permission_id)),
+                    create_sent_at: None,
+                })
             }
         }
     }
@@ -325,19 +468,18 @@ impl Transfer<'_> {
         uploaded: &Uploaded,
         shared: &Shared,
         expires_at: i64,
-    ) -> Result<(), Failure> {
+    ) -> Result<(), Stopped> {
         let finished = {
-            let accounts = Arc::clone(self.accounts);
             let clock = Arc::clone(&self.recorder.clock);
-            let id = self.recording.id.clone();
-            blocking(move || finish_delivery(&accounts, clock.as_ref(), &id, expires_at)).await
+            self.on_row(move |accounts, id| {
+                finish_delivery(accounts, clock.as_ref(), id, expires_at)
+            })
+            .await
         };
         match finished {
             Ok(true) => Ok(()),
-            Err(_) => {
-                let failure = self.failed("finish", "the delivery could not be written down");
-                self.record_failure().await;
-                Err(failure)
+            Err(error) => {
+                Err(self.stop_on("finish", "the delivery could not be written down", &error))
             }
 
             // A lost race, not a failure of this delivery: somebody else moved
@@ -351,18 +493,15 @@ impl Transfer<'_> {
                     &self.recording.id,
                     &[("step", "finish")],
                 );
-                let drive_file_id = uploaded.drive_file_id.as_str();
-                self.clean_up_after_losing(
-                    "finish",
-                    (
-                        uploaded.made_here.then_some(drive_file_id),
-                        shared
-                            .made_here
-                            .then_some((drive_file_id, shared.permission_id.as_str())),
-                    ),
-                )
-                .await;
-                Err(Failure::Drive)
+                let drive_file_id = &uploaded.drive_file_id;
+                Err(Stopped::Lost {
+                    step: "finish",
+                    file: uploaded.made_here.then(|| drive_file_id.clone()),
+                    permission: shared
+                        .made_here
+                        .then(|| (drive_file_id.clone(), shared.permission_id.clone())),
+                    create_sent_at: None,
+                })
             }
         }
     }
@@ -374,7 +513,7 @@ impl Transfer<'_> {
 /// invocation uploaded and could not record is nobody's and always goes. The
 /// staged object belongs to the recording, and goes only when the recording is
 /// over.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Default)]
 struct CleanupScope {
     /// What this call created. `false` only when the row could not be read,
     /// because not knowing is not permission to delete.
@@ -382,41 +521,74 @@ struct CleanupScope {
     /// The staged object, which another delivery may still be reading from and
     /// which retention owns.
     object: bool,
+    /// The current delivery may still need a file referenced by its row.
+    keep_file: Option<String>,
+    /// The grant a `ready` row names on `keep_file`. Drive gives one user the
+    /// same permission id on a file however often it is shared, so a loser's
+    /// grant on a kept file can be the one the winner recorded, and revoking
+    /// it would take the recipient's access from a delivered recording. A row
+    /// still transferring keeps none: a withdrawal there revokes at once.
+    keep_permission: Option<String>,
 }
 
 async fn cleanup_scope(accounts: &Arc<Accounts>, recording_id: &str) -> CleanupScope {
     let accounts = Arc::clone(accounts);
     let recording_id = recording_id.to_string();
-    let Ok(Some(row)) = blocking(move || recording_by_id(&accounts, &recording_id)).await else {
-        return CleanupScope {
-            mine: false,
-            object: false,
-        };
+    let row = blocking(move || {
+        accounts.with(|connection| {
+            connection
+                .query_row(
+                    "SELECT state, error, drive_file_id, drive_permission_id
+                     FROM recordings WHERE id = ?1",
+                    [recording_id],
+                    |row| {
+                        let state: String = row.get(0)?;
+                        let error: Option<String> = row.get(1)?;
+                        let file: Option<String> = row.get(2)?;
+                        let permission: Option<String> = row.get(3)?;
+                        Ok((RecordingState::parse(&state), error, file, permission))
+                    },
+                )
+                .optional()
+        })
+    })
+    .await;
+    let Ok(Some((Some(state), error, keep_file, keep_permission))) = row else {
+        return CleanupScope::default();
     };
-    if row.error.as_deref().and_then(Failure::parse) == Some(Failure::Drive) {
+    if error.as_deref().and_then(Failure::parse) == Some(Failure::Drive) {
         // A delivery the queue will come back to. Its staged object stays; the
         // file this invocation uploaded and never recorded does not belong to
         // that retry and would be orphaned by keeping it.
         return CleanupScope {
             mine: true,
             object: false,
+            keep_file,
+            keep_permission: None,
         };
     }
-    match row.state {
-        RecordingState::Transferring | RecordingState::Ready => CleanupScope {
+    match state {
+        RecordingState::Transferring => CleanupScope {
             mine: true,
             object: false,
+            keep_file,
+            keep_permission: None,
+        },
+        RecordingState::Ready => CleanupScope {
+            mine: true,
+            object: false,
+            keep_file,
+            keep_permission,
         },
         RecordingState::Failed | RecordingState::CleanupFailed | RecordingState::Deleted => {
             CleanupScope {
                 mine: true,
                 object: true,
+                keep_file: None,
+                keep_permission: None,
             }
         }
-        _ => CleanupScope {
-            mine: false,
-            object: false,
-        },
+        _ => CleanupScope::default(),
     }
 }
 
@@ -433,10 +605,16 @@ async fn clean_up_after_losing(
     recording_id: &str,
     step: &str,
     mine: (Option<&str>, Option<(&str, &str)>),
+    create_sent_at: Option<i64>,
     gcs_object: &str,
 ) {
     let scope = cleanup_scope(accounts, recording_id).await;
     let (drive_file_id, permission) = if scope.mine { mine } else { (None, None) };
+    let drive_file_id = drive_file_id.filter(|file| Some(*file) != scope.keep_file.as_deref());
+    let permission = permission.filter(|&(file, permission)| {
+        Some(file) != scope.keep_file.as_deref()
+            || Some(permission) != scope.keep_permission.as_deref()
+    });
     let object = scope.object.then_some(gcs_object);
     if drive_file_id.is_none() && permission.is_none() && object.is_none() {
         return;
@@ -451,12 +629,60 @@ async fn clean_up_after_losing(
     // handle: a later attempt reads it, skips the upload, and tries to share
     // something that is not there. Guarded on the value, so a row that has
     // moved on to some other file keeps it.
+    //
+    // The file the create answered with is gone too, so no create is left that
+    // Drive may still finish. A withdrawal that landed while it was out would
+    // otherwise hold the row and its replay for the whole wait before a search
+    // that can find nothing.
     if deleted && let Some(drive_file_id) = drive_file_id {
-        let accounts = Arc::clone(accounts);
-        let recording_id = recording_id.to_string();
-        let drive_file_id = drive_file_id.to_string();
-        let _ = blocking(move || forget_drive_file(&accounts, &recording_id, &drive_file_id)).await;
+        let settled = {
+            let accounts = Arc::clone(accounts);
+            let recording_id = recording_id.to_string();
+            let drive_file_id = drive_file_id.to_string();
+            blocking(move || {
+                let forgotten = forget_drive_file(&accounts, &recording_id, &drive_file_id);
+                let ended = create_sent_at.map_or(Ok(()), |sent_at| {
+                    end_create_wait(&accounts, &recording_id, sent_at)
+                });
+                forgotten.and(ended)
+            })
+            .await
+        };
+
+        // Logged rather than dropped: the row may name a file that is gone, and
+        // a later attempt that trusts it shares nothing, or it waits out the
+        // hour before a deletion searches.
+        if let Err(error) = settled {
+            eprintln!(
+                "WARNING: recording {recording_id} may still name a deleted Drive file \
+                 or wait on its settled create: {error}"
+            );
+        }
     }
+}
+
+/// Stops waiting on a create whose file is deleted.
+///
+/// Guarded on the send time this call wrote, which is the whole argument here
+/// and in [`reserve_drive_file`]: a row that still carries that time is
+/// waiting on this call's create and no other. The queue hands the delivery
+/// to no other worker while this create is unsettled, so another worker's
+/// create overwrites the time with a later one: a replacement that took the
+/// row after this worker's claim lapsed under a clock step. One sent before
+/// this call's was already settled when the queue let this call send. A row
+/// carrying any other time is left as it is, since that create may still
+/// land and a deletion has to search for its file.
+fn end_create_wait(accounts: &Accounts, recording_id: &str, sent_at: i64) -> rusqlite::Result<()> {
+    accounts.with(|connection| {
+        connection.execute(
+            "
+        UPDATE recordings SET drive_create_sent_at = NULL
+        WHERE id = ?1 AND drive_create_sent_at = ?2
+        ",
+            (recording_id, sent_at),
+        )?;
+        Ok(())
+    })
 }
 
 /// Give up a Drive handle whose file is gone.
@@ -467,11 +693,13 @@ fn forget_drive_file(
 ) -> rusqlite::Result<()> {
     accounts.with(|connection| {
         connection.execute(
-            "
+            &format!(
+                "
         UPDATE recordings
-        SET drive_file_id = NULL, drive_permission_id = NULL
+        SET {FORGET_DRIVE_FILE}, drive_permission_id = NULL
         WHERE id = ?1 AND drive_file_id = ?2 AND deleted_at IS NULL
-        ",
+        "
+            ),
             (recording_id, drive_file_id),
         )?;
         Ok(())
@@ -502,7 +730,9 @@ fn report_cleanup(recording_id: &str, step: &str, outcome: Result<(), String>) {
 ///
 /// The row stays in `transferring` while attempts remain, because the bytes are
 /// still in the staging bucket and another attempt is the recovery. The queue
-/// fails it with `drive_failed` when its attempts run out.
+/// fails it with `drive_failed` when its attempts run out. A withdrawn row is
+/// not counted: its attempt lost to the withdrawal rather than failing at
+/// Drive.
 async fn record_delivery_failure(
     accounts: &Arc<Accounts>,
     recorder: &Recorder,
@@ -514,11 +744,13 @@ async fn record_delivery_failure(
     let _ = blocking(move || {
         accounts.with(|connection| {
             connection.execute(
-                "
+                &format!(
+                    "
         UPDATE recordings
         SET error = ?2, retries = retries + 1, updated_at = ?3
-        WHERE id = ?1 AND state = 'transferring'
-        ",
+        WHERE id = ?1 AND state = 'transferring' AND {CONSENT_PRESENT}
+        "
+                ),
                 (&recording_id, Failure::Drive.as_str(), clock.now()),
             )?;
             Ok(())
@@ -527,22 +759,73 @@ async fn record_delivery_failure(
     .await;
 }
 
-/// `false` when the row was no longer `transferring`, or already names a file.
+/// Writes down that a Drive create is about to be sent.
+fn mark_create_sent(accounts: &Accounts, recording_id: &str, now: i64) -> rusqlite::Result<bool> {
+    accounts.with(|connection| {
+        let changed = connection.execute(
+            &format!(
+                "
+        UPDATE recordings SET drive_create_sent_at = ?2
+        WHERE id = ?1 AND state = 'transferring' AND drive_file_id IS NULL
+          AND {CONSENT_PRESENT}
+        "
+            ),
+            (recording_id, now),
+        )?;
+        Ok(changed > 0)
+    })
+}
+
+/// A concurrent reservation keeps its ID as the only upload target. The id
+/// is the answer a sent create was waited on for, so the wait ends here.
 ///
-/// The `IS NULL` guard is what stops two concurrent deliveries from both
-/// uploading and the second overwriting the first, which orphans a file in the
-/// Shared Drive. The loser deletes what it made.
-fn set_drive_file(
+/// Only while the row still carries the send time this call wrote, for the
+/// reason [`end_create_wait`] gives. Refused, the stale worker deletes its own
+/// file as a lost race.
+///
+/// A file the search found was made by an earlier create, which this call
+/// did not send (`sent_at` is `None`). The row then keeps whatever send time
+/// it carries: a settled one waits on nothing, and an unsettled one is a
+/// replacement's create, still out.
+fn reserve_drive_file(
+    accounts: &Accounts,
+    recording_id: &str,
+    drive_file_id: &str,
+    sent_at: Option<i64>,
+) -> rusqlite::Result<bool> {
+    accounts.with(|connection| {
+        let changed = connection.execute(
+            &format!(
+                "
+        UPDATE recordings
+        SET drive_file_id = ?2, drive_upload_pending = 1,
+            drive_create_sent_at = IIF(?3 IS NULL, drive_create_sent_at, NULL)
+        WHERE id = ?1 AND state = 'transferring' AND drive_file_id IS NULL
+          AND (?3 IS NULL OR drive_create_sent_at = ?3)
+          AND {CONSENT_PRESENT}
+        "
+            ),
+            (recording_id, drive_file_id, sent_at),
+        )?;
+        Ok(changed > 0)
+    })
+}
+
+fn mark_file_uploaded(
     accounts: &Accounts,
     recording_id: &str,
     drive_file_id: &str,
 ) -> rusqlite::Result<bool> {
     accounts.with(|connection| {
         let changed = connection.execute(
-            "
-        UPDATE recordings SET drive_file_id = ?2
-        WHERE id = ?1 AND state = 'transferring' AND drive_file_id IS NULL
-        ",
+            &format!(
+                "
+        UPDATE recordings SET drive_upload_pending = 0
+        WHERE id = ?1 AND state = 'transferring' AND drive_file_id = ?2
+          AND drive_upload_pending = 1
+          AND {CONSENT_PRESENT}
+        "
+            ),
             (recording_id, drive_file_id),
         )?;
         Ok(changed > 0)
@@ -556,19 +839,21 @@ fn set_drive_permission(
 ) -> rusqlite::Result<bool> {
     accounts.with(|connection| {
         let changed = connection.execute(
-            "
+            &format!(
+                "
         UPDATE recordings SET drive_permission_id = ?2
         WHERE id = ?1 AND state = 'transferring' AND drive_permission_id IS NULL
-        ",
+          AND {CONSENT_PRESENT}
+        "
+            ),
             (recording_id, permission_id),
         )?;
         Ok(changed > 0)
     })
 }
 
-/// `false` when the row is not `transferring`, which is the whole check: a
-/// delivery called against a recording that already ended must not reach the
-/// provider at all.
+/// A delivery whose recording ended or lost consent must stop before any
+/// provider call.
 fn set_gcs_object(
     accounts: &Accounts,
     recording_id: &str,
@@ -576,15 +861,18 @@ fn set_gcs_object(
 ) -> rusqlite::Result<bool> {
     accounts.with(|connection| {
         let changed = connection.execute(
-            "UPDATE recordings SET gcs_object = ?2 WHERE id = ?1 AND state = 'transferring'",
+            &format!(
+                "UPDATE recordings SET gcs_object = ?2
+                 WHERE id = ?1 AND state = 'transferring' AND {CONSENT_PRESENT}"
+            ),
             (recording_id, gcs_object),
         )?;
         Ok(changed > 0)
     })
 }
 
-/// `false` when the row was no longer `transferring`, which is somebody else
-/// having moved it.
+/// Consent can be withdrawn between recording the permission and marking the
+/// video ready.
 fn finish_delivery(
     accounts: &Accounts,
     clock: &dyn Clock,
@@ -594,7 +882,8 @@ fn finish_delivery(
     let now = clock.now();
     accounts.with(|connection| {
         let changed = connection.execute(
-            "
+            &format!(
+                "
         UPDATE recordings
         SET expires_at = ?2,
             state = 'ready',
@@ -604,8 +893,9 @@ fn finish_delivery(
             error = NULL,
             ready_at = ?3,
             updated_at = ?3
-        WHERE id = ?1 AND state = 'transferring'
-        ",
+        WHERE id = ?1 AND state = 'transferring' AND {CONSENT_PRESENT}
+        "
+            ),
             (recording_id, expires_at, now),
         )?;
         Ok(changed > 0)

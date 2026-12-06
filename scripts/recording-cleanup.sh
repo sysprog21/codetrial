@@ -11,7 +11,8 @@ set -eu
 # passed, when it failed with `consent_withdrawn`, when its interview's consent
 # was withdrawn, when a failed delivery that may hold a Drive file has waited
 # out the retention window, or when a deletion of it failed halfway, and never
-# while its Egress job has not been confirmed stopped.
+# while its Egress job has not been confirmed stopped, nor while it waits, with
+# no staged object left, on a Drive create that may still finish.
 #
 # What this does not do is talk to Drive or GCS. Deleting media needs the
 # service account, the ordering and the per-step progress the server already
@@ -109,6 +110,10 @@ command -v sqlite3 > /dev/null 2>&1 || {
 # The retention window, `RETENTION_SECONDS` in src/recording/queue.rs.
 retention=86400
 
+# How long a Drive create the row never learned the answer to is waited on,
+# `DELIVERY_CLAIM_SECONDS` in src/recording/store.rs.
+claim_window=3600
+
 quote()
 {
     # One id per argument, single-quoted for SQL, with any embedded quote
@@ -147,6 +152,9 @@ SELECT id FROM recordings
 WHERE deleted_at IS NULL
   AND state IN ('ready', 'failed', 'cleanup_failed')
   AND (egress_id IS NULL OR stopped_at IS NOT NULL)
+  AND NOT (gcs_object IS NULL AND drive_file_id IS NULL
+           AND drive_create_sent_at IS NOT NULL
+           AND drive_create_sent_at > $now - $claim_window)
   AND ((expires_at IS NOT NULL AND expires_at <= $now)
        OR error = 'consent_withdrawn'
        OR (state = 'failed' AND expires_at IS NULL

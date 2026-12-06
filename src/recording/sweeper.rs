@@ -498,8 +498,9 @@ async fn delete_due_recordings(
         match delete_recording(accounts, recorder, delivery.as_ref(), &recording, reason).await {
             Ok(RecordingState::Deleted) => outcome.deleted += 1,
 
-            // Reopened for a retry after this pass read it as due, or naming a
-            // job that has to be stopped before the row can go.
+            // Reopened for a retry after this pass read it as due, naming a job
+            // that has to be stopped before the row can go, or waiting for a
+            // Drive create that may still land, which the deletion audits.
             Ok(_) => {}
 
             // Already audited as `recording_cleanup_failed`, which is the line

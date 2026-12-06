@@ -2,11 +2,14 @@
 
 use std::sync::Arc;
 
-use rusqlite::OptionalExtension;
+use rusqlite::{OptionalExtension, named_params};
 
 use crate::accounts::{Accounts, blocking};
 
-use super::store::{DELETABLE_STATES, Handle, clear_handle};
+use super::store::{
+    CREATE_UNSETTLED, DELETABLE_STATES, DELIVERY_CLAIM_SECONDS, FORGET_DRIVE_FILE, Handle,
+    clear_handle,
+};
 use super::{
     Clock, DeliveryProvider, Failure, Recorder, Recording, RecordingState, audit, gcs_object_path,
     transition,
@@ -63,34 +66,51 @@ pub async fn delete_recording(
         let (id, read_at) = (recording.id.clone(), recording.updated_at);
         blocking(move || claim_for_deletion(&accounts, now, &id, read_at)).await
     };
-    let (drive_file_id, drive_permission_id, gcs_object) = match claimed {
-        Ok(Claim::Taken(handles)) => handles,
+    let Held {
+        drive_file_id,
+        drive_permission_id,
+        gcs_object,
+        create_sent,
+        create_unsettled: waiting_for_drive,
+    } = match claimed {
+        Ok(Claim::Taken(held)) => held,
         Ok(Claim::Refused(state)) => return Ok(state),
         Err(error) => return Err(format!("could not claim the recording: {error}")),
     };
 
-    // A delivery that staged its object and names no Drive file may still have
-    // left one: Drive finished the upload and the process died before the id
-    // was written down. Nothing on the row names that file, so it is searched
-    // for by the recording id it was uploaded under, again on every pass until
-    // the row stops naming the staged object.
+    // An unnamed Drive file can be a metadata creation whose response was lost,
+    // or an upload started by an older version. While a create the row sent may
+    // still land, an empty search would race it, whether or not the delivery
+    // still has a queue row: the last attempt drops its row and can still be
+    // the one whose create Drive finishes. `waiting_for_drive` is that wait.
     //
-    // A search that fails still lets the staged object go, since it is
-    // candidate media and a Drive outage or a missing scope is no reason to
-    // keep it, but the column stays: it is the only thing that says a search is
-    // still owed. The row ends `cleanup_failed` with the search's error, and
-    // the next pass searches again and repeats the object's deletion, whose
-    // `404` counts as done.
+    // A wait an earlier pass started. That pass deleted the staged object,
+    // cleared its column and said the deletion waits; repeating both on every
+    // pass of the sweep until the create settles asked storage for a `404` each
+    // minute and buried the one line that mattered among copies of it.
+    if waiting_for_drive && gcs_object.is_none() {
+        return Ok(recording.state);
+    }
+
+    // A search is owed for a row that names no file and staged an object, or
+    // sent a create. A search that fails still lets the staged object go, since
+    // it is candidate media and a Drive outage or a missing scope is no reason
+    // to keep it, but the column stays: for a row that sent no create it is the
+    // only thing that says a search is still owed. The row ends
+    // `cleanup_failed` with the search's error, and the next pass searches
+    // again and repeats the object's deletion, whose `404` counts as done.
     let mut failed = None;
-    let found = match (&drive_file_id, &gcs_object) {
-        (None, Some(_)) => delivery
+    let search_owed = drive_file_id.is_none() && (gcs_object.is_some() || create_sent);
+    let found = if search_owed && !waiting_for_drive {
+        delivery
             .find_file(&recording.id)
             .await
             .unwrap_or_else(|error| {
                 failed = Some(("find_file", error));
                 None
-            }),
-        _ => None,
+            })
+    } else {
+        None
     };
     let drive_file_id = drive_file_id.or(found);
 
@@ -132,8 +152,11 @@ pub async fn delete_recording(
     //
     // So this step is pushed on every pass whatever the column holds, and must
     // stay unconditional: a retry after `clear_object` landed deletes the
-    // derived path again and takes the 404 as done. It also means deleting a
-    // row that never had media calls storage, so it needs the storage token.
+    // derived path again and takes the 404 as done. The one pass that skips it
+    // is inside a wait an earlier pass started, which returned above, and the
+    // pass that ends the wait deletes the derived path again. It also means
+    // deleting a row that never had media calls storage, so it needs the
+    // storage token.
     let gcs_object =
         gcs_object.unwrap_or_else(|| gcs_object_path(&recorder.config.gcs_prefix, &recording.id));
     releases.push(Release {
@@ -165,8 +188,10 @@ pub async fn delete_recording(
             break;
         }
 
-        // Set only by the failed search, whose one release is the object: its
-        // column stays, so the next pass searches again.
+        // After a failed search the staged object handle also records the
+        // search still owed. While a create is waited on, its time records that
+        // instead, so the object's handle is cleared like any other and the
+        // next pass knows the object is gone.
         if failed.is_some() {
             continue;
         }
@@ -198,6 +223,18 @@ pub async fn delete_recording(
             );
         }
         return Err(error);
+    }
+    if waiting_for_drive {
+        // Said out loud, because the contract promises a withdrawal deletes at
+        // once and the sweep counts this as nothing. Once per wait, by the pass
+        // that starts it. The wait is bounded by the claim window counted from
+        // the create: an older one no longer defers.
+        audit(
+            "recording_deletion_deferred",
+            &recording.id,
+            &[("by", deleted_by), ("reason", "drive_create_unsettled")],
+        );
+        return Ok(recording.state);
     }
 
     let tombstoned = {
@@ -277,11 +314,21 @@ async fn fail_cleanup(
 
 /// What a deletion claim found.
 enum Claim {
-    /// The row is taken, and still names these Drive file, Drive permission
-    /// and bucket object handles.
-    Taken((Option<String>, Option<String>, Option<String>)),
+    Taken(Held),
     /// The row is in this state instead; a missing row counts as deleted.
     Refused(RecordingState),
+}
+
+/// The media handles a claimed row names, read in the claim's own statement.
+struct Held {
+    drive_file_id: Option<String>,
+    drive_permission_id: Option<String>,
+    gcs_object: Option<String>,
+    /// The row sent a Drive create and never recorded the file it made.
+    create_sent: bool,
+    /// That create may still finish a file the row does not name, as
+    /// [`CREATE_UNSETTLED`] says.
+    create_unsettled: bool,
 }
 
 /// Takes the row for a deletion and reads the handles it names in the same
@@ -306,23 +353,37 @@ fn claim_for_deletion(
     read_at: i64,
 ) -> rusqlite::Result<Claim> {
     accounts.transaction(|connection| {
-        let handles = connection
+        let held = connection
             .query_row(
                 &format!(
                     "
         UPDATE recordings
-        SET expires_at = COALESCE(expires_at, ?2)
-        WHERE id = ?1 AND deleted_at IS NULL
-          AND state IN {DELETABLE_STATES} AND updated_at = ?3
-        RETURNING drive_file_id, drive_permission_id, gcs_object
+        SET expires_at = COALESCE(expires_at, :now)
+        WHERE id = :id AND deleted_at IS NULL
+          AND state IN {DELETABLE_STATES} AND updated_at = :read_at
+        RETURNING drive_file_id, drive_permission_id, gcs_object,
+            drive_create_sent_at IS NOT NULL, {CREATE_UNSETTLED}
         "
                 ),
-                (recording_id, now, read_at),
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                named_params! {
+                    ":id": recording_id,
+                    ":now": now,
+                    ":read_at": read_at,
+                    ":claim_floor": now - DELIVERY_CLAIM_SECONDS,
+                },
+                |row| {
+                    Ok(Held {
+                        drive_file_id: row.get(0)?,
+                        drive_permission_id: row.get(1)?,
+                        gcs_object: row.get(2)?,
+                        create_sent: row.get(3)?,
+                        create_unsettled: row.get(4)?,
+                    })
+                },
             )
             .optional()?;
-        if let Some(handles) = handles {
-            return Ok(Claim::Taken(handles));
+        if let Some(held) = held {
+            return Ok(Claim::Taken(held));
         }
         let state: Option<String> = connection
             .query_row(
@@ -377,7 +438,8 @@ fn tombstone(
             return Ok(Tombstone::JobRunning(state));
         }
         let changed = transaction.execute(
-            "
+            &format!(
+                "
         UPDATE recordings
         SET state = 'deleted',
             deleted_at = ?2,
@@ -385,11 +447,12 @@ fn tombstone(
             room_name = NULL,
             recipient_email = NULL,
             gcs_object = NULL,
-            drive_file_id = NULL,
+            {FORGET_DRIVE_FILE},
             drive_permission_id = NULL,
             updated_at = ?2
         WHERE id = ?1 AND deleted_at IS NULL
-        ",
+        "
+            ),
             (recording_id, now, deleted_by),
         )?;
 

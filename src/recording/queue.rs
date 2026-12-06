@@ -1,11 +1,13 @@
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
-use rusqlite::OptionalExtension;
+use rusqlite::{OptionalExtension, named_params};
 
 use crate::accounts::{Accounts, blocking};
 
-use super::store::{SELECT_RECORDING, row_to_recording};
+use super::store::{
+    CONSENT_PRESENT, CREATE_UNSETTLED, DELIVERY_CLAIM_SECONDS, SELECT_RECORDING, row_to_recording,
+};
 use super::{
     Clock, DeliveryProvider, Failure, Recorder, Recording, RecordingState, audit,
     deliver_recording, transition,
@@ -17,19 +19,6 @@ use super::{
 /// bucket for an operator to retry deliberately.
 pub const DELIVERY_ATTEMPTS: i64 = 3;
 pub const DELIVERY_BACKOFF_SECONDS: [i64; 2] = [60, 300];
-
-/// How long a claim is honoured before another worker may take the row.
-///
-/// A worker that died with the process holds its claim forever otherwise, and
-/// the recording sits in `transferring` until the sweeper abandons it.
-///
-/// An hour, which is longer than any upload this pipeline produces: a
-/// forty-five minute interview at the configured bitrate is a few hundred
-/// megabytes, and even a slow link finishes inside it. The number matters
-/// because a claim that expires under a running upload is exactly how two
-/// workers end up uploading at once, and the resumable session the first one
-/// holds is invisible to the second.
-pub const DELIVERY_CLAIM_SECONDS: i64 = 3600;
 
 /// Put a recording in line for delivery.
 ///
@@ -61,6 +50,10 @@ pub fn enqueue_delivery(accounts: &Accounts, recording_id: &str, now: i64) -> ru
 /// claimed longer ago than a delivery can take. The recording itself is read
 /// back with the claim, because a queue row on its own says nothing about what
 /// to deliver.
+///
+/// Nor while the recording's last Drive create may still land. The retry would
+/// search for its file before creating one, and a search that ran before
+/// Drive finished would make a second file and leave the first to nobody.
 pub fn claim_delivery(
     accounts: &Accounts,
     now: i64,
@@ -76,19 +69,29 @@ pub fn claim_delivery(
             .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
         let claimed: Option<String> = transaction
             .query_row(
-                "
+                &format!(
+                    "
         UPDATE delivery_queue
-        SET claimed_at = ?1, claim = ?3, attempts = attempts + 1, updated_at = ?1
+        SET claimed_at = :now, claim = :claim, attempts = attempts + 1, updated_at = :now
         WHERE recording_id = (
             SELECT recording_id FROM delivery_queue
-            WHERE run_after <= ?1
-              AND (claimed_at IS NULL OR claimed_at <= ?2)
+            WHERE run_after <= :now
+              AND (claimed_at IS NULL OR claimed_at <= :claim_floor)
+              AND NOT EXISTS (
+                  SELECT 1 FROM recordings
+                  WHERE recordings.id = delivery_queue.recording_id AND {CREATE_UNSETTLED}
+              )
             ORDER BY run_after
             LIMIT 1
         )
         RETURNING recording_id
-        ",
-                (now, now - DELIVERY_CLAIM_SECONDS, &claim),
+        "
+                ),
+                named_params! {
+                    ":now": now,
+                    ":claim": &claim,
+                    ":claim_floor": now - DELIVERY_CLAIM_SECONDS,
+                },
                 |row| row.get(0),
             )
             .optional()?;
@@ -186,6 +189,12 @@ pub fn reschedule_delivery(
             // deletes it after the failure is written down.
             return Ok(Reschedule::Exhausted);
         };
+
+        // The claim is released even when this attempt may have sent a Drive
+        // create whose answer it never read. The wait for that file is the
+        // recording's, not this row's: the claim reads it before handing the
+        // retry out, and a deletion reads it after the last attempt has dropped
+        // the row.
         transaction.execute(
             "
         UPDATE delivery_queue
@@ -499,12 +508,15 @@ pub fn reopen_delivery(
 ) -> rusqlite::Result<Option<Recording>> {
     accounts.with(|connection| {
         let moved = connection.execute(
-            "
+            &format!(
+                "
         UPDATE recordings
         SET state = 'transferring', updated_at = ?2
         WHERE id = ?1 AND state = 'failed' AND error = ?3 AND deleted_at IS NULL
           AND expires_at IS NULL
-        ",
+          AND {CONSENT_PRESENT}
+        "
+            ),
             (recording_id, clock.now(), Failure::Drive.as_str()),
         )?;
         if moved == 0 {

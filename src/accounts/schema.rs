@@ -5,7 +5,7 @@ use std::path::Path;
 /// Bumped whenever a migration is added below. SQLite carries it in the file
 /// header, so an existing database announces which migrations it has already
 /// run instead of quietly keeping an old shape behind `IF NOT EXISTS`.
-pub const ACCOUNT_SCHEMA_VERSION: i64 = 15;
+pub const ACCOUNT_SCHEMA_VERSION: i64 = 16;
 
 /// Migrations in order, each one taking the database from index `n` to `n + 1`.
 /// Append, never edit: an entry that has already run somewhere will not run
@@ -30,6 +30,7 @@ const ACCOUNT_MIGRATIONS: &[&str] = &[
         include_str!("../peer_audio/schema.sql")
     ),
     INDEX_PEER_SESSIONS_BY_CREATOR,
+    ADD_DRIVE_DELIVERY_COLUMNS,
 ];
 
 pub fn initialize_account_database(path: &Path) -> rusqlite::Result<()> {
@@ -364,6 +365,27 @@ const INDEX_PEER_SESSIONS_BY_CREATOR: &str = "
             ON peer_sessions(creator_id, status);
 ";
 
+/// Whether the Drive file `drive_file_id` names still waits for its bytes,
+/// and when a Drive create was sent whose file id the row has not learned.
+///
+/// A delivery reserves the file's metadata before it sends media, so a row can
+/// name a file that is still empty. Existing rows take `0`: a file an older
+/// version recorded was written down only after its upload finished. The
+/// `CHECK` keeps a pending upload from naming no file.
+///
+/// The create's send time is written before the request goes out, because
+/// Drive can finish a create whose answer the worker never read. A retry and
+/// a deletion both wait on it before searching for that file, whether or not
+/// a queue row is left to hold a claim. Existing rows take NULL: an older
+/// version that crashed mid-create left only its staged object, which
+/// retention already searches behind.
+const ADD_DRIVE_DELIVERY_COLUMNS: &str = "
+        ALTER TABLE recordings ADD COLUMN drive_upload_pending INTEGER NOT NULL DEFAULT 0
+            CHECK (drive_upload_pending = 0
+                OR (drive_upload_pending = 1 AND drive_file_id IS NOT NULL));
+        ALTER TABLE recordings ADD COLUMN drive_create_sent_at INTEGER;
+";
+
 /// Every webhook LiveKit has delivered, by its own event id.
 ///
 /// Delivery is at-least-once: LiveKit resends the same request after a 429, a
@@ -570,3 +592,7 @@ mod peer_sessions_index_tests;
 #[cfg(test)]
 #[path = "../../tests/unit/accounts/schema_version_error.rs"]
 mod schema_version_error_tests;
+
+#[cfg(test)]
+#[path = "../../tests/unit/accounts/upload_pending_migration.rs"]
+mod upload_pending_migration_tests;

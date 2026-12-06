@@ -372,14 +372,12 @@ async fn an_upload_session_is_the_location_it_answered_with() {
     .await;
     let delivery = delivery_reading_from(base);
     assert_eq!(
-        delivery
-            .upload_session("interview.mp4", "rec-1", "token")
-            .await,
+        delivery.upload_session("file-9", 3, "token").await,
         Ok("https://upload.example/session-9".to_string())
     );
     assert_eq!(
         *seen.lock().unwrap(),
-        ["/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true "]
+        ["/upload/drive/v3/files/file-9?uploadType=resumable&supportsAllDrives=true&fields=id "]
     );
 }
 
@@ -434,10 +432,12 @@ async fn a_rejected_token_is_forgotten_by_both_reads() {
 
 /// The clock can cross the token margin after any provider call. Exercise the
 /// real transfer and HTTP paths with a loopback OAuth, Storage and Drive stub.
+/// `scenario` names the stage after which the token expires, or `placeholder`
+/// for a search that finds the metadata a lost creation reply left.
 async fn transfer_with_expiry(
-    expire_after: &'static str,
+    scenario: &'static str,
     token_fails: bool,
-) -> (Result<String, String>, Vec<String>) {
+) -> (Result<(), String>, Vec<String>) {
     use axum::body::Bytes;
     use axum::extract::{DefaultBodyLimit, State};
     use axum::http::{HeaderMap, Method, StatusCode, Uri};
@@ -447,7 +447,7 @@ async fn transfer_with_expiry(
     struct Stub {
         base: String,
         now: Arc<AtomicI64>,
-        expire_after: &'static str,
+        scenario: &'static str,
         token_fails: bool,
         seen: std::sync::Mutex<Vec<String>>,
     }
@@ -488,7 +488,7 @@ async fn transfer_with_expiry(
                 && body.len() == UPLOAD_CHUNK_BYTES as usize
                 && body.iter().all(|byte| *byte == b'x')
             {
-                if stub.expire_after == "chunk" {
+                if stub.scenario == "chunk" {
                     stub.now.store(121, Ordering::SeqCst);
                 }
                 return (
@@ -505,11 +505,27 @@ async fn transfer_with_expiry(
         if bearer == "Bearer old-token" && stub.now.load(Ordering::SeqCst) >= 120 {
             return StatusCode::UNAUTHORIZED.into_response();
         }
-        if path == "/drive/v3/files" {
-            if stub.expire_after == "search" {
+        if path == "/drive/v3/files" && method == Method::GET {
+            if stub.scenario == "search" {
                 stub.now.store(121, Ordering::SeqCst);
             }
+            if stub.scenario == "placeholder" {
+                return axum::Json(json!({"files": [{"id": "file-1", "size": "0"}]}))
+                    .into_response();
+            }
             return axum::Json(json!({"files": []})).into_response();
+        }
+        if path == "/drive/v3/files" && method == Method::POST {
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({
+                    "name": "interview.mp4",
+                    "parents": ["drive"],
+                    "mimeType": "video/mp4",
+                    "appProperties": { RECORDING_ID_PROPERTY: "rec-1" },
+                })
+            );
+            return axum::Json(json!({"id": "file-1"})).into_response();
         }
         if path == "/b/staging/o/recording.mp4" {
             if uri.query() == Some("alt=media") {
@@ -526,12 +542,14 @@ async fn transfer_with_expiry(
                 };
                 return (StatusCode::PARTIAL_CONTENT, bytes).into_response();
             }
-            if stub.expire_after == "metadata" {
+            if stub.scenario == "metadata" {
                 stub.now.store(121, Ordering::SeqCst);
             }
             return axum::Json(json!({"size": UPLOAD_CHUNK_BYTES + 1})).into_response();
         }
-        if path == "/upload/drive/v3/files" {
+        if path == "/upload/drive/v3/files/file-1" && method == Method::PATCH {
+            assert_eq!(headers["x-upload-content-length"], "8388609");
+            assert!(body.is_empty(), "the metadata is already stored");
             return (
                 StatusCode::OK,
                 [(
@@ -550,7 +568,7 @@ async fn transfer_with_expiry(
     let stub = Arc::new(Stub {
         base: base.clone(),
         now: Arc::clone(&now),
-        expire_after,
+        scenario,
         token_fails,
         seen: std::sync::Mutex::new(Vec::new()),
     });
@@ -570,10 +588,13 @@ async fn transfer_with_expiry(
         expires_at: 120,
     });
 
-    let result = tokio::time::timeout(
-        Duration::from_secs(10),
-        delivery.transfer("recording.mp4", "interview.mp4", "rec-1"),
-    )
+    let result = tokio::time::timeout(Duration::from_secs(10), async {
+        let file = match delivery.find_file("rec-1").await? {
+            Some(file) => file,
+            None => delivery.create_file("interview.mp4", "rec-1").await?,
+        };
+        delivery.transfer("recording.mp4", &file).await
+    })
     .await
     .expect("transfer should not hang");
     server.abort();
@@ -583,7 +604,7 @@ async fn transfer_with_expiry(
 
 async fn assert_transfer_refreshes_after(stage: &'static str) {
     let (result, requests) = transfer_with_expiry(stage, false).await;
-    assert_eq!(result, Ok("file-1".to_string()), "{stage}: {requests:?}");
+    assert_eq!(result, Ok(()), "{stage}: {requests:?}");
     assert_eq!(
         requests
             .iter()
@@ -595,7 +616,7 @@ async fn assert_transfer_refreshes_after(stage: &'static str) {
     assert_eq!(
         requests
             .iter()
-            .filter(|request| request.starts_with("POST /upload/drive/v3/files "))
+            .filter(|request| request.starts_with("PATCH /upload/drive/v3/files/file-1 "))
             .count(),
         1,
         "{stage}: {requests:?}"
@@ -634,15 +655,20 @@ async fn a_transfer_refreshes_after_duplicate_search() {
     assert_transfer_refreshes_after("search").await;
 }
 
-#[tokio::test(start_paused = true)]
-async fn waiting_for_a_token_spends_the_transfer_deadline() {
-    let delivery = delivery_reading_from(String::new());
-    let token = delivery.token.lock().await;
-    let (result, ()) = tokio::join!(delivery.transfer("object", "file", "rec-1"), async move {
-        tokio::time::sleep(Duration::from_secs(1801)).await;
-        drop(token);
-    });
-    assert_eq!(result, Err("the transfer outran its deadline".to_owned()));
+#[tokio::test]
+async fn a_transfer_adopts_metadata_left_by_a_lost_creation_reply() {
+    let (result, requests) = transfer_with_expiry("placeholder", false).await;
+    assert_eq!(result, Ok(()), "{requests:?}");
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.starts_with("PATCH /upload/drive/v3/files/file-1 "))
+    );
+    assert!(
+        !requests
+            .iter()
+            .any(|request| request.starts_with("POST /drive/v3/files "))
+    );
 }
 
 #[tokio::test]
@@ -653,7 +679,7 @@ async fn a_transfer_refreshes_after_metadata() {
 #[tokio::test]
 async fn a_transfer_reuses_a_valid_cached_token() {
     let (result, requests) = transfer_with_expiry("", false).await;
-    assert_eq!(result, Ok("file-1".to_string()), "{requests:?}");
+    assert_eq!(result, Ok(()), "{requests:?}");
     assert!(
         requests
             .iter()
@@ -810,7 +836,7 @@ async fn a_session_status_says_progress_finished_unwell_or_gone() {
 async fn transfer_whose_chunk_fails(
     query: u16,
     query_body: &'static str,
-) -> (Result<String, String>, usize) {
+) -> (Result<(), String>, usize) {
     transfer_whose_chunk_is_answered(503, "", query, query_body).await
 }
 
@@ -822,7 +848,7 @@ async fn transfer_whose_chunk_is_answered(
     chunk_body: &'static str,
     query: u16,
     query_body: &'static str,
-) -> (Result<String, String>, usize) {
+) -> (Result<(), String>, usize) {
     use axum::body::Bytes;
     use axum::extract::State;
     use axum::http::{HeaderMap, Method, StatusCode, Uri};
@@ -876,12 +902,11 @@ async fn transfer_whose_chunk_is_answered(
                 }
                 response
             }
-            "/drive/v3/files" => axum::Json(json!({"files": []})).into_response(),
             "/b/staging/o/recording.mp4" if uri.query() == Some("alt=media") => {
                 (StatusCode::PARTIAL_CONTENT, vec![b'x'; 3]).into_response()
             }
             "/b/staging/o/recording.mp4" => axum::Json(json!({"size": 3})).into_response(),
-            "/upload/drive/v3/files" => (
+            "/upload/drive/v3/files/file-9" if method == Method::PATCH => (
                 StatusCode::OK,
                 [(
                     axum::http::header::LOCATION,
@@ -915,7 +940,7 @@ async fn transfer_whose_chunk_is_answered(
     });
     let result = tokio::time::timeout(
         Duration::from_secs(10),
-        delivery.transfer("recording.mp4", "interview.mp4", "rec-1"),
+        delivery.transfer("recording.mp4", "file-9"),
     )
     .await
     .expect("transfer should not hang");
@@ -931,7 +956,7 @@ async fn transfer_whose_chunk_is_answered(
 #[tokio::test]
 async fn a_failed_chunk_is_settled_by_what_the_session_says() {
     let (result, chunks) = transfer_whose_chunk_fails(200, r#"{"id":"file-9"}"#).await;
-    assert_eq!(result, Ok("file-9".to_string()));
+    assert_eq!(result, Ok(()));
     assert_eq!(chunks, 1, "a finished upload is not sent again");
 
     let (result, chunks) = transfer_whose_chunk_fails(503, "{}").await;
@@ -983,4 +1008,35 @@ async fn a_session_holding_every_byte_without_an_answer_is_not_sent_more() {
         Err("the upload finished without an answer".to_string())
     );
     assert_eq!(chunks, 1, "nothing past the end of the object is sent");
+}
+
+/// The final answer names the file the upload wrote. One that names another
+/// file means the bytes did not land where the row says they are, so the
+/// upload is not done.
+#[tokio::test]
+async fn an_upload_answer_naming_another_file_fails_the_transfer() {
+    let (result, chunks) =
+        transfer_whose_chunk_is_answered(200, r#"{"id":"file-8"}"#, 404, "{}").await;
+    assert_eq!(
+        result,
+        Err("the upload answer named a different Drive file".to_string())
+    );
+    assert_eq!(chunks, 1);
+}
+
+/// A creation answer without an id reserves nothing, so the delivery must not
+/// go on to record an empty file id and upload to it.
+#[tokio::test]
+async fn a_created_file_without_an_id_is_refused() {
+    use axum::response::IntoResponse;
+    let (base, seen) = storage_stub(|| axum::Json(json!({})).into_response()).await;
+    let delivery = delivery_reading_from(base);
+    assert_eq!(
+        delivery.post_file("interview.mp4", "rec-1", "token").await,
+        Err("the created Drive file carried no id".to_string())
+    );
+    assert_eq!(
+        *seen.lock().unwrap(),
+        ["/drive/v3/files?supportsAllDrives=true&fields=id "]
+    );
 }

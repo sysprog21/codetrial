@@ -16,6 +16,52 @@ impl Clock for Fixed {
 /// row has to say it found the deletion already there.
 #[test]
 fn only_the_first_tombstone_of_a_row_is_written() {
+    let accounts = one_ready_recording();
+
+    assert!(matches!(
+        tombstone(&accounts, &Fixed, "rec-1", "expiry"),
+        Ok(Tombstone::Written)
+    ));
+    assert!(matches!(
+        tombstone(&accounts, &Fixed, "rec-1", "expiry"),
+        Ok(Tombstone::AlreadyDeleted)
+    ));
+}
+
+/// A tombstone clears the Drive file, so it clears the pending flag with it:
+/// the table refuses a pending upload that names no file, and a refused
+/// tombstone leaves the row holding the recipient's address.
+#[test]
+fn a_tombstone_clears_an_upload_still_pending() {
+    let accounts = one_ready_recording();
+    accounts
+        .with(|c| {
+            c.execute(
+                "UPDATE recordings SET drive_file_id = 'drive-file-1', drive_upload_pending = 1
+                 WHERE id = 'rec-1'",
+                [],
+            )
+        })
+        .unwrap();
+
+    assert!(matches!(
+        tombstone(&accounts, &Fixed, "rec-1", "withdrawal"),
+        Ok(Tombstone::Written)
+    ));
+    let pending: bool = accounts
+        .with(|c| {
+            c.query_row(
+                "SELECT drive_upload_pending FROM recordings WHERE id = 'rec-1'",
+                [],
+                |row| row.get(0),
+            )
+        })
+        .unwrap();
+    assert!(!pending);
+}
+
+/// An account database holding one `ready` recording, `rec-1`.
+fn one_ready_recording() -> Accounts {
     let accounts = Accounts::open(crate::accounts::GitHubLoginConfig {
         oauth: None,
         session_secret: "tombstone".into(),
@@ -43,13 +89,5 @@ fn only_the_first_tombstone_of_a_row_is_written() {
             )
         })
         .unwrap();
-
-    assert!(matches!(
-        tombstone(&accounts, &Fixed, "rec-1", "expiry"),
-        Ok(Tombstone::Written)
-    ));
-    assert!(matches!(
-        tombstone(&accounts, &Fixed, "rec-1", "expiry"),
-        Ok(Tombstone::AlreadyDeleted)
-    ));
+    accounts
 }
