@@ -69,6 +69,36 @@
         ]
       ],
       "expected": 6
+    },
+    {
+      "label": "three rises with two trades",
+      "input": [
+        2,
+        [
+          1,
+          5,
+          2,
+          8,
+          3,
+          9
+        ]
+      ],
+      "expected": 13
+    },
+    {
+      "label": "three rises with three trades",
+      "input": [
+        3,
+        [
+          1,
+          5,
+          2,
+          8,
+          3,
+          9
+        ]
+      ],
+      "expected": 16
     }
   ],
   "paramNames": [
