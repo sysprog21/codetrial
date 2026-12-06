@@ -372,10 +372,11 @@ only once you set it to the number of proxies in front of the server.
 
 Reports are stored in browser storage and, for signed-in users, in local SQLite.
 GitHub handles are self-declared unless OAuth is configured; they are not proof
-of identity. An account holds at most 200 reports of 64 KiB each; `POST
+of identity. An account holds at most 200 reports of 384 KiB each; `POST
 /api/reports` answers `507` once full, and rewriting a report the account
 already owns keeps working at the ceiling so a finished interview can always
-save.
+save. One account may save 30 reports a minute (`429` past that), and a save
+that finds the server already parsing several others is answered `503`.
 
 Serving more than one LiveKit project from one deployment is in
 [docs/providers.md](docs/providers.md).

@@ -3,13 +3,11 @@ import assert from "node:assert/strict";
 import { runInNewContext } from "node:vm";
 import {
   LANGUAGE_KEY,
-  MAX_REPORT_BODY_BYTES,
   createInterviewerReadiness,
   interviewerReconnectMessage,
   isAgent,
   roomInterviewer,
   providerUiState,
-  withUnclearLines,
 } from "../../web/lib.js";
 import {
   createBeforeUnloadGuard,
@@ -889,7 +887,6 @@ function loadSaveHistory({
     "reportIsPersisted",
     "updateBeforeUnloadGuard",
     "unclearLines",
-    "withUnclearLines",
     `let saveGeneration = 0;\n${body}\n}\nreturn saveHistory;`,
   )(
     state,
@@ -904,7 +901,6 @@ function loadSaveHistory({
     persisted,
     updateBeforeUnloadGuard,
     () => unclear,
-    withUnclearLines,
   );
 }
 
@@ -1053,24 +1049,23 @@ test("a saved attempt carries the final code, and a whiteboard none", async () =
   }
 });
 
-test("a long final code does not cost the attempt its unclear lines", async () => {
-  // The unclear lines are cut to fit the account body, which never carries
-  // the code, so code past that whole limit still leaves every line kept.
-  const code = "x".repeat(MAX_REPORT_BODY_BYTES);
-  const unclear = ["Line 1.", "Line 2."];
-  const saved = [];
-  const saveHistory = loadSaveHistory({
-    state: { reportId: "attempt-1", language: "javascript" },
-    code,
-    unclear,
-    saveReportHistory: async (entry) => {
-      saved.push(entry);
-      return { local: "saved", account: "skipped" };
-    },
-  });
-  await saveHistory({ decision: "HIRE" });
-  assert.equal(saved[0].code, code);
-  assert.deepEqual(saved[0].unclearLines, unclear);
+test("an attempt keeps its unclear lines beside its code, and none unmarked", async () => {
+  for (const unclear of [["Line 1.", "Line 2."], []]) {
+    const saved = [];
+    const saveHistory = loadSaveHistory({
+      state: { reportId: "attempt-1", language: "javascript" },
+      code: "print(1)",
+      unclear,
+      saveReportHistory: async (entry) => {
+        saved.push(entry);
+        return { local: "saved", account: "skipped" };
+      },
+    });
+    await saveHistory({ decision: "HIRE" });
+    assert.equal(saved[0].code, "print(1)");
+    if (unclear.length > 0) assert.deepEqual(saved[0].unclearLines, unclear);
+    else assert.equal("unclearLines" in saved[0], false);
+  }
 });
 
 test("pagehide finalizes recovery before disconnecting the room", () => {

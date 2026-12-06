@@ -9,21 +9,24 @@ import {
   assertIncludesCompact,
   functionBody,
   livekitSource,
+  memoryStorage,
   read,
+  response,
 } from "./source.js";
+import { historyKey, saveReportHistory } from "../../web/history.js";
 
 import {
   ACTIVE_CONTRACT,
   createBannerBoard,
-  MAX_REPORT_BODY_BYTES,
+  MAX_UNCLEAR_LINES,
   unclearLinesOf,
-  withUnclearLines,
   boardOpBatches,
   surfaceLabel,
   boardStreamOptions,
   interviewMode,
   modeIsWhiteboard,
   FRAMEWORKS,
+  frameworkPhases,
   frameworkChecklist,
   captionWindow,
   TIME_WARNING_S,
@@ -37,6 +40,7 @@ import {
   endInterviewPayload,
   escapeHtml,
   formatTime,
+  IMPROVEMENT_PLAN_TEXT_MAX,
   INTEGRITY_DETAIL_MAX,
   MAX_INTEGRITY_ROWS,
   integrityEventPayload,
@@ -1196,46 +1200,221 @@ test("sanitizeReport clamps scores and strips markup from a hostile report", () 
 });
 
 // `/api/reports` answers an oversized body with a 413 the UI has nothing to do
-// with, so a report has to fit by construction. The shape below is the largest
-// one sanitizeReport can produce: every list at its cap, every string at its
-// cap, and every character the most expensive one that survives sanitizing.
-// Control characters used to be that, at six bytes each once JSON escapes them
-// to `\u0001`, but `boundedText` now strips them before render. The dearest
-// survivor is an astral character at four UTF-8 bytes per code point, and code
-// points are the unit the bounds are counted in, so that is the worst case.
-test("sanitizeReport bounds text so the largest possible report still fits", () => {
-  const long = "\u{1F3A5}".repeat(50_000);
-  const full = {
-    strengths: [long, long, long, long],
-    improvements: [long, long, long, long],
-  };
+// with, so the largest entry the page can save has to fit the ceiling, read
+// here from where the server sets it. The entry below is that largest one:
+// every list at its cap, every string at its cap, and every character the most
+// expensive one that survives sanitizing. Control characters would be six bytes
+// each once JSON escapes them, but `boundedText` turns them into spaces; a lone
+// surrogate would be six too, but the server parses the body before storing it
+// and refuses one whatever the size. The dearest survivor is an astral
+// character at four UTF-8 bytes per code point, the unit the bounds count.
+// Unclear lines are bounded in UTF-8 bytes instead, so a quote, one byte that
+// JSON escapes to two, is theirs. Evidence rows carry unknown fields up to 512
+// bytes of their own JSON.
+function largestEntry() {
+  const text = (length, first = 0) =>
+    String.fromCodePoint(0x1f600 + first) + "\u{1F3A5}".repeat(length - 1);
+  // Past every bound sanitizeReport sets, so the bounds are its own and
+  // raising one raises the size measured here.
+  const LONG = 4096;
+  const long = text(LONG);
+  const list = (length, item) =>
+    Array.from({ length }, (_, index) => item(index));
+  // One improvement text shown eight times: each copy after the first leads
+  // with one more soft hyphen, which the page strips, so it is a separate
+  // improvement with the same text, and its plan row has to name it by
+  // position. Seven rows carry a weaknessIndex, where four texts shown twice
+  // give four. A phase tags a text once, so for the assessment to keep all
+  // eight tags each row sits in a phase of its own: the eight longest phase
+  // names in one-tag lists cost 32 bytes against two phases four times, and
+  // the three more indexes add 54. Two texts across four phases come to the
+  // same size. At the bound exactly, as the plan rows and the assessment have
+  // to name it verbatim.
+  const shown = text(IMPROVEMENT_PLAN_TEXT_MAX);
+  const copies = list(8, (index) => "\u00AD".repeat(index) + shown);
+  const distinctPhases = [...new Set(frameworkPhases)];
+  // A copy, as the assessment below lists the phases in their own order.
+  const phases = [...distinctPhases]
+    .sort((left, right) => right.length - left.length)
+    .slice(0, 8);
+  const evidencePhase = phases[0].toLowerCase();
   const report = sanitizeReport({
+    interviewContract: { ...ACTIVE_CONTRACT },
+    mode: "practice",
+    interviewLoop: "coding_only",
+    interviewMode: "whiteboard",
+    codeExecution: false,
+    rounds: [
+      { kind: "coding", budgetMin: 90, status: "incomplete" },
+      { kind: "behavioral", budgetMin: 0, status: "not_configured" },
+    ],
+    endReason: "interviewer_unavailable",
+    codingScore: 100,
+    communicationScore: 100,
+    decision: "NO_HIRE",
     summary: long,
-    codingFeedback: full,
-    communicationFeedback: full,
-    integrityEvents: Array.from({ length: 80 }, (_, index) => ({
+    codingFeedback: {
+      strengths: list(4, () => long),
+      improvements: copies.slice(0, 4),
+    },
+    communicationFeedback: {
+      strengths: list(4, () => long),
+      improvements: copies.slice(4),
+    },
+    improvementPlan: list(8, (index) => ({
+      phase: phases[index],
+      weakness: shown,
+      weaknessIndex: index,
+      impact: "medium",
+      frequency: 99,
+      drill: long,
+      durationMin: 30,
+      successCriterion: long,
+      selfReview: list(4, () => long),
+    })),
+    frameworkAssessment: {
+      rubricVersion: ACTIVE_CONTRACT.rubricVersion,
+      phases: distinctPhases.map((phase) => ({
+        phase,
+        score: 100,
+        weaknessTags: phases.includes(phase) ? [shown] : [],
+      })),
+    },
+    frameworkEvidence: list(64, () => ({
+      atMs: 31_536_000_000,
+      phase: evidencePhase,
+      source: "candidate_speech",
+      kind: "observed",
+      confidence: 100,
+      summary: long,
+      frameworkVersion: Number.MAX_VALUE,
+      unknown: "u".repeat(512 - '{"unknown":""}'.length),
+    })),
+    integrityEvents: list(MAX_INTEGRITY_ROWS, () => ({
       type: long,
       at: long,
-      severity: "high",
+      severity: "critical",
       source: long,
-      durationMs: 1,
-      seq: index + 1,
-      prevHash: "a".repeat(64),
-      hash: "b".repeat(64),
+      durationMs: 86_400_000,
+      seq: Number.MAX_SAFE_INTEGER,
+      prevHash: long,
+      hash: long,
       detail: long,
-      sourceEventIds: [long, long, long, long, long],
+      sourceEventIds: list(4, () => "9".repeat(LONG)),
     })),
+    integrityChainSeq: Number.MAX_SAFE_INTEGER,
+    integrityDropped: Number.MAX_SAFE_INTEGER,
+    hintsUsed: 99,
+    debrief: {
+      scenarioContract: long,
+      approach: long,
+      pitfalls: long,
+      hints: list(3, () => ({ text: long, given: false })),
+      followUps: list(3, () => ({
+        text: long,
+        raised: true,
+        assessment: long,
+      })),
+    },
+    topics: list(8, () => long),
+    practiceLevel: "manager",
+    interviewerVoice: long,
+    interviewerAccent: long,
   });
+  // What `saveHistory` in web/interview.js posts, without the code the
+  // account copy never carries. The problem fields come from the bank, whose
+  // longest is far shorter than these.
+  const entry = {
+    id: "i".repeat(64),
+    date: "2026-12-06T00:00:00.000Z",
+    interviewId: "v".repeat(64),
+    problemId: "p".repeat(128),
+    problemTitle: "t".repeat(128),
+    difficulty: "d".repeat(128),
+    language: "javascript",
+    durationMin: 90,
+    interviewLoop: "coding_only",
+    interviewMode: "whiteboard",
+    report,
+    unclearLines: unclearLinesOf(
+      list(MAX_UNCLEAR_LINES, () => '"'.repeat(600)),
+    ),
+  };
+  return { report, entry };
+}
 
-  assert.equal(report.codingFeedback.strengths.length, 4);
-  assert.equal(report.communicationFeedback.improvements.length, 4);
-  // 27: `MAX_INTEGRITY_EVENTS` in src/agent.rs caps the evidence at 25, and the
-  // report packet merges the first and last heartbeat in beside it.
-  assert.equal(report.integrityEvents.length, 27);
-  assert.ok(
-    new TextEncoder().encode(JSON.stringify(report)).length < 64 * 1024,
-    "MAX_REPORT_BYTES in src/web/mod.rs",
+test("the largest report entry the page can save fits the server's ceiling", () => {
+  const ceiling = read("src/accounts/reports.rs").match(
+    /pub const MAX_REPORT_BYTES: usize = (\d+) \* 1024;/,
   );
+  assert.ok(ceiling, "MAX_REPORT_BYTES in src/accounts/reports.rs");
+  const maxReportBytes = Number(ceiling[1]) * 1024;
+  const { report, entry } = largestEntry();
+
+  // Every bound reached, so the size below is the largest one and not merely
+  // a large one.
+  assert.equal(report.frameworkEvidence.length, 64);
+  assert.equal(Object.keys(report.frameworkEvidence[0]).length, 8);
+  assert.equal(report.integrityEvents.length, MAX_INTEGRITY_ROWS);
+  assert.equal(report.improvementPlan.length, 8);
+  assert.equal(
+    report.improvementPlan.filter((row) => "weaknessIndex" in row).length,
+    7,
+  );
+  assert.equal(
+    report.frameworkAssessment.phases.flatMap((row) => row.weaknessTags).length,
+    8,
+  );
+  assert.equal(report.debrief.followUps.length, 3);
+  assert.equal(report.topics.length, 8);
+  assert.equal(entry.unclearLines.join("").length, 6000);
+  const size = new TextEncoder().encode(JSON.stringify(entry)).length;
+  assert.ok(
+    size <= maxReportBytes,
+    `${size} bytes is over MAX_REPORT_BYTES (${maxReportBytes})`,
+  );
+});
+
+// The size above is measured on an entry built by hand, so it holds only while
+// the account save posts that entry as it is. A save that fitted a large body
+// by shortening its prose or dropping marks (the account copy once did, at 64
+// KiB) would still pass the measure, and the copy the account keeps would no
+// longer be the report the candidate was shown. Driving the real save keeps
+// the two together.
+test("the account save posts the largest entry the local copy keeps", async () => {
+  const { entry } = largestEntry();
+  const bytes = new TextEncoder().encode(JSON.stringify(entry)).length;
+  assert.ok(bytes > 64 * 1024, `${bytes} bytes is not past 64 KiB`);
+  assert.equal(entry.unclearLines.length, MAX_UNCLEAR_LINES);
+
+  const storage = memoryStorage();
+  const posts = [];
+  const result = await saveReportHistory(
+    { ...entry, code: "fn main() {}" },
+    {
+      storage,
+      fetcher: async (url, options) => {
+        if (url === "/api/session") return response({ signedIn: true });
+        posts.push({ url, method: options.method, body: options.body });
+        return response({ id: entry.id });
+      },
+    },
+  );
+
+  assert.deepEqual(result, { local: "saved", account: "saved" });
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].url, "/api/reports");
+  assert.equal(posts[0].method, "POST");
+  const posted = JSON.parse(posts[0].body);
+  const [local] = JSON.parse(storage.getItem(historyKey));
+  // The code stays on this device; everything else is the same entry.
+  const { code, ...shared } = local;
+  assert.equal(code, "fn main() {}");
+  assert.equal("code" in posted, false);
+  assert.deepEqual(posted.report, shared.report);
+  assert.deepEqual(posted.unclearLines, shared.unclearLines);
+  assert.deepEqual(posted, shared);
+  assert.deepEqual(posted, JSON.parse(JSON.stringify(entry)));
 });
 
 // A report with nothing in it is stored in localStorage and POSTed to
@@ -1947,6 +2126,33 @@ test("improvement plan ignores empty weaknesses without dropping valid items", (
   );
 });
 
+// An improvement of format characters alone has a key, since Rust's trim
+// keeps U+FEFF, but shows nothing, so the plan need not cover it. A row that
+// still named it made the covered and the required sets differ.
+test("a row naming an improvement that shows nothing keeps the plan", () => {
+  const blank = "\uFEFF".repeat(IMPROVEMENT_PLAN_TEXT_MAX);
+  const row = (weakness) => ({
+    phase: "Test",
+    weakness,
+    impact: "high",
+    frequency: 1,
+    drill: "Build a boundary test table",
+    durationMin: 10,
+    successCriterion: "Cover boundary cases",
+    selfReview: ["Check boundaries"],
+  });
+  const report = sanitizeReport({
+    codingFeedback: { improvements: [blank, "Test boundaries"] },
+    communicationFeedback: { improvements: [] },
+    improvementPlan: [row(`${blank}x`), row("Test boundaries")],
+  });
+
+  assert.deepEqual(
+    report.improvementPlan.map((item) => item.weakness),
+    ["Test boundaries"],
+  );
+});
+
 test("a partial improvement plan is rejected instead of hiding an emitted weakness", () => {
   const report = sanitizeReport({
     codingFeedback: { improvements: ["Explain complexity", "Test boundaries"] },
@@ -2109,8 +2315,8 @@ test("a saved plan row's index names only an improvement it matches", () => {
 test("improvements the page rewrites cost no more to save", () => {
   // A tab is shown as a space, so the text shown is not the text the agent
   // matched. Eight such improvements with a row each, at the agent's bounds,
-  // fit the account POST limit only if the saved copy does not carry the
-  // matched text a second time.
+  // cost what the account ceiling was sized for only if the saved copy does
+  // not carry the matched text a second time.
   const improvement = (tag, gap) => `${tag}${gap}`.padEnd(400, `word${gap}`);
   const long = (tag) => tag.padEnd(400, "y");
   const raw = (gap) => {
@@ -2159,7 +2365,6 @@ test("improvements the page rewrites cost no more to save", () => {
       "selfReview",
     ]);
   }
-  assert.ok(size({ report: tabbed }) <= MAX_REPORT_BODY_BYTES);
   const saved = sanitizeReport(JSON.parse(JSON.stringify(tabbed)));
   assert.deepEqual(saved.improvementPlan, tabbed.improvementPlan);
 });
@@ -2213,6 +2418,16 @@ test("a plan row matches its improvement as the agent trims it", () => {
       ["\uFEFFSplit the loop", "Split the loop"],
     ),
     2,
+  );
+  // Past the agent's bound a key is cut where the shown text is, so a row
+  // naming the code points the page shows still finds its improvement.
+  const book = "\u{1f4d8}";
+  assert.equal(
+    planned(
+      [book.repeat(IMPROVEMENT_PLAN_TEXT_MAX + 1)],
+      [book.repeat(IMPROVEMENT_PLAN_TEXT_MAX)],
+    ),
+    1,
   );
 });
 
@@ -4130,35 +4345,6 @@ test("unclear lines are clipped to 600 UTF-8 bytes with an ellipsis", () => {
   }
   assert.equal(whole, exact);
   assert.equal(short, "Go on.");
-});
-
-test("marks are dropped before they push the report body past the limit", () => {
-  const lines = Array.from({ length: 10 }, () => "y".repeat(600));
-  const small = { id: "a", report: { summary: "ok" } };
-  assert.deepEqual(withUnclearLines(small, lines).unclearLines, lines);
-  assert.deepEqual(withUnclearLines(small, []), small);
-
-  const size = (value) =>
-    new TextEncoder().encode(JSON.stringify(value)).length;
-  const room =
-    MAX_REPORT_BODY_BYTES - size({ id: "a", report: { summary: "" } });
-  const large = { id: "a", report: { summary: "z".repeat(room - 2000) } };
-  const trimmed = withUnclearLines(large, lines);
-  assert.ok(trimmed.unclearLines.length > 0);
-  assert.ok(trimmed.unclearLines.length < lines.length);
-  assert.ok(size(trimmed) <= MAX_REPORT_BODY_BYTES);
-
-  const full = { id: "a", report: { summary: "z".repeat(room) } };
-  assert.equal("unclearLines" in withUnclearLines(full, lines), false);
-});
-
-test("the report body limit matches the server's", () => {
-  assert.match(
-    readFileSync(new URL("../../src/web/mod.rs", import.meta.url), "utf8"),
-    new RegExp(
-      `MAX_REPORT_BYTES: usize = ${MAX_REPORT_BODY_BYTES / 1024} \\* 1024;`,
-    ),
-  );
 });
 
 /// A banner board over a fake clock, recording what it paints.

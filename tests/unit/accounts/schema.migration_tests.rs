@@ -1,11 +1,11 @@
 //! The `migration_tests` module of `src/accounts/schema.rs`, which declares
 //! this file by path.
 //! Everything here reaches into `src/accounts/schema.rs` through `super`, so it
-//! is a unit
-//! test and not an integration test: private items are in scope.
+//! is a unit test and not an integration test: private items are in scope.
 
 use super::*;
 use crate::accounts::*;
+use serde_json::json;
 
 #[test]
 fn failed_session_insert_rolls_back_account_changes() {
@@ -333,7 +333,7 @@ fn a_report_id_another_account_holds_is_refused() {
             holder,
             "shared",
             "two-sum",
-            &json!({"whose": "holder"})
+            json!({"whose": "holder"})
         )
         .unwrap(),
         ReportSave::Saved
@@ -344,14 +344,14 @@ fn a_report_id_another_account_holds_is_refused() {
             other,
             "shared",
             "two-sum",
-            &json!({"whose": "other"})
+            json!({"whose": "other"})
         )
         .unwrap(),
         ReportSave::NotOwner
     );
     assert_eq!(list_reports(&accounts, other).unwrap().len(), 0);
     assert_eq!(
-        list_reports(&accounts, holder).unwrap()[0]["payload"]["whose"],
+        json!(list_reports(&accounts, holder).unwrap())[0]["payload"]["whose"],
         "holder",
         "the refused write must not have replaced the row it collided with"
     );
@@ -430,7 +430,7 @@ fn the_upgrade_and_the_sweep_together_spare_real_accounts_and_reports() {
         user_id_for(&accounts, &author),
         "kept-report",
         "two-sum",
-        &json!({}),
+        json!({}),
     )
     .unwrap();
     // Rewind to a database the hashing migration has not reached.
@@ -486,7 +486,7 @@ fn reports_saved_under_published_ids_are_read_under_page_names() {
             user,
             id,
             problem_id,
-            &json!({ "problemId": problem_id }),
+            json!({ "problemId": problem_id }),
         )
         .unwrap();
     }
@@ -508,22 +508,26 @@ fn reports_saved_under_published_ids_are_read_under_page_names() {
     let rows = list_reports(&accounts, user).unwrap();
     let read = |id: &str| {
         let row = rows.iter().find(|row| row["id"] == id).unwrap();
-        (
-            row["problemId"].clone(),
-            row["payload"]["problemId"].clone(),
-        )
+        [&row["problemId"], &row["payload"]["problemId"]].map(Value::clone)
     };
     assert_eq!(
         read("old"),
-        (json!(page), json!(page)),
+        [json!(page), json!(page)],
         "a published id is renamed"
     );
-    assert_eq!(read("new"), (json!(page), json!(page)), "a page name stays");
+    assert_eq!(read("new"), [json!(page), json!(page)], "a page name stays");
     assert_eq!(
         read("gone"),
-        (json!("retired-problem"), json!("retired-problem")),
+        [json!("retired-problem"), json!("retired-problem")],
         "a name the bank lacks is left alone"
     );
+}
+
+/// The report list as the route sends it, read back.
+fn list_reports(accounts: &Accounts, user: i64) -> rusqlite::Result<Vec<Value>> {
+    let body = crate::accounts::list_reports(accounts, user)?;
+    let mut list: Value = serde_json::from_slice(&body).unwrap();
+    Ok(serde_json::from_value(list["reports"].take()).unwrap())
 }
 
 fn user_id_for_login(path: &Path, login: &str) -> i64 {
@@ -924,20 +928,20 @@ fn a_full_account_refuses_new_reports_but_still_rewrites_its_own() {
     let user = user_id_for(&accounts, &sign_in(&path, "prolific"));
     for index in 0..MAX_REPORTS_PER_USER {
         assert_eq!(
-            save_report(&accounts, user, &format!("r{index}"), "two-sum", &json!({})).unwrap(),
+            save_report(&accounts, user, &format!("r{index}"), "two-sum", json!({})).unwrap(),
             ReportSave::Saved,
         );
     }
 
     assert_eq!(
-        save_report(&accounts, user, "one-too-many", "two-sum", &json!({})).unwrap(),
+        save_report(&accounts, user, "one-too-many", "two-sum", json!({})).unwrap(),
         ReportSave::AtCapacity,
     );
 
     // The interview in progress must still be able to save its result, or the
     // ceiling would break the feature it exists to protect.
     assert_eq!(
-        save_report(&accounts, user, "r0", "two-sum", &json!({ "v": 2 })).unwrap(),
+        save_report(&accounts, user, "r0", "two-sum", json!({ "v": 2 })).unwrap(),
         ReportSave::Saved,
     );
     assert_eq!(
@@ -959,11 +963,11 @@ fn deleting_reports_is_scoped_idempotent_and_reclaims_quota() {
             deleting,
             &format!("r{index}"),
             "two-sum",
-            &json!({}),
+            json!({}),
         )
         .unwrap();
     }
-    save_report(&accounts, other, "other-report", "two-sum", &json!({})).unwrap();
+    save_report(&accounts, other, "other-report", "two-sum", json!({})).unwrap();
 
     assert_eq!(
         delete_reports(&accounts, deleting).unwrap() as i64,
@@ -973,7 +977,7 @@ fn deleting_reports_is_scoped_idempotent_and_reclaims_quota() {
     assert_eq!(list_reports(&accounts, other).unwrap().len(), 1);
     assert_eq!(delete_reports(&accounts, deleting).unwrap(), 0);
     assert_eq!(
-        save_report(&accounts, deleting, "after-clear", "two-sum", &json!({})).unwrap(),
+        save_report(&accounts, deleting, "after-clear", "two-sum", json!({})).unwrap(),
         ReportSave::Saved,
     );
 }
@@ -986,19 +990,16 @@ fn deleting_one_report_takes_only_that_report_of_its_owner() {
     let deleting = user_id_for(&accounts, &sign_in_as(&path, "deleting", -1));
     let other = user_id_for(&accounts, &sign_in_as(&path, "other", -2));
     for id in ["keep", "drop"] {
-        save_report(&accounts, deleting, id, "two-sum", &json!({})).unwrap();
+        save_report(&accounts, deleting, id, "two-sum", json!({})).unwrap();
     }
-    save_report(&accounts, other, "theirs", "two-sum", &json!({})).unwrap();
+    save_report(&accounts, other, "theirs", "two-sum", json!({})).unwrap();
 
     assert_eq!(delete_report(&accounts, deleting, "theirs").unwrap(), 0);
     assert_eq!(list_reports(&accounts, other).unwrap().len(), 1);
 
     assert_eq!(delete_report(&accounts, deleting, "drop").unwrap(), 1);
     let left = list_reports(&accounts, deleting).unwrap();
-    assert_eq!(
-        left.iter().map(|report| &report["id"]).collect::<Vec<_>>(),
-        ["keep"]
-    );
+    assert_eq!((left.len(), &left[0]["id"]), (1, &json!("keep")));
     assert_eq!(delete_report(&accounts, deleting, "drop").unwrap(), 0);
 }
 
@@ -1016,17 +1017,14 @@ fn reports_saved_in_the_same_second_come_back_in_a_stable_order() {
     let user = user_id_for(&accounts, &sign_in(&path, "quick"));
     for id in ["a", "b", "c"] {
         assert_eq!(
-            save_report(&accounts, user, id, "two-sum", &json!({})).unwrap(),
+            save_report(&accounts, user, id, "two-sum", json!({})).unwrap(),
             ReportSave::Saved,
         );
     }
 
-    let ids = |accounts: &Accounts| -> Vec<String> {
-        list_reports(accounts, user)
-            .unwrap()
-            .iter()
-            .map(|report| report["id"].as_str().unwrap().to_string())
-            .collect()
+    let ids = |accounts: &Accounts| -> Vec<Value> {
+        let rows = list_reports(accounts, user).unwrap();
+        rows.iter().map(|row| row["id"].clone()).collect()
     };
 
     // The tie-break named, not merely "the same twice": SQLite happens to
@@ -1047,16 +1045,16 @@ fn the_quota_is_per_account_and_does_not_leak_ownership() {
     let full = user_id_for(&accounts, &sign_in_as(&path, "full-account", -1));
     let fresh = user_id_for(&accounts, &sign_in_as(&path, "fresh-account", -2));
     for index in 0..MAX_REPORTS_PER_USER {
-        save_report(&accounts, full, &format!("r{index}"), "two-sum", &json!({})).unwrap();
+        save_report(&accounts, full, &format!("r{index}"), "two-sum", json!({})).unwrap();
     }
 
     assert_eq!(
-        save_report(&accounts, fresh, "mine", "two-sum", &json!({})).unwrap(),
+        save_report(&accounts, fresh, "mine", "two-sum", json!({})).unwrap(),
         ReportSave::Saved,
     );
     // Someone else's id is refused as theirs, not absorbed into the quota.
     assert_eq!(
-        save_report(&accounts, fresh, "r0", "two-sum", &json!({})).unwrap(),
+        save_report(&accounts, fresh, "r0", "two-sum", json!({})).unwrap(),
         ReportSave::NotOwner,
     );
     assert_eq!(list_reports(&accounts, fresh).unwrap().len(), 1);
@@ -1064,7 +1062,7 @@ fn the_quota_is_per_account_and_does_not_leak_ownership() {
     // And the full account gets the same answer: a taken id is a conflict, not
     // a ceiling, or the 409 the caller needs would arrive as a 507.
     assert_eq!(
-        save_report(&accounts, full, "mine", "two-sum", &json!({})).unwrap(),
+        save_report(&accounts, full, "mine", "two-sum", json!({})).unwrap(),
         ReportSave::NotOwner,
     );
 }
@@ -1368,7 +1366,7 @@ fn concurrent_report_saves_cannot_overshoot_the_account_quota() {
             user,
             &format!("concurrent-{index}"),
             "two-sum",
-            &json!({}),
+            json!({}),
         )
         .unwrap()
     });

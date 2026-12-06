@@ -25,6 +25,7 @@ import {
   assertIncludesCompact,
   functionBody,
   memoryStorage,
+  response,
   root,
 } from "./source.js";
 
@@ -233,7 +234,7 @@ test("the lobby offers an editor or a whiteboard and carries the choice into the
   );
   assertIncludesCompact(
     interview,
-    "durationMin, interviewLoop, interviewMode: mode, report, };",
+    "durationMin, interviewLoop, interviewMode: mode, report, ...(marks.length > 0 && { unclearLines: marks }),",
   );
 });
 
@@ -1434,13 +1435,6 @@ test("every history request carries a deadline", async () => {
   // clear. A request without one hangs whatever the candidate is waiting on.
   assert.deepEqual(deadlines, [true, true, true, true]);
 });
-
-function response(body, ok = true) {
-  return {
-    ok,
-    json: async () => body,
-  };
-}
 
 // `event.currentTarget` is null once dispatch ends, so an async handler that
 // keeps using it writes to null on every line after its first `await`. That

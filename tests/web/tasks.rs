@@ -73,6 +73,23 @@ async fn code(response: reqwest::Response) -> (u16, String) {
     (status, body["code"].as_str().unwrap_or_default().to_owned())
 }
 
+/// A second signed-in account written straight into the database, for
+/// refusals that need somebody to be refused before any server is running.
+pub(super) fn second_session_account(db: &std::path::Path) -> String {
+    let connection = rusqlite::Connection::open(db).unwrap();
+    connection
+        .execute(
+            "INSERT INTO users (id, github_id, login, created_at, updated_at) VALUES (2, 202, 'two', 1, 1)",
+            [],
+        )
+        .unwrap();
+    insert_session(&connection, "session-two", 2);
+    format!(
+        "codetrial_session={}",
+        signed_cookie("codetrial_session", "session-two", "session-secret")
+    )
+}
+
 fn admission() -> Value {
     json!({"site":"https://teacher.github.io/course","version":7,"requestKey":"request-1",
         "language":"python","supportedPlatform":true,
@@ -585,27 +602,10 @@ async fn a_start_without_interviewer_credentials_is_refused_before_any_claim() {
     remove_database(db).await;
 }
 
-/// A second signed-in account in the same database, for refusals that need
-/// somebody to be refused.
-fn second_task_account(db: &std::path::Path) -> String {
-    let connection = rusqlite::Connection::open(db).unwrap();
-    connection
-        .execute(
-            "INSERT INTO users (id, github_id, login, created_at, updated_at) VALUES (2, 202, 'two', 1, 1)",
-            [],
-        )
-        .unwrap();
-    insert_session(&connection, "session-two", 2);
-    format!(
-        "codetrial_session={}",
-        signed_cookie("codetrial_session", "session-two", "session-secret")
-    )
-}
-
 #[tokio::test]
 async fn an_unlocked_set_is_account_bound_in_memory_and_gone_after_a_restart() {
     let (mut config, cookie, db) = signed_in_web_config("task-unlocked");
-    let other = second_task_account(&db);
+    let other = second_session_account(&db);
     config.tasks = Some(unlocked_for(1).await);
     let (url, server) = spawn_task_server(config.clone()).await;
     let client = http_client();

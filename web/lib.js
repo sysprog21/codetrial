@@ -546,6 +546,10 @@ const INTEGRITY_DETAIL_STRIPPED =
 /// match the agent, which substitutes nothing.
 const CONTROL_SEPARATOR = /\p{Cc}/gu;
 
+/// What Rust's `str::trim` strips from either end: the Unicode White_Space
+/// property.
+const RUST_TRIM = /^\p{White_Space}+|\p{White_Space}+$/gu;
+
 /// Code points, not UTF-16 units, matching Rust's `chars().take()`. Slicing a
 /// string directly stops early on any astral character and can leave half a
 /// surrogate pair behind, which is a different string from the one the agent
@@ -1208,8 +1212,6 @@ export const MAX_UNCLEAR_LINES = 10;
 // longer one is cut with an ellipsis that says so, in any script.
 const MAX_UNCLEAR_LINE_BYTES = 600;
 const UNCLEAR_LINE_ELLIPSIS = "\u2026";
-// MAX_REPORT_BYTES in src/web/mod.rs: the server refuses a larger POST body.
-export const MAX_REPORT_BODY_BYTES = 64 * 1024;
 
 /// Saved history is input an older build, devtools or the server can return,
 /// so marks are kept only as the array of strings the interview page saves,
@@ -1233,20 +1235,6 @@ function clipUnclearLine(line) {
     kept += char;
   }
   return `${kept}${UNCLEAR_LINE_ELLIPSIS}`;
-}
-
-/// The history entry with as many marks as fit the report body limit.
-///
-/// The marks share the POST body with the report, so marks that would push it
-/// past the limit are dropped from the end, and the report is saved without
-/// them rather than refused with them.
-export function withUnclearLines(entry, lines) {
-  for (let kept = lines.length; kept > 0; kept--) {
-    const marked = { ...entry, unclearLines: lines.slice(0, kept) };
-    const size = textEncoder.encode(JSON.stringify(marked)).length;
-    if (size <= MAX_REPORT_BODY_BYTES) return marked;
-  }
-  return entry;
 }
 
 export function sanitizeReport(raw) {
@@ -1313,10 +1301,10 @@ export function sanitizeReport(raw) {
       : "";
   const improvementsOf = (section) =>
     Array.isArray(section?.improvements)
-      ? section.improvements.slice(0, 4).map((item) => ({
-          key: matchKey(item),
-          text: boundedText(item, IMPROVEMENT_PLAN_TEXT_MAX),
-        }))
+      ? section.improvements.slice(0, 4).map((item) => {
+          const text = boundedText(item, IMPROVEMENT_PLAN_TEXT_MAX);
+          return { key: matchKey(item), text, shownKey: matchKey(text) };
+        })
       : [];
   const codingImprovements = improvementsOf(raw?.codingFeedback);
   const communicationImprovements = improvementsOf(raw?.communicationFeedback);
@@ -1331,9 +1319,14 @@ export function sanitizeReport(raw) {
     raw?.communicationFeedback,
     communicationImprovements,
   );
+  // One predicate for the improvements a plan must cover and the ones a row
+  // may name: a row naming one outside that set made the two sets differ and
+  // dropped the whole plan.
+  const planned = (improvement) =>
+    Boolean(improvement?.key && improvement.text.trim());
   const weaknesses = new Set(
     improvements
-      .filter(({ key, text }) => key && text.trim())
+      .filter((improvement) => planned(improvement))
       .map(({ key }) => key),
   );
   // The copy this returns is the one the page saves, and replay and progress
@@ -1344,15 +1337,19 @@ export function sanitizeReport(raw) {
   // (validate_improvement_plan), so only a saved copy carries one, and that
   // copy is the user's own record. An edited one can point a row elsewhere, so
   // the position stands only where its improvement shows the row's text.
-  const shows = (index, weakness) =>
-    matchKey(improvements[index]?.text) === matchKey(weakness);
-  const shownIndex = (weakness) =>
-    improvements.findIndex((_, index) => shows(index, weakness));
-  const improvementIndex = (item) =>
-    Number.isSafeInteger(item?.weaknessIndex) &&
-    shows(item.weaknessIndex, item.weakness)
+  // An index past the list shows "", as matchKey reads a missing text.
+  const shows = (index, key) => (improvements[index]?.shownKey ?? "") === key;
+  const shownIndex = (weakness) => {
+    const key = matchKey(weakness);
+    return improvements.findIndex(({ shownKey }) => shownKey === key);
+  };
+  const improvementIndex = (item) => {
+    const weakness = matchKey(item?.weakness);
+    return Number.isSafeInteger(item?.weaknessIndex) &&
+      shows(item.weaknessIndex, weakness)
       ? item.weaknessIndex
-      : improvements.findIndex(({ key }) => key === matchKey(item?.weakness));
+      : improvements.findIndex(({ key }) => key === weakness);
+  };
   const phases = new Set(frameworkPhases);
   const plannedIndices = new Set();
   const plannedWeaknesses = new Set();
@@ -1364,9 +1361,14 @@ export function sanitizeReport(raw) {
     .map((item) => {
       const phase = typeof item?.phase === "string" ? item.phase : "";
       const index = improvementIndex(item);
+      // Trimmed as matchKey trims, so the saved text names the same
+      // improvement when replay sanitizes it again.
       const weakness =
         typeof item?.weakness === "string"
-          ? boundedText(item.weakness, IMPROVEMENT_PLAN_TEXT_MAX).trim()
+          ? boundedText(item.weakness, IMPROVEMENT_PLAN_TEXT_MAX).replace(
+              RUST_TRIM,
+              "",
+            )
           : "";
       const impact = typeof item?.impact === "string" ? item.impact : "";
       const drill =
@@ -1387,7 +1389,7 @@ export function sanitizeReport(raw) {
         : [];
       if (
         !phases.has(phase) ||
-        !improvements[index]?.key ||
+        !planned(improvements[index]) ||
         plannedIndices.has(index) ||
         !impactRank[impact] ||
         !Number.isFinite(frequency) ||
@@ -1624,8 +1626,6 @@ const MAX_SUMMARY_TEXT = 1200;
 /// nothing handles reordering. On the agent-delivered path this is a no-op.
 ///
 /// Every rendered free-text field in `sanitizeReport` comes through here.
-const RUST_TRIM = /^\p{White_Space}+|\p{White_Space}+$/gu;
-
 function boundedText(value, max = MAX_REPORT_TEXT) {
   return codePoints(
     String(value)

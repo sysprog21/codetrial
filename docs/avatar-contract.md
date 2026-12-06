@@ -416,9 +416,17 @@ and once `MAX_UNCLEAR_LINES` (10) turns are marked it is disabled on any turn
 not already marked. Jim is not told about a mark. When the report is saved,
 the marked turns are resolved to their transcript text and stored as
 `unclearLines` in the history entry, outside the report and its request. The
+account copy keeps every mark: `MAX_REPORT_BYTES` (384 KiB) sits above the
+largest entry the page can save, every report field and mark at its bound,
+counting each character at the most it can cost once serialized. The
 report and its Markdown export list them, and the export tags them in the
 transcript. A report reopened from Past attempts or a replay keeps the list,
-but its export has no transcript to tag.
+but its export has no transcript to tag. A saved `improvementPlan` row carries
+`weaknessIndex`, its position among the coding then communication
+improvements, when an earlier improvement shows the same text, as two can once
+the page strips a character that told them apart. A page built before the
+field matches rows by shown text alone, so it drops the second of two rows
+with the same shown text.
 
 Jim captions reveal gradually, even after final text arrives, because
 generation can finish while audio is still queued. An edit during the reveal

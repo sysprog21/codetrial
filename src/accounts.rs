@@ -23,7 +23,7 @@ use ring::rand::SecureRandom;
 
 use rusqlite::OptionalExtension;
 
-use serde_json::{Value, json};
+use serde_json::Value;
 
 /// No Debug: signing secrets and OAuth credentials must stay out of logs.
 #[derive(Clone, PartialEq, Eq)]

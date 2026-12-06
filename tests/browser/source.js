@@ -376,6 +376,15 @@ export function failFetchWith(handler) {
   };
 }
 
+/// What a stubbed fetch answers: a response that is `ok` or not and whose
+/// `json()` resolves to `body`. Shared by the account save tests in two files.
+export function response(body, ok = true) {
+  return {
+    ok,
+    json: async () => body,
+  };
+}
+
 /// Replaces a global for the length of one test, restored even when an
 /// assertion fails. Shared for the fetch stub's reason: the save-and-restore
 /// had been written out by hand in half a dozen files, and a restore one of

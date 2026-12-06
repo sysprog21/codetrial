@@ -2,23 +2,26 @@
 //! recording, the replay events it accumulates, and the reports written
 //! against it.
 
+use std::sync::Arc;
 use std::time::Instant;
 
 use axum::body::Body;
 use axum::extract::{Path as UriPath, State};
 use axum::http::{Request, StatusCode};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::accounts::{
-    MAX_INTERVIEWS_PER_USER, MAX_REPORTS_PER_USER, ReportSave, blocking, create_interview,
-    delete_report, delete_reports, list_reports, random_token, save_report,
+    Accounts, MAX_INTERVIEWS_PER_USER, MAX_REPORT_BYTES, MAX_REPORTS_PER_USER, ReportSave,
+    blocking, create_interview, delete_report, delete_reports, list_reports, random_token,
+    save_report,
 };
 use crate::current_epoch_seconds_i64;
 
-use super::limits::{read_body_or_refuse, read_body_with};
+use super::limits::{TokenRateLimit, read_body_or_refuse, read_body_with};
 use super::owner::Owner;
-use super::{AppState, MAX_BODY_BYTES, MAX_REPORT_BYTES, json_response, rate_limited_response};
+use super::{AppState, MAX_BODY_BYTES, json_response, json_text_response, rate_limited_response};
 
 /// What one account posting replay events may spend in a window.
 ///
@@ -29,9 +32,98 @@ use super::{AppState, MAX_BODY_BYTES, MAX_REPORT_BYTES, json_response, rate_limi
 /// still cuts a looping browser from thousands a second to two.
 pub const REPLAY_RATE_LIMIT: u32 = 120;
 
+/// What one account may save to `/api/reports` in a window.
+///
+/// Derived from the only first-party caller, as `REPLAY_RATE_LIMIT` is:
+/// `web/history.js` saves a report when an interview ends and again when a
+/// later outcome replaces it under the same id, so an honest account saves a
+/// handful in a minute. Thirty leaves that alone and stops one looping client
+/// from keeping the parse permits in `ReportSaves` busy for everyone else.
+pub const REPORT_RATE_LIMIT: u32 = 30;
+
+/// Report bodies parsed at once, across every account.
+///
+/// A body inside `MAX_REPORT_BYTES` can parse into far more than itself: one
+/// of zeros (`[0,0,...]`) measured 13.5 to 27 MiB at the peak of a single
+/// request, since every element becomes a `Value`. `REPORT_RATE_LIMIT` bounds
+/// how often one account asks, not how many accounts parse at once, so this
+/// bounds the sum to a few times that peak.
+const REPORT_PARSES: usize = 4;
+
+/// What bounds `POST /api/reports` beyond the size of one body: how often one
+/// account may save, and how many saves hold a parsed body at once.
+#[derive(Clone)]
+pub(crate) struct ReportSaves {
+    per_account: TokenRateLimit<i64>,
+    parsing: Arc<Semaphore>,
+}
+
+impl Default for ReportSaves {
+    fn default() -> Self {
+        Self::with_parses(REPORT_PARSES)
+    }
+}
+
+impl ReportSaves {
+    pub(super) fn with_parses(parses: usize) -> Self {
+        Self {
+            per_account: TokenRateLimit::with_limit(REPORT_RATE_LIMIT),
+            parsing: Arc::new(Semaphore::new(parses)),
+        }
+    }
+
+    /// Whether this account may spend one more save, asked before the body is
+    /// read so that a refused save costs less than an accepted one.
+    fn admit(&self, account_id: i64) -> Option<Response> {
+        (!self.per_account.allow(account_id, Instant::now()))
+            .then(|| rate_limited_response("Too many reports saved at once. Wait a minute."))
+    }
+
+    /// The body as JSON, with the permit that has to be held for as long as
+    /// the parsed value is.
+    ///
+    /// Taken after the body is read rather than before, so a client that sends
+    /// slowly holds its own connection, as on any route, and not one of the
+    /// few permits every account shares. 503 rather than 429 when none is
+    /// free: the server is busy, and this account is not over any budget.
+    #[expect(
+        clippy::result_large_err,
+        reason = "the error is the response sent to the client"
+    )]
+    pub(super) fn parse(&self, body: &[u8]) -> Result<ParsedReport, Response> {
+        let Ok(permit) = Arc::clone(&self.parsing).try_acquire_owned() else {
+            return Err(json_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({ "error": "The server is saving too many reports at once. Try again in a moment." }),
+            ));
+        };
+        let Ok(payload) = serde_json::from_slice::<Value>(body) else {
+            return Err(json_response(
+                StatusCode::BAD_REQUEST,
+                json!({ "error": "Report must be JSON." }),
+            ));
+        };
+        Ok(ParsedReport {
+            payload,
+            _permit: permit,
+        })
+    }
+}
+
+/// A report body parsed under one of the few parse permits, which goes with
+/// the payload until the save that holds it ends.
+#[derive(Debug)]
+pub(super) struct ParsedReport {
+    pub(super) payload: Value,
+    _permit: OwnedSemaphorePermit,
+}
+
+/// Written straight from the stored text, in the blocking pool: the list can
+/// be 200 reports at `MAX_REPORT_BYTES`, and `json!` would parse each payload
+/// back into a value.
 pub(crate) async fn list_reports_handler(Owner { accounts, user }: Owner) -> Response {
     match blocking(move || list_reports(&accounts, user.id)).await {
-        Ok(reports) => json_response(StatusCode::OK, json!({ "reports": reports })),
+        Ok(body) => json_text_response(StatusCode::OK, body),
         Err(_) => json_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             json!({ "error": "Could not read reports." }),
@@ -66,20 +158,29 @@ pub(crate) async fn delete_report_handler(
 }
 
 pub(crate) async fn save_report_handler(
+    State(state): State<AppState>,
     Owner { accounts, user }: Owner,
     request: Request<Body>,
 ) -> Response {
+    if let Some(refusal) = state.report_saves.admit(user.id) {
+        return refusal;
+    }
     let body = match read_body_or_refuse(request.into_body(), MAX_REPORT_BYTES).await {
         Ok(body) => body,
         Err(refusal) => return refusal,
     };
-    let Ok(payload) = serde_json::from_slice::<Value>(&body) else {
-        return json_response(
-            StatusCode::BAD_REQUEST,
-            json!({ "error": "Report must be JSON." }),
-        );
+
+    let parsed = state.report_saves.parse(&body);
+
+    // Only the parsed form is read from here on, and the save can wait in the
+    // blocking pool, so the raw body goes now rather than with the handler.
+    drop(body);
+    let report = match parsed {
+        Ok(report) => report,
+        Err(refusal) => return refusal,
     };
-    let Some(problem_id) = payload
+    let Some(problem_id) = report
+        .payload
         .get("problemId")
         .and_then(Value::as_str)
         .filter(|value| !value.is_empty())
@@ -89,7 +190,8 @@ pub(crate) async fn save_report_handler(
             json!({ "error": "Report is missing problemId." }),
         );
     };
-    let report_id = payload
+    let report_id = report
+        .payload
         .get("id")
         .and_then(Value::as_str)
         .filter(|value| !value.is_empty())
@@ -102,10 +204,7 @@ pub(crate) async fn save_report_handler(
         );
     };
     let problem_id = problem_id.to_string();
-    let saved = {
-        let report_id = report_id.clone();
-        blocking(move || save_report(&accounts, user.id, &report_id, &problem_id, &payload)).await
-    };
+    let saved = save_parsed(accounts, user.id, report_id.clone(), problem_id, report).await;
     match saved {
         Ok(ReportSave::Saved) => json_response(StatusCode::OK, json!({ "id": report_id })),
         Ok(ReportSave::NotOwner) => json_response(
@@ -119,11 +218,41 @@ pub(crate) async fn save_report_handler(
             StatusCode::INSUFFICIENT_STORAGE,
             json!({ "error": format!("This account is at its limit of {MAX_REPORTS_PER_USER} saved reports.") }),
         ),
+
+        // The answer an over-limit body gets, since the stored form is what the
+        // limit bounds.
+        Ok(ReportSave::TooLarge) => StatusCode::PAYLOAD_TOO_LARGE.into_response(),
         Err(_) => json_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             json!({ "error": "Could not save report." }),
         ),
     }
+}
+
+/// Saves a parsed report in the blocking pool, which takes the permit with
+/// the payload it bounds.
+///
+/// A client that disconnects cancels the handler, not the blocking task: that
+/// runs on to the end of the save with the parsed payload. A permit the
+/// handler held came back while the payload was still in memory, so enough
+/// disconnects held any number of parsed bodies at once.
+pub(super) async fn save_parsed(
+    accounts: Arc<Accounts>,
+    user_id: i64,
+    report_id: String,
+    problem_id: String,
+    report: ParsedReport,
+) -> rusqlite::Result<ReportSave> {
+    blocking(move || {
+        let ParsedReport {
+            payload,
+            _permit: permit,
+        } = report;
+        let saved = save_report(&accounts, user_id, &report_id, &problem_id, payload);
+        drop(permit);
+        saved
+    })
+    .await
 }
 
 /// Records consent, before anything can be recorded.

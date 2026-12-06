@@ -16,8 +16,9 @@ lines), prompts (candidate handwriting on a board needs the same
 `untrusted_note` treatment as fenced code), Markdown export (unescaped
 `input`/`got`/`error` renders remote images), object lookups
 (`labels[value]` on a plain object walks the prototype for `"constructor"`), and size budgets
-(`MAX_REPORT_BYTES` 64 KB is only safe because `sanitizeReport` bounds every
-field, and an unbounded new field breaks it).
+(`MAX_REPORT_BYTES` 384 KiB is only safe because `sanitizeReport` bounds every
+field, and an unbounded new field breaks it; the browser test that builds the
+largest entry must reach the new field's bound too).
 
 Seen: 6 PRs. An `end` reason logged raw, unlike the `code`/`language` fields
 next to it.
