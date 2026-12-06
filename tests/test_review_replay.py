@@ -101,14 +101,24 @@ class ReplayTest(unittest.TestCase):
         self.assertEqual(rows[4]["excluded"], "added-only")
         self.assertEqual(rows[5]["excluded"], "ambiguous-blame")
 
-    def test_a_detect_proposal_names_the_files_the_introducer_changed(self):
-        # The fix also adds a test, which the introducing commit never had.
-        (self.repo / "test_app.py").write_text("pin\n")
-        self.commit(4, "Fix again with a test", "fixed\nold\n")
+    def test_proposals_use_directories_common_to_the_introducer_and_fix(self):
+        tests = self.repo / "tests"
+        tests.mkdir()
+        (tests / "unrelated.py").write_text("unrelated\n")
+        self.commit(4, "Add an unrelated example", "right\nold\n")
+        (self.repo / "neighbor.py").write_text("neighbor\n")
+        self.commit(5, "Add a neighboring helper", "right\nold\n")
+        (tests / "test_app.py").write_text("pin\n")
+        self.commit(6, "Fix again with a test", "fixed\nold\n")
         result = json.loads(self.run_script("propose-cases.py", "--db", self.db).stdout)
         rows = {row["fix_pr"]: row for row in result if "fix_pr" in row}
-        self.assertEqual(rows[4]["introduced_pr"], 3)
-        self.assertEqual(rows[4]["files"], ["app.py"])
+        self.assertEqual(rows[6]["introduced_pr"], 3)
+        self.assertEqual(rows[6]["files"], ["app.py"])
+        controls = {
+            row["introduced_pr"] for row in result if row.get("type") == "control"
+        }
+        self.assertIn(5, controls)
+        self.assertNotIn(4, controls)
 
     def test_a_fix_blaming_the_root_commit_is_excluded_and_the_run_continues(self):
         self.commit(4, "Fix root line", "right\nnewer\n")
@@ -233,6 +243,16 @@ class ReplayTest(unittest.TestCase):
         self.assertIn("external link", result.stderr)
         self.assertFalse(marker.exists())
 
+    def test_a_kit_option_without_its_directory_prints_the_usage(self):
+        result = subprocess.run(
+            ["sh", REPLAY / "prepare.sh", "--kit"],
+            cwd=self.repo,
+            text=True,
+            capture_output=True,
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("usage: prepare.sh", result.stderr)
+
     def test_a_historical_kit_without_its_routing_table_is_no_kit(self):
         kit = self.repo / ".claude/skills/codetrial-review"
         (kit / "rules/paths").unlink()
@@ -283,6 +303,7 @@ class ReplayTest(unittest.TestCase):
         for kit, symbol in ((historical, "history"), (comparison, "comparison")):
             (kit / "rules/paths").write_text(f"symbol:{symbol} {symbol}.md\n")
             (kit / "route-rules.py").write_bytes((KIT / "route-rules.py").read_bytes())
+            (kit / "test-without-fix.py").write_text(f"# runner for {symbol}\n")
             (kit / "diffmodel.py").write_text(
                 "def parse(diff):\n"
                 "    return ([dict(path='app.py', hunks=[dict(lines=["

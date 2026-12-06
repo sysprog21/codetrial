@@ -178,8 +178,9 @@ class Sources:
 
 
 class Validator:
-    def __init__(self, bundle):
+    def __init__(self, bundle, *, exact_anchors=False):
         self.sources = Sources(bundle)
+        self.exact_anchors = exact_anchors
         self.counts = Counter()
         self.failed = False
         self.items = []
@@ -342,6 +343,13 @@ class Validator:
                 for i, s in enumerate(quote)
             ):
                 if n != line:
+                    # Candidates are rewritten below. Verdict files stay as
+                    # returned, so their recorded lines must already match.
+                    if self.exact_anchors:
+                        self.diagnostic(
+                            prefix + "line", "misplaced", "quote at line {}".format(n)
+                        )
+                        return False
                     self.diagnostic(
                         prefix + "line", "moved", "quote at line {}".format(n)
                     )
@@ -364,7 +372,8 @@ class Validator:
 
     def evidence(self, item):
         evidence = item.get("evidence")
-        if isinstance(evidence, str):
+        allow_legacy = not self.exact_anchors
+        if allow_legacy and isinstance(evidence, str):
             evidence = [evidence]
         if not isinstance(evidence, list) or not evidence:
             self.diagnostic(
@@ -378,13 +387,18 @@ class Validator:
         for i, entry in enumerate(evidence):
             prefix = "evidence[{}].".format(i)
             match = (
-                re.fullmatch(r"(.+):(\d+)", entry) if isinstance(entry, str) else None
+                re.fullmatch(r"(.+):(\d+)", entry)
+                if allow_legacy and isinstance(entry, str)
+                else None
             )
             if match:
                 entry = {"path": match[1], "line": int(match[2]), "quote": ""}
             if not isinstance(entry, dict):
                 self.diagnostic(
-                    prefix[:-1], "type", "expected an evidence object or path:line"
+                    prefix[:-1],
+                    "type",
+                    "expected an evidence object"
+                    + (" or path:line" if allow_legacy else " with a quote"),
                 )
                 resolved = False
                 continue
@@ -806,7 +820,7 @@ def check_verdict(validator, item, path, returned, assigned, seen, triggers):
 
 
 def check_verdicts(bundle):
-    validator = Validator(bundle)
+    validator = Validator(bundle, exact_anchors=True)
     plan = json.loads((bundle / "verifier-plan.json").read_text())
     manifest, groups, candidates = plan_inputs(bundle, validator.sources.manifest)
     if type(plan.get("sweep")) is not bool or plan != make_plan(

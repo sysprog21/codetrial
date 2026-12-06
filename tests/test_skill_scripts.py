@@ -11,12 +11,14 @@ import contextlib
 import fnmatch
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import pathlib
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -2330,6 +2332,11 @@ class ScanChunksTests(unittest.TestCase):
             self.assertEqual(done.returncode, 0, done.stderr)
             return json.loads(done.stdout)
 
+    @staticmethod
+    def starts(report):
+        """The first line of each item in the report's first file."""
+        return [item["start"] for item in report["files"][0]["items"]]
+
     def test_template_literal_lines_are_not_items(self):
         js = (
             "const STUBS = {\n"
@@ -2375,6 +2382,12 @@ class ScanChunksTests(unittest.TestCase):
             "  return /`/.test(text);\n"
             "}\n"
             "const RATIO = n / 2 + `/` + (m) / 3;\n"
+            "if (enabled && check(text)) /`/.test(text);\n"
+            "object.if(text) / 2 / 3;\n"
+            "class Private {\n"
+            "  #if() { return 10; }\n"
+            "  ratio() { return this.#if() / `text / symbol`.length; }\n"
+            "}\n"
             "function after() {}\n"
         )
         report = self.scan({"web/page.js": js}, "web")
@@ -2388,9 +2401,30 @@ class ScanChunksTests(unittest.TestCase):
                 "const LABEL",
                 "function test",
                 "const RATIO",
+                "class Private",
                 "function after",
             ],
         )
+
+    def test_what_a_control_header_slash_follows_decides_a_regex(self):
+        # Each line hides the item after it in a template when a / that
+        # divides is taken for a regex, or the reverse.
+        for line in (
+            # A property or private name called if is no control header.
+            "object.if(t) / `x / y`.length;",
+            # for await keeps the for header, so a regex follows it.
+            "for await (const x of xs) /`/.test(x);",
+            # A string, a template or a regex after a header ends it, so
+            # the / after them divides.
+            'if (x) "a" / `b / c`.length;',
+            "if (x) `a` / `b / c`.length;",
+            "if (x) /a/ / `b / c`.length;",
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(
+                    self.names("web/a.js", line + "\nfunction after() {}\n"),
+                    ["function after"],
+                )
 
     def test_destructured_and_anonymous_default_declarations_are_items(self):
         js = (
@@ -2428,6 +2462,9 @@ class ScanChunksTests(unittest.TestCase):
             'const BYTES: &[u8] = br"\n'
             "struct InBytes;\n"
             '";\n'
+            'const C_TEXT: &std::ffi::CStr = cr#"An interior quote: "\n'
+            "fn inside_c_text() {}\n"
+            '"#;\n'
             "/* a block\n"
             "fn in_a_comment() {}\n"
             "/* nested */\n"
@@ -2448,6 +2485,7 @@ class ScanChunksTests(unittest.TestCase):
                 "const HELP",
                 "const RAW",
                 "const BYTES",
+                "const C_TEXT",
                 "const QUOTE",
                 "fn real",
                 "fn after",
@@ -2483,6 +2521,55 @@ class ScanChunksTests(unittest.TestCase):
         self.assertEqual([i["name"] for i in items], ["fn first", "fn sign_in"])
         self.assertEqual(items[1]["start"], 3)
         self.assertEqual(items[0]["end"], 1)
+
+    def test_a_bracket_in_a_multi_line_attribute_string_is_not_counted(self):
+        rust = (
+            "fn first() {}\n"
+            "\n"
+            "#[expect(\n"
+            "    clippy::indexing_slicing,\n"
+            '    reason = "a[0] is checked ["\n'
+            ")]\n"
+            "fn second() {}\n"
+        )
+        report = self.scan({"src/a.rs": rust}, "src")
+        items = report["files"][0]["items"]
+        self.assertEqual([i["name"] for i in items], ["fn first", "fn second"])
+        self.assertEqual(items[1]["start"], 3)
+
+    def test_a_line_comment_right_above_an_item_stays_with_it(self):
+        for path, item in (
+            ("src/a.rs", "fn second() {}"),
+            ("web/a.js", "function second() {}"),
+        ):
+            text = (
+                ("fn first() {}\n" if path.endswith(".rs") else "function first() {}\n")
+                + "\n// Why the second one exists.\n"
+                + item
+                + "\n"
+            )
+            with self.subTest(path=path):
+                report = self.scan({path: text}, path.split("/")[0])
+                items = report["files"][0]["items"]
+                self.assertEqual(items[1]["start"], 3)
+                self.assertEqual(items[0]["end"], 1)
+
+    def test_a_chunk_break_keeps_literal_and_comment_lines_with_their_item(self):
+        for path, opening, closing, item in (
+            ("src/a.rs", 'const TEXT: &str = "', '*text";', "fn next() {}"),
+            ("web/a.js", "const TEXT = `", "*text`;", "function next() {}"),
+        ):
+            comment = "/** Why the next item exists.\nMore about it.\n*/\n"
+            for lead in ("", comment):
+                with self.subTest(path=path, lead=lead):
+                    text = opening + "\n" * 49 + closing + "\n" + lead + item + "\n"
+                    report = self.scan({path: text}, "--lines", "50", path)
+                    file = report["files"][0]
+                    self.assertEqual(self.starts(report), [1, 51])
+                    self.assertEqual(
+                        [chunk["end"] for chunk in file["chunks"]],
+                        [50, 51 + lead.count("\n")],
+                    )
 
     def test_python_docstring_lines_are_not_items(self):
         py = (
@@ -2696,6 +2783,28 @@ class ScanChunksTests(unittest.TestCase):
         report = self.scan({"scripts/a.py": py}, "scripts")
         self.assertEqual(report["files"][0]["items"][0]["start"], 4)
 
+    def test_a_multiline_decorator_string_can_close_on_the_decorator_last_line(self):
+        py = 'def first(): ...\n\n@route("""a\nb""")\ndef handler(): ...\n'
+        report = self.scan({"scripts/a.py": py}, "scripts")
+        self.assertEqual(self.starts(report), [1, 3])
+
+    def test_a_decorator_line_inside_a_literal_is_not_the_items_lead(self):
+        # The bracket closing above the item opens on a line that only looks
+        # like a decorator: it starts inside the string.
+        py = 'def first(): ...\n\nX = g("""\n@deco(""",\n)\ndef second(): ...\n'
+        report = self.scan({"scripts/a.py": py}, "scripts")
+        self.assertEqual(self.starts(report), [1, 6])
+
+    def test_a_literal_line_that_looks_like_a_comment_is_not_a_lead(self):
+        rs = 'const TEXT: &str = "\n// text";\nfn next() {}\n'
+        report = self.scan({"src/a.rs": rs}, "src")
+        self.assertEqual(self.starts(report), [1, 3])
+
+    def test_a_leading_star_outside_a_comment_is_not_a_lead(self):
+        js = "const x = a\n* b;\nfunction next() {}\n"
+        report = self.scan({"web/a.js": js}, "web")
+        self.assertEqual(self.starts(report), [1, 3])
+
     def test_a_heredoc_delimiter_is_its_whole_word(self):
         sh = (
             "first() {\n  cat <<END: >&2\ninside() {\nEND:\n}\n"
@@ -2710,6 +2819,92 @@ class ScanChunksTests(unittest.TestCase):
     def test_an_env_option_before_the_shell_names_a_shell_script(self):
         sh = "#!/usr/bin/env -S bash -eu\nrun() {\n  :\n}\n"
         self.assertEqual(self.names("scripts/hook", sh), ["function run"])
+
+    def test_a_path_holding_a_newline_is_read(self):
+        sh = "#!/bin/sh\nrun() {\n  :\n}\n"
+        self.assertEqual(self.names("scripts/odd\nname", sh), ["function run"])
+
+    def test_a_path_ending_in_a_carriage_return_reads_its_own_blob(self):
+        # The batch would strip the CR and read scripts/hook instead.
+        report = self.scan(
+            {
+                "scripts/hook": "#!/bin/sh\nplain() {\n  :\n}\n",
+                "scripts/hook\r": "#!/bin/sh\nreal() {\n  :\n}\n",
+            },
+            "scripts",
+        )
+        names = {f["path"]: [i["name"] for i in f["items"]] for f in report["files"]}
+        self.assertEqual(
+            names,
+            {"scripts/hook": ["function plain"], "scripts/hook\r": ["function real"]},
+        )
+
+    def read_blob(self, path, fake=None):
+        """The finished process that reads `path` at HEAD through Blobs, in a
+        repository holding scripts/hook, with `fake` as the shell body git
+        cat-file --batch runs instead of git when given."""
+        with tempfile.TemporaryDirectory() as scratch:
+            repo = Path(scratch, "repo")
+            repo.mkdir()
+            Path(repo, "hook").write_text("#!/bin/sh\n")
+            for command in (
+                ["init", "-q", "-b", "main"],
+                ["add", "."],
+                ["commit", "-qm", "Start"],
+            ):
+                support.git(repo, *command)
+            env = dict(os.environ)
+            if fake is not None:
+                bin_dir = Path(scratch, "bin")
+                bin_dir.mkdir()
+                wrapper = bin_dir / "git"
+                wrapper.write_text(
+                    "#!/bin/sh\n"
+                    'if [ "$1 $2" = "cat-file --batch" ]; then\n'
+                    "  read -r name\n"
+                    + fake
+                    + '\nfi\nexec {} "$@"\n'.format(shutil.which("git"))
+                )
+                wrapper.chmod(0o700)
+                env["PATH"] = "{}:{}".format(bin_dir, env["PATH"])
+            code = (
+                "import importlib.util, sys\n"
+                "spec = importlib.util.spec_from_file_location('m', sys.argv[1])\n"
+                "m = importlib.util.module_from_spec(spec)\n"
+                "spec.loader.exec_module(m)\n"
+                "with m.Blobs() as blobs:\n"
+                "    print(blobs.lines('HEAD', sys.argv[2]))\n"
+            )
+            return subprocess.run(
+                [sys.executable, "-c", code]
+                + [str(SKILLS / "codetrial-review" / "scan-chunks.py"), path],
+                cwd=str(repo),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+
+    def test_a_missing_blob_named_like_a_header_is_reported(self):
+        # The reply "HEAD:x blob missing" has three fields, the second blob.
+        done = self.read_blob("x blob")
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertIn("scan-chunks: not a blob: HEAD:x blob", done.stderr)
+        self.assertNotIn("Traceback", done.stderr)
+
+    def test_a_short_or_failed_batch_reply_is_an_error(self):
+        self.assertEqual(self.read_blob("hook").stdout, "['#!/bin/sh']\n")
+        oid = "0" * 40
+        for name, fake in (
+            ("short", "printf '{} blob 100\\nshort'; exit 0".format(oid)),
+            ("no delimiter", "printf '{} blob 5\\nshortX'; exit 0".format(oid)),
+            ("failed", "printf '{} blob 5\\nshort\\n'; exit 3".format(oid)),
+        ):
+            with self.subTest(name):
+                done = self.read_blob("hook", fake)
+                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                self.assertIn("scan-chunks: ", done.stderr)
+                self.assertNotIn("Traceback", done.stderr)
 
     def test_a_dotfile_with_a_shell_shebang_is_read(self):
         sh = "#!/bin/sh\nrun() {\n  :\n}\n"
@@ -2779,25 +2974,57 @@ class ScanChunksTests(unittest.TestCase):
 
 
 class TestWithoutFixTests(unittest.TestCase):
-    def without_fix(self, base, fix, env=None, *options):
-        """The report for a repository committed at `base`, then at `fix`."""
+    def module(self):
+        spec = importlib.util.spec_from_file_location(
+            "test_without_fix", REVIEW / "test-without-fix.py"
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def base_tree(self):
+        """A base with the gate's test runner and a lib.txt the fix changes
+        from old to new."""
+        return {
+            "scripts/run-python-tests.py": (
+                ROOT / "scripts/run-python-tests.py"
+            ).read_text(),
+            "lib.txt": "old",
+        }
+
+    def outcomes(self, report):
+        """Each result of `report` as its outcome and how it ran at the head."""
+        return [(r["outcome"], r.get("at_head")) for r in report["results"]]
+
+    def without_fix(
+        self, base, fix, env=None, *options, status=0, subdir=".", driver=None
+    ):
+        """The report for a repository committed at `base`, then at `fix`,
+        run from `subdir` of it, or the finished process when it should exit
+        with `status`. A `driver` is Python code that runs the script, named
+        with its arguments after it."""
         with tempfile.TemporaryDirectory() as repo:
 
             def git(*args):
                 return support.git(repo, *args)
 
+            # A path given None is deleted; a directory that turns into a
+            # file is removed first.
             git("init", "-q", "-b", "main")
             commits = []
             for files in (base, fix):
                 for path, text in files.items():
-                    Path(repo, path).parent.mkdir(parents=True, exist_ok=True)
-                    Path(repo, path).write_text(text)
-                git("add", ".")
-                git("commit", "-qm", "commit")
-                commits.append(git("rev-parse", "HEAD"))
+                    target = Path(repo, path)
+                    if text is None:
+                        target.unlink()
+                    elif target.is_dir():
+                        target.rmdir()
+                written = {p: t for p, t in files.items() if t is not None}
+                commits.append(support.commit_files(repo, written))
             result = subprocess.run(
                 [
                     sys.executable,
+                    *(["-c", driver] if driver else []),
                     str(REVIEW / "test-without-fix.py"),
                     "--base",
                     commits[0],
@@ -2805,13 +3032,241 @@ class TestWithoutFixTests(unittest.TestCase):
                     commits[1],
                     *options,
                 ],
-                cwd=repo,
+                cwd=str(Path(repo, subdir)),
                 capture_output=True,
                 text=True,
                 env=dict(env or os.environ, PYTHONDONTWRITEBYTECODE="1"),
             )
-            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.returncode, status, result.stderr)
+            # The scratch worktree is gone whatever the tests left in it.
+            self.assertEqual(git("worktree", "list").count("\n"), 0)
+            if status:
+                return result
             return json.loads(result.stdout)
+
+    def left_behind(self, body):
+        """The report when the test the change adds runs `body`, lines of
+        Python that can make a directory read-only so that what is under it
+        outlives the tree's cleanup, then checks the fix is in."""
+        test = (
+            "import os\nimport unittest\nfrom pathlib import Path\n\n\n"
+            "class T(unittest.TestCase):\n"
+            "    def test(self):\n"
+            + "".join("        " + line + "\n" for line in body)
+            + "        self.assertEqual(Path('lib.txt').read_text(), 'new')\n"
+        )
+        return self.without_fix(
+            self.base_tree(), {"lib.txt": "new", "tests/test_left.py": test}
+        )
+
+    def test_a_tree_the_tests_left_read_only_still_reports(self):
+        # A test that leaves a read-only directory with a file in it makes
+        # git worktree remove fail. The report still prints, and the head
+        # phase still runs.
+        report = self.left_behind(
+            [
+                "os.mkdir('ro')",
+                "Path('ro/file').write_text('x')",
+                "os.chmod('ro', 0o500)",
+            ]
+        )
+        self.assertEqual(self.outcomes(report), [("fails-without-fix", "passes")])
+
+    def test_a_tree_path_left_occupied_still_reports(self):
+        # The unfixed tree cannot be removed, as when a child that started a
+        # session of its own escapes the group kill and keeps writing there.
+        # The head phase checks out at a path of its own.
+        report = self.left_behind(
+            [
+                "if Path('lib.txt').read_text() == 'old':",
+                "    os.chmod(Path.cwd().parent, 0o500)",
+            ]
+        )
+        self.assertEqual(self.outcomes(report), [("fails-without-fix", "passes")])
+
+    def test_a_head_phase_that_cannot_start_still_reports(self):
+        # Nothing more can be made in the scratch directory (the parent of
+        # the phase's TMPDIR's parent), so the head checkout fails; the base
+        # results still print, and the entry says its head run is an error
+        # rather than a verdict.
+        report = self.left_behind(
+            [
+                "if Path('lib.txt').read_text() == 'old':",
+                "    os.chmod(Path(os.environ['TMPDIR']).parents[1], 0o500)",
+            ]
+        )
+        self.assertEqual(self.outcomes(report), [("fails-without-fix", "error")])
+
+    def test_a_tree_replaced_by_a_link_leaves_its_target_alone(self):
+        # A test can delete its own tree and put a link to a directory
+        # outside the scratch one in its place. The cleanup removes the link
+        # and stops there: the target keeps its read-only mode and its file,
+        # and the report still prints.
+        with tempfile.TemporaryDirectory() as temp:
+            outside = Path(temp, "outside")
+            outside.mkdir()
+            (outside / "kept").write_text("x")
+            outside.chmod(0o500)
+            test = (
+                "import shutil\nimport unittest\nfrom pathlib import Path\n\n\n"
+                "class T(unittest.TestCase):\n"
+                "    def test(self):\n"
+                "        root = Path(__file__).resolve().parents[1]\n"
+                "        text = (root / 'lib.txt').read_text()\n"
+                "        if text == 'old':\n"
+                "            shutil.rmtree(str(root))\n"
+                "            root.symlink_to({!r})\n"
+                "        self.assertEqual(text, 'new')\n"
+            ).format(str(outside))
+            try:
+                report = self.without_fix(
+                    self.base_tree(), {"lib.txt": "new", "tests/test_link.py": test}
+                )
+                self.assertEqual(stat.S_IMODE(outside.stat().st_mode), 0o500)
+                self.assertEqual(sorted(p.name for p in outside.iterdir()), ["kept"])
+            finally:
+                outside.chmod(0o700)
+        self.assertEqual(self.outcomes(report), [("fails-without-fix", "passes")])
+
+    def test_a_scratch_directory_that_cannot_be_removed_still_reports(self):
+        # Removing the scratch directory fails at its last step; the report
+        # is printed all the same and the run exits 0. A child process, so
+        # the patched os.rmdir reaches no other test.
+        driver = (
+            "import errno, os, runpy, sys\n"
+            "rmdir = os.rmdir\n"
+            "def refuse(path, *args, **kwargs):\n"
+            "    if os.path.basename(os.fsdecode(path)).startswith('without-fix-'):\n"
+            "        raise OSError(errno.ENOTEMPTY, 'Directory not empty', path)\n"
+            "    return rmdir(path, *args, **kwargs)\n"
+            "os.rmdir = refuse\n"
+            "sys.argv = sys.argv[1:]\n"
+            "runpy.run_path(sys.argv[0], run_name='__main__')\n"
+        )
+        test = (
+            "import unittest\n\n\n"
+            "class T(unittest.TestCase):\n"
+            "    def test(self):\n"
+            "        pass\n"
+        )
+        # The scratch directory goes under `temp`, which this test removes.
+        with tempfile.TemporaryDirectory() as temp:
+            report = self.without_fix(
+                self.base_tree(),
+                {"lib.txt": "new", "tests/test_x.py": test},
+                dict(os.environ, TMPDIR=temp),
+                driver=driver,
+            )
+        self.assertEqual(
+            [r["outcome"] for r in report["results"]], ["passes-without-fix"]
+        )
+
+    def test_python_probes_use_the_gates_explicit_interpreter(self):
+        with tempfile.TemporaryDirectory() as directory:
+            python = Path(directory, "gate-python")
+            python.symlink_to(sys.executable)
+            report = self.without_fix(
+                {
+                    "scripts/run-python-tests.py": (
+                        ROOT / "scripts/run-python-tests.py"
+                    ).read_text(),
+                    "lib.py": "value = 1\n",
+                },
+                {
+                    "lib.py": "value = 2\n",
+                    "tests/test_probe.py": (
+                        "import unittest\n"
+                        "class Probe(unittest.TestCase):\n"
+                        "    def test_python(self):\n"
+                        "        self.assertEqual(1, 1)\n"
+                    ),
+                },
+                dict(os.environ, PYTHON=str(python)),
+            )
+            self.assertEqual(report["results"][0]["command"][0], str(python))
+            self.assertEqual(report["results"][0]["outcome"], "passes-without-fix")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is needed to run the probe")
+    def test_probe_restores_file_directory_transitions_in_both_directions(self):
+        report = self.without_fix(
+            {"flat": "old", "nested/item": "old"},
+            {
+                "flat": None,
+                "flat/item": "new",
+                "nested/item": None,
+                "nested": "new",
+                "tests/layout.test.mjs": (
+                    "import { readFileSync } from 'node:fs';\n"
+                    "import assert from 'node:assert/strict';\n"
+                    "import { test } from 'node:test';\n"
+                    "test('head layout', () => {\n"
+                    "  assert.equal(readFileSync('flat/item', 'utf8'), 'new');\n"
+                    "  assert.equal(readFileSync('nested', 'utf8'), 'new');\n"
+                    "});\n"
+                ),
+            },
+        )
+        self.assertEqual(report["results"][0]["outcome"], "fails-without-fix")
+        self.assertEqual(report["results"][0]["at_head"], "passes")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is needed to run the probe")
+    def test_head_run_cannot_read_generated_state_from_the_unfixed_run(self):
+        cached = (
+            "import assert from 'node:assert/strict';\n"
+            "import { existsSync, mkdirSync, writeFileSync } from 'node:fs';\n"
+            "import { join } from 'node:path';\n"
+            "import { test } from 'node:test';\n"
+            "test('needs an existing cache', () => {\n"
+            "  const dir = DIRECTORY;\n"
+            "  const file = join(dir, 'generated.cache');\n"
+            "  const existed = existsSync(file);\n"
+            "  mkdirSync(dir, { recursive: true });\n"
+            "  writeFileSync(file, 'cached');\n"
+            "  assert.ok(existed);\n"
+            "});\n"
+        )
+        tests = {
+            f"tests/{name}.test.mjs": cached.replace("DIRECTORY", directory)
+            for name, directory in {
+                "tree": "'.'",
+                "home": "process.env.XDG_CACHE_HOME",
+                "target": "process.env.CARGO_TARGET_DIR",
+                "temp": "process.env.TMPDIR",
+            }.items()
+        }
+        with tempfile.TemporaryDirectory() as temp:
+            report = self.without_fix(
+                {".gitignore": "generated.cache\n", "lib.mjs": "export const n = 1;\n"},
+                {**tests, "lib.mjs": "export const n = 2;\n"},
+                dict(os.environ, TMPDIR=temp),
+            )
+        self.assertEqual(
+            {result["entry"]: result["outcome"] for result in report["results"]},
+            dict.fromkeys(tests, "fails-at-head"),
+        )
+
+    @unittest.skipUnless(shutil.which("node"), "Node is needed to run the probe")
+    def test_node_file_wrappers_are_not_tests(self):
+        report = self.without_fix(
+            {"lib.mjs": "export const value = 1;\n"},
+            {
+                "lib.mjs": "export const value = 2;\n",
+                "tests/empty.test.mjs": "export const helper = 1;\n",
+                "tests/load.test.mjs": "throw new TypeError('cannot load');\n",
+                "tests/named.test.mjs": (
+                    "import { test } from 'node:test';\n"
+                    "test('tests/named.test.mjs', () => {});\n"
+                ),
+            },
+        )
+        self.assertEqual(
+            {result["entry"]: result["outcome"] for result in report["results"]},
+            {
+                "tests/empty.test.mjs": "no-tests-ran",
+                "tests/load.test.mjs": "cannot-isolate",
+                "tests/named.test.mjs": "passes-without-fix",
+            },
+        )
 
     def test_outcomes_name_their_cause_and_credit_only_a_passing_head(self):
         # The runner loads a file by path, so a test finds lib.py at the root.
@@ -2849,10 +3304,13 @@ class TestWithoutFixTests(unittest.TestCase):
                 imports="import multiprocessing",
                 check="self.assertIsNotNone(multiprocessing.parent_process())",
             ),
+            # Only allowlisted names arrive, and a golden-update switch is not
+            # one of them.
             "tests/test_env.py": unit.format(
                 imports="import os",
-                check="self.assertEqual(sorted(n for n in os.environ if n.startswith("
-                "('MY_', 'DB_', 'LIVEKIT_', 'GH_', 'GITHUB_', 'GOOGLE_'))), ['MY_PLAIN'])",
+                check="self.assertEqual([sorted(n for n in os.environ if n.startswith("
+                "('MY_', 'DB_', 'LIVEKIT_', 'GH_', 'GITHUB_', 'GOOGLE_', 'UPDATE_'))), "
+                "os.environ.get('TZ')], [[], 'UTC'])",
             ),
             # A scratch HOME and CARGO_HOME, with rustup still at the real one.
             "tests/test_home.py": unit.format(
@@ -2867,7 +3325,9 @@ class TestWithoutFixTests(unittest.TestCase):
         env = dict(
             os.environ,
             MY_API_KEY="k",
-            MY_PLAIN="kept",
+            MY_PLAIN="plain",
+            TZ="UTC",
+            UPDATE_PROMPT_GOLDEN="1",
             MY_SERVICE_JSON="{}",
             MY_ACCOUNT="a",
             MY_AUTH_HEADER="Bearer x",
@@ -2899,6 +3359,16 @@ class TestWithoutFixTests(unittest.TestCase):
             },
         )
         self.assertEqual(results["tests/test_catches.py"]["at_head"], "passes")
+        # The names left out are reported, sorted, and none of their values.
+        dropped = report["env_dropped"]
+        self.assertEqual(dropped, sorted(dropped))
+        for name in ("MY_API_KEY", "MY_PLAIN", "MY_PEM", "UPDATE_PROMPT_GOLDEN"):
+            self.assertIn(name, dropped)
+        for name in ("PATH", "TZ", "HOME"):
+            self.assertNotIn(name, dropped)
+        text = json.dumps(dropped)
+        for value in ("plain", "Bearer x", "PRIVATE KEY", "wss://x", "/c.json"):
+            self.assertNotIn(value, text)
         self.assertIn("--processes", results["tests/test_isolated.py"]["command"])
         self.assertNotIn("--processes", results["tests/test_catches.py"]["command"])
 
@@ -2942,19 +3412,22 @@ class TestWithoutFixTests(unittest.TestCase):
 
     @unittest.skipUnless(Path("/proc/self/stat").is_file(), "needs /proc")
     def test_a_timeout_kills_every_process_the_runner_started(self):
+        # The pid file is named in the test's source: no variable outside the
+        # allowlist reaches it.
         hangs = (
-            "import os\nimport subprocess\nimport sys\nimport time\n"
+            "import subprocess\nimport sys\nimport time\n"
             "import unittest\n\n\nclass T(unittest.TestCase):\n"
             "    def test(self):\n"
             "        child = subprocess.Popen(\n"
             "            [sys.executable, '-c', 'import time; time.sleep(120)']\n"
             "        )\n"
-            "        with open(os.environ['WITHOUT_FIX_PIDS'], 'w') as out:\n"
+            "        with open({pids!r}, 'w') as out:\n"
             "            out.write(str(child.pid))\n"
             "        time.sleep(120)\n"
         )
         with tempfile.TemporaryDirectory() as scratch:
             pids = Path(scratch, "pids")
+            hangs = hangs.format(pids=str(pids))
             report = self.without_fix(
                 {
                     "lib.py": "X = 1\n",
@@ -2963,7 +3436,7 @@ class TestWithoutFixTests(unittest.TestCase):
                     ).read_text(),
                 },
                 {"lib.py": "X = 2\n", "tests/test_hangs.py": hangs},
-                dict(os.environ, WITHOUT_FIX_PIDS=str(pids)),
+                None,
                 "--timeout",
                 "5",
             )
@@ -3009,11 +3482,7 @@ class TestWithoutFixTests(unittest.TestCase):
         )
 
     def test_a_module_under_a_test_directory_runs_its_cargo_target(self):
-        spec = importlib.util.spec_from_file_location(
-            "test_without_fix", REVIEW / "test-without-fix.py"
-        )
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        module = self.module()
         with tempfile.TemporaryDirectory() as root:
             # tests/unit/ holds unit test bodies a src/ module pulls in with
             # #[path]; it has no main.rs and is no test target of its own.
@@ -3111,11 +3580,7 @@ class TestWithoutFixTests(unittest.TestCase):
         # What cargo prints for a body that calls what the fix adds: it does
         # not compile without the fix. Canned, so the gate builds no crate
         # for it; the round trip above is the real cargo run.
-        spec = importlib.util.spec_from_file_location(
-            "test_without_fix", REVIEW / "test-without-fix.py"
-        )
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        module = self.module()
         output = (
             "   Compiling clock v0.1.0 (/tmp/clock)\n"
             "error[E0425]: cannot find function `tick_at` in this scope\n"
@@ -3138,11 +3603,7 @@ class TestWithoutFixTests(unittest.TestCase):
     def test_a_timeout_returns_when_a_child_escapes_the_group(self):
         # A child in a session of its own is out of reach of the group kill,
         # and it inherits the runner's output.
-        spec = importlib.util.spec_from_file_location(
-            "test_without_fix", REVIEW / "test-without-fix.py"
-        )
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        module = self.module()
         with tempfile.TemporaryDirectory() as tree:
             pid = Path(tree, "pid")
             script = (
@@ -3168,17 +3629,17 @@ class TestWithoutFixTests(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 10)
 
     def test_cargo_home_reuses_the_caches_without_the_credentials(self):
-        spec = importlib.util.spec_from_file_location(
-            "test_without_fix", REVIEW / "test-without-fix.py"
-        )
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        module = self.module()
         with tempfile.TemporaryDirectory() as scratch:
             real = Path(scratch, "real-cargo")
             (real / "registry" / "cache").mkdir(parents=True)
             (real / "git" / "db").mkdir(parents=True)
             (real / "bin").mkdir()
-            (real / ".package-cache").write_text("")
+            # Sourced by shell startup files, or tracking installs: not a build's.
+            for name in ("env", "env.fish", ".crates.toml", ".crates2.json"):
+                (real / name).write_text("")
+            for name in (".package-cache", ".package-cache-mutate", ".global-cache"):
+                (real / name).write_text("")
             (real / "credentials.toml").write_text('[registry]\ntoken = "t"\n')
             (real / "credentials").write_text('[registry]\ntoken = "t"\n')
             (real / "config.toml").write_text(
@@ -3194,18 +3655,95 @@ class TestWithoutFixTests(unittest.TestCase):
             self.assertIn(home, cargo.parents)
             self.assertEqual(
                 sorted(p.name for p in cargo.iterdir()),
-                [".package-cache", "bin", "config", "git", "registry"],
+                [
+                    ".global-cache",
+                    ".package-cache",
+                    ".package-cache-mutate",
+                    "config",
+                    "git",
+                    "registry",
+                ],
             )
             self.assertEqual((cargo / "registry").resolve(), real / "registry")
+            # A copy: a test that rewrites it leaves the real one alone.
+            self.assertFalse((cargo / "config").is_symlink())
             self.assertEqual((cargo / "config").read_text(), "[net]\noffline = true\n")
+
+    def test_cargo_home_copies_the_config_files_an_include_names(self):
+        # Cargo aborts when a file its config includes is missing.
+        module = self.module()
+        with tempfile.TemporaryDirectory() as scratch:
+            real = Path(scratch, "real-cargo")
+            real.mkdir()
+            (real / "config.toml").write_text('include = ["offline.toml"]\n')
+            (real / "offline.toml").write_text("[net]\noffline = true\n")
+            (real / "secret.toml").write_text('[registry]\ntoken = "t"\n')
+            (real / "credentials.toml").write_text("[registry]\n")
+            (real / ".crates.toml").write_text("")
+            (real / "notes.txt").write_text("")
+            (real / "dir.toml").mkdir()
+            os.mkfifo(str(real / "pipe.toml"))
+            (real / "zero.toml").symlink_to("/dev/zero")
+            home = Path(scratch, "home")
+            home.mkdir()
+            cargo = module.cargo_home(real, home)
+            self.assertEqual(
+                sorted(p.name for p in cargo.iterdir()),
+                ["config.toml", "offline.toml"],
+            )
+            self.assertEqual(
+                (cargo / "offline.toml").read_text(), "[net]\noffline = true\n"
+            )
+
+    def kept_by_cargo_home(self, files):
+        """The names cargo_home copies from a real CARGO_HOME holding `files`
+        (name to text)."""
+        module = self.module()
+        with tempfile.TemporaryDirectory() as scratch:
+            real = Path(scratch, "real-cargo")
+            real.mkdir()
+            for name, text in files.items():
+                (real / name).write_text(text)
+            home = Path(scratch, "home")
+            home.mkdir()
+            return sorted(p.name for p in module.cargo_home(real, home).iterdir())
+
+    def test_cargo_home_drops_a_config_with_credentials_in_a_url(self):
+        kept = self.kept_by_cargo_home(
+            {
+                "config.toml": '[http]\nproxy = "http://me:pw@proxy:3128"\n',
+                "mirror.toml": (
+                    '[source.m]\nregistry = "sparse+https://me@mirror/index/"\n'
+                ),
+                "plain.toml": '[http]\nproxy = "http://proxy:3128/a@b"\n',
+            }
+        )
+        self.assertEqual(kept, ["plain.toml"])
+
+    def test_cargo_home_drops_a_proxy_with_credentials_however_written(self):
+        # Cargo reads an [http] proxy without a scheme as host:port, with a
+        # user and password before an @ like a URL's. TOML reads a quoted
+        # key, or a dotted one with spaces, as the bare proxy key, so each
+        # spelling carries the same user.
+        kept = self.kept_by_cargo_home(
+            {
+                "no-scheme.toml": '[http]\nproxy = "me:pw@proxy:3128"\n',
+                "bare-dotted.toml": "http.proxy = 'me@proxy:3128'\n",
+                "double.toml": '[http]\n"proxy" = "me:pw@proxy:3128"\n',
+                "single.toml": "[http]\n'proxy' = 'me:pw@proxy:3128'\n",
+                "dotted.toml": 'http."proxy" = "me:pw@proxy:3128"\n',
+                "both.toml": '"http" . \'proxy\'="me@proxy:3128"\n',
+                "inline.toml": 'http = { proxy = "me@proxy:3128" }\n',
+                "multiline.toml": '[http]\nproxy = """me:pw@proxy:3128"""\n',
+                "plain.toml": '[http]\nproxy = "proxy:3128"\n',
+                "path.toml": '[http]\n"proxy" = "proxy:3128/a@b"\n',
+            }
+        )
+        self.assertEqual(kept, ["path.toml", "plain.toml"])
 
     def test_git_config_overrides_do_not_reach_the_tests(self):
         # Each of these leads git back to the developer's config or helpers.
-        spec = importlib.util.spec_from_file_location(
-            "test_without_fix", REVIEW / "test-without-fix.py"
-        )
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        module = self.module()
         overrides = {
             "GIT_CONFIG_GLOBAL": "/real/.gitconfig",
             "GIT_CONFIG_SYSTEM": "/real/system",
@@ -3231,16 +3769,14 @@ class TestWithoutFixTests(unittest.TestCase):
             left = sorted(set(overrides) & set(env) - {"GIT_CONFIG_NOSYSTEM"})
             self.assertEqual(left, [])
             self.assertEqual(env["GIT_CONFIG_NOSYSTEM"], "1")
-            self.assertEqual(env["GIT_EDITOR"], "true")
+            # No GIT_* name is on the allowlist, harmless ones included.
+            self.assertNotIn("GIT_EDITOR", env)
+            self.assertEqual(env["PATH"], "/bin")
 
     def test_a_relative_cargo_home_links_to_the_real_caches(self):
         # The tests run in another directory, so a relative CARGO_HOME is
         # resolved against the caller's.
-        spec = importlib.util.spec_from_file_location(
-            "test_without_fix", REVIEW / "test-without-fix.py"
-        )
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        module = self.module()
         with tempfile.TemporaryDirectory() as scratch:
             real = Path(scratch, "real-cargo")
             (real / "registry").mkdir(parents=True)
@@ -3269,11 +3805,7 @@ class TestWithoutFixTests(unittest.TestCase):
 
     def test_xdg_directories_follow_the_scratch_home(self):
         # gh and git read their config through XDG_CONFIG_HOME when it is set.
-        spec = importlib.util.spec_from_file_location(
-            "test_without_fix", REVIEW / "test-without-fix.py"
-        )
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        module = self.module()
         with tempfile.TemporaryDirectory() as scratch:
             home = Path(scratch, "home")
             home.mkdir()
@@ -3286,11 +3818,7 @@ class TestWithoutFixTests(unittest.TestCase):
 
     def test_a_runner_the_run_removed_cannot_isolate(self):
         # The change adds the Python runner, so without the fix it is gone.
-        spec = importlib.util.spec_from_file_location(
-            "test_without_fix", REVIEW / "test-without-fix.py"
-        )
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        module = self.module()
         with tempfile.TemporaryDirectory() as tree:
             command = [sys.executable, str(Path(tree, "scripts/run-python-tests.py"))]
             gone = {"scripts/run-python-tests.py"}
@@ -3302,11 +3830,7 @@ class TestWithoutFixTests(unittest.TestCase):
     def test_an_unexpected_success_beside_missing_api_is_a_failure(self):
         # What scripts/run-python-tests.py prints when one test needs a file
         # the run put back and another, marked expectedFailure, passes.
-        spec = importlib.util.spec_from_file_location(
-            "test_without_fix", REVIEW / "test-without-fix.py"
-        )
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        module = self.module()
         output = (
             "\n" + "=" * 70 + "\nFAIL: tests.test_a.T.test_new\n" + "-" * 70 + "\n"
             "Traceback (most recent call last):\n"
@@ -3326,6 +3850,411 @@ class TestWithoutFixTests(unittest.TestCase):
                 command, tree, 30, dict(os.environ), gone=["extra.py"]
             )
         self.assertEqual(outcome, "fails-without-fix")
+
+    def test_a_package_module_the_run_removed_cannot_isolate(self):
+        # Python names a module in a package by its dotted path, not its file.
+        module = self.module()
+        output = (
+            "\n" + "=" * 70 + "\nERROR: tests.test_a.T.test_new\n" + "-" * 70 + "\n"
+            "Traceback (most recent call last):\n"
+            "ModuleNotFoundError: No module named 'pkg.foo'\n"
+            "Ran 1 test in 0.010s across 1 jobs\n"
+            "FAILED (errors=1)\n"
+        )
+        command = [
+            sys.executable,
+            "-c",
+            "import sys; sys.stderr.write(sys.argv[1]); sys.exit(1)",
+            output,
+        ]
+        for gone in (["pkg/foo.py"], ["pkg/foo/__init__.py"]):
+            with tempfile.TemporaryDirectory() as tree:
+                outcome, _ = module.run(command, tree, 30, dict(os.environ), gone=gone)
+            self.assertEqual(outcome, "cannot-isolate", gone)
+
+    def test_a_runtime_error_inside_a_restored_file_is_a_caught_defect(self):
+        # The unfixed lib.py raises the AttributeError the fix removes; its
+        # frame names lib.py, but the error names no missing API.
+        module = self.module()
+        output = (
+            "\n" + "=" * 70 + "\nERROR: tests.test_a.T.test_half\n" + "-" * 70 + "\n"
+            "Traceback (most recent call last):\n"
+            '  File "/tmp/tree/tests/test_a.py", line 9, in test_half\n'
+            "    lib.half(None)\n"
+            '  File "/tmp/tree/lib.py", line 2, in half\n'
+            "    return n.real / 2\n"
+            "AttributeError: 'NoneType' object has no attribute 'real'\n"
+            "Ran 1 test in 0.010s across 1 jobs\n"
+            "FAILED (errors=1)\n"
+        )
+        command = [
+            sys.executable,
+            "-c",
+            "import sys; sys.stderr.write(sys.argv[1]); sys.exit(1)",
+            output,
+        ]
+        with tempfile.TemporaryDirectory() as tree:
+            outcome, _ = module.run(
+                command, tree, 30, dict(os.environ), gone=["lib.py"]
+            )
+        self.assertEqual(outcome, "fails-without-fix")
+
+    def test_changed_sources_with_unit_tests_are_not_isolated(self):
+        # A name git would read as a glob is matched as itself.
+        names = ("src/[x].rs", "src/a.rs", "src/b.rs")
+        report = self.without_fix(
+            {name: "fn f() {}\n" for name in names},
+            {
+                "src/[x].rs": "#[test]\nfn t() {}\n",
+                "src/a.rs": "fn f() {}\n#[test]\nfn t() {}\n",
+                "src/b.rs": "fn g() {}\n",
+                "src/new.rs": "#[test]\nfn t() {}\n",
+                "src/x.rs": "fn f() {}\n",
+            },
+        )
+        self.assertEqual(
+            report["not_isolated"], ["src/[x].rs", "src/a.rs", "src/new.rs"]
+        )
+
+    def test_unit_tests_are_found_when_run_from_a_subdirectory(self):
+        # Changed paths are relative to the top, wherever the script starts.
+        report = self.without_fix(
+            {"src/a.rs": "fn f() {}\n", "docs/x": ""},
+            {"src/a.rs": "fn f() {}\n#[test]\nfn t() {}\n"},
+            subdir="docs",
+        )
+        self.assertEqual(report["not_isolated"], ["src/a.rs"])
+
+    def test_interpreter_probes_run_isolated_from_the_checkout(self):
+        # The task-tools probe imports cryptography: one planted in the
+        # directory it is started from must not load, and it gets no secret.
+        module = self.module()
+        with tempfile.TemporaryDirectory() as scratch:
+            checkout = Path(scratch, "checkout")
+            checkout.mkdir()
+            planted = Path(scratch, "planted")
+            (checkout / "cryptography.py").write_text(
+                "open({!r}, 'w').close()\n".format(str(planted))
+            )
+            seen = Path(scratch, "seen")
+            probe = Path(scratch, "tools", "bin", "python")
+            probe.parent.mkdir(parents=True)
+            probe.write_text(
+                "#!/bin/sh\n"
+                "{{ pwd; echo \"$@\"; env; }} > '{}'\n"
+                "exec '{}' \"$@\"\n".format(seen, sys.executable)
+            )
+            probe.chmod(0o700)
+            home = Path(scratch, "home")
+            home.mkdir()
+            env = module.test_env(
+                {
+                    "HOME": scratch,
+                    "PATH": os.environ["PATH"],
+                    "CODETRIAL_TASK_TOOLS": str(probe.parents[1]),
+                    "MY_API_KEY": "k",
+                },
+                home,
+            )
+            # Started from the checkout, as a reviewer would run it.
+            code = (
+                "import importlib.util, json, sys\n"
+                "from pathlib import Path\n"
+                "spec = importlib.util.spec_from_file_location('m', sys.argv[1])\n"
+                "m = importlib.util.module_from_spec(spec)\n"
+                "spec.loader.exec_module(m)\n"
+                "m.gate_python(Path('.'), json.loads(sys.argv[2]))\n"
+            )
+            subprocess.run(
+                [sys.executable, "-c", code, REVIEW / "test-without-fix.py"]
+                + [json.dumps(env)],
+                cwd=checkout,
+                check=True,
+            )
+            self.assertFalse(planted.exists())
+            where, args, *names = seen.read_text().splitlines()
+            self.assertNotEqual(Path(where).resolve(), checkout.resolve())
+            self.assertEqual(args.split()[0], "-I")
+            self.assertFalse(any(n.startswith("MY_API_KEY=") for n in names))
+
+    def test_compiled_in_reads_only_regular_sources_and_bounds_them(self):
+        # A tracked link to /dev/zero, or a huge source, must not exhaust
+        # memory; the run gets an address space too small for either. A FIFO
+        # must not block it.
+        with tempfile.TemporaryDirectory() as root:
+            src = Path(root, "src")
+            src.mkdir()
+            (src / "zero.rs").symlink_to("/dev/zero")
+            os.mkfifo(src / "pipe.rs")
+            with open(src / "huge.rs", "wb") as huge:
+                huge.truncate(3 << 30)
+            (src / "lib.rs").write_text('#[path = "../tests/unit/a.rs"]\nmod a;\n')
+            Path(root, "tests/unit").mkdir(parents=True)
+            Path(root, "tests/unit/a.rs").write_text("")
+            code = (
+                "import importlib.util, resource, sys\n"
+                "from pathlib import Path\n"
+                "try:\n"
+                "    resource.setrlimit(resource.RLIMIT_AS, (1 << 30, 1 << 30))\n"
+                "except (ValueError, OSError):\n"
+                "    sys.exit(77)\n"
+                "spec = importlib.util.spec_from_file_location('m', sys.argv[1])\n"
+                "m = importlib.util.module_from_spec(spec)\n"
+                "spec.loader.exec_module(m)\n"
+                "print(sorted(m.compiled_in(Path(sys.argv[2]).resolve())))\n"
+            )
+            result = subprocess.run(
+                [sys.executable, "-c", code, REVIEW / "test-without-fix.py", root],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+        # A sandbox or a hard limit already below 1 GiB refuses the cap, and
+        # without it the bound is not what this test measures.
+        if result.returncode == 77:
+            self.skipTest("cannot set a 1 GiB RLIMIT_AS here")
+        self.assertEqual(result.returncode, 0, result.stderr[-2000:])
+        self.assertEqual(result.stdout, "['tests/unit/a.rs']\n")
+
+    def test_compiled_in_follows_links_to_regular_files_in_the_tree(self):
+        # Cargo follows a linked source, so its #[path] chain counts; a link
+        # out of the tree, or to a device, is not read.
+        module = self.module()
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch, "root")
+            src = root / "src"
+            src.mkdir(parents=True)
+            Path(root, "tests/unit").mkdir(parents=True)
+            for name in ("a.rs", "b.rs"):
+                Path(root, "tests/unit", name).write_text("")
+            Path(root, "shared").mkdir()
+            Path(root, "shared/real.rs").write_text(
+                '#[path = "../tests/unit/a.rs"]\nmod a;\n'
+            )
+            (src / "linked.rs").symlink_to("../shared/real.rs")
+            outside = Path(scratch, "outside.rs")
+            outside.write_text('#[path = "../tests/unit/b.rs"]\nmod b;\n')
+            (src / "out.rs").symlink_to(outside)
+            (src / "zero.rs").symlink_to("/dev/zero")
+            os.mkfifo(str(src / "pipe.rs"))
+            # The scratch tree's own path can pass through a link.
+            linked_root = Path(scratch, "linked-root")
+            linked_root.symlink_to(root)
+            for tree in (root.resolve(), linked_root):
+                self.assertEqual(module.compiled_in(tree), {"tests/unit/a.rs"})
+
+    def assert_env_filtered(self, dropped, kept):
+        """test_env leaves every name in `dropped` out and passes every one in
+        `kept` through unchanged."""
+        module = self.module()
+        with tempfile.TemporaryDirectory() as scratch:
+            home = Path(scratch, "home")
+            home.mkdir()
+            env = module.test_env({"HOME": scratch, **dropped, **kept}, home)
+        self.assertEqual(sorted(set(dropped) & set(env)), [])
+        self.assertEqual({name: env.get(name) for name in kept}, kept)
+
+    def test_paths_and_urls_that_reach_real_state_do_not_reach_the_tests(self):
+        dropped = {
+            "CODETRIAL_DB_PATH": "/real/codetrial.db",
+            "CODETRIAL_CODEX_HOME": "/real/.codex",
+            "CODETRIAL_REVIEW_DB": "/real/review.db",
+            "CODETRIAL_PEER_AUDIO_DIR": "/real/audio",
+            "CODETRIAL_MEMORY": "/real/memory.db",
+            "CODETRIAL_PATH": "/real/codetrial",
+            "CODETRIAL_DB": "/real/codetrial.db",
+            "CODETRIAL_HOME": "/real/home",
+            "CODETRIAL_DIR": "/real/dir",
+            "XDG_RUNTIME_DIR": "/run/user/1000",
+            "UPSTREAM": "https://user:pw@example.com/repo.git",
+            "PROXY_URL": "http://me@proxy:3128",
+            # Allowlisted names still go when their value holds a credential.
+            "RUSTFLAGS": "-Lnative=https://user:pw@example.com/lib",
+            "SSL_CERT_FILE": "-----BEGIN PRIVATE KEY-----\nabc\n",
+        }
+        kept = {
+            "CODETRIAL_TASK_TOOLS": "/real/task-tools",
+            "RUSTDOCFLAGS": "--html-in-header https://example.com/a@b",
+            "PATH": "/bin",
+        }
+        self.assert_env_filtered(dropped, kept)
+
+    def test_only_allowlisted_variables_reach_the_tests(self):
+        # A name the runners do not need is left out whatever it says: one
+        # that rewrites goldens, one that reaches a real service, one that
+        # only changes a default.
+        dropped = {
+            "MY_SETTING": "x",
+            "UPDATE_PROMPT_GOLDEN": "1",
+            "UPDATE_EVIDENCE_GOLDEN": "1",
+            "CODETRIAL_UPDATE_FIXTURES": "1",
+            "CODETRIAL_DURATION_MIN": "30",
+            "DATABASE_URL": "postgres://db/x",
+            "AWS_PROFILE": "prod",
+            "SSH_AUTH_SOCK": "/run/agent.sock",
+            "PYTHONPATH": "/real/lib",
+            "NODE_OPTIONS": "--require /real/hook.js",
+            "LD_PRELOAD": "/real/hook.so",
+            # Allowed by name, left out by its value.
+            "http_proxy": "http://me:pw@proxy:3128",
+        }
+        kept = {
+            # What scripts/test.sh and gate_python read to find the
+            # interpreter, and the PATH every runner is looked up on.
+            "PATH": "/usr/local/bin:/bin",
+            "PYTHON": "/opt/python3.12",
+            "TASK_PYTHON": "/opt/task/python",
+            "CODETRIAL_TASK_TOOLS": "/real/task-tools",
+            "LANG": "C.UTF-8",
+            "LANGUAGE": "en",
+            "LC_ALL": "C.UTF-8",
+            "LC_CTYPE": "C.UTF-8",
+            "TERM": "xterm",
+            "TZ": "UTC",
+            "USER": "u",
+            "LOGNAME": "u",
+            "SHELL": "/bin/sh",
+            "CC": "clang",
+            "CXX": "clang++",
+            "AR": "ar",
+            "PKG_CONFIG_PATH": "/usr/lib/pkgconfig",
+            "SSL_CERT_FILE": "/etc/ssl/cert.pem",
+            "SSL_CERT_DIR": "/etc/ssl/certs",
+            "RUSTUP_TOOLCHAIN": "stable",
+            "RUSTFLAGS": "-Cdebuginfo=0",
+            "RUSTDOCFLAGS": "-Dwarnings",
+            "RUST_BACKTRACE": "1",
+            "RUST_MIN_STACK": "8388608",
+            "CARGO_BUILD_JOBS": "4",
+            "CARGO_TERM_COLOR": "never",
+            "CARGO_INCREMENTAL": "0",
+            "CARGO_NET_OFFLINE": "true",
+            "FFMPEG": "/usr/bin/ffmpeg",
+            "NO_COLOR": "1",
+            "CI": "true",
+            "HTTPS_PROXY": "http://proxy:3128",
+            "no_proxy": "localhost",
+        }
+        self.assert_env_filtered(dropped, kept)
+
+    def test_a_proxy_with_credentials_and_no_scheme_does_not_reach_the_tests(self):
+        # curl and reqwest read a proxy without a scheme as http://, so a
+        # user and password before its host are credentials all the same.
+        # A proxy has no path worth keeping, so one with an @ only in a path
+        # goes too.
+        dropped = {
+            "HTTPS_PROXY": "alice:s3cret@proxy:3128",
+            "http_proxy": "alice@proxy:3128",
+            "HTTP_PROXY": "http://proxy:3128/a@b",
+            "https_proxy": "proxy:3128/a@b",
+        }
+        kept = {
+            # A locale modifier is no credential.
+            "LC_ALL": "de_DE@euro",
+        }
+        self.assert_env_filtered(dropped, kept)
+
+    def test_a_gate_that_is_no_regular_file_is_reported_not_read(self):
+        # A change can make scripts/test.sh a link to /dev/zero, which a
+        # whole read never finishes, or a FIFO, whose open waits for a writer.
+        module = self.module()
+        for make in (
+            lambda gate: gate.symlink_to("/dev/zero"),
+            lambda gate: os.mkfifo(str(gate)),
+        ):
+            with tempfile.TemporaryDirectory() as root:
+                gate = Path(root, "scripts", "test.sh")
+                gate.parent.mkdir()
+                make(gate)
+                stderr = io.StringIO()
+                with contextlib.redirect_stderr(stderr):
+                    isolated = module.isolated("tests/test_x.py", Path(root))
+            self.assertFalse(isolated)
+            self.assertIn("scripts/test.sh", stderr.getvalue())
+
+    def test_an_entry_with_no_entry_point_at_the_head_is_an_error_there(self):
+        # The head can lack what roots a test the unfixed tree ran; the
+        # other entries and the report survive it.
+        module = self.module()
+
+        @contextlib.contextmanager
+        def worktree(path, head):
+            path.mkdir()
+            yield path
+
+        caught = [
+            {"files": ["tests/gone.rs"], "outcome": "fails-without-fix"},
+            {"files": ["tests/test_x.py"], "outcome": "fails-without-fix"},
+        ]
+        module.worktree = worktree
+        module.entry_point = lambda path, root, python=None: (
+            None if path == "tests/gone.rs" else (path, ["true"])
+        )
+        module.run = lambda command, cwd, timeout, env: ("passes-without-fix", "")
+        with tempfile.TemporaryDirectory() as scratch:
+            module.recheck(caught, Path(scratch, "head"), "HEAD", None, 60)
+        self.assertEqual(caught[0]["at_head"], "error")
+        self.assertEqual(caught[0]["outcome"], "fails-without-fix")
+        self.assertIn("tests/gone.rs", caught[0]["head_tail"][0])
+        self.assertEqual(caught[1]["at_head"], "passes")
+
+    def test_an_unreadable_gate_is_reported_not_silently_unisolated(self):
+        module = self.module()
+        with tempfile.TemporaryDirectory() as root:
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                isolated = module.isolated("tests/test_x.py", Path(root))
+        self.assertFalse(isolated)
+        self.assertIn("scripts/test.sh", stderr.getvalue())
+        self.assertIn("tests/test_x.py", stderr.getvalue())
+
+    def test_fixed_paths_are_literal_pathspecs(self):
+        # As a pathspec, a fix file named :tests names the tests/ directory,
+        # so removing or restoring it as one would take the test with it.
+        test = (
+            "import sys\nimport unittest\nfrom pathlib import Path\n\n"
+            "sys.path.insert(0, str(Path(__file__).resolve().parents[1]))\n"
+            "import lib\n\n\nclass T(unittest.TestCase):\n"
+            "    def test(self):\n        {}\n"
+        )
+        base = {
+            "lib.py": "def half(n):\n    return n / 2\n",
+            "scripts/run-python-tests.py": (
+                ROOT / "scripts/run-python-tests.py"
+            ).read_text(),
+            "tests/test_t.py": test.format("pass"),
+        }
+        fix = {
+            "lib.py": "def half(n):\n    return n // 2\n",
+            "tests/test_t.py": test.format("self.assertEqual(lib.half(3), 1)"),
+        }
+        for name, before in (("added", {}), ("changed", {":tests": "old\n"})):
+            with self.subTest(name):
+                report = self.without_fix(
+                    dict(base, **before), dict(fix, **{":tests": "new\n"})
+                )
+                self.assertEqual(
+                    [r["outcome"] for r in report["results"]], ["fails-without-fix"]
+                )
+
+    def test_a_git_failure_in_the_scratch_tree_is_reported(self):
+        with tempfile.TemporaryDirectory() as bin_dir:
+            real = shutil.which("git")
+            wrapper = Path(bin_dir, "git")
+            wrapper.write_text(
+                "#!/bin/sh\n"
+                'for arg; do [ "$arg" = checkout ] && { echo refused >&2; exit 1; }; done\n'
+                'exec "' + real + '" "$@"\n'
+            )
+            wrapper.chmod(0o700)
+            env = dict(os.environ, PATH=bin_dir + os.pathsep + os.environ["PATH"])
+            result = self.without_fix(
+                {"lib.py": "X = 1\n"},
+                {"lib.py": "X = 2\n", "tests/test_x.py": "import unittest\n"},
+                env,
+                status=1,
+            )
+        self.assertEqual(result.stderr, "test-without-fix: refused\n")
 
     def test_each_added_test_runs_against_the_unfixed_code(self):
         with tempfile.TemporaryDirectory() as repo:
@@ -3831,6 +4760,24 @@ class ReviewBundleTests(unittest.TestCase):
             self.assertEqual(since["old_base"], main0)
             self.assertEqual(since["base_touch"], ["tools/check-structure/src/lib.rs"])
 
+            git("checkout", "-qb", "base-without-tool", main0)
+            git("rm", "-r", "-q", "tools/check-structure")
+            git("commit", "-qm", "Remove tool")
+            removed = git("rev-parse", "HEAD")
+            git("checkout", "-qb", "tool-removed")
+            new = support.commit_files(repo, pr)
+            result, _ = self.rewritten_bundle(repo, old, new, removed)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            since = json.loads(result.stdout)["since"]
+            self.assertTrue(since["unchanged"])
+            self.assertEqual(
+                since["base_touch"],
+                [
+                    "tools/check-structure/Cargo.toml",
+                    "tools/check-structure/src/lib.rs",
+                ],
+            )
+
     def test_a_base_change_anywhere_in_the_prs_code_tree_blocks_reuse(self):
         with tempfile.TemporaryDirectory() as repo:
 
@@ -3872,18 +4819,19 @@ class ReviewBundleTests(unittest.TestCase):
                     "src/web/token.rs",
                     "tests/web/token.rs",
                     "tools/x/Cargo.toml",
+                    "web/page.js",
                 ],
             )
 
     def test_a_base_change_to_the_other_side_of_the_wire_blocks_reuse(self):
-        # web/lib.js and the TOPIC_ constants in src/ are one wire, so a base
-        # change to either side can make an unchanged patch disagree.
+        # A report producer outside the topic declarations can change what
+        # an unchanged browser parser sees.
         with tempfile.TemporaryDirectory() as repo:
 
             def git(*args):
                 return support.git(repo, *args)
 
-            paths = ["src/protocol.rs", "src/runtime.rs", "src/other.rs"]
+            paths = ["src/protocol.rs", "src/runtime.rs", "src/livekit/report.rs"]
             git("init", "-q", "-b", "main")
             main0 = support.commit_files(
                 repo, {path: "start\n" for path in [*paths, "web/lib.js"]}
@@ -3900,9 +4848,7 @@ class ReviewBundleTests(unittest.TestCase):
             since = json.loads(result.stdout)["since"]
             self.assertEqual(since["old_base"], main0)
             self.assertTrue(since["unchanged"])
-            self.assertEqual(
-                sorted(since["base_touch"]), ["src/protocol.rs", "src/runtime.rs"]
-            )
+            self.assertEqual(sorted(since["base_touch"]), sorted(paths))
 
     def test_every_routine_hygiene_text_is_one_hygiene_sh_posts(self):
         # clean-rebase.py keeps its own copy of the requests; one hygiene.sh

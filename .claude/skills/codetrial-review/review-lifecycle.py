@@ -141,8 +141,8 @@ def identity(bundle):
 
 KIT_PREFIX = ".claude/skills/codetrial-review/"
 # What changes a review's result: the instructions, and the scripts that plan
-# the lenses, route the rules and validate the findings, with the diff parser
-# the last two read the diff through.
+# the lenses, route the rules, validate the findings and verify regressions,
+# including the diff parser used by routing and validation.
 KIT_NAMES = {
     "SKILL.md",
     "comments.md",
@@ -152,6 +152,7 @@ KIT_NAMES = {
     "findings-check.py",
     "review-plan.py",
     "route-rules.py",
+    "test-without-fix.py",
 }
 
 

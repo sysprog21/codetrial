@@ -77,6 +77,8 @@ the head), level, level_reason and revised. A confirmation needs a level and
 its reason. Use null for both on other verdicts. Use a full finding for a
 corrected claim and null for an unchanged one. A confirmation or refutation
 whose evidence the validator cannot read at all fails; leave it unproven.
+Evidence requires quotes, including within a revised finding. Quotes must
+match at their recorded lines.
 
 Save each returned verdicts object in verify-N.json for its numbered batch,
 as returned: a result echoing an earlier plan's digest fails, so a late

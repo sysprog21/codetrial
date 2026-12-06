@@ -4,7 +4,7 @@ set -eu
 umask 077
 here=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 mode=historical
-if [ "${1:-}" = --kit ]; then
+if [ "${1:-}" = --kit ] && [ "$#" -ge 2 ]; then
     kit=$(CDPATH= cd -- "$2" && pwd -P)
     if [ ! -f "$kit/SKILL.md" ] || [ ! -d "$kit/rules" ]; then
         echo 'invalid comparison kit' >&2
@@ -82,7 +82,8 @@ trap 'rm -rf "$tools"' EXIT
 cp "$here"/commit-sizes.py "$here"/review-lifecycle.py "$here"/memory.py "$here"/review-bundle.sh "$here"/diff-path.awk "$tools/"
 chosen=${kit:-$PWD/$rel}
 cp -RL "$chosen/rules" "$tools/"
-for file in SKILL.md lenses.md comments.md verification.md review-plan.py findings-check.py; do
+for file in SKILL.md lenses.md comments.md verification.md \
+    review-plan.py findings-check.py test-without-fix.py; do
     [ ! -f "$chosen/$file" ] || cp "$chosen/$file" "$tools/"
 done
 router=$chosen

@@ -60,28 +60,78 @@ SHEBANG = re.compile(
 )
 
 
+# A git cat-file --batch reply for a blob: its object id, type and size.
+BLOB_HEADER = re.compile(rb"[0-9a-f]+ blob ([0-9]+)\n")
+
+
 def git(*args):
     return subprocess.check_output(["git", *args]).decode("utf-8", errors="replace")
 
 
-def blob_lines(rev, path):
-    """Split on Git's LF boundaries, preserving lone CRs in the source."""
-    blob = git("cat-file", "blob", "{}:{}".format(rev, path))
-    lines = blob.replace("\r\n", "\n").split("\n")
-    if lines[-1] == "":
-        lines.pop()
-    return lines
+class Blobs:
+    """Blobs read through one `git cat-file --batch` instead of a process each."""
+
+    def __init__(self):
+        self.process = subprocess.Popen(
+            ["git", "cat-file", "--batch"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+        )
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, failure, *exc):
+        self.process.stdin.close()
+        self.process.stdout.close()
+        status = self.process.wait()
+        # Every reply was read whole, but a git that failed may have answered
+        # wrongly before it did.
+        if status and failure is None:
+            raise SystemExit(
+                "scan-chunks: git cat-file --batch exited with {}".format(status)
+            )
+
+    def lines(self, rev, path):
+        """Split on Git's LF boundaries, preserving lone CRs in the source."""
+        name = "{}:{}".format(rev, path)
+        # The batch reads one name a line and strips a CR before its LF, so a
+        # path holding a newline or a carriage return asks alone.
+        if "\n" in path or "\r" in path:
+            blob = subprocess.check_output(["git", "cat-file", "blob", name])
+        else:
+            self.process.stdin.write(name.encode("utf-8", "surrogateescape") + b"\n")
+            self.process.stdin.flush()
+            # Not "<name> missing": a name can hold spaces, so a missing
+            # "HEAD:x blob" also replies with three fields, the second blob.
+            # An object id has none.
+            header = BLOB_HEADER.fullmatch(self.process.stdout.readline())
+            if not header:
+                raise SystemExit("scan-chunks: not a blob: " + name)
+            size = int(header.group(1))
+            blob = self.process.stdout.read(size)
+            # A git that stopped early leaves the blob short or undelimited.
+            if len(blob) != size or self.process.stdout.read(1) != b"\n":
+                raise SystemExit("scan-chunks: git cat-file cut short: " + name)
+        text = blob.decode("utf-8", errors="replace")
+        lines = text.replace("\r\n", "\n").split("\n")
+        if lines[-1] == "":
+            lines.pop()
+        return lines
 
 
 # What a / that opens a regex literal follows on its line: nothing, an
 # operator or opening punctuation (not a postfix ++ or --), or a keyword.
-# After a name, a number, a ) or a ] it divides.
+# After a name, a number, a ) or a ] it usually divides. A control header's
+# closing parenthesis is an exception because a new statement follows it.
 REGEX_AFTER = re.compile(
     r"(?:^|[(,=:\[!&|?{};*%<>~^]|(?<!\+)\+|(?<!-)-"
     r"|(?<![\w$.])(?:return|typeof|instanceof|in|of|new|delete|void|throw"
     r"|case|do|else|yield|await))\s*$"
 )
 JS_LINE_END = re.compile(r"[\r\u2028\u2029]")
+JS_WORD = re.compile(r"[\w$]+")
+JS_CONTROLS = {"if", "while", "for", "switch", "catch", "with"}
 
 
 def regex_end(text, start):
@@ -115,6 +165,7 @@ def in_template(lines):
     # Each entry is None for an open template, or the depth of braces opened
     # inside an interpolation.
     stack, comment, quote, result = [], False, None, []
+    parens, control, statement, previous = [], None, False, None
     for text in lines:
         result.append(bool(stack) or comment or quote is not None)
         i = 0
@@ -138,8 +189,10 @@ def in_template(lines):
                     quote = None
             elif char in "'\"":
                 quote = char
+                control, statement, previous = None, False, char
             elif char == "`":
                 stack.append(None)
+                control, statement, previous = None, False, char
             elif text.startswith("//", i):
                 # JavaScript can end a comment before Git ends the line.
                 end = JS_LINE_END.search(text, i + 2)
@@ -149,15 +202,33 @@ def in_template(lines):
             elif text.startswith("/*", i):
                 comment = True
                 i += 1
-            elif char == "/" and REGEX_AFTER.search(text, 0, i):
+            elif char == "/" and (statement or REGEX_AFTER.search(text, 0, i)):
                 i = regex_end(text, i) or i
-            elif stack and char == "{":
-                stack[-1] += 1
-            elif stack and char == "}":
-                if stack[-1]:
-                    stack[-1] -= 1
-                else:
-                    stack.pop()
+                control, statement, previous = None, False, char
+            elif not char.isspace():
+                statement = False
+                if char == "(":
+                    parens.append(control is not None)
+                elif char == ")" and parens:
+                    statement = parens.pop()
+                elif stack and char == "{":
+                    stack[-1] += 1
+                elif stack and char == "}":
+                    if stack[-1]:
+                        stack[-1] -= 1
+                    else:
+                        stack.pop()
+                word = JS_WORD.match(text, i)
+                token = word.group() if word else char
+                if token != "await" or control != "for":
+                    control = (
+                        token
+                        if token in JS_CONTROLS and previous not in (".", "#")
+                        else None
+                    )
+                previous = token
+                if word:
+                    i = word.end() - 1
             i += 1
         if i == len(text):
             quote = None
@@ -165,14 +236,18 @@ def in_template(lines):
 
 
 RUST_CHAR = re.compile(r"'(?:\\(?:u\{[0-9A-Fa-f]+\}|x[0-9A-Fa-f]{2}|.)|[^\\'])'")
-RUST_RAW = re.compile(r'(?<![A-Za-z0-9_])b?r(#*)"')
+# What can change the state outside a literal: a comment, a quote, a char
+# literal or lifetime, or a raw string's opening (group 1 holds its hashes).
+RUST_TOKEN = re.compile(r'//|/\*|"|\'|(?<![A-Za-z0-9_])[bc]?r(#*)"')
+RUST_COMMENT = re.compile(r"\*/|/\*")
+RUST_QUOTE = re.compile(r'[\\"]')
 
 
 def in_rust_literal(lines):
     """Whether each Rust line starts inside a string, a raw string or a block
     comment, so a column-zero `fn` there is text, not an item.
 
-    Tracks "..." with its escapes, r"..." and r#"..."# (with a b prefix too),
+    Tracks "..." with its escapes, r"..." and r#"..."# (also br and cr),
     nested /* */ comments, and tells a char literal such as '"' from a
     lifetime.
     """
@@ -180,50 +255,51 @@ def in_rust_literal(lines):
     for text in lines:
         result.append(quote or raw is not None or depth > 0)
         i = 0
+        # Each state jumps to the next text that can end it; what lies
+        # between changes nothing.
         while i < len(text):
             if depth:
-                if text.startswith("*/", i):
-                    depth -= 1
-                    i += 2
-                elif text.startswith("/*", i):
-                    depth += 1
-                    i += 2
-                else:
-                    i += 1
+                found = RUST_COMMENT.search(text, i)
+                if found is None:
+                    break
+                depth += 1 if found.group() == "/*" else -1
+                i = found.end()
             elif raw is not None:
-                if text.startswith(raw, i):
-                    i += len(raw)
-                    raw = None
-                else:
-                    i += 1
+                end = text.find(raw, i)
+                if end == -1:
+                    break
+                i, raw = end + len(raw), None
             elif quote:
-                if text[i] == "\\":
-                    i += 2
-                    continue
-                quote = text[i] != '"'
-                i += 1
-            elif text.startswith("//", i):
-                break
-            elif text.startswith("/*", i):
-                depth = 1
-                i += 2
-            elif text[i] == '"':
-                quote = True
-                i += 1
-            elif text[i] == "'":
-                char = RUST_CHAR.match(text, i)
-                i = char.end() if char else i + 1
-            else:
-                opened = RUST_RAW.match(text, i)
-                if opened:
-                    raw = '"' + opened.group(1)
-                    i = opened.end()
+                found = RUST_QUOTE.search(text, i)
+                if found is None:
+                    break
+                if found.group() == "\\":
+                    i = found.start() + 2
                 else:
-                    i += 1
+                    quote, i = False, found.end()
+            else:
+                found = RUST_TOKEN.search(text, i)
+                if found is None or found.group() == "//":
+                    break
+                token, i = found.group(), found.end()
+                if token == "/*":
+                    depth = 1
+                elif token == '"':
+                    quote = True
+                elif token == "'":
+                    char = RUST_CHAR.match(text, found.start())
+                    if char:
+                        i = char.end()
+                else:
+                    raw = '"' + found.group(1)
     return result
 
 
-PY_QUOTE = re.compile(r"\"\"\"|'''|\"|'")
+PY_TOKEN = re.compile(r"#|\"\"\"|'''|\"|'")
+# Inside a string, what can end it: an escape or its closing quote.
+PY_CLOSE = {
+    quote: re.compile(r"\\|" + re.escape(quote)) for quote in ('"""', "'''", '"', "'")
+}
 
 
 def in_python_literal(lines):
@@ -240,27 +316,22 @@ def in_python_literal(lines):
         result.append(quote is not None)
         i = 0
         while i < len(text):
-            if quote:
-                if text[i] == "\\":
-                    i += 2
-                elif text.startswith(quote, i):
-                    i += len(quote)
-                    quote = None
-                else:
-                    i += 1
-                continue
-            if text[i] == "#":
-                end = text.find("\r", i + 1)
+            # Reaching the end of the line with nothing found leaves i at
+            # its length, which ends an ordinary string.
+            found = (PY_CLOSE[quote] if quote else PY_TOKEN).search(text, i)
+            if found is None:
+                i = len(text)
+            elif found.group() == "\\":
+                i = found.start() + 2
+            elif quote:
+                quote, i = None, found.end()
+            elif found.group() == "#":
+                end = text.find("\r", found.end())
                 if end == -1:
                     break
                 i = end + 1
-                continue
-            opened = PY_QUOTE.match(text, i)
-            if not opened:
-                i += 1
             else:
-                quote = opened.group()
-                i = opened.end()
+                quote, i = found.group(), found.end()
         if quote and len(quote) == 1 and i == len(text):
             quote = None
     return result
@@ -329,33 +400,28 @@ def in_shell_literal(lines):
 PY_STRING = re.compile(r"\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'")
 
 
-def decorator_start(lines, last):
-    """The index of the `@` line opening a Python decorator whose arguments
-    close on lines[last], or None."""
+# A multi-line lead: the brackets it opens and closes, what ignores them, and
+# how its first line starts.
+RUST_STRING = re.compile(r'"(?:\\.|[^"\\])*"')
+RUST_ATTRIBUTE = ("[", "]", RUST_STRING, re.compile(r"\s*#!?\["))
+PY_DECORATOR = ("([{", ")]}", PY_STRING, re.compile("@"))
+
+
+def lead_start(lines, last, lead):
+    """The index of the line opening a `lead` (a Rust attribute or a Python
+    decorator) whose brackets close on lines[last], or None."""
+    opens, closes, ignored, first = lead
     depth = 0
     for index in range(last, -1, -1):
         text = lines[index]
         if not text.strip():
             return None
-        text = PY_STRING.sub("", text)
-        depth += sum(text.count(c) for c in ")]}")
-        depth -= sum(text.count(c) for c in "([{")
+        if ignored:
+            text = ignored.sub("", text)
+        depth += sum(text.count(c) for c in closes)
+        depth -= sum(text.count(c) for c in opens)
         if depth <= 0:
-            return index if text.startswith("@") else None
-    return None
-
-
-def attribute_start(lines, last):
-    """The index of the `#[` line opening a multi-line attribute that closes on
-    lines[last], or None."""
-    depth = 0
-    for index in range(last, -1, -1):
-        text = lines[index]
-        if not text.strip():
-            return None
-        depth += text.count("]") - text.count("[")
-        if depth <= 0:
-            return index if re.match(r"\s*#!?\[", text) else None
+            return index if first.match(text) else None
     return None
 
 
@@ -376,7 +442,8 @@ def language(path, first):
 
 # What finds an item, what tells the lines inside a literal, and which lines
 # right above an item belong to it.
-C_LEADS = re.compile(r"\s*(///|//!|#\[|/\*\*|\*|@)")
+C_LEADS = re.compile(r"\s*(//|#\[|@)")
+C_BLOCK_COMMENT = re.compile(r"\s*/\*")
 LANGUAGES = {
     "rust": (RUST_ITEM, in_rust_literal, C_LEADS),
     "js": (JS_ITEM, in_template, C_LEADS),
@@ -389,6 +456,7 @@ def starts(lines, lang):
     """(line, name) of each top-level item, with its leading attributes and docs."""
     rust = lang == "rust"
     pattern, tracker, leads = LANGUAGES[lang]
+    c_style = leads is C_LEADS
     quoted = tracker(lines)
     found = []
     for number, text in enumerate(lines, 1):
@@ -407,20 +475,28 @@ def starts(lines, lang):
             plain = re.match(r"impl(?:<[^>{]*>)?\s+([A-Za-z_][A-Za-z0-9_:]*)", text)
             name = (target or plain).group(1) if (target or plain) else ""
         begin = number
-        # Doc comments and attributes belong to the item they precede.
+        # Comments and attributes belong to the item they precede.
         while begin > 1:
-            previous = lines[begin - 2]
-            if leads.match(previous):
+            prior = begin - 2
+            previous = lines[prior]
+            if c_style and previous.rstrip().endswith("*/"):
+                opened = prior
+                while opened > 0 and quoted[opened]:
+                    opened -= 1
+                if C_BLOCK_COMMENT.match(lines[opened]):
+                    begin = opened + 1
+                    continue
+            if not quoted[prior] and leads.match(previous):
                 begin -= 1
                 continue
             # The closing line of an attribute or decorator that spans
             # several lines.
             opened = None
             if rust and previous.rstrip().endswith("]"):
-                opened = attribute_start(lines, begin - 2)
+                opened = lead_start(lines, begin - 2, RUST_ATTRIBUTE)
             elif lang == "python" and previous.rstrip().endswith((")", "]", "}")):
-                opened = decorator_start(lines, begin - 2)
-            if opened is None:
+                opened = lead_start(lines, begin - 2, PY_DECORATOR)
+            if opened is None or quoted[opened]:
                 break
             begin = opened + 1
         found.append((begin, "{} {}".format(kind, name).strip()))
@@ -471,6 +547,16 @@ def main():
     if args.lines < 50:
         parser.error("--lines must be at least 50")
     rev = git("rev-parse", "--verify", args.rev + "^{commit}").strip()
+    with Blobs() as blobs:
+        report = scan(parser, args, rev, blobs)
+    if report is None:
+        return 2
+    print(json.dumps(report, indent=2))
+    return 0
+
+
+def scan(parser, args, rev, blobs):
+    """The report, or None when a PATH matches no source file."""
     report = {"rev": rev, "files": []}
     seen = set()
     for target in args.paths:
@@ -489,20 +575,20 @@ def main():
             lines = None
             # A file with no extension is a shell script by its shebang.
             if not posixpath.splitext(name)[1]:
-                lines = blob_lines(rev, name)
+                lines = blobs.lines(rev, name)
             lang = language(name, lines[0] if lines else "")
             if lang:
                 sources.append((name, lang, lines))
         if not sources:
             print("scan-chunks: no source file under " + target, file=sys.stderr)
-            return 2
+            return None
         for name, lang, lines in sources:
             # Overlapping PATHs (src src/web) name a file once.
             if name in seen:
                 continue
             seen.add(name)
             if lines is None:
-                lines = blob_lines(rev, name)
+                lines = blobs.lines(rev, name)
             found = items(lines, lang)
             report["files"].append(
                 {
@@ -512,8 +598,7 @@ def main():
                     "chunks": chunks(name, found, len(lines), args.lines),
                 }
             )
-    print(json.dumps(report, indent=2))
-    return 0
+    return report
 
 
 if __name__ == "__main__":

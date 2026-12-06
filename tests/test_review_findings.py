@@ -1226,6 +1226,53 @@ class FindingsTest(unittest.TestCase):
         entry["evidence"].append(dict(path="a.py", line=2, quote="return 0"))
         self.assertEqual(self.verdicts([entry]), (0, [unavailable]))
 
+    def test_verdict_requires_quotes_at_the_recorded_lines(self):
+        self.plan([{"group": "G1", "bucket": "finding"}])
+        evidence = dict(path="a.py", line=2, quote="return 0")
+        misplaced = dict(evidence, line=1)
+        entry = dict(
+            group="G1",
+            verdict="confirmed",
+            evidence=[evidence],
+            level="P2",
+            level_reason="Wrong result from the changed helper",
+            revised=dict(
+                self.finding,
+                **evidence,
+                level="P2",
+                evidence=[evidence],
+            ),
+        )
+        for changes, field in (
+            (dict(evidence=[misplaced]), "evidence[0].line"),
+            (dict(revised=dict(entry["revised"], line=1)), "line"),
+            (
+                dict(revised=dict(entry["revised"], evidence=[misplaced])),
+                "evidence[0].line",
+            ),
+        ):
+            with self.subTest(changes=changes):
+                self.assertEqual(
+                    self.verdicts([dict(entry, **changes)]),
+                    (1, [f"verify-0.json#1: {field}: misplaced: quote at line 2"]),
+                )
+        self.assertEqual(self.verdicts([entry]), (0, []))
+
+    def test_revised_verdict_evidence_requires_a_quote(self):
+        self.plan([{"group": "G1", "bucket": "finding"}])
+        entry = dict(
+            group="G1",
+            verdict="confirmed",
+            evidence=self.finding["evidence"],
+            level="P2",
+            level_reason="Wrong result from the changed helper",
+        )
+        for bare in ("a.py:2", ["a.py:2"]):
+            with self.subTest(bare=bare):
+                revised = dict(self.finding, evidence=bare)
+                self.assertEqual(self.verdicts([dict(entry, revised=revised)])[0], 1)
+        self.assertEqual(self.verdicts([dict(entry, revised=self.finding)]), (0, []))
+
     def test_verdicts_belong_to_the_plan_that_dispatched_them(self):
         group = dict(group="G1", bucket="finding", title="first claim")
         self.plan([group])

@@ -329,17 +329,33 @@ cannot run, say what was not executed; never present a reading as a run.
 
 When the diff fixes a defect and adds or changes tests, run
 `python3 "$SK/test-without-fix.py" --base <base> --head <head>` from a
-checkout that has both commits. It executes the head's code: for a pull
-request from outside the maintainers, run it only where you would run that
-contributor's gate, a container or throwaway account with no credentials and
-no write access to your own checkout, and otherwise say it was not run. It runs each changed test entry point in a
-scratch worktree where every changed file outside `tests/` is back at the
-base. A `passes-without-fix` test does not pin the fix: report it under the
-test lens with the run as execution evidence. `cannot-isolate` (the test needs
-API the fix adds), `fails-at-head` (it fails with the fix too), `no-tests-ran`,
-`inconclusive` and `timeout` prove nothing either way, and `not_isolated`
-names unit tests that change with the fix itself. Cargo entry points rebuild
-the crate, so allow for that time or skip them and say so.
+checkout that has both commits. Python suites use the gate's `PYTHON` override,
+else the task-tools venv (`CODETRIAL_TASK_TOOLS` or `target/task-tools`) when it
+has `cryptography`, as `scripts/test.sh` does, else an available Python 3.11 or
+newer. It executes the head's code: for a pull request from outside the
+maintainers, run it only where you would run that contributor's gate: a
+container or throwaway account with no credentials, from a throwaway checkout
+there that it may write to, never your own checkout. Otherwise say it was not
+run. A test controls its own output, so the results are advisory.
+The runner executes each changed test entry point in a scratch worktree where every
+changed file outside `tests/` is back at the base. It rechecks failing entries
+in a fresh head worktree with its own path, home, temp directory and build
+target; an `at_head` of `error` means that worktree could not be set up, or no
+entry point there runs the test, so the failure is unconfirmed.
+No build cache is shared, deliberately, so the head phase cannot see what the
+unfixed run built: each phase builds its dependencies cold, a cargo entry
+costs a full build per phase, and `--timeout` must cover one.
+The tests get only an allowlisted environment (the locale, the interpreter,
+the C and Rust toolchain, the HTTP proxy, `CI`), so a golden-update switch or a credential
+never reaches them; the report's `env_dropped` names, without values, every
+variable left out, so check it before reading an `inconclusive` or a failure
+that a missing tool path could explain as a verdict. A `passes-without-fix` test
+does not pin the fix: report it under the test lens with the run as execution
+evidence. `cannot-isolate` (the test needs API the fix adds), `fails-at-head`
+(it fails with the fix too), `no-tests-ran`, `inconclusive` and `timeout` prove
+nothing either way, and `not_isolated` names unit tests that change with the fix
+itself. Cargo entry points rebuild the crate, so allow for that time or skip
+them and say so.
 
 Then hold each confirmed finding against the history. If a ruling changes or
 suppresses a finding, cite its link and say whether the head still matches it;

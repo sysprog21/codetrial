@@ -188,7 +188,7 @@ def propose(db_path, repo, main):
                     files=[path for path in changed if path in introduced],
                     problem_description=fix["title"],
                 )
-                areas.update(Path(path).parent for path in changed)
+                areas.update(Path(path).parent for path in row["files"])
     now = datetime.datetime.now(datetime.timezone.utc)
     for n, r in sorted(rows.items()):
         sha = r["merge_sha"]

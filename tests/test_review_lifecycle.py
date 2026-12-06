@@ -127,7 +127,7 @@ class LifecycleTest(unittest.TestCase):
         self.assertEqual(
             first["kit_worktree_fingerprint"], kit()["kit_worktree_fingerprint"]
         )
-        (skill / "lenses.md").write_bytes(b"updated lens\n")
+        (skill / "test-without-fix.py").write_bytes(b"# Changes the test verdict\n")
         dirty = kit()
         self.assertTrue(dirty["kit_dirty"])
         self.assertEqual(first["kit_base_fingerprint"], dirty["kit_base_fingerprint"])

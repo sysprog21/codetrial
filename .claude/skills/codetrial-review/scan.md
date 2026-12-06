@@ -48,12 +48,12 @@ Reviewers read the code at that revision too (`git show "$rev":<path>`, with
 `$rev` passed into each brief), never the checkout, whose files can differ
 from the chunks' line numbers. `scan-chunks.py` cuts Rust, JavaScript
 (`.js`, `.cjs`, `.mjs`), Python and shell into chunks of about 400 lines of
-whole top-level items; `--lines N` (at least 50) changes the size. Group the chunks into areas of
-about 3000 lines that share callers (one Rust module and its children, one
-browser page and its helpers, one script and the modules it imports, one
-skill's scripts). Record the areas, and later every chunk as done, failed or
-skipped, in `$bundle/coverage.md`. A scan with a failed or skipped chunk is
-incomplete and says so.
+whole top-level items; `--lines N` (at least 50) changes the size. Group the
+chunks into areas of about 3000 lines that share callers (one Rust module and
+its children, one browser page and its helpers, one script and the modules it
+imports, one skill's scripts). Record the areas, and later every chunk as
+done, failed or skipped, in `$bundle/coverage.md`. A scan with a failed or
+skipped chunk is incomplete and says so.
 
 ### Cost
 
@@ -137,9 +137,16 @@ identifier the area's code names:
 
 ```sh
 jq -n '$ARGS.positional | map({path: .})' --args <file>... > "$bundle/<area>/files.json"
-git diff "$(git hash-object -t tree /dev/null)" "$rev" -- <file>... > "$bundle/<area>/whole.diff"
-python3 "$SK/route-rules.py" "$bundle/<area>/files.json" "$bundle/<area>/whole.diff" "$SK/rules/paths"
+git diff --no-color --no-ext-diff --no-textconv --no-relative --src-prefix=a/ --dst-prefix=b/ \
+  "$(git hash-object -t tree /dev/null)" "$rev" -- <file>... > "$bundle/<area>/whole.diff"
+python3 "$SK/route-rules.py" "$bundle/<area>/files.json" "$bundle/<area>/whole.diff" "$SK/rules/paths" \
+  > "$bundle/<area>/routed-files.json"
 ```
+
+The diff flags are the ones review-bundle.sh reads a diff with, so the
+user's diff configuration cannot change what the router parses. Each brief
+takes the rule files listed under `rules` in
+`$bundle/<area>/routed-files.json`.
 
 ## Verify and keep the serious ones
 

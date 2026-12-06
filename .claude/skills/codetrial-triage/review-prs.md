@@ -67,10 +67,10 @@ squashed series, or one that gained a merge commit, gets another review.
 A base input is a file the base changed under `docs/`,
 among the review kit's inputs (its rules included), in a directory the PR changes, or
 anywhere in a code tree the PR changes, since a caller need not share its
-directory: `src/` together with `tests/`, `Cargo.toml`, `Cargo.lock` and
-`build.rs`, then `web/`, and each `tools/<name>/`, or on the other side of
-a data-channel wire the PR touches (`src/protocol.rs`, `src/runtime.rs` and
-`web/lib.js`, the one area `review-plan.py` names). The newest review of the old head decides, so a later
+directory. For reuse, `src/`, `web/`, the application tests, `Cargo.toml`,
+`Cargo.lock` and `build.rs` form one tree because data-channel publishers and
+consumers live throughout it. Each `tools/<name>/` and its tests form another.
+The newest review of the old head decides, so a later
 confirmed finding outweighs an earlier clean run, one recorded in the same
 second included, and the clean run must list in `lenses` every lens the sweep
 plan selects for the diff. Any post, review or inline comment written or edited

@@ -84,15 +84,18 @@ def tools(head):
 
 def tree(path, tool_names=()):
     """The code tree a change to `path` can reach callers across: src/ with
-    tests/ and the crate's manifest, web/, or one tools/<name>/ with
+    web/, tests/ and the crate's manifest, or one tools/<name>/ with
     tests/<name>/, whose tests that tool builds; else None."""
     parts = path.split("/")
     if parts[0] == "tests" and len(parts) > 2 and parts[1] in tool_names:
         return "tools/" + parts[1]
-    if parts[0] in ("src", "tests") or path in ("Cargo.toml", "Cargo.lock", "build.rs"):
+    # Wire publishers and consumers live throughout both trees.
+    if parts[0] in ("src", "tests", "web") or path in (
+        "Cargo.toml",
+        "Cargo.lock",
+        "build.rs",
+    ):
         return "src"
-    if parts[0] == "web":
-        return "web"
     if parts[0] == "tools" and len(parts) > 2:
         return "tools/" + parts[1]
     return None
@@ -106,18 +109,14 @@ def compare(old_base, old_head, new_base, new_head, range_diff):
     directories = {os.path.dirname(p) for p in changed}
     # A caller or callee need not share the PR's directory (src/web/token.rs
     # calls src/token.rs), so a base change anywhere in its tree counts.
-    names = tools(new_head)
+    # The old association still matters if the base removed the tool.
+    names = tools(old_head) | tools(new_head)
     trees = {tree(p, names) for p in changed} - {None}
-    # Both sides of the data-channel wire are one area, as the plan treats
-    # them: a base change to either can make an unchanged side disagree.
-    wire = kit.load_sibling("review-plan").WIRE
-    on_wire = any(p in wire for p in changed)
     touches = [
         p
         for p in paths(old_base, new_base)
         if os.path.dirname(p) in directories
         or tree(p, names) in trees
-        or (on_wire and p in wire)
         or p.startswith("docs/")
         or (p.startswith(prefix) and kit.kit_file(p[len(prefix) :]))
     ]
