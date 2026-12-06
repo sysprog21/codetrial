@@ -1,0 +1,57 @@
+// Shared by the compiler-explorer-*.test.js suites. One problem's judge checks
+// live in compiler-explorer-<problem-id>.test.js, so a pull request that
+// hardens one judge edits one file and a new problem adds a file instead of
+// appending to a shared one. What serves more than one suite (the judges, the
+// pinned-case helpers) is here; a helper only one problem uses stays beside it.
+// The toolchain runs are in compiler-explorer-toolchain-*.test.js, with their
+// skip conditions in compiler-explorer-toolchain.js.
+
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { checkAnswer } from "../../web/lib.js";
+
+// The per-problem files the browser fetches, not the bank they are generated
+// from: the generator puts each variant's entry-point name in place of the
+// published one, and a harness is built against what the candidate's starter
+// code defines. The files are named by page; these tests speak in ids, which
+// the generated map translates.
+export const webFile = (path) => new URL(`../../web/${path}`, import.meta.url);
+
+export const pageMap = JSON.parse(
+  readFileSync(webFile("problem-pages.json"), "utf8"),
+);
+
+export const judges = Object.fromEntries(
+  Object.entries(pageMap).map(([id, { page }]) => [
+    id,
+    JSON.parse(readFileSync(webFile(`judges/${page}.json`), "utf8")),
+  ]),
+);
+
+/// The built-in case `label` of `problem`, which a test pinning a wrong
+/// solution to it must still find, so dropping the case fails by its name.
+export const pinnedCase = (problem, label) => {
+  const row = judges[problem].cases.find((item) => item.label === label);
+  assert.ok(row, `the built-in cases must keep "${label}"`);
+  return row;
+};
+
+/// Asserts that the judge rejects `run` on the built-in case `label`.
+export const assertRejects = (problem, label, run, message) => {
+  const row = pinnedCase(problem, label);
+  assert.ok(
+    !checkAnswer(judges[problem], row, run(...structuredClone(row.input))),
+    message,
+  );
+};
+
+/// Asserts that the judge accepts `solve` on every built-in case of `problem`.
+export const assertSolves = (problem, solve, message) => {
+  const judge = judges[problem];
+  for (const row of judge.cases) {
+    assert.ok(
+      checkAnswer(judge, row, solve(...structuredClone(row.input))),
+      message(row.label),
+    );
+  }
+};
