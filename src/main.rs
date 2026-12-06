@@ -460,6 +460,7 @@ fn serve_setup(
                 bound.port(),
                 cold_start_config_path(options),
                 options.import_config.clone(),
+                values.get("CODETRIAL_GEMINI_LIVE_URL").cloned(),
             );
             axum::serve(listener, service)
                 .with_graceful_shutdown(async move { ready.notified().await })

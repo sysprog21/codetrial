@@ -108,11 +108,21 @@ struct Selection {
 pub struct GeminiKeys {
     keys: Vec<String>,
     current: Mutex<Selection>,
+    /// The Live socket these keys open: `CODETRIAL_GEMINI_LIVE_URL`, or
+    /// Google's.
+    live_endpoint: String,
 }
 
 impl GeminiKeys {
     pub fn from_config(config: &AgentConfig) -> Self {
-        Self::new(config.google_api_keys.clone())
+        Self {
+            live_endpoint: config.gemini_live_url.clone(),
+            ..Self::new(config.google_api_keys.clone())
+        }
+    }
+
+    pub(crate) fn live_endpoint(&self) -> &str {
+        &self.live_endpoint
     }
 
     pub fn single(key: &str) -> Self {
@@ -127,6 +137,7 @@ impl GeminiKeys {
         Self {
             keys,
             current: Mutex::new(Selection::default()),
+            live_endpoint: crate::config::DEFAULT_GEMINI_LIVE_URL.to_string(),
         }
     }
 

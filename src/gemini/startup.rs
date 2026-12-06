@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use super::{
     ApiFailure, ApiSurface, CredentialFailure, FIRST_OPEN_LIMIT, GEMINI_EVENT_QUEUE, GeminiEvent,
-    GeminiKeys, GeminiLiveSession, LiveSession, credential_failure, credentials, live_endpoint,
+    GeminiKeys, GeminiLiveSession, LiveSession, credential_failure, credentials,
     live_session_with_keys_at,
 };
 
@@ -40,7 +40,7 @@ pub async fn check_live_session(
     keys: &GeminiKeys,
     boot: &dyn LiveSession,
 ) -> Result<GeminiLiveSession, Box<dyn std::error::Error + Send + Sync>> {
-    check_live_session_at(live_endpoint(), keys, boot).await
+    check_live_session_at(keys.live_endpoint(), keys, boot).await
 }
 
 pub(crate) async fn check_live_session_at(

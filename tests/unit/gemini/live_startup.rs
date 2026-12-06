@@ -808,3 +808,89 @@ async fn check_moves_past_a_rejected_key_to_a_working_backup() {
     );
     assert_eq!(keys.select().unwrap(), "check-backup");
 }
+
+/// The interviewer's socket and `check-gemini`'s both open the endpoint the
+/// config names, with the selected key in its query. Each path opens its own
+/// session against a mock that records the request URI it was asked for.
+#[tokio::test]
+#[expect(
+    clippy::result_large_err,
+    reason = "the handshake callback's error type is a full HTTP response"
+)]
+async fn both_live_paths_open_the_configured_endpoint() {
+    for check in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/live", listener.local_addr().unwrap());
+        let config = live_config(&[
+            ("GOOGLE_API_KEY", "routed-key"),
+            ("CODETRIAL_GEMINI_LIVE_URL", url.as_str()),
+        ]);
+        let keys = GeminiKeys::from_config(&config);
+        let boot = bootstrap(&config, "interview-fixed", Some("two-sum"), 45);
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut uri = String::new();
+            let mut socket = tokio_tungstenite::accept_hdr_async(
+                socket,
+                |request: &tokio_tungstenite::tungstenite::handshake::server::Request, response| {
+                    uri = request.uri().to_string();
+                    Ok(response)
+                },
+            )
+            .await
+            .unwrap();
+            socket.next().await.unwrap().unwrap();
+            socket
+                .send(Message::Text(r#"{"setupComplete":{}}"#.into()))
+                .await
+                .unwrap();
+            let _ = tokio::time::timeout(Duration::from_secs(5), socket.next()).await;
+            uri
+        });
+        let session = if check {
+            crate::gemini::check_live_session(&keys, &boot).await
+        } else {
+            live_session_with_keys(&keys, &boot, None).await
+        }
+        .unwrap();
+        let _ = session.close().await;
+        assert_eq!(
+            server.await.unwrap(),
+            "/live?key=routed-key",
+            "check={check}"
+        );
+    }
+}
+
+#[test]
+fn gemini_live_websocket_url_escapes_the_key_and_joins_a_query() {
+    let endpoint = crate::config::DEFAULT_GEMINI_LIVE_URL;
+    assert_eq!(
+        gemini_live_websocket_url(endpoint, "abc+123/="),
+        format!("{endpoint}?key=abc%2B123%2F%3D")
+    );
+    assert_eq!(
+        gemini_live_websocket_url("ws://127.0.0.1:9000/live?alt=1", "k"),
+        "ws://127.0.0.1:9000/live?alt=1&key=k"
+    );
+}
+
+/// `CODETRIAL_GEMINI_LIVE_URL` is read with the rest of the config, so a value
+/// in the config file reaches the interviewer as one in the environment does.
+/// Unset or blank is Google's socket; a URL with no path gets `/`, before any
+/// query, because the key is appended as a query.
+#[test]
+fn config_reads_the_live_url_and_gives_a_bare_host_a_path() {
+    let default = crate::config::DEFAULT_GEMINI_LIVE_URL;
+    for (value, expected) in [
+        ("", default),
+        ("  ", default),
+        (" ws://127.0.0.1:9000/live ", "ws://127.0.0.1:9000/live"),
+        ("ws://127.0.0.1:9000", "ws://127.0.0.1:9000/"),
+        ("ws://127.0.0.1:9000?alt=1", "ws://127.0.0.1:9000/?alt=1"),
+    ] {
+        let config = live_config(&[("CODETRIAL_GEMINI_LIVE_URL", value)]);
+        assert_eq!(config.gemini_live_url, expected, "{value:?}");
+    }
+    assert_eq!(live_config(&[]).gemini_live_url, default);
+}

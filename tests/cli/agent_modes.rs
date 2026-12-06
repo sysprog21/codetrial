@@ -64,3 +64,54 @@ fn binary_modes_name_a_duration_that_was_clamped_once() {
         );
     }
 }
+
+/// `check-gemini` opens the Live socket a config file names in
+/// `CODETRIAL_GEMINI_LIVE_URL`, with the file's key in the query. The file and
+/// not the environment, because the environment is the one a `--data-dir`
+/// install never reads.
+#[test]
+#[expect(
+    clippy::result_large_err,
+    reason = "the handshake callback's error type is a full HTTP response"
+)]
+fn binary_check_gemini_opens_the_live_url_the_config_file_names() {
+    use tokio_tungstenite::tungstenite::{Message, accept_hdr, handshake::server::Request};
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mock = thread::spawn(move || {
+        let (socket, _) = listener.accept().unwrap();
+        let mut uri = String::new();
+        let mut socket = accept_hdr(socket, |request: &Request, response| {
+            uri = request.uri().to_string();
+            Ok(response)
+        })
+        .unwrap();
+        socket.read().unwrap();
+        socket
+            .send(Message::Text(r#"{"setupComplete":{}}"#.into()))
+            .unwrap();
+        let _ = socket.read();
+        uri
+    });
+
+    let dir = temp_path("live-url-config");
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = dir.join("codetrial.env.local");
+    std::fs::write(
+        &config,
+        format!(
+            "LIVEKIT_URL=wss://example.livekit.cloud\nLIVEKIT_API_KEY=key\n\
+             LIVEKIT_API_SECRET=secret\nGOOGLE_API_KEY=file-key\n\
+             CODETRIAL_GEMINI_LIVE_URL=ws://{addr}/live\n"
+        ),
+    )
+    .unwrap();
+    let (code, stdout, stderr) =
+        run_cli_args(&["check-gemini", "--config", config.to_str().unwrap()]);
+    let _ = std::fs::remove_dir_all(dir);
+
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stdout.contains("Gemini setupComplete"), "{stdout}");
+    assert_eq!(mock.join().unwrap(), "/live?key=file-key");
+}

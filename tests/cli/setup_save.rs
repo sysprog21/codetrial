@@ -154,11 +154,14 @@ async fn change_keys_rewrites_the_config_the_launch_read() {
             .to_string()
     });
 
+    // In the file rather than the environment: a `--data-dir` launch reads only
+    // its folder's config.
     let config = dir.join("codetrial.env.local");
     let contents = |livekit_key: &str, google: &str| {
         format!(
             "# keep this\nLIVEKIT_URL=http://{livekit}\nLIVEKIT_API_KEY={livekit_key}\n\
-             LIVEKIT_API_SECRET=secret\nGEMINI_LIVE_MODEL=fixture-live\n{google}"
+             LIVEKIT_API_SECRET=secret\nGEMINI_LIVE_MODEL=fixture-live\n\
+             CODETRIAL_GEMINI_LIVE_URL=ws://{gemini_addr}\n{google}"
         )
     };
     std::fs::write(
@@ -177,7 +180,6 @@ async fn change_keys_rewrites_the_config_the_launch_read() {
                 addr,
             ])
             .current_dir(&dir)
-            .env("CODETRIAL_GEMINI_LIVE_URL", format!("ws://{gemini_addr}"))
             .stdout(Stdio::piped());
         command
     });
@@ -292,4 +294,86 @@ fn a_child_saves_with_the_code_its_launcher_handed_over_and_never_prints_it() {
         printed.iter().all(|line| !line.contains(CODE)),
         "{printed:?}"
     );
+}
+
+/// `CODETRIAL_GEMINI_LIVE_URL` redirects validation to a local mock that
+/// refuses the handshake whose query carries `key=bad-key` and answers any
+/// other with `setupComplete`. LiveKit's double holds the submitted pair and
+/// accepts, so the only refusal on this path is the Gemini one.
+///
+/// What this pins is the probe happening, its failure being fatal, and the
+/// submitted key being what was judged: drop the `google_api_key` branch out of
+/// `submit_setup`, let a failed handshake fall through, or send the probe with
+/// another key or none, and the submission is written to disk instead.
+/// `!written` is the assertion that notices, and nothing else in this suite
+/// does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[expect(
+    clippy::result_large_err,
+    reason = "the handshake callback's error type is a full HTTP response"
+)]
+async fn setup_page_refuses_to_write_when_the_gemini_handshake_fails() {
+    let dir = exe_temp_path("setup-bad-gemini-key");
+    std::fs::create_dir_all(&dir).unwrap();
+    let exe = binary_beside(&dir);
+
+    let livekit_addr = spawn_livekit_room_service("key", "secret");
+
+    let gemini_mock = reserve_gemini_listener();
+    let gemini_addr = gemini_mock.local_addr().unwrap();
+    tokio::spawn(async move {
+        let Ok((socket, _)) = gemini_mock.accept().await else {
+            return;
+        };
+        let accepted = tokio_tungstenite::accept_hdr_async(
+            socket,
+            |request: &tokio_tungstenite::tungstenite::handshake::server::Request, response| {
+                if request.uri().query() == Some("key=bad-key") {
+                    let mut refusal =
+                        tokio_tungstenite::tungstenite::handshake::server::ErrorResponse::new(None);
+                    *refusal.status_mut() = axum::http::StatusCode::BAD_REQUEST;
+                    Err(refusal)
+                } else {
+                    Ok(response)
+                }
+            },
+        )
+        .await;
+        if let Ok(mut socket) = accepted {
+            let _ = socket.next().await;
+            let _ = socket
+                .send(tokio_tungstenite::tungstenite::Message::Text(
+                    r#"{"setupComplete":{}}"#.into(),
+                ))
+                .await;
+        }
+    });
+
+    let (addr, _server) = spawn_cold_start(
+        &exe,
+        &dir,
+        &[("CODETRIAL_GEMINI_LIVE_URL", format!("ws://{gemini_addr}"))],
+    );
+
+    let body = format!(
+        r#"{{"livekitUrl":"http://{livekit_addr}","livekitApiKey":"key","livekitApiSecret":"secret","googleApiKey":"bad-key"}}"#
+    );
+    let response = http_request(
+        &addr,
+        &format!(
+            "POST /api/setup HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        ),
+    );
+
+    let written = dir.join("config").join("codetrial.env.local").exists();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert!(
+        response.starts_with("HTTP/1.1 400 Bad Request"),
+        "{response}"
+    );
+    assert!(response.contains("googleApiKey"), "{response}");
+    assert!(!written, "a rejected key must not write a config file");
 }

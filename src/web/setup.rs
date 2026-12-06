@@ -40,6 +40,9 @@ const TASK_PAGE_ROUTE: &str = "/t/{set_id}/{task_id}";
 /// some of them out of it. Using it is a submission the server reads the file
 /// for.
 ///
+/// `live_url` is the launch's own `CODETRIAL_GEMINI_LIVE_URL`, which the form
+/// does not ask for: the key check opens the socket the interviewer will.
+///
 /// No `/healthz`. Nothing polls it here any more, and the full app routes it,
 /// so its absence is the readiness answer a probe wants: a container
 /// healthcheck against a process that has no config and is serving a
@@ -51,6 +54,7 @@ pub fn setup_service(
     port: u16,
     config_path: PathBuf,
     offer: Option<PathBuf>,
+    live_url: Option<String>,
 ) -> Router {
     let summarized = offer.clone();
     Router::new()
@@ -71,6 +75,7 @@ pub fn setup_service(
                     production,
                     config_path.clone(),
                     offer.clone(),
+                    live_url.clone(),
                 )
             })
             // What the page asks first, to tell this from Change keys, which
@@ -955,7 +960,7 @@ pub(super) async fn probe_credentials(
     // Same proof as `check-gemini`: open a real session, on the same endpoint.
     let room_name = format!("{}-smoke", config.room_prefix);
     let boot = bootstrap(&config, &room_name, None, config.default_duration_min);
-    let url = gemini_live_websocket_url(google_api_key);
+    let url = gemini_live_websocket_url(&config.gemini_live_url, google_api_key);
     match open_live_session_at(&url, &boot, None).await {
         Ok(session) => {
             let _ = session.close().await;
@@ -1111,6 +1116,7 @@ async fn submit_setup(
     production: bool,
     path: PathBuf,
     offer: Option<PathBuf>,
+    live_url: Option<String>,
 ) -> Response {
     // Using the offered config is a submission the server fills in itself, so
     // the keys never pass through the page.
@@ -1144,11 +1150,12 @@ async fn submit_setup(
         }
     };
 
-    let values = fields
+    let mut values: std::collections::BTreeMap<String, String> = fields
         .pairs()
         .into_iter()
         .map(|(key, value)| (key.to_string(), value.to_string()))
         .collect();
+    values.extend(live_url.map(|url| ("CODETRIAL_GEMINI_LIVE_URL".to_string(), url)));
     if let Some(refusal) = probe_credentials(&values, &fields.google_api_key, production).await {
         return refusal;
     }
