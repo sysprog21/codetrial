@@ -23,11 +23,12 @@ import {
   languagesFor,
   mapCompilerResponse,
   nativeLiteral,
+  ORIGINAL_TREE_NODE_ERROR,
   parseCompilerResults,
   stripAnsi,
 } from "../../web/compiler-explorer.js";
 import { checkAnswer } from "../../web/lib.js";
-import { parseCandidateCase } from "../../web/runners.js";
+import { parseCandidateCase, runnerSpec } from "../../web/runners.js";
 import { createSyntaxParser } from "../../web/syntax-parser.js";
 import { candidateSource, runCompiled, compiledSkip } from "./source.js";
 
@@ -419,7 +420,7 @@ test("harness generator builds one batched function harness", () => {
     c,
     /int\* matchDisputedCharge\(int\* nums, int numsSize, int target, int\* returnSize\)/,
   );
-  assert.match(c, /json_int_array\(stdout, actual, returnSize\)/);
+  assert.match(c, /json_int_array\(harnessOut, actual, returnSize\)/);
   assert.match(c, /results/);
   assert.match(cpp, /class Solution/);
   assert.match(cpp, /#include <unordered_map>/);
@@ -3556,8 +3557,23 @@ test("factorial-trailing-zeroes checks repeated factors across the input range",
 test("harness generator covers every function problem without network access", () => {
   for (const [id, spec] of Object.entries(judges)) {
     if (spec.kind !== "function") continue;
-    assert.doesNotThrow(
-      () => generateHarness("c", spec, "int placeholder(void) { return 0; }"),
+    // #945: the C harness buffers its results and writes them to descriptor 1
+    // once, so what an answer prints cannot land inside them. Names that can
+    // write to descriptor 1 may appear only in the dup and fdopen prototypes,
+    // the flush of the answer's output, and that final stream. runnerSpec adds
+    // the original-node check the browser runs.
+    const cStdout = generateHarness(
+      "c",
+      runnerSpec(spec),
+      "int placeholder(void) { return 0; }",
+    )
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .match(
+        /\w*\(?\bstdout\b|(?<![\w.])(?:v?w?printf|v?dprintf|puts|putw?char(?:_unlocked)?|write|fdopen|dup2?)\s*\(\d*/g,
+      );
+    assert.deepEqual(
+      cStdout,
+      ["dup(", "fdopen(", "fflush(stdout", "fdopen(", "dup(1"],
       `C harness for ${id}`,
     );
     assert.doesNotThrow(
@@ -4511,6 +4527,60 @@ describe("toolchain harnesses", { concurrency: 4 }, () => {
       }
     },
   );
+
+  // #945: what an answer prints must stay out of the results JSON, or every
+  // result is lost. Returning n makes each case's value its own exponent.
+  const exponents = (results, cases) =>
+    assert.deepEqual(
+      results.map((result) => result.actual),
+      cases.map(({ input: [, n] }) => n),
+    );
+  for (const [name, id, solution, check] of [
+    [
+      "a returned value",
+      "powx-n",
+      `#include <stdio.h>
+double growthOverPeriods(double x, int n) {
+    printf("{debug x=%g n=%d}\\n", x, n);
+    puts("[");
+    return (double)n;
+}`,
+      exponents,
+    ],
+    [
+      "a returned value after wprintf",
+      "powx-n",
+      `#include <wchar.h>
+double growthOverPeriods(double x, int n) {
+    wprintf(L"{debug x=%g n=%d}\\n", x, n);
+    return (double)n;
+}`,
+      exponents,
+    ],
+    [
+      "the original-node error",
+      "lowest-common-ancestor-of-a-binary-tree",
+      `#include <stdio.h>
+#include <stdlib.h>
+struct TreeNode* nearestSharedApprover(struct TreeNode* root, struct TreeNode* p, struct TreeNode* q) {
+    printf("visit %d\\n", root ? root->val : -1);
+    struct TreeNode* copy = calloc(1, sizeof(*copy));
+    copy->val = p->val;
+    return copy;
+}`,
+      (results, cases) =>
+        assert.deepEqual(
+          results.map((result) => result.error),
+          cases.map(() => ORIGINAL_TREE_NODE_ERROR),
+        ),
+    ],
+  ]) {
+    it(
+      `C harness keeps ${name} when the answer prints to stdout`,
+      { skip: noCc },
+      async () => check(await runJudge("c", id, solution), judges[id].cases),
+    );
+  }
 
   it(
     "C harness keeps trigraph sequences and control characters in candidate strings",
@@ -6094,7 +6164,7 @@ test("harness generator prepares adapter arguments and mutable char matrices", (
   );
   assert.match(
     cSurrounded,
-    /json_char_matrix\(stdout, board, boardSize, boardColSize\)/,
+    /json_char_matrix\(harnessOut, board, boardSize, boardColSize\)/,
   );
   assert.match(cycle, /ListNode\* head = listNode\(\{3, 2, 0, -4\}, 1\)/);
   assert.match(cycle, /solution\.hasHandoffLoop\(head\)/);
@@ -6135,7 +6205,7 @@ test("harness generator prepares adapter arguments and mutable char matrices", (
   assert.match(nextTree, /next pointers do not match the tree level order/);
   assert.match(quadTree, /quadTreeToJson\(actual\)/);
   assert.match(quadTree, /topLeft/);
-  assert.match(cQuadTree, /json_quad_tree\(stdout, actual\)/);
+  assert.match(cQuadTree, /json_quad_tree\(harnessOut, actual\)/);
   assert.match(javaQuadTree, /quadTreeJson\(\(Node\) actual\)/);
 });
 
