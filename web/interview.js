@@ -4006,6 +4006,11 @@ function microphoneSwitch() {
       if (outcome === "stranded") {
         startTurnRing(state.localUserStream);
         localRecording.refreshMicrophone();
+        // The dropped input was stopped with `stop()`, which fires no `ended`,
+        // and a watch whose level source is still loading has no level to find
+        // that on, so its clone would keep the device open. With no input
+        // left this stops the watch, as `onSwitched` restarts it.
+        watchMutedSpeech();
       }
       // Puts the select back on the input still in use, rather than on the
       // one that was refused.

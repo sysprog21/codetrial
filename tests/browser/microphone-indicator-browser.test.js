@@ -88,9 +88,99 @@ window.AudioWorkletNode = class extends Node {
   }
 };`;
 
+// Two inputs to pick between, and a published microphone whose
+// `replaceTrack` a test can refuse, so a pick can fail the way a switch
+// strands or is handed back. The fake capture has one device, so any id opens
+// it.
+const SWITCHABLE = `
+navigator.mediaDevices.enumerateDevices = async () => [
+  { kind: "audioinput", deviceId: "laptop", groupId: "a", label: "Laptop microphone" },
+  { kind: "audioinput", deviceId: "usb", groupId: "b", label: "USB microphone" },
+];
+const getUserMedia = MediaDevices.prototype.getUserMedia;
+MediaDevices.prototype.getUserMedia = function (constraints) {
+  if (constraints?.audio?.deviceId) {
+    const { deviceId, ...audio } = constraints.audio;
+    constraints = { ...constraints, audio };
+  }
+  return getUserMedia.call(this, constraints);
+};
+const Room = window.LivekitClient.Room;
+window.LivekitClient.Room = class extends Room {
+  constructor() {
+    super();
+    const publish = this.localParticipant.publishTrack;
+    let microphone = null;
+    this.localParticipant.publishTrack = async (track) => {
+      await publish(track);
+      if (track.kind !== "audio") return;
+      microphone = {
+        mediaStreamTrack: track,
+        isMuted: false,
+        async replaceTrack(next) {
+          if (window.__refuseReplace?.(next)) throw new Error("refused by the test");
+          microphone.mediaStreamTrack = next;
+        },
+        async mute() {
+          microphone.isMuted = true;
+        },
+        async unmute() {
+          microphone.isMuted = false;
+        },
+        on() {},
+        off() {},
+      };
+    };
+    this.localParticipant.getTrackPublication = (source) =>
+      source === "microphone" && microphone ? { track: microphone } : undefined;
+  }
+};`;
+
+// Every context the watch's level source opens, with whether the page has
+// asked to close it, read apart from the state, which a close moves to
+// "closed" only later, and whether its module has loaded. With `__holdLevels`
+// set, the module never loads. With `__suspendLevels` set, a context made from
+// then on starts suspended and stays so, as one the autoplay policy holds.
+const TRACE_LEVEL_CONTEXTS = `
+window.__levelContexts = [];
+const NativeContext = window.AudioContext;
+window.AudioContext = class extends NativeContext {
+  constructor(...args) {
+    super(...args);
+    if (window.__suspendLevels) {
+      this.suspend();
+      this.resume = async () => {};
+    }
+    const worklet = this.audioWorklet;
+    const addModule = worklet.addModule.bind(worklet);
+    worklet.addModule = (url, ...rest) => {
+      if (String(url).includes("muted-speech-worklet")) {
+        const traced = { context: this, closing: false, loaded: false };
+        window.__levelContexts.push(traced);
+        const close = this.close.bind(this);
+        this.close = () => {
+          traced.closing = true;
+          return close();
+        };
+        if (window.__holdLevels) return new Promise(() => {});
+        return addModule(url, ...rest).then(() => {
+          traced.loaded = true;
+        });
+      }
+      return addModule(url, ...rest);
+    };
+  }
+};`;
+
 async function connectedPage(
   t,
-  { remindWhileMuted = false, traceTracks = false, realPage = false } = {},
+  {
+    remindWhileMuted = false,
+    traceTracks = false,
+    realPage = false,
+    switchable = false,
+    holdLevels = false,
+  } = {},
 ) {
   if (!browser) {
     t.skip("playwright chromium unavailable");
@@ -100,8 +190,15 @@ async function connectedPage(
   t.after(() => page.close());
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  await page.addInitScript(ROOM);
+  // Playwright leaves the order of separate init scripts undefined, and
+  // SWITCHABLE extends the room ROOM defines, so the two go in as one script.
+  await page.addInitScript(switchable ? `${ROOM}\n${SWITCHABLE}` : ROOM);
   if (traceTracks) await page.addInitScript(TRACE_TRACKS);
+  if (switchable) await page.addInitScript(TRACE_LEVEL_CONTEXTS);
+  // Playwright's routing does not see a worklet's module request, so the hold
+  // is in the page: the watch's context stays in `addModule()` and no level
+  // reaches the watch for the rest of the test.
+  if (holdLevels) await page.addInitScript("window.__holdLevels = true;");
   await page.route("**/vendor/livekit-client.js", (route) =>
     route.fulfill({ contentType: "text/javascript", body: "" }),
   );
@@ -389,6 +486,99 @@ test("an input stopped without `ended` releases its clone", async (t) => {
   await page.waitForFunction(() =>
     window.__clones.every((clone) => clone.readyState === "ended"),
   );
+  assert.deepEqual(errors, []);
+});
+
+/// Picks the other input with `replaceTrack` refused as `refuse` says, and
+/// waits for the note the outcome shows.
+async function pickRefused(page, refuse, note) {
+  await page.evaluate(
+    (refuse) =>
+      (window.__refuseReplace =
+        refuse === "all" ? () => true : (next) => next !== window.__microphone),
+    refuse,
+  );
+  await page.locator("#mic-input-select").waitFor({ state: "visible" });
+  await page.locator("#mic-input-select").selectOption("usb");
+  await page.locator("#mic-input-note").getByText(note).waitFor();
+}
+
+// A switch that strands stops the input with `stop()`, which fires no `ended`,
+// and a level source that posts no level gives the watch nothing to check the
+// input on: one still loading its module, or one whose context stays
+// suspended. The clone has to go with the input all the same.
+for (const waiting of ["loading", "suspended"]) {
+  test(`a stranded switch releases the clone while its level context is ${waiting}`, async (t) => {
+    const context = await connectedPage(t, {
+      remindWhileMuted: true,
+      traceTracks: true,
+      switchable: true,
+      holdLevels: waiting === "loading",
+    });
+    if (!context) return;
+    const { page, errors } = context;
+    if (waiting === "suspended")
+      await page.evaluate(() => (window.__suspendLevels = true));
+    await mutedAndWatched(page);
+    await page.waitForFunction(
+      (waiting) =>
+        window.__levelContexts.length === 1 &&
+        (waiting === "loading" ||
+          (window.__levelContexts[0].loaded &&
+            window.__levelContexts[0].context.state === "suspended")),
+      waiting,
+    );
+    await pickRefused(page, "all", "Jim cannot hear you");
+    // Read in the task after the note appears, before any level could arrive.
+    assert.deepEqual(
+      await page.evaluate(() => ({
+        input: window.__microphone.readyState,
+        clones: window.__clones.map((clone) => clone.readyState),
+        closing: window.__levelContexts.map((traced) => traced.closing),
+      })),
+      { input: "ended", clones: ["ended"], closing: [true] },
+    );
+    await page.waitForFunction(() =>
+      window.__levelContexts.every(
+        (traced) => traced.context.state === "closed",
+      ),
+    );
+    assert.deepEqual(errors, []);
+  });
+}
+
+// The fix must not reach a refused pick that handed the input back: the watch
+// keeps the same clone and still reminds once Jim stops speaking.
+test("a refused switch that keeps the input keeps the watch", async (t) => {
+  const context = await connectedPage(t, {
+    remindWhileMuted: true,
+    traceTracks: true,
+    switchable: true,
+  });
+  if (!context) return;
+  const { page, errors } = context;
+  await mutedAndWatched(page);
+  await pickRefused(page, "new", "previous microphone is still in use");
+  assert.deepEqual(
+    await page.evaluate(() => ({
+      input: window.__microphone.readyState,
+      clones: window.__clones.map((clone) => clone.readyState),
+      closing: window.__levelContexts.map((traced) => traced.closing),
+    })),
+    { input: "live", clones: ["live"], closing: [false] },
+  );
+  // Hidden while Jim still speaks, so the reminder below can only come from the
+  // watch that survived the hand-back.
+  assert.equal(await page.locator("#muted-speech-reminder").isVisible(), false);
+  await page.evaluate(() => {
+    const agent = window.__room.remoteParticipants.get("agent-fake-room");
+    agent.attributes = { "lk.agent.state": "listening" };
+    for (const handler of window.__room.handlers.ParticipantAttributesChanged)
+      handler({}, agent);
+  });
+  await page
+    .locator("#muted-speech-reminder")
+    .waitFor({ state: "visible", timeout: 10000 });
   assert.deepEqual(errors, []);
 });
 
