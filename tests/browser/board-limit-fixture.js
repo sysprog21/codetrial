@@ -1,6 +1,25 @@
 import assert from "node:assert/strict";
 import { MAX_STROKES, MAX_STROKES_MESSAGE } from "../../web/whiteboard.js";
 
+// Two frames, so a frame queued before the call has run.
+export function waitForLimitAnnouncement(page) {
+  return page.evaluate(
+    () =>
+      new Promise((done, fail) => {
+        const timer = setTimeout(
+          () => fail(new Error("probe: frame timeout")),
+          2000,
+        );
+        requestAnimationFrame(() =>
+          requestAnimationFrame(() => {
+            clearTimeout(timer);
+            done();
+          }),
+        );
+      }),
+  );
+}
+
 // Stroke limit refusal announcement, frame cancellation, and message removal.
 // Both Example drawing and whiteboard run this shared plan via limitProbe.
 export async function exerciseLimitAnnouncement(
@@ -15,23 +34,6 @@ export async function exerciseLimitAnnouncement(
         last = globalThis.limitProbe[name](...args);
       return last;
     }, calls);
-  // Two frames, so a frame queued before the call has run.
-  const frames = () =>
-    page.evaluate(
-      () =>
-        new Promise((done, fail) => {
-          const timer = setTimeout(
-            () => fail(new Error("probe: frame timeout")),
-            2000,
-          );
-          requestAnimationFrame(() =>
-            requestAnimationFrame(() => {
-              clearTimeout(timer);
-              done();
-            }),
-          );
-        }),
-    );
   const text = () =>
     page.evaluate(() => globalThis.limitProbe.status.textContent);
   const count = () => run(["count"]);
@@ -42,7 +44,7 @@ export async function exerciseLimitAnnouncement(
   const announcedAgain = async (what) => {
     await page.evaluate(() => (globalThis.limitProbe.updates = []));
     await run(["refuse"]);
-    await frames();
+    await waitForLimitAnnouncement(page);
     assert.deepEqual(
       await updates(),
       ["", MAX_STROKES_MESSAGE],
@@ -54,7 +56,7 @@ export async function exerciseLimitAnnouncement(
   await run(["fill"]);
   await full("the board is full");
   await run(["refuse"]);
-  await frames();
+  await waitForLimitAnnouncement(page);
   assert.equal(
     await text(),
     MAX_STROKES_MESSAGE,
@@ -84,7 +86,7 @@ export async function exerciseLimitAnnouncement(
 
   // Repainting a board that is still full is no reason to take it back.
   await run(["repaint"]);
-  await frames();
+  await waitForLimitAnnouncement(page);
   assert.equal(
     await text(),
     MAX_STROKES_MESSAGE,
@@ -94,7 +96,7 @@ export async function exerciseLimitAnnouncement(
   // Undo after the message is displayed: taking away the reason clears it.
   await run(["makeRoom"]);
   assert.equal(await count(), MAX_STROKES - 1, "probe: Undo made room");
-  await frames();
+  await waitForLimitAnnouncement(page);
   assert.equal(
     await text(),
     "",
@@ -108,7 +110,7 @@ export async function exerciseLimitAnnouncement(
   await full("the board is full again before pending Undo");
   await run(["refuse"], ["refuse"], ["makeRoom"], ["fill"]);
   assert.equal(await count(), MAX_STROKES, "probe: slot filled again");
-  await frames();
+  await waitForLimitAnnouncement(page);
   assert.equal(
     await text(),
     "",
@@ -121,7 +123,7 @@ export async function exerciseLimitAnnouncement(
   await full("the board is full again before Clear");
   await run(["refuse"], ["clear"], ["fill"]);
   assert.equal(await count(), MAX_STROKES, "probe: slot filled again");
-  await frames();
+  await waitForLimitAnnouncement(page);
   assert.equal(
     await text(),
     "",
@@ -132,14 +134,14 @@ export async function exerciseLimitAnnouncement(
   await run(["fill"]);
   await full("the board is full again before displayed lock");
   await run(["refuse"]);
-  await frames();
+  await waitForLimitAnnouncement(page);
   assert.equal(
     await text(),
     MAX_STROKES_MESSAGE,
     "probe: limit message displayed before lock",
   );
   await run(["lock", true], ["repaint"]);
-  await frames();
+  await waitForLimitAnnouncement(page);
   assert.equal(
     await text(),
     "",
@@ -152,7 +154,7 @@ export async function exerciseLimitAnnouncement(
   await run(["fill"]);
   await full("the board is full again before pending lock");
   await run(["refuse"], ["lock", true], ["repaint"], ["lock", false]);
-  await frames();
+  await waitForLimitAnnouncement(page);
   assert.equal(
     await text(),
     "",
@@ -166,7 +168,7 @@ export async function exerciseLimitAnnouncement(
     assert.equal(await count(), MAX_STROKES - 1, "probe: Undo made room");
     const sync = "Drawing kept here; it will sync when connected.";
     await run(["setStatus", sync], ["repaint"]);
-    await frames();
+    await waitForLimitAnnouncement(page);
     assert.equal(
       await text(),
       sync,
@@ -177,7 +179,7 @@ export async function exerciseLimitAnnouncement(
     await run(["fill"]);
     await full("the board is full again before sync override");
     await run(["refuse"], ["setStatus", sync]);
-    await frames();
+    await waitForLimitAnnouncement(page);
     assert.equal(
       await text(),
       sync,
@@ -189,7 +191,7 @@ export async function exerciseLimitAnnouncement(
     await run(["fill"]);
     await full("the board is full again before host lock");
     await run(["refuse"], ["setLocked", true]);
-    await frames();
+    await waitForLimitAnnouncement(page);
     assert.equal(
       await text(),
       "",
@@ -202,7 +204,7 @@ export async function exerciseLimitAnnouncement(
     await full("the board is full again before finish");
     await run(["flush"]);
     await run(["refuse"], ["finish"]);
-    await frames();
+    await waitForLimitAnnouncement(page);
     assert.equal(
       await text(),
       "",
