@@ -2275,7 +2275,7 @@ def paired_arm(cells):
     }
 
 
-def cluster_interval(pairs, rng):
+def cluster_interval(pairs, seed, resamples):
     """95% percentile interval for the pooled-p95 shift, resampling sessions.
 
     Each draw picks whole sessions with replacement and takes both arms'
@@ -2283,8 +2283,9 @@ def cluster_interval(pairs, rng):
     stays in the interval. Resampling individual replies would treat them as
     independent and understate the width.
     """
+    rng = random.Random(seed)
     shifts = []
-    for _ in range(PAIRED_RESAMPLES):
+    for _ in range(resamples):
         picked = rng.choices(pairs, k=len(pairs))
         before = sorted(v for b, _ in picked for v in b)
         after = sorted(v for _, a in picked for v in a)
@@ -2293,7 +2294,7 @@ def cluster_interval(pairs, rng):
     return [percentile(shifts, 0.025), percentile(shifts, 0.975)]
 
 
-def paired_metric(before_cells, after_cells):
+def paired_metric(before_cells, after_cells, seed, resamples):
     matched = sorted(set(before_cells) & set(after_cells))
     usable = [
         key
@@ -2344,17 +2345,29 @@ def paired_metric(before_cells, after_cells):
     if len(pairs) >= 2:
         entry["interval"] = {
             "method": "session-cluster percentile bootstrap of the pooled p95 shift",
-            "seed": PAIRED_SEED,
-            "resamples": PAIRED_RESAMPLES,
-            "ci95_ms": cluster_interval(pairs, random.Random(PAIRED_SEED)),
+            "seed": seed,
+            "resamples": resamples,
+            "ci95_ms": cluster_interval(pairs, seed, resamples),
         }
     return entry
 
 
-def paired_report(before, after):
+def paired_report(before, after, *, seed=PAIRED_SEED, resamples=PAIRED_RESAMPLES):
+    """Report a paired screen with an integer seed and positive integer count.
+
+    Both are arguments rather than globals read at call time, so a caller
+    varying them changes only its own report.
+    """
+    if not is_int(seed):
+        raise TypeError("seed must be an integer")
+    if not is_int(resamples):
+        raise TypeError("resamples must be an integer")
+    if resamples <= 0:
+        raise ValueError("resamples must be positive")
     cells = paired_samples(before), paired_samples(after)
     metrics = {
-        name: paired_metric(cells[0][name], cells[1][name]) for name in PAIRED_METRICS
+        name: paired_metric(cells[0][name], cells[1][name], seed, resamples)
+        for name in PAIRED_METRICS
     }
     return {
         "verdict": PAIRED_VERDICT,
