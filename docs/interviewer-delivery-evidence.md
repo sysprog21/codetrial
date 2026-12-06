@@ -145,8 +145,8 @@ behavioral-round insertion, stable conversation paging, interim reviews that are
 not rewound and unchanged candidate lines.
 
 The marking, window and sealing rules live in `InterviewerDelivery` in
-`src/agent.rs`, where mutation testing reaches them. The event handlers that
-call it are excluded from mutation testing in `.cargo/mutants.toml`, so
-their wiring rests on the handler tests alone.
+`src/agent/transcript.rs`, where mutation testing reaches them. The event
+handlers that call it are excluded from mutation testing in
+`.cargo/mutants.toml`, so their wiring rests on the handler tests alone.
 These checks establish local event handling, not provider ordering or physical
 delivery; the separate conversational media benchmark measures real media.

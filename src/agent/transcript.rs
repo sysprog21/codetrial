@@ -1,5 +1,7 @@
 //! The transcript as the report and the prompts read it: the bounded tail, the
-//! turns the speech recognizer could not make out, and the speaker prefixes.
+//! turns the speech recognizer could not make out, and the speaker prefixes;
+//! and as it is written: a spoken turn assembled from its fragments, and which
+//! interviewer lines were delivered for certain.
 
 // This module reads the hub's imports and types through `use super::*`.
 #[cfg_attr(
@@ -202,4 +204,344 @@ pub(super) fn tail_within(line: &str, budget: usize) -> &str {
         .map(|(start, _)| &line[start..])
         .find(|suffix| suffix.len() <= budget)
         .unwrap_or("")
+}
+
+/// What Gemini's transcription emits where the audio carried no such word.
+///
+/// One string rather than a list, because one is what has actually been
+/// observed and a list invites guesses about what else might show up. It
+/// reaches the candidate's own live transcript and the report prompt, so it is
+/// dropped at the point the turn is assembled rather than at either reader.
+const TRANSCRIPTION_ARTIFACT: &str = "#hashtag";
+
+/// The assembled turn as it should be shown and written down.
+///
+/// Cleaned here and never in [`SpeakerTurn::text`]'s accumulator: fragments
+/// have to concatenate exactly as they arrived, and the artifact can arrive
+/// split across two of them, so a per-fragment filter would miss it and a
+/// per-fragment trim would glue words together.
+///
+/// The `#` guard is the whole test for "is there anything here to clean", and
+/// it is deliberately loose: "C#" trips it, and so does any other octothorpe a
+/// candidate says out loud. All that costs is that runs of spaces in such a
+/// line come back as single spaces, which nobody reading an interview
+/// transcript can tell. Splicing the token out by byte offset would preserve
+/// them exactly and buys nothing for the length it adds.
+fn spoken_text(text: &str) -> String {
+    let text = text.trim();
+    if !text.contains('#') {
+        return text.to_string();
+    }
+    text.split_whitespace()
+        .filter(|word| {
+            // Trailing punctuation only: the leading `#` is what separates the
+            // artifact from "hashtag" said out loud, and from the "hash map"
+            // and "hash table" a candidate says all interview.
+            !word
+                .trim_end_matches(|c: char| c.is_ascii_punctuation())
+                .eq_ignore_ascii_case(TRANSCRIPTION_ARTIFACT)
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// One speaker's turn, assembled from the fragments Gemini emits as it
+/// recognizes speech.
+///
+/// Publishing each fragment as its own finished segment is what forced the
+/// browser to guess where sentences began, and it left the report prompt
+/// reading a stack of one-clause lines. The agent is the only place that knows
+/// where a turn ends, so it accumulates here: the segment id stays stable for
+/// the whole turn, the published text is cumulative, and [`finish`] closes it.
+///
+/// [`finish`]: SpeakerTurn::finish
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SpeakerTurn {
+    index: u64,
+    text: String,
+    line: Option<usize>,
+}
+
+impl SpeakerTurn {
+    /// Adds a fragment to this turn and to the session transcript, replacing
+    /// the line the turn already owns rather than appending another one.
+    /// Returns the whole turn so far, which is what gets published.
+    pub fn record(
+        &mut self,
+        transcript: &mut Vec<String>,
+        speaker: &str,
+        fragment: &str,
+    ) -> String {
+        // Concatenated exactly as received. Gemini emits transcription as
+        // incremental pieces that already carry their own leading spaces and
+        // may split mid-word, so inserting a separator turns "Hey, I'm" + ",
+        // so" into "Hey, I'm , so" and "Hel" + "lo" into "Hel lo". Only the
+        // assembled turn is cleaned.
+        //
+        // A turn is one transcript line, and every prompt that quotes the
+        // transcript relies on each line opening with its speaker. A break
+        // inside the recognized text would start a line with whatever the
+        // candidate said, which is how a spoken fence marker would close an
+        // untrusted block, so breaks become spaces as each fragment arrives.
+        self.text.extend(fragment.chars().map(|character| {
+            if value::breaks_a_prompt_line(character) {
+                ' '
+            } else {
+                character
+            }
+        }));
+        let spoken = spoken_text(&self.text);
+
+        // A turn that is nothing but artifact has not said anything yet.
+        // Opening a line for it puts a speaker with no words into the report
+        // and publishes an empty live segment; the line opens when the first
+        // real word arrives, which for a split token is the next fragment.
+        if spoken.is_empty() {
+            return spoken;
+        }
+        let line = format!("{speaker}: {spoken}");
+        match self.line {
+            Some(index) => transcript[index] = line,
+            None => {
+                self.line = Some(transcript.len());
+                transcript.push(line);
+            }
+        }
+        spoken
+    }
+
+    /// The start of what this speaker has said in the turn so far.
+    ///
+    /// For the log only, and bounded: a full turn in a log line is not
+    /// diagnosable, and the start is where the words that caused a cut are.
+    /// Taken from the cleaned turn: room noise arrives as the transcription
+    /// artifact, and quoting it would make a cut with no words read as one
+    /// with words.
+    pub fn head(&self, max: usize) -> String {
+        self.text().chars().take(max).collect()
+    }
+
+    /// Stable for the life of one turn, so the browser patches one row instead
+    /// of appending a new one per fragment.
+    pub fn segment_id(&self, speaker: &str) -> String {
+        format!("{speaker}-{}", self.index)
+    }
+
+    /// Which transcript line this turn owns, which is also when it started
+    /// speaking relative to the other speaker. `None` until the turn has said
+    /// a real word.
+    pub fn transcript_line(&self) -> Option<usize> {
+        self.line
+    }
+
+    /// Whether this turn has said anything. Asked of the cleaned text, because
+    /// a turn holding only an artifact published no segment and owes no line.
+    pub fn is_open(&self) -> bool {
+        !self.text().is_empty()
+    }
+
+    pub fn text(&self) -> String {
+        spoken_text(&self.text)
+    }
+
+    /// Ends the turn. The next fragment starts a new segment id and a new
+    /// transcript line.
+    ///
+    /// Clearing and advancing are separate questions. Anything at all has to be
+    /// cleared or it concatenates into the next turn, but only a turn that
+    /// reached the transcript gives up its id: one that was nothing but
+    /// artifact never published a segment under it.
+    pub fn finish(&mut self) {
+        if self.text.trim().is_empty() {
+            return;
+        }
+        if self.is_open() {
+            self.index += 1;
+        }
+        self.text.clear();
+        self.line = None;
+    }
+}
+
+/// Local cancellation evidence is separate from recognition text: raw text
+/// still establishes who supplied an idea first, but not whether it was heard.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct InterviewerDelivery {
+    pub(crate) uncertain: std::collections::BTreeSet<usize>,
+    pub(super) current: Option<usize>,
+    pending_audio: Option<std::time::Instant>,
+    queued: std::collections::BTreeMap<usize, std::time::Instant>,
+    /// Last playout deadline per line, kept until the live monitor checks it.
+    pub(super) unobserved_audio: std::collections::BTreeMap<usize, std::time::Instant>,
+    /// While open, every fragment is marked as possibly cut output.
+    window: Option<FragmentWindow>,
+    /// The marked line that fragments in the open window may still extend.
+    /// Every other marked line is sealed; see `accepts`.
+    extendable: Option<usize>,
+}
+
+/// How long fragments after a cut stay marked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FragmentWindow {
+    /// A running generation was cut: its fragments can still arrive, up to
+    /// the next completion.
+    UntilCompletion,
+    /// Completed output was cut while queued: transcription trails audio, so
+    /// a fragment arriving before the next generation's audio may be its tail.
+    UntilNextAudio,
+}
+
+/// What a local cut stopped, as `cut_off_turn` and the stale playout drop
+/// see it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DeliveryCut {
+    /// Nothing was generating or still queued: nothing is marked.
+    Idle,
+    /// Output that had completed was still queued, or its transcription was
+    /// still arriving.
+    Playout,
+    /// A generation was cut while it was still producing output.
+    Generation,
+}
+
+impl InterviewerDelivery {
+    /// Whether audio queued for `line` is still to play at `now`.
+    pub(crate) fn is_playing(&self, line: usize, now: std::time::Instant) -> bool {
+        self.queued.get(&line).is_some_and(|end| *end > now)
+    }
+
+    /// When the audio queued for `line` since the live monitor last looked
+    /// ends, taken so the next look starts from nothing.
+    pub(crate) fn take_unobserved_audio(&mut self, line: usize) -> Option<std::time::Instant> {
+        self.unobserved_audio.remove(&line)
+    }
+
+    /// Forgets the audio queued for every line in `checked`, the lines the
+    /// live monitor has read.
+    pub(crate) fn forget_unobserved_audio(&mut self, checked: &std::collections::BTreeSet<usize>) {
+        self.unobserved_audio
+            .retain(|line, _| !checked.contains(line));
+    }
+
+    pub(crate) fn transcript(&mut self, line: usize) {
+        self.current = Some(line);
+        if self.window.is_some() {
+            self.uncertain.insert(line);
+            self.extendable = Some(line);
+        }
+        if let Some(deadline) = self.pending_audio.take() {
+            self.audio(deadline);
+        }
+    }
+
+    /// Whether an open interviewer line may take another fragment. A cut
+    /// seals the line it marks, and so does the end of the window that marked
+    /// it: words after either belong on a new line, never inside text every
+    /// model reader omits.
+    pub(crate) fn accepts(&self, line: usize) -> bool {
+        !self.is_uncertain(line) || self.extendable == Some(line)
+    }
+
+    pub(crate) fn is_uncertain(&self, line: usize) -> bool {
+        self.uncertain.contains(&line)
+    }
+
+    /// Whether any line from `start` on is marked.
+    pub(crate) fn any_uncertain_from(&self, start: usize) -> bool {
+        self.uncertain.range(start..).next().is_some()
+    }
+
+    pub(crate) fn audio(&mut self, deadline: std::time::Instant) {
+        // Completed output has no audio left to send, so audio after a cut of
+        // it belongs to the next generation, whose words open their own line.
+        if self.window == Some(FragmentWindow::UntilNextAudio) {
+            self.window = None;
+            self.extendable = None;
+        }
+        if self.current.is_some_and(|line| !self.accepts(line)) {
+            self.current = None;
+        }
+        self.prune(std::time::Instant::now());
+        if let Some(line) = self.current {
+            self.unobserved_audio.insert(line, deadline);
+            self.queued.insert(line, deadline);
+        } else {
+            self.pending_audio = Some(deadline);
+        }
+    }
+
+    /// Forgets lines whose audio has finished playing by `now`: audio that
+    /// ends at a cut was heard.
+    fn prune(&mut self, now: std::time::Instant) {
+        self.queued.retain(|_, end| *end > now);
+    }
+
+    /// A generation completed. It ends a generation cut's window, but not a
+    /// playout cut's: a completion with no audio says nothing about whether
+    /// the cut output's trailing words are still to come.
+    pub(crate) fn complete(&mut self) {
+        self.current = None;
+        self.pending_audio = None;
+        if self.window == Some(FragmentWindow::UntilCompletion) {
+            self.window = None;
+            self.extendable = None;
+        }
+    }
+
+    /// The provider socket was replaced: nothing the old one generated can
+    /// arrive on the new one, so every window ends.
+    pub(crate) fn replace(&mut self) {
+        self.complete();
+        self.window = None;
+        self.extendable = None;
+    }
+
+    /// Marks every line with audio still queued, and the open line when
+    /// something was cut: without word alignment its words may describe the
+    /// cut output. Nothing generating and nothing queued marks nothing.
+    pub(crate) fn cancel(&mut self, cut: DeliveryCut, now: std::time::Instant) {
+        self.prune(now);
+        self.uncertain
+            .extend(std::mem::take(&mut self.queued).into_keys());
+
+        if let Some(line) = self.current.take()
+            && cut != DeliveryCut::Idle
+        {
+            self.uncertain.insert(line);
+        }
+        self.unobserved_audio
+            .retain(|line, _| !self.uncertain.contains(line));
+        self.pending_audio = None;
+        self.extendable = None;
+        match cut {
+            DeliveryCut::Idle => {}
+            DeliveryCut::Playout => {
+                if self.window != Some(FragmentWindow::UntilCompletion) {
+                    self.window = Some(FragmentWindow::UntilNextAudio);
+                }
+            }
+            DeliveryCut::Generation => self.window = Some(FragmentWindow::UntilCompletion),
+        }
+    }
+}
+
+impl RuntimeState {
+    /// The transcript as model readers see it, borrowed when nothing is
+    /// marked.
+    pub(crate) fn delivery_transcript(&self) -> std::borrow::Cow<'_, [String]> {
+        if !self.interviewer_delivery.any_uncertain_from(0) {
+            return std::borrow::Cow::Borrowed(&self.transcript);
+        }
+        self.transcript
+            .iter()
+            .enumerate()
+            .map(|(index, line)| {
+                if self.interviewer_delivery.is_uncertain(index) {
+                    format!("{INTERVIEWER_SPEAKER}: {CANCELLED_INTERVIEWER_OUTPUT}")
+                } else {
+                    line.clone()
+                }
+            })
+            .collect()
+    }
 }

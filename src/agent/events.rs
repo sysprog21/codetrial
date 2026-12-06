@@ -12,11 +12,12 @@ use super::{
     DataEventResult, INTERVIEWER_SPEAKER, InterviewLoop, LanguageChoiceContext,
     LifecycleTransition, MAX_INTEGRITY_EVENTS, ROUND_TRANSITION_SKEW, RuntimeState, SincePrevious,
     TIME_WARNING_S, TestSource, analyze_code, analyze_code_cached, behavioral_time_warning,
-    changed_excerpt, format_test_run_for_reaction, integrity_hash, language_choice, observe_code,
-    observe_code_cached, python_truthy, round_skipped, round_started, sanitize_integrity_event,
-    sanitize_test_run, spoken_language, test_reaction_decision, test_results_reaction,
-    test_runner_outage_reaction, test_runner_unavailable_reaction, test_setup_error_reaction,
-    time_warning, uncredited_test_results_reaction,
+    changed_excerpt, early_follow_up_due, format_test_run_for_reaction, integrity_hash,
+    language_choice, observe_code, observe_code_cached, python_truthy, round_skipped,
+    round_started, sanitize_integrity_event, sanitize_test_run, spoken_language,
+    test_reaction_decision, test_results_reaction, test_runner_outage_reaction,
+    test_runner_unavailable_reaction, test_setup_error_reaction, time_warning,
+    uncredited_test_results_reaction,
 };
 use crate::protocol::{TOPIC_CODE_UPDATE, TOPIC_CONTROL, TOPIC_INTEGRITY, TOPIC_TEST_RESULTS};
 
@@ -676,7 +677,7 @@ fn apply_test_results(
     // So is the pass that releases the first follow-up: a quick fix after a
     // failing run lands inside the cooldown, and the release rides its reaction
     // rather than waiting for the gate.
-    let early = state.early_follow_up_due(credited && all_passed);
+    let early = early_follow_up_due(state, credited && all_passed);
     let decision = test_reaction_decision(
         state.ended,
         since_last_test_reaction_seconds,

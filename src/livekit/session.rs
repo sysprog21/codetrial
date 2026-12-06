@@ -2053,7 +2053,7 @@ fn tool_response(state: &mut RuntimeState, call: &GeminiFunctionCall) -> serde_j
         TOOL_READ_CONVERSATION => {
             serde_json::json!({"result": conversation_page(state, &call.args)})
         }
-        TOOL_READ_CONSTRAINTS => serde_json::json!({ "result": state.constraints_answer() }),
+        TOOL_READ_CONSTRAINTS => serde_json::json!({ "result": state.constraints_answer }),
 
         // The image cannot travel here: the room loop answers the ask with a
         // realtime image (`Board::resend`). The text says what a picture

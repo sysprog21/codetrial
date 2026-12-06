@@ -923,7 +923,7 @@ fn a_summary_repeating_a_probe_is_dropped() {
     assert_eq!(without_probe_echoes(plain, probes), plain);
     assert_eq!(without_probe_echoes("not json", probes), "not json");
     // A word written in another case still repeats the criterion.
-    let cased: &'static [crate::agent::problems::Probe] = &[crate::agent::problems::Probe {
+    let cased: &'static [crate::agent::Probe] = &[crate::agent::Probe {
         id: "cased",
         criterion: "Explains why a stretch cannot skip keystrokes in between.",
     }];
@@ -934,7 +934,7 @@ fn a_summary_repeating_a_probe_is_dropped() {
     let own = r#"{"steps": [{"step": "algorithm", "quote": "q", "summary": "aStretch cannot skip keystrokes."}]}"#;
     assert_eq!(without_probe_echoes(own, cased), own, "one word is not two");
     // A criterion under five words is matched whole.
-    let short: &'static [crate::agent::problems::Probe] = &[crate::agent::problems::Probe {
+    let short: &'static [crate::agent::Probe] = &[crate::agent::Probe {
         id: "short",
         criterion: "Names the invariant.",
     }];

@@ -6,7 +6,7 @@ use super::material::numbered_list;
 use crate::agent::{
     FollowUpRelease, FrameworkEvidence, FrameworkPhase, InterviewLoop, InterviewMode,
     REACTO_PHASE_IDS, RuntimeState, STAR_PHASE_IDS, TestRecord, coding_continues_past_gate,
-    coding_round_complete, framework_progress, phase_id, phases_evidenced,
+    coding_round_complete, follow_up_release, framework_progress, phase_id, phases_evidenced,
 };
 use crate::protocol::AGENT_NAME;
 
@@ -147,7 +147,7 @@ pub(super) fn pending_early_follow_up(state: &RuntimeState) -> Option<String> {
     let first = state
         .follow_ups
         .first()
-        .filter(|_| state.follow_up_release() == FollowUpRelease::First)?;
+        .filter(|_| follow_up_release(state) == FollowUpRelease::First)?;
     Some(format!(
         "A passing run released this follow-up before the coding round completes. If you have not raised it, you may, once the current question is answered, {AS_A_SCENARIO}; it does not replace a REACTO question, {NOT_AT_WRAP_UP_COST}:\n{}",
         numbered_list(&[first])
