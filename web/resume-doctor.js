@@ -1,4 +1,9 @@
-import { headerOnly, resumeDateParts } from "./resume-document.js";
+import {
+  achievementKinds,
+  monthNumber,
+  ongoingDate,
+  resumeDateParts,
+} from "./resume-document.js";
 
 const earlyOrder = [
   "summary",
@@ -16,40 +21,12 @@ const laterOrder = [
   "projects",
   "publications",
 ];
-const months = [
-  "jan",
-  "feb",
-  "mar",
-  "apr",
-  "may",
-  "jun",
-  "jul",
-  "aug",
-  "sep",
-  "oct",
-  "nov",
-  "dec",
-];
-const germanMonths = [
-  "jan",
-  "feb",
-  "m\u00e4r",
-  "apr",
-  "mai",
-  "jun",
-  "jul",
-  "aug",
-  "sep",
-  "okt",
-  "nov",
-  "dez",
-];
-const internship = /\b(?:intern(?:ship)?|praktik(?:um|ant(?:in)?))\b/iu;
-const fullTime = /\b(?:full[- ]time|vollzeit)\b/iu;
-const partTime = /\b(?:part[- ]time|teilzeit)\b/iu;
-const current = /^(?:present|current|heute|now|aktuell)$/iu;
-const firstPerson =
-  /^(?:i|me|my|mine|myself|we|us|our|ours|ourselves|ich|mich|mein(?:e|en|er|em|es)?|wir|uns|unser(?:e|en|er|em|es)?)$/iu;
+// The doctor judges American English resumes: its words and conventions are
+// American English ones, whatever languages the decomposer reads.
+const internship = /\bintern(?:ship)?\b/iu;
+const fullTime = /\bfull[- ]time\b/iu;
+const partTime = /\bpart[- ]time\b/iu;
+const firstPerson = /^(?:i|me|my|mine|myself|we|us|our|ours|ourselves)$/iu;
 const productNames = [
   "GitHub",
   "GitLab",
@@ -69,20 +46,27 @@ const productCase = new Map(
   productNames.map((name) => [name.toLowerCase(), name]),
 );
 const activity =
-  "patch(?:es)?|pull requests?|projects?|commits?|PRs?|repositories|repo(?:sitory)?s?|projekte[n]?|beitr\u00e4ge";
-const number = "\\p{Nd}+(?:[,.]\\p{Nd}+)*\\+?";
+  "patch(?:es)?|pull requests?|projects?|commits?|PRs?|repositories|repo(?:sitory)?s?";
+// A match starts only where a number does: started inside a long run of
+// "1,1,1..." the chain would rescan the rest of the run from every digit.
+const chain = "(?<!\\p{Nd}[,.]?)\\p{Nd}+(?:[,.]\\p{Nd}+)*";
+const number = `${chain}\\+?`;
 // One word may qualify a count ("3 different projects"), unless it is a unit,
 // which makes the number a measure ("300 hours across projects").
 const unit =
-  "ms|sec(?:onds?)?|minutes?|hours?|days?|weeks?|months?|years?|kb|mb|gb|tb|bytes?|times|x|percent";
+  "ms|us|\u00b5s|ns|sec(?:onds?)?|minutes?|hours?|days?|weeks?|months?|years?|kb|mb|gb|tb|bytes?|times|x|percent";
 const countOnly = new RegExp(
   `${number}\\s+(?:(?:open[- ]source|(?!(?:${unit})\\b)[\\p{L}-]+)\\s+)?(?:${activity})\\b|\\b(?:${activity})\\s*[:=]\\s*${number}`,
   "giu",
 );
 // "90% of the stack" is a share, which a model may still read as a result.
-const share = /\p{Nd}+(?:[.,]\p{Nd}+)*\s*%\s+of\b/giu;
-const quantifier =
-  /\p{Nd}+(?:[.,]\p{Nd}+)*\s*(?:[%\u00d7]|x\b|(?:ms|sec(?:onds?)?|minutes?|hours?|days?|kb|mb|gb|tb|bytes?|requests?\/s|ops\/s)\b)|\p{Nd}\s+s\b|\b(?:from|von)\s+\p{Nd}[^.!?]*\b(?:to|auf)\s+\p{Nd}/iu;
+const share = new RegExp(`${chain}\\s*%\\s+of\\b`, "giu");
+// "From 18 ms to 9 ms" is a change; the span between is bounded so a line of
+// many "from 1" is not rescanned to its end from each one.
+const quantifier = new RegExp(
+  `${chain}\\s*(?:[%\\u00d7]|x\\b|(?:ms|us|\u00b5s|ns|sec(?:onds?)?|minutes?|hours?|days?|kb|mb|gb|tb|bytes?|requests?\\/s|ops\\/s)\\b)|\\p{Nd}\\s+s\\b|\\bfrom\\s+\\p{Nd}[^.!?]{0,120}?\\bto\\s+\\p{Nd}`,
+  "iu",
+);
 
 export function wordTokens(text) {
   return [
@@ -93,7 +77,7 @@ export function wordTokens(text) {
 }
 
 function monthIndex(text, now) {
-  if (current.test(text)) return { value: now, format: "" };
+  if (ongoingDate.test(text)) return { value: now, format: "" };
   const plain = /^(\d{4})$/u.exec(text);
   if (plain) return { year: Number(plain[1]), format: "year" };
   const iso = /^(\d{4})-(\d{1,2})$/u.exec(text);
@@ -108,8 +92,7 @@ function monthIndex(text, now) {
   }
   const named = /^(\p{L}+)[.]? (\d{4})$/u.exec(text);
   if (!named) return null;
-  const prefix = named[1].slice(0, 3).toLowerCase();
-  const month = Math.max(months.indexOf(prefix), germanMonths.indexOf(prefix));
+  const month = monthNumber(named[1]);
   if (month < 0) return null;
   return { value: Number(named[2]) * 12 + month, format: "named" };
 }
@@ -117,12 +100,22 @@ function monthIndex(text, now) {
 function range(entry, now) {
   const parts = resumeDateParts(entry.date);
   if (!parts) return null;
-  const start = monthIndex(parts[1], now);
   const end = monthIndex(parts[2], now);
-  return start && end ? { start, end } : null;
+  if (!end) return null;
+  // A bare month takes the year its range ends in.
+  const bare = () => {
+    const month = monthNumber(parts[1].replace(/[.]$/u, ""));
+    return end.format === "named" && month >= 0
+      ? { value: Math.floor(end.value / 12) * 12 + month, format: "named" }
+      : null;
+  };
+  const start = monthIndex(parts[1], now) ?? bare();
+  return start ? { start, end } : null;
 }
 const firstMonth = (time) => time.value ?? time.year * 12;
 const lastMonth = (time) => time.value ?? time.year * 12 + 11;
+// Certainly later, whichever month a bare year means.
+const after = (time, other) => firstMonth(time) > lastMonth(other);
 
 function seniority(work, dates, now) {
   let minimum = 0;
@@ -138,7 +131,7 @@ function seniority(work, dates, now) {
       partTime.test(label) ||
       !period ||
       lastMonth(period.end) < firstMonth(period.start) ||
-      lastMonth(period.start) > now ||
+      firstMonth(period.start) > now ||
       firstMonth(period.end) > now
     )
       return null;
@@ -160,14 +153,8 @@ export function achievementNumbers(text) {
   const withoutCounts = text.replace(countOnly, "");
   const rest = withoutCounts
     .replace(/\b(?:1[89]|20)\d0['\u2019]?s\b/giu, "")
-    .replace(
-      /\b(?:from|von)\s+(?:19|20)\d{2}\s+(?:to|bis)\s+(?:19|20)\d{2}\b/giu,
-      "",
-    )
-    .replace(
-      /\b(?:in|since|during|im|seit)\s+(?:19|20)\d{2}\b(?![,.]\d)/giu,
-      "",
-    )
+    .replace(/\bfrom\s+(?:19|20)\d{2}\s+to\s+(?:19|20)\d{2}\b/giu, "")
+    .replace(/\b(?:in|since|during)\s+(?:19|20)\d{2}\b(?![,.]\d)/giu, "")
     .replace(/\bv(?:ersion\s+)?\d+(?:\.\d+)*\b/giu, "");
   return {
     count: withoutCounts !== text,
@@ -184,46 +171,63 @@ const finding = (rule, tier, reason, itemIds = [], wordIndex = null) => ({
   wordIndex,
 });
 
-function entryFindings(analysis, sections, dates, now) {
+function entryFindings(analysis, sections, dates, now, quantified) {
   const formats = new Set();
   let uncertainResults = false;
   for (const section of sections) {
-    let previous = -1;
+    let previous;
     for (const entry of section.entries) {
       const ids = entry.items.map(({ id }) => id);
       const period = range(entry, now);
       if (period) {
         dates.set(entry.id, period);
         const { start, end } = period;
+        // A degree may end in an expected graduation date.
         if (
           lastMonth(end) < firstMonth(start) ||
           firstMonth(start) > now ||
-          firstMonth(end) > now
+          (firstMonth(end) > now && section.kind !== "education")
         ) {
           analysis.push(finding("dates", "suggestion", "invalid_range", ids));
         }
-        if (previous >= 0 && firstMonth(start) > previous) {
+        // Newest first is by end date; entries ending together, such as two
+        // current roles, go by start date.
+        if (
+          previous &&
+          (after(end, previous.end) ||
+            (!after(previous.end, end) && after(start, previous.start)))
+        ) {
           analysis.push(finding("dates", "suggestion", "newest_first", ids));
         }
-        previous = lastMonth(start);
+        previous = period;
         for (const { format } of [start, end]) if (format) formats.add(format);
       } else if (section.kind === "work") {
         analysis.push(finding("dates", "suggestion", "missing_date", ids));
       }
       if (section.kind !== "work" && section.kind !== "projects") continue;
-      const numbers = entry.items.map(({ text }) => achievementNumbers(text));
-      if (
-        numbers.some(({ other }) => other) &&
-        !numbers.some(({ clear }) => clear)
-      ) {
+      // A telephone number is not a result, and no model is asked about it.
+      const numbers = entry.items
+        .filter(({ contact }) => !contact)
+        .map(({ id, text }) => ({
+          ...achievementNumbers(text),
+          verdict: quantified.get(id),
+        }));
+      const candidates = numbers.filter(({ other }) => other);
+      // A model judges only what the local rule leaves unclear.
+      const result = candidates.some(
+        ({ clear, verdict }) => clear || verdict === true,
+      );
+      if (result) continue;
+      if (candidates.some(({ verdict }) => verdict === undefined)) {
         uncertainResults = true;
-      }
-      if (!numbers.some(({ other }) => other)) {
+      } else {
         analysis.push(
           finding(
             "achievement",
             "error",
-            numbers.some(({ count }) => count) ? "activity_count" : "no_result",
+            !candidates.length && numbers.some(({ count }) => count)
+              ? "activity_count"
+              : "no_result",
             ids,
           ),
         );
@@ -238,12 +242,10 @@ function entryFindings(analysis, sections, dates, now) {
 function wordingFindings(analysis, sections) {
   for (const { entries, kind } of sections) {
     for (const { items } of entries) {
-      for (const { id, text } of items) {
+      for (const { id, text, contact } of items) {
+        if (contact) continue;
         const words = wordTokens(text);
-        if (
-          ["work", "projects", "awards"].includes(kind) &&
-          words.length > 30
-        ) {
+        if (achievementKinds.has(kind) && words.length > 30) {
           analysis.push(finding("wording", "suggestion", "long_bullet", [id]));
         }
         for (const [index, [word]] of words.entries()) {
@@ -259,11 +261,20 @@ function wordingFindings(analysis, sections) {
             (firstPerson.test(word) ||
               /^(?:i|we)['\u2019](?:m|re|ve|d|ll)$/iu.test(word)) &&
             !(word === "US" || word === "ME") &&
+            // "200 us" is a duration, and "Engineer I" or "Algorithms I" a
+            // level or a course: a name goes before it, and no lower-case
+            // word after it as a verb would ("At Google I built").
+            !(
+              /^us$/iu.test(word) && /^\p{Nd}+$/u.test(words[index - 1]?.[0])
+            ) &&
             !(
               word === "I" &&
-              /^(?:phase|type|grade|level|chapter|part|class)$/iu.test(
+              (/^(?:phase|type|grade|level|chapter|part|class)$/iu.test(
                 words[index - 1]?.[0],
-              )
+              ) ||
+                (index > 0 &&
+                  /^\p{Lu}/u.test(words[index - 1][0]) &&
+                  !/^\p{Ll}/u.test(words[index + 1]?.[0] ?? "")))
             )
           ) {
             analysis.push(
@@ -278,7 +289,12 @@ function wordingFindings(analysis, sections) {
 
 export function assessResume(
   resume,
-  { group, classifications = new Map(), today = new Date() } = {},
+  {
+    group,
+    classifications = new Map(),
+    quantified = new Map(),
+    today = new Date(),
+  } = {},
 ) {
   const now = today.getUTCFullYear() * 12 + today.getUTCMonth();
   const sections = resume.sections.map((section) => ({
@@ -287,7 +303,13 @@ export function assessResume(
   }));
   const dates = new Map();
   const findings = [];
-  const uncertainResults = entryFindings(findings, sections, dates, now);
+  const uncertainResults = entryFindings(
+    findings,
+    sections,
+    dates,
+    now,
+    quantified,
+  );
   wordingFindings(findings, sections);
   const work = sections
     .filter(({ kind }) => kind === "work")
@@ -296,9 +318,7 @@ export function assessResume(
   const assessOrder =
     assessedGroup !== null &&
     sections.some(({ kind }) => kind !== "skills") &&
-    sections.every(
-      (section) => section.kind !== "unknown" || headerOnly(section),
-    );
+    sections.every(({ kind, header }) => kind !== "unknown" || header);
   if (assessOrder) {
     const order = assessedGroup === "early" ? earlyOrder : laterOrder;
     const places = sections
@@ -330,4 +350,7 @@ export const findingMessages = Object.freeze({
   long_bullet: "Consider shortening this bullet.",
   missing_summary: "Consider adding a short summary.",
   portrait: "Consider removing the large image from the resume.",
+  vague_adjective: "Replace this vague description with a specific detail.",
+  no_object: "State what you changed or delivered.",
+  misspelled: "Check the spelling of this word.",
 });

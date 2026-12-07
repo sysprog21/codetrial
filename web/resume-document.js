@@ -49,29 +49,54 @@ const headings = new Map(
     ],
   }).flatMap(([kind, labels]) => labels.map((label) => [label, kind])),
 );
-const monthName =
-  "jan(?:uary|uar)?|feb(?:ruary|ruar)?|mar(?:ch)?|m\u00e4r(?:z)?|apr(?:il)?|may|mai|jun(?:e|i)?|jul(?:y|i)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|okt(?:ober)?|nov(?:ember)?|dec(?:ember)?|dez(?:ember)?";
-const month = `(?:(?:${monthName})[.]? |\\d{1,2}[/.])?`;
+// English and German spellings of each month, January first: the range
+// pattern below and the doctor's month arithmetic read the same table.
+const monthSpellings = [
+  "jan(?:uary|uar)?",
+  "feb(?:ruary|ruar)?",
+  "mar(?:ch)?|m\u00e4r(?:z)?",
+  "apr(?:il)?",
+  "may|mai",
+  "jun(?:e|i)?",
+  "jul(?:y|i)?",
+  "aug(?:ust)?",
+  "sep(?:t(?:ember)?)?",
+  "oct(?:ober)?|okt(?:ober)?",
+  "nov(?:ember)?",
+  "dec(?:ember)?|dez(?:ember)?",
+];
+const monthPatterns = monthSpellings.map(
+  (spelling) => new RegExp(`^(?:${spelling})$`, "iu"),
+);
+const ongoing = "present|current|heute|now|aktuell";
+const monthOnly = `(?:${monthSpellings.join("|")})[.]?`;
+const month = `(?:${monthOnly} |\\d{1,2}[/.])?`;
 const year = "(?:19|20)\\d{2}";
 const dateValue = `(?:${year}-\\d{1,2}|${month}${year})`;
+// "Jun - Aug 2024" names its year once, and a range may sit in parentheses.
 const date = new RegExp(
-  `(?<![\\p{L}\\p{N}])(${dateValue})\\s*(?:[-\\u2013\\u2014]|to|bis)\\s*(${dateValue}|present|current|heute|now|aktuell)$`,
+  `(?<![\\p{L}\\p{N}])\\(?(${dateValue}|${monthOnly})\\s*(?:[-\\u2013\\u2014]|to|bis)\\s*(${dateValue}|${ongoing})\\)?$`,
   "iu",
 );
 const letterSpaced = /^(?:\p{L}\s+){2,}\p{L}$/u;
 
-// An unrecognized section holding only contact details is part of the page
-// header and is excluded from the model request and section order.
-export function headerOnly({ kind, entries }) {
-  return (
-    kind === "unknown" &&
-    entries.some(({ items }) => items.length > 0) &&
-    entries.every(({ items }) => items.every(({ text }) => contactText(text)))
-  );
+// The sections whose items are achievements: they anchor interview questions,
+// go to the model review, and are held to the bullet-length rule.
+export const achievementKinds = new Set(["work", "projects", "awards"]);
+
+export const ongoingDate = new RegExp(`^(?:${ongoing})$`, "iu");
+
+// The zero-based month a spelled month names, or -1.
+export function monthNumber(word) {
+  return monthPatterns.findIndex((pattern) => pattern.test(word));
 }
 
 export function resumeDateParts(text) {
-  return text.match(date);
+  // Parentheses count only in a pair: "(Remote, 2020 - 2022)" is no range.
+  const parts = text.match(date);
+  return parts && parts[0].startsWith("(") === parts[0].endsWith(")")
+    ? parts
+    : null;
 }
 
 function resumeDate(text) {
@@ -127,7 +152,9 @@ function runsAtBaseline(items) {
     for (const item of row.sort((a, b) => a.x - b.x)) {
       const run = runs.at(-1);
       const gap = run ? item.x - run.right : 0;
-      const marker = run && !stripListMarker(run.text) && gap <= item.size * 4;
+      // A marker alone in its run: a glyph, or a hyphen with nothing after it.
+      const marker =
+        run && !stripListMarker(`${run.text} `) && gap <= item.size * 4;
       if (!run || (gap > Math.max(14, item.size * 1.6) && !marker)) {
         runs.push({ ...item });
         continue;
@@ -190,9 +217,20 @@ function rightColumn(lines, gutter, start) {
   return right.slice(first, last + 1);
 }
 
+// A heading in a column: a known one, or an unrecognized label set at least
+// as large as the column's own heading, so a short skill such as "SQL" is not.
+const columnHeading = (line, size) =>
+  Boolean(
+    headingKind(line.text) ||
+    (line.size >= size - 0.5 && matchedHeading(line, undefined, false)),
+  );
+
 function columnSplit(lines) {
   const headingLines = lines.filter(({ text }) => headingKind(text));
-  const leftmost = Math.min(...headingLines.map(({ x }) => x));
+  const size = Math.min(...headingLines.map((line) => line.size));
+  const leftmost = Math.min(
+    ...lines.filter((line) => columnHeading(line, size)).map(({ x }) => x),
+  );
   for (const start of headingLines.filter(({ x }) => x > leftmost + 8)) {
     const gutter = start.x - 8;
     const chain = rightColumn(lines, gutter, start);
@@ -200,19 +238,37 @@ function columnSplit(lines) {
     const bottom = chain.at(-1).y;
     const next = lines.find(
       (line) =>
-        line.x < gutter && line.y < bottom - 3 && headingKind(line.text),
+        line.x < gutter &&
+        line.y < bottom - 3 &&
+        columnHeading(line, start.size),
     );
     const floor = next ? next.y + 3 : -Infinity;
     const band = lines.filter(({ y }) => y <= top + 3 && y > floor);
+    const crossing = band.filter(
+      (line) => line.x < gutter && line.right > gutter,
+    );
+    // Below a gap the column goes on until a left line crosses the gutter; a
+    // date there is the column's unless a left line shares its baseline.
+    const below = (line) =>
+      line.y < bottom - 3 &&
+      line.x >= gutter &&
+      !crossing.some(({ y }) => y < bottom - 3 && y > line.y - 3) &&
+      !(
+        isDateRun(line) &&
+        band.some(
+          (other) => other.x < gutter && Math.abs(other.y - line.y) <= 3,
+        )
+      );
     const right = band.filter(
       (line) =>
         chain.includes(line) ||
-        (line.x >= gutter && isDateRun(line) && line.y >= bottom - 3),
+        (line.x >= gutter && isDateRun(line) && line.y >= bottom - 3) ||
+        below(line),
     );
     const left = band.filter((line) => !right.includes(line));
     if (
       chain.length < 2 ||
-      !left.some(({ text }) => headingKind(text)) ||
+      !left.some((line) => columnHeading(line, start.size)) ||
       left.some((line) => line.right > gutter && line.y >= bottom - 3)
     )
       continue;
@@ -257,16 +313,14 @@ export function positionedLines(items) {
   ];
 }
 
+const isBulletLine = (line) =>
+  line !== undefined && stripListMarker(line.text) !== line.text;
+
 function matchedHeading(line, section, first) {
   const [, label, inline] = line.text.match(/^([^:]+):\s*(.*)$/u) ?? [];
   const kind = headingKind(line.text) ?? (label && headingKind(label));
   if (kind) return { kind, heading: inline ? label : line.text, inline };
-  if (
-    first ||
-    stripListMarker(line.text) !== line.text ||
-    resumeDate(line.text)
-  )
-    return null;
+  if (first || isBulletLine(line) || resumeDate(line.text)) return null;
   const words = letterSpaced.test(line.text)
     ? [line.text]
     : line.text.split(" ");
@@ -286,7 +340,9 @@ function matchedHeading(line, section, first) {
 
 function entryFields(text, dateRange) {
   const body = dateRange
-    ? text.slice(0, -dateRange.length).replace(/[\s|,\u2013\u2014-]+$/u, "")
+    ? text
+        .slice(0, -dateRange.length)
+        .replace(/(?<![\s|,\u2013\u2014-])[\s|,\u2013\u2014-]+$/u, "")
     : text;
   const [title = "", ...organization] = body.split(
     /\s+(?:\||[@\u2013\u2014-])\s+|\s+at\s+/iu,
@@ -340,6 +396,19 @@ export function decomposeResume(source) {
       newSection({ kind: "unknown", heading: "" });
     }
     const range = bullet ? "" : resumeDate(text);
+    const item = entry?.items.at(-1);
+    // An indented line, or a flush one going on in lower case from an
+    // unfinished bullet, continues the last item.
+    const continues =
+      !bullet &&
+      item &&
+      previous &&
+      !line.blankBefore &&
+      (line.x > previous.x ||
+        (previous === itemLine &&
+          Math.abs(line.x - previous.x) <= 1 &&
+          !/[.!?]$/u.test(item.text) &&
+          /^[\p{Ll}\p{Nd}(]/u.test(text)));
     if (
       !bullet &&
       !range &&
@@ -349,6 +418,45 @@ export function decomposeResume(source) {
       const nextText = next?.text ?? "";
       const nextRange = resumeDate(nextText);
       const later = following?.text ?? "";
+      const sentence = /[.!?]$/u.test(text);
+      // The last item wrapping flush left in lower case, as below.
+      // A subtitle under a dated header names the organization, in runs a PDF
+      // may split along one baseline ("Acme Systems", "San Francisco, CA").
+      let end = index + 1;
+      while (line.y !== undefined && Math.abs(lines[end]?.y - line.y) <= 3) {
+        end += 1;
+      }
+      if (
+        entry?.date &&
+        !entry.organization &&
+        entry.items.length === 0 &&
+        isBulletLine(lines[end]) &&
+        !sentence
+      ) {
+        entry.organization = [
+          entry.organization,
+          ...lines.slice(index, end).map(({ text: part }) => part),
+        ]
+          .filter(Boolean)
+          .join(" | ");
+        headerThrough = end - 1;
+        previous = lines[end - 1];
+        continue;
+      }
+      // The organization may come first, above "Title | Jan 2024 - Present".
+      const fields = nextRange ? entryFields(nextText, nextRange) : undefined;
+      if (
+        fields?.title &&
+        !fields.organization &&
+        !isBulletLine(next) &&
+        !sentence &&
+        !continues
+      ) {
+        newEntry({ ...fields, organization: text });
+        headerThrough = index + 1;
+        previous = next;
+        continue;
+      }
       if (nextRange && nextText === nextRange) {
         newEntry(entryFields(text, ""));
         entry.date = nextRange;
@@ -360,7 +468,7 @@ export function decomposeResume(source) {
         later &&
         later === resumeDate(later) &&
         nextText &&
-        stripListMarker(nextText) === nextText &&
+        !isBulletLine(next) &&
         !headingKind(nextText)
       ) {
         newEntry({ title: text, organization: nextText, date: later });
@@ -369,36 +477,45 @@ export function decomposeResume(source) {
         continue;
       }
     }
-    const item = entry?.items.at(-1);
     if (!["skills", "summary"].includes(section.kind) && range) {
       if (text === range && entry && !entry.date && !item) entry.date = range;
       else newEntry(entryFields(text, range));
     } else if (bullet) {
       if (text) addItem(text, line);
-    } else if (
-      item &&
-      previous &&
-      !line.blankBefore &&
-      (line.x > previous.x ||
-        (previous === itemLine &&
-          Math.abs(line.x - previous.x) <= 1 &&
-          !/[.!?]$/u.test(item.text) &&
-          /^[\p{Ll}\p{Nd}(]/u.test(text)))
-    ) {
+    } else if (continues) {
       item.text += ` ${text}`;
       continue;
     } else if (
       ["work", "projects"].includes(section.kind) &&
       !/[.!?]$/u.test(text) &&
-      (line.large ||
-        (lines[index + 1] &&
-          stripListMarker(lines[index + 1].text) !== lines[index + 1].text))
+      (line.large || (lines[index + 1] && isBulletLine(lines[index + 1])))
     ) {
       newEntry(entryFields(text, ""));
     } else {
       addItem(text, line);
     }
     previous = line;
+  }
+  // Continuation lines are appended above, so an item is judged as contact
+  // detail once its text is whole. No model, interview snippet or achievement
+  // and wording rule reads one.
+  for (const { entries } of sections) {
+    for (const { items } of entries) {
+      for (const item of items) item.contact = contactText(item.text);
+    }
+  }
+  // An unrecognized section is part of the page header, kept from the model
+  // request and the section order, when it is headed as contact, holds only
+  // contact details, or is a bare title line above the first known section.
+  let known = false;
+  for (const section of sections) {
+    const items = section.entries.flatMap(({ items }) => items);
+    known ||= section.kind !== "unknown";
+    section.header =
+      section.kind === "unknown" &&
+      (contactText(section.heading) ||
+        (items.length > 0 && items.every(({ contact }) => contact)) ||
+        (!known && items.length === 0));
   }
   return { sections };
 }

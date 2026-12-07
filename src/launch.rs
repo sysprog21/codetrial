@@ -124,6 +124,7 @@ pub fn web_server_config(
             cfg!(target_os = "macos"),
         ),
         provision_rooms: true,
+        document_models: None,
     };
     if let Some(observer) = &config.peer_observer {
         observer.validate_audio_storage(&config.web_dir)?;
@@ -895,8 +896,9 @@ pub fn finish(
     if let Some(refusal) = published_secret_refusal(values, bound) {
         return Err(refusal);
     }
+    let config_path = primary_config_path(options)?;
     let setup = crate::web::SetupContext::new(
-        primary_config_path(options)?,
+        config_path.clone(),
         values.clone(),
         bound,
         change_keys_code(&launched_by)?,
@@ -925,6 +927,14 @@ pub fn finish(
     // any other.
     let reachable = reachable_from_elsewhere(values, bound);
     let (fixed_room, recording) = (config.fixed_room_name.is_some(), config.recording.is_some());
+
+    // A local CLI reads documents only where task mode may run: on the
+    // learner's own machine, for that learner alone.
+    config.document_models = crate::web::DocumentModels::new(
+        values,
+        config_path,
+        task_mode_allowed(reachable, fixed_room, recording),
+    );
     config.tasks = task_mode_enabled(config.task_mode_requested, reachable, fixed_room, recording)
         .then(|| crate::tasks::access::TaskService::with_workspace(options.workspace.clone()));
 

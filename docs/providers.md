@@ -122,13 +122,36 @@ one dash to split on.
 ## Optional second-opinion tools
 
 A learner running CodeTrial locally can choose Claude or Codex for a second
-opinion. Both are off by default. The help grader sends the selected tool the
-grader's instructions, one interviewer turn, the candidate's reply, the
-exercise title and its private approach. Claude sends this excerpt to
-Anthropic under the learner's Claude account. Codex sends it to OpenAI under
-the learner's ChatGPT account. A successful grade uses the selected account's
-allowance. A refusal, failure or unreadable grade falls back to the Gemini
-report model. Gemini still provides the live voice turn.
+opinion. Both are off by default. The help grader can send Claude the grading
+instructions, one interviewer turn, the candidate's reply, and the exercise
+title and its private approach. Gemini provides the live voice turn and
+handles a help grade when Claude cannot. Codex is used only for document
+judgments with closed response schemas.
+
+### Resume doctor and document snippets
+
+PDF and text files are read in the browser. The Resume doctor shows the local
+checks as soon as a resume opens. It judges a resume by American English
+conventions, in its local rules and in the model review alike; the snippets
+read other languages. It reports unknown section order as
+unassessed and lets the candidate choose their group when the full-time dates
+are ambiguous.
+
+The optional model buttons disclose their recipients before sending. A JD
+snippet request sends its requirement items. A resume snippet request sends
+items from Work Experience, Projects, and Awards. Resume doctor sends items
+needed for wording and achievement checks and eligible unfamiliar section
+headings. Contact details, wherever they appear, and Technical Skills remain
+in the browser. Each
+request carries item IDs, section kinds, and text from one document. The
+response contains IDs and fixed finding codes for the browser to render.
+
+The CodeTrial server uses Google Gemini by default. A local Linux installation
+may first send items to Anthropic Claude or OpenAI Codex under the learner's
+own login. Gemini handles the request if the local runner cannot return a
+valid judgment. The files and findings are held in the browser
+tab. CodeTrial stores only snippets selected for interview startup, in session
+storage. It logs response categories and usage metadata.
 
 The server builds one runner from the first configuration that asks for it
 and logs whether it is available. Both tools require a pinned model in
@@ -139,7 +162,7 @@ subscription terms rule out using one person's login for other learners.
 ### Automatic selection
 
 Set `CODETRIAL_SECOND_OPINION=auto` to check the server's `PATH` for
-`claude`, `codex`, and `agy` on the first help grade. An unset setting,
+`claude`, `codex`, and `agy` on the first eligible request. An unset setting,
 an empty value, or `off` disables discovery. An explicit provider checks
 only that provider.
 
@@ -151,7 +174,7 @@ sends no interview text. Model access and account validity are checked when
 the selected CLI runs.
 
 Exactly one eligible CLI becomes the runner for the process. If none qualify,
-or several qualify, grades use Gemini. When several qualify, set the provider
+or several qualify, requests use Gemini. When several qualify, set the provider
 explicitly and restart the server to choose the account that receives the
 excerpt. Restart after changing the installation or configuration to repeat
 discovery.
@@ -252,10 +275,18 @@ sign-ins. The store is reserved for `auth.json` and the CLI's lock files
 (`auth.json.lock` and `auth.lock`). CodeTrial uses filesystem metadata to
 check the store. The native tool reads and renews the login itself.
 
-For each grade CodeTrial starts an ephemeral app-server thread in bubblewrap.
+For each document judgment CodeTrial starts an ephemeral app-server thread in bubblewrap.
 The model receives one text turn and an output schema. The thread has no
 execution environments or client-supplied tools. The runner disables web
-search, apps, plugins, hooks, image generation and subagents. The checkout,
+search, apps, plugins, hooks, image generation and subagents. Before a
+document judgment, the sandboxed CLI reports its effective feature flags. An
+enabled flag outside the pinned allowlist refuses the CLI run. Flags that
+remain enabled in the pinned binary can provide no shell or file tools to a
+thread configured with no execution environment. Two tools cannot be switched
+off: `unified_exec` still reports enabled after `--disable unified_exec`, and
+`apply_patch` has no flag of its own. Both need an execution environment, and
+the sandbox is read-only. `update_plan` is turned off through its own
+setting. The checkout,
 server configuration and ordinary Codex home stay outside the boundary.
 An ephemeral thread limits local conversation storage. Provider-side retention
 is governed by the account.

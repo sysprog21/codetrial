@@ -260,6 +260,7 @@ impl Server {
             peer_observer: None,
             probe_provider_quota: false,
             provision_rooms: false,
+            document_models: None,
             update_check_commit: None,
             tasks: None,
             task_mode_requested: false,

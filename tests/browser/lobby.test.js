@@ -4766,6 +4766,20 @@ lobbyTest(
         .waitFor({ timeout: 5000 });
       assert.match(await summary.textContent(), /Section order not assessed/);
       assert.equal(await panel.locator("mark").textContent(), "mysql");
+      assert.deepEqual(
+        await panel
+          .locator("#resume-doctor-findings li")
+          .evaluateAll((rows) =>
+            rows.map((row) => [
+              row.dataset.tier,
+              row.querySelector(".finding-tier").textContent,
+            ]),
+          ),
+        [
+          ["error", "Error"],
+          ...Array(suggestions).fill(["suggestion", "Suggestion"]),
+        ],
+      );
     }
     await panel.locator("select").selectOption("experienced");
     await summary.filter({ hasText: "2 errors" }).waitFor();
@@ -4773,6 +4787,192 @@ lobbyTest(
     assert.deepEqual(attempted, []);
     await page.click("#grounding-clear");
     await panel.waitFor({ state: "hidden" });
+  },
+);
+
+async function documentModelLobby(page) {
+  await page.route("**/runtime-config.js", (route) =>
+    route.fulfill({
+      contentType: "text/javascript",
+      body: 'globalThis.CODETRIAL_DOCUMENT_RECIPIENTS = "anthropic,openai,google";',
+    }),
+  );
+  await lobby(page);
+  await page.locator(".advanced-settings > summary").click();
+  await page.click("details.interview-context summary");
+}
+
+lobbyTest(
+  "document models ask for consent per document and render only local text",
+  async (page) => {
+    const calls = [];
+    await page.route("**/api/documents/**", (route) => {
+      const request = route.request();
+      const items = request.postDataJSON();
+      const operation = request.url().split("/").at(-1);
+      calls.push({
+        operation,
+        items,
+        recipients: request.headers()["x-codetrial-document-recipients"],
+      });
+      if (operation === "doctor") {
+        const item = items.find(({ text }) => text.includes("<fixture>"));
+        return route.fulfill({
+          json: {
+            quantifiedIds: [],
+            classifications: [
+              {
+                id: items.find(({ kind }) => kind === "unknown").id,
+                kind: "publications",
+              },
+            ],
+            findings: [
+              {
+                rule: "wording",
+                tier: "error",
+                itemIds: [item.id],
+                wordIndex: 1,
+                reason: "no_object",
+              },
+            ],
+          },
+        });
+      }
+      return route.fulfill({ json: { ids: [items.at(-1).id] } });
+    });
+    await documentModelLobby(page);
+    await page.setInputFiles(
+      "#grounding-resume",
+      groundingTxt(
+        "resume.txt",
+        "Alex Sample\nalex@example.invalid\nSummary\nStorage engineer.\nTechnical Skills\nRust, MySQL\nProjects\n- Released <fixture> 3x faster.\n- Cut lookup latency by 40%.\nWRITING\n- A storage case study.",
+      ),
+    );
+    await page.setInputFiles(
+      "#grounding-jd",
+      groundingTxt(
+        "jd.txt",
+        "Requirements\n- Rust in production\n- Go in production\nBenefits\n- Lunch",
+      ),
+    );
+    const doctor = page.locator("#document-model-doctor");
+    const snippets = page.locator("#document-model-resume_snippets");
+    const jd = page.locator("#document-model-jd_snippets");
+    await snippets.waitFor({ timeout: 5000 });
+    await jd.waitFor({ timeout: 5000 });
+    assert.deepEqual(calls, []);
+    for (const control of [doctor, snippets, jd]) {
+      assert.match(
+        await control.locator(".document-model-notice").textContent(),
+        /CodeTrial server.*Anthropic \(Claude\).*OpenAI \(Codex\).*Google \(Gemini\)/,
+      );
+    }
+    const jdChoices = page.locator(
+      '#grounding-choices input[data-group="requirements"]',
+    );
+    await jdChoices.first().check();
+    await jd.locator("button").click();
+    await jd
+      .locator('[role="status"]')
+      .filter({ hasText: "Model review complete" })
+      .waitFor();
+    assert.equal(await jdChoices.count(), 2);
+    assert.equal(await jdChoices.first().isChecked(), true);
+    await snippets.locator("button").click();
+    await snippets
+      .locator('[role="status"]')
+      .filter({ hasText: "Model review complete" })
+      .waitFor();
+    assert.equal(
+      await page
+        .locator('#grounding-choices input[data-group="anchors"]')
+        .count(),
+      1,
+    );
+    assert.equal(
+      await page
+        .locator('#grounding-choices input[data-group="anchors"]')
+        .isChecked(),
+      false,
+    );
+    const summary = page.locator("#resume-doctor-summary");
+    const experience = page.locator("#resume-doctor-group");
+    await experience.selectOption("experienced");
+    assert.match(await summary.textContent(), /Section order not assessed/);
+    await doctor.locator("button").click();
+    await doctor
+      .locator('[role="status"]')
+      .filter({ hasText: "Model review complete" })
+      .waitFor();
+    assert.doesNotMatch(await summary.textContent(), /not assessed/);
+    assert.equal(
+      await page.locator("#resume-doctor-findings mark").textContent(),
+      "fixture",
+    );
+    assert.equal(
+      await page.locator("#resume-doctor-findings fixture").count(),
+      0,
+    );
+    assert.match(
+      await page.locator("#resume-doctor-findings q").textContent(),
+      /<fixture>/,
+    );
+
+    await page.setInputFiles(
+      "#grounding-resume",
+      groundingTxt(
+        "replacement.txt",
+        "Summary\nEngineer focused on tooling.\nProjects\n- Indexed 8 GB of logs.",
+      ),
+    );
+    await summary.filter({ hasText: "0 errors" }).waitFor();
+    assert.equal(await page.locator("#resume-doctor-findings mark").count(), 0);
+    assert.equal(await experience.inputValue(), "early");
+
+    assert.deepEqual(
+      calls.map(({ operation }) => operation),
+      ["jd_snippets", "resume_snippets", "doctor"],
+    );
+    assert.deepEqual(
+      calls[0].items.map(({ text }) => text),
+      ["Rust in production", "Go in production"],
+    );
+    assert.deepEqual(
+      calls[1].items.map(({ text }) => text),
+      ["Released <fixture> 3x faster.", "Cut lookup latency by 40%."],
+    );
+    for (const { items, recipients } of calls) {
+      assert.equal(recipients, "anthropic,openai,google");
+      assert.ok(
+        items.every((item) => Object.keys(item).join(",") === "id,kind,text"),
+      );
+      assert.doesNotMatch(
+        JSON.stringify(items),
+        /Alex Sample|example\.invalid|MySQL|Lunch/,
+      );
+    }
+  },
+);
+
+lobbyTest(
+  "a document-model failure keeps the local grounding choices",
+  async (page) => {
+    await page.route("**/api/documents/jd_snippets", (route) =>
+      route.fulfill({ status: 502, json: { code: "reader_unavailable" } }),
+    );
+    await documentModelLobby(page);
+    await page.setInputFiles(
+      "#grounding-jd",
+      groundingTxt("jd.txt", "Requirements\n- Must know Go"),
+    );
+    const panel = page.locator("#document-model-jd_snippets");
+    await panel.locator("button").click();
+    await panel
+      .locator('[role="status"]')
+      .filter({ hasText: "could not finish" })
+      .waitFor();
+    assert.deepEqual(await groundingText(page), ["Must know Go"]);
+    assert.equal(await panel.locator("button").isEnabled(), true);
   },
 );
 

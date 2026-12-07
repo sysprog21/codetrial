@@ -7,7 +7,6 @@ import {
   maxGroundingPacketBytes,
   maxGroundingPdfBytes,
   pdfReaderMissing,
-  pdfTooLong,
   groundingConsentVersion,
   parseGroundingFile,
   retainedSelection,
@@ -15,6 +14,7 @@ import {
   storeGroundingPacket,
 } from "../../web/document-grounding.js";
 import { memoryStorage } from "./source.js";
+import { textItem } from "./resume-fixture.js";
 
 const file = (name, type, bytes) => ({
   name,
@@ -98,20 +98,16 @@ const pdf = (
 ) => file(name, type, bytes);
 const extracting = (text) => {
   const calls = [];
-  const extractPdfText = async (bytes, pageLimit) => {
-    calls.push({ bytes, pageLimit });
+  const extractPdfText = async (bytes, pageLimit, { detectPhoto }) => {
+    calls.push({ bytes, pageLimit, detectPhoto });
     if (text instanceof Error) throw text;
     if (typeof text !== "string") return text;
     return {
       pageCount: 1,
       pages: [
-        text.split("\n").map((str, index) => ({
-          str,
-          transform: [12, 0, 0, 12, 72, 720 - index * 16],
-          width: str.length * 6,
-          height: 12,
-          hasEOL: true,
-        })),
+        text
+          .split("\n")
+          .map((str, index) => textItem(str, 72, 720 - index * 16, 12)),
       ],
     };
   };
@@ -130,22 +126,18 @@ test("a resume PDF is refused as a CV before the page text is read", async () =>
     /2 pages.*CV/,
   );
   assert.equal(calls[0].pageLimit, 1);
+  assert.equal(calls[0].detectPhoto, true);
 });
 
 test("the JD PDF limit accepts ten pages and rejects eleven", async () => {
   const pages = Array.from({ length: 10 }, () => [
-    {
-      str: "Must know Rust",
-      transform: [12, 0, 0, 12, 72, 720],
-      width: 84,
-      height: 12,
-      hasEOL: true,
-    },
+    textItem("Must know Rust", 72, 720, 12),
   ]);
   const { calls, options } = extracting({ pageCount: 10, pages });
   const result = await parseGroundingFile(pdf(), "jd", options);
   assert.deepEqual(result.requirements, ["Must know Rust"]);
   assert.equal(calls[0].pageLimit, 10);
+  assert.equal(calls[0].detectPhoto, false);
   await assert.rejects(
     parseGroundingFile(pdf(), "jd", extracting({ pageCount: 11 }).options),
     /11 pages; it must have 10 or fewer/,
@@ -245,14 +237,7 @@ test("empty, oversized, locked, broken and image-only PDFs are refused with a re
       }),
       /reader did not load/,
     ],
-    [
-      pdf(),
-      Object.assign(new Error("too many pages"), {
-        name: pdfTooLong,
-        pages: 12,
-      }),
-      /12 pages/,
-    ],
+    [pdf(), { pageCount: 12, pages: [] }, /12 pages/],
     // A scan: pages with no text layer, or only page numbers.
     [pdf(), "\n\n1\n2\n", /no selectable text/],
     [pdf(), `Must know Rust\n${"x".repeat(maxGroundingFileBytes)}`, /64 KiB/],
@@ -839,4 +824,14 @@ test("a continuation cannot cross a JD qualification heading", async () => {
     "jd",
   );
   assert.deepEqual(jd.requirements, ["Go", "Kubernetes"]);
+});
+
+test("contact details in a work section never become interview anchors", async () => {
+  const resume = await parseGroundingFile(
+    txt(
+      "Experience\nEngineer, Example Works 2020 - 2023\n- Led migration\n- me@example.com",
+    ),
+    "resume",
+  );
+  assert.deepEqual(resume.anchors, ["Led migration"]);
 });

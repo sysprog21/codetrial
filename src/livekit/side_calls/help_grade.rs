@@ -661,7 +661,7 @@ fn spawn_grade(
     let settings = &interview.config.second_opinion;
     if settings
         .get("CODETRIAL_SECOND_OPINION")
-        .is_none_or(|value| matches!(value.trim(), "" | "off"))
+        .is_none_or(|value| matches!(value.trim(), "" | "off" | "codex"))
     {
         return spawn_side_call(SideCallKind::HelpGrade, prompt, interview);
     }
@@ -674,6 +674,7 @@ fn spawn_grade(
         let asked = format!("{HELP_GRADE_SYSTEM}\n\n{cli_prompt}");
         let answer = tokio::task::spawn_blocking(move || {
             let runner = crate::second_opinion::shared(&settings, config_path.as_deref())
+                .filter(|runner| runner.accepts_help_grade())
                 .ok_or(crate::second_opinion::Failure::Unavailable("no CLI runner"))?;
             runner.ask_blocking(&asked, &help_grade_schema())
         })

@@ -28,6 +28,11 @@ export function stripListMarker(text) {
 const contact =
   /^(?:(?:e\p{Pd}?mail(?: address| adresse)?|phone(?: number| no\.?)?|telephone|tel\.?|mobile(?: phone| number)?|cell(?: phone)?|telefon(?:nummer)?|handy(?:nummer)?|mobil(?:nummer)?|address|adresse|linkedin(?: profile)?|technical skills)\s*:|contact(?: details| information)?\s*(?::|$))|[^\s@|<>()]{1,254}@[^\s@|<>()]{1,254}\.\p{L}{2,}|linkedin\.com\/|\+\p{Nd}[\p{Nd}\s().\p{Pd}]{6,}\p{Nd}|\(\p{Nd}{2,4}\) ?\p{Nd}{3,4}[\s.\p{Pd}]?\p{Nd}{3,4}|(?<!\p{Nd})\p{Nd}{3}[\s.\p{Pd}]\p{Nd}{3}[\s.\p{Pd}]\p{Nd}{4}(?!\p{Nd})|(?<!\p{Nd})\p{Nd}{10}(?!\p{Nd})/iu;
 
+const phone =
+  /(?<!\p{Nd})(?:\p{Nd}[\s.\/()\p{Pd}\u2212]*){9,14}\p{Nd}(?!\p{Nd})/u;
+const numericDate =
+  /(?<![\p{Nd}+])(?:\p{Nd}{1,2}[/.](?:\p{Nd}{1,2}[/.])?\p{Nd}{4}|(?:19|20)\p{Nd}{2}[-/.]\p{Nd}{1,2}(?:[-/.]\p{Nd}{1,2})?|(?:19|20)\p{Nd}{2}(?=\s*[\p{Pd}\u2212]\s*(?:19|20)\p{Nd}{2}(?!\p{Nd}))|(?<=(?:19|20)\p{Nd}{2}\s*[\p{Pd}\u2212]\s*)(?:19|20)\p{Nd}{2})(?!\p{Nd})/gu;
+
 export function contactText(text) {
   const normalized = stripListMarker(
     normalizeSnippet(
@@ -36,7 +41,9 @@ export function contactText(text) {
         .replace(/\p{Cf}/gu, ""),
     ),
   );
-  const phone =
-    /(?<!\p{Nd})(?:\p{Nd}[\s.\/()\p{Pd}\u2212]*){9,14}\p{Nd}(?!\p{Nd})/u;
-  return contact.test(normalized) || phone.test(normalized);
+  // "01/2025 - 06/2025" and "2019 - 2021, 2022 - 2024" are dates, whose
+  // digits would otherwise run together as a telephone number. Only that
+  // test reads the line without them: "jane.12.2019@example.com" stays whole.
+  const undated = normalized.replace(numericDate, " ");
+  return contact.test(normalized) || phone.test(undated);
 }

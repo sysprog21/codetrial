@@ -1,5 +1,6 @@
 //! Peer observation uses text output only, without a Live voice session.
-use super::{GENERATION_SEED, gemini_generate_content_url, side_call_once};
+use super::side_calls::side_call_once;
+use super::{GENERATION_SEED, gemini_generate_content_url};
 use crate::config::{
     ensure_private_directory, google_api_keys, peer_audio_storage_is_private, present,
     report_model_or_default,

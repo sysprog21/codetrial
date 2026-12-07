@@ -64,12 +64,13 @@ import {
   recentPerformance,
 } from "./practice-insights.js";
 import {
+  groundingSnippets,
   parseGroundingFile,
   retainedSelection,
   selectedGroundingPacket,
   storeGroundingPacket,
 } from "./document-grounding.js";
-import { showResumeDoctor } from "./resume-doctor-view.js";
+import { mountDocumentReview } from "./document-review.js";
 import {
   DEFAULT_INDENT,
   loadEditorOptions,
@@ -1078,18 +1079,26 @@ nodes.problemFiltersReset.addEventListener("click", () => {
 
 let grounding = { requirements: [], skills: [], anchors: [] };
 const groundingReads = { jd: 0, resume: 0 };
-const resumeDoctor = {
-  panel: document.querySelector("#resume-doctor"),
-  group: document.querySelector("#resume-doctor-group"),
-  summary: document.querySelector("#resume-doctor-summary"),
-  findings: document.querySelector("#resume-doctor-findings"),
-};
-let resumeDocument = null;
-resumeDoctor.group.addEventListener("change", () => {
-  showResumeDoctor(resumeDoctor, resumeDocument, {
-    group: resumeDoctor.group.value || undefined,
-  });
-});
+const setReviewDocument = mountDocumentReview(
+  document,
+  globalThis.CODETRIAL_DOCUMENT_RECIPIENTS ?? "",
+  useRankedSnippets,
+);
+
+function useRankedSnippets(kind, items, orderedIds) {
+  const byId = new Map(items.map(({ id, text }) => [id, text]));
+  const ranked = orderedIds.flatMap((id) =>
+    byId.has(id) ? [byId.get(id)] : [],
+  );
+  if (!ranked.length) return;
+  const group = kind === "jd" ? "requirements" : "anchors";
+  const selected = checkedGrounding();
+  const checked = selected[group].map((index) => grounding[group][index]);
+  const snippets = groundingSnippets(group, [...checked, ...ranked]);
+  grounding[group] = snippets;
+  selected[group] = checked.map((text) => snippets.indexOf(text));
+  renderGroundingChoices(selected);
+}
 
 nodes.groundingJd.addEventListener("change", () => loadGroundingFile("jd"));
 nodes.groundingResume.addEventListener("change", () =>
@@ -1385,10 +1394,7 @@ async function loadGroundingFile(kind) {
     kind === "jd" ? nodes.groundingJdStatus : nodes.groundingResumeStatus;
   const read = ++groundingReads[kind];
   status.textContent = "Reading locally...";
-  if (kind === "resume") {
-    resumeDocument = null;
-    showResumeDoctor(resumeDoctor, null);
-  }
+  setReviewDocument(kind);
   let parsed = null;
   let message = "Parsed locally. Select only snippets you want to send.";
   try {
@@ -1401,8 +1407,17 @@ async function loadGroundingFile(kind) {
   else {
     grounding.skills = parsed?.skills ?? [];
     grounding.anchors = parsed?.anchors ?? [];
-    resumeDocument = parsed?.resume ?? null;
-    showResumeDoctor(resumeDoctor, resumeDocument);
+  }
+  setReviewDocument(kind, parsed);
+  if (
+    parsed &&
+    !(
+      parsed.requirements?.length ||
+      parsed.skills?.length ||
+      parsed.anchors?.length
+    )
+  ) {
+    message = "Parsed locally. No interview snippets were found.";
   }
   status.textContent = message;
   renderGroundingChoices(retainedSelection(checkedGrounding(), kind));
@@ -1444,8 +1459,8 @@ function renderGroundingChoices(selected) {
 function clearGrounding() {
   groundingReads.jd++;
   groundingReads.resume++;
-  resumeDocument = null;
-  showResumeDoctor(resumeDoctor, null);
+  setReviewDocument("jd");
+  setReviewDocument("resume");
   grounding = { requirements: [], skills: [], anchors: [] };
   nodes.groundingJd.value = "";
   nodes.groundingResume.value = "";

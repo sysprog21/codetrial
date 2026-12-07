@@ -146,6 +146,7 @@ fn web_config() -> WebServerConfig {
         probe_provider_quota: false,
         update_check_commit: None,
         provision_rooms: false,
+        document_models: None,
     }
 }
 

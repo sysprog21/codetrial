@@ -240,7 +240,9 @@ fn a_tool_that_cannot_be_held_to_least_privilege_is_unavailable() {
         configured(&settings(&unpinned), path, home).err(),
         Some(Failure::Unavailable("no pinned model"))
     );
-    assert!(configured(&settings(CLAUDE), path, home).unwrap().is_some());
+    let claude = configured(&settings(CLAUDE), path, home).unwrap().unwrap();
+    // Help grades go to Claude alone; Codex reads only documents.
+    assert!(claude.accepts_help_grade());
     let padded = [
         CLAUDE[0],
         ("CODETRIAL_SECOND_OPINION_MODEL", "pinned-model "),
@@ -709,7 +711,7 @@ fn a_tool_replaced_after_its_check_runs_no_call() {
 }
 
 #[test]
-fn codex_uses_its_ephemeral_profile_and_reads_one_app_server_judgment() {
+fn codex_checks_features_before_reading_a_document_in_its_ephemeral_profile() {
     if !bwrap_works() {
         return;
     }
@@ -735,6 +737,7 @@ assert sys.argv[1:3] == ["app-server", "--stdio"]
 assert "forced_login_method=\"chatgpt\"" in sys.argv
 assert "web_search=\"disabled\"" in sys.argv
 assert "shell_tool" in sys.argv
+assert sys.argv[sys.argv.index("in_app_chat") - 1] == "--disable"
 respond(read(), userAgent="fixture")
 assert read()["method"] == "initialized"
 account = read()
@@ -744,9 +747,11 @@ thread = read()
 assert thread["params"]["environments"] == []
 respond(thread, thread={"id":"t","ephemeral":True}, approvalPolicy="never", sandbox={"type":"readOnly"}, model="pinned-model", modelProvider="openai", instructionSources=[])
 turn = read()
-assert turn["params"]["input"][0]["text"] == "only this grade"
+assert turn["params"]["environments"] == []
+assert json.loads(turn["params"]["input"][0]["text"]) == [{"id":42, "kind":"projects", "text":"Indexed logs 3x faster."}]
+assert turn["params"]["outputSchema"]["required"] == ["ids"]
 respond(turn, turn={"id":"u","status":"inProgress"})
-emit(method="item/completed", params={"threadId":"t","turnId":"u","item":{"id":"i","type":"agentMessage","text":"{\"score\":1}"}})
+emit(method="item/completed", params={"threadId":"t","turnId":"u","item":{"id":"i","type":"agentMessage","text":"{\"ids\":[42]}"}})
 emit(method="turn/completed", params={"threadId":"t","turn":{"id":"u","status":"completed","items":[]}})
 "#;
 
@@ -757,6 +762,7 @@ emit(method="turn/completed", params={"threadId":"t","turn":{"id":"u","status":"
         "codex",
         &format!(
             r#"[ "$1" = --version ] && {{ echo 'codex-cli 0.173.0'; exit 0; }}
+[ "$1:$2" = features:list ] && {{ echo 'item_ids stable true'; exit 0; }}
 exec python3 -I -c '{peer}' "$@""#
         ),
     );
@@ -768,9 +774,30 @@ exec python3 -I -c '{peer}' "$@""#
     )
     .unwrap()
     .unwrap();
+    assert!(!runner.accepts_help_grade());
+    let input = r#"[{"id":42,"kind":"projects","text":"Indexed logs 3x faster."}]"#;
+    let schema = json!({"required":["ids"]});
     assert_eq!(
-        runner.ask_blocking("only this grade", &json!({"required":["score"]})),
-        Ok(json!({"score":1}))
+        runner.ask_document_blocking(input, &schema),
+        Ok(json!({"ids":[42]}))
+    );
+
+    stubs.raw_script(
+        "codex",
+        r#"[ "$1" = --version ] && { echo 'codex-cli 0.173.0'; exit 0; }
+[ "$1:$2" = features:list ] && { echo 'unexpected stable true'; exit 0; }
+exit 9"#,
+    );
+    let refused = configured(
+        &settings(&[("CODETRIAL_SECOND_OPINION", "codex"), CLAUDE[1]]),
+        Some(&path),
+        Some(store.as_os_str()),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        refused.ask_document_blocking(input, &schema),
+        Err(Failure::Unavailable("unsupported codex features"))
     );
 }
 
@@ -1047,6 +1074,8 @@ fn a_runner_names_its_tool_and_model() {
         timeout: std::time::Duration::from_secs(1),
         concurrent: 1,
         running: AtomicUsize::new(0),
+        document_running: AtomicUsize::new(0),
+        document_features: std::sync::OnceLock::new(),
         version_check: std::sync::Mutex::new(None),
         boundary: PathBuf::new(),
     };

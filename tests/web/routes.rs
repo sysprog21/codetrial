@@ -418,6 +418,7 @@ fn router_routes_match_a_fixed_allowlist() {
         "/api/defense/models",
         "/api/defense/simulate",
         "/api/defense/claim",
+        "/api/documents/{kind}",
         "/api/observer-token",
         "/api/login",
         "/api/callback",
@@ -516,6 +517,8 @@ async fn every_owner_scoped_route_refuses_an_anonymous_request() {
     let anonymous = [
         "/healthz",
         "/api/token",
+        // Local document review works without a signed-in account.
+        "/api/documents/{kind}",
         // Guests release their own starts, so the join token is the credential
         // here and not a session.
         "/api/token/release",

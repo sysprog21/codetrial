@@ -177,7 +177,7 @@ pub(crate) async fn login_handler(
 }
 
 /// Whether a request says its body is JSON, whatever the case or parameters.
-fn declares_json(headers: &header::HeaderMap) -> bool {
+pub(super) fn declares_json(headers: &header::HeaderMap) -> bool {
     headers
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())

@@ -1,9 +1,9 @@
+import { normalizeSnippet, stripListMarker } from "./document-text.js";
 import {
-  contactText,
-  normalizeSnippet,
-  stripListMarker,
-} from "./document-text.js";
-import { decomposeResume, positionedLines } from "./resume-document.js";
+  achievementKinds,
+  decomposeResume,
+  positionedLines,
+} from "./resume-document.js";
 import { decomposeJd } from "./job-description.js";
 import { hasPortrait } from "./resume-photo.js";
 
@@ -67,12 +67,11 @@ export async function parseGroundingFile(
   const anchors = resume.sections
     .filter(
       ({ kind, heading }) =>
-        ["work", "projects", "awards"].includes(kind) ||
-        (kind === "unknown" && !heading),
+        achievementKinds.has(kind) || (kind === "unknown" && !heading),
     )
     .flatMap(({ entries }) =>
       entries.flatMap(({ items }) =>
-        items.map(({ text }) => text).filter((text) => !contactText(text)),
+        items.filter(({ contact }) => !contact).map(({ text }) => text),
       ),
     );
   return {
@@ -120,7 +119,9 @@ async function pdfFileText(file, kind, extractPdfText) {
   const pageLimit = kind === "resume" ? 1 : maxJdPdfPages;
   let pdf;
   try {
-    pdf = await extractPdfText(bytes, pageLimit);
+    pdf = await extractPdfText(bytes, pageLimit, {
+      detectPhoto: kind === "resume",
+    });
   } catch (error) {
     if (error?.name === "PasswordException")
       throw new Error("The PDF is password-protected.");
@@ -128,9 +129,6 @@ async function pdfFileText(file, kind, extractPdfText) {
       throw new Error(
         "The PDF reader did not load, so PDFs cannot be read here right now. Use a .txt file instead.",
       );
-    }
-    if (error?.name === pdfTooLong) {
-      throw pageLimitError(error.pages, pageLimit);
     }
     throw new Error("The PDF could not be read.");
   }
@@ -170,16 +168,15 @@ function latin1(bytes) {
 /// deeper path.
 const pdfjsBase = "/vendor/pdfjs/";
 
-/// The names `readPdfText` tags its own refusals with, so `pdfFileText` can
-/// tell them from a file pdf.js could not parse. Exported for the tests'
+/// The name `readPdfText` tags its own refusal with, so `pdfFileText` can
+/// tell it from a file pdf.js could not parse. Exported for the tests'
 /// stand-in, which has to throw what the real one throws.
 export const pdfReaderMissing = "PdfReaderMissing";
-export const pdfTooLong = "PdfTooLong";
 
 /// Text only: no page is drawn, so nothing pdf.js needs for drawing is
 /// fetched or vendored. See web/vendor/pdfjs/README.md for what that leaves
 /// out and why it does not matter here.
-async function readPdfText(bytes, pageLimit) {
+async function readPdfText(bytes, pageLimit, { detectPhoto }) {
   // Its own failure, told apart from the file's: a deployment that never ran
   // scripts/fetch-vendor.sh has no reader to load, and the PDF is not at fault.
   let pdfjs;
@@ -202,12 +199,10 @@ async function readPdfText(bytes, pageLimit) {
 
     // Refused rather than cut short, like every other limit here: reading the
     // first pages of a longer document and reporting success would leave the
-    // candidate with fewer snippets and no reason for it.
+    // candidate with fewer snippets and no reason for it. No page is read;
+    // `pdfFileText` refuses the count.
     if (doc.numPages > pageLimit) {
-      throw Object.assign(new Error("too many pages"), {
-        name: pdfTooLong,
-        pages: doc.numPages,
-      });
+      return { pageCount: doc.numPages, pages: [] };
     }
     const pages = [];
     let hasPhoto = null;
@@ -215,7 +210,7 @@ async function readPdfText(bytes, pageLimit) {
       const page = await doc.getPage(number);
       const content = await page.getTextContent();
       if (
-        pageLimit === 1 &&
+        detectPhoto &&
         content.items.some((item) => /\p{L}/u.test(item.str ?? ""))
       ) {
         hasPhoto = await page
