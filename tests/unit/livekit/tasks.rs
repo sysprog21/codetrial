@@ -122,6 +122,21 @@ fn successful_returns_do_not_exhaust_provider_recovery() {
     assert_eq!(budget.attempts, 1);
 }
 
+/// A page back while its socket has already failed restarts nothing on
+/// purpose: the replacement is a recovery, counted and shown as one.
+#[test]
+fn a_return_during_an_outage_does_not_refund_its_recovery() {
+    let now = Instant::now();
+    let mut budget = RecoveryBudget::new(now);
+    budget.failed(now);
+    budget.allow_immediate(now);
+    budget.failed(now);
+    assert_eq!(budget.outage_availability(), Some(Interviewer::Degraded));
+    assert!(budget.start_attempt(now));
+    budget.recovered(now);
+    assert_eq!(budget.attempts, 1);
+}
+
 #[test]
 fn deliberate_restart_can_succeed_after_the_last_real_recovery() {
     let now = Instant::now();

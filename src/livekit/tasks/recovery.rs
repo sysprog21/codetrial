@@ -91,7 +91,12 @@ impl RecoveryBudget {
         }
     }
 
+    /// Restarts the open socket at once, as a returned page asks, without
+    /// counting it. A socket that already failed is left to its recovery.
     pub(super) fn allow_immediate(&mut self, now: Instant) {
+        if self.outage_started {
+            return;
+        }
         self.retry_at = now;
         self.intentional_restart = true;
     }
