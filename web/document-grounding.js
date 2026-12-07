@@ -1,3 +1,11 @@
+import {
+  contactText,
+  normalizeSnippet,
+  stripListMarker,
+} from "./document-text.js";
+import { decomposeResume, positionedLines } from "./resume-document.js";
+import { decomposeJd } from "./job-description.js";
+
 export const groundingStorageKey = "codetrial.interview-grounding.v1";
 export const groundingConsentVersion = 1;
 export const maxGroundingFileBytes = 64 * 1024;
@@ -10,6 +18,10 @@ export const maxGroundingPacketBytes = 6 * 1024;
 
 const encoder = new TextEncoder();
 const limits = { requirements: 8, skills: 8, anchors: 6 };
+const maxSnippets = Object.values(limits).reduce(
+  (sum, limit) => sum + limit,
+  0,
+);
 const textLimit = 240;
 
 /// `extractPdfText` is a seam for the Node tests, which cannot run pdf.js; the
@@ -20,12 +32,50 @@ export async function parseGroundingFile(
   { extractPdfText = readPdfText } = {},
 ) {
   if (!file) throw new Error("Choose a .txt or .pdf file.");
-  const text = isPdf(file)
+  const pdf = isPdf(file)
     ? await pdfFileText(file, kind, extractPdfText)
-    : await textFileText(file);
-  const lines = normalizeLines(text);
-  if (!lines.length) throw new Error("The file contains no usable text.");
-  return kind === "jd" ? parseJd(lines) : parseResume(lines);
+    : null;
+  const text = pdf ? null : await textFileText(file);
+  if (!pdf && !normalizeSnippet(text)) {
+    throw new Error("The file contains no usable text.");
+  }
+  if (kind === "jd") {
+    const lines = pdf
+      ? pdf.pages.flatMap(positionedLines)
+      : text.split(/\r?\n/);
+    const items = decomposeJd(lines);
+    return {
+      requirements: groundingSnippets(
+        "requirements",
+        items.map(({ text }) => text),
+      ),
+      items,
+    };
+  }
+  const resume = decomposeResume(pdf ? pdf.pages[0] : text);
+  const skills = resume.sections
+    .filter(({ kind }) => kind === "skills")
+    .flatMap(({ entries }) =>
+      entries.flatMap(({ items }) =>
+        items.flatMap(({ text }) => text.split(/[,;|]/)),
+      ),
+    );
+  const anchors = resume.sections
+    .filter(
+      ({ kind, heading }) =>
+        ["work", "projects", "awards"].includes(kind) ||
+        (kind === "unknown" && !heading),
+    )
+    .flatMap(({ entries }) =>
+      entries.flatMap(({ items }) =>
+        items.map(({ text }) => text).filter((text) => !contactText(text)),
+      ),
+    );
+  return {
+    skills: groundingSnippets("skills", skills),
+    anchors: groundingSnippets("anchors", anchors),
+    resume,
+  };
 }
 
 /// By name alone. The type is whatever the browser's platform has registered
@@ -96,7 +146,7 @@ async function pdfFileText(file, kind, extractPdfText) {
   if (encoder.encode(text).length > maxGroundingFileBytes) {
     throw new Error("The PDF's text must be 64 KiB or smaller.");
   }
-  return text;
+  return pdf;
 }
 
 function pageLimitError(pages, limit) {
@@ -226,19 +276,6 @@ export function selectedGroundingPacket(extracted, selected, consent) {
   return packet;
 }
 
-/// The normalization `grounding_array` applies in src/agent.rs, using the same
-/// two Unicode properties it does: `char::is_control` is the Cc category, and
-/// `split_whitespace` is the White_Space property. Spelling either as a
-/// hand-written character class would agree with Rust today and drift at the
-/// next edition of the tables.
-function normalizeSnippet(text) {
-  return String(text)
-    .replace(/\p{Cc}/gu, " ")
-    .split(/\p{White_Space}+/u)
-    .filter(Boolean)
-    .join(" ");
-}
-
 export function storeGroundingPacket(storage, packet) {
   if (!packet) {
     try {
@@ -278,95 +315,30 @@ export function consumeGroundingPacket(storage) {
   }
 }
 
-function normalizeLines(text) {
-  return text
-    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, " ")
-    .split(/\r?\n/)
-    .map((line) => line.replace(/\s+/g, " ").trim())
-    .filter(Boolean);
-}
-
-// A bullet glyph is stripped on its own, because it is a list glyph and not
-// part of any name, so it needs no space after it to say so. A run of dashes
-// or asterisks stripped that freely would eat into real content, so those
-// still only count as a marker once whitespace after them confirms it. A
-// run, not one character: "-- " and "** " are what pasted markdown leaves.
-//
-// A numbered marker is stripped without a following space, because "1.Must"
-// and "1.) Must" are common paste shapes and the "1." should not reach the
-// interviewer. Its digits must be followed by "." or ")", which keeps "5G"
-// and "3D" whole, and then by whitespace or two letters. A "." alone is not
-// enough, since it follows a digit inside real tokens: "9.x Java" has one
-// letter after it and stays whole, while "1.Must" and "1.Go" lose their
-// marker. That is a heuristic, not a rule: "1.C experience" keeps its
-// marker and "3.js experience" loses its "3.".
-// \p{Nd} rather than \d, so a full-width digit is a marker digit like an
-// ASCII one.
-function clean(line) {
-  return line
-    .trimStart()
-    .replace(/^(?:(?:-+|\*+)\s+|\p{Nd}+[.)]+(?=\s|\p{L}{2})\s*|•\s*)+/u, "")
-    .slice(0, textLimit)
-    .trim();
-}
-
-// A token with no letter is digits and symbols only, wearing a list item's
-// clothes, and that is not a skill on its own.
-//
-// A letter is what makes a token legible as a named thing: "ISO 27001" and
-// "IEEE 754" keep the org name that scopes their number, "5G" and "3D" carry
-// their own label, and a plain "5" or "27001" or "2015" carries no such
-// scope, whether it arrived alone -- "Skills: 2025" -- or split off a shared
-// prefix by parseResume's "," / ";" / "|" split -- "Skills: ISO 27001,
-// 124141, 2015". Either way, there is nothing left to tell whether it is
-// still part of a standard, a separate one, or an unrelated year. Rather
-// than guess, every letterless token is dropped, with no exception: "24/7"
-// and "100%" are the same digit-plus-symbol shape as "-50", "1-2", and
-// "2020-2024", and none of them carry a letter to claim a meaning others
-// would have to guess at.
-//
-// That costs bare part numbers -- 6502, 8051, 68000 -- which are real skills
-// on a systems resume and have no letter either. The loss is accepted, not
-// overlooked: "8051" and "2025" are the same shape, four bare digits, and
-// nothing in the token says which is a part number and which is a year, so
-// a filter that goes by shape and keeps one keeps the other. Both are
-// dropped. A part number that names itself, "MOS 6502" or "Z80", is kept.
-function unique(values, max) {
-  return [
-    ...new Set(values.map(clean).filter((value) => /\p{L}/u.test(value))),
-  ].slice(0, max);
-}
-
-function parseJd(lines) {
-  const marked = lines.filter((line) =>
-    /\b(require[sd]?|requirements?|must|should|experienced?|proficien(?:t|cy|cies)|knowledge|ability)\b/i.test(
-      line,
-    ),
+export function groundingSnippets(group, values) {
+  // Every combination of checkboxes must fit the packet, including Unicode.
+  const byteLimit = Math.floor(maxGroundingPacketBytes / maxSnippets);
+  const candidates = values.map((value) => {
+    const characters = [...stripListMarker(normalizeSnippet(value))].slice(
+      0,
+      textLimit,
+    );
+    let bytes = 0;
+    let length = 0;
+    for (const character of characters) {
+      bytes +=
+        character === '"' || character === "\\"
+          ? 2
+          : encoder.encode(character).length;
+      if (bytes > byteLimit) break;
+      length += 1;
+    }
+    return characters.slice(0, length).join("").trimEnd();
+  });
+  return [...new Set(candidates.filter((value) => /\p{L}/u.test(value)))].slice(
+    0,
+    limits[group],
   );
-  return {
-    requirements: unique(marked, limits.requirements),
-    skills: [],
-    anchors: [],
-  };
-}
-
-function parseResume(lines) {
-  const skillLines = lines.filter((line) =>
-    /^(skills?|technologies|stack)\s*:/i.test(line),
-  );
-  const skills = skillLines.flatMap((line) =>
-    line.replace(/^[^:]+:/, "").split(/[,;|]/),
-  );
-  const anchors = lines.filter((line) =>
-    /\b(project|experience|built|led|created|implemented|delivered|improved|reduced|increased|developed)\b/i.test(
-      line,
-    ),
-  );
-  return {
-    requirements: [],
-    skills: unique(skills, limits.skills),
-    anchors: unique(anchors, limits.anchors),
-  };
 }
 
 function pick(values = [], indexes = []) {

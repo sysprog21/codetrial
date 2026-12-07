@@ -4540,7 +4540,7 @@ lobbyTest(
 
     await page.setInputFiles(
       "#grounding-resume",
-      txt("resume.txt", "Skills: Rust, Go\nBuilt a parser"),
+      txt("resume.txt", "Skills: Rust, Go\nProjects\nBuilt a parser"),
     );
     await page
       .locator('#grounding-choices input[data-group="skills"]')
@@ -4561,16 +4561,32 @@ lobbyTest(
 function pdfOf(pages) {
   // Written out as latin1 below, which keeps only the low byte of anything
   // wider: a test that used other text would get a different PDF than it wrote.
-  const wide = pages.flat().find((line) => /[^\u0000-\u00ff]/.test(line));
+  const wide = pages
+    .flat()
+    .find((line) =>
+      /[^\u0000-\u00ff]/.test(typeof line === "string" ? line : line.text),
+    );
   if (wide) throw new Error(`pdfOf writes Latin-1 only: ${wide}`);
   const escape = (line) => line.replace(/[\\()]/g, (char) => `\\${char}`);
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R >>",
     `<< /Type /Pages /Kids [${pages.map((_, index) => `${4 + index * 2} 0 R`).join(" ")}] /Count ${pages.length} >>`,
-    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
   ];
   for (const [index, lines] of pages.entries()) {
-    const content = `BT /F1 12 Tf 16 TL 72 720 Td ${lines.map((line) => `(${escape(line)}) Tj T*`).join(" ")} ET`;
+    const content = lines
+      .map((line, offset) => {
+        const {
+          x,
+          y,
+          size = 12,
+          text,
+        } = typeof line === "string"
+          ? { x: 72, y: 720 - 16 * offset, text: line }
+          : line;
+        return `BT /F1 ${size} Tf ${x} ${y} Td (${escape(text)}) Tj ET`;
+      })
+      .join(" ");
     objects.push(
       `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents ${5 + index * 2} 0 R >>`,
       `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
@@ -4608,6 +4624,7 @@ lobbyTest(
       asPdf("resume.pdf", [
         [
           "Skills: Rust, C, Python",
+          "Projects",
           "Led the (key-update) rollback fix",
           "Built a parser",
         ],
@@ -4641,6 +4658,73 @@ lobbyTest(
     );
   },
 );
+
+lobbyTest(
+  "a German two-column resume offers local snippets without Skills:",
+  async (page) => {
+    await lobby(page);
+    await page.locator(".advanced-settings > summary").click();
+    await page.click("details.interview-context summary");
+    await page.setInputFiles("#grounding-resume", {
+      name: "lebenslauf.pdf",
+      mimeType: "application/pdf",
+      buffer: pdfOf([
+        [
+          { x: 44, y: 740, text: "Alex Beispiel", size: 20 },
+          { x: 44, y: 700, text: "Ausbildung", size: 14 },
+          { x: 230, y: 700, text: "Berufserfahrung", size: 14 },
+          { x: 44, y: 682, text: "FH Musterstadt" },
+          { x: 230, y: 682, text: "Ingenieur | Beispiel GmbH" },
+          { x: 465, y: 682, text: "2023 - 2025" },
+          { x: 230, y: 665, text: "- Laufzeit um 50% verk\u00fcrzt" },
+          { x: 240, y: 651, text: "bei gleicher Qualit\u00e4t." },
+          { x: 44, y: 652, text: "Kenntnisse", size: 14 },
+          { x: 44, y: 634, text: "Rust, Go" },
+        ],
+      ]),
+    });
+    await page
+      .locator('#grounding-choices input[data-group="anchors"]')
+      .waitFor({ timeout: 5000 });
+    assert.deepEqual(await groundingText(page), [
+      "Rust",
+      "Go",
+      "Laufzeit um 50% verk\u00fcrzt bei gleicher Qualit\u00e4t.",
+    ]);
+    assert.equal(
+      await page.locator("#grounding-choices input:checked").count(),
+      0,
+    );
+  },
+);
+
+lobbyTest("an indented PDF JD line continues its bullet", async (page) => {
+  await lobby(page);
+  await page.locator(".advanced-settings > summary").click();
+  await page.click("details.interview-context summary");
+  await page.setInputFiles("#grounding-jd", {
+    name: "role.pdf",
+    mimeType: "application/pdf",
+    buffer: pdfOf([
+      [
+        { x: 60, y: 700, text: "Qualifications" },
+        { x: 60, y: 680, text: "- Rust and Go" },
+        { x: 70, y: 665, text: "in production" },
+        { x: 70, y: 650, text: "with current standards" },
+        { x: 70, y: 635, text: "and supported versions" },
+        { x: 60, y: 620, text: "- SQL" },
+      ],
+    ]),
+  });
+  await page
+    .locator('#grounding-choices input[data-group="requirements"]')
+    .first()
+    .waitFor();
+  assert.deepEqual(await groundingText(page), [
+    "Rust and Go in production with current standards and supported versions",
+    "SQL",
+  ]);
+});
 
 lobbyTest("a two-page resume is refused as a CV", async (page) => {
   await lobby(page);
@@ -4830,7 +4914,7 @@ lobbyTest(
 
     await page.setInputFiles(
       "#grounding-resume",
-      groundingTxt("slow.txt", "Skills: Rust, Go\nBuilt a parser"),
+      groundingTxt("slow.txt", "Skills: Rust, Go\nProjects\nBuilt a parser"),
     );
     await page.click("#grounding-clear");
     await release();
@@ -9111,7 +9195,10 @@ for (const trigger of ["Enter", "button"]) {
         .check();
       await page.setInputFiles(
         "#grounding-resume",
-        groundingTxt("resume.txt", "Skills: Rust, Go\nBuilt a parser"),
+        groundingTxt(
+          "resume.txt",
+          "Skills: Rust, Go\nProjects\nBuilt a parser",
+        ),
       );
       await page
         .locator('#grounding-choices input[data-group="skills"]')

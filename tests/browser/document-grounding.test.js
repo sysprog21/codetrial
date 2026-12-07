@@ -59,7 +59,7 @@ test("accepts bounded UTF-8 JD and resume candidates without selecting them", as
   );
   const resume = await parseGroundingFile(
     txt(
-      "Skills: Rust, JS, SQL, Go, C, C++, Java, Ruby, Swift\nLed project Alpha\nBuilt project Beta",
+      "Skills: Rust, JS, SQL, Go, C, C++, Java, Ruby, Swift\nProjects\nLed project Alpha\nBuilt project Beta",
     ),
     "resume",
   );
@@ -105,9 +105,9 @@ const extracting = (text) => {
     return {
       pageCount: 1,
       pages: [
-        text.split("\n").map((str) => ({
+        text.split("\n").map((str, index) => ({
           str,
-          transform: [12, 0, 0, 12, 72, 720],
+          transform: [12, 0, 0, 12, 72, 720 - index * 16],
           width: str.length * 6,
           height: 12,
           hasEOL: true,
@@ -134,7 +134,13 @@ test("a resume PDF is refused as a CV before the page text is read", async () =>
 
 test("the JD PDF limit accepts ten pages and rejects eleven", async () => {
   const pages = Array.from({ length: 10 }, () => [
-    { str: "Must know Rust", hasEOL: true },
+    {
+      str: "Must know Rust",
+      transform: [12, 0, 0, 12, 72, 720],
+      width: 84,
+      height: 12,
+      hasEOL: true,
+    },
   ]);
   const { calls, options } = extracting({ pageCount: 10, pages });
   const result = await parseGroundingFile(pdf(), "jd", options);
@@ -146,8 +152,10 @@ test("the JD PDF limit accepts ten pages and rejects eleven", async () => {
   );
 });
 
-test("a PDF's extracted text goes through the same heuristics as a .txt", async () => {
-  const { calls, options } = extracting("Skills: Rust, C\nLed project Alpha\n");
+test("a PDF and .txt use the same resume sections", async () => {
+  const { calls, options } = extracting(
+    "Skills: Rust, C\nProjects\nLed project Alpha\n",
+  );
   const resume = await parseGroundingFile(pdf(), "resume", options);
   assert.deepEqual(resume.skills, ["Rust", "C"]);
   assert.deepEqual(resume.anchors, ["Led project Alpha"]);
@@ -353,7 +361,7 @@ test("a full-width numbered marker is stripped from a requirement line", async (
 test("a full-width numbered marker is stripped from a resume, and a digit-led skill survives", async () => {
   const resume = await parseGroundingFile(
     txt(
-      "Skills: \uff15G, C\n\uff11. Led project Alpha\n\uff12) Built project Beta",
+      "Skills: \uff15G, C\nProjects\n\uff11. Led project Alpha\n\uff12) Built project Beta",
     ),
     "resume",
   );
@@ -769,4 +777,66 @@ test("re-reading one document keeps the selection made in the other", () => {
   });
   retainedSelection(selected, "jd").skills.push(5);
   assert.deepEqual(selected.skills, [1]);
+});
+
+test("JD requirements are decomposed separately from other sections", async () => {
+  const jd = await parseGroundingFile(
+    txt(
+      "About us\nMust enjoy our product\nQualifications\n- Rust and Go\n  in production\nBenefits\n- Free lunch",
+    ),
+    "jd",
+  );
+  assert.deepEqual(jd.items, [
+    { id: 1, kind: "requirements", text: "Rust and Go in production" },
+  ]);
+  assert.deepEqual(jd.requirements, ["Rust and Go in production"]);
+});
+
+test("all offered Unicode snippets fit together in the grounding packet", async () => {
+  const lines = (label, count) =>
+    Array.from(
+      { length: count },
+      (_, index) => `${label} ${index} ${"\u{20000}".repeat(239)}`,
+    );
+  const jd = await parseGroundingFile(
+    txt(["Requirements", ...lines("Need", 8)].join("\n")),
+    "jd",
+  );
+  const resume = await parseGroundingFile(
+    txt(
+      [
+        "Technical Skills",
+        lines("Skill", 8).join(", "),
+        "Projects",
+        ...lines("- Result", 6),
+      ].join("\n"),
+    ),
+    "resume",
+  );
+  const extracted = { ...jd, ...resume };
+  const selected = Object.fromEntries(
+    ["requirements", "skills", "anchors"].map((kind) => [
+      kind,
+      extracted[kind].map((_, index) => index),
+    ]),
+  );
+  const packet = selectedGroundingPacket(extracted, selected, true);
+  assert.deepEqual(
+    [packet.requirements.length, packet.skills.length, packet.anchors.length],
+    [8, 8, 6],
+  );
+  assert.ok(
+    [...packet.requirements, ...packet.skills, ...packet.anchors].every(
+      (snippet) =>
+        [...snippet].length <= 240 && !/[\uD800-\uDFFF]/u.test(snippet),
+    ),
+  );
+});
+
+test("a continuation cannot cross a JD qualification heading", async () => {
+  const jd = await parseGroundingFile(
+    txt("Requirements:\n- Go\nPreferred qualifications:\n    Kubernetes"),
+    "jd",
+  );
+  assert.deepEqual(jd.requirements, ["Go", "Kubernetes"]);
 });
