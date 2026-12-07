@@ -1739,20 +1739,20 @@ async fn publish_interviewer_state(
 /// report has its own recovery.
 const TRANSCRIPT_FLUSH_LIMIT: Duration = Duration::from_secs(2);
 
-/// The immutable side of a running interview: fixed once the candidate joins,
-/// and needed only when the interview ends and the report is written.
-#[derive(Clone, Copy)]
 /// The identities this room was joined with, fixed for the life of the
 /// interview. Grouped because deciding whose event just arrived needs several
 /// of them at once, and passing them one at a time made the signature of every
 /// handler a list of four strings whose order was the only thing keeping them
 /// apart.
+#[derive(Clone, Copy)]
 struct RoomIdentities<'a> {
     room_name: &'a str,
     agent: &'a str,
     candidate: &'a str,
 }
 
+/// The fixed side of a running interview, set once the candidate joins: borrows
+/// of what the code starting the room owns, copied into every handler.
 #[derive(Clone, Copy)]
 struct InterviewContext<'a> {
     config: &'a AgentConfig,
