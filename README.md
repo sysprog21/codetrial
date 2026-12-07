@@ -7,6 +7,9 @@ produces a scored report at the end of the session.
 The project is a single Rust binary that serves the browser application, mints
 LiveKit tokens, and runs the interviewer agent.
 
+To run the workflow in a browser before setting up a local binary,
+[try CodeTrial online](https://socialistic.ai/en/skill/codetrial-5912d6?utm_source=github&utm_medium=readme&utm_campaign=20261204-niche-ai-sim-tools&utm_content=hyperlink).
+
 ## Architecture
 
 ```text
