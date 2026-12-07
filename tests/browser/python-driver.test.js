@@ -152,6 +152,115 @@ test(
   },
 );
 
+test("a case that exits the interpreter fails alone", { skip }, () => {
+  // sys.exit raises SystemExit, which is not an Exception. A driver that lets
+  // it through ends the run at the second case and reports no results at all.
+  const reply = runDriver(
+    candidateSource("python-driver/exits-on-two.py"),
+    countToThree,
+  );
+  assert.equal(reply.setupError, undefined);
+  assert.deepEqual(reply.results.map(outcome), [
+    { actual: 1 },
+    { error: "SystemExit: 3" },
+    { actual: 3 },
+  ]);
+});
+
+test("exiting at the top level is a setup error", { skip }, () => {
+  // No exit status here: the message is then empty, as it is for any
+  // exception raised without one.
+  const reply = runDriver(
+    `raise SystemExit
+
+def count(value):
+    return value
+`,
+    countToThree,
+  );
+  assert.deepEqual(reply, { setupError: "SystemExit: " });
+
+  // Cut to 400 characters, as a case's error is, so a long message cannot
+  // flood the Tests panel.
+  const long = runDriver(
+    `raise SystemExit("x" * 100000)
+
+def count(value):
+    return value
+`,
+    countToThree,
+  );
+  assert.deepEqual(long, {
+    setupError: `SystemExit: ${"x".repeat(100000)}`.slice(0, 400),
+  });
+
+  // An exit status whose __str__ raises, or itself exits, still reports the
+  // exit instead of raising out of the handler and losing the run.
+  for (const body of ['raise ValueError("no")', "sys.exit(1)"]) {
+    const unprintable = runDriver(
+      `import sys
+
+class Status:
+    def __str__(self):
+        ${body}
+
+raise SystemExit(Status())
+
+def count(value):
+    return value
+`,
+      countToThree,
+    );
+    assert.deepEqual(unprintable, {
+      setupError: "SystemExit: <exception str() failed>",
+    });
+  }
+});
+
+test("an error that cannot be printed or named fails alone", { skip }, () => {
+  // Formatting fails inside a case here, so its handler has to reach the
+  // fallback, and the fallback has to run none of the answer's code. The name
+  // of an exception's class is the answer's too: a str subclass with its own
+  // __format__ and __add__, or whatever a metaclass answers for __name__.
+  for (const loud of [
+    `class Loud(SystemExit):
+    def __str__(self):
+        raise ValueError("no")`,
+    `class Name(str):
+    def __format__(self, spec):
+        sys.exit(1)
+    def __add__(self, other):
+        sys.exit(1)
+
+Loud = type(Name("Loud"), (Exception,), {})`,
+    `class Meta(type):
+    @property
+    def __name__(cls):
+        sys.exit(1)
+
+class Loud(Exception, metaclass=Meta):
+    pass`,
+  ]) {
+    const reply = runDriver(
+      `import sys
+
+${loud}
+
+def count(value):
+    if value == 2:
+        raise Loud()
+    return value
+`,
+      countToThree,
+    );
+    assert.deepEqual(reply.results.map(outcome), [
+      { actual: 1 },
+      { error: "Loud: <exception str() failed>" },
+      { actual: 3 },
+    ]);
+  }
+});
+
 test(
   "a Solution without the entry method is still a setup error",
   { skip },
@@ -228,6 +337,49 @@ test("a final void call still reports its error", { skip }, () => {
     finalVoidJudge,
   );
   assert.match(reply.results[0].error, /final void ran/);
+});
+
+test("a class case that exits fails alone", { skip }, () => {
+  const judge = {
+    kind: "class",
+    className: "Counter",
+    constructorArgTypes: ["integer"],
+    cases: [1, 2, 3].map((n) => ({
+      input: [
+        ["Counter", "read", "after"],
+        [[n], [], []],
+      ],
+    })),
+  };
+  const counter = (inInit, inRead) => `import sys
+
+class Counter:
+    def __init__(self, n):
+        self.n = n
+        ${inInit}
+    def read(self):
+        ${inRead}
+        return self.n
+    def after(self):
+        return self.n + 10
+`;
+  // The exit in the constructor, in an operation, and in an operation whose
+  // return value is discarded: none of them may take the other cases along.
+  for (const [code, spec, kept] of [
+    [counter("if n == 2: sys.exit(5)", "pass"), judge, [1, 3]],
+    [counter("pass", "if self.n == 2: sys.exit(5)"), judge, [1, 3]],
+    [
+      counter("pass", "if self.n == 2: sys.exit(5)"),
+      { ...judge, methodReturnTypes: { read: "void" } },
+      [null, null],
+    ],
+  ]) {
+    assert.deepEqual(runDriver(code, spec).results.map(outcome), [
+      { actual: [null, kept[0], 11] },
+      { error: "SystemExit: 5" },
+      { actual: [null, kept[1], 13] },
+    ]);
+  }
 });
 
 test("an answer written as a plain function still runs", { skip }, () => {
