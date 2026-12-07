@@ -957,6 +957,14 @@ fn static_problem_bank_and_judges_cover_each_problem() {
             "best-time-to-buy-and-sell-stock-iii",
             "small rise then two equal rises",
         ),
+        (
+            "best-time-to-buy-and-sell-stock-iv",
+            "three rises with two trades",
+        ),
+        (
+            "best-time-to-buy-and-sell-stock-iv",
+            "three rises with three trades",
+        ),
         ("word-pattern", "fewer words than letters"),
         ("word-pattern", "extra word repeats an earlier one"),
         ("word-pattern", "alternating words for a mirrored template"),
