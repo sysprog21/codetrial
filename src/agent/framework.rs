@@ -541,6 +541,8 @@ pub struct HintAttempt {
     pub quoted_turn_start: Option<usize>,
     /// Where the work stood when the last rung went out; Candidate-led only.
     pub(super) mark: Option<HintAttemptMark>,
+    /// Why the last request for the next rung was refused, until it goes out.
+    pub(crate) held_back: Option<super::hints::HeldBack>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

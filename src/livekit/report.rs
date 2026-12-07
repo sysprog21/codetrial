@@ -1040,10 +1040,16 @@ fn stamp_report_debrief(
         .enumerate()
         .filter_map(|(index, hint)| {
             safe("hints", hint).map(|text| {
-                serde_json::json!({
+                let mut entry = serde_json::json!({
                     "text": text,
                     "given": index < state.hint_rungs_given,
-                })
+                });
+                let held =
+                    (index == state.hint_rungs_given).then_some(state.hint_attempt.held_back);
+                if let Some(held) = held.flatten() {
+                    entry["reason"] = held.as_str().into();
+                }
+                entry
             })
         })
         .collect::<Vec<_>>();

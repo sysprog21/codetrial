@@ -112,6 +112,49 @@ fn the_debrief_places_each_follow_up_judgment_beside_its_follow_up() {
     }
 }
 
+/// The debrief and ledger name why a rung was refused; a spent ladder, none.
+#[test]
+fn a_refused_hint_carries_its_reason_into_the_debrief() {
+    use serde_json::json;
+    let config = report_test_config();
+    let boot = bootstrap(&config, "interview-fixed", Some("two-sum"), 45);
+    let ladder = boot.problem.variant().hints;
+    let reasons = |state: &mut RuntimeState, asks: usize| {
+        for _ in 0..asks {
+            crate::agent::record_hint(state, true);
+        }
+        let mut report = json!({});
+        stamp_report_debrief(&mut report, &boot, state);
+        let hints = report["debrief"]["hints"].as_array().unwrap();
+        assert!(!report.to_string().contains(r#""reason":null"#));
+        let debrief: Vec<_> = hints.iter().map(|hint| hint["reason"].clone()).collect();
+        json!([
+            debrief,
+            state.evidence_ledger.entries.last().unwrap().observation["reason"]
+        ])
+    };
+    let mut led = RuntimeState {
+        candidate_led_enabled: true,
+        hint_ladder: ladder,
+        ..RuntimeState::default()
+    };
+    assert_eq!(reasons(&mut led, 2), json!([[null, "held", null], "held"]));
+    led.evidence_ledger.code.candidate_edits += 1;
+    assert_eq!(reasons(&mut led, 0), json!([[null, "held", null], "held"]));
+    assert_eq!(reasons(&mut led, 1), json!([[null, null, null], null]));
+    assert_eq!(reasons(&mut led, 1), json!([[null, null, "held"], "held"]));
+    led.evidence_ledger.code.candidate_edits += 1;
+    assert_eq!(
+        reasons(&mut led, 1),
+        json!([[null, null, "key_step"], "key_step"])
+    );
+    let said = json!({"phase": "algorithm", "source": "candidate_speech",
+        "kind": "observed", "confidence": 90, "summary": "Pin one value."});
+    crate::agent::record_framework_evidence(&mut led, &said).unwrap();
+    assert_eq!(reasons(&mut led, 2), json!([[null, null, null], null]));
+    assert_eq!(led.hint_rungs_given, 3);
+}
+
 #[test]
 fn coding_assessment_excludes_auxiliary_images_even_if_supplied() {
     let config = report_test_config();
