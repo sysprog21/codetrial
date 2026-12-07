@@ -571,41 +571,6 @@ async fn read_json(response: reqwest::Response, what: &str) -> Result<Value, Str
         .map_err(|error| format!("{what} was not JSON: {error}"))
 }
 
-/// Epoch seconds as RFC 3339 in UTC, which is the only shape Drive accepts for
-/// `expirationTime`.
-///
-/// Written out rather than pulled in: this is the one date this binary
-/// formats, and the civil-from-days arithmetic is shorter than the argument for
-/// a date crate.
-pub fn rfc3339(epoch_seconds: i64) -> String {
-    let days = epoch_seconds.div_euclid(86_400);
-    let seconds = epoch_seconds.rem_euclid(86_400);
-
-    // Howard Hinnant's civil_from_days, with the era shifted so that day zero
-    // is 1970-01-01.
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let day_of_era = z.rem_euclid(146_097);
-    let year_of_era =
-        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let year = year_of_era + era * 400;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let shifted_month = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * shifted_month + 2) / 5 + 1;
-    let month = if shifted_month < 10 {
-        shifted_month + 3
-    } else {
-        shifted_month - 9
-    };
-    let year = if month <= 2 { year + 1 } else { year };
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
-        seconds / 3600,
-        (seconds % 3600) / 60,
-        seconds % 60
-    )
-}
-
 impl DeliveryProvider for GoogleDelivery {
     fn find_file<'a>(
         &'a self,
@@ -754,7 +719,7 @@ impl DeliveryProvider for GoogleDelivery {
                     "role": "reader",
                     "type": "user",
                     "emailAddress": recipient_email,
-                    "expirationTime": rfc3339(expires_at),
+                    "expirationTime": crate::rfc3339(expires_at),
                 }))
                 .send()
                 .await

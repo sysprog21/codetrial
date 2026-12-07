@@ -6,22 +6,6 @@
 use super::*;
 
 #[test]
-fn dates_are_rfc_3339_in_utc() {
-    // The shape Drive wants, and the arithmetic that produces it, checked
-    // against dates a leap year and a century get wrong when it is written by
-    // hand.
-    assert_eq!(rfc3339(0), "1970-01-01T00:00:00Z");
-    assert_eq!(rfc3339(1_771_632_000), "2026-02-21T00:00:00Z");
-    assert_eq!(
-        rfc3339(1_771_632_000 + 24 * 60 * 60),
-        "2026-02-22T00:00:00Z"
-    );
-    // 2000 was a leap year and 1900 was not; the day after 2000-02-28.
-    assert_eq!(rfc3339(951_782_400), "2000-02-29T00:00:00Z");
-    assert_eq!(rfc3339(1_767_225_599), "2025-12-31T23:59:59Z");
-}
-
-#[test]
 fn object_names_survive_their_slashes() {
     // The JSON API takes the whole object name as one path segment, so a prefix
     // that arrived unescaped would name a different object, or none.

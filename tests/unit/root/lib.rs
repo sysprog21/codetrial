@@ -90,3 +90,40 @@ fn install_crypto_provider_child() {
         .collect::<Vec<_>>();
     assert_eq!(installed, ring);
 }
+
+#[test]
+fn dates_are_rfc_3339_in_utc() {
+    // The shape Drive and the session clock want, and the arithmetic that
+    // produces it, checked against dates a leap year and a century get wrong
+    // when it is written by hand.
+    assert_eq!(super::rfc3339(0), "1970-01-01T00:00:00Z");
+    assert_eq!(super::rfc3339(1_771_632_000), "2026-02-21T00:00:00Z");
+    assert_eq!(
+        super::rfc3339(1_771_632_000 + 24 * 60 * 60),
+        "2026-02-22T00:00:00Z"
+    );
+
+    // 2000 was a leap year and 1900 was not: 2000-02-28 is followed by the
+    // 29th, 1900-02-28 by March.
+    assert_eq!(super::rfc3339(951_782_400), "2000-02-29T00:00:00Z");
+    assert_eq!(super::rfc3339(-2_203_977_600), "1900-02-28T00:00:00Z");
+    assert_eq!(super::rfc3339(-2_203_891_200), "1900-03-01T00:00:00Z");
+    assert_eq!(super::rfc3339(1_767_225_599), "2025-12-31T23:59:59Z");
+}
+
+#[test]
+fn dates_agree_with_chrono_on_every_day_across_six_centuries() {
+    // The year-of-era terms move the result only where a century or a
+    // four-hundred-year era turns over, which the spot dates above never reach.
+    // Every day from 1900 to 2500, each at a different second, against the date
+    // crate the binary already carries for parsing.
+    let first = -2_208_988_800; // 1900-01-01T00:00:00Z
+    for day in 0..219_150 {
+        let at = first + day * 86_400 + (day * 7_919) % 86_400;
+        let expected = chrono::DateTime::from_timestamp(at, 0)
+            .expect("in range")
+            .format("%Y-%m-%dT%H:%M:%SZ")
+            .to_string();
+        assert_eq!(super::rfc3339(at), expected, "epoch second {at}");
+    }
+}
