@@ -5032,7 +5032,32 @@ lobbyTest(
   },
 );
 
+// pdf.js as the page imports it, wrapped to count the parses it opens and
+// closes, so a test can wait until an obsolete read has had every chance to
+// reach the screen.
+const countedPdfjs = `
+import * as pdfjs from "/vendor/pdfjs/pdf.min.mjs?uncounted";
+export * from "/vendor/pdfjs/pdf.min.mjs?uncounted";
+export function getDocument(source) {
+  const task = pdfjs.getDocument(source);
+  globalThis.pdfReadsOpened++;
+  const destroy = task.destroy.bind(task);
+  task.destroy = () =>
+    destroy().finally(() => {
+      globalThis.pdfReadsClosed++;
+    });
+  return task;
+}`;
+
+/// Holds the read of a file named slow.pdf until the returned function is
+/// called, which resolves only once that file's parse has finished and the
+/// lobby has had a turn to act on it.
 async function holdSlowRead(page) {
+  await page.route("**/vendor/pdfjs/pdf.min.mjs*", (route) =>
+    route.request().url().endsWith("?uncounted")
+      ? route.continue()
+      : route.fulfill({ contentType: "text/javascript", body: countedPdfjs }),
+  );
   await page.evaluate(() => {
     const read = Blob.prototype.arrayBuffer;
     let open;
@@ -5048,16 +5073,39 @@ async function holdSlowRead(page) {
       }
       return read.call(this);
     };
+    // A pdf.js already imported is the uncounted one, which never settles.
+    if (
+      performance
+        .getEntriesByType("resource")
+        .some(({ name }) => name.includes("/vendor/pdfjs/pdf.min.mjs"))
+    )
+      throw new Error("holdSlowRead must run before the first PDF is read");
+    globalThis.pdfReadsOpened = 0;
+    globalThis.pdfReadsClosed = 0;
     window.releaseSlowRead = async () => {
+      const opened = globalThis.pdfReadsOpened;
       open();
       for (let wait = 0; !done && wait < 1000; wait++)
         await new Promise((resolve) => setTimeout(resolve, 10));
       if (!done) throw new Error("the gated read never started");
       await done;
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      return opened;
     };
   });
-  return () => page.evaluate(() => window.releaseSlowRead());
+  return async () => {
+    const opened = await page.evaluate(() => window.releaseSlowRead());
+    assert.ok(
+      await reaches(
+        page,
+        (before) =>
+          globalThis.pdfReadsOpened > before &&
+          globalThis.pdfReadsOpened === globalThis.pdfReadsClosed,
+        opened,
+      ),
+      "the held parse never finished",
+    );
+    await page.evaluate(() => new Promise((resolve) => setTimeout(resolve)));
+  };
 }
 
 /// A one-page resume PDF, one line of `text` per line of the page.
@@ -5109,12 +5157,12 @@ lobbyTest(
     await lobby(page);
     await page.locator(".advanced-settings > summary").click();
     await page.click("details.interview-context summary");
+    const release = await holdSlowRead(page);
     await page.setInputFiles(
       "#grounding-resume",
       resumePdf("resume.pdf", "Skills: Rust"),
     );
     await page.locator('#grounding-choices input[data-group="skills"]').check();
-    const release = await holdSlowRead(page);
 
     await page.setInputFiles(
       "#grounding-resume",
