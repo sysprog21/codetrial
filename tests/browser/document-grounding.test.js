@@ -98,13 +98,53 @@ const pdf = (
 ) => file(name, type, bytes);
 const extracting = (text) => {
   const calls = [];
-  const extractPdfText = async (bytes) => {
-    calls.push(bytes);
+  const extractPdfText = async (bytes, pageLimit) => {
+    calls.push({ bytes, pageLimit });
     if (text instanceof Error) throw text;
-    return text;
+    if (typeof text !== "string") return text;
+    return {
+      pageCount: 1,
+      pages: [
+        text.split("\n").map((str) => ({
+          str,
+          transform: [12, 0, 0, 12, 72, 720],
+          width: str.length * 6,
+          height: 12,
+          hasEOL: true,
+        })),
+      ],
+    };
   };
   return { calls, options: { extractPdfText } };
 };
+
+test("a resume PDF is refused as a CV before the page text is read", async () => {
+  const { calls, options } = extracting({
+    pageCount: 2,
+    get pages() {
+      throw new Error("A CV must not be read");
+    },
+  });
+  await assert.rejects(
+    parseGroundingFile(pdf(), "resume", options),
+    /2 pages.*CV/,
+  );
+  assert.equal(calls[0].pageLimit, 1);
+});
+
+test("the JD PDF limit accepts ten pages and rejects eleven", async () => {
+  const pages = Array.from({ length: 10 }, () => [
+    { str: "Must know Rust", hasEOL: true },
+  ]);
+  const { calls, options } = extracting({ pageCount: 10, pages });
+  const result = await parseGroundingFile(pdf(), "jd", options);
+  assert.deepEqual(result.requirements, ["Must know Rust"]);
+  assert.equal(calls[0].pageLimit, 10);
+  await assert.rejects(
+    parseGroundingFile(pdf(), "jd", extracting({ pageCount: 11 }).options),
+    /11 pages; it must have 10 or fewer/,
+  );
+});
 
 test("a PDF's extracted text goes through the same heuristics as a .txt", async () => {
   const { calls, options } = extracting("Skills: Rust, C\nLed project Alpha\n");
@@ -113,7 +153,7 @@ test("a PDF's extracted text goes through the same heuristics as a .txt", async 
   assert.deepEqual(resume.anchors, ["Led project Alpha"]);
   assert.equal(calls.length, 1);
   assert.deepEqual(
-    [...calls[0].subarray(0, 5)],
+    [...calls[0].bytes.subarray(0, 5)],
     [...new TextEncoder().encode("%PDF-")],
   );
 });

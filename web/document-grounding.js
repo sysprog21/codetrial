@@ -1,15 +1,9 @@
 export const groundingStorageKey = "codetrial.interview-grounding.v1";
 export const groundingConsentVersion = 1;
 export const maxGroundingFileBytes = 64 * 1024;
-/// A PDF carries fonts and layout the text does not, so its file budget is not
-/// the text one: a two-page resume exported from a word processor is commonly
-/// a few hundred kilobytes, and one with a photo, a megabyte or two. The text
-/// that comes out of it is still held to `maxGroundingFileBytes`.
+// Embedded fonts and images can dwarf the text, which has its own .txt cap.
 export const maxGroundingPdfBytes = 4 * 1024 * 1024;
-/// Pages a PDF may have. A JD or a resume that runs past this has said what
-/// the heuristics below can use long before its tenth page, and a longer one
-/// is refused with its page count rather than read in part.
-export const maxGroundingPdfPages = 10;
+const maxJdPdfPages = 10;
 // MAX_GROUNDING_TEXT_BYTES in src/agent.rs, and that is not a coincidence to
 // be maintained by memory: the server drops over-budget grounding silently.
 export const maxGroundingPacketBytes = 6 * 1024;
@@ -27,7 +21,7 @@ export async function parseGroundingFile(
 ) {
   if (!file) throw new Error("Choose a .txt or .pdf file.");
   const text = isPdf(file)
-    ? await pdfFileText(file, extractPdfText)
+    ? await pdfFileText(file, kind, extractPdfText)
     : await textFileText(file);
   const lines = normalizeLines(text);
   if (!lines.length) throw new Error("The file contains no usable text.");
@@ -58,7 +52,7 @@ async function textFileText(file) {
   }
 }
 
-async function pdfFileText(file, extractPdfText) {
+async function pdfFileText(file, kind, extractPdfText) {
   if (file.size === 0) throw new Error("The file is empty.");
   if (file.size > maxGroundingPdfBytes)
     throw new Error("The PDF must be 4 MiB or smaller.");
@@ -69,9 +63,10 @@ async function pdfFileText(file, extractPdfText) {
   if (!latin1(bytes.subarray(0, 1024)).includes("%PDF-")) {
     throw new Error("The file is not a PDF.");
   }
-  let text;
+  const pageLimit = kind === "resume" ? 1 : maxJdPdfPages;
+  let pdf;
   try {
-    text = await extractPdfText(bytes);
+    pdf = await extractPdfText(bytes, pageLimit);
   } catch (error) {
     if (error?.name === "PasswordException")
       throw new Error("The PDF is password-protected.");
@@ -81,12 +76,18 @@ async function pdfFileText(file, extractPdfText) {
       );
     }
     if (error?.name === pdfTooLong) {
-      throw new Error(
-        `The PDF has ${error.pages} pages; it must have ${maxGroundingPdfPages} or fewer.`,
-      );
+      throw pageLimitError(error.pages, pageLimit);
     }
     throw new Error("The PDF could not be read.");
   }
+  if (pdf.pageCount > pageLimit) {
+    throw pageLimitError(pdf.pageCount, pageLimit);
+  }
+  const text = pdf.pages
+    .map((items) =>
+      items.map((item) => item.str + (item.hasEOL ? "\n" : "")).join(""),
+    )
+    .join("\n");
   if (!/\p{L}/u.test(text)) {
     throw new Error(
       "The PDF has no selectable text. A scanned document needs a text version.",
@@ -96,6 +97,14 @@ async function pdfFileText(file, extractPdfText) {
     throw new Error("The PDF's text must be 64 KiB or smaller.");
   }
   return text;
+}
+
+function pageLimitError(pages, limit) {
+  return new Error(
+    limit === 1
+      ? `The PDF has ${pages} pages and is a CV. Upload a one-page resume.`
+      : `The PDF has ${pages} pages; it must have ${limit} or fewer.`,
+  );
 }
 
 function latin1(bytes) {
@@ -116,7 +125,7 @@ export const pdfTooLong = "PdfTooLong";
 /// Text only: no page is drawn, so nothing pdf.js needs for drawing is
 /// fetched or vendored. See web/vendor/pdfjs/README.md for what that leaves
 /// out and why it does not matter here.
-async function readPdfText(bytes) {
+async function readPdfText(bytes, pageLimit) {
   // Its own failure, told apart from the file's: a deployment that never ran
   // scripts/fetch-vendor.sh has no reader to load, and the PDF is not at fault.
   let pdfjs;
@@ -139,7 +148,7 @@ async function readPdfText(bytes) {
     // Refused rather than cut short, like every other limit here: reading the
     // first pages of a longer document and reporting success would leave the
     // candidate with fewer snippets and no reason for it.
-    if (doc.numPages > maxGroundingPdfPages) {
+    if (doc.numPages > pageLimit) {
       throw Object.assign(new Error("too many pages"), {
         name: pdfTooLong,
         pages: doc.numPages,
@@ -148,13 +157,9 @@ async function readPdfText(bytes) {
     const pages = [];
     for (let number = 1; number <= doc.numPages; number += 1) {
       const content = await (await doc.getPage(number)).getTextContent();
-      pages.push(
-        content.items
-          .map((item) => (item.str ?? "") + (item.hasEOL ? "\n" : ""))
-          .join(""),
-      );
+      pages.push(content.items.filter((item) => typeof item.str === "string"));
     }
-    return pages.join("\n");
+    return { pageCount: doc.numPages, pages };
   } finally {
     // Ends the worker along with the document. A candidate who picks a JD
     // and then a resume would otherwise hold two parsers for the session.

@@ -4606,8 +4606,11 @@ lobbyTest(
     await page.setInputFiles(
       "#grounding-resume",
       asPdf("resume.pdf", [
-        ["Skills: Rust, C, Python", "Led the (key-update) rollback fix"],
-        ["Built a parser"],
+        [
+          "Skills: Rust, C, Python",
+          "Led the (key-update) rollback fix",
+          "Built a parser",
+        ],
       ]),
     );
     await page
@@ -4616,17 +4619,16 @@ lobbyTest(
       .waitFor();
     await page.setInputFiles(
       "#grounding-jd",
-      asPdf("jd.pdf", [["Must know Rust"]]),
+      asPdf("jd.pdf", [["Must know Rust"], ["Should know C"]]),
     );
     await page
       .locator('#grounding-choices input[data-group="requirements"]')
       .first()
       .waitFor();
 
-    // Both pages, lines kept apart, and the escaped parentheses read back as
-    // the text the candidate wrote.
     assert.deepEqual(await groundingText(page), [
       "Must know Rust",
+      "Should know C",
       "Rust",
       "C",
       "Python",
@@ -4639,6 +4641,20 @@ lobbyTest(
     );
   },
 );
+
+lobbyTest("a two-page resume is refused as a CV", async (page) => {
+  await lobby(page);
+  await page.locator(".advanced-settings > summary").click();
+  await page.click("details.interview-context summary");
+  await page.setInputFiles("#grounding-resume", {
+    name: "cv.pdf",
+    mimeType: "application/pdf",
+    buffer: pdfOf([["Led a migration"], ["Built a parser"]]),
+  });
+  const status = page.locator("#grounding-resume-status");
+  await status.filter({ hasText: /2 pages.*CV/ }).waitFor();
+  assert.deepEqual(await groundingText(page), []);
+});
 
 lobbyTest(
   "a PDF the platform types as something else is still read",
