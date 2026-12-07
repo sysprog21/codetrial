@@ -25,7 +25,7 @@ use tokio::sync::Mutex;
 pub use crate::config::readable_service_account;
 use crate::config::service_account::{parse_service_account, service_account_fields};
 use crate::percent_encode_component;
-use crate::recording::{BoxFuture, DeliveryProvider};
+use crate::recording::{BoxFuture, CreateFailure, DeliveryProvider};
 
 /// Chunks are a multiple of 256 KiB, which the resumable protocol requires, and
 /// large enough that a forty-minute recording is a few dozen requests rather
@@ -390,12 +390,14 @@ impl GoogleDelivery {
         Ok(bytes.to_vec())
     }
 
+    /// A client error is Drive's answer that it made no file. Anything short of
+    /// a readable answer, and a server error, may still have made one.
     async fn post_file(
         &self,
         filename: &str,
         recording_id: &str,
         token: &str,
-    ) -> Result<String, String> {
+    ) -> Result<String, CreateFailure> {
         let response = self
             .http
             .post(format!(
@@ -411,14 +413,25 @@ impl GoogleDelivery {
             }))
             .send()
             .await
-            .map_err(|error| format!("the Drive file could not be created: {error}"))?;
+            .map_err(|error| {
+                CreateFailure::Unsettled(format!("the Drive file could not be created: {error}"))
+            })?;
         self.note_status(&response).await;
+        let status = response.status();
+        if status.is_client_error() {
+            return Err(CreateFailure::NotCreated(format!(
+                "the Drive file creation was refused: {status}"
+            )));
+        }
         read_json(response, "the Drive file creation")
-            .await?
+            .await
+            .map_err(CreateFailure::Unsettled)?
             .get("id")
             .and_then(Value::as_str)
             .map(str::to_string)
-            .ok_or_else(|| "the created Drive file carried no id".to_string())
+            .ok_or_else(|| {
+                CreateFailure::Unsettled("the created Drive file carried no id".to_string())
+            })
     }
 
     /// Open a resumable session and return the URI the chunks go to.
@@ -608,9 +621,12 @@ impl DeliveryProvider for GoogleDelivery {
         &'a self,
         filename: &'a str,
         recording_id: &'a str,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, CreateFailure>> {
         Box::pin(async move {
-            let token = self.access_token().await?;
+            let token = self
+                .access_token()
+                .await
+                .map_err(CreateFailure::NotCreated)?;
             self.post_file(filename, recording_id, &token).await
         })
     }

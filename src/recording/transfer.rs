@@ -13,7 +13,8 @@ use super::store::{
     CONSENT_PRESENT, DELIVERY_CLAIM_SECONDS, DeliveryHandles, FORGET_DRIVE_FILE, delivery_handles,
 };
 use super::{
-    Clock, DeliveryProvider, Failure, Recorder, Recording, RecordingState, audit, gcs_object_path,
+    Clock, CreateFailure, DeliveryProvider, Failure, Recorder, Recording, RecordingState, audit,
+    gcs_object_path,
 };
 
 /// Keeps the upload inside the delivery queue's claim window: reading the
@@ -254,12 +255,14 @@ impl Transfer<'_> {
             None => {
                 let sent_at = self.mark_create_sent().await?;
                 let filename = format!("{}.mp4", self.recording.id);
-                let file = self
+                match self
                     .delivery
                     .create_file(&filename, &self.recording.id)
                     .await
-                    .map_err(|error| self.stop("prepare_file", &error))?;
-                (file, Some(sent_at))
+                {
+                    Ok(file) => (file, Some(sent_at)),
+                    Err(failure) => return Err(self.create_failed(sent_at, &failure).await),
+                }
             }
         };
         let stored = {
@@ -309,6 +312,28 @@ impl Transfer<'_> {
                 &error,
             )),
         }
+    }
+
+    /// A failed create, audited. One Drive refused made no file, so the send
+    /// time this call wrote is cleared, by the argument [`end_create_wait`]
+    /// gives, and neither the retry nor a deletion waits an hour on it. One
+    /// that may still land keeps the time.
+    async fn create_failed(&self, sent_at: i64, failure: &CreateFailure) -> Stopped {
+        if let CreateFailure::NotCreated(_) = failure {
+            let ended = self
+                .on_row(move |accounts, id| end_create_wait(accounts, id, sent_at))
+                .await;
+
+            // Logged rather than dropped: the row then waits out the hour on a
+            // create that made nothing, which is slow but not wrong.
+            if let Err(error) = ended {
+                eprintln!(
+                    "WARNING: recording {} waits on a refused Drive create: {error}",
+                    self.recording.id
+                );
+            }
+        }
+        self.stop("prepare_file", &failure.to_string())
     }
 
     async fn write_media(&self, uploaded: &Uploaded) -> Result<(), Stopped> {

@@ -1,7 +1,7 @@
 # Functions the mutation gate cannot judge, because `cargo test` cannot reach
 # them. Matched against the mutant names that `cargo mutants --list` prints.
 #
-# EXCLUSIONS: 101
+# EXCLUSIONS: 102
 #
 # That number is checked by `scripts/test.sh`, so adding an entry means editing
 # this line too. The point is not the count, it is that the list only ever grows
@@ -334,7 +334,7 @@
 # and the `TaskRoom` handlers listed below (`on_data`, `on_room_event`,
 # `on_tick`, `recover`, `ask_wrap_up`, `on_audio_frame`, `publish_state`,
 # `settle_page_loss`, `serve`, `send_or_queue`, `deliver_review`, `close`,
-# `keep_board`, `read_board`) each
+# `keep_board`, `read_board`, `capture_turn`) each
 # take the room or the Gemini socket and answer by publishing or sending, so
 # none of them runs without a LiveKit server. `fail_setup` is `run`'s two
 # setup failures lifted into one helper, so it shares `run`'s entry. `publish`,
@@ -477,6 +477,7 @@ exclude_re = [
     "TaskRoom<'_>::close",
     "TaskRoom<'_>::keep_board",
     "TaskRoom<'_>::read_board",
+    "TaskRoom<'_>::capture_turn",
     "^src/livekit/tasks\\.rs:\\d+:\\d+: (replace (run|fail_setup) |.* in (run|fail_setup)$)",
     "^src/livekit/tasks\\.rs:\\d+:\\d+: (replace publish(_error)? |.* in publish(_error)?$)",
     "^src/livekit/tasks\\.rs:\\d+:\\d+: replace silence_output ",

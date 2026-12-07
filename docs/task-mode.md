@@ -734,7 +734,14 @@ Only the server advances phases or covers checks. Finish cancellation sends no
 action and keeps work editable. Beyond the core questions, the runtime may
 reserve at most `extraChecks` targeted follow-ups per session; each, and each
 conceptual hint, has a server-issued support request ID that a model links only
-to later evidence. Wrap-up begins on Finish or at the configured lead time and
+to later evidence. The learner's answer that Jim granted support while replying
+to comes before it even when its transcription arrives after his reply
+completes, if the first of that transcription reaches the room within the
+room's late-transcript grace; the room dates an answer by its first transcript
+fragment, not by when the learner started speaking. It is captured as a turn of
+its own once the grace is over, and transcription first arriving past the grace
+reserves no turn.
+Wrap-up begins on Finish or at the configured lead time and
 asks at most the configured uncovered checks; Finish freezes one acknowledged
 revision exactly once, and timeout freezes the latest acknowledged revision.
 Uncovered checks are insufficient evidence, not zero scores.

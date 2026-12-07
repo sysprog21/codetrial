@@ -5,7 +5,7 @@ impl DeliveryProvider for FakeDelivery {
         &'a self,
         _filename: &'a str,
         _recording_id: &'a str,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, codetrial::recording::CreateFailure>> {
         Box::pin(async move {
             if let Some(hook) = self.on_create_file.lock().unwrap().as_ref() {
                 hook();

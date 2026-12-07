@@ -10,7 +10,9 @@ use codetrial::recording::{
 use std::sync::Arc;
 use tokio::sync::Notify;
 
-use codetrial::recording::{BoxFuture, DeliveryProvider, Recorder, RecordingProvider, StartEgress};
+use codetrial::recording::{
+    BoxFuture, CreateFailure, DeliveryProvider, Recorder, RecordingProvider, StartEgress,
+};
 
 use crate::cleanup_script::CleanupScript;
 
@@ -917,12 +919,11 @@ async fn a_lost_delivery_forgets_the_file_it_deleted() {
 
 /// The fake Drive, with its file creation refused or a lost delivery's
 /// cleanup slowed down: the things the shared fake cannot be told to do.
-/// `refuse_create` fails the create itself, as a create whose answer was lost
-/// looks.
+/// `refuse_create` fails the create itself with that failure.
 #[derive(Default)]
 struct Scripted {
     inner: FakeDelivery,
-    refuse_create: bool,
+    refuse_create: Option<CreateFailure>,
     slow_cleanup: Option<std::time::Duration>,
 }
 
@@ -931,9 +932,9 @@ impl DeliveryProvider for Scripted {
         &'a self,
         filename: &'a str,
         recording_id: &'a str,
-    ) -> BoxFuture<'a, Result<String, String>> {
-        if self.refuse_create {
-            return Box::pin(async { Err("the metadata was refused".to_string()) });
+    ) -> BoxFuture<'a, Result<String, CreateFailure>> {
+        if let Some(failure) = self.refuse_create.clone() {
+            return Box::pin(async { Err(failure) });
         }
         self.inner.create_file(filename, recording_id)
     }
@@ -1126,7 +1127,20 @@ fn plain(_: std::path::PathBuf) -> Scripted {
 /// answer was lost looks to the worker.
 fn lost_creates() -> Scripted {
     Scripted {
-        refuse_create: true,
+        refuse_create: Some(CreateFailure::Unsettled(
+            "the Drive file could not be created: timed out".to_string(),
+        )),
+        ..Scripted::default()
+    }
+}
+
+/// A fake Drive that answers every file creation with a client error, which
+/// made no file.
+fn refused_creates() -> Scripted {
+    Scripted {
+        refuse_create: Some(CreateFailure::NotCreated(
+            "the Drive file creation was refused: 403 Forbidden".to_string(),
+        )),
         ..Scripted::default()
     }
 }
