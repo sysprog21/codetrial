@@ -18,7 +18,7 @@ when unproven), riskiest first, in the order of this table:
 | Subject | Where |
 | --- | --- |
 | admission | `src/web/token.rs`, `src/token.rs`, `src/web/auth.rs`, `src/web/owner.rs`, `src/web/consent.rs`, `src/web/limits.rs`, `src/tasks/access.rs` |
-| durable state | `src/accounts.rs`, `src/accounts/`, `src/recording/`, `src/peer_audio/`, `src/delivery.rs` |
+| durable state | `src/accounts.rs`, `src/accounts/`, `src/recording/`, `src/peer_audio/` |
 | recovery | `src/livekit/session/recovery.rs`, `src/agent/prompts/recovery.rs`, `src/recording/queue.rs`, `src/recording/sweeper.rs`, `src/gemini/lifecycle.rs` |
 | redaction | `src/gemini.rs`, `src/gemini/credentials.rs`, `src/recording/replay.rs`, `src/agent/prompts/material.rs` |
 | serialization | `src/protocol.rs`, `src/runtime.rs`, `web/lib.js` |

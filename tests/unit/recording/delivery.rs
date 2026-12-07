@@ -1,7 +1,7 @@
-//! The `tests` module of `src/delivery.rs`, which declares this file by path.
-//! Everything here reaches into `src/delivery.rs` through `super`, so it is a
-//! unit
-//! test and not an integration test: private items are in scope.
+//! The `tests` module of `src/recording/delivery.rs`, which declares this file
+//! by path. Everything here reaches into `src/recording/delivery.rs` through
+//! `super`, so it is a unit test and not an integration test: private items
+//! are in scope.
 
 use super::*;
 
@@ -579,7 +579,8 @@ async fn transfer_with_expiry(
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
 
     let mut delivery = delivery_reading_from(base.clone());
-    delivery.credentials.private_key = rsa_key(include_str!("test-only-private-key.pem")).unwrap();
+    delivery.credentials.private_key =
+        rsa_key(include_str!("../test-only-private-key.pem")).unwrap();
     delivery.credentials.client_email = "delivery@example.com".to_string();
     delivery.credentials.token_uri = format!("{base}/token");
     delivery.now = Arc::new(move || now.load(Ordering::SeqCst));
@@ -736,7 +737,8 @@ async fn the_token_refreshes_at_the_sixty_second_margin() {
     })
     .await;
     let mut delivery = delivery_reading_from(base.clone());
-    delivery.credentials.private_key = rsa_key(include_str!("test-only-private-key.pem")).unwrap();
+    delivery.credentials.private_key =
+        rsa_key(include_str!("../test-only-private-key.pem")).unwrap();
     delivery.credentials.client_email = "delivery@example.com".to_string();
     delivery.credentials.token_uri = format!("{base}/token");
     let clock = Arc::new(AtomicI64::new(59));

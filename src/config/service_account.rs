@@ -9,8 +9,8 @@ use serde_json::Value;
 ///
 /// Shape only, and deliberately: this runs at configuration time, where the
 /// answer is "an operator pasted the wrong thing". Whether the key itself can
-/// be signed with is
-/// [`GoogleDelivery::new`](crate::delivery::GoogleDelivery::new)'s question,
+/// be signed with is the question of
+/// [`GoogleDelivery::new`](crate::recording::delivery::GoogleDelivery::new),
 /// and startup asks it before serving.
 pub fn readable_service_account(service_account_json: &str) -> Result<(), String> {
     service_account_fields(&parse_service_account(service_account_json)?).map(|_| ())

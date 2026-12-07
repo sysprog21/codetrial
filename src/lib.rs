@@ -2,7 +2,6 @@ pub mod accounts;
 pub mod agent;
 mod child;
 pub mod config;
-pub mod delivery;
 pub mod dispatch;
 pub mod gemini;
 pub mod launch;

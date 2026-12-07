@@ -875,5 +875,5 @@ fn gone_or_ok(status: u16, what: &str) -> Result<(), String> {
 }
 
 #[cfg(test)]
-#[path = "../tests/unit/delivery.rs"]
+#[path = "../../tests/unit/recording/delivery.rs"]
 mod tests;

@@ -108,7 +108,7 @@ const DELIVERY_INTERVAL: Duration = Duration::from_secs(10);
 pub(crate) fn delivery_provider(
     recording: &crate::config::RecordingConfig,
 ) -> Option<Arc<dyn crate::recording::DeliveryProvider>> {
-    match crate::delivery::GoogleDelivery::new(
+    match crate::recording::delivery::GoogleDelivery::new(
         &recording.service_account_json,
         &recording.gcs_bucket,
         &recording.drive_id,

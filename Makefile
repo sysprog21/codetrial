@@ -71,7 +71,7 @@ check: $(CLANG)
 # clean-looking and measuring nothing.
 MUTANTS_FLAGS = -j 6 --timeout 900
 MUTANTS_SCOPE ?= -f 'src/recording/*.rs' -f src/accounts.rs -f 'src/accounts/*.rs' \
-	-f src/delivery.rs -f src/web/auth.rs
+	-f src/web/auth.rs
 
 # `--cargo-arg=--locked` rather than a bare `--locked`: cargo-mutants owns its
 # own flags and forwards this one to every cargo it runs, which is what keeps a

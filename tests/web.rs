@@ -1440,7 +1440,7 @@ mod peer_auth;
 #[path = "web/accounts.rs"]
 mod accounts;
 
-#[path = "web/oauth_callback.rs"]
+#[path = "web/accounts/oauth_callback.rs"]
 mod oauth_callback;
 
 #[path = "web/accounts/login_form.rs"]
