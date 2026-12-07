@@ -1037,7 +1037,12 @@ Drive can finish that file afterwards. So the attempt writes
 goes out, after its duplicate search found nothing, in the same write that
 checks the row is still `transferring` with consent and names no file, and
 clears it when it records the file ID. A token or search that fails sends no
-create and writes no time, so its retry waits only the backoff. It records the ID only
+create and writes no time, so its retry waits only the backoff. A create Drive
+answered with a client error (a 4xx) made no file, and neither did one whose
+token could not be had, so the attempt clears the time it wrote and its retry
+also waits only the backoff; a timeout, a lost connection, an answer that
+cannot be read or a server error (a 5xx) may still have made the file, and
+keeps the time. It records the ID only
 while the row still carries the time it wrote: a worker whose claim lapsed
 under a clock step, answered after its replacement sent a create of its own,
 deletes the file it was answered with rather than end the wait on the
@@ -1294,9 +1299,11 @@ delivery ended on: a live worker, a retry in its backoff, or a last attempt
 whose queue row is gone. An hour is many times the client's own request
 timeout, Drive documents no time by which it finishes a create the client
 stopped waiting for, and it is the longest a withdrawal waited before; counted
-from the request, it is spent only where a create was sent. A row whose
-delivery stopped before sending a create does not wait, and neither does one
-whose create answered after the withdrawal: the delivery that lost the row
+from the request, it is spent only where a create was sent and may have
+landed. A row whose delivery stopped before sending a create does not wait,
+nor does one whose create Drive refused with a client error, which clears the
+time it wrote, and neither does one whose create answered after the
+withdrawal: the delivery that lost the row
 deletes the file it was answered with and clears the time it wrote, and only
 that time, so a deletion waits on no create that is already settled. The pass
 that starts the wait deletes the staged object, clears `gcs_object` (the
@@ -1498,7 +1505,7 @@ and going back means restoring a copy taken before the upgrade.
 | `gcs_object` | TEXT | yes | `{prefix}/{recording_id}.mp4`, once staged |
 | `drive_file_id` | TEXT | yes | stored after metadata creation, before sending media |
 | `drive_upload_pending` | INTEGER | no | 1 when the file has been reserved and its upload has not been confirmed, otherwise 0 |
-| `drive_create_sent_at` | INTEGER | yes | when a Drive create was sent whose file ID the row has not recorded; cleared when the ID that create answered with is recorded (a file a later search found leaves it as it was), the file is given up, or a delivery that lost the row deleted the file its create answered with, null on rows from before schema 16 |
+| `drive_create_sent_at` | INTEGER | yes | when a Drive create was sent whose file ID the row has not recorded; cleared when the ID that create answered with is recorded (a file a later search found leaves it as it was), Drive refused the create with a client error, the file is given up, or a delivery that lost the row deleted the file its create answered with, null on rows from before schema 16 |
 | `drive_permission_id` | TEXT | yes | set when the reader permission is granted |
 | `recipient_email` | TEXT | yes | the verified address the file was shared with, copied at start; cleared when tombstoned |
 | `state` | TEXT | no | the lifecycle state; the transition table above is its authority |

@@ -377,6 +377,28 @@ pub struct Recorder {
     pub delivery: Option<Arc<dyn DeliveryProvider>>,
 }
 
+/// Why a Drive create failed, split by whether Drive may still make the file.
+///
+/// A create whose answer was lost can still land, so the row waits on it
+/// before anything searches for its file. A create Drive refused, or one never
+/// sent, made nothing, and waiting on it only delays the retry and a
+/// withdrawal's deletion.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CreateFailure {
+    /// Drive answered with a client error, or the request never went out.
+    NotCreated(String),
+    /// No answer that rules a file out: a timeout, a lost connection, a body
+    /// that could not be read or a server error.
+    Unsettled(String),
+}
+
+impl std::fmt::Display for CreateFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (Self::NotCreated(error) | Self::Unsettled(error)) = self;
+        formatter.write_str(error)
+    }
+}
+
 /// Where a recording's media goes once the provider is done with it.
 ///
 /// A trait for the same reason [`RecordingProvider`] is one: every failure this
@@ -389,7 +411,7 @@ pub trait DeliveryProvider: Send + Sync + 'static {
         &'a self,
         filename: &'a str,
         recording_id: &'a str,
-    ) -> BoxFuture<'a, Result<String, String>>;
+    ) -> BoxFuture<'a, Result<String, CreateFailure>>;
     /// Replace the bytes of an existing Drive file. Deleting that file must
     /// prevent a late upload from creating another one.
     fn transfer<'a>(

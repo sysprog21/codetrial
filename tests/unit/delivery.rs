@@ -591,7 +591,10 @@ async fn transfer_with_expiry(
     let result = tokio::time::timeout(Duration::from_secs(10), async {
         let file = match delivery.find_file("rec-1").await? {
             Some(file) => file,
-            None => delivery.create_file("interview.mp4", "rec-1").await?,
+            None => delivery
+                .create_file("interview.mp4", "rec-1")
+                .await
+                .map_err(|failure| failure.to_string())?,
         };
         delivery.transfer("recording.mp4", &file).await
     })
@@ -1033,12 +1036,65 @@ async fn a_created_file_without_an_id_is_refused() {
     let delivery = delivery_reading_from(base);
     assert_eq!(
         delivery.post_file("interview.mp4", "rec-1", "token").await,
-        Err("the created Drive file carried no id".to_string())
+        Err(CreateFailure::Unsettled(
+            "the created Drive file carried no id".to_string()
+        ))
     );
     assert_eq!(
         *seen.lock().unwrap(),
         ["/drive/v3/files?supportsAllDrives=true&fields=id "]
     );
+}
+
+/// Whether a failed create may still make a file decides whether the row
+/// waits on it. A client error is Drive refusing it, and a create whose token
+/// could not be had was never sent; a server error, or no answer at all, may
+/// still have made the file.
+#[tokio::test]
+async fn a_failed_create_says_whether_drive_may_have_made_the_file() {
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+    let answers: [(fn() -> axum::response::Response, bool); 4] = [
+        (|| StatusCode::BAD_REQUEST.into_response(), false),
+        (|| StatusCode::TOO_MANY_REQUESTS.into_response(), false),
+        (|| StatusCode::INTERNAL_SERVER_ERROR.into_response(), true),
+        (|| StatusCode::SERVICE_UNAVAILABLE.into_response(), true),
+    ];
+    for (respond, may_exist) in answers {
+        let (base, _) = storage_stub(respond).await;
+        let failure = delivery_reading_from(base)
+            .post_file("interview.mp4", "rec-1", "token")
+            .await
+            .unwrap_err();
+        assert_eq!(
+            matches!(failure, CreateFailure::Unsettled(_)),
+            may_exist,
+            "{failure}"
+        );
+    }
+
+    let (base, _) = storage_stub(|| StatusCode::FORBIDDEN.into_response()).await;
+    let failure = delivery_reading_from(base)
+        .post_file("interview.mp4", "rec-1", "token")
+        .await
+        .unwrap_err();
+    assert_eq!(
+        failure.to_string(),
+        "the Drive file creation was refused: 403 Forbidden",
+        "the audit line names the status"
+    );
+
+    let unreachable = delivery_reading_from("http://127.0.0.1:9".to_string());
+    let failure = unreachable
+        .post_file("interview.mp4", "rec-1", "token")
+        .await
+        .unwrap_err();
+    assert!(matches!(failure, CreateFailure::Unsettled(_)), "{failure}");
+    let failure = unreachable
+        .create_file("interview.mp4", "rec-1")
+        .await
+        .unwrap_err();
+    assert!(matches!(failure, CreateFailure::NotCreated(_)), "{failure}");
 }
 
 /// A Drive file id or permission id is one path segment, so the share, the

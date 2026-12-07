@@ -11,7 +11,7 @@ use codetrial::recording::{
 use codetrial::accounts::Accounts;
 use codetrial::recording::Recorder;
 
-use super::{Scripted, WITHDRAWAL, lost_creates, withdraw, withdraw_and_fail};
+use super::{Scripted, WITHDRAWAL, lost_creates, refused_creates, withdraw, withdraw_and_fail};
 use crate::Scratch;
 use crate::failure::{FakeDelivery, transferring};
 use crate::lifecycle::{TestClock, harness, state_of};
@@ -101,6 +101,47 @@ async fn a_refused_search_sends_no_create_to_wait_for() {
     clock.advance(DELIVERY_BACKOFF_SECONDS[0]);
     let pass = run_delivery_queue(&accounts, &recorder, &delivery).await;
     assert_eq!(pass.delivered, 1, "the retry waits only the backoff");
+}
+
+/// A create Drive refused made no file, so the attempt clears the send time
+/// it wrote and the retry comes after the ordinary backoff. A create that may
+/// have landed keeps the time, and the retry waits for it.
+#[tokio::test]
+async fn a_refused_create_leaves_no_send_time_to_wait_for() {
+    for (scripted, waits) in [(refused_creates(), false), (lost_creates(), true)] {
+        let (scratch, accounts, clock, recorder) = queued("create-refused").await;
+        let sent_at = clock.now();
+        let pass = run_delivery_queue(&accounts, &recorder, &scripted).await;
+        assert_eq!(pass.retrying, 1);
+        assert_eq!(
+            create_handles(&scratch),
+            (None, waits.then_some(sent_at)),
+            "a create that may land is waited on, a refused one is not"
+        );
+
+        clock.advance(DELIVERY_BACKOFF_SECONDS[0]);
+        let pass = run_delivery_queue(&accounts, &recorder, &FakeDelivery::default()).await;
+        assert_eq!(pass.delivered, usize::from(!waits), "waits: {waits}");
+    }
+}
+
+/// A withdrawal in the backoff after a refused create deletes at once: Drive
+/// made no file for a search to find. After a create that may have landed it
+/// still waits.
+#[tokio::test]
+async fn a_withdrawal_after_a_refused_create_deletes_at_once() {
+    for (scripted, waits) in [(refused_creates(), false), (lost_creates(), true)] {
+        let (scratch, accounts, _clock, mut recorder) = queued("create-refused-withdrawn").await;
+        let pass = run_delivery_queue(&accounts, &recorder, &scripted).await;
+        assert_eq!(pass.retrying, 1);
+        withdraw_and_fail(scratch.path());
+        recorder.delivery = Some(Arc::new(FakeDelivery::default()));
+        assert_eq!(
+            sweep_recordings(&accounts, &recorder).await.deleted,
+            usize::from(!waits),
+            "waits: {waits}"
+        );
+    }
 }
 
 /// A withdrawal in the backoff after a refused search deletes at once: there
