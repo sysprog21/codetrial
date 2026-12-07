@@ -155,6 +155,74 @@ test("model silence leaves an ambiguous result unassessed", () => {
   assert.ok(rejected.findings.some(({ reason }) => reason === "no_result"));
 });
 
+test("unrecognized JD headings stop items before model projection", () => {
+  for (const heading of ["About the company", "Compensation", "Our culture:"]) {
+    const items = decomposeJd([
+      "Requirements",
+      "- Rust experience",
+      heading,
+      "- Private company details",
+      "Qualifications",
+      "- Go experience",
+    ]);
+    assert.deepEqual(
+      items.map(({ text }) => text),
+      ["Rust experience", "Go experience"],
+    );
+    assert.deepEqual(documentModelItems({ items }, "jd_snippets"), items);
+  }
+});
+
+test("a wrapped bullet and a grouping label stay in requirements", () => {
+  assert.deepEqual(
+    decomposeJd([
+      "Requirements",
+      "- Experience with a public cloud",
+      "such as AWS and Azure",
+      "Languages:",
+      "- Rust or C++",
+      "- Built databases",
+      "and storage engines.",
+      "Compensation",
+      "- Private company details",
+    ]).map(({ text }) => text),
+    [
+      "Experience with a public cloud such as AWS and Azure",
+      "Rust or C++",
+      "Built databases and storage engines.",
+    ],
+  );
+});
+
+test("common requirement headings open requirements", () => {
+  for (const heading of [
+    "What you\u2019ll bring:",
+    "What you'll bring",
+    "What we're looking for:",
+    "What we look for",
+  ]) {
+    assert.deepEqual(
+      decomposeJd([
+        "About the role",
+        "- Private details",
+        heading,
+        "- Rust",
+      ]).map(({ text }) => text),
+      ["Rust"],
+      heading,
+    );
+  }
+});
+
+test("a requirements lead-in retains its bullets", () => {
+  assert.deepEqual(
+    decomposeJd(["Requirements", "Experience with:", "- Rust", "- Go"]).map(
+      ({ text }) => text,
+    ),
+    ["Experience with:", "Rust", "Go"],
+  );
+});
+
 test("contact details inside a section never reach a model", () => {
   const resume = decomposeResume(
     [

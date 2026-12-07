@@ -1,9 +1,12 @@
 import { normalizeSnippet, stripListMarker } from "./document-text.js";
 
 const sectionLabel =
-  /^(?:(?:minimum|required|preferred|desired|basic)\s+)?(?:requirements|qualifications|skills|what you bring|what you need)\s*:?$/iu;
+  /^(?:(?:minimum|required|preferred|desired|basic)\s+)?(?:requirements|qualifications|skills|what you(?:['\u2019]ll)? bring|what you need|what we(?:['\u2019]re looking| look) for)\s*:?$/iu;
 const otherSection =
   /^(?:about (?:us|the role)|responsibilities|benefits|what you will do|how to apply|equal opportunity)\s*:?$/iu;
+// A label that groups requirements ("Languages:") rather than leaving them.
+const subLabel =
+  /^(?:(?:programming\s+)?languages|tools|frameworks|technolog(?:y|ies)|tech stack|platforms|databases|cloud|education|certifications?|nice to have|bonus(?: points)?|pluses)\s*:$/iu;
 const explicitRequirement =
   /^(?:must|should|requires?|required|proficient|proficienc(?:y|ies)|experienced|knowledge|ability)\b|\b(?:experience|required)$/iu;
 
@@ -29,7 +32,34 @@ export function decomposeJd(lines) {
       previous = undefined;
       continue;
     }
+    if (subLabel.test(line) && section !== "other") {
+      previous = undefined;
+      continue;
+    }
     if (otherSection.test(line)) {
+      section = "other";
+      previous = undefined;
+      continue;
+    }
+    // A bullet that wraps flush left goes on in lower case ("such as AWS").
+    const continued =
+      previous?.marked &&
+      /^\p{Ll}/u.test(line) &&
+      (y === undefined || (y < previous.y && previous.y - y <= size * 3));
+    if (
+      section !== "other" &&
+      !continued &&
+      stripListMarker(line) === line &&
+      !/\b(?:requirements|qualifications|candidates?|should|experience|experienced|familiarity|familiar|knowledge|proficiency|proficient|expertise|skills)(?:\s+(?:with|in|of)\b|\s*:$)/iu.test(
+        line,
+      ) &&
+      (line.endsWith(":") ||
+        (previous?.marked &&
+          !/^\s/u.test(rawText) &&
+          (x === undefined || x <= previous.x + 1) &&
+          line.split(/\s+/u).length <= 5 &&
+          !explicitRequirement.test(line)))
+    ) {
       section = "other";
       previous = undefined;
       continue;
@@ -42,7 +72,7 @@ export function decomposeJd(lines) {
       x === undefined
         ? /^\s/u.test(rawText)
         : x > previous?.x + 1 && y < previous.y && previous.y - y <= size * 3;
-    if (!marked && wrapped && previous?.marked) {
+    if (!marked && (wrapped || continued) && previous?.marked) {
       previous.text += ` ${text}`;
       previous.y = y;
       continue;
