@@ -144,7 +144,7 @@ rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"
 rust-embed = { version = "8.13.0", features = ["include-exclude"] }
 # `raw_value` lets the report list embed each stored payload as its text
 # rather than parse it (`list_reports` in src/accounts/reports.rs).
-serde_json = { version = "1.0.154", features = ["raw_value"] }
+serde_json = { version = "1.0.157", features = ["raw_value"] }
 serde = { version = "1.0.229", features = ["derive"] }
 tokio = { version = "1.54.1", features = ["fs", "macros", "net", "rt-multi-thread", "sync", "time"] }
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
