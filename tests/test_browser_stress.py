@@ -19,8 +19,11 @@ FAILING = (
 )
 
 
-def stress(*args, sources=()):
-    """The script run over one test file per source, all named case.test.mjs."""
+def stress(*args, sources=(), tmpdir=""):
+    """The script run over one test file per source, all named case.test.mjs.
+
+    TMPDIR is the scratch, or the directory `tmpdir` names inside it.
+    """
     with tempfile.TemporaryDirectory() as scratch:
         files = []
         for index, source in enumerate(sources):
@@ -29,13 +32,15 @@ def stress(*args, sources=()):
             (directory / "case.test.mjs").write_text(source)
             files.append(str(directory / "case.test.mjs"))
         # A failing run keeps its log under TMPDIR; keep that in the scratch.
-        return subprocess.run(
+        result = subprocess.run(
             ["sh", str(STRESS), *args, *files],
-            env={**os.environ, "TMPDIR": scratch},
+            env={**os.environ, "TMPDIR": str(Path(scratch, tmpdir))},
             capture_output=True,
             text=True,
             check=False,
         )
+        result.scratch = scratch
+        return result
 
 
 @unittest.skipUnless(shutil.which("node"), "node is not installed")
@@ -50,6 +55,24 @@ class BrowserStressTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("2 of 2 runs failed", result.stdout)
         self.assertIn("output in", result.stdout)
+        # One log per failed run, under the caller's TMPDIR, so the scratch it
+        # cleans up holds it.
+        logs = [
+            line.split("output in ", 1)[1]
+            for line in result.stdout.splitlines()
+            if "output in " in line
+        ]
+        self.assertEqual(len(logs), 2, result.stdout)
+        for log in logs:
+            self.assertTrue(log.startswith(result.scratch + os.sep), log)
+
+    def test_a_temp_directory_that_does_not_exist_is_exit_2_before_any_run(self):
+        # With no log directory every run would fail on its redirect and read
+        # as a test that broke under load.
+        result = stress("-n", "2", "-j", "1", sources=[PASSING], tmpdir="gone")
+        self.assertEqual(result.returncode, 2, result.stdout)
+        self.assertIn("cannot create a log directory", result.stderr)
+        self.assertEqual(result.stdout, "")
 
     def test_a_count_that_would_run_nothing_is_refused(self):
         for flag, value in (

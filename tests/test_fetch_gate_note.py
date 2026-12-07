@@ -48,7 +48,12 @@ def git(*args, cwd=None, env=()):
     ).stdout.strip()
 
 
-@unittest.skipUnless(REAL_GIT and shutil.which("timeout"), "git or timeout missing")
+# The script takes either name; Homebrew's coreutils installs only gtimeout
+# unless its gnubin directory is on PATH.
+@unittest.skipUnless(
+    REAL_GIT and (shutil.which("timeout") or shutil.which("gtimeout")),
+    "git or timeout missing",
+)
 class FetchGateNoteTests(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
@@ -278,6 +283,15 @@ class FetchGateNoteTests(unittest.TestCase):
             FAKE_FETCH_ERR="fatal: unable to access: Could not resolve host: github.com",
         )
         self.assertEqual(result.returncode, 5)
+
+    def test_a_temp_directory_that_does_not_exist_is_exit_5_before_any_git(self):
+        # The scratch directory is named under TMPDIR, so a TMPDIR that names
+        # nothing cannot hold it. That is indeterminate, and no git runs.
+        head = self.publish()
+        result = self.fetch("octo", "repo", head, TMPDIR=str(self.scratch / "gone"))
+        self.assertEqual(result.returncode, 5, result.stderr)
+        self.assertIn(b"cannot create a scratch directory", result.stderr)
+        self.assertEqual(self.calls(), [])
 
     def test_a_fetch_that_outlives_the_timeout_is_exit_5(self):
         result = self.fetch(

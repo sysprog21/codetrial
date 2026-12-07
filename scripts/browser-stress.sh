@@ -43,8 +43,14 @@ for count in "$runs" "$burners"; do
 done
 
 # A failing run's output is kept: the failure under load is the finding, and a
-# count alone does not say which assertion broke.
-logs=$(mktemp -d)
+# count alone does not say which assertion broke. Named under TMPDIR, as
+# fetch-gate-note.sh names its scratch: macOS mktemp, given no template, uses
+# the per-user temporary directory instead. With no directory every run would
+# fail on its redirect and count as a test that broke, so that stops here.
+logs=$(mktemp -d "${TMPDIR:-/tmp}/browser-stress.XXXXXX") || {
+    echo "${0##*/}: cannot create a log directory under ${TMPDIR:-/tmp}" >&2
+    exit 2
+}
 pids=""
 # ShellCheck cannot follow cleanup through the EXIT trap.
 # shellcheck disable=SC2086,SC2317,SC2329
