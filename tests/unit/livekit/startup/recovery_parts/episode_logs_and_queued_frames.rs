@@ -1002,8 +1002,13 @@ async fn queued_mixed_frames_are_accounted_once_when_a_stop_cancels_the_resume_o
             2 * usize::from(cut >= 1) + 2 * usize::from(cut >= 5),
             "{label}"
         );
-        rig.loops.deadline_at = tokio::time::Instant::now() + Duration::from_secs(5);
+
+        // Only the stop may end this open. A deadline a starved host could
+        // reach first would end the open before the server sees it, and the
+        // stimulus would then wait for it until the isolation bound; the rig's
+        // deadline is far enough that it cannot.
         let deadline = rig.loops.deadline_at;
+        assert!(deadline > tokio::time::Instant::now() + Duration::from_secs(600));
         let (probe, mut observed) = mpsc::unbounded_channel();
         rig.loops.recovery_terminal = Some(probe);
         let (unused, _) = mpsc::unbounded_channel();

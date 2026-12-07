@@ -2274,9 +2274,9 @@ def arm_lines(sessions):
     return out
 
 
-def paired(before, after):
+def paired(before, after, **bootstrap):
     return MODULE.paired_report(
-        MODULE.analyze(arm_lines(before)), MODULE.analyze(arm_lines(after))
+        MODULE.analyze(arm_lines(before)), MODULE.analyze(arm_lines(after)), **bootstrap
     )
 
 
@@ -2490,6 +2490,30 @@ class PairedRegressionTests(unittest.TestCase):
         report = paired({1: ladder(1_000)}, {1: ladder(1_000)})
         self.assertNotIn("reviews", report)
 
+    def test_nonpositive_resamples_are_rejected_for_any_pair_count(self):
+        for sessions in ({}, {1: ladder(1_000), 2: ladder(2_000)}):
+            for resamples in (0, -1):
+                with self.subTest(pairs=len(sessions), resamples=resamples):
+                    with self.assertRaisesRegex(
+                        ValueError, "resamples must be positive"
+                    ):
+                        paired(sessions, sessions, resamples=resamples)
+
+    def test_bootstrap_overrides_require_integers(self):
+        for sessions in ({}, {1: ladder(1_000), 2: ladder(2_000)}):
+            for name, value in (
+                ("resamples", 1.5),
+                ("resamples", True),
+                ("seed", b"seed"),
+                ("seed", None),
+                ("seed", True),
+            ):
+                with self.subTest(pairs=len(sessions), name=name, value=value):
+                    with self.assertRaisesRegex(
+                        TypeError, f"{name} must be an integer"
+                    ):
+                        paired(sessions, sessions, **{name: value})
+
     def test_session_cluster_resampling_is_not_frame_resampling(self):
         # Each session's frames are copies of one value: one observation per
         # session, however many frames repeat it.
@@ -2527,19 +2551,15 @@ class PairedRegressionTests(unittest.TestCase):
         self.assertEqual(first["interval"]["seed"], 20_260_101)
         self.assertEqual(first["interval"]["resamples"], 2000)
         self.assertEqual(first["interval"]["ci95_ms"], PINNED_INTERVAL)
+
         # The seed is what fixes it: few resamples show the seed's effect that
         # the full count's saturated percentiles can hide.
-        saved = MODULE.PAIRED_SEED, MODULE.PAIRED_RESAMPLES
-        try:
-            MODULE.PAIRED_RESAMPLES = 15
-            same = [
-                paired(before, after)["metrics"]["beyond_window_ms"]["interval"]
-                for _ in range(2)
-            ]
-            MODULE.PAIRED_SEED += 1
-            other = paired(before, after)["metrics"]["beyond_window_ms"]["interval"]
-        finally:
-            MODULE.PAIRED_SEED, MODULE.PAIRED_RESAMPLES = saved
+        def interval(seed=MODULE.PAIRED_SEED):
+            report = paired(before, after, seed=seed, resamples=15)
+            return report["metrics"]["beyond_window_ms"]["interval"]
+
+        same = [interval() for _ in range(2)]
+        other = interval(seed=MODULE.PAIRED_SEED + 1)
         self.assertEqual(same[0], same[1])
         self.assertNotEqual(other["ci95_ms"], same[0]["ci95_ms"])
 
