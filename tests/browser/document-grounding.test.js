@@ -10,7 +10,6 @@ import {
   groundingConsentVersion,
   parseJobDescription,
   parseResumeFile,
-  retainedSelection,
   selectedGroundingPacket,
   storeGroundingPacket,
 } from "../../web/document-grounding.js";
@@ -657,22 +656,6 @@ test("selection indexes outside the extracted list are dropped, not clamped", as
   );
   // Order follows the indexes as given, not the document.
   assert.deepEqual(pickWith([2, 0]), ["Must have Go", "Must have Rust"]);
-});
-
-test("re-reading one document keeps the selection made in the other", () => {
-  const selected = { requirements: [0, 2], skills: [1], anchors: [0] };
-  assert.deepEqual(retainedSelection(selected, "resume"), {
-    requirements: [0, 2],
-    skills: [],
-    anchors: [],
-  });
-  assert.deepEqual(retainedSelection(selected, "jd"), {
-    requirements: [],
-    skills: [1],
-    anchors: [0],
-  });
-  retainedSelection(selected, "jd").skills.push(5);
-  assert.deepEqual(selected.skills, [1]);
 });
 
 test("JD requirements are decomposed separately from other sections", async () => {

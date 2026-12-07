@@ -194,16 +194,6 @@ async function readPdfText(bytes) {
   }
 }
 
-export function retainedSelection(selected, kind) {
-  const replaced = groundingGroups[kind];
-  const retained = { requirements: [], skills: [], anchors: [] };
-  for (const group of Object.keys(retained)) {
-    if (!replaced.includes(group))
-      retained[group] = [...(selected[group] || [])];
-  }
-  return retained;
-}
-
 export function selectedGroundingPacket(extracted, selected, consent) {
   const packet = {
     consentVersion: groundingConsentVersion,

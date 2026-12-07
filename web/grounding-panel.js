@@ -3,7 +3,6 @@ import {
   groundingSnippets,
   parseJobDescription,
   parseResumeFile,
-  retainedSelection,
   selectedGroundingPacket,
   storeGroundingPacket,
 } from "./document-grounding.js";
@@ -25,7 +24,19 @@ export function mountGroundingPanel(root, recipients, tabStorage) {
     groundingError: root.querySelector("#grounding-error"),
   };
 
-  let grounding = { requirements: [], skills: [], anchors: [] };
+  const grounding = { requirements: [], skills: [], anchors: [] };
+  /// The texts the candidate has checked, by group. A box is checked exactly
+  /// when its text is here, so a read of the edited JD, of the resume chosen
+  /// again, or of a model ranking checks the same texts where they still
+  /// appear word for word: correcting a typo should not undo the selection.
+  const checks = {
+    requirements: new Set(),
+    skills: new Set(),
+    anchors: new Set(),
+  };
+  /// The groups whose last read finished and is on screen, empty or not; a
+  /// group waiting out an edit's pause or a read in progress is not.
+  const displayed = new Set();
   const groundingReads = { jd: 0, resume: 0 };
   const setReviewDocument = mountDocumentReview(
     root,
@@ -40,12 +51,9 @@ export function mountGroundingPanel(root, recipients, tabStorage) {
     );
     if (!ranked.length) return;
     const group = kind === "jd" ? "requirements" : "anchors";
-    const selected = checkedGrounding();
-    const checked = selected[group].map((index) => grounding[group][index]);
-    const snippets = groundingSnippets(group, [...checked, ...ranked]);
-    grounding[group] = snippets;
-    selected[group] = checked.map((text) => snippets.indexOf(text));
-    renderGroundingChoices(selected);
+    const checked = grounding[group].filter((text) => checks[group].has(text));
+    grounding[group] = groundingSnippets(group, [...checked, ...ranked]);
+    renderGroundingChoices();
   }
 
   // Read once the candidate pauses, not on every keystroke: a read of the
@@ -61,13 +69,13 @@ export function mountGroundingPanel(root, recipients, tabStorage) {
   nodes.groundingResume.addEventListener("change", () =>
     loadGroundingDocument("resume"),
   );
+  nodes.groundingChoices.addEventListener("change", ({ target }) => {
+    const { group } = target.dataset;
+    const text = grounding[group][Number(target.value)];
+    if (target.checked) checks[group].add(text);
+    else checks[group].delete(text);
+  });
   nodes.groundingClear.addEventListener("click", clearGrounding);
-
-  /// What was checked in each group the last time its snippets were on screen.
-  /// A read of the edited JD, or of the resume chosen again, checks the same
-  /// texts where they still appear word for word: correcting a typo should not
-  /// undo the candidate's selection.
-  let keptChecks = { requirements: [], skills: [], anchors: [] };
 
   const groundingStatus = (kind) =>
     kind === "jd" ? nodes.groundingJdStatus : nodes.groundingResumeStatus;
@@ -77,20 +85,21 @@ export function mountGroundingPanel(root, recipients, tabStorage) {
   /// replaced. Returns the number a read started now is checked against.
   function forgetGrounding(kind) {
     const read = ++groundingReads[kind];
-    const selected = checkedGrounding();
     for (const group of groundingGroups[kind]) {
-      // Only while the group is on screen, so an edit made during the pause
-      // keeps the checks taken before it, and an unchecked box stays unchecked.
-      if (grounding[group].length) {
-        keptChecks[group] = selected[group].map(
-          (index) => grounding[group][index],
-        );
+      // A check outlives the text it was taken on only until a version
+      // without that text has been on screen, one with no snippets at all
+      // included: then the candidate has seen it gone, and an unrelated
+      // document that happens to share it comes up unchecked. The pause of an
+      // edit shows nothing and forgets nothing.
+      if (displayed.delete(group)) {
+        for (const text of checks[group])
+          if (!grounding[group].includes(text)) checks[group].delete(text);
       }
       grounding[group] = [];
     }
     setReviewDocument(kind);
     groundingStatus(kind).textContent = "";
-    renderGroundingChoices(retainedSelection(checkedGrounding(), kind));
+    renderGroundingChoices();
     return read;
   }
 
@@ -110,33 +119,31 @@ export function mountGroundingPanel(root, recipients, tabStorage) {
       message = error.message;
     }
     if (read !== groundingReads[kind]) return;
-    const selected = retainedSelection(checkedGrounding(), kind);
+    for (const group of groundingGroups[kind]) displayed.add(group);
     if (parsed) {
-      for (const group of groundingGroups[kind]) {
+      for (const group of groundingGroups[kind])
         grounding[group] = parsed[group];
-        selected[group] = parsed[group].flatMap((text, index) =>
-          keptChecks[group].includes(text) ? [index] : [],
-        );
-      }
       setReviewDocument(kind, parsed);
       message = groundingGroups[kind].some((group) => parsed[group].length)
         ? "Parsed locally. Select only snippets you want to send."
         : "Parsed locally. No interview snippets were found.";
     }
     status.textContent = message;
-    renderGroundingChoices(selected);
+    renderGroundingChoices();
   }
 
+  /// The positions of the checked snippets, by group.
   function checkedGrounding() {
-    const selected = { requirements: [], skills: [], anchors: [] };
-    for (const input of nodes.groundingChoices.querySelectorAll(
-      "input:checked",
-    ))
-      selected[input.dataset.group].push(Number(input.value));
+    const selected = {};
+    for (const [group, snippets] of Object.entries(grounding)) {
+      selected[group] = snippets.flatMap((text, index) =>
+        checks[group].has(text) ? [index] : [],
+      );
+    }
     return selected;
   }
 
-  function renderGroundingChoices(selected) {
+  function renderGroundingChoices() {
     nodes.groundingChoices.replaceChildren();
     for (const [group, label] of [
       ["requirements", "JD requirements"],
@@ -154,7 +161,7 @@ export function mountGroundingPanel(root, recipients, tabStorage) {
         checkbox.type = "checkbox";
         checkbox.dataset.group = group;
         checkbox.value = String(index);
-        checkbox.checked = selected[group].includes(index);
+        checkbox.checked = checks[group].has(snippet);
         row.append(checkbox, root.createTextNode(` ${snippet}`));
         fieldset.append(row);
       });
@@ -168,7 +175,7 @@ export function mountGroundingPanel(root, recipients, tabStorage) {
     nodes.groundingResume.value = "";
     forgetGrounding("jd");
     forgetGrounding("resume");
-    keptChecks = { requirements: [], skills: [], anchors: [] };
+    for (const texts of Object.values(checks)) texts.clear();
     nodes.groundingConsent.checked = false;
     nodes.groundingError.textContent = "";
     try {

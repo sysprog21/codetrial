@@ -4780,6 +4780,54 @@ async function documentModelLobby(page) {
 }
 
 lobbyTest(
+  "a checked snippet the model offered is checked again when an edit brings it back",
+  async (page) => {
+    await page.route("**/api/documents/jd_snippets", (route) => {
+      const items = route.request().postDataJSON();
+      const last = items.find(({ text }) => text.includes("number 12"));
+      return route.fulfill({ json: { ids: [last.id] } });
+    });
+    await documentModelLobby(page);
+    const jd = page.locator("#grounding-jd");
+    const model = page.locator("#document-model-jd_snippets");
+    // Eight requirements are offered locally; the model sees all twelve.
+    const posting = (first) =>
+      [
+        "Requirements",
+        `- ${first} in production`,
+        ...Array.from(
+          { length: 11 },
+          (_, index) => `- Skill number ${index + 2} in production`,
+        ),
+      ].join("\n");
+    const ranked = page
+      .locator("#grounding-choices label", { hasText: "number 12" })
+      .locator("input");
+    const rank = async () => {
+      await model.locator("button").click();
+      await model
+        .locator('[role="status"]')
+        .filter({ hasText: "Model review complete" })
+        .waitFor();
+    };
+
+    await jd.fill(posting("Rust"));
+    await model.waitFor({ timeout: 5000 });
+    await rank();
+    await ranked.check();
+
+    await jd.fill(posting("Go"));
+    await page
+      .locator("#grounding-jd-status")
+      .filter({ hasText: /^Parsed locally/ })
+      .waitFor();
+    assert.equal(await ranked.count(), 0);
+    await rank();
+    assert.equal(await ranked.isChecked(), true);
+  },
+);
+
+lobbyTest(
   "document models ask for consent per document and render only local text",
   async (page) => {
     const calls = [];
@@ -5120,6 +5168,54 @@ const groundingText = (page) =>
       row.textContent.trim(),
     ),
   );
+
+lobbyTest(
+  "a check is forgotten once a document without its text was on screen",
+  async (page) => {
+    await lobby(page);
+    await page.locator(".advanced-settings > summary").click();
+    await page.click("details.interview-context summary");
+    const status = page.locator("#grounding-resume-status");
+    const read = async (name, text) => {
+      await page.setInputFiles("#grounding-resume", resumePdf(name, text));
+      await status.filter({ hasText: /^Parsed locally/ }).waitFor();
+    };
+
+    await read("a.pdf", "Skills: Python");
+    await page.locator('#grounding-choices input[data-group="skills"]').check();
+    await read("b.pdf", "Skills: SQL");
+    await read("c.pdf", "Skills: Python");
+    assert.equal(
+      await page.locator("#grounding-choices input:checked").count(),
+      0,
+    );
+  },
+);
+
+lobbyTest(
+  "a JD read with no requirements forgets the checks of the one before",
+  async (page) => {
+    await lobby(page);
+    await page.locator(".advanced-settings > summary").click();
+    await page.click("details.interview-context summary");
+    const jd = page.locator("#grounding-jd");
+    const status = page.locator("#grounding-jd-status");
+
+    await jd.fill("Must know Rust");
+    await status.filter({ hasText: /^Parsed locally/ }).waitFor();
+    await page
+      .locator('#grounding-choices input[data-group="requirements"]')
+      .check();
+    await jd.fill("Benefits\n- Lunch");
+    await status.filter({ hasText: /No interview snippets/ }).waitFor();
+    await jd.fill("Must know Rust");
+    await status.filter({ hasText: /Select only snippets/ }).waitFor();
+    assert.equal(
+      await page.locator("#grounding-choices input:checked").count(),
+      0,
+    );
+  },
+);
 
 lobbyTest(
   "a slower read of an earlier resume does not replace the one picked after it",
