@@ -20,6 +20,9 @@ import { DIAGNOSTIC, checkAnswer, renderValue } from "./lib.js";
 /// How long candidate code may run locally, in either Worker. This bounds
 /// execution, so it is the one number an infinite loop is measured against.
 const testTimeoutMs = 5000;
+/// How much of an error from the candidate's Python reaches the Tests panel.
+/// The driver cuts its own messages to it and the worker cuts what escapes.
+const pythonErrorLength = 400;
 /// A remote compile is not a local execution and needs its own, much larger
 /// number: Compiler Explorer takes about six seconds to compile a harness it has
 /// not seen (a few hundred milliseconds once it caches it), so sharing the 5s
@@ -1307,14 +1310,30 @@ def _prepare_args(case, spec, arg_types=None):
             args.append(value)
     return args
 
+# How an exception in the candidate's code reads, cut so a long message cannot
+# flood the Tests panel. Formatting can fail too (an int past the digit limit
+# of str, a __str__ that raises or exits), and that must not end the run. The
+# class and its name are the candidate's as well (a metaclass, a str subclass),
+# so the fallback reads the name through type's own descriptor and copies it
+# to a plain str, which runs none of their code.
+def _codetrial_error(exc):
+    try:
+        text = f"{type(exc).__name__}: {exc}"
+    except (Exception, SystemExit):
+        name = type.__dict__["__name__"].__get__(type(exc))
+        text = str.__str__(name) + ": <exception str() failed>"
+    return text[:${pythonErrorLength}]
+
 def _codetrial_run(user_code, spec_json):
     spec = json.loads(spec_json)
     node_class = QuadNode if spec.get("outputType") == "quadTree" else (GraphNode if "graphNode" in (spec.get("argTypes") or []) or spec.get("outputType") == "graphNode" else (NextNode if "nextTree" in (spec.get("argTypes") or []) or spec.get("outputType") == "nextTree" else Node))
     ns = {"ListNode": ListNode, "TreeNode": TreeNode, "Node": node_class, "List": List, "Optional": Optional}
+    # SystemExit is not an Exception: catch it too, so an answer's sys.exit()
+    # fails its own case, or the setup, instead of ending the whole run.
     try:
         exec(user_code, ns)
-    except Exception as exc:
-        return json.dumps({"setupError": f"{type(exc).__name__}: {exc}"})
+    except (Exception, SystemExit) as exc:
+        return json.dumps({"setupError": _codetrial_error(exc)})
 
     try:
         if spec["kind"] == "class":
@@ -1402,8 +1421,8 @@ def _codetrial_run(user_code, spec_json):
             except (TypeError, ValueError, RecursionError):
                 actual = repr(actual)
             results.append({"actual": actual, "timeMs": elapsed if elapsed is not None else (time.perf_counter() - t0) * 1000})
-        except Exception as exc:
-            results.append({"error": f"{type(exc).__name__}: {exc}"[:400], "timeMs": elapsed if elapsed is not None else (time.perf_counter() - t0) * 1000})
+        except (Exception, SystemExit) as exc:
+            results.append({"error": _codetrial_error(exc), "timeMs": elapsed if elapsed is not None else (time.perf_counter() - t0) * 1000})
     return json.dumps({"results": results})
 
 _codetrial_run(_CODETRIAL_CODE, _CODETRIAL_SPEC)
@@ -1480,7 +1499,7 @@ async function startPythonWorker() {
     const ready = loadPyodide({ indexURL: ${JSON.stringify(indexURL)} });
     ready.then(
       () => self.postMessage({ ready: true }),
-      (error) => self.postMessage({ setupError: String((error && error.message) || error).slice(0, 400) }),
+      (error) => self.postMessage({ setupError: String((error && error.message) || error).slice(0, ${pythonErrorLength}) }),
     );
     self.onmessage = async (event) => {
       try {
@@ -1489,7 +1508,7 @@ async function startPythonWorker() {
         pyodide.globals.set("_CODETRIAL_SPEC", event.data.spec);
         self.postMessage(JSON.parse(pyodide.runPython(${JSON.stringify(pythonDriver)})));
       } catch (error) {
-        self.postMessage({ setupError: String((error && error.message) || error).slice(0, 400) });
+        self.postMessage({ setupError: String((error && error.message) || error).slice(0, ${pythonErrorLength}) });
       }
     };
   `;
