@@ -548,7 +548,7 @@ pub fn recording_can_deliver(
     let Some(recording) = recording else {
         return Ok(());
     };
-    crate::delivery::GoogleDelivery::new(
+    crate::recording::delivery::GoogleDelivery::new(
         &recording.service_account_json,
         &recording.gcs_bucket,
         &recording.drive_id,

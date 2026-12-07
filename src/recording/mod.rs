@@ -22,6 +22,8 @@
 //!   who claimed one, and when a failed attempt comes back.
 //! - [`transfer`] — one delivery: the upload, the share, and undoing the parts
 //!   of it that landed when a later part did not.
+//! - [`delivery`] — `DeliveryProvider` on Google Drive: the staged object into
+//!   a Shared Drive file the candidate can read for a day.
 //! - [`deletion`] — removing the media, and the tombstone that outlives it.
 //! - [`summary`] — what an account sees of its own recordings, and what
 //!   retention has scheduled.
@@ -29,6 +31,7 @@
 
 pub mod contract;
 pub mod deletion;
+pub mod delivery;
 pub mod provider;
 pub mod queue;
 pub mod replay;
@@ -40,7 +43,8 @@ pub mod webhook;
 
 // The pipeline is one namespace to everything outside it. The split is how this
 // code is read and changed, not a new API: `crate::recording::stop_recording`
-// keeps meaning what it did when there was one file.
+// keeps meaning what it did when there was one file. `delivery` is not
+// re-exported: it is a provider, not a stage.
 pub use contract::*;
 pub use deletion::*;
 pub use provider::*;

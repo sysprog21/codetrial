@@ -7,10 +7,13 @@
 field-leak codetrial::accounts::Accounts::config # recorded when the gate was added
 field-leak codetrial::agent::evidence::EvidenceLedger::entries # recorded when the gate was added
 field-leak codetrial::agent::evidence::EvidenceLedger::metrics # recorded when the gate was added
+field-leak codetrial::livekit::InterviewContext::boot # a Copy bundle of borrows every room handler reads; its only field of its own is a test endpoint
+field-leak codetrial::livekit::InterviewContext::config # a Copy bundle of borrows every room handler reads; its only field of its own is a test endpoint
+field-leak codetrial::livekit::InterviewContext::events # a Copy bundle of borrows every room handler reads; its only field of its own is a test endpoint
+field-leak codetrial::livekit::InterviewContext::keys # a Copy bundle of borrows every room handler reads; its only field of its own is a test endpoint
 field-leak codetrial::livekit::media::OutputAudio::tool_ack # recorded when the gate was added
 field-leak codetrial::livekit::media::OutputAudio::tool_ack_task # recorded when the gate was added
 field-leak codetrial::livekit::room::room_events::RoomEventReader::startup_sync_pending # recorded when the gate was added
-field-leak codetrial::livekit::room::room_link::Recorder::eviction_seed # recorded when the gate was added
 field-leak codetrial::livekit::turn::RuntimeActivity::floor_tracker # recorded when the gate was added
 field-leak codetrial::livekit::turn::RuntimeActivity::live_exit # recorded when the gate was added
 field-leak codetrial::livekit::turn::RuntimeActivity::live_socket # recorded when the gate was added

@@ -413,9 +413,9 @@ fn recording_rejects_a_bitrate_outside_the_range_egress_can_encode() {
 
 /// The credential is read at startup, not at the first delivery.
 ///
-/// `codetrial::delivery::readable_service_account` had no test anywhere:
-/// replacing its body with `Ok(())` left the whole suite green, and the
-/// deployment it describes records interviews it can never hand over and
+/// `codetrial::recording::delivery::readable_service_account` had no test
+/// anywhere: replacing its body with `Ok(())` left the whole suite green, and
+/// the deployment it describes records interviews it can never hand over and
 /// finds out an hour into the first one.
 #[test]
 fn recording_refuses_a_service_account_it_cannot_read() {
@@ -460,7 +460,7 @@ fn recording_refuses_a_service_account_it_cannot_read() {
     }
 
     assert_eq!(
-        codetrial::delivery::readable_service_account(SERVICE_ACCOUNT),
+        codetrial::recording::delivery::readable_service_account(SERVICE_ACCOUNT),
         Ok(())
     );
 }

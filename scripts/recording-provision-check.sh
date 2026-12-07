@@ -291,7 +291,7 @@ PY_MERGE
 
 # The files on the drive, and the permissions on each. The membership audit
 # above is about who holds the drive; this is about who can reach one recording,
-# which is where `create_permission` in `src/delivery.rs` writes its grants and
+# which is where `share` in `src/recording/delivery.rs` writes its grants and
 # where a link share actually lives. The previous version refused `anyone` at
 # the drive root and said that settled bearer-URL access, which was an
 # overclaim: only users and groups can be drive members, so that branch could
@@ -638,10 +638,11 @@ if bucket.get("defaultEventBasedHold") is True:
 # With versioning on, deleting an object writes a noncurrent version instead of
 # removing it. The lifecycle rule does reach those versions, but only on a
 # second pass, so a recording outlives the day the rule is written for. The
-# sharper reason is this repository's own: `delete_object` in `src/delivery.rs`
-# issues the object delete with no `generation`, which under versioning archives
-# the live version rather than ending it, so turning versioning on converts the
-# server's authoritative delete into a no-op nothing else would notice.
+# sharper reason is this repository's own: `delete_object` in
+# `src/recording/delivery.rs` issues the object delete with no `generation`,
+# which under versioning archives the live version rather than ending it, so
+# turning versioning on converts the server's authoritative delete into a no-op
+# nothing else would notice.
 if (bucket.get("versioning") or {}).get("enabled") is True:
     raise SystemExit("bucket must not enable Object Versioning")
 
@@ -714,8 +715,8 @@ def aware_expiry(value):
     The same normalisation as `parse` in `scripts/recording-integration.sh`,
     which reads this same field off the same API. Not shared, because these are
     two standalone scripts with no common file between them; kept in step by
-    both being written against what `create_permission` in `src/delivery.rs`
-    emits, which is the `Z` form.
+    both being written against what `share` in
+    `src/recording/delivery.rs` emits, which is the `Z` form.
     """
     if not isinstance(value, str):
         return None

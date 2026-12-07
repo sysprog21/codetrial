@@ -32,12 +32,12 @@ async fn snapshot_stamps_injected_server_time_without_changing_the_deadline() {
 #[tokio::test]
 async fn published_snapshot_is_stamped_with_the_current_clock() {
     let session = TaskSession::new(admitted().await, 100);
-    let before = crate::delivery::rfc3339(crate::current_epoch_seconds_i64());
+    let before = crate::rfc3339(crate::current_epoch_seconds_i64());
     let stamped = session.snapshot_now()["serverNow"]
         .as_str()
         .unwrap()
         .to_owned();
-    let after = crate::delivery::rfc3339(crate::current_epoch_seconds_i64());
+    let after = crate::rfc3339(crate::current_epoch_seconds_i64());
     // RFC 3339 in UTC sorts as time does.
     assert!(
         before <= stamped && stamped <= after,

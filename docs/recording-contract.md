@@ -66,8 +66,8 @@ on. Per-object holds and per-object retention do not appear in the bucket
 resource and so are not visible to this check. Object Versioning is refused
 last, because it makes deleting an object write a noncurrent version instead of
 ending it: the lifecycle rule reaches those versions only on a second pass, and
-`delete_object` in `src/delivery.rs` sends no `generation`, so versioning turns
-the server's own authoritative delete into an archive.
+`delete_object` in `src/recording/delivery.rs` sends no `generation`, so
+versioning turns the server's own authoritative delete into an archive.
 
 The Shared Drive audit reads every active permission on the drive, not only the
 rows naming the delivery account, which is what it did for as long as "exactly

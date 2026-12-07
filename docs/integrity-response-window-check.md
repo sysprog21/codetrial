@@ -32,7 +32,7 @@ whether or not Egress ever starts.
     server.
   - `CODETRIAL_RECORDING_SERVICE_ACCOUNT_JSON` only has to parse and carry a
     non-empty `client_email` and `private_key` (`readable_service_account` in
-    `src/delivery.rs`).
+    `src/recording/delivery.rs`).
   - `CODETRIAL_RECORDING_TEMPLATE_BASE_URL` only has to be an `https://` origin
     and path with no query, fragment or userinfo.
 - A signed-in account with a verified email. `start_recording_handler` answers

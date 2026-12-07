@@ -510,7 +510,7 @@ impl TaskSession {
     }
 
     pub fn snapshot(&self, now: u64) -> Value {
-        json!({"version": 1, "seq": self.seq, "phase": self.phase, "serverNow": crate::delivery::rfc3339(now as i64), "deadlineAt": self.deadline_at.map(|at| crate::delivery::rfc3339(at as i64)),
+        json!({"version": 1, "seq": self.seq, "phase": self.phase, "serverNow": crate::rfc3339(now as i64), "deadlineAt": self.deadline_at.map(|at| crate::rfc3339(at as i64)),
             "interviewer": self.interviewer, "outcome": self.outcome,
             "checks": self.checks.values().map(|row| json!({"id": row.id, "state": row.state, "support": row.support})).collect::<Vec<_>>(),
             "hintRungsUsed": self.hint_rungs_used, "hintRungsMax": self.task.hint_limit,

@@ -68,7 +68,7 @@ INHERITED_ORGANIZER = {
 
 
 def direct_reader(**overrides):
-    """What `create_permission` in `src/delivery.rs` writes on a delivered file.
+    """What `share` in `src/recording/delivery.rs` writes on a file.
 
     A function rather than a constant because the expiry is read off the clock,
     and every caller that cares overrides it anyway.
@@ -776,13 +776,14 @@ class ProvisionCheckTests(RefusalAssertions):
                 self.assertIn("as organizer", result.stderr)
 
     def test_the_expiry_format_the_delivery_path_actually_writes_is_accepted(self):
-        # `create_permission` in `src/delivery.rs` formats the stamp with a
-        # trailing `Z`, and every other fixture here uses `isoformat`, which
-        # writes `+00:00`. `fromisoformat` only learned `Z` in 3.11 and this
-        # script names no Python floor, so the one form production emits was
-        # the one form nothing exercised: deleting the normalisation left the
-        # suite green and broke the check on any older interpreter. Lowercase
-        # is as valid in RFC 3339 and Drive is not documented to prefer either.
+        # `share` in `src/recording/delivery.rs` formats the stamp
+        # with a trailing `Z`, and every other fixture here uses `isoformat`,
+        # which writes `+00:00`. `fromisoformat` only learned `Z` in 3.11 and
+        # this script names no Python floor, so the one form production emits
+        # was the one form nothing exercised: deleting the normalization left
+        # the suite green and broke the check on any older interpreter.
+        # Lowercase is as valid in RFC 3339 and Drive is not documented to
+        # prefer either.
         expiry = datetime.now(timezone.utc) + timedelta(hours=1)
         for stamp in [
             expiry.strftime("%Y-%m-%dT%H:%M:%SZ"),

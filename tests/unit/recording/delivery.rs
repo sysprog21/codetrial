@@ -1,25 +1,9 @@
-//! The `tests` module of `src/delivery.rs`, which declares this file by path.
-//! Everything here reaches into `src/delivery.rs` through `super`, so it is a
-//! unit
-//! test and not an integration test: private items are in scope.
+//! The `tests` module of `src/recording/delivery.rs`, which declares this file
+//! by path. Everything here reaches into `src/recording/delivery.rs` through
+//! `super`, so it is a unit test and not an integration test: private items
+//! are in scope.
 
 use super::*;
-
-#[test]
-fn dates_are_rfc_3339_in_utc() {
-    // The shape Drive wants, and the arithmetic that produces it, checked
-    // against dates a leap year and a century get wrong when it is written by
-    // hand.
-    assert_eq!(rfc3339(0), "1970-01-01T00:00:00Z");
-    assert_eq!(rfc3339(1_771_632_000), "2026-02-21T00:00:00Z");
-    assert_eq!(
-        rfc3339(1_771_632_000 + 24 * 60 * 60),
-        "2026-02-22T00:00:00Z"
-    );
-    // 2000 was a leap year and 1900 was not; the day after 2000-02-28.
-    assert_eq!(rfc3339(951_782_400), "2000-02-29T00:00:00Z");
-    assert_eq!(rfc3339(1_767_225_599), "2025-12-31T23:59:59Z");
-}
 
 #[test]
 fn object_names_survive_their_slashes() {
@@ -579,7 +563,8 @@ async fn transfer_with_expiry(
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
 
     let mut delivery = delivery_reading_from(base.clone());
-    delivery.credentials.private_key = rsa_key(include_str!("test-only-private-key.pem")).unwrap();
+    delivery.credentials.private_key =
+        rsa_key(include_str!("../test-only-private-key.pem")).unwrap();
     delivery.credentials.client_email = "delivery@example.com".to_string();
     delivery.credentials.token_uri = format!("{base}/token");
     delivery.now = Arc::new(move || now.load(Ordering::SeqCst));
@@ -736,7 +721,8 @@ async fn the_token_refreshes_at_the_sixty_second_margin() {
     })
     .await;
     let mut delivery = delivery_reading_from(base.clone());
-    delivery.credentials.private_key = rsa_key(include_str!("test-only-private-key.pem")).unwrap();
+    delivery.credentials.private_key =
+        rsa_key(include_str!("../test-only-private-key.pem")).unwrap();
     delivery.credentials.client_email = "delivery@example.com".to_string();
     delivery.credentials.token_uri = format!("{base}/token");
     let clock = Arc::new(AtomicI64::new(59));
