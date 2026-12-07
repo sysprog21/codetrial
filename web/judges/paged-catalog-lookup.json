@@ -127,6 +127,60 @@
         23
       ],
       "expected": true
+    },
+    {
+      "label": "middle row last value",
+      "input": [
+        [
+          [
+            1,
+            3,
+            5,
+            7
+          ],
+          [
+            10,
+            11,
+            16,
+            20
+          ],
+          [
+            23,
+            30,
+            34,
+            60
+          ]
+        ],
+        20
+      ],
+      "expected": true
+    },
+    {
+      "label": "above maximum value",
+      "input": [
+        [
+          [
+            1,
+            3,
+            5,
+            7
+          ],
+          [
+            10,
+            11,
+            16,
+            20
+          ],
+          [
+            23,
+            30,
+            34,
+            60
+          ]
+        ],
+        61
+      ],
+      "expected": false
     }
   ],
   "paramNames": [

@@ -812,6 +812,8 @@ fn static_problem_bank_and_judges_cover_each_problem() {
             "wrapped pair with target last",
         ),
         ("search-a-2d-matrix", "target in a later row"),
+        ("search-a-2d-matrix", "middle row last value"),
+        ("search-a-2d-matrix", "above maximum value"),
         ("linked-list-cycle", "tail points to itself"),
         ("add-two-numbers", "carry extends result"),
         ("merge-two-sorted-lists", "negative values"),
