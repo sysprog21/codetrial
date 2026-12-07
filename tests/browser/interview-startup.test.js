@@ -38,6 +38,7 @@ function sdkFixture() {
   const other = { identity: "agent-other", kind: "AGENT", attributes: {} };
   class Room {
     constructor() {
+      window.testRoomsCreated = (window.testRoomsCreated || 0) + 1;
       this.handlers = new Map();
       this.state = "connected";
       this.remoteParticipants = new Map(
@@ -243,6 +244,7 @@ async function joinedPage(
     camera = false,
     strict = false,
     candidateLed = false,
+    beforeJoin = false,
     beforePublication = false,
     setup = async () => {},
   } = {},
@@ -457,6 +459,7 @@ async function joinedPage(
   phase = "loading interview";
   await page.goto(
     `${base}/interview.html?${strict ? "selection=strict" : "problem=chargeback-pair-match"}&duration=45${candidateLed ? "&candidateLed=1" : ""}`,
+    { waitUntil: beforeJoin ? "domcontentloaded" : "load" },
   );
   phase = "media preflight";
   if (!recording && !camera) await page.locator("#camera-skip").click();
@@ -466,6 +469,7 @@ async function joinedPage(
   await page.waitForFunction(
     () => !document.querySelector("#audio-check-join").disabled,
   );
+  if (beforeJoin) return page;
   phase = "clicking Join";
   await page.locator("#audio-check-join").click();
   phase = "waiting for room publication";
@@ -482,6 +486,180 @@ async function joinedPage(
   phase = "startup scenario after room publication";
   return page;
 }
+
+function pendingSdk(failure) {
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  const requests = { sdk: 0, token: 0 };
+  return {
+    requests,
+    release,
+    async setup(page) {
+      page.on("request", (request) => {
+        if (new URL(request.url()).pathname === "/api/token") requests.token++;
+      });
+      await page.route("**/vendor/livekit-client.js", async (route) => {
+        requests.sdk++;
+        if (failure === "download failure") return route.abort("failed");
+        if (failure === "missing Room")
+          return route.fulfill({
+            contentType: "text/javascript",
+            body: "window.LivekitClient = {};",
+          });
+        await held;
+        return route.fallback();
+      });
+    },
+  };
+}
+
+for (const strict of [false, true]) {
+  const mode = strict ? "Strict" : "Practice";
+  test(
+    `${mode} preflight finishes while the SDK is pending and joins once it loads`,
+    { timeout: 15_000 },
+    async (t) => {
+      if (!browser) return t.skip("playwright chromium unavailable");
+      const sdk = pendingSdk();
+      try {
+        const page = await joinedPage(t, {
+          strict,
+          beforeJoin: true,
+          setup: sdk.setup,
+        });
+        assert.deepEqual(sdk.requests, { sdk: 1, token: 0 });
+        assert.equal(await page.locator("#audio-check-join").isEnabled(), true);
+        assert.equal(
+          await page.locator("#audio-check-leave").isEnabled(),
+          true,
+        );
+        assert.equal(
+          await page.evaluate(() => Boolean(window.LivekitClient)),
+          false,
+        );
+        await page.locator("#audio-check-join").click();
+        await page.waitForFunction(
+          () => document.querySelector("#audio-check").hidden,
+        );
+        assert.equal(
+          sdk.requests.token,
+          0,
+          "Start must wait before asking for a token",
+        );
+        assert.equal(
+          await page.evaluate(() => Boolean(window.testRoom)),
+          false,
+        );
+        sdk.release();
+        await page.waitForFunction(() => window.testRoom?.published.length > 0);
+        assert.deepEqual(sdk.requests, { sdk: 1, token: 1 });
+        assert.equal(await page.evaluate(() => window.testRoomsCreated), 1);
+        assert.deepEqual(
+          await page.evaluate(() => window.testUnhandledRejections),
+          [],
+        );
+      } finally {
+        sdk.release();
+      }
+    },
+  );
+
+  for (const failure of strict
+    ? ["missing Room", "timeout"]
+    : ["download failure"]) {
+    test(
+      `${mode} SDK ${failure} keeps the existing fallback without requesting a token`,
+      { timeout: 15_000 },
+      async (t) => {
+        if (!browser) return t.skip("playwright chromium unavailable");
+        const sdk = pendingSdk(failure);
+        try {
+          const page = await joinedPage(t, {
+            strict,
+            beforeJoin: true,
+            clock: failure === "timeout",
+            setup: sdk.setup,
+          });
+          await page.locator("#audio-check-join").click();
+          if (failure === "timeout") await page.clock.runFor(20_000);
+          await page.waitForFunction(
+            (strict) =>
+              strict
+                ? document
+                    .querySelector("#audio-check-status")
+                    .textContent.includes("LiveKit browser SDK is unavailable.")
+                : document
+                    .querySelector("#transcript-panel")
+                    .textContent.includes("Offline mode is ready."),
+            strict,
+          );
+          assert.deepEqual(sdk.requests, { sdk: 1, token: 0 });
+          assert.equal(
+            await page.evaluate(() => Boolean(window.testRoom)),
+            false,
+          );
+          assert.equal(await page.locator("#editor").isDisabled(), strict);
+          assert.equal(await page.locator("#audio-check").isVisible(), strict);
+          if (strict) {
+            assert.equal(
+              await page.locator("#audio-check-leave").isEnabled(),
+              true,
+            );
+            assert.equal(
+              await page.locator("#audio-check-join").textContent(),
+              "Retry media preflight",
+            );
+            assert.equal(await page.locator("#timer").textContent(), "00:00");
+          }
+          assert.deepEqual(
+            await page.evaluate(() => window.testUnhandledRejections),
+            [],
+          );
+        } finally {
+          sdk.release();
+        }
+      },
+    );
+  }
+}
+
+test(
+  "ending Practice while the SDK is pending cannot mint a token when it loads",
+  { timeout: 15_000 },
+  async (t) => {
+    if (!browser) return t.skip("playwright chromium unavailable");
+    const sdk = pendingSdk();
+    try {
+      const page = await joinedPage(t, { beforeJoin: true, setup: sdk.setup });
+      await page.locator("#audio-check-join").click();
+      await page.waitForFunction(
+        () => document.querySelector("#audio-check").hidden,
+      );
+      await page.locator("#end").click();
+      await page.waitForFunction(
+        () => !document.querySelector("#ending-overlay").hidden,
+      );
+      sdk.release();
+      await page.waitForFunction(
+        () => typeof window.LivekitClient?.Room === "function",
+      );
+      assert.deepEqual(sdk.requests, { sdk: 1, token: 0 });
+      assert.equal(await page.evaluate(() => Boolean(window.testRoom)), false);
+      assert.equal(
+        await page.evaluate(() =>
+          window.testMediaTracks.every((track) => track.readyState === "ended"),
+        ),
+        true,
+      );
+      assert.deepEqual(
+        await page.evaluate(() => window.testUnhandledRejections),
+        [],
+      );
+    } finally {
+      sdk.release();
+    }
+  },
+);
 
 async function replayEvents(page) {
   // Flush the real queue, including any batch already in flight. A fixture
@@ -2197,9 +2375,7 @@ test("the vendored SDK delivers a post-departure packet without its sender", asy
   if (!browser) return t.skip("playwright chromium unavailable");
   const page = await browser.newPage();
   t.after(() => page.close());
-  await page.goto(
-    `${base}/interview.html?problem=chargeback-pair-match&duration=45`,
-  );
+  await page.addScriptTag({ content: read("web/vendor/livekit-client.js") });
   const events = await page.evaluate(async () => {
     const sdk = window.LivekitClient;
     const room = new sdk.Room();

@@ -287,6 +287,7 @@ let editorParseSlow = false;
 // The agent reads the editor once per 2s watch tick, so publishing every
 // keystroke sends ~10x more full-buffer packets than anyone consumes.
 const CODE_PUBLISH_DEBOUNCE_MS = 300;
+const LIVEKIT_SDK_LOAD_TIMEOUT_MS = 20_000;
 // Bounds startup through the response headers. The server may finish claim and
 // dispatch after the browser has fallen back to offline practice.
 const TOKEN_REQUEST_TIMEOUT_MS = 20_000;
@@ -1068,6 +1069,7 @@ async function init() {
   // and making someone prove their microphone first only to bounce them is a
   // waste of their time.
   if (await signInRequired()) return;
+  const liveKitSdkReady = loadLiveKitBrowserSdk();
   // Before the media check, not after it. The media check is an overlay over an
   // already laid out shell, so the mount is measurable here, and the candidate
   // is about to spend ten to thirty seconds playing a tone and granting a
@@ -1099,7 +1101,7 @@ async function init() {
     state.workStarted = true;
     updateBeforeUnloadGuard();
   }
-  const startup = await connect(preflight, presenting);
+  const startup = await connect(preflight, presenting, liveKitSdkReady);
   if (state.phase !== "live") return;
   nodes.end.disabled = strict && !startup;
   if (!startup) return;
@@ -2150,7 +2152,28 @@ function runAudioCheck() {
   });
 }
 
-async function connect(preflight, presenting = false) {
+// The SDK can load during device checks. Resolve with a readiness result so a
+// failed background load is handled on Start, even if it fails before a click.
+function loadLiveKitBrowserSdk() {
+  return new Promise((resolve) => {
+    const script = document.createElement("script");
+    const finish = (ready) => {
+      clearTimeout(timer);
+      script.onload = null;
+      script.onerror = null;
+      script.remove();
+      resolve(ready);
+    };
+    const timer = setTimeout(() => finish(false), LIVEKIT_SDK_LOAD_TIMEOUT_MS);
+    script.onload = () =>
+      finish(typeof window.LivekitClient?.Room === "function");
+    script.onerror = () => finish(false);
+    script.src = "/vendor/livekit-client.js";
+    document.head.append(script);
+  });
+}
+
+async function connect(preflight, presenting, liveKitSdkReady) {
   setAgentStateLabel(providerUiState("connecting").label);
   state.interviewerReadiness = createInterviewerReadiness();
   let offlineStartup = null;
@@ -2194,6 +2217,9 @@ async function connect(preflight, presenting = false) {
       return true;
     };
     if (ended()) return false;
+    const sdkReady = await liveKitSdkReady;
+    if (ended()) return false;
+    if (!sdkReady) throw new Error("LiveKit browser SDK is unavailable.");
     languageChoiceCommitted = true;
     // `hideExamples` goes only when ticked, so Jim is not told the examples are
     // on a screen that does not show them. The preflight holding the box is

@@ -108,7 +108,7 @@ test("interview wiring starts after preflight and only persistence releases it",
   const page = read("web/interview.js");
   const init = functionBody(page, "init");
   const preflight = init.indexOf("const preflight = await runAudioCheck()");
-  const connect = init.indexOf("await connect(preflight, presenting)");
+  const connect = init.indexOf("await connect(preflight,");
   const deadline = init.indexOf("state.endsAt = startup.startedAt");
   const guard = init.indexOf("updateBeforeUnloadGuard()", deadline);
 
@@ -331,6 +331,7 @@ test("the actual connection preserves refusal reasons and gates the init deadlin
         endingWithdrawConsent: {},
       },
       applyGrantedDuration() {},
+      liveKitSdkReady: Promise.resolve(true),
       connectLiveKit: async () => {
         context.state.joinedRoom = true;
         if (outcome === "joined-error")
