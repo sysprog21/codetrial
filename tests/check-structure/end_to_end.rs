@@ -26,7 +26,37 @@ fn workspace(fixture: &str, variant: Option<&str>, test: &str) -> PathBuf {
     if let Some(variant) = variant {
         copy_directory(&tests.join("variants").join(fixture).join(variant), &copy);
     }
+
+    // Run from the repository root, cargo puts the copy under the tool's own
+    // directory, whose configuration would send every copy's build into one
+    // shared target; give each copy its own, as CI does. The commands run in
+    // the copy leave out the variables that would override it.
+    let config = copy.join(".cargo");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("config.toml"),
+        "[build]\ntarget-dir = \"target\"\n",
+    )
+    .unwrap();
     copy
+}
+
+/// The variables that would put a copy's build anywhere but its own
+/// `target`: an absolute one sends every copy's into the same directory.
+const BUILD_DIRECTORIES: [&str; 3] = [
+    "CARGO_TARGET_DIR",
+    "CARGO_BUILD_TARGET_DIR",
+    "CARGO_BUILD_BUILD_DIR",
+];
+
+/// `program`, to run in the copy `workspace` with its own build directory.
+fn in_copy(program: &str, workspace: &Path) -> Command {
+    let mut command = Command::new(program);
+    command.current_dir(workspace);
+    for variable in BUILD_DIRECTORIES {
+        command.env_remove(variable);
+    }
+    command
 }
 
 fn copy_directory(from: &Path, to: &Path) {
@@ -58,9 +88,8 @@ fn run_with(workspace: &Path, variables: &[(&str, &str)], arguments: &[&str]) ->
         status,
         stdout,
         stderr,
-    } = Command::new(PROGRAM)
+    } = in_copy(PROGRAM, workspace)
         .args(arguments)
-        .current_dir(workspace)
         // CI sets CARGO_TERM_COLOR=always and GITHUB_ACTIONS=true; the tests
         // read plain text and ask for annotations only where they check them.
         .env("CARGO_TERM_COLOR", "never")
@@ -113,9 +142,8 @@ fn variant_keys(family: &str, variant: Option<&str>) -> Vec<String> {
 /// The contents of every file named `name` in `workspace`'s build directory,
 /// where its build scripts' `OUT_DIR`s are.
 fn built_files(workspace: &Path, name: &str) -> Vec<String> {
-    let metadata = Command::new("cargo")
+    let metadata = in_copy("cargo", workspace)
         .args(["metadata", "--format-version", "1", "--no-deps"])
-        .current_dir(workspace)
         .output()
         .unwrap();
     let metadata: serde_json::Value = serde_json::from_slice(&metadata.stdout).unwrap();
@@ -145,6 +173,18 @@ fn clean_workspace_exits_zero() {
     assert!(result.stdout.contains(&format!("{TOOL}: ok")));
 }
 
+#[test]
+fn a_test_function_outside_a_test_module_makes_no_cycle() {
+    // `socket` uses `kinds`; a `#[test]` written straight in `kinds` that calls
+    // back into `socket` is test code, not a use that closes a circle.
+    let workspace = workspace("clean", None, "test-function");
+    let kinds = workspace.join("src/kinds.rs");
+    let mut text = std::fs::read_to_string(&kinds).unwrap();
+    text.push_str("\n#[test]\nfn sends() {\n    crate::socket::send_now();\n}\n");
+    std::fs::write(&kinds, text).unwrap();
+    assert_eq!(keys(&workspace), Vec::<String>::new());
+}
+
 #[cfg(unix)]
 #[test]
 fn missing_standard_library_is_an_error_and_the_index_is_not_cached() {
@@ -157,19 +197,45 @@ fn missing_standard_library_is_an_error_and_the_index_is_not_cached() {
     std::fs::write(
         &analyzer,
         "#!/bin/sh\nif [ \"$1\" = --version ]; then echo test-analyzer; exit 0; fi\n\
+         [ \"$PWD\" = \"$EXPECTED_ROOT\" ] || { echo \"wrong analyzer directory: $PWD\" >&2; exit 1; }\n\
          while [ \"$1\" != --output ]; do shift; done\nprintf invalid > \"$2\"\n\
          echo \"can't load standard library\" >&2\n",
     )
     .unwrap();
     std::fs::set_permissions(&analyzer, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let inaccessible = workspace.join("inaccessible");
+    std::fs::create_dir_all(&inaccessible).unwrap();
+    let inaccessible = inaccessible.join("rust-analyzer");
+    std::fs::write(&inaccessible, "#!/nonexistent/interpreter\n").unwrap();
+    std::fs::set_permissions(&inaccessible, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let looped = workspace.join("looped");
+    std::fs::create_dir_all(&looped).unwrap();
+    std::os::unix::fs::symlink("rust-analyzer", looped.join("rust-analyzer")).unwrap();
     let path = std::env::join_paths(
-        std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+        [
+            PathBuf::from("inaccessible"),
+            PathBuf::from("bin"),
+            PathBuf::from("looped"),
+        ]
+        .into_iter()
+        .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )
     .unwrap();
-    for _ in 0..2 {
-        let result = run_with(&workspace, &[("PATH", path.to_str().unwrap())], &[]);
+    for cwd in [&workspace, &workspace.join("src")] {
+        let result = run_with(
+            cwd,
+            &[
+                ("PATH", path.to_str().unwrap()),
+                ("EXPECTED_ROOT", workspace.to_str().unwrap()),
+            ],
+            &[],
+        );
         assert_eq!(result.code, Some(2));
-        assert!(result.stderr.contains("rustup component add rust-src"));
+        assert!(
+            result.stderr.contains("rustup component add rust-src"),
+            "{}",
+            result.stderr
+        );
         assert!(result.stderr.contains("indexing workspace"));
     }
 }
@@ -745,8 +811,9 @@ fn a_target_or_a_feature_cargo_does_not_know_is_an_error_not_a_report() {
     assert!(
         feature
             .stderr
-            .contains("cannot index with `--features exports`: cargo metadata says: error:")
+            .contains("cannot index with `--features exports`: cargo metadata says:")
     );
+    assert!(feature.stderr.contains("error:"));
     assert!(
         feature
             .stderr
@@ -755,9 +822,17 @@ fn a_target_or_a_feature_cargo_does_not_know_is_an_error_not_a_report() {
     let target = run(&workspace, &["--target", "x86_64-pc-windows-mscv"]);
     assert_eq!(target.code, Some(2));
     assert!(target.stdout.is_empty());
-    assert!(target.stderr.contains(
-        "cannot index with `--target x86_64-pc-windows-mscv`: cargo metadata says: error:"
-    ));
+    assert!(
+        target
+            .stderr
+            .contains("cannot index with `--target x86_64-pc-windows-mscv`: cargo metadata says:")
+    );
+    assert!(target.stderr.contains("error:"));
+    assert!(
+        target
+            .stderr
+            .contains("could not find specification for target")
+    );
     assert!(!target.stderr.contains("indexing"));
 }
 
@@ -841,4 +916,253 @@ fn a_cycle_that_shrank_is_still_allowed_but_its_entry_is_stale_under_a_ratchet()
     );
     let tight = run(&workspace, &["--allow", allow, "--ratchet"]);
     assert_eq!(tight.code, Some(0), "{}", tight.stderr);
+}
+
+#[test]
+fn json_findings_follow_filtering_and_ratchet_exit_status() {
+    let fixture = workspace("module_cycle", None, "json-cycle");
+    let clean = workspace("module_cycle", Some("moved"), "json-clean");
+    let keys = keys(&fixture);
+    assert!(!keys.is_empty());
+    let read = |workspace: &Path, flags: &[&str], status| {
+        let mut argv = vec!["--format=json"];
+        argv.extend(flags);
+        let result = run_with(workspace, &[("GITHUB_ACTIONS", "true")], &argv);
+        assert_eq!(result.code, Some(status), "{}", result.stderr);
+        serde_json::from_str::<serde_json::Value>(&result.stdout).unwrap()
+    };
+    let report = read(&fixture, &[], 1);
+    let findings = report["findings"].as_array().unwrap();
+    let reported: Vec<_> = findings
+        .iter()
+        .map(|finding| {
+            format!(
+                "{} {}",
+                finding["lint"].as_str().unwrap(),
+                finding["key"].as_str().unwrap()
+            )
+        })
+        .collect();
+    assert_eq!(reported, keys);
+    assert_eq!(report["configuration"], "");
+    assert_eq!(report["allowed"], 0);
+    assert!(findings[0]["location"]["line"].is_number());
+    assert!(findings[0]["location"]["file"].is_string());
+    assert!(findings[0]["message"].is_string());
+    assert!(findings[0]["notes"].is_array());
+    assert!(findings[0]["more_ties"].is_array());
+    let allow = fixture.join("debt.allow");
+    std::fs::write(&allow, format!("{} # fixture\n", keys[0])).unwrap();
+    let args = ["--allow", allow.to_str().unwrap()];
+    let allowed = read(&fixture, &args, 0);
+    assert_eq!(allowed["allowed"], 1);
+    assert_eq!(allowed["findings"], serde_json::json!([]));
+    assert_eq!(read(&clean, &[], 0)["findings"], serde_json::json!([]));
+    let fixed = read(&clean, &["--allow", args[1], "--ratchet"], 1);
+    assert_eq!(fixed["stale"], serde_json::json!(keys));
+}
+
+/// What `--refs` reports as coming into line 1 of `source`, written as the
+/// workspace's `src/lib.rs`.
+fn incoming_refs(root: &Path, source: &str) -> serde_json::Value {
+    std::fs::write(root.join("src/lib.rs"), source).unwrap();
+    let result = run(root, &["--refs", "src/lib.rs:1-1", "--format=json"]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    let output: serde_json::Value = serde_json::from_str(&result.stdout).unwrap();
+    output["items"][0]["references_in"].clone()
+}
+
+#[test]
+fn references_include_production_fields_after_test_initializers() {
+    let root = workspace("clean", None, "field-references");
+    let source = "fn production() -> u8 { 1 }\n\
+                  struct S { #[cfg(test)] test: bool, real: bool }\n\
+                  fn make(x: u8, y: u8) -> S {\n\
+                      S { #[cfg(test)] test: x<y, real: x>production() }\n\
+                  }\n";
+    let incoming = incoming_refs(&root, source);
+    assert_eq!(incoming["total"], 1, "{incoming}");
+    assert_eq!(incoming["entries"][0]["line"], 4);
+}
+
+#[test]
+fn references_exclude_test_bindings_with_spaced_type_arguments() {
+    let root = workspace("clean", None, "binding-references");
+    let source = "fn target() {}\n\
+                  fn caller() {\n\
+                      #[cfg(test)] let _: Result <(), ()> = { target(); Ok(()) };\n\
+                      target();\n\
+                  }\n";
+    let incoming = incoming_refs(&root, source);
+    assert_eq!(incoming["total"], 1, "{incoming}");
+    assert_eq!(incoming["entries"][0]["line"], 4);
+}
+
+#[test]
+fn references_exclude_types_in_test_parameters_and_tuple_fields() {
+    let root = workspace("clean", None, "positional-type-references");
+    let source = "struct Target;\n\
+                  fn caller<T>(#[cfg(test)] _: Result <T, Target>) {}\n\
+                  struct Tuple<T>(#[cfg(test)] pub Result <T, Target>, T);\n\
+                  enum Choice { Field(#[cfg(test)] Result <(), Target>) }\n\
+                  type Callback = fn(#[cfg(test)] Result <(), Target>);\n\
+                  fn closure() {\n\
+                      let _ = |_: Result<(), ()>, #[cfg(test)] _: Result <(), Target>| {\n\
+                          let _: Target;\n\
+                      };\n\
+                  }\n\
+                  fn production(_: Target) {}\n";
+    let incoming = incoming_refs(&root, source);
+    assert_eq!(incoming["total"], 2, "{incoming}");
+    assert_eq!(incoming["entries"][0]["line"], 8);
+    assert_eq!(incoming["entries"][1]["line"], 11);
+}
+
+#[test]
+fn references_exclude_modules_and_descendants_with_inner_test_attributes() {
+    let root = workspace("clean", None, "inner-cfg-references");
+    let source = "fn target() {}\n\
+                  mod inline {\n\
+                      #![cfg(test)]\n\
+                      fn call() { super::target(); }\n\
+                      mod nested;\n\
+                  }\n\
+                  mod external;\n\
+                  fn production() { target(); }\n";
+    for parent in ["inline", "external"] {
+        std::fs::create_dir(root.join("src").join(parent)).unwrap();
+        std::fs::write(
+            root.join("src").join(parent).join("nested.rs"),
+            "fn call() { crate::target(); }",
+        )
+        .unwrap();
+    }
+    std::fs::write(
+        root.join("src/external.rs"),
+        "#![cfg(test)]\nfn call() { crate::target(); }\nmod nested;\n",
+    )
+    .unwrap();
+    let incoming = incoming_refs(&root, source);
+    assert_eq!(incoming["total"], 1, "{incoming}");
+    assert_eq!(incoming["entries"][0]["line"], 8);
+}
+
+#[test]
+fn references_select_the_method_and_count_distinct_production_uses() {
+    let root = workspace("clean", None, "references");
+    let mut source = String::from(
+        "pub struct Meter;\nimpl Meter {\n    pub fn measure(&self) {\n        inner();\n    }\n}\nfn inner() {}\nfn a(m: Meter) { m.measure(); m.measure(); }\nfn z(m: Meter) { m.measure(); }\n#[cfg(test)] mod tests { fn check(m: super::Meter) { m.measure(); } }\n#[test] fn another_check() { Meter.measure(); }\n#[cfg(test)] impl Meter { fn fixture(&self) { self.measure(); } }\n\
+         pub fn helper() {}\npub fn caller() { #[cfg(test)] { helper(); } }\n\
+         pub const X: u8 = 1;\npub const A: u8 = X; pub const B: u8 = Y; pub const Y: u8 = 2;\n",
+    );
+    std::fs::write(root.join("src/lib.rs"), &source).unwrap();
+    let args = ["--refs", "src/lib.rs:4-4", "--format=json"];
+    let cold = run(&root, &[args[0], args[1], "--no-index"]);
+    assert_eq!(cold.code, Some(3));
+    assert!(cold.stderr.contains("index not warm"));
+    let query = |flags: &[&str]| {
+        let result = run(&root, flags);
+        assert_eq!(result.code, Some(0), "{}", result.stderr);
+        serde_json::from_str::<serde_json::Value>(&result.stdout).unwrap()
+    };
+    let result = query(&args);
+    let items = result["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert!(
+        items[0]["name"]
+            .as_str()
+            .unwrap()
+            .ends_with("Meter::measure")
+    );
+    let incoming = &items[0]["references_in"];
+    assert_eq!(incoming["total"], 2, "{incoming}");
+    let test = query(&["--refs", "src/lib.rs:11-11", "--format=json", "--no-index"]);
+    let outgoing = test["items"][0]["references_out"]["entries"]
+        .as_array()
+        .unwrap();
+    assert!(outgoing.iter().any(|entry| {
+        entry["holder"]
+            .as_str()
+            .unwrap()
+            .ends_with("Meter::measure")
+    }));
+    assert_eq!(incoming["entries"][0]["line"], 8);
+    assert_eq!(incoming["entries"][1]["line"], 9);
+    assert_eq!(incoming["truncated"], false);
+    assert!(
+        items[0]["references_out"]["entries"][0]["holder"]
+            .as_str()
+            .unwrap()
+            .ends_with("::inner")
+    );
+    assert_eq!(query(&[args[0], args[1], args[2], "--no-index"]), result);
+    let helper = query(&["--refs", "src/lib.rs:13-13", "--format=json", "--no-index"]);
+    assert_eq!(helper["items"][0]["references_in"]["total"], 0, "{helper}");
+    let consts = query(&[
+        "--refs",
+        "./src/lib.rs:16-16",
+        "--format=json",
+        "--no-index",
+    ]);
+    let targets: Vec<(&str, Vec<&str>)> = consts["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| {
+            item["name"].as_str().unwrap().ends_with("::A")
+                || item["name"].as_str().unwrap().ends_with("::B")
+        })
+        .map(|item| {
+            let out = item["references_out"]["entries"].as_array().unwrap();
+            let names = out.iter().map(|e| e["holder"].as_str().unwrap()).collect();
+            (item["name"].as_str().unwrap(), names)
+        })
+        .collect();
+    assert_eq!(targets.len(), 2, "{consts}");
+    for (name, out) in targets {
+        let target = if name.ends_with("::A") { "::X" } else { "::Y" };
+        assert!(
+            out.len() == 1 && out[0].ends_with(target),
+            "{name}: {out:?}"
+        );
+    }
+    let missing = run(&root, &["--refs", "src/missing.rs:1-1", "--no-index"]);
+    assert_eq!(missing.code, Some(2), "{}", missing.stdout);
+    assert!(
+        missing.stderr.contains("src/missing.rs"),
+        "{}",
+        missing.stderr
+    );
+    for i in 0..23 {
+        source += &format!("fn extra_{i}(m: Meter) {{ m.measure(); }}\n");
+    }
+    std::fs::write(root.join("src/lib.rs"), source).unwrap();
+    assert_eq!(run(&root, &[args[0], args[1], "--no-index"]).code, Some(3));
+    let all = query(&args);
+    let incoming = &all["items"][0]["references_in"];
+    assert_eq!(incoming["total"], 25);
+    assert_eq!(incoming["entries"].as_array().unwrap().len(), 20);
+    assert_eq!(incoming["truncated"], true);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_cache_only_query_never_executes_rust_analyzer() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = workspace("clean", None, "cache-only");
+    let bin = root.join("fake-bin");
+    std::fs::create_dir(&bin).unwrap();
+    let program = bin.join("rust-analyzer");
+    std::fs::write(&program, "#!/bin/sh\ntouch analyzer-was-run\nexit 17\n").unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let old_path = std::env::var_os("PATH").unwrap();
+    let path =
+        std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&old_path))).unwrap();
+    let run = run_with(
+        &root,
+        &[("PATH", path.to_str().unwrap())],
+        &["--no-index", "--refs", "src/lib.rs:1-1"],
+    );
+    assert_eq!(run.code, Some(3));
+    assert!(!root.join("analyzer-was-run").exists());
 }

@@ -1,0 +1,146 @@
+// The fake Drive's provider methods, included into `failure` in
+// `tests/recording.rs`, which sits at its line ceiling.
+impl DeliveryProvider for FakeDelivery {
+    fn create_file<'a>(
+        &'a self,
+        _filename: &'a str,
+        _recording_id: &'a str,
+    ) -> BoxFuture<'a, Result<String, String>> {
+        Box::pin(async move {
+            if let Some(hook) = self.on_create_file.lock().unwrap().as_ref() {
+                hook();
+            }
+            Ok("drive-file-1".to_string())
+        })
+    }
+
+    fn transfer<'a>(
+        &'a self,
+        _gcs_object: &'a str,
+        _drive_file_id: &'a str,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            self.calls.lock().unwrap().push("transfer".to_string());
+            let wait = self.on_transfer.lock().unwrap().as_ref().map(|hook| hook());
+            if let Some(wait) = wait {
+                wait.await;
+            }
+            if let Some(path) = self.preempt.lock().unwrap().as_ref() {
+                let statement = self.preempt_sql.lock().unwrap().clone().unwrap_or_else(|| {
+                    "UPDATE recordings SET state = 'failed', error = 'consent_withdrawn' WHERE state = 'transferring'"
+                        .to_string()
+                });
+                rusqlite::Connection::open(path)
+                    .unwrap()
+                    .execute(&statement, [])
+                    .unwrap();
+            }
+            if *self.refuse_transfer.lock().unwrap() {
+                return Err("the upload was refused".to_string());
+            }
+            Ok(())
+        })
+    }
+
+    fn share<'a>(
+        &'a self,
+        _drive_file_id: &'a str,
+        _recipient_email: &'a str,
+        _expires_at: i64,
+    ) -> BoxFuture<'a, Result<String, String>> {
+        Box::pin(async move {
+            self.calls.lock().unwrap().push("share".to_string());
+            if let Some(path) = self.preempt_share.lock().unwrap().as_ref() {
+                rusqlite::Connection::open(path)
+                    .unwrap()
+                    .execute(
+                        "UPDATE recordings SET state = 'failed', error = 'consent_withdrawn' WHERE state = 'transferring'",
+                        [],
+                    )
+                    .unwrap();
+            }
+            if *self.refuse_share.lock().unwrap() {
+                return Err("the permission was refused".to_string());
+            }
+            Ok("permission-1".to_string())
+        })
+    }
+
+    fn revoke_and_delete<'a>(
+        &'a self,
+        drive_file_id: Option<&'a str>,
+        permission: Option<(&'a str, &'a str)>,
+        gcs_object: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            // The arguments, not just the call. A cleanup that removed the
+            // Drive file and left the staged bytes would pass an assertion that
+            // only counted calls. The permission carries the file it is on,
+            // which is not always the file being deleted.
+            self.calls.lock().unwrap().push(format!(
+                "revoke_and_delete file={} permission={} on={} object={}",
+                drive_file_id.unwrap_or("-"),
+                permission.map_or("-", |(_, id)| id),
+                permission.map_or("-", |(file, _)| file),
+                gcs_object.unwrap_or("-")
+            ));
+            if *self.refuse_delete.lock().unwrap() {
+                return Err("the file would not delete".to_string());
+            }
+            Ok(())
+        })
+    }
+
+    fn revoke<'a>(
+        &'a self,
+        drive_file_id: &'a str,
+        permission_id: &'a str,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            self.calls.lock().unwrap().push(format!(
+                "revoke on={drive_file_id} permission={permission_id}"
+            ));
+            if *self.refuse_revoke.lock().unwrap() {
+                return Err("the permission would not revoke".to_string());
+            }
+            Ok(())
+        })
+    }
+
+    fn delete_file<'a>(&'a self, drive_file_id: &'a str) -> BoxFuture<'a, Result<(), String>> {
+        if let Some(hook) = self.on_delete_file.lock().unwrap().as_ref() {
+            hook();
+        }
+        Box::pin(async move {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("delete_file file={drive_file_id}"));
+            if *self.refuse_delete.lock().unwrap() {
+                return Err("the file would not delete".to_string());
+            }
+            Ok(())
+        })
+    }
+
+    fn delete_object<'a>(&'a self, gcs_object: &'a str) -> BoxFuture<'a, Result<(), String>> {
+        if let Some(hook) = self.on_delete_object.lock().unwrap().as_ref() {
+            hook();
+        }
+        Box::pin(async move {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("delete_object object={gcs_object}"));
+            if *self.refuse_object_delete.lock().unwrap() {
+                return Err("the staged object would not delete".to_string());
+            }
+            Ok(())
+        })
+    }
+
+    fn find_file<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<Option<String>, String>> {
+        self.calls.lock().unwrap().push(format!("find_file {id}"));
+        Box::pin(async move { self.drive_holds.lock().unwrap().clone().transpose() })
+    }
+}

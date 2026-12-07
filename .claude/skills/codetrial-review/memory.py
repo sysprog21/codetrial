@@ -3855,6 +3855,11 @@ def memory_status(db):
     return counts
 
 
+# What a resolved local review case turned out to be. memory.py holds them
+# because it parses resolve --status without loading review-experience.py.
+OUTCOMES = ("fixed", "still-present", "not-reproduced", "accepted-risk")
+
+
 @functools.lru_cache(maxsize=1)
 def experience_module():
     spec = importlib.util.spec_from_file_location(
@@ -3882,6 +3887,7 @@ def experience_api():
         "now",
         "memory_status",
         "mark",
+        "OUTCOMES",
     )
     return SimpleNamespace(**{name: globals()[name] for name in names})
 
@@ -4119,6 +4125,12 @@ def main(argv=None):
     record.add_argument("--run-id")
     record.add_argument("--expected-manifest-hash")
     record.add_argument("--expected-diff-hash")
+    stats = exp_sub.add_parser("stats")
+    stats.add_argument("--by", choices=("rule", "lens", "reviewer"), default="rule")
+    stats.add_argument("--since", metavar="DATE")
+    stats.add_argument("--fingerprint")
+    stats.add_argument("--history", action="store_true")
+    stats.add_argument("--json", action="store_true")
     listing = exp_sub.add_parser("list")
     listing.add_argument("--limit", type=int, default=10)
     showing = exp_sub.add_parser("show")
@@ -4134,7 +4146,7 @@ def main(argv=None):
     resolution.add_argument("--case", type=int, required=True)
     resolution.add_argument(
         "--status",
-        choices=("fixed", "still-present", "not-reproduced", "accepted-risk"),
+        choices=OUTCOMES,
         required=True,
     )
     resolution.add_argument("--head", required=True)

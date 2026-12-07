@@ -20,7 +20,36 @@ use crate::livekit::room_service::{
     post_room_service, room_service_failure,
 };
 
+/// The whole duplicate check before the greeting, its removal rounds
+/// included: twenty rounds of half a second fit, and a stalled management
+/// call no longer holds the candidate for the client's thirty seconds.
+const DUPLICATE_AGENT_ISOLATION_LIMIT: Duration = Duration::from_secs(15);
+
+/// Leaves this agent the only one in the room, as far as LiveKit lets it.
+///
+/// Best effort, and bounded by `DUPLICATE_AGENT_ISOLATION_LIMIT`: the
+/// candidate has already joined, so a management API that fails or stalls
+/// costs a log line, not the start. A failure is the same uncertainty about
+/// the room as a duplicate that would not leave, and gets the same answer.
 pub(in crate::livekit) async fn isolate_local_agent(
+    config: &AgentConfig,
+    room_name: &str,
+    local_identity: &str,
+) {
+    let outcome = tokio::time::timeout(
+        DUPLICATE_AGENT_ISOLATION_LIMIT,
+        remove_duplicate_agents(config, room_name, local_identity),
+    )
+    .await;
+    let failure = match outcome {
+        Ok(Ok(())) => return,
+        Ok(Err(error)) => error.to_string(),
+        Err(_elapsed) => format!("no answer within {DUPLICATE_AGENT_ISOLATION_LIMIT:?}"),
+    };
+    eprintln!("{}", isolation_failed_line(room_name, &failure));
+}
+
+async fn remove_duplicate_agents(
     config: &AgentConfig,
     room_name: &str,
     local_identity: &str,
@@ -197,6 +226,14 @@ fn duplicates_remained_line(room_name: &str, identities: &[String]) -> String {
         "WARNING: duplicate LiveKit agent participants remained after \
          {DUPLICATE_AGENT_ISOLATION_ATTEMPTS} attempts, continuing anyway: \
          room={room_name} {identities:?}"
+    )
+}
+
+/// Says which room the duplicate check gave up on, and why.
+fn isolation_failed_line(room_name: &str, error: &str) -> String {
+    format!(
+        "WARNING: checking for duplicate LiveKit agents failed room={room_name} ({error}); \
+         continuing the interview"
     )
 }
 

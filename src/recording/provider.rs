@@ -383,13 +383,20 @@ pub struct Recorder {
 /// stage has to survive belongs to somebody else's service, and a transfer that
 /// half-succeeds cannot be produced against Google Drive on demand.
 pub trait DeliveryProvider: Send + Sync + 'static {
-    /// The Drive file id, given the staged object.
-    fn transfer<'a>(
+    /// Create the Drive file's metadata, tagged with the recording ID that
+    /// [`Self::find_file`] searches by, without sending media.
+    fn create_file<'a>(
         &'a self,
-        gcs_object: &'a str,
         filename: &'a str,
         recording_id: &'a str,
     ) -> BoxFuture<'a, Result<String, String>>;
+    /// Replace the bytes of an existing Drive file. Deleting that file must
+    /// prevent a late upload from creating another one.
+    fn transfer<'a>(
+        &'a self,
+        gcs_object: &'a str,
+        drive_file_id: &'a str,
+    ) -> BoxFuture<'a, Result<(), String>>;
     /// The permission id, given the file and who may read it.
     fn share<'a>(
         &'a self,
@@ -406,6 +413,13 @@ pub trait DeliveryProvider: Send + Sync + 'static {
         drive_file_id: &'a str,
         permission_id: &'a str,
     ) -> BoxFuture<'a, Result<(), String>>;
+
+    /// Find a Drive file by its recording ID. A lost metadata reply means
+    /// Drive can hold a file whose ID the row never learned.
+    fn find_file<'a>(
+        &'a self,
+        recording_id: &'a str,
+    ) -> BoxFuture<'a, Result<Option<String>, String>>;
 
     /// Delete the Shared Drive file.
     fn delete_file<'a>(&'a self, drive_file_id: &'a str) -> BoxFuture<'a, Result<(), String>>;

@@ -68,6 +68,9 @@ struct Unit<'a> {
     document: &'a Document<'a>,
     source: Source,
     impl_blocks: Vec<ImplBlock>,
+    test_blocks: Vec<Range>,
+    /// What a `cfg` that holds only when `test` does is written on.
+    test_regions: Vec<Range>,
     inline_modules: Blocks<NodeId>,
     /// The items whose definitions hold code: functions, types, fields,
     /// constants.
@@ -163,18 +166,21 @@ impl<'a> Builder<'a> {
         let text = std::fs::read_to_string(&on_disk)
             .map_err(|e| Error::new(format!("{}: {e}", on_disk.display())))?;
         let source = Source::new(text);
+        let whole = source.whole();
+        let inner_test_regions = source.inner_test_regions();
         let package_root = self.target_roots.get(&*document.path) == Some(&module);
-        check_files_module(first, source.whole(), package_root).map_err(not_understood)?;
+        check_files_module(first, whole, package_root).map_err(not_understood)?;
         let file = FileId::new(self.files.len());
         self.files.push(File {
             path: document.path.to_string(),
             module,
-            test: false,
+            test: inner_test_regions.contains(&whole),
         });
         let at = self.units.len();
         let declarations = source.module_declarations();
         let mut inline_modules = Vec::new();
         let mut holders = Vec::new();
+        let mut test_blocks = Vec::new();
         let mut named_modules = Vec::new();
         let mut declared_modules = Vec::new();
         for occurrence in &document.occurrences[1..] {
@@ -187,7 +193,13 @@ impl<'a> Builder<'a> {
                     .iter()
                     .find(|declaration| declaration.name.holds(occurrence.range))
             {
-                declared_modules.push((module, declaration.for_tests));
+                let for_tests = declaration.for_tests
+                    || under_inner_test_cfg(
+                        declaration.name,
+                        occurrence.enclosing,
+                        &inner_test_regions,
+                    );
+                declared_modules.push((module, for_tests));
             }
             if !occurrence.definition {
                 named_modules.extend(item_module);
@@ -199,6 +211,9 @@ impl<'a> Builder<'a> {
             if let Some(module) = item_module {
                 inline_modules.push((block, module));
             } else {
+                if source.test_definition(block) {
+                    test_blocks.push(block);
+                }
                 holders.push((block, item));
                 self.definitions
                     .entry(item)
@@ -206,10 +221,21 @@ impl<'a> Builder<'a> {
                     .or_insert(Some((at, block)));
             }
         }
+        let impl_blocks = source.impl_blocks();
+        let mut test_regions = source.test_regions();
+        test_regions.extend(inner_test_regions);
+        test_blocks.extend(
+            impl_blocks
+                .iter()
+                .filter(|b| test_regions.iter().any(|region| region.holds(b.block)))
+                .map(|b| b.block),
+        );
         let unit = Unit {
             file,
             document,
-            impl_blocks: source.impl_blocks(),
+            impl_blocks,
+            test_blocks,
+            test_regions,
             source,
             inline_modules: Blocks::new(inline_modules),
             holders: Blocks::new(holders),
@@ -238,7 +264,15 @@ impl<'a> Builder<'a> {
             return Ok(());
         };
         if occurrence.definition {
-            self.items[item.index()].file.get_or_insert(unit.file);
+            let definition = &mut self.items[item.index()];
+            if definition.file.is_none() {
+                definition.file = Some(unit.file);
+                definition.definition_line = Some(occurrence.range.start.line + 1);
+                definition.span = occurrence.enclosing.map(|range| range.lines());
+                definition.enclosing = occurrence
+                    .enclosing
+                    .and_then(|range| unit.holders.innermost(range));
+            }
             return Ok(());
         }
         let before = imports.partition_point(|import| import.start <= occurrence.range.start);
@@ -256,7 +290,11 @@ impl<'a> Builder<'a> {
             holder: unit.holders.innermost(occurrence.range),
             item,
             copies: false,
-            test: false,
+            test: unit
+                .test_regions
+                .iter()
+                .chain(&unit.test_blocks)
+                .any(|region| region.holds(occurrence.range)),
         });
         let access = if self.functions.contains(&item) {
             unit.source.call_access(occurrence.range)
@@ -375,6 +413,9 @@ impl<'a> Builder<'a> {
                 owner,
                 module: Some(module),
                 file: None,
+                span: None,
+                definition_line: None,
+                enclosing: None,
                 kind: ItemKind::Module,
                 parent: None,
                 trait_impl: false,
@@ -395,6 +436,9 @@ impl<'a> Builder<'a> {
             owner,
             module: None,
             file: None,
+            span: None,
+            definition_line: None,
+            enclosing: None,
             kind,
             parent: None,
             trait_impl,
@@ -453,7 +497,7 @@ impl<'a> Builder<'a> {
             .collect();
         let kinds = targets::assign(&target_units, &roots, &self.tree);
         for (unit, kind) in self.units.iter().zip(kinds) {
-            self.files[unit.file.index()].test = kind.is_some_and(|kind| kind.is_test());
+            self.files[unit.file.index()].test |= kind.is_some_and(|kind| kind.is_test());
         }
 
         // A module that is defined only in test or bench targets is test code
@@ -499,7 +543,7 @@ impl<'a> Builder<'a> {
                     || (test_modules.contains(&id) && !non_test_modules.contains(&id)));
         }
         for reference in &mut self.references {
-            reference.test =
+            reference.test |=
                 self.files[reference.file.index()].test || self.tree.is_test(reference.from);
         }
     }
@@ -581,6 +625,16 @@ fn check_files_module(
     }
 }
 
+/// Whether a module declared at `name` builds only for tests by an inner
+/// test-only cfg: one whose body holds the declaration, or, for an inline
+/// module defined over `enclosing`, the one that opens its own body.
+fn under_inner_test_cfg(name: Range, enclosing: Option<Range>, regions: &[Range]) -> bool {
+    regions.iter().any(|region| {
+        region.holds(name)
+            || enclosing.is_some_and(|block| block.end == region.end && block.holds(*region))
+    })
+}
+
 fn parse(text: &str) -> Result<Option<Symbol<'_>>, Error> {
     Symbol::parse(text).map_err(|e| Error::new(e.to_string()))
 }
@@ -606,6 +660,20 @@ mod tests {
     use super::*;
     use crate::scip::Position;
     use crate::workspace::Package;
+
+    /// The range from `start` to `end`, each a line and a column.
+    fn range(start: (u32, u32), end: (u32, u32)) -> Range {
+        Range {
+            start: Position {
+                line: start.0,
+                column: start.1,
+            },
+            end: Position {
+                line: end.0,
+                column: end.1,
+            },
+        }
+    }
 
     #[test]
     fn a_package_is_inside_the_package_whose_directory_holds_it_and_a_plain_directory_is_no_level()
@@ -636,16 +704,6 @@ mod tests {
 
     #[test]
     fn a_definition_is_the_files_module_and_a_reference_only_over_its_text_at_a_root() {
-        let range = |start: (u32, u32), end: (u32, u32)| Range {
-            start: Position {
-                line: start.0,
-                column: start.1,
-            },
-            end: Position {
-                line: end.0,
-                column: end.1,
-            },
-        };
         let module = |range, definition| Occurrence {
             range,
             symbol: "rust-analyzer cargo p 0.1.0 crate/",
@@ -678,6 +736,37 @@ mod tests {
             Err(NOT_THE_FILES_MODULE)
         );
         assert_eq!(check_files_module(&module(name, true), whole, true), Ok(()));
+    }
+
+    #[test]
+    fn an_inner_test_cfg_marks_the_module_it_opens_and_the_modules_it_holds() {
+        let on_line = |line: u32, start: usize, end: usize| {
+            range(
+                (line, u32::try_from(start).unwrap()),
+                (line, u32::try_from(end).unwrap()),
+            )
+        };
+        let text = "mod outer { mod m { #![cfg(test)] fn a() {} } mod n {} }";
+        let regions = Source::new(text.into()).inner_test_regions();
+        let module = |name: &str, end: usize| {
+            let start = text.find(&format!("mod {name} ")).unwrap();
+            let name_start = start + "mod ".len();
+            (
+                on_line(0, name_start, name_start + name.len()),
+                Some(on_line(0, start, end)),
+            )
+        };
+        let (name, enclosing) = module("m", text.find(" mod n").unwrap());
+        assert!(under_inner_test_cfg(name, enclosing, &regions));
+        // A module around the guarded one, or beside it, is not guarded.
+        let (name, enclosing) = module("outer", text.len());
+        assert!(!under_inner_test_cfg(name, enclosing, &regions));
+        let (name, enclosing) = module("n", text.rfind('}').unwrap() - 1);
+        assert!(!under_inner_test_cfg(name, enclosing, &regions));
+
+        // A file under one guards each module it declares.
+        let regions = Source::new("#![cfg(test)]\nmod plain;\n".into()).inner_test_regions();
+        assert!(under_inner_test_cfg(on_line(1, 4, 9), None, &regions));
     }
 
     #[test]

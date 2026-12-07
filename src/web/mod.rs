@@ -48,7 +48,7 @@ pub(crate) use {
 // `pub fn` here silently; this way adding one is a deliberate line.
 pub use assets::static_file_meta;
 pub use auth::login_config;
-pub use interviews::REPLAY_RATE_LIMIT;
+pub use interviews::{REPLAY_RATE_LIMIT, REPORT_RATE_LIMIT};
 use pool::{ProviderQuota, spawn_provider_quota_refresher};
 pub use recordings::READ_RATE_LIMIT;
 
@@ -61,11 +61,6 @@ pub use setup_edit::SetupContext;
 pub use token::{TOKEN_RATE_LIMIT, TokenConfig, TokenResponse, token_response};
 
 pub const MAX_BODY_BYTES: usize = 8 * 1024;
-/// A report carries a graded summary and up to sixteen feedback lines, any of
-/// which can be multi-byte, so it needs far more room than a session request.
-/// The browser bounds each field (`sanitizeReport` in `web/lib.js`); this is
-/// the ceiling that makes those bounds sufficient whatever the text is.
-pub const MAX_REPORT_BYTES: usize = 64 * 1024;
 /// Ceilings above the largest body validation accepts, counting JSON escapes at
 /// six bytes a character: a body validation would accept must not meet a 413.
 /// A snapshot holds up to 48 KiB of code and 100 test cases of up to ~16 KiB of
@@ -284,6 +279,8 @@ pub(crate) struct AppState {
     /// for the length of an interview, so sharing the token bucket would have a
     /// candidate's own replay spend the budget their next token needs.
     replay_limit: TokenRateLimit<i64>,
+    /// How often one account may save a report, and how many parse at once.
+    report_saves: interviews::ReportSaves,
 
     /// The read side of the same reasoning, and a separate bucket from the
     /// write side so that a candidate mid-interview cannot be locked out of
@@ -577,14 +574,8 @@ pub(crate) fn web_router(
         .route("/api/login", get(login_handler).post(record_login_handler))
         .route("/api/callback", get(callback_handler))
         .route("/api/session", get(session_handler))
-        .route(
-            "/api/github/device",
-            axum::routing::post(auth::device_start_handler),
-        )
-        .route(
-            "/api/github/device/poll",
-            axum::routing::post(auth::device_poll_handler),
-        )
+        .route("/api/github/device", post(auth::device_start_handler))
+        .route("/api/github/device/poll", post(auth::device_poll_handler))
         .route("/api/logout", post(logout_handler))
         .route("/api/update", get(update::update_handler))
         .route("/api/interviews", post(create_interview_handler))
@@ -671,6 +662,7 @@ pub(crate) fn web_router(
             release_limit: TokenRateLimit::with_limit(token::TOKEN_RATE_LIMIT),
             login_limit: TokenRateLimit::with_limit(token::TOKEN_RATE_LIMIT),
             replay_limit: TokenRateLimit::with_limit(interviews::REPLAY_RATE_LIMIT),
+            report_saves: interviews::ReportSaves::default(),
             read_limit: TokenRateLimit::with_limit(recordings::READ_RATE_LIMIT),
             peer_limit: TokenRateLimit::with_limit(PEER_RATE_LIMIT),
             peer_snapshot_limit: TokenRateLimit::with_limit(PEER_SNAPSHOT_RATE_LIMIT),
@@ -1037,6 +1029,16 @@ pub(crate) fn query_unescape(value: &str) -> Option<String> {
 }
 
 pub(crate) fn json_response(status: StatusCode, value: Value) -> Response {
+    json_text_response(status, value.to_string())
+}
+
+/// The same answer for a body already serialized, which a body that embeds
+/// stored JSON as its text has to be.
+pub(crate) fn json_text_response(
+    status: StatusCode,
+    body: impl Into<axum::body::Body>,
+) -> Response {
+    let body: axum::body::Body = body.into();
     (
         status,
         [
@@ -1045,7 +1047,7 @@ pub(crate) fn json_response(status: StatusCode, value: Value) -> Response {
             // of these belong in a shared cache or the back/forward cache.
             (header::CACHE_CONTROL, "no-store"),
         ],
-        value.to_string(),
+        body,
     )
         .into_response()
 }

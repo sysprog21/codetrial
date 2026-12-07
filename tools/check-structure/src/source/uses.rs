@@ -2,7 +2,7 @@
 //! name, and whether a field's declared type is plain data.
 
 use super::Source;
-use super::tokens::{Kind, Token};
+use super::tokens::{COMPOUND_ASSIGNMENTS, Kind, Token};
 use crate::scip::Range;
 
 /// What code does with a field it names.
@@ -147,10 +147,8 @@ impl Source {
             (next(0), next(1), next(2)),
             (Some("<"), Some("<"), Some("=")) | (Some(">"), Some(">"), Some("="))
         );
-        let written = matches!(
-            next(0),
-            Some("=" | "+=" | "-=" | "*=" | "/=" | "%=" | "^=" | "&=" | "|=" | "[")
-        );
+        let written =
+            next(0).is_some_and(|t| matches!(t, "=" | "[") || COMPOUND_ASSIGNMENTS.contains(&t));
         match self.borrowed(at) {
             _ if written || shifted => Some(Access::Reach),
             Some(true) => Some(Access::Reach),
@@ -213,7 +211,7 @@ impl Source {
 
     /// Whether the token before the one at `at` ends an operand, so that an
     /// operator at `at` stands between two.
-    fn ends_operand_before(&self, at: usize) -> bool {
+    pub(super) fn ends_operand_before(&self, at: usize) -> bool {
         at > 0 && self.ends_operand(self.tokens[at - 1])
     }
 
@@ -235,11 +233,11 @@ impl Source {
 
     /// What the field written at `field` holds, by its declared type.
     pub fn plain(&self, field: Range) -> Plain {
-        let Some(tokens) = self.tokens_in(field) else {
+        let Some(span) = self.token_span(field) else {
             return Plain::No;
         };
         let written: Vec<&str> = self
-            .normalized(self.declared_type(tokens))
+            .normalized(self.declared_type(span))
             .into_iter()
             .map(|(_, text)| text)
             .collect();
@@ -317,8 +315,7 @@ impl Source {
                 ";" | "{" | "}" => binding = false,
                 _ => {}
             }
-            (name == "=" && !binding)
-                || matches!(name, "+=" | "-=" | "*=" | "/=" | "%=" | "^=" | "&=" | "|=")
+            (name == "=" && !binding) || COMPOUND_ASSIGNMENTS.contains(&name)
         });
         HandsOut {
             whole,

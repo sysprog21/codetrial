@@ -25,6 +25,8 @@ and checking every finding at the head before anyone sees it.
 | File | What it holds |
 | --- | --- |
 | [lenses.md](lenses.md) | the brief every reviewer gets, the lenses that split the work, and the outside reviewers |
+| [verification.md](verification.md) | group competing leads and check their evidence |
+| [scan.md](scan.md) | review chosen subsystems whole, with no diff: contract map, two blind passes, P0 and P1 only (`scan-chunks.py` cuts Rust, JavaScript, Python and shell into chunks) |
 | [rules/](rules/) | path-scoped rules distilled from this repository's review threads; [rules/paths](rules/paths) maps a changed file to them |
 | [rules/false-positives.md](rules/false-positives.md) | what has been wrong here before, and what is never raised |
 | [comments.md](comments.md) | the text of a finding posted on GitHub |
@@ -67,16 +69,23 @@ force push that can be compared, `since.status` says what to read first:
 `rewritten` (one base) gives `since.diff`, the tree diff of the two heads, with
 `since.range-diff.txt` beside it for a reworded message; `rebased` gives
 `since.range-diff.txt` alone. Otherwise the manifest says why and the whole
-diff is reviewed. These files do not replace the full diff: range-diff pairs
+diff is reviewed. A sweep may reuse an identical patch only when its
+[unchanged check](../codetrial-triage/review-prs.md#pick-the-prs) establishes
+a recent clean review with the same inputs and lenses, no later confirmed
+finding, and no later discussion or edit of the PR, its body or its linked issue.
+These files do not replace the full diff: range-diff pairs
 commits by heuristic and skips merge commits, so a rebase with a merge in either
 range is not compared. A finding anywhere in the diff still counts, and the
 earlier threads in `threads.tsv` say what was already raised. Findings carried
 in an earlier ledger are placed at the new head first
 ([interactive.md](interactive.md#when-the-head-moves)).
-Every changed file is in `head/` as the head has it, so no reviewer and no
-verification fetches it again. A manifest with
+Use the changed files already in `head/`. The manifest's `not_at_head`
+lists both deletions and failed downloads. For a PR, each file's `status`
+identifies an actual removal. Resolve a failed download against its pinned
+head before treating the source as unavailable. A manifest with
 `files_complete: false` lists only part of a very large PR: say so in the
-report's coverage, and read the rest from a checkout of the head.
+report's coverage, and read the rest from a checkout of the head. Its line
+count covers only the listed files, so review-plan.py plans it as a large diff.
 
 Then prepare bounded history and draw this diff's context. Use the bundle just
 created: `$SCRATCH/review-$pr` for a PR, or `$SCRATCH/review-local` for a local
@@ -152,7 +161,8 @@ Open the review on the tests the diff touches
 Group the changed files by the area they touch, an area being a row of the
 table in step 2 or "other"; this grouping is for contracts and for the report,
 and is separate from the rule files the manifest gives each file. A wire change is one area however its files split:
-review the `web/` and Rust sides of a topic together. Read the PR's linked
+review the `web/` and Rust sides of a topic together (review-plan.py counts
+`src/protocol.rs`, `src/runtime.rs` and `web/lib.js` as one area). Read the PR's linked
 issue (`closes` in the manifest; `gh issue view "$n" --repo "$repo" --comments`)
 and the maintainer comment that accepted its scope
 ([collaboration.md](../codetrial-contribute/collaboration.md#start-with-an-actionable-contribution)):
@@ -169,7 +179,16 @@ inline comment with its replies in `$SCRATCH/review-$pr/comments.json`, and the 
 top-level comments in `$SCRATCH/review-$pr/talk.json`. A finding that an
 unresolved thread, a reply in one or a cubic comment already raises is cited,
 not raised again; a resolved one is raised again only if the head
-reintroduced it. A maintainer's open request that is not about code (a rebase,
+reintroduced it. Already raised means the same site, trigger and consequence:
+a thread about a similar mistake elsewhere does not count, and a comment this
+review drafted earlier never does. Cite it in the finding's `prior`, with the
+commenter's own words verbatim (at least 24 characters, not a line they
+quoted); the validator drops a `prior` it cannot find, and the finding is
+then raised. On a `--since` re-review, give every code thread in
+`threads.tsv`, resolved or not, one outcome with evidence at the head:
+fixed, still present, disproven or a question. A resolved thread whose defect
+is still present is a finding that cites it, and code changed in answer to a
+thread goes to the failure lens as a place a regression may hide. A maintainer's open request that is not about code (a rebase,
 the hooks, a screenshot) does not stop the review: the findings are read at the
 head as it is, the report says the request is still open, and a finding the
 rebase would change is left until after it.
@@ -229,15 +248,21 @@ Done when every area names its owner, or says it has none.
 
 ## 3. Reviewers
 
+Set `$SK` to this skill directory. Run `python3 "$SK/review-plan.py" "$bundle" --mode local` for a working tree or
+use `--mode pr` for a standalone PR. Pass `--cross-check` when requested and
+one `--subject` for each protected subject present, recording why it applies.
+Use `--lenses a,b` for an explicit override. Read plan.json for the lenses,
+their grouping and outside-reviewer eligibility. Record who actually ran.
+
 Each reviewer reads the whole diff through one lens, with the rule files the
 manifest gives its files plus [rules/general.md](rules/general.md) and
 [rules/false-positives.md](rules/false-positives.md).
 [lenses.md](lenses.md) has the brief, the lenses (scope, contracts, trust,
-failure, tests, register, ui), when one reviewer takes them all in turn and
-when they run in parallel, and the outside reviewers for a cross-check. The one
-reviewer of a small diff is whoever runs this review, unless it is reviewing
-several PRs at once; parallel reviewers all launch in a single message, in the
-background.
+failure, latency, tests, register, ui), when one reviewer takes them all in
+turn and when they run in parallel, and the outside reviewers for a
+cross-check. The one reviewer of a small diff is whoever runs this review,
+unless it is reviewing several PRs at once; parallel reviewers all launch in a
+single message, in the background.
 
 A file the manifest lists ends the review as read by some lens or as skipped
 with a reason (generated, vendored, a fixture regenerated by a script the
@@ -248,17 +273,35 @@ touches is named in the failure lens's result with its invariant, or the
 result says the diff touches none. A novel mechanism needs no earlier incident
 to be examined this way.
 
+Convert outside reviewers' prose into the input shape in [lenses.md](lenses.md).
+Run `python3 "$SK/findings-check.py" "$bundle" <returned lens files...>` on the
+complete set. Send each reachable reviewer
+its file's diagnostics once, then rerun on all files. Read candidates.json
+even on exit 1. Carry converted questions and dropped items with their reasons
+into coverage, and retain proof-missing dismissals for verification.
+
 Done when every lens that applies has returned a result, an empty one
 included, or is named in the report as skipped and why.
 
 ## 4. Verify
+
+Start with [verification.md](verification.md). Group the candidates in
+triage.json and check it with `findings-check.py --triage`. List each
+dismissal group and its proof quotes in coverage. Repeated disproved claims
+may merit a candidate for [rules/false-positives.md](rules/false-positives.md).
+
+Plan verification as [verification.md](verification.md) describes. In a standalone
+review, dispatch the assigned open groups in parallel when more than three are
+open or a diff above 500 changed lines has any open group. Inside a sweep,
+verify every group serially. Record each verifier, its groups and whether it
+returned in coverage. Re-read the evidence yourself before accepting any verdict.
 
 A reviewer's finding is a lead. Before it reaches the report, check it at the
 head yourself, reading the code it quotes and the code its trigger runs
 through: the bundle's `head/` for a changed file, `gh api
 "repos/$repo/contents/$path?ref=$head" -H "Accept: application/vnd.github.raw"`
 for any other at a PR's head, all in one message, and the checkout for a local
-diff. Give each finding one verdict:
+diff. Give each finding group and each open group one verdict:
 
 - **confirmed**: the trigger was traced through the code at the head, and
   `evidence` names the lines that show it.
@@ -284,6 +327,36 @@ a throwaway copy and record the command, the input, the result and the
 revision, as execution evidence kept apart from source tracing. When it
 cannot run, say what was not executed; never present a reading as a run.
 
+When the diff fixes a defect and adds or changes tests, run
+`python3 "$SK/test-without-fix.py" --base <base> --head <head>` from a
+checkout that has both commits. Python suites use the gate's `PYTHON` override,
+else the task-tools venv (`CODETRIAL_TASK_TOOLS` or `target/task-tools`) when it
+has `cryptography`, as `scripts/test.sh` does, else an available Python 3.11 or
+newer. It executes the head's code: for a pull request from outside the
+maintainers, run it only where you would run that contributor's gate: a
+container or throwaway account with no credentials, from a throwaway checkout
+there that it may write to, never your own checkout. Otherwise say it was not
+run. A test controls its own output, so the results are advisory.
+The runner executes each changed test entry point in a scratch worktree where every
+changed file outside `tests/` is back at the base. It rechecks failing entries
+in a fresh head worktree with its own path, home, temp directory and build
+target; an `at_head` of `error` means that worktree could not be set up, or no
+entry point there runs the test, so the failure is unconfirmed.
+No build cache is shared, deliberately, so the head phase cannot see what the
+unfixed run built: each phase builds its dependencies cold, a cargo entry
+costs a full build per phase, and `--timeout` must cover one.
+The tests get only an allowlisted environment (the locale, the interpreter,
+the C and Rust toolchain, the HTTP proxy, `CI`), so a golden-update switch or a credential
+never reaches them; the report's `env_dropped` names, without values, every
+variable left out, so check it before reading an `inconclusive` or a failure
+that a missing tool path could explain as a verdict. A `passes-without-fix` test
+does not pin the fix: report it under the test lens with the run as execution
+evidence. `cannot-isolate` (the test needs API the fix adds), `fails-at-head`
+(it fails with the fix too), `no-tests-ran`, `inconclusive` and `timeout` prove
+nothing either way, and `not_isolated` names unit tests that change with the fix
+itself. Cargo entry points rebuild the crate, so allow for that time or skip
+them and say so.
+
 Then hold each confirmed finding against the history. If a ruling changes or
 suppresses a finding, cite its link and say whether the head still matches it;
 otherwise no separate historical-impact narrative is required. A finding that a
@@ -297,30 +370,35 @@ an earlier PR already raised and fixed differently is cited with that PR, and
 one that open work elsewhere will change is a question for the maintainer.
 Then hold it against
 [rules/false-positives.md](rules/false-positives.md), and against the diff:
-a defect in code the PR did not change belongs in an issue, not on this PR,
-unless a changed line causes it (a signature, a removed guard, a changed
-return, a renamed key): then the finding is the PR's, anchored on the changed
+route a confirmed defect already reachable on the base through the related
+selection in [verification.md](verification.md). When a changed line causes it (a signature, a removed guard, a changed
+return, a renamed key), the finding is the PR's, anchored on the changed
 line, with the untouched site named in the claim and the trigger. A finding that
 only asks to "verify" or "ensure" something is a question.
 Merge duplicates only when they make the same claim, not when they touch the
 same lines, keeping the strongest wording and the highest level any confirmed
-version earned; note how many reviewers raised it, but agreement ranks
+version earned, and every distinct trigger and consequence the merged
+versions traced unless one was refuted; note how many reviewers raised it, but agreement ranks
 nothing, a concrete failure does. A finding on lines that another finding's fix
 will rewrite is folded into that fix when the fix settles its claim too, and
 kept as a finding of its own when it does not.
 
-A diff past about 500 changed lines (a review-effort budget, not the
-interactive-review threshold) gets one more round, and only one: a
+The extra round has a separate effort budget from the interactive review.
+When the plan calls for it, cover unexamined boundaries once with a
 reviewer handed the confirmed findings ("do not repeat these") and the
 boundaries and protected subjects above that no verdict covers yet, including
 those in files that already produced a finding, since one finding does not
-clear the rest of a file.
+clear the rest of a file. Normalize this round's lens files with the originals,
+repeat triage, and run verification on the resulting groups before reporting.
 
 Done when every finding is confirmed, refuted with its evidence, or an
 unproven question; refuted ones are listed with their reason, so a pattern
 that keeps misfiring can join the false-positive file.
 
 ## 5. Report
+
+Choose the level after the technical verdict and record the reasoning in the
+order in [verification.md](verification.md).
 
 | Level | Meaning here | Before merge |
 | --- | --- | --- |
@@ -337,7 +415,9 @@ or keep every contract and miss half the issue.
 
 Lead the findings with the counts by level, then each one most severe first:
 `file:line`, the input or state that goes wrong, and the fix. The questions
-come next, then the commit series (commits to fold, subjects that say
+come next. Under **Related pre-existing**, list at most one confirmed related
+defect for a diff of 30 changed lines or fewer, otherwise at most two. Keep
+them out of the inline payload and ordinary findings count. Then give the commit series (commits to fold, subjects that say
 nothing). Close with coverage: the lenses and reviewers that ran or were
 skipped and why, the files read against the general rules only, the files
 skipped and why, what was not checked (a live interview, a provider, a
@@ -395,7 +475,9 @@ the review ran is read before anything is posted:
 updated_at=$(jq -r .updatedAt "$SCRATCH/review-$pr/manifest.json")
 ```
 
-A comment no line of the diff shows is moved into the body. A finding moved
+Show pre-existing defects under Related pre-existing in the private report.
+The checked payload omits them from inline comments and the body.
+Any other comment no line of the diff shows is moved into the body. A finding moved
 there reads differently, so reword one that leaned on
 "this line", and show the user the checked text, moved findings included. Once
 the user confirms, post the checked file:
@@ -497,6 +579,22 @@ every summary whose source was edited or deleted or whose path is gone: reread
 the sources with `show`, then drop it and write it again, or drop it.
 
 ## Keeping the rules current
+
+For PRs opened after the [replay harness](replay/README.md) lands, include
+evidence in the PR body when changing the method in lenses.md, verification.md,
+sections 3 through 5 of this skill, or a rule's `Applies to` or `Not a finding`
+line. Compare the old and new kit on the same frozen cases and model and give
+both fingerprints. For a narrow false-positive fix, re-review the PRs where it
+occurred. Wording, link and typo corrections are exempt. Evaluate earlier
+method changes retrospectively in comparison mode.
+
+Example PR body excerpts (replace bracketed fields with observed results):
+
+- "On [frozen case set] with [model], [old fingerprint] detected [count/total]
+  and [new fingerprint] detected [count/total]. [Paired control outcomes]."
+- "Re-reviewed [affected PRs] with the narrowed rule. [Original false claim]
+  was dismissed because [evidence at each head]."
+- "Rewords a verification step for clarity. The checks are unchanged."
 
 The files under [rules/](rules/) are the review threads of this repository
 condensed: a defect class maintainers raised on at least three PRs becomes a

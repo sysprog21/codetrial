@@ -1,14 +1,47 @@
 //! Saved reports, ownership checks, and per-account quotas.
 
-use super::{Accounts, Value, json};
+use std::collections::BTreeMap;
+
+use serde::Serialize;
+use serde_json::value::{RawValue, to_raw_value};
+
+use super::{Accounts, Value};
 
 /// A candidate accumulates one report per interview, so a few hundred is a
-/// career. Without a ceiling `/api/reports` is an authenticated write with no
-/// rate limit and no cap, and a client that picks its own row ids can grow the
-/// database until the disk runs out.
+/// career. Without a ceiling `/api/reports` is an authenticated write whose
+/// rate limit bounds only how often, and a client that picks its own row ids
+/// can grow the database until the disk runs out.
 pub const MAX_REPORTS_PER_USER: i64 = 200;
 
-/// Three outcomes the caller has to tell apart: a bool could not distinguish
+/// A report entry is the graded report, whose every field `sanitizeReport` in
+/// `web/lib.js` bounds, with the attempt's details and up to ten unclear-line
+/// marks. Like the other body ceilings, this sits above the largest entry that
+/// validation accepts. Every field at its bound in the dearest characters that
+/// survive comes to about 300 KiB (306,592 bytes when this was set): astral
+/// text at four bytes a code point, since control characters become spaces and
+/// a lone surrogate's six-byte escape fails the parse here; quotes at two bytes
+/// in the marks, which are bounded in bytes. The browser test "the largest
+/// report entry the page can save fits the server's ceiling" builds that entry
+/// and reads this constant.
+///
+/// It bounds both the body read and the copy stored. What is stored is the
+/// server's own serialization of the parsed body, which can be several times
+/// longer than what was sent (`1e15` is written back as `1000000000000000.0`),
+/// so the stored form is measured again. With `MAX_REPORTS_PER_USER` (200) per
+/// user, an account holds at most 75 MiB of reports.
+///
+/// The parsed body is larger again, up to tens of MiB for a body of this size
+/// made of small numbers, so the route bounds that too: one account may save
+/// `REPORT_RATE_LIMIT` (30) reports a minute, and only a few bodies across all
+/// accounts are held parsed at once, the rest answered 503 (`ReportSaves` in
+/// `src/web/interviews.rs`).
+///
+/// The list reads every report an account holds, so it is bounded by the same
+/// 200 x 384 KiB of stored text, and it never parses a payload
+/// (`list_reports`): parsed, 200 such reports would come to gigabytes.
+pub const MAX_REPORT_BYTES: usize = 384 * 1024;
+
+/// Four outcomes the caller has to tell apart: a bool could not distinguish
 /// "that id is someone else's" from "you are out of room", and they need
 /// different status codes.
 #[derive(Debug, PartialEq, Eq)]
@@ -16,17 +49,26 @@ pub enum ReportSave {
     Saved,
     NotOwner,
     AtCapacity,
+    /// The stored form would be longer than `MAX_REPORT_BYTES`.
+    TooLarge,
 }
 
-/// Newest first, and totally ordered.
+/// The report list as the browser reads it, `{"reports":[...]}`, newest first
+/// and totally ordered.
 ///
 /// Anything reading this list as a chronology, which the lobby does, needs the
 /// order to be total. Both timestamps are whole seconds, so two reports written
 /// inside one second tie on either key and SQLite is free to return them in any
 /// order, putting that read at the mercy of the query plan. The id breaks the
 /// tie so the answer is at least the same one twice.
-pub fn list_reports(accounts: &Accounts, user_id: i64) -> rusqlite::Result<Vec<Value>> {
-    accounts.with(|connection| {
+///
+/// The connection, which every request shares, is held only to read the
+/// stored text. The response is then written into one buffer sized from that
+/// text, and each row is let go once it is written: the list can be 200
+/// reports at `MAX_REPORT_BYTES`, so a second whole copy of it, or of any
+/// parsed payload, is what this avoids.
+pub fn list_reports(accounts: &Accounts, user_id: i64) -> rusqlite::Result<Vec<u8>> {
+    let rows = accounts.with(|connection| {
         let mut statement = connection.prepare(
             "
         SELECT id, problem_id, payload, created_at, updated_at
@@ -37,25 +79,97 @@ pub fn list_reports(accounts: &Accounts, user_id: i64) -> rusqlite::Result<Vec<V
         )?;
         statement
             .query_map([user_id], |row| {
-                let payload: String = row.get(2)?;
-                let mut payload = serde_json::from_str::<Value>(&payload).unwrap_or(Value::Null);
-                let page = page_named(&row.get::<_, String>(1)?);
-
-                // The handler stores the payload's own problemId in the row, so
-                // the one translation answers for both.
-                if payload.get("problemId").is_some() {
-                    payload["problemId"] = page.as_str().into();
-                }
-                Ok(json!({
-                    "id": row.get::<_, String>(0)?,
-                    "problemId": page,
-                    "payload": payload,
-                    "createdAt": row.get::<_, i64>(3)?,
-                    "updatedAt": row.get::<_, i64>(4)?,
-                }))
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, i64>(4)?,
+                ))
             })?
-            .collect()
-    })
+            .collect::<rusqlite::Result<Vec<_>>>()
+    })?;
+
+    // The field names, two timestamps and punctuation of one row, and its page
+    // name, fit in the allowance on top of its id and payload. An estimate, so
+    // a page name far longer than usual costs a reallocation and nothing else.
+    let capacity = rows
+        .iter()
+        .map(|(id, _, payload, ..)| id.len() + payload.len())
+        .sum::<usize>()
+        + rows.len() * LISTED_ROW_ALLOWANCE;
+    let mut body = Vec::with_capacity(capacity + LISTING_FRAME.len());
+    body.extend_from_slice(b"{\"reports\":[");
+    for (index, (id, problem_id, payload, created_at, updated_at)) in rows.into_iter().enumerate() {
+        if index > 0 {
+            body.push(b',');
+        }
+        let page = page_named(&problem_id);
+        let listed = Listed {
+            created_at,
+            id: &id,
+            payload: ListedPayload {
+                stored: &payload,
+                page: &page,
+            },
+            problem_id: &page,
+            updated_at,
+        };
+        serde_json::to_writer(&mut body, &listed)
+            .expect("raw JSON values under string keys serialize");
+    }
+    body.extend_from_slice(b"]}");
+    Ok(body)
+}
+
+/// What one listed row writes beyond its stored text, as
+/// [`list_reports`] sizes its buffer.
+const LISTED_ROW_ALLOWANCE: usize = 128;
+
+/// The text around the rows of the list.
+const LISTING_FRAME: &str = "{\"reports\":[]}";
+
+/// One row of the report list, borrowing the text it was read as. Fields in
+/// the order a JSON object of them serializes in, so the response reads as it
+/// did when it was one.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Listed<'a> {
+    created_at: i64,
+    id: &'a str,
+    payload: ListedPayload<'a>,
+    problem_id: &'a str,
+    updated_at: i64,
+}
+
+/// A stored payload as the list sends it, with its `problemId` under the
+/// page name.
+struct ListedPayload<'a> {
+    stored: &'a str,
+    page: &'a str,
+}
+
+impl Serialize for ListedPayload<'_> {
+    /// Read only to its top-level keys, each value borrowing the stored text:
+    /// a payload near `MAX_REPORT_BYTES` made of small numbers parses into
+    /// tens of MiB, and the list holds every report an account has. The
+    /// handler stores the payload's own problemId in the row, so the one
+    /// translation answers for both. Keys come back sorted, as the stored form
+    /// already has them. A payload that is not an object goes out as stored,
+    /// and one that is not JSON at all, which only a hand edit makes, as
+    /// `null`.
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let Ok(mut fields) = serde_json::from_str::<BTreeMap<String, &RawValue>>(self.stored)
+        else {
+            let stored = serde_json::from_str::<&RawValue>(self.stored).unwrap_or(RawValue::NULL);
+            return stored.serialize(serializer);
+        };
+        let page = to_raw_value(self.page).map_err(serde::ser::Error::custom)?;
+        if let Some(problem_id) = fields.get_mut("problemId") {
+            *problem_id = &page;
+        }
+        fields.serialize(serializer)
+    }
 }
 
 /// A saved problem id under the page name the browser now knows it by.
@@ -111,13 +225,20 @@ pub fn save_report(
     user_id: i64,
     id: &str,
     problem_id: &str,
-    payload: &Value,
+    mut payload: Value,
 ) -> rusqlite::Result<ReportSave> {
     let problem_id = stored_id(problem_id);
-    let mut payload = payload.clone();
     if payload.get("problemId").is_some() {
         payload["problemId"] = problem_id.as_str().into();
     }
+    let mut stored = Capped(Vec::new());
+
+    // A value's only serialization error is its writer's, and this writer
+    // refuses only the write that would pass the ceiling.
+    if serde_json::to_writer(&mut stored, &payload).is_err() {
+        return Ok(ReportSave::TooLarge);
+    }
+    let payload = String::from_utf8(stored.0).expect("serde_json writes UTF-8");
     accounts.transaction(|connection| {
         let now = crate::current_epoch_seconds_i64();
 
@@ -154,13 +275,7 @@ pub fn save_report(
             updated_at = excluded.updated_at
         WHERE reports.user_id = excluded.user_id
         ",
-            (
-                id,
-                user_id,
-                problem_id.as_str(),
-                payload.to_string().as_str(),
-                now,
-            ),
+            (id, user_id, problem_id.as_str(), payload.as_str(), now),
         )?;
         Ok(if changed > 0 {
             ReportSave::Saved
@@ -169,3 +284,29 @@ pub fn save_report(
         })
     })
 }
+
+/// The stored form of a report, as it is written, up to `MAX_REPORT_BYTES`.
+///
+/// Refuses the write that would pass the ceiling, so an oversized payload
+/// stops being serialized there rather than being built whole, which for a
+/// payload of small numbers is several times the ceiling, only to be measured
+/// and thrown away.
+struct Capped(Vec<u8>);
+
+impl std::io::Write for Capped {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if self.0.len() + bytes.len() > MAX_REPORT_BYTES {
+            return Err(std::io::Error::other("the report is over MAX_REPORT_BYTES"));
+        }
+        self.0.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/accounts/reports.rs"]
+mod tests;

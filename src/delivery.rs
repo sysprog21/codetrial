@@ -43,7 +43,7 @@ pub const RETRYABLE_STATUSES: [u16; 5] = [429, 500, 502, 503, 504];
 enum SessionState {
     /// It holds this many bytes.
     Holds(u64),
-    /// The upload finished, and this is the file it made.
+    /// The upload finished and names its updated file.
     Finished(String),
     /// The service answered with a retryable status, so nothing is known.
     Unwell,
@@ -60,16 +60,6 @@ enum SessionState {
 /// again with each one never runs out.
 const UPLOAD_RETRY_BUDGET: u32 = 8;
 
-/// How long one transfer may run before it gives the row back.
-///
-/// Bounded below the delivery queue's claim window, and that is the whole
-/// reason for the number: a transfer that outlived its claim would be running
-/// while another worker started a second one, and two resumable sessions
-/// against the same recording is exactly the duplicate the claim exists to
-/// prevent. Half an hour is more than any recording this pipeline produces
-/// needs.
-pub const TRANSFER_DEADLINE_SECONDS: i64 = 1800;
-
 /// Longer than the shared client's thirty seconds: a chunk is eight megabytes,
 /// and a link slow enough to need more than that is still a link worth
 /// finishing on.
@@ -81,6 +71,12 @@ const TOKEN_MARGIN_SECONDS: i64 = 60;
 
 const SCOPES: &str =
     "https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/devstorage.read_write";
+
+/// Pages one duplicate search reads before it gives up. Drive may answer with
+/// an empty page and a token for the next one, so a page without the file is
+/// not proof there is none; a search still unfinished here fails instead, and
+/// the attempt that asked is retried rather than taking it as an absence.
+const SEARCH_PAGES: usize = 10;
 
 /// The Drive property that says which recording a file is. It is the duplicate
 /// search key, so a transfer resumed after a restart finds its own file instead
@@ -260,30 +256,51 @@ impl GoogleDelivery {
         let query = format!(
             "appProperties has {{ key='{RECORDING_ID_PROPERTY}' and value='{recording_id}' }} and trashed = false"
         );
-        let response = self
-            .http
-            .get(format!("{}/drive/v3/files", self.google_api))
-            .bearer_auth(token)
-            .query(&[
+        let mut page_token = None;
+        let mut incomplete = false;
+        for _ in 0..SEARCH_PAGES {
+            let mut params = vec![
                 ("q", query.as_str()),
                 ("corpora", "drive"),
                 ("driveId", self.drive_id.as_str()),
                 ("includeItemsFromAllDrives", "true"),
                 ("supportsAllDrives", "true"),
-                ("fields", "files(id)"),
-            ])
-            .send()
-            .await
-            .map_err(|error| format!("the duplicate search failed: {error}"))?;
-        self.note_status(&response).await;
-        let body = read_json(response, "the duplicate search").await?;
-        Ok(body
-            .get("files")
-            .and_then(Value::as_array)
-            .and_then(|files| files.first())
-            .and_then(|file| file.get("id"))
-            .and_then(Value::as_str)
-            .map(str::to_string))
+                ("fields", "nextPageToken,incompleteSearch,files(id)"),
+            ];
+            if let Some(token) = page_token.as_deref() {
+                params.push(("pageToken", token));
+            }
+            let response = self
+                .http
+                .get(format!("{}/drive/v3/files", self.google_api))
+                .bearer_auth(token)
+                .query(&params)
+                .send()
+                .await
+                .map_err(|error| format!("the duplicate search failed: {error}"))?;
+            self.note_status(&response).await;
+            let body = read_json(response, "the duplicate search").await?;
+            let found = body
+                .get("files")
+                .and_then(Value::as_array)
+                .and_then(|files| files.first())
+                .and_then(|file| file.get("id"))
+                .and_then(Value::as_str);
+            if let Some(id) = found {
+                return Ok(Some(id.to_string()));
+            }
+            incomplete |= body.get("incompleteSearch").and_then(Value::as_bool) == Some(true);
+            match body.get("nextPageToken").and_then(Value::as_str) {
+                Some(next) => page_token = Some(next.to_string()),
+                None if incomplete => {
+                    return Err("the duplicate search returned incomplete results".to_string());
+                }
+                None => return Ok(None),
+            }
+        }
+        Err(format!(
+            "the duplicate search did not finish in {SEARCH_PAGES} pages"
+        ))
     }
 
     /// The staged object's size, which the resumable protocol needs up front.
@@ -373,12 +390,7 @@ impl GoogleDelivery {
         Ok(bytes.to_vec())
     }
 
-    /// Open a resumable session and return the URI the chunks go to.
-    ///
-    /// A session that is never finished creates no file, which is why an
-    /// attempt that dies mid-upload leaves nothing behind for the duplicate
-    /// search to find and nothing in the Drive for retention to chase.
-    async fn upload_session(
+    async fn post_file(
         &self,
         filename: &str,
         recording_id: &str,
@@ -387,7 +399,7 @@ impl GoogleDelivery {
         let response = self
             .http
             .post(format!(
-                "{}/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true",
+                "{}/drive/v3/files?supportsAllDrives=true&fields=id",
                 self.google_api
             ))
             .bearer_auth(token)
@@ -397,6 +409,33 @@ impl GoogleDelivery {
                 "mimeType": "video/mp4",
                 "appProperties": { RECORDING_ID_PROPERTY: recording_id },
             }))
+            .send()
+            .await
+            .map_err(|error| format!("the Drive file could not be created: {error}"))?;
+        self.note_status(&response).await;
+        read_json(response, "the Drive file creation")
+            .await?
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| "the created Drive file carried no id".to_string())
+    }
+
+    /// Open a resumable session and return the URI the chunks go to.
+    ///
+    /// Binds the session to **updating** a file retention can already delete.
+    async fn upload_session(&self, file: &str, total: u64, token: &str) -> Result<String, String> {
+        let response = self
+            .http
+            .patch(format!(
+                "{}/upload/drive/v3/files/{}?uploadType=resumable&supportsAllDrives=true&fields=id",
+                self.google_api,
+                percent_encode_component(file),
+            ))
+            .bearer_auth(token)
+            .header("X-Upload-Content-Type", "video/mp4")
+            .header("X-Upload-Content-Length", total)
+            .header(reqwest::header::CONTENT_LENGTH, "0")
             .send()
             .await
             .map_err(|error| format!("the upload session could not be opened: {error}"))?;
@@ -555,41 +594,41 @@ pub fn rfc3339(epoch_seconds: i64) -> String {
 }
 
 impl DeliveryProvider for GoogleDelivery {
-    fn transfer<'a>(
+    fn find_file<'a>(
         &'a self,
-        gcs_object: &'a str,
+        recording_id: &'a str,
+    ) -> BoxFuture<'a, Result<Option<String>, String>> {
+        Box::pin(async move {
+            let token = self.access_token().await?;
+            self.existing_file(recording_id, &token).await
+        })
+    }
+
+    fn create_file<'a>(
+        &'a self,
         filename: &'a str,
         recording_id: &'a str,
     ) -> BoxFuture<'a, Result<String, String>> {
         Box::pin(async move {
             let token = self.access_token().await?;
+            self.post_file(filename, recording_id, &token).await
+        })
+    }
 
-            // Before anything is uploaded. A restart mid-transfer must find its
-            // own file rather than make a second one, and the row's
-            // `drive_file_id` cannot answer for an upload that finished and
-            // then failed to be written down.
-            if let Some(existing) = self.existing_file(recording_id, &token).await? {
-                return Ok(existing);
-            }
-
-            // Each preceding provider call may have taken long enough to cross
-            // the expiry margin. Recheck before the next authenticated call
-            // instead of carrying one token through the whole transfer.
+    fn transfer<'a>(
+        &'a self,
+        gcs_object: &'a str,
+        drive_file_id: &'a str,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        let transfer = async move {
             let token = self.access_token().await?;
             let total = self.object_size(gcs_object, &token).await?;
             let token = self.access_token().await?;
-            let session = self.upload_session(filename, recording_id, &token).await?;
+            let session = self.upload_session(drive_file_id, total, &token).await?;
 
             let mut sent = 0u64;
             let mut budget = UPLOAD_RETRY_BUDGET;
-            let deadline = (self.now)() + TRANSFER_DEADLINE_SECONDS;
             while sent < total {
-                if (self.now)() >= deadline {
-                    // Given up rather than run on. The session dies with this
-                    // attempt and creates no file, so the queue's next attempt
-                    // starts clean instead of racing this one.
-                    return Err("the upload outran its deadline".to_string());
-                }
                 let end = (sent + UPLOAD_CHUNK_BYTES).min(total) - 1;
                 let token = self.access_token().await?;
                 let chunk = self.object_range(gcs_object, &token, sent, end).await?;
@@ -662,14 +701,20 @@ impl DeliveryProvider for GoogleDelivery {
                     // session: try the chunk again on the budget already spent.
                     SessionState::Unwell => {}
 
-                    // Gone. The duplicate search on the next attempt is what
-                    // finds out whether it finished first.
+                    // The next attempt can reopen a session on the same file.
                     SessionState::Gone => {
                         return Err("the upload session is no longer open".to_string());
                     }
                 }
             }
             Err("the upload finished without an answer".to_string())
+        };
+        Box::pin(async move {
+            let uploaded = transfer.await?;
+            if uploaded != drive_file_id {
+                return Err("the upload answer named a different Drive file".to_string());
+            }
+            Ok(())
         })
     }
 
@@ -684,8 +729,9 @@ impl DeliveryProvider for GoogleDelivery {
             let response = self
                 .http
                 .post(format!(
-                    "{}/drive/v3/files/{drive_file_id}/permissions?supportsAllDrives=true&sendNotificationEmail=false",
-                    self.google_api
+                    "{}/drive/v3/files/{}/permissions?supportsAllDrives=true&sendNotificationEmail=false",
+                    self.google_api,
+                    percent_encode_component(drive_file_id),
                 ))
                 .bearer_auth(&token)
                 .json(&json!({
@@ -716,8 +762,10 @@ impl DeliveryProvider for GoogleDelivery {
             let response = self
                 .http
                 .delete(format!(
-                    "{}/drive/v3/files/{drive_file_id}/permissions/{permission_id}?supportsAllDrives=true",
-                    self.google_api
+                    "{}/drive/v3/files/{}/permissions/{}?supportsAllDrives=true",
+                    self.google_api,
+                    percent_encode_component(drive_file_id),
+                    percent_encode_component(permission_id),
                 ))
                 .bearer_auth(&token)
                 .send()
@@ -734,8 +782,9 @@ impl DeliveryProvider for GoogleDelivery {
             let response = self
                 .http
                 .delete(format!(
-                    "{}/drive/v3/files/{drive_file_id}?supportsAllDrives=true",
-                    self.google_api
+                    "{}/drive/v3/files/{}?supportsAllDrives=true",
+                    self.google_api,
+                    percent_encode_component(drive_file_id),
                 ))
                 .bearer_auth(&token)
                 .send()

@@ -24,7 +24,31 @@ GIT_ENV = {
     "GIT_CONFIG_GLOBAL": "/dev/null",
     "GIT_CONFIG_SYSTEM": "/dev/null",
 }
-COMMIT = "git -c user.name=t -c user.email=t@t commit -q"
+IDENTITY = ("-c", "user.name=t", "-c", "user.email=t@t")
+COMMIT = " ".join(("git", *IDENTITY, "commit", "-q"))
+
+
+def git(cwd, *args):
+    """git's stripped output in `cwd`, run as COMMIT runs it, under GIT_ENV."""
+    return subprocess.run(
+        ["git", *IDENTITY, *args],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        env=GIT_ENV,
+        check=True,
+    ).stdout.strip()
+
+
+def commit_files(repo, files):
+    """Write `files` (path to text) under `repo`, commit them all, and
+    return the new commit's full hash."""
+    for path, text in files.items():
+        Path(repo, path).parent.mkdir(parents=True, exist_ok=True)
+        Path(repo, path).write_text(text)
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "commit")
+    return git(repo, "rev-parse", "HEAD")
 
 
 def sh(script, cwd):

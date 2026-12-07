@@ -45,6 +45,9 @@ const API_SECRET = "fixture-secret-not-a-real-livekit-credential";
 // the real one.
 const ISSUED_AT = 1_770_000_000;
 const WEBHOOK_TTL_SECONDS = 300;
+// The minute of clock skew the verifier forgives on `exp` and `nbf`, as
+// upstream's `tokenLeeway` does. An expired case has to lie beyond it.
+const CLOCK_SKEW_LEEWAY_SECONDS = 60;
 
 const ROOM_NAME = "interview-3f9a2c17";
 const EGRESS_ID = "EG_fixtureEgress01";
@@ -122,9 +125,10 @@ const wire = (value) => JSON.stringify(value);
 
 const ENDED_BODY = wire(endedEvent("EV_fixtureEvent01", "1770000123"));
 
-// Same event id, later delivery. LiveKit retries a webhook it did not get a
-// 2xx for, and the retry is a fresh, validly signed message: dedup has to key
-// on `id`, never on the signature or the body bytes.
+// Same event id, later delivery under a new `createdAt` and signature. An
+// HTTP retry resends the first request byte for byte, but an event delivered
+// again with a fresh body must be caught too: dedup has to key on `id`, never
+// on the signature or the body bytes.
 const DUPLICATE_BODY = wire(endedEvent("EV_fixtureEvent01", "1770000188"));
 
 // A different room's event, so the wrong-secret case below signs something
@@ -186,7 +190,7 @@ const cases = [
     name: "expired",
     body: "webhook-egress-ended.json",
     authorization: webhookAuthorization(API_SECRET, ENDED_BODY, {
-      issuedAt: ISSUED_AT - WEBHOOK_TTL_SECONDS - 1,
+      issuedAt: ISSUED_AT - WEBHOOK_TTL_SECONDS - CLOCK_SKEW_LEEWAY_SECONDS - 1,
     }),
     verdict: "expired",
   },

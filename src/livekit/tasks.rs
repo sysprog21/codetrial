@@ -246,11 +246,12 @@ async fn retire_socket(
 /// learner spoke again.
 async fn brief_replacement(
     gemini: &mut GeminiLiveSession,
-    session: &TaskSession,
+    session: &mut TaskSession,
     last_reply: &str,
     unanswered: &str,
     pending: &mut VecDeque<String>,
 ) -> Result<(), Error> {
+    session.reply_retired(unanswered);
     let briefing = format!(
         "Authoritative task state: {}. Existing checks and hint support: {}. Issued support request IDs: {}. Already delivered conceptual hints: {}. Do not reset the deadline or repeat supplied hints.\n{}\n{}",
         session.snapshot_now(),
@@ -810,6 +811,7 @@ impl TaskRoom<'_> {
                 }
             }
         }
+        self.session.reply_completed();
         if let Some(text) = heard {
             let line = transcript_line("jim", None, &text, crate::current_epoch_seconds());
             publish(&self.room, TOPIC_TASK_TRANSCRIPT, &line).await;
@@ -1005,7 +1007,7 @@ impl TaskRoom<'_> {
         };
         if brief_replacement(
             &mut self.gemini,
-            &self.session,
+            &mut self.session,
             &heard,
             &self.transcript,
             &mut self.pending_context,

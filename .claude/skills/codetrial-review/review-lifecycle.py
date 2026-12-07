@@ -2,6 +2,7 @@
 """Explicit, private begin/finish/retry lifecycle for local skill reports."""
 
 import argparse
+import base64
 import contextlib
 import fcntl
 import functools
@@ -24,12 +25,23 @@ MAX_JSON = 1024 * 1024
 LOCK_WAIT = 5.0
 
 
-@functools.lru_cache(maxsize=1)
-def memory_api():
-    spec = importlib.util.spec_from_file_location("lifecycle_memory", MEMORY)
+# review-experience.py and compare-inputs.py load this file by path and
+# reach their other siblings through this loader. findings-check.py and
+# workbench.py keep their own copy: they never read this module, and tests
+# load each script by path, so a loader shared through an import would still
+# need one of its own to load the module it lives in.
+@functools.lru_cache(maxsize=None)
+def load_sibling(name):
+    """A module that sits beside this file, loaded by path and kept."""
+    path = Path(__file__).with_name(f"{name}.py")
+    spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def memory_api():
+    return load_sibling("memory")
 
 
 def load(path, maximum=MAX_JSON, with_hash=False):
@@ -127,6 +139,140 @@ def identity(bundle):
     }, manifest
 
 
+KIT_PREFIX = ".claude/skills/codetrial-review/"
+# What changes a review's result: the instructions, and the scripts that plan
+# the lenses, route the rules, validate the findings and verify regressions,
+# including the diff parser used by routing and validation.
+KIT_NAMES = {
+    "SKILL.md",
+    "comments.md",
+    "lenses.md",
+    "verification.md",
+    "diffmodel.py",
+    "findings-check.py",
+    "review-plan.py",
+    "route-rules.py",
+    "test-without-fix.py",
+}
+
+
+def kit_file(name):
+    return name in KIT_NAMES or (name.startswith("rules/") and name.count("/") == 1)
+
+
+def read_base_kit(ref, checkout_root, repo):
+    tree = subprocess.run(
+        ["git", "ls-tree", "--full-tree", "-rz", ref, "--", KIT_PREFIX],
+        cwd=checkout_root,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    if tree.returncode == 0:
+        files = {}
+        for entry in tree.stdout.split(b"\0"):
+            if entry:
+                metadata, raw_path = entry.split(b"\t", 1)
+                name = os.fsdecode(raw_path)[len(KIT_PREFIX) :]
+                if kit_file(name):
+                    try:
+                        files[name] = subprocess.check_output(
+                            ["git", "cat-file", "blob", metadata.split()[2]],
+                            cwd=checkout_root,
+                        )
+                    except (OSError, subprocess.SubprocessError):
+                        break
+        else:
+            return files
+    if not repo or not SHA.fullmatch(ref):
+        return None
+
+    # A PR bundle can run outside a clone. Look up the immutable subtree
+    # and blobs by SHA, just as ls-tree and cat-file do locally.
+    def read(kind, oid):
+        return json.loads(
+            subprocess.check_output(
+                ["gh", "api", "repos/{}/git/{}/{}".format(repo, kind, oid)],
+                stderr=subprocess.DEVNULL,
+            )
+        )
+
+    def children(oid):
+        node = read("trees", oid)
+        if node.get("truncated"):
+            raise ValueError("incomplete kit tree")
+        return {entry["path"]: entry for entry in node["tree"]}
+
+    try:
+        oid = ref
+        for part in KIT_PREFIX.rstrip("/").split("/"):
+            entry = children(oid).get(part)
+            if not entry or entry["type"] != "tree":
+                return {}
+            oid = entry["sha"]
+        entries = children(oid)
+        rules = entries.get("rules")
+        if rules and rules["type"] == "tree":
+            entries.update(
+                ("rules/" + name, entry)
+                for name, entry in children(rules["sha"]).items()
+            )
+        return {
+            name: base64.b64decode(read("blobs", entry["sha"])["content"])
+            for name, entry in entries.items()
+            if kit_file(name) and entry["type"] == "blob"
+        }
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        print(
+            "review lifecycle: base kit unavailable for fingerprinting", file=sys.stderr
+        )
+        return None
+
+
+# The provenance fields kit_provenance returns, in its order. finish copies
+# them from the manifest, review-experience.py fills them in on show, and
+# review-bundle.sh writes the same names when this script cannot run.
+KIT_FIELDS = (
+    "kit_base_ref",
+    "kit_base_fingerprint",
+    "kit_worktree_fingerprint",
+    "kit_dirty",
+)
+
+
+def kit_provenance(ref, checkout_root=None, repo=None):
+    checkout = (
+        Path(checkout_root) / KIT_PREFIX
+        if checkout_root
+        else Path(__file__).resolve().parent
+    )
+    paths = {name for name in KIT_NAMES if (checkout / name).is_file()}
+    paths.update("rules/" + p.name for p in checkout.glob("rules/*") if p.is_file())
+    originals = read_base_kit(ref, checkout_root, repo)
+    blobs = originals or {}
+    base = hashlib.sha256()
+    worktree = hashlib.sha256()
+    # Each digest covers only its own tree, so an untracked file never moves the base.
+    work = {name: (checkout / name).read_bytes() for name in paths}
+    for digest, tree in ((base, blobs), (worktree, work)):
+        for name in sorted(tree, key=os.fsencode):
+            data = tree[name]
+            digest.update(
+                os.fsencode(KIT_PREFIX + name)
+                + b"\0"
+                + str(len(data)).encode()
+                + b"\0"
+                + data
+            )
+    available = originals is not None
+    values = (
+        ref,
+        base.hexdigest()[:16] if available else "unknown",
+        worktree.hexdigest()[:16],
+        base.digest() != worktree.digest() if available else "unknown",
+    )
+    return dict(zip(KIT_FIELDS, values))
+
+
 def begin(bundle):
     bundle = Path(bundle).resolve(strict=True)
     # Do not chmod a user's existing bundle directory; only our files are private.
@@ -184,7 +330,7 @@ def finish(args, api):
                 "missing experience start; run begin before reviewing the bundle"
             )
         start = load(start_path)
-        current, _ = identity(bundle)
+        current, manifest = identity(bundle)
         if moved(start, current):
             raise ValueError(
                 "bundle changed since begin; original start retained; prepare and review a new run"
@@ -196,6 +342,15 @@ def finish(args, api):
     report = api.experience_module().clean(report, api)
     if not isinstance(report, dict) or report.get("head") != start["head"]:
         raise ValueError("report head differs from started bundle")
+    if manifest.get("pr") is not None:
+        report["pr"] = manifest["pr"]
+    else:
+        report.pop("pr", None)
+    for key in (*KIT_FIELDS, "discussion_read_at"):
+        if key in manifest:
+            report[key] = api.experience_module().clean(manifest[key], api)
+        else:
+            report.pop(key, None)
     # Reject an invalid report before it becomes a pending run that blocks correction.
     api.experience_module().normalize(
         report,
@@ -402,6 +557,10 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--retry", metavar="PENDING_DIRECTORY")
     sub = parser.add_subparsers(dest="action")
+    kit = sub.add_parser("kit")
+    kit.add_argument("ref")
+    kit.add_argument("--repo")
+    kit.add_argument("--checkout", metavar="WORKTREE")
     start = sub.add_parser("begin")
     start.add_argument("--bundle", required=True)
     end = sub.add_parser("finish")
@@ -415,6 +574,9 @@ def main(argv=None):
         parser.error("choose begin, finish, or --retry PENDING_DIRECTORY")
     api = memory_api()
     try:
+        if args.action == "kit":
+            print(json.dumps(kit_provenance(args.ref, args.checkout, args.repo)))
+            return 0
         if args.retry:
             return retry(args.retry, api)
         if args.action == "begin":

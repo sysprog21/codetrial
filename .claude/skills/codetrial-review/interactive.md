@@ -79,10 +79,13 @@ short_head=$(jq -r '.head[:7]' "$bundle/manifest.json")
 .claude/skills/codetrial-review/review-ledger.py "$ledger" "$bundle/head" --write --head "$short_head"
 ```
 
-Without `--write` it only reports. A dirty-tree ledger has no commit that holds
-its lines: run it against the checkout and leave `--head` out. The script's
-header defines the states and what `--write` touches; what it cannot do
-is yours:
+Without `--write` it only reports; `--json` prints the report as a JSON
+array of objects (`path`, `state`, `from`, `to`, and `line` for an unparsed
+one): one per Pending list item outside a code fence, and for a fence never
+closed one more for the fence and one per Pending list item after it. A
+dirty-tree ledger has no commit that holds its lines: run it against the
+checkout and leave `--head` out. The script's header defines the states and
+what `--write` touches; what it cannot do is yours:
 
 - **moved**: a quote found on several lines goes to the nearest, the lower
   number on a tie. Check a duplicate against `git diff -U0 <at> <head> -- <path>`
@@ -94,10 +97,10 @@ is yours:
   that is never closed, which is reported too). It was not placed. Rewrite it in the bullet form
   above, or move it to Notes if it is prose.
 - **stale**: read the head around where the line was. If the defect went with
-  the code, move it to Completed as "gone at <head>" with the commit that removed
-  it; if the code only changed shape, write a new finding and quote the new
-  line. Never close one without reading, since "the line is gone" also
-  describes a file that was moved.
+  the code, put "gone at <head>, fixed in <sha>" and the verifying command
+  in backticks on the Completed line. If the code only changed shape, write
+  a new finding and quote the new line. Read the code before closing it: a
+  file move can also remove the old line.
 
 Say in the report how many findings were exact, moved, stale, unchecked and
 unparsed.
@@ -105,10 +108,49 @@ A finding the author declined with a reason is read again at the head with that
 reason in hand. If the code or a maintainer's ruling shows the reason holds, it
 moves to Completed as accepted with that evidence; otherwise it is raised once
 more with the new evidence and then stays an open Question for the maintainer.
+A ruling is recorded by its link. Code evidence takes the word `accepted`, then
+a head `path:line` that exists outside backticks and the command that shows it
+in backticks, on one line:
+
+```text
+- [P2] scripts/test.sh on line 3: declined by author; accepted - the guard at scripts/test.sh:3 rejects the input (`sed -n 3p scripts/test.sh`)
+```
 
 Placement establishes only where the quote is: verify every finding at the current head
 under [step 4](SKILL.md#4-verify), guards and callers included, even when it
 is exact, and keep an unproven one as a Question.
+
+After placement, append `# Audit <short head>`. Write one line for each
+Pending bullet, including those whose anchor still matches. Use its first
+line number (omit the line for a whole-file finding):
+
+```text
+- src/web/token.rs on line 42: still-present - caller reaches the unchecked branch
+```
+
+Choose `still-present`, `fixed`, `disproven` or `question`. Cite the head
+line that disproves a finding or the evidence needed to settle a question.
+An author's reply alone cannot establish the disposition. Record a maintainer
+ruling alongside the technical result, for example
+`still-present, accepted by <link> - <evidence>`. Code beats authority:
+if following earlier advice introduces a defect, report it.
+
+Run `review-ledger.py LEDGER ROOT --check` against the checkout at the
+audited head before moving entries. This checks that the full Pending list has
+one entry per finding. Keep each Completed entry on one line, including `fixed in <sha>`
+and the command in backticks. An accepted entry gives its head `path:line`
+and command instead, as shown above. A ruling can
+instead link the GitHub review or issue comment. Move questions to Questions
+and retain the audit as the record of the earlier Pending list. Move a bullet
+whole and set its `(at ...)` to the audit head, adding one if it has none,
+even when it is stale. The check counts a moved entry toward the newest audit
+when its stamp matches that audit's head. It also accepts older whole-file
+entries without a stamp. Run the same
+check again after the moves; it refuses an audit entry whose finding was
+deleted rather than moved. Both checks validate every Completed entry.
+For an older entry or a rebased fix, verify the fix at an available commit
+and record its SHA and command. If the evidence is unavailable, preserve
+the old reference in Questions until the fix can be verified.
 
 ## Presets
 

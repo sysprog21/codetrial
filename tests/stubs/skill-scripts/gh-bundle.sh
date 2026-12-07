@@ -23,6 +23,8 @@ case "$*" in
     "api repos/sysprog21/codetrial/contents/"*"?ref=h1 "*) echo "at head" ;;
     # gh applies --jq itself, so the fake prints the rows.
     "api user --jq .login") echo "${FAKE_VIEWER:-someone}" ;;
+    # How often the PR's base was force-pushed or changed.
+    "api graphql -F n=5 "*) echo "${FAKE_BASE_MOVES:-0}" ;;
     "api graphql --paginate "*)
         printf 'false\tfalse\tweb/a.js\t11\tmaint\tHandle the empty list.\tPRRT_1\thttps://x/discussion_r1\n'
         printf 'true\ttrue\tweb/a.js\t3\tmaint\tFixed.\tPRRT_2\thttps://x/discussion_r2\n'

@@ -37,9 +37,12 @@ It reads tokens and the index, not types, so it stops short in a few places:
 
 - A closure or async block with no parameters whose body only calls another
   function can look like a forwarder.
-- A `#[cfg(test)]` or `#[test]` function written directly in a production
-  module is not seen as test code; a test module is. A module named `test`,
-  `tests`, `*_tests` or `test_*` counts as test code whatever it holds.
+- Test code inside a production module, a `#[test]` function or what a `cfg`
+  that holds only with `test` is written on (an item, a statement, a block, an
+  expression or a match arm), is told apart by reading tokens, so an unusual
+  expression can end such a region early or late. An inner test-only cfg
+  guards its entire body, including descendants of a module. A module named
+  `test`, `tests`, `*_tests` or `test_*` counts as test code whatever it holds.
 - A run limited to one crate or module keeps a tangle when its member types
   are homed there, not when only the code that ties them is written there.
 
@@ -76,17 +79,18 @@ picture under it showing the offending edges.
 
 The index is cached under `target/check-structure/`, one directory per
 workspace and configuration, and rebuilt only when a source file of a package
-cargo resolves from a path (the members, path dependencies, `[patch]` targets), the
-lock file, the rust-analyzer version or its settings change. A directory with a
-manifest of its own that is none of those (`desktop/`, a checkout under
-`externals/`, this tool) is not read, so editing it does not reindex. A cold run on CodeTrial takes
-about a quarter of an hour (the dependencies' build scripts dominate), a warm
-one about five minutes. While it indexes, a terminal shows a spinner with the
-elapsed time; a pipe or CI log gets one plain line a minute instead.
-`rust-analyzer` and `rust-src` are rustup components that
-`rust-toolchain.toml` does not list: `rustup component add rust-analyzer
-rust-src`. Without `rust-src` rust-analyzer leaves out of the index every name
-it cannot type, so the tool refuses to run.
+cargo resolves from a path (the members, path dependencies, `[patch]` targets),
+the lock file, rust-analyzer executable or its settings change. The analyzer
+launches from the workspace root and uses that directory's rustup selection. A
+directory with a manifest of its own that is none of those (`desktop/`, a
+checkout under `externals/`, this tool) is not read, so editing it does not
+reindex. A cold run on CodeTrial takes about a quarter of an hour (the
+dependencies' build scripts dominate), a warm one about five minutes. While it
+indexes, a terminal shows a spinner with the elapsed time; a pipe or CI log
+gets one plain line a minute instead. `rust-analyzer` and `rust-src` are rustup
+components that `rust-toolchain.toml` does not list: `rustup component add
+rust-analyzer rust-src`. Without `rust-src` rust-analyzer leaves out of the
+index every name it cannot type, so the tool refuses to run.
 
 ## Usage
 
@@ -100,7 +104,7 @@ cargo run --release --manifest-path tools/check-structure/Cargo.toml \
 ```
 
 ```text
-check-structure [crate_or_mod] [--allow <path> [--ratchet]] [--update-allow <path>] [--keys]
+check-structure [crate_or_mod] [--allow <path> [--ratchet]] [--update-allow <path>] [--keys] [--format text|json]
                 [--timings] [--all-ties]
                 [--target <triple>] [-F, --features <features>]
                 [--all-features] [--no-default-features]
@@ -112,6 +116,9 @@ check-structure [crate_or_mod] [--allow <path> [--ratchet]] [--update-allow <pat
 | `--allow <path>` | Suppress the listed findings. A finding not listed still fails. |
 | `--ratchet` | With `--allow`, also fail while the list holds an entry that is fixed, or a circle that has since shrunk and is listed under another key, so the debt only shrinks. Judges the whole list, so it cannot be given a `crate_or_mod`. |
 | `--update-allow <path>` | Drop the entries of `<path>` that are fixed, keeping each remaining entry's reason (a circle that shrank keeps the reason of the entry it shrank from), and exit 0. A finding not on the list is refused, naming it, and nothing is written: only a person can say why a finding is allowed. Cannot be combined with `--allow` or a `crate_or_mod`, which would drop every entry outside it. |
+| `--format text\|json` | Default `text`. JSON reports the configuration, findings sorted by lint and key with every tie, the count of findings suppressed by the allowlist, and stale `<lint> <key>` entries under `--ratchet`. Use text with `--keys` or `--update-allow`. |
+| `--refs <file>:<first>-<last>[,...]` | Show the innermost items touched by the inclusive, one-based line ranges in a workspace-relative file, with `.` and `..` components resolved; a file the index does not hold exits 2. Each item lists up to 20 distinct references in either direction, sorted by file and line, with the total. Inbound entries name the enclosing non-test user and outbound entries name the target at the use site. A definition without an indexed span is marked at its declaration. Accepts `--format json`. |
+| `--no-index` | With `--refs`, read a fresh cached index. A missing or stale index exits 3. |
 | `--keys` | Print `<lint> <key>` for each finding, the form an entry starts with, and exit 0. For a baseline before a refactor, or to write a new entry by hand. |
 | `--timings` | Print on stderr how long the index, the model and the lints took. |
 | `--all-ties` | List every tie of a module cycle or tangle. Without it, the report shows the seven dearest and counts the rest. |
@@ -121,8 +128,8 @@ Run from inside another workspace, such as this tool's own directory, every list
 
 Exit status: 0 clean, 1 findings (or a stale entry under `--ratchet`), 2 the
 tool could not run (no workspace, no `rust-analyzer` or `rust-src`, a malformed
-index).
-When `GITHUB_ACTIONS=true`, each finding is also written as an
+index), and 3 when `--no-index` needs a warm index.
+In text mode with `GITHUB_ACTIONS=true`, each finding is also written as an
 `::error file=..,line=..` workflow annotation.
 
 ## The debt list

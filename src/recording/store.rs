@@ -25,6 +25,53 @@ pub(super) const SELECT_RECORDING: &str = "
         FROM recordings
 ";
 
+/// How long a delivery queue claim is honored before another worker may take
+/// the row.
+///
+/// A worker that died with the process holds its claim forever otherwise, and
+/// the recording sits in `transferring` until the sweeper abandons it.
+///
+/// An hour, which is longer than any upload this pipeline produces: a
+/// forty-five minute interview at the configured bitrate is a few hundred
+/// megabytes, and even a slow link finishes inside it. The number matters
+/// because a claim that expires under a running upload is exactly how two
+/// workers end up uploading at once, and the resumable session the first one
+/// holds is invisible to the second.
+pub const DELIVERY_CLAIM_SECONDS: i64 = 3600;
+
+/// The states retention deletes a recording from, as an SQL list: the pass
+/// that picks the rows and the claim that takes one agree on it.
+pub(super) const DELETABLE_STATES: &str = "('ready', 'failed', 'cleanup_failed')";
+
+pub(super) const CONSENT_PRESENT: &str = "
+    EXISTS (
+        SELECT 1 FROM interviews
+        WHERE id = recordings.interview_id AND consent_withdrawn_at IS NULL
+    )
+";
+
+/// A Drive create the row sent and never recorded the answer to, recent
+/// enough that Drive may still finish the file, on a row that names no file,
+/// as an SQL condition on `recordings`. A retry's search before creating and
+/// a deletion's search for an unnamed file would both miss that file, so the
+/// claim that picks a retry and the claim that takes a deletion read this one
+/// fact, and neither needs a queue row to still be there. A row that names a
+/// file searches for none: a retry uploads to it and a deletion deletes it.
+///
+/// A statement that uses it binds `:claim_floor` to its clock's now less
+/// [`DELIVERY_CLAIM_SECONDS`]: the claim window, counted from the request
+/// rather than from a claim. Drive documents no time by which it finishes a
+/// create the client stopped waiting for, which happens after the client's
+/// own timeout of a few minutes; an hour is many times that, and is the
+/// longest a withdrawal already waited for a claim. Counting it from the send
+/// keeps that promise on the path where the queue row is gone, and spends it
+/// only where a create was sent.
+pub(super) const CREATE_UNSETTLED: &str = "
+    (recordings.drive_file_id IS NULL
+        AND recordings.drive_create_sent_at IS NOT NULL
+        AND recordings.drive_create_sent_at > :claim_floor)
+";
+
 pub(super) fn row_to_recording(row: &rusqlite::Row<'_>) -> rusqlite::Result<Recording> {
     let state: String = row.get(5)?;
     Ok(Recording {
@@ -420,10 +467,10 @@ pub fn stale_active(
 
 /// Whether this webhook still needs dealing with.
 ///
-/// `false` means it has already been applied. LiveKit retries anything it did
-/// not get a 2xx for, and a retry is a fresh, validly signed message with a new
-/// `createdAt` and the same `id`, so the id is the only thing that can tell
-/// them apart.
+/// `false` means it has already been applied. LiveKit resends an event it got a
+/// 429, a 5xx other than 501 or a connection error for, and the same event can
+/// also arrive again under a new `createdAt`, so the `id` is the only thing
+/// that can tell a redelivery from a new event.
 ///
 /// An event that was claimed and never applied comes back `true`. Deleting the
 /// claim on failure was the first answer and it had a hole: if the delete
@@ -480,18 +527,58 @@ pub fn prune_webhook_events(accounts: &Accounts, before: i64) -> rusqlite::Resul
     })
 }
 
+/// What a delivery resumes from: the Drive handles an earlier attempt wrote
+/// down.
+pub(super) struct DeliveryHandles {
+    pub(super) drive_file_id: Option<String>,
+    pub(super) drive_permission_id: Option<String>,
+    /// The file is reserved and still waits for its bytes.
+    pub(super) upload_pending: bool,
+}
+
+/// The handles a delivery resumes from, or `None` once the row stopped being a
+/// transferring recording with consent: a lost race, not a database failure.
 pub(super) fn delivery_handles(
     accounts: &Accounts,
     recording_id: &str,
-) -> rusqlite::Result<(Option<String>, Option<String>, Option<String>)> {
+) -> rusqlite::Result<Option<DeliveryHandles>> {
     accounts.with(|connection| {
-        connection.query_row(
-            "SELECT drive_file_id, drive_permission_id, gcs_object FROM recordings WHERE id = ?1",
-            [recording_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
+        connection
+            .query_row(
+                &format!(
+                    "SELECT drive_file_id, drive_permission_id, drive_upload_pending
+                 FROM recordings WHERE id = ?1 AND state = 'transferring' AND {CONSENT_PRESENT}"
+                ),
+                [recording_id],
+                |row| {
+                    Ok(DeliveryHandles {
+                        drive_file_id: row.get(0)?,
+                        drive_permission_id: row.get(1)?,
+                        upload_pending: row.get(2)?,
+                    })
+                },
+            )
+            .optional()
     })
 }
+
+/// The literal behind [`FORGET_DRIVE_FILE`].
+macro_rules! forget_drive_file {
+    () => {
+        "drive_file_id = NULL, drive_upload_pending = 0, drive_create_sent_at = NULL"
+    };
+}
+
+/// A row giving up the Drive file it names, as an SQL `SET` list. The id goes,
+/// and with it everything that only means something while a file is named or
+/// about to be, so the tombstone, the deletion step and a lost delivery cannot
+/// each forget a different part of it. A create still being waited on ends
+/// here too: the file it may have made is the one being given up.
+///
+/// Spelled by a macro so that [`Handle::clear_statement`] can splice the same
+/// literal into a whole statement with `concat!` and stay a `&'static str`
+/// rather than format a `String` on every call.
+pub(super) const FORGET_DRIVE_FILE: &str = forget_drive_file!();
 
 /// Which of the three handles a row can hold, and the one statement that
 /// clears it.
@@ -510,15 +597,21 @@ pub(super) enum Handle {
 }
 
 impl Handle {
-    /// Every column name in this file is a literal that reaches SQL only from
-    /// here, which is what keeps the statement a constant rather than something
+    /// Every column this clears is a literal here or in [`FORGET_DRIVE_FILE`],
+    /// which is what keeps the statement built from constants rather than
     /// assembled around a value.
     fn clear_statement(self) -> &'static str {
         match self {
             Self::DrivePermission => {
                 "UPDATE recordings SET drive_permission_id = NULL WHERE id = ?1"
             }
-            Self::DriveFile => "UPDATE recordings SET drive_file_id = NULL WHERE id = ?1",
+            Self::DriveFile => {
+                concat!(
+                    "UPDATE recordings SET ",
+                    forget_drive_file!(),
+                    " WHERE id = ?1"
+                )
+            }
             Self::GcsObject => "UPDATE recordings SET gcs_object = NULL WHERE id = ?1",
         }
     }

@@ -341,6 +341,11 @@ LiveKit signs the request body, not the request line. The full rule, taken from
 3. The signature is HMAC-SHA256 over `base64url(header).base64url(claims)` with
    the project API secret, base64url without padding.
 4. `exp` is five minutes after issue. A token with no `exp` is refused.
+   `nbf` is LiveKit's own clock at issue. Both bounds allow 60 seconds of
+   clock skew, matching upstream's `tokenLeeway` in `auth/verifier.go`: a
+   token is accepted until a minute past `exp` and from a minute before `nbf`.
+   Without it, a server whose clock trails LiveKit's refuses the webhook, and
+   that refusal is never resent (see below).
 5. `sha256` is `base64(SHA-256(body))` in standard base64, with padding. A
    URL-safe decoder rejects most real digests.
 6. `Content-Type` is `application/webhook+json`, which upstream chose so that a
@@ -360,11 +365,20 @@ key would be a value an operator believed was checked while nothing checked it.
 
 ### Delivery is at-least-once
 
-LiveKit retries any webhook it did not get a 2xx for. A retry is a *fresh,
-validly signed message*: new `createdAt`, new signature, same `id`. Dedup keys
-on the event `id`. Not on the signature, not on a hash of the body, and not on
-`egressId`, which repeats across `egress_started`, `egress_updated` and
-`egress_ended` for the same recording.
+LiveKit's sender is `go-retryablehttp` with its default retry policy, so it
+retries only a `429`, a `5xx` other than `501`, and a connection error. Any
+other refusal, the `401` above included, is not resent: the event is lost. A
+retry resends the original request: the same body and the same `Authorization`
+header, so `createdAt` and the signature are unchanged (`send` in
+`livekit/protocol`'s `webhook/url_notifier.go` signs once and hands the request
+to the client). The token it carries was issued at the first attempt, and the
+default budget of four retries, each wait capped at 30 seconds and each attempt
+at 10, ends inside its five-minute `exp`, which the 60-second leeway above only
+widens. Dedup keys on the event `id`. Not on the signature, not on a hash of
+the body, and not on `egressId`, which repeats across `egress_started`,
+`egress_updated` and `egress_ended` for the same recording. A hash would catch
+an identical resend, and it would miss an event delivered again under a new
+`createdAt`, which the duplicate fixture models.
 
 Events this pipeline reacts to: `egress_started`, `egress_updated`,
 `egress_ended`, `room_finished`. Everything else is acknowledged and dropped.
@@ -557,16 +571,22 @@ row, and a delivery that ended anywhere except success used to leave that column
 empty: the bytes stayed in the bucket with nothing naming them. A delivery that
 cannot write it down makes no remote call at all.
 
-A retry reuses the `drive_file_id` the last attempt recorded rather than
-uploading again. It cannot make the same promise about a permission: a crash
-between Drive accepting the share and the write that records it leaves one
-nothing names. Deleting the file removes its permissions, so retention still
-reaches it, and the delivery queue's claim is what closes the window.
+Drive creates the file's metadata first. The delivery writes its ID as
+`drive_file_id` and sets `drive_upload_pending` before sending any bytes.
+A retry uses that file ID and sends bytes only while the upload is pending.
+Uploaded files recorded by older versions need no update. After Drive
+confirms the upload, the delivery clears the flag before starting the
+share. A crash between Drive accepting the share and the write that
+records it can leave a permission without a handle. Deleting the file
+removes its permissions, so retention still reaches it.
 
-Each Drive handle is written on its own and only while the row is still
-`transferring`. A withdrawal that wins the race leaves a file this delivery
-created and nothing naming it, so that file is deleted rather than left in the
-Shared Drive.
+Each Drive handle is written while the row is still `transferring` with
+active consent. If a withdrawal prevents the file ID from being stored, the
+worker deletes the metadata without sending media. If the ID was stored,
+retention can delete the destination even during a final chunk write. That
+rests on an assumption about Drive this repository does not test: a
+resumable session opened to update an existing file fails once the file is
+deleted, rather than creating it again.
 
 `revoke_and_delete` is one call covering three remote operations and records no
 progress between them, so a revoke that succeeded and a delete that failed
@@ -607,7 +627,8 @@ value is bounded.
 Nothing here writes a candidate's name, address, or room. A deletion record that
 named an address would outlive the deletion it recorded, so `recording_deleted`
 carries an id and who asked. The one field this cannot promise about is `error`,
-which is a provider's own message on a failure line: it is bounded and it is not
+which is a provider's own message on a failure line, or the database's after
+what a delivery step could not read or write: it is bounded and it is not
 parsed, and these lines belong wherever the provider's own logs belong.
 
 | Event | Fields beyond `recording_id` |
@@ -617,6 +638,7 @@ parsed, and these lines belong wherever the provider's own logs belong.
 | `recording_delivery_lost` | `step` |
 | `recording_ready` | |
 | `recording_deleted` | `by` |
+| `recording_deletion_deferred` | `by`, `reason` (`drive_create_unsettled`) |
 | `recording_cleanup_failed` | `step`, `error`, `reason`, `action`, and `media` when the bytes were already gone |
 | `recording_killed` | `reason`, `recovery` |
 | `recording_abandoned` | `state`, `reason`, `recovery`, `age_seconds` |
@@ -769,7 +791,7 @@ secret is one this server has. So the template authorizes with the token:
     Authorization: <the join token, bare, no Bearer prefix>
 
 The token is verified rather than parsed: signature against the project's
-secret, `exp` and `nbf`, `roomJoin` true, and the room it names. The key that
+secret, `exp` and `nbf` (with the webhook's minute of leeway), `roomJoin` true, and the room it names. The key that
 signed it has to belong to the project that owns that room, the same rule the
 webhook route applies. The room then names the recording, which names the
 interview, which is whose replay is returned.
@@ -1009,6 +1031,23 @@ transaction across two modules, and it is the sweep that already exists to find
 work nothing is moving.
 
 Three attempts, at zero, one minute and five. The first is the delivery itself.
+An attempt may send a Drive create request whose answer it never reads, and
+Drive can finish that file afterwards. So the attempt writes
+`drive_create_sent_at` on the recording as the last step before the request
+goes out, after its duplicate search found nothing, in the same write that
+checks the row is still `transferring` with consent and names no file, and
+clears it when it records the file ID. A token or search that fails sends no
+create and writes no time, so its retry waits only the backoff. It records the ID only
+while the row still carries the time it wrote: a worker whose claim lapsed
+under a clock step, answered after its replacement sent a create of its own,
+deletes the file it was answered with rather than end the wait on the
+replacement's create. While that time is less
+than `DELIVERY_CLAIM_SECONDS` old the claim does not hand the delivery out
+again, because the retry's own search before creating would race the file, and
+a deletion does not search for it either (below). One rule on every path: the
+wait is the recording's, not the queue row's, so it holds after the last
+attempt has dropped the row, and a failed attempt releases its claim like any
+other.
 After the third the recording is `failed` with `drive_failed`, in that order and
 then the queue row is deleted: the other order leaves a window where the
 recording is still `transferring` with an empty queue, which is exactly what the
@@ -1034,6 +1073,15 @@ one, guarded in the statement rather than in the transition table: "failed for
 this one reason" is not a state the table has, and giving it one would make every
 other failure re-openable too. The bytes never left the staging bucket, which is
 why this is a delivery to retry rather than an interview to record again.
+The sweeper and the worker run side by side, so a deletion claims its row
+before it deletes anything, by writing `expires_at` on a row in `ready`,
+`failed` or `cleanup_failed`, and the reopen refuses a row with an
+`expires_at`. Whichever write lands first wins: a deletion that finds the row
+reopened leaves its file to the retry, and a retry that finds it claimed leaves
+it to the deletion. The reopen also refuses a row whose interview has withdrawn
+consent, in the same statement: withdrawal makes the row due for deletion at
+once, and a retry would share a recording the candidate has taken consent back
+from.
 
 Enqueueing happens where a recording reaches `transferring`, and only when that
 transition moved the row. A webhook LiveKit sent twice must not become two
@@ -1046,10 +1094,10 @@ All calls carry `supportsAllDrives=true`. Without it the API pretends a Shared
 Drive file does not exist, which surfaces as a 404 on a file that was just
 created.
 
-Resumable upload, session initiation:
+Metadata creation uses a filename derived only from the recording ID.
 
 ```text
-POST https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true
+POST https://www.googleapis.com/drive/v3/files?supportsAllDrives=true&fields=id
 {
   "name": "<filename>",
   "parents": ["<shared drive id>"],
@@ -1058,10 +1106,13 @@ POST https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&suppo
 }
 ```
 
+Once the ID is stored, the delivery opens a resumable session with
+`PATCH /upload/drive/v3/files/<file_id>?uploadType=resumable&supportsAllDrives=true&fields=id`.
 The session URI comes back in the `Location` header, and the bytes are `PUT` to
-it with `Content-Range`. `appProperties.codetrial_recording_id` is the duplicate
-search key, so a transfer resumed after a restart finds its own half-finished
-file instead of creating a second one:
+it with `Content-Range`. If the metadata creation reply is lost before the ID
+is stored, only an empty file can be left behind. The recording ID in
+`appProperties.codetrial_recording_id` lets a retry adopt that file and lets
+retention look it up without an ID on the row:
 
 ```text
 GET https://www.googleapis.com/drive/v3/files
@@ -1082,10 +1133,16 @@ one never runs out. Everything else is an answer rather than a hiccup, and
 attempts beyond the budget belong to the delivery queue, because a retry a
 worker cannot see is a retry nobody can bound.
 
-One transfer runs for at most half an hour, which is bounded below the queue's
-claim window on purpose: a transfer that outlived its claim would still be
-running while another worker started a second one, and two resumable sessions
-against one recording is exactly the duplicate the claim exists to prevent.
+One upload runs for at most half an hour: reading the handles, the duplicate
+lookup, creating the file's metadata, sending the media and the writes that
+record each step. This is bounded below the queue's claim window. The file is
+reserved on the row before any bytes are sent, so a second worker reuses that
+file rather than making another, and two workers that race to reserve one keep
+the winner's and delete the loser's. Retention does not lean on the claim for
+a file the row does not name: it searches for one only once the create the row
+last sent is `DELIVERY_CLAIM_SECONDS` old, a time written before the request
+goes out. A lost race's cleanup runs after the deadline, so the deadline
+cannot cut it off and leave the loser's file behind.
 
 Each range has to come back `206` with the length it asked for, checked before
 the body is read and again after. A proxy that ignores `Range` answers `200`
@@ -1102,9 +1159,15 @@ delivery was queued. Twenty-four hours means twenty-four hours of readable file,
 and an upload that took forty minutes would otherwise hand the candidate
 twenty-three hours and twenty minutes of it.
 
-A resumable session that is never finished creates no file. That is why an
-attempt that dies mid-upload leaves nothing for the duplicate search to find and
-nothing in the Drive for retention to chase.
+An interrupted media update leaves the file ID on the row. A retry can open a
+new session on the same file, and retention can delete it without a lookup.
+For an unnamed file, the delivery and retention use the same duplicate search.
+Drive can answer the search with an empty page and a token for the next one, so
+the search follows the tokens, ten pages at most. If no file was found and more
+pages remain at the limit or Drive reports incomplete results, the search
+fails. A delivery then fails as on any Drive error. Retention still deletes the
+staged object, but keeps `gcs_object` on the row and leaves it `cleanup_failed`,
+so the next pass searches again.
 
 Reader permission, with expiry:
 
@@ -1222,6 +1285,26 @@ A recording's media is deleted when its twenty-four hours are up, and
 immediately when the candidate withdrew consent. Withdrawal has no deadline
 because nothing set one: the recording may never have been delivered.
 
+One case waits. A row that names no Drive file and whose
+`drive_create_sent_at` is less than `DELIVERY_CLAIM_SECONDS` (3600 s) old sent a
+create whose answer it never recorded, and Drive may still finish that file.
+The staged object goes at once, but the search for the file and the tombstone
+wait until that time is `DELIVERY_CLAIM_SECONDS` old, whichever path the
+delivery ended on: a live worker, a retry in its backoff, or a last attempt
+whose queue row is gone. An hour is many times the client's own request
+timeout, Drive documents no time by which it finishes a create the client
+stopped waiting for, and it is the longest a withdrawal waited before; counted
+from the request, it is spent only where a create was sent. A row whose
+delivery stopped before sending a create does not wait, and neither does one
+whose create answered after the withdrawal: the delivery that lost the row
+deletes the file it was answered with and clears the time it wrote, and only
+that time, so a deletion waits on no create that is already settled. The pass
+that starts the wait deletes the staged object, clears `gcs_object` (the
+create's time is what says a search is owed now) and writes
+`recording_deletion_deferred`, once; the passes after it do not select the
+row, so they call no provider and write nothing until the wait ends, and the pass that ends it deletes the
+object's derived path again.
+
 Withdrawal is read from two places, because they say it at different moments. A
 withdrawal during the interview fails the recording with `consent_withdrawn`;
 one after delivery leaves a `ready` row the transition table will not move, and
@@ -1230,7 +1313,17 @@ the interview's `consent_withdrawn_at` is the only place that says stop.
 Deletion is four steps, in this order, each written down as it succeeds:
 
 1. Revoke the reader permission, then clear `drive_permission_id`.
-2. Delete the Shared Drive file, then clear `drive_file_id`.
+2. Delete the Shared Drive file, then clear `drive_file_id` and reset
+   `drive_upload_pending`. A row that staged its object and names no file
+   may still have one after a lost metadata creation reply or an upload by
+   an older version. The duplicate search looks up the file by recording ID
+   once the row's last create is no longer waited on (above). The staged
+   object can go while the search is pending, and its handle stays until the
+   search runs unless a sent create's time records the search instead.
+   A search that fails still lets step 3 delete
+   the object, but not clear `gcs_object`: the column is what says a search is
+   still owed, and the next pass repeats the delete, which counts a missing
+   file as deleted.
 3. Delete the staged object, then clear `gcs_object`. A row that never staged
    has no `gcs_object`, and the object is deleted at the path its id derives; a
    missing file counts as deleted.
@@ -1256,18 +1349,31 @@ A recording whose Egress job was never confirmed stopped is not due, however old
 it is. Tombstoning gives up the room name, which is the only thing the orphan
 sweep has to stop that job with, and a job nobody can stop keeps writing media
 into a bucket the deletion has just emptied. The orphan sweep stops it first and
-the next retention pass takes the row.
+the next retention pass takes the row. The tombstone asks the same in its own
+write, because a start the provider was still answering when consent was
+withdrawn can name its job after the deletion claimed the row: the deletion
+then stops short of the tombstone, the row keeps its room name and its claim,
+and the pass after the sweep's stop deletes what the job wrote meanwhile.
 
 A recording is only due while it is `ready`, `failed` or `cleanup_failed`. One
 still `transferring` is being uploaded, and withdrawal moves it out of that
-state on its own. A recording that failed for some other reason and was never
-delivered has no deadline at all: its staged object is the bucket's lifecycle
-rule to collect, which is why that rule is provisioned rather than optional.
-The one failure that can leave a Drive file, `drive_failed`, is the exception:
-its row is due the retention window after its last failure, which is also how
-long an operator has to retry the delivery before the deletion pass takes the
-file, the address and the replay. A retry that fails again starts the window
-over.
+state on its own. Besides withdrawal and an `expires_at` that has come, a
+failed row with no `expires_at` is due the retention window after its last
+failure when it may have left a Drive file: its error is `drive_failed`, or it
+holds a `drive_file_id` or a `gcs_object` whatever its error. The kill switch
+replaces `drive_failed` on a delivery whose upload already left a file, and a
+staged object says a delivery got as far as uploading, which may have left a
+file whose id the row never learned. That window is
+also how long an operator has to retry the delivery before the deletion pass
+takes the file, the address and the replay, and a retry that fails again starts
+it over. A `cleanup_failed` row with no `expires_at` is due at once, because the
+failed deletion replaced the error that made it due. A failed row with none of
+these, one that failed some other way before any delivery staged it, has no deadline
+at all: its staged object is the bucket's lifecycle rule to collect, which is
+why that rule is provisioned rather than optional. A deletion claims its row
+before it deletes anything by writing `expires_at`, now unless the row already
+had one ("The delivery queue" says why), so a row whose deletion did not finish
+stays due on every later pass.
 
 `cleanup_failed` is an alert, not a state anything retries silently. It is also
 picked up by the next retention pass, so an outage that ends means the deletion
@@ -1374,6 +1480,11 @@ A database stamped with a version above the one the binary knows is refused
 rather than opened. Running today's queries against tomorrow's tables is the
 failure that has no symptom until it has a bad one.
 
+So an upgrade is one-way. Schema 16 adds `drive_upload_pending` and
+`drive_create_sent_at`; once a build
+at 16 has opened a database, a build from before it refuses that database,
+and going back means restoring a copy taken before the upgrade.
+
 ### `recordings`
 
 | Column | Type | Null | Meaning |
@@ -1385,7 +1496,9 @@ failure that has no symptom until it has a bad one.
 | `idempotency_key` | TEXT | no | UNIQUE; a retried start must not become a second Egress job |
 | `egress_id` | TEXT | yes | null until the provider answers; unique among non-null values |
 | `gcs_object` | TEXT | yes | `{prefix}/{recording_id}.mp4`, once staged |
-| `drive_file_id` | TEXT | yes | set by the transfer |
+| `drive_file_id` | TEXT | yes | stored after metadata creation, before sending media |
+| `drive_upload_pending` | INTEGER | no | 1 when the file has been reserved and its upload has not been confirmed, otherwise 0 |
+| `drive_create_sent_at` | INTEGER | yes | when a Drive create was sent whose file ID the row has not recorded; cleared when the ID that create answered with is recorded (a file a later search found leaves it as it was), the file is given up, or a delivery that lost the row deleted the file its create answered with, null on rows from before schema 16 |
 | `drive_permission_id` | TEXT | yes | set when the reader permission is granted |
 | `recipient_email` | TEXT | yes | the verified address the file was shared with, copied at start; cleared when tombstoned |
 | `state` | TEXT | no | the lifecycle state; the transition table above is its authority |

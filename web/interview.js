@@ -140,7 +140,6 @@ import {
   turnWindowMs,
   unclearLinesOf,
   uncapturedBoardPhases,
-  withUnclearLines,
 } from "./lib.js";
 import {
   attachAvatarAnalyser,
@@ -5458,10 +5457,9 @@ async function saveHistory(report = state.report) {
   // it would filter the candidate's own history by a choice they never made.
   //
   // The code for the same reason: there is none, and an empty string would be
-  // shown as an empty editor. history.js keeps it in the short history only,
-  // so it joins after the unclear lines are bounded: they are cut to fit the
-  // account body, which never carries the code.
-  const base = {
+  // shown as an empty editor. history.js keeps it in the short history only.
+  const marks = unclearLines();
+  const entry = {
     id: state.reportId,
     date: new Date().toISOString(),
     interviewId: state.interviewId,
@@ -5473,9 +5471,7 @@ async function saveHistory(report = state.report) {
     interviewLoop,
     interviewMode: mode,
     report,
-  };
-  const entry = {
-    ...withUnclearLines(base, unclearLines()),
+    ...(marks.length > 0 && { unclearLines: marks }),
     code: whiteboard ? null : currentCode(),
   };
   // A later save may replace an earlier report under this same id. Keep the

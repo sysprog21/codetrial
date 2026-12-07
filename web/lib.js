@@ -546,6 +546,10 @@ const INTEGRITY_DETAIL_STRIPPED =
 /// match the agent, which substitutes nothing.
 const CONTROL_SEPARATOR = /\p{Cc}/gu;
 
+/// What Rust's `str::trim` strips from either end: the Unicode White_Space
+/// property.
+const RUST_TRIM = /^\p{White_Space}+|\p{White_Space}+$/gu;
+
 /// Code points, not UTF-16 units, matching Rust's `chars().take()`. Slicing a
 /// string directly stops early on any astral character and can leave half a
 /// surrogate pair behind, which is a different string from the one the agent
@@ -1208,8 +1212,6 @@ export const MAX_UNCLEAR_LINES = 10;
 // longer one is cut with an ellipsis that says so, in any script.
 const MAX_UNCLEAR_LINE_BYTES = 600;
 const UNCLEAR_LINE_ELLIPSIS = "\u2026";
-// MAX_REPORT_BYTES in src/web/mod.rs: the server refuses a larger POST body.
-export const MAX_REPORT_BODY_BYTES = 64 * 1024;
 
 /// Saved history is input an older build, devtools or the server can return,
 /// so marks are kept only as the array of strings the interview page saves,
@@ -1233,20 +1235,6 @@ function clipUnclearLine(line) {
     kept += char;
   }
   return `${kept}${UNCLEAR_LINE_ELLIPSIS}`;
-}
-
-/// The history entry with as many marks as fit the report body limit.
-///
-/// The marks share the POST body with the report, so marks that would push it
-/// past the limit are dropped from the end, and the report is saved without
-/// them rather than refused with them.
-export function withUnclearLines(entry, lines) {
-  for (let kept = lines.length; kept > 0; kept--) {
-    const marked = { ...entry, unclearLines: lines.slice(0, kept) };
-    const size = textEncoder.encode(JSON.stringify(marked)).length;
-    if (size <= MAX_REPORT_BODY_BYTES) return marked;
-  }
-  return entry;
 }
 
 export function sanitizeReport(raw) {
@@ -1299,18 +1287,71 @@ export function sanitizeReport(raw) {
     integrityChainSeq: count(raw?.integrityChainSeq),
     integrityDropped: count(raw?.integrityDropped),
   });
-  const feedback = (section) => ({
-    strengths: stringList(section?.strengths),
-    improvements: stringList(section?.improvements),
+  // A plan row's weakness has to equal an improvement verbatim, and the agent
+  // compares the strings it validated, trimmed and nothing else. Matching the
+  // display copies instead merged two improvements that differ only by a
+  // character boundedText strips, and dropped the second one's row.
+  // Trimmed as `str::trim` trims, which is the Unicode White_Space property
+  // `char::is_whitespace` reads: JavaScript's trim keeps U+0085 and strips
+  // U+FEFF, so it parted keys the agent had matched and merged ones it had not.
+  // Cut at the agent's own bound, which no key it accepted runs past.
+  const matchKey = (value) =>
+    typeof value === "string"
+      ? codePoints(value.replace(RUST_TRIM, ""), IMPROVEMENT_PLAN_TEXT_MAX)
+      : "";
+  const improvementsOf = (section) =>
+    Array.isArray(section?.improvements)
+      ? section.improvements.slice(0, 4).map((item) => {
+          const text = boundedText(item, IMPROVEMENT_PLAN_TEXT_MAX);
+          return { key: matchKey(item), text, shownKey: matchKey(text) };
+        })
+      : [];
+  const codingImprovements = improvementsOf(raw?.codingFeedback);
+  const communicationImprovements = improvementsOf(raw?.communicationFeedback);
+  const improvements = [...codingImprovements, ...communicationImprovements];
+  // validate_feedback in src/agent/report.rs accepts 400 code points for both.
+  const feedback = (section, improvements) => ({
+    strengths: stringList(section?.strengths, IMPROVEMENT_PLAN_TEXT_MAX),
+    improvements: improvements.map(({ text }) => text),
   });
-  const codingFeedback = feedback(raw?.codingFeedback);
-  const communicationFeedback = feedback(raw?.communicationFeedback);
-  const weaknesses = new Set(
-    [...codingFeedback.improvements, ...communicationFeedback.improvements]
-      .map((improvement) => improvement.trim())
-      .filter(Boolean),
+  const codingFeedback = feedback(raw?.codingFeedback, codingImprovements);
+  const communicationFeedback = feedback(
+    raw?.communicationFeedback,
+    communicationImprovements,
   );
+  // One predicate for the improvements a plan must cover and the ones a row
+  // may name: a row naming one outside that set made the two sets differ and
+  // dropped the whole plan.
+  const planned = (improvement) =>
+    Boolean(improvement?.key && improvement.text.trim());
+  const weaknesses = new Set(
+    improvements
+      .filter((improvement) => planned(improvement))
+      .map(({ key }) => key),
+  );
+  // The copy this returns is the one the page saves, and replay and progress
+  // sanitize it again, matching the text shown. Where that text would name
+  // another improvement than the agent's did, the row keeps the position of
+  // its own: a number, because the saved report has a byte bound and a second
+  // copy of the matched text spent it twice. The agent's rows have exact keys
+  // (validate_improvement_plan), so only a saved copy carries one, and that
+  // copy is the user's own record. An edited one can point a row elsewhere, so
+  // the position stands only where its improvement shows the row's text.
+  // An index past the list shows "", as matchKey reads a missing text.
+  const shows = (index, key) => (improvements[index]?.shownKey ?? "") === key;
+  const shownIndex = (weakness) => {
+    const key = matchKey(weakness);
+    return improvements.findIndex(({ shownKey }) => shownKey === key);
+  };
+  const improvementIndex = (item) => {
+    const weakness = matchKey(item?.weakness);
+    return Number.isSafeInteger(item?.weaknessIndex) &&
+      shows(item.weaknessIndex, weakness)
+      ? item.weaknessIndex
+      : improvements.findIndex(({ key }) => key === weakness);
+  };
   const phases = new Set(frameworkPhases);
+  const plannedIndices = new Set();
   const plannedWeaknesses = new Set();
   const impactRank = { high: 3, medium: 2, low: 1 };
   const candidatePlan = (
@@ -1319,9 +1360,15 @@ export function sanitizeReport(raw) {
     .slice(0, 16)
     .map((item) => {
       const phase = typeof item?.phase === "string" ? item.phase : "";
+      const index = improvementIndex(item);
+      // Trimmed as matchKey trims, so the saved text names the same
+      // improvement when replay sanitizes it again.
       const weakness =
         typeof item?.weakness === "string"
-          ? boundedText(item.weakness, IMPROVEMENT_PLAN_TEXT_MAX).trim()
+          ? boundedText(item.weakness, IMPROVEMENT_PLAN_TEXT_MAX).replace(
+              RUST_TRIM,
+              "",
+            )
           : "";
       const impact = typeof item?.impact === "string" ? item.impact : "";
       const drill =
@@ -1342,8 +1389,8 @@ export function sanitizeReport(raw) {
         : [];
       if (
         !phases.has(phase) ||
-        plannedWeaknesses.has(weakness) ||
-        !weaknesses.has(weakness) ||
+        !planned(improvements[index]) ||
+        plannedIndices.has(index) ||
         !impactRank[impact] ||
         !Number.isFinite(frequency) ||
         frequency < 1 ||
@@ -1355,10 +1402,12 @@ export function sanitizeReport(raw) {
         selfReview.length === 0
       )
         return null;
-      plannedWeaknesses.add(weakness);
+      plannedIndices.add(index);
+      plannedWeaknesses.add(improvements[index].key);
       return {
         phase,
         weakness,
+        ...(shownIndex(weakness) !== index && { weaknessIndex: index }),
         impact,
         frequency: clamp(frequency, 1, 99),
         drill,
@@ -1586,9 +1635,9 @@ function boundedText(value, max = MAX_REPORT_TEXT) {
   );
 }
 
-function stringList(value) {
+function stringList(value, max = MAX_REPORT_TEXT) {
   return Array.isArray(value)
-    ? value.slice(0, 4).map((item) => boundedText(item))
+    ? value.slice(0, 4).map((item) => boundedText(item, max))
     : [];
 }
 

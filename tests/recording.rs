@@ -500,8 +500,9 @@ pub(crate) mod lifecycle {
     use codetrial::accounts::{Accounts, GitHubLoginConfig};
     use codetrial::config::RecordingConfig;
     use codetrial::recording::{
-        Clock, Recorder, Recording, RecordingProvider, RecordingState, StartEgress, StartRefusal,
-        begin_recording, claim_webhook_event, recording_by_id, sweep_recordings, transition,
+        BoxFuture, Clock, Recorder, Recording, RecordingProvider, RecordingState, StartEgress,
+        StartRefusal, begin_recording, claim_webhook_event, recording_by_id, sweep_recordings,
+        transition,
     };
 
     use super::{Scratch, seed};
@@ -557,11 +558,7 @@ pub(crate) mod lifecycle {
     }
 
     impl RecordingProvider for FakeProvider {
-        fn start<'a>(
-            &'a self,
-            request: &'a StartEgress,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send + 'a>>
-        {
+        fn start<'a>(&'a self, request: &'a StartEgress) -> BoxFuture<'a, Result<String, String>> {
             Box::pin(async move {
                 self.started.lock().unwrap().push(request.clone());
                 if *self.refuse_start.lock().unwrap() {
@@ -577,8 +574,7 @@ pub(crate) mod lifecycle {
             &'a self,
             egress_id: &'a str,
             room_name: &'a str,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>
-        {
+        ) -> BoxFuture<'a, Result<(), String>> {
             Box::pin(async move {
                 self.stopped
                     .lock()
@@ -594,9 +590,7 @@ pub(crate) mod lifecycle {
         fn active_for_room<'a>(
             &'a self,
             _room_name: &'a str,
-        ) -> std::pin::Pin<
-            Box<dyn std::future::Future<Output = Result<Option<String>, String>> + Send + 'a>,
-        > {
+        ) -> BoxFuture<'a, Result<Option<String>, String>> {
             Box::pin(async move { Ok(self.adopt.lock().unwrap().clone()) })
         }
     }
@@ -1306,7 +1300,7 @@ pub(crate) mod lifecycle {
         codetrial::recording::mark_webhook_applied(&accounts, "EV_one", clock.now()).unwrap();
         assert!(
             !claim_webhook_event(&accounts, "EV_one", clock.now() + 130).unwrap(),
-            "a retry carries a new createdAt and the same id, so the id is the key"
+            "a redelivery carries the same id, so the id is the key"
         );
         assert!(claim_webhook_event(&accounts, "EV_two", clock.now()).unwrap());
 
@@ -1325,6 +1319,8 @@ pub(crate) mod lifecycle {
 
 #[path = "recording/after_the_end.rs"]
 mod after_the_end;
+#[path = "recording/cleanup_script.rs"]
+mod cleanup_script;
 
 /// Every way a recording can fail, driven through an injected provider.
 ///
@@ -1337,7 +1333,7 @@ mod failure {
 
     use codetrial::accounts::Accounts;
     use codetrial::recording::{
-        Clock, DeliveryProvider, Failure, Recorder, Recording, RecordingState,
+        BoxFuture, Clock, DeliveryProvider, Failure, Recorder, Recording, RecordingState,
         completed_with_output, delete_recording, deliver_recording, recording_by_id, stale_after,
         sweep_recordings, transition,
     };
@@ -1345,28 +1341,27 @@ mod failure {
 
     use super::lifecycle::{harness, start, state_of};
 
-    /// Drive, as far as this pipeline is concerned: three calls, each of which
-    /// can be told to refuse.
     #[derive(Default)]
     pub(crate) struct FakeDelivery {
-        /// A database to move the row in while `transfer` is running, standing
-        /// in for a withdrawal that lands mid-delivery. It is the only way to
-        /// reach that interleaving from a test.
-        preempt: Mutex<Option<std::path::PathBuf>>,
-        /// What to run there. The default moves the row out of `transferring`,
-        /// which is a withdrawal; a test that wants a competing delivery says
-        /// so here.
+        /// Database mutations for a withdrawal or competing worker.
+        pub(crate) preempt: Mutex<Option<std::path::PathBuf>>,
         preempt_sql: Mutex<Option<String>>,
-        /// The same, applied during `share` rather than `transfer`, for the
-        /// race at the permission boundary.
         preempt_share: Mutex<Option<std::path::PathBuf>>,
         pub(crate) refuse_transfer: Mutex<bool>,
-        refuse_share: Mutex<bool>,
+        pub(crate) refuse_share: Mutex<bool>,
         refuse_delete: Mutex<bool>,
         refuse_revoke: Mutex<bool>,
         refuse_object_delete: Mutex<bool>,
+        pub(crate) drive_holds: Mutex<Option<Result<String, String>>>,
+        pub(crate) on_create_file: Mutex<Option<Hook>>,
+        pub(crate) on_transfer: Mutex<Option<TransferHook>>,
+        pub(crate) on_delete_file: Mutex<Option<Hook>>,
+        pub(crate) on_delete_object: Mutex<Option<Hook>>,
         calls: Mutex<Vec<String>>,
     }
+
+    type Hook = Box<dyn Fn() + Send + Sync>;
+    type TransferHook = Box<dyn Fn() -> BoxFuture<'static, ()> + Send + Sync>;
 
     impl FakeDelivery {
         pub(crate) fn calls(&self) -> Vec<String> {
@@ -1374,135 +1369,7 @@ mod failure {
         }
     }
 
-    impl DeliveryProvider for FakeDelivery {
-        fn transfer<'a>(
-            &'a self,
-            _gcs_object: &'a str,
-            _filename: &'a str,
-            _recording_id: &'a str,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send + 'a>>
-        {
-            Box::pin(async move {
-                self.calls.lock().unwrap().push("transfer".to_string());
-                if let Some(path) = self.preempt.lock().unwrap().as_ref() {
-                    let statement = self.preempt_sql.lock().unwrap().clone().unwrap_or_else(|| {
-                        "UPDATE recordings SET state = 'failed', error = 'consent_withdrawn' WHERE state = 'transferring'"
-                            .to_string()
-                    });
-                    rusqlite::Connection::open(path)
-                        .unwrap()
-                        .execute(&statement, [])
-                        .unwrap();
-                }
-                if *self.refuse_transfer.lock().unwrap() {
-                    return Err("the upload was refused".to_string());
-                }
-                Ok("drive-file-1".to_string())
-            })
-        }
-
-        fn share<'a>(
-            &'a self,
-            _drive_file_id: &'a str,
-            _recipient_email: &'a str,
-            _expires_at: i64,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send + 'a>>
-        {
-            Box::pin(async move {
-                self.calls.lock().unwrap().push("share".to_string());
-                if let Some(path) = self.preempt_share.lock().unwrap().as_ref() {
-                    rusqlite::Connection::open(path)
-                        .unwrap()
-                        .execute(
-                            "UPDATE recordings SET state = 'failed', error = 'consent_withdrawn' WHERE state = 'transferring'",
-                            [],
-                        )
-                        .unwrap();
-                }
-                if *self.refuse_share.lock().unwrap() {
-                    return Err("the permission was refused".to_string());
-                }
-                Ok("permission-1".to_string())
-            })
-        }
-
-        fn revoke_and_delete<'a>(
-            &'a self,
-            drive_file_id: Option<&'a str>,
-            permission: Option<(&'a str, &'a str)>,
-            gcs_object: Option<&'a str>,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>
-        {
-            Box::pin(async move {
-                // The arguments, not just the call. A cleanup that removed the
-                // Drive file and left the staged bytes would pass an assertion
-                // that only counted calls. The permission carries the file it
-                // is on, which is not always the file being deleted.
-                self.calls.lock().unwrap().push(format!(
-                    "revoke_and_delete file={} permission={} on={} object={}",
-                    drive_file_id.unwrap_or("-"),
-                    permission.map_or("-", |(_, id)| id),
-                    permission.map_or("-", |(file, _)| file),
-                    gcs_object.unwrap_or("-")
-                ));
-                if *self.refuse_delete.lock().unwrap() {
-                    return Err("the file would not delete".to_string());
-                }
-                Ok(())
-            })
-        }
-
-        fn revoke<'a>(
-            &'a self,
-            drive_file_id: &'a str,
-            permission_id: &'a str,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>
-        {
-            Box::pin(async move {
-                self.calls.lock().unwrap().push(format!(
-                    "revoke on={drive_file_id} permission={permission_id}"
-                ));
-                if *self.refuse_revoke.lock().unwrap() {
-                    return Err("the permission would not revoke".to_string());
-                }
-                Ok(())
-            })
-        }
-
-        fn delete_file<'a>(
-            &'a self,
-            drive_file_id: &'a str,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>
-        {
-            Box::pin(async move {
-                self.calls
-                    .lock()
-                    .unwrap()
-                    .push(format!("delete_file file={drive_file_id}"));
-                if *self.refuse_delete.lock().unwrap() {
-                    return Err("the file would not delete".to_string());
-                }
-                Ok(())
-            })
-        }
-
-        fn delete_object<'a>(
-            &'a self,
-            gcs_object: &'a str,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>
-        {
-            Box::pin(async move {
-                self.calls
-                    .lock()
-                    .unwrap()
-                    .push(format!("delete_object object={gcs_object}"));
-                if *self.refuse_object_delete.lock().unwrap() {
-                    return Err("the staged object would not delete".to_string());
-                }
-                Ok(())
-            })
-        }
-    }
+    include!("recording/fake_delivery.rs");
 
     /// A recording that reached `transferring`, which is where delivery starts.
     pub(crate) async fn transferring(accounts: &Arc<Accounts>, recorder: &Recorder) -> Recording {
@@ -1648,12 +1515,6 @@ mod failure {
         );
     }
 
-    /// The delivery queue: the work between a recording with a file and a
-    /// candidate who can read it.
-    ///
-    /// What these are about is the claim. Without one, two workers both see no
-    /// `drive_file_id`, both upload, and the loser's file sits in the Shared
-    /// Drive with nothing naming it and nothing able to delete it.
     mod transfer {
         use codetrial::recording::{
             Clock, DELIVERY_BACKOFF_SECONDS, DeliveryOutcome, Failure, RecordingState,
@@ -1734,7 +1595,7 @@ mod failure {
             assert_eq!(state_of(&accounts, &recording.id), RecordingState::Ready);
             assert_eq!(
                 delivery.calls(),
-                vec!["transfer".to_string(), "share".to_string()],
+                ["find_file rec-1", "transfer", "share"],
                 "one upload and one share, not two of either"
             );
             assert_eq!(
@@ -1846,8 +1707,8 @@ mod failure {
             assert_eq!(delivery_attempts(&accounts, &recording.id).unwrap(), None);
             assert_eq!(
                 delivery.calls().len(),
-                3,
-                "three attempts, not one and not forever"
+                4,
+                "one search and three uploads, not one and not forever"
             );
         }
 
@@ -2032,7 +1893,7 @@ mod failure {
         // staging bucket, and telling a candidate to record again would be
         // telling them to be recorded twice.
         assert_eq!(Failure::Drive.recovery(), "retry_delivery");
-        assert_eq!(delivery.calls(), vec!["transfer".to_string()]);
+        assert_eq!(delivery.calls(), ["find_file rec-1", "transfer"]);
 
         // And the retry works, from the state the failure left behind.
         *delivery.refuse_transfer.lock().unwrap() = false;
@@ -2344,6 +2205,7 @@ mod failure {
 
         use super::super::lifecycle::{harness, state_of};
         use super::{FakeDelivery, transferring};
+        use crate::cleanup_script::CleanupScript;
 
         /// A delivered recording, ready and dated.
         async fn delivered(
@@ -2579,7 +2441,9 @@ mod failure {
             );
 
             // The retry resumes rather than repeating: no second revoke on a
-            // permission that is already gone, which is what fails forever.
+            // permission that is already gone, which is what fails forever. The
+            // search is not a repeat: a row that cleared its file id reads like
+            // one that never learned it, and the search finds nothing.
             *delivery.refuse_object_delete.lock().unwrap() = false;
             let again = recording_by_id(&accounts, &ready.id).unwrap().unwrap();
             let before = delivery.calls().len();
@@ -2590,7 +2454,10 @@ mod failure {
             );
             assert_eq!(
                 delivery.calls()[before..],
-                ["delete_object object=codetrial/rec-1.mp4".to_string()],
+                [
+                    "find_file rec-1".to_string(),
+                    "delete_object object=codetrial/rec-1.mp4".to_string()
+                ],
                 "one step left, and only that step"
             );
             assert_eq!(state_of(&accounts, &ready.id), RecordingState::Deleted);
@@ -2601,21 +2468,9 @@ mod failure {
             // `scripts/test.sh` runs `sh -n` over the scripts, which proves
             // they parse. This is the part that matters about this one: what it
             // selects, and that its default mode writes nothing.
-            if std::process::Command::new("sh")
-                .args(["-c", "command -v sqlite3"])
-                .output()
-                .map(|out| !out.status.success())
-                .unwrap_or(true)
-            {
-                // CI installs sqlite3, so a skip there hides a lost test.
-                assert_ne!(
-                    std::env::var("CI").as_deref(),
-                    Ok("true"),
-                    "sqlite3 is not installed, and CI must run this test"
-                );
-                eprintln!("skipping: sqlite3 is not installed");
+            let Some(script) = CleanupScript::find() else {
                 return;
-            }
+            };
 
             let (scratch, accounts, _provider, _clock, recorder) = harness("retention-script");
             let delivery = Arc::new(FakeDelivery::default());
@@ -2628,17 +2483,7 @@ mod failure {
                 )
                 .unwrap();
 
-            let listed = std::process::Command::new("sh")
-                .arg("./scripts/recording-cleanup.sh")
-                .args([
-                    "--db",
-                    scratch.path().to_str().unwrap(),
-                    "--now",
-                    "1000",
-                    "--dry-run",
-                ])
-                .output()
-                .unwrap();
+            let listed = script.run(scratch.path(), &["--now", "1000", "--dry-run"]);
             assert!(listed.status.success(), "{listed:?}");
             assert_eq!(
                 String::from_utf8_lossy(&listed.stdout).trim(),
@@ -2666,18 +2511,7 @@ mod failure {
             // `--expire` is the operator's, and it says so on the row: the
             // tombstone records a person asking rather than a deadline
             // arriving.
-            let marked = std::process::Command::new("sh")
-                .arg("./scripts/recording-cleanup.sh")
-                .args([
-                    "--db",
-                    scratch.path().to_str().unwrap(),
-                    "--now",
-                    "1000",
-                    "--expire",
-                    &ready.id,
-                ])
-                .output()
-                .unwrap();
+            let marked = script.run(scratch.path(), &["--now", "1000", "--expire", &ready.id]);
             assert!(marked.status.success(), "{marked:?}");
             let asked: Option<String> = scratch
                 .open()
@@ -2709,16 +2543,7 @@ mod failure {
             );
 
             // An id nobody has is a failure rather than a quiet success.
-            let missing = std::process::Command::new("sh")
-                .arg("./scripts/recording-cleanup.sh")
-                .args([
-                    "--db",
-                    scratch.path().to_str().unwrap(),
-                    "--expire",
-                    "rec-nobody",
-                ])
-                .output()
-                .unwrap();
+            let missing = script.run(scratch.path(), &["--expire", "rec-nobody"]);
             assert!(!missing.status.success());
         }
 

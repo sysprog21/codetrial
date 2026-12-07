@@ -550,7 +550,7 @@ fn contract_duplicate_webhook() {
         assert_eq!(
             verify_livekit_webhook(api_key, api_secret, authorization, body, now),
             Ok(()),
-            "a retry is a fresh, validly signed message and must not be refused as a forgery"
+            "a redelivery is a validly signed message and must not be refused as a forgery"
         );
     }
 

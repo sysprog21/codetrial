@@ -10,7 +10,6 @@ use hmac::{Hmac, KeyInit, Mac};
 use serde_json::{Value, json};
 use sha2::Sha256;
 
-use codetrial::accounts::MAX_REPORTS_PER_USER;
 use codetrial::config::{
     DEFAULT_DURATION_MIN, DEFAULT_WEB_DIR, MAX_DURATION_MIN, MIN_DURATION_MIN,
 };
@@ -26,9 +25,9 @@ use codetrial::token::{
     livekit_token,
 };
 use codetrial::web::{
-    AgentJob, DispatchRefusal, MAX_BODY_BYTES, MAX_REPORT_BYTES, NoShowConsent, READ_RATE_LIMIT,
-    REPLAY_RATE_LIMIT, RoomDispatcher, TOKEN_RATE_LIMIT, TokenConfig, WebServerConfig,
-    initialize_account_database, login_config, static_file_meta, token_response,
+    AgentJob, DispatchRefusal, MAX_BODY_BYTES, NoShowConsent, READ_RATE_LIMIT, REPLAY_RATE_LIMIT,
+    RoomDispatcher, TOKEN_RATE_LIMIT, TokenConfig, WebServerConfig, initialize_account_database,
+    login_config, static_file_meta, token_response,
 };
 
 #[path = "common/http.rs"]
@@ -1444,7 +1443,7 @@ mod accounts;
 #[path = "web/oauth_callback.rs"]
 mod oauth_callback;
 
-#[path = "web/login_form.rs"]
+#[path = "web/accounts/login_form.rs"]
 mod login_form;
 
 #[path = "web/token/waiting_starts.rs"]
@@ -1452,6 +1451,9 @@ mod waiting_starts;
 
 #[path = "web/routes.rs"]
 mod routes;
+
+#[path = "web/accounts/reports.rs"]
+mod reports;
 
 #[path = "web/update.rs"]
 mod update;

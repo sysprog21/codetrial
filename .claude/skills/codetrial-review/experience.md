@@ -55,6 +55,7 @@ report = {
     "outcome": "incomplete",
     "paths": [],
     "skills_used": ["codetrial-review"],
+    "models": {"orchestrator": "unknown"},
     "findings": [],
     "refuted": [],
     "questions": [],
@@ -67,6 +68,10 @@ PY
 python3 .claude/skills/codetrial-review/memory.py experience record \
   --skill codetrial-review --report "$SCRATCH/experience.json"
 ```
+
+At finish, record the model used by the orchestrator and each reviewer in
+`models`, keyed by the reviewer's name. Use `unknown` for an unavailable
+model identifier. The bundle supplies the base and checkout kit fingerprints.
 
 A non-review skill (triage, contribute, verify, odds) closes with
 `experience-close.sh` instead of the heredoc above. Write only the fields that
@@ -136,7 +141,10 @@ Always include `schema_version: 1`, full `head`, `outcome` (`complete` or
 not that no defects exist. Include coverage, checks actually run and limits;
 the helper retains these report fields but does not certify their truth.
 Optional `base` is another full commit. For bundle recording, manifest files supply
-the recorded paths, so case paths must belong to that scope.
+the recorded paths, so case paths must belong to that scope. A `related` case
+is the exception: it keeps the original location of the pre-existing defect,
+which may be unchanged, and its `anchor` path must belong to the scope instead
+([verification.md](verification.md)).
 
 A confirmed case in `findings` has `verdict: "confirmed"`, `level` (P0–P3),
 `path`, positive `line` when applicable, `claim`, reproducible `trigger`, `fix`,
@@ -149,12 +157,30 @@ run; put the checks supporting coverage in the report rather than inventing a
 finding. Non-code skills use case paths only when those paths were in scope.
 
 A case may also carry `rule` (the name of the rules file that prompted it,
-without its directory), `lens` (one of scope, contracts, trust, failure, tests, register,
-ui) and `reviewer` (the model or agent that raised it). They record where a
-finding came from so that a later check can say which rules and lenses produced
-confirmed findings and which produced refuted ones; absent fields change
-nothing. A case's later outcome is still recorded with `experience resolve`, and
-`not-reproduced` is the label for a finding later shown to be invalid.
+without its directory), `lens` (one of scope, contracts, trust, failure,
+latency, tests, register, ui) and `reviewer` (the model or agent that raised
+it). They record where a finding came from so that a later check can say which
+rules and lenses produced confirmed findings and which produced refuted ones;
+absent fields change nothing. A case's later outcome is still recorded with
+`experience resolve`, and `not-reproduced` is the label for a finding later
+shown to be invalid.
+
+Record each reconciled defect once. Put the triage group ID in `group` and
+list its candidates in `sources`. Each source carries its `id`, `lens`,
+`reviewer` and, when known, `rule`. These fields preserve attribution
+without changing the case key.
+
+Run `memory.py experience stats --by reviewer` to count the verdicts and
+latest outcomes attributed to each reviewer. Use `--by rule` (the default)
+or `--by lens` for the other views. A case counts once for each distinct
+key. Exclusive means the sources name one distinct key in that view.
+When no source names a key, use the case's own field if present.
+Cases without attribution appear under `unknown`. Use `--history` to count
+every recorded outcome, `--since YYYY-MM-DD` to select by run date,
+`--fingerprint F` for the kit used in the checkout, and `--json` for
+machine-readable counts. A rule gets a review flag when at least two
+distinct cases have a latest outcome of not-reproduced and none is
+confirmed. Showing history preserves that threshold.
 
 Each canonical history reference is an object in one of these arrays:
 

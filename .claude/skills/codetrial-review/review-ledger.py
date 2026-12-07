@@ -45,8 +45,10 @@ import json
 import os
 import re
 import stat
+import subprocess
 import sys
 from collections import Counter
+import functools
 
 SHA = r"[0-9a-f]{7,40}"
 SECTION = re.compile(r"^#+\s+(.*?)\s*$")
@@ -97,6 +99,14 @@ def read_lines(root, path):
         return None
 
 
+# A run reads one tree, and nothing changes it while the run reads it.
+@functools.lru_cache(maxsize=None)
+def line_count(root, path):
+    """Lines in PATH, not counting the empty piece after a final newline."""
+    lines = read_lines(root, path) or []
+    return len(lines) - (lines[-1:] == [""])
+
+
 def present(root, path):
     full = resolve(root, path)
     return full is not None and os.path.exists(full)
@@ -135,9 +145,10 @@ def rewrite(line, b, new, head):
 
 
 def run(ledger_path, root, write, head):
+    """The result for each pending bullet, and the lines outside code fences."""
     with open(ledger_path, encoding="utf-8", newline="") as f:
         original = f.read().split("\n")
-    out, results, files, pending = [], [], {}, False
+    out, results, visible, files, pending = [], [], [], {}, False
     fence, opener, in_fence = None, "", []
     for raw in original:
         line = raw.rstrip()
@@ -160,6 +171,8 @@ def run(ledger_path, root, write, head):
                 in_fence.append(line.strip())
             out.append(raw)
             continue
+        if not m:
+            visible.append(line)
         h = SECTION.match(line)
         if h:
             pending = PENDING.match(h.group(1)) is not None
@@ -186,7 +199,7 @@ def run(ledger_path, root, write, head):
         results.extend(unparsed(line) for line in in_fence)
     if write and out != original:
         replace_file(ledger_path, "\n".join(out))
-    return results
+    return results, visible
 
 
 def unparsed(line):
@@ -213,6 +226,147 @@ def replace_file(path, text):
     os.replace(tmp, path)
 
 
+RULING_URL = (
+    r"https://github\.com/[\w.-]+/[\w.-]+/(?:pull|issues)/\d+"
+    r"#(?:discussion_r|issuecomment-|pullrequestreview-)\d+"
+)
+RULING = re.compile(RULING_URL + r"(?=$|[\s>).,])")
+COMMAND = re.compile(r"`[^`\s][^`]*`")
+ACCEPTED = re.compile(r"\baccepted\b")
+EVIDENCE = re.compile(r"(?<![\w./-])(?P<path>[\w.-][\w./-]*):(?P<line>[1-9]\d*)\b")
+AUDIT_ENTRY = re.compile(
+    r"^- (?P<anchor>\S+(?: on line [1-9]\d*)?): "
+    r"(?:still-present|fixed|disproven|question)"
+    r"(?:, accepted by (?:<%s>|%s))? - \S.*$" % (RULING_URL, RULING_URL)
+)
+
+# The path keeps a suffix such as tool-2; only a range after "on line N" is cut.
+MOVED_ENTRY = re.compile(
+    r"^- (?:\[P[0-3]\] )?(?P<path>\S+?)"
+    r"(?: on line (?P<line>[1-9]\d*)(?:-\d+)?)?: "
+)
+STAMP = re.compile(r" \(at (%s)\)" % SHA)
+
+
+def check_completed(line, root):
+    if RULING.search(line):
+        return []
+    fix = re.search(r"\bfixed in (" + SHA + r")\b", line)
+    if not fix:
+        accepted = ACCEPTED.search(line)
+        if not accepted:
+            return ["missing fix commit or ruling: " + line]
+        return check_accepted(line[accepted.end() :], line, root)
+    errors = []
+    commit = fix.group(1)
+    if subprocess.run(
+        ["git", "-C", root, "cat-file", "-e", commit + "^{commit}"],
+        stderr=subprocess.DEVNULL,
+    ).returncode:
+        errors.append("unknown commit: " + commit)
+    if not COMMAND.search(line[fix.end() :]):
+        errors.append("missing command: " + line)
+    return errors
+
+
+def check_accepted(rest, line, root):
+    """An entry accepted on the code: a path:line that exists at ROOT and a command."""
+    errors = []
+    cited = [
+        m
+        for m in EVIDENCE.finditer(COMMAND.sub("", rest))
+        if line_count(root, m.group("path")) >= int(m.group("line"))
+    ]
+    if not cited:
+        errors.append("missing evidence path:line at head: " + line)
+    if not COMMAND.search(rest):
+        errors.append("missing command: " + line)
+    return errors
+
+
+def moved_in_audit(placed, line, head):
+    """Match the audit head, while accepting unstamped whole-file entries."""
+    stamps = STAMP.findall(line[placed.end() :])
+    if not stamps:
+        return placed.group("line") is None
+    return head is not None and any(
+        sha.startswith(head) or head.startswith(sha) for sha in stamps
+    )
+
+
+def anchor(path, line):
+    """What tells findings apart in an audit: the path and its line, if any."""
+    return path if line is None else "%s on line %s" % (path, line)
+
+
+def audit(visible, results, root):
+    section = ""
+    newest, completed = [], []
+    moved = []
+    audit_head = None
+    errors = []
+    for line in visible:
+        heading = SECTION.match(line)
+        if heading:
+            section = heading.group(1).lower()
+            if re.fullmatch("audit " + SHA, section):
+                newest = []
+                audit_head = section.split()[1]
+                section = "audit"
+            elif re.match(r"audit\b", section):
+                errors.append("invalid audit heading: " + line)
+            continue
+        if section == "audit" and line.strip():
+            newest.append(line)
+        if section == "completed" and ITEM.match(line):
+            completed.append(line)
+        placed = MOVED_ENTRY.match(line)
+        if section in ("completed", "questions") and placed:
+            moved.append((placed, line))
+    moved_anchors = Counter(
+        anchor(placed.group("path"), placed.group("line"))
+        for placed, line in moved
+        if moved_in_audit(placed, line, audit_head)
+    )
+    audited = Counter()
+    for line in newest:
+        match = AUDIT_ENTRY.fullmatch(line)
+        if match:
+            audited[match.group("anchor")] += 1
+        else:
+            errors.append("invalid audit entry: " + line)
+    pending = Counter()
+    for item in results:
+        if item["state"] == "unparsed":
+            errors.append("unparsed: " + item["line"])
+            continue
+        pending[anchor(item["path"], item["from"])] += 1
+    if audit_head:
+        head = subprocess.run(
+            ["git", "-C", root, "rev-parse", "--verify", "HEAD"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+        if head.returncode or not head.stdout.strip().startswith(audit_head):
+            errors.append("audit head does not match checkout: " + audit_head)
+    for missing in pending - audited:
+        errors.append("missing audit: " + missing)
+    # The anchor is all that tells findings apart: two on one line, or one
+    # since moved to Completed or Questions, may each keep an entry; more
+    # entries than findings means one finding was audited twice, and an
+    # entry with none left means its finding was dropped instead of moved.
+    for audited_at, count in audited.items():
+        findings = pending[audited_at] + moved_anchors[audited_at]
+        if not findings:
+            errors.append("audit without a finding: " + audited_at)
+        elif count > findings:
+            errors.append("duplicate audit: " + audited_at)
+    for line in completed:
+        errors.extend(check_completed(line, root))
+    return errors
+
+
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("ledger")
@@ -220,7 +374,14 @@ def main(argv):
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--write", action="store_true")
     ap.add_argument("--head", help="commit the numbers count in; stamped with --write")
+    ap.add_argument(
+        "--check",
+        action="store_true",
+        help="verify the newest audit and completed entries",
+    )
     args = ap.parse_args(argv)
+    if args.check and (args.write or args.json or args.head):
+        ap.error("--check takes only LEDGER and ROOT")
     if args.head is not None and not re.fullmatch(SHA, args.head):
         print("review-ledger.py: --head needs 7 to 40 hex digits", file=sys.stderr)
         return 2
@@ -228,7 +389,12 @@ def main(argv):
         print("review-ledger.py: %s is not a directory" % args.root, file=sys.stderr)
         return 2
     try:
-        results = run(args.ledger, args.root, args.write, args.head)
+        results, visible = run(args.ledger, args.root, args.write, args.head)
+        if args.check:
+            errors = audit(visible, results, args.root)
+            for error in errors:
+                print(error)
+            return int(bool(errors))
     except (OSError, ValueError) as e:
         print("review-ledger.py: %s" % e, file=sys.stderr)
         return 2

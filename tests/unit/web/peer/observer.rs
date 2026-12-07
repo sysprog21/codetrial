@@ -555,6 +555,24 @@ fn observer_reads_settle_the_hard_deadline_before_capture_timeout_can_discard_th
 }
 
 #[test]
+fn a_tick_at_the_hard_deadline_closes_the_session_instead_of_timing_out_capture() {
+    let (accounts, mut s) = fixture();
+    s.status = "active".into();
+    s.current_round = Some(0);
+    s.hard_deadline = Some(200);
+    s.rounds[0].deadline = Some(300);
+    accounts.with(|c| peer::save(c, &s)).unwrap();
+    let open = tick_at(&accounts, &s.id, 199).unwrap().unwrap();
+    assert!(!open.closed());
+
+    // The caller breaks on a closed session before it tests the capture
+    // deadline, so a tick at the hard deadline is a close.
+    let closed = tick_at(&accounts, &s.id, 200).unwrap().unwrap();
+    assert!(closed.closed());
+    assert!(tick_at(&accounts, "missing", 200).unwrap().is_none());
+}
+
+#[test]
 fn a_chunk_straddling_the_hard_deadline_keeps_only_its_authorized_prefix() {
     let mut chunk = capture::Chunk {
         slot: 1,

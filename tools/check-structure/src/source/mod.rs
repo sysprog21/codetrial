@@ -197,10 +197,10 @@ impl Source {
     /// `[["Vec", "<", "u8", ">"], ["[", "u8", "]"]]` for `pub(crate) bytes:
     /// Rc<Vec<u8>>`.
     pub fn field_types(&self, field: Range) -> Vec<Vec<String>> {
-        let Some(tokens) = self.tokens_in(field) else {
+        let Some(span) = self.token_span(field) else {
             return Vec::new();
         };
-        let tokens = self.declared_type(tokens);
+        let tokens = self.declared_type(span);
         let normalized = self.normalized(tokens);
         let peeled: Vec<String> = peel(&normalized)
             .iter()
@@ -221,19 +221,12 @@ impl Source {
 
     /// The tokens of the type a field's definition declares: past its
     /// attributes, visibility and name.
-    fn declared_type<'t>(&self, mut tokens: &'t [Token]) -> &'t [Token] {
-        while tokens.first().is_some_and(|t| self.is(*t, "#")) {
-            let open = tokens.iter().position(|t| self.is(*t, "["));
-            let close = open.and_then(|open| self.matching_in(tokens, open));
-            tokens = close.map_or(&[], |close| &tokens[close + 1..]);
-        }
-        if tokens.first().is_some_and(|t| self.is(*t, "pub")) {
-            tokens = &tokens[1..];
-            if tokens.first().is_some_and(|t| self.is(*t, "(")) {
-                let close = self.matching_in(tokens, 0).unwrap_or(tokens.len() - 1);
-                tokens = &tokens[close + 1..];
-            }
-        }
+    fn declared_type(&self, span: std::ops::Range<usize>) -> &[Token] {
+        let (_, at) = self.attributes(&self.tokens[..span.end], span.start);
+        let mut tokens = self
+            .past_visibility(at)
+            .and_then(|at| self.tokens.get(at..span.end))
+            .unwrap_or(&[]);
         if let [name, colon, ..] = tokens
             && name.kind == Kind::Ident
             && self.is(*colon, ":")
@@ -272,10 +265,28 @@ impl Source {
     }
 
     fn tokens_in(&self, range: Range) -> Option<&[Token]> {
+        self.token_span(range).map(|span| &self.tokens[span])
+    }
+
+    /// The indices of the tokens `range` holds.
+    fn token_span(&self, range: Range) -> Option<std::ops::Range<usize>> {
         let (start, end) = (self.offset(range.start)?, self.offset(range.end)?);
         let first = self.tokens.partition_point(|t| t.start < start);
         let last = self.tokens.partition_point(|t| t.end <= end);
-        self.tokens.get(first..last.max(first))
+        Some(first..last.max(first))
+    }
+
+    /// The index past the visibility written at `at`, `pub` or `pub(..)`,
+    /// which is `at` itself when none is; `None` when its parenthesis never
+    /// closes.
+    fn past_visibility(&self, at: usize) -> Option<usize> {
+        if !self.tokens.get(at).is_some_and(|t| self.is(*t, "pub")) {
+            return Some(at);
+        }
+        if self.tokens.get(at + 1).is_some_and(|t| self.is(*t, "(")) {
+            return self.matching(at + 1).map(|close| close + 1);
+        }
+        Some(at + 1)
     }
 
     /// Whether an item can start at token `at`: after a brace, a `;`, an
@@ -372,23 +383,38 @@ impl Source {
 
     /// The index past the `>` that closes the `<` at `at`.
     fn past_angles(&self, at: usize) -> Option<usize> {
-        let end = self.past_angles_in(&self.tokens, at);
-        (end <= self.tokens.len()).then_some(end)
+        self.angle_list_end(&self.tokens, at)
     }
 
     fn past_angles_in(&self, tokens: &[Token], at: usize) -> usize {
-        let mut depth = 0;
-        for (index, token) in tokens.iter().enumerate().skip(at) {
-            match self.text(*token) {
-                "<" => depth += 1,
-                ">" => depth -= 1,
+        self.angle_list_end(tokens, at).unwrap_or(tokens.len())
+    }
+
+    /// The index after a balanced angle list, skipping bracketed const
+    /// expressions that may contain comparison or shift operators.
+    fn angle_list_end(&self, tokens: &[Token], mut at: usize) -> Option<usize> {
+        let mut depth = 0usize;
+        while let Some(&token) = tokens.get(at) {
+            match token.kind {
+                Kind::Open => {
+                    at = self.matching_in(tokens, at)? + 1;
+                    continue;
+                }
+                Kind::Close => return None,
                 _ => {}
             }
+            match self.text(token) {
+                "<" => depth += 1,
+                ">" => depth -= 1,
+                ";" => return None,
+                _ => {}
+            }
+            at += 1;
             if depth == 0 {
-                return index + 1;
+                return Some(at);
             }
         }
-        tokens.len()
+        None
     }
 
     /// The bracket that closes the one at `open`.

@@ -759,6 +759,8 @@ gate gap-state-tests unittest_gate "$ROOT/tests/test_check_gap_state.py"
 # like any other, against a fake gh and a scratch repository.
 gate skill-refs "$PYTHON" "$ROOT/scripts/check-skill-refs.py"
 gate skill-scripts-tests unittest_gate "$ROOT/tests/test_skill_scripts.py"
+gate review-plan-tests unittest_gate "$ROOT/tests/test_review_plan.py"
+gate review-findings-tests unittest_gate "$ROOT/tests/test_review_findings.py"
 gate review-ledger-tests unittest_gate "$ROOT/tests/test_review_ledger.py"
 
 # These cases patch the shared subprocess module, including authentication
@@ -767,6 +769,7 @@ gate review-memory-tests unittest_gate --processes "$ROOT/tests/test_review_memo
 gate review-memory-publisher-tests unittest_gate "$ROOT/tests/test_review_memory_publish.py"
 gate review-memory-benchmark-tests unittest_gate "$ROOT/tests/test_review_memory_benchmark.py"
 gate review-memory-evaluation-tests unittest_gate "$ROOT/tests/test_review_memory_evaluation.py"
+gate review-replay-tests unittest_gate "$ROOT/tests/test_review_replay.py"
 gate review-memory-retrieval-tests unittest_gate "$ROOT/tests/test_review_memory_retrieval.py"
 gate review-memory-experience-tests unittest_gate "$ROOT/tests/test_review_memory_experience.py"
 

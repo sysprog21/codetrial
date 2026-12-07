@@ -1445,6 +1445,9 @@ fn stored_types(state: &RuntimeState) -> Vec<&str> {
 #[path = "agent/prompts.rs"]
 mod prompts;
 
+#[path = "agent/excerpt.rs"]
+mod excerpt;
+
 #[path = "agent/framework.rs"]
 mod framework;
 

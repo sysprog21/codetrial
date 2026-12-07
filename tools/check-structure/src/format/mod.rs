@@ -26,6 +26,32 @@ impl Output {
     }
 }
 
+pub fn json_report(
+    configuration: &crate::configuration::Configuration,
+    diagnostics: &[Diagnostic],
+    allowed: usize,
+    stale: &[String],
+) -> serde_json::Value {
+    use serde_json::json;
+
+    let mut sorted: Vec<_> = diagnostics.iter().collect();
+    sorted.sort_unstable_by_key(|d| (d.lint, &d.key));
+    let findings: Vec<_> = sorted.into_iter().map(|d| json!({
+        "lint": d.lint.name(),
+        "key": d.key,
+        "message": d.message,
+        "location": d.location.as_ref().map(|loc| json!({"file": loc.file, "line": loc.line})),
+        "notes": d.notes,
+        "more_ties": d.more_ties,
+    })).collect();
+    json!({
+        "configuration": configuration.to_string(),
+        "findings": findings,
+        "allowed": allowed,
+        "stale": stale,
+    })
+}
+
 pub fn render(
     output: &Output,
     diagnostics: &[Diagnostic],
@@ -183,6 +209,30 @@ mod tests {
                 rest: None,
             },
         }
+    }
+
+    #[test]
+    fn json_orders_by_lint_and_key_and_keeps_all_ties() {
+        let middle = circle_with_hidden_ties();
+        let mut first = middle.clone();
+        first.key = "a::a,a::b".to_owned();
+        let mut last = middle.clone();
+        last.lint = Lint::FieldLeak;
+        let report = json_report(
+            &crate::configuration::Configuration::default(),
+            &[last, middle, first],
+            0,
+            &[],
+        );
+        let rows = report["findings"].as_array().unwrap();
+        assert_eq!(rows[0]["key"], "a::a,a::b");
+        assert_eq!(rows[1]["key"], "p::a,p::b");
+        assert_eq!(rows[2]["lint"], "field-leak");
+        assert!(rows[0]["location"].is_null());
+        assert_eq!(
+            rows[0]["more_ties"],
+            serde_json::json!(["second tie", "third tie"])
+        );
     }
 
     #[test]
