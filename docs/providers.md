@@ -130,8 +130,9 @@ judgments with closed response schemas.
 
 ### Resume doctor and document snippets
 
-PDF and text files are read in the browser. The Resume doctor shows the local
-checks as soon as a resume opens. It judges a resume by American English
+The candidate pastes the job description into a text box and uploads the
+resume as a one-page PDF; both are read in the browser. The Resume doctor
+shows the local checks as soon as a resume opens. It judges a resume by American English
 conventions, in its local rules and in the model review alike; the snippets
 read other languages. It reports unknown section order as
 unassessed and lets the candidate choose their group when the full-time dates
@@ -149,8 +150,8 @@ response contains IDs and fixed finding codes for the browser to render.
 The CodeTrial server uses Google Gemini by default. A local Linux installation
 may first send items to Anthropic Claude or OpenAI Codex under the learner's
 own login. Gemini handles the request if the local runner cannot return a
-valid judgment. The files and findings are held in the browser
-tab. CodeTrial stores only snippets selected for interview startup, in session
+valid judgment. The pasted job description, the resume file and the
+findings are held in the browser tab. CodeTrial stores only snippets selected for interview startup, in session
 storage. It logs response categories and usage metadata.
 
 The server builds one runner from the first configuration that asks for it

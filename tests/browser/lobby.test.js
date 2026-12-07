@@ -664,11 +664,7 @@ lobbyTest(
     await lobby(page);
     await page.locator(".advanced-settings > summary").click();
     await page.click("details.interview-context summary");
-    await page.setInputFiles("#grounding-jd", {
-      name: "jd.txt",
-      mimeType: "text/plain",
-      buffer: Buffer.from("Must know Rust"),
-    });
+    await page.fill("#grounding-jd", "Must know Rust");
     await page
       .locator('#grounding-choices input[data-group="requirements"]')
       .first()
@@ -712,11 +708,7 @@ lobbyTest(
     await page.fill("#github-login", "candidate");
     await page.locator(".advanced-settings > summary").click();
     await page.click("details.interview-context summary");
-    await page.setInputFiles("#grounding-jd", {
-      name: "jd.txt",
-      mimeType: "text/plain",
-      buffer: Buffer.from("Must know Rust"),
-    });
+    await page.fill("#grounding-jd", "Must know Rust");
     await page
       .locator('#grounding-choices input[data-group="requirements"]')
       .first()
@@ -4522,16 +4514,7 @@ lobbyTest(
     await lobby(page);
     await page.locator(".advanced-settings > summary").click();
     await page.click("details.interview-context summary");
-    const txt = (name, text) => ({
-      name,
-      mimeType: "text/plain",
-      buffer: Buffer.from(text),
-    });
-
-    await page.setInputFiles(
-      "#grounding-jd",
-      txt("jd.txt", "Must know Rust\nMust know SQL"),
-    );
+    await page.fill("#grounding-jd", "Must know Rust\nMust know SQL");
     const jd = page.locator(
       '#grounding-choices input[data-group="requirements"]',
     );
@@ -4540,7 +4523,7 @@ lobbyTest(
 
     await page.setInputFiles(
       "#grounding-resume",
-      txt("resume.txt", "Skills: Rust, Go\nProjects\nBuilt a parser"),
+      resumePdf("resume.pdf", "Skills: Rust, Go\nProjects\nBuilt a parser"),
     );
     await page
       .locator('#grounding-choices input[data-group="skills"]')
@@ -4611,7 +4594,7 @@ function pdfOf(pages, imageSize = 0) {
 }
 
 lobbyTest(
-  "a resume and a JD read out of PDFs with the vendored pdf.js",
+  "a resume reads out of a PDF with the vendored pdf.js beside a pasted JD",
   async (page) => {
     await lobby(page);
     await page.locator(".advanced-settings > summary").click();
@@ -4637,10 +4620,7 @@ lobbyTest(
       .locator('#grounding-choices input[data-group="anchors"]')
       .nth(1)
       .waitFor();
-    await page.setInputFiles(
-      "#grounding-jd",
-      asPdf("jd.pdf", [["Must know Rust"], ["Should know C"]]),
-    );
+    await page.fill("#grounding-jd", "Must know Rust\nShould know C");
     await page
       .locator('#grounding-choices input[data-group="requirements"]')
       .first()
@@ -4701,24 +4681,21 @@ lobbyTest(
   },
 );
 
-lobbyTest("an indented PDF JD line continues its bullet", async (page) => {
+lobbyTest("an indented pasted JD line continues its bullet", async (page) => {
   await lobby(page);
   await page.locator(".advanced-settings > summary").click();
   await page.click("details.interview-context summary");
-  await page.setInputFiles("#grounding-jd", {
-    name: "role.pdf",
-    mimeType: "application/pdf",
-    buffer: pdfOf([
-      [
-        { x: 60, y: 700, text: "Qualifications" },
-        { x: 60, y: 680, text: "- Rust and Go" },
-        { x: 70, y: 665, text: "in production" },
-        { x: 70, y: 650, text: "with current standards" },
-        { x: 70, y: 635, text: "and supported versions" },
-        { x: 60, y: 620, text: "- SQL" },
-      ],
-    ]),
-  });
+  await page.fill(
+    "#grounding-jd",
+    [
+      "Qualifications",
+      "- Rust and Go",
+      "  in production",
+      "  with current standards",
+      "  and supported versions",
+      "- SQL",
+    ].join("\n"),
+  );
   await page
     .locator('#grounding-choices input[data-group="requirements"]')
     .first()
@@ -4843,17 +4820,14 @@ lobbyTest(
     await documentModelLobby(page);
     await page.setInputFiles(
       "#grounding-resume",
-      groundingTxt(
-        "resume.txt",
+      resumePdf(
+        "resume.pdf",
         "Alex Sample\nalex@example.invalid\nSummary\nStorage engineer.\nTechnical Skills\nRust, MySQL\nProjects\n- Released <fixture> 3x faster.\n- Cut lookup latency by 40%.\nWRITING\n- A storage case study.",
       ),
     );
-    await page.setInputFiles(
+    await page.fill(
       "#grounding-jd",
-      groundingTxt(
-        "jd.txt",
-        "Requirements\n- Rust in production\n- Go in production\nBenefits\n- Lunch",
-      ),
+      "Requirements\n- Rust in production\n- Go in production\nBenefits\n- Lunch",
     );
     const doctor = page.locator("#document-model-doctor");
     const snippets = page.locator("#document-model-resume_snippets");
@@ -4918,10 +4892,15 @@ lobbyTest(
       /<fixture>/,
     );
 
+    // An emptied JD takes its model button with it, so the old requirements
+    // cannot be sent for a review of text that is gone.
+    await page.fill("#grounding-jd", "");
+    await jd.waitFor({ state: "hidden" });
+
     await page.setInputFiles(
       "#grounding-resume",
-      groundingTxt(
-        "replacement.txt",
+      resumePdf(
+        "replacement.pdf",
         "Summary\nEngineer focused on tooling.\nProjects\n- Indexed 8 GB of logs.",
       ),
     );
@@ -4961,10 +4940,7 @@ lobbyTest(
       route.fulfill({ status: 502, json: { code: "reader_unavailable" } }),
     );
     await documentModelLobby(page);
-    await page.setInputFiles(
-      "#grounding-jd",
-      groundingTxt("jd.txt", "Requirements\n- Must know Go"),
-    );
+    await page.fill("#grounding-jd", "Requirements\n- Must know Go");
     const panel = page.locator("#document-model-jd_snippets");
     await panel.locator("button").click();
     await panel
@@ -4996,43 +4972,16 @@ lobbyTest(
     await lobby(page);
     await page.locator(".advanced-settings > summary").click();
     await page.click("details.interview-context summary");
-    await page.setInputFiles("#grounding-jd", {
-      name: "jd.pdf",
+    await page.setInputFiles("#grounding-resume", {
+      name: "resume.pdf",
       mimeType: "application/octet-stream",
-      buffer: pdfOf([["Must know Rust"]]),
+      buffer: pdfOf([["Skills: Rust"]]),
     });
     await page
-      .locator('#grounding-choices input[data-group="requirements"]')
+      .locator('#grounding-choices input[data-group="skills"]')
       .first()
       .waitFor();
-    assert.deepEqual(await groundingText(page), ["Must know Rust"]);
-  },
-);
-
-lobbyTest(
-  "a PDF over the page limit is refused with its page count",
-  async (page) => {
-    await lobby(page);
-    await page.locator(".advanced-settings > summary").click();
-    await page.click("details.interview-context summary");
-    const pages = Array.from({ length: 11 }, (_, index) => [
-      `Must know topic ${index}`,
-    ]);
-    await page.setInputFiles("#grounding-jd", {
-      name: "long.pdf",
-      mimeType: "application/pdf",
-      buffer: pdfOf(pages),
-    });
-    await reaches(page, () =>
-      /11 pages/.test(
-        document.querySelector("#grounding-jd-status").textContent,
-      ),
-    );
-    assert.match(
-      await page.locator("#grounding-jd-status").textContent(),
-      /11 pages/,
-    );
-    assert.deepEqual(await groundingText(page), []);
+    assert.deepEqual(await groundingText(page), ["Rust"]);
   },
 );
 
@@ -5043,18 +4992,17 @@ lobbyTest(
     await lobby(page);
     await page.locator(".advanced-settings > summary").click();
     await page.click("details.interview-context summary");
-    await page.setInputFiles("#grounding-jd", {
-      name: "jd.pdf",
-      mimeType: "application/pdf",
-      buffer: pdfOf([["Must know Rust"]]),
-    });
+    await page.setInputFiles(
+      "#grounding-resume",
+      resumePdf("resume.pdf", "Skills: Rust"),
+    );
     await reaches(page, () =>
       /reader did not load/.test(
-        document.querySelector("#grounding-jd-status").textContent,
+        document.querySelector("#grounding-resume-status").textContent,
       ),
     );
     assert.match(
-      await page.locator("#grounding-jd-status").textContent(),
+      await page.locator("#grounding-resume-status").textContent(),
       /reader did not load/,
     );
   },
@@ -5093,7 +5041,7 @@ async function holdSlowRead(page) {
     });
     let done = null;
     Blob.prototype.arrayBuffer = async function () {
-      if (this.name === "slow.txt") {
+      if (this.name === "slow.pdf") {
         await gate;
         done = read.call(this);
         return done;
@@ -5112,10 +5060,11 @@ async function holdSlowRead(page) {
   return () => page.evaluate(() => window.releaseSlowRead());
 }
 
-const groundingTxt = (name, text) => ({
+/// A one-page resume PDF, one line of `text` per line of the page.
+const resumePdf = (name, text) => ({
   name,
-  mimeType: "text/plain",
-  buffer: Buffer.from(text),
+  mimeType: "application/pdf",
+  buffer: pdfOf([text.split("\n")]),
 });
 const groundingText = (page) =>
   page.evaluate(() =>
@@ -5125,7 +5074,7 @@ const groundingText = (page) =>
   );
 
 lobbyTest(
-  "a slower read of an earlier JD does not replace the one picked after it",
+  "a slower read of an earlier resume does not replace the one picked after it",
   async (page) => {
     await lobby(page);
     await page.locator(".advanced-settings > summary").click();
@@ -5133,12 +5082,12 @@ lobbyTest(
     const release = await holdSlowRead(page);
 
     await page.setInputFiles(
-      "#grounding-jd",
-      groundingTxt("slow.txt", "Must know Rust"),
+      "#grounding-resume",
+      resumePdf("slow.pdf", "Skills: Rust"),
     );
     await page.setInputFiles(
-      "#grounding-jd",
-      groundingTxt("jd.txt", "Must know SQL"),
+      "#grounding-resume",
+      resumePdf("resume.pdf", "Skills: SQL"),
     );
     await reaches(
       page,
@@ -5146,11 +5095,124 @@ lobbyTest(
     );
     await release();
 
-    assert.deepEqual(await groundingText(page), ["Must know SQL"]);
+    assert.deepEqual(await groundingText(page), ["SQL"]);
     assert.match(
-      await page.locator("#grounding-jd-status").textContent(),
+      await page.locator("#grounding-resume-status").textContent(),
       /^Parsed locally/,
     );
+  },
+);
+
+lobbyTest(
+  "a resume being replaced offers none of its snippets while the next one reads",
+  async (page) => {
+    await lobby(page);
+    await page.locator(".advanced-settings > summary").click();
+    await page.click("details.interview-context summary");
+    await page.setInputFiles(
+      "#grounding-resume",
+      resumePdf("resume.pdf", "Skills: Rust"),
+    );
+    await page.locator('#grounding-choices input[data-group="skills"]').check();
+    const release = await holdSlowRead(page);
+
+    await page.setInputFiles(
+      "#grounding-resume",
+      resumePdf("slow.pdf", "Skills: SQL"),
+    );
+    assert.deepEqual(await groundingText(page), []);
+    assert.equal(
+      await page.locator("#grounding-resume-status").textContent(),
+      "Reading locally...",
+    );
+    await release();
+    await page
+      .locator("#grounding-resume-status")
+      .filter({ hasText: /^Parsed locally/ })
+      .waitFor();
+    assert.deepEqual(await groundingText(page), ["SQL"]);
+  },
+);
+
+lobbyTest(
+  "a pasted JD is read when typing pauses, and emptying it removes its snippets",
+  async (page) => {
+    await lobby(page);
+    await page.locator(".advanced-settings > summary").click();
+    await page.click("details.interview-context summary");
+    const jd = page.locator("#grounding-jd");
+    const status = page.locator("#grounding-jd-status");
+
+    await jd.pressSequentially("Must know Rust");
+    await status.filter({ hasText: /^Parsed locally/ }).waitFor();
+    assert.deepEqual(await groundingText(page), ["Must know Rust"]);
+
+    await jd.fill(" \n ");
+    await reaches(
+      page,
+      () => document.querySelector("#grounding-choices label") === null,
+    );
+    assert.equal(await status.textContent(), "");
+
+    await jd.fill(`Must know Rust\n${"x".repeat(64 * 1024)}`);
+    await status.filter({ hasText: /64 KiB/ }).waitFor();
+    assert.deepEqual(await groundingText(page), []);
+
+    await jd.fill("Must know Go");
+    await status.filter({ hasText: /^Parsed locally/ }).waitFor();
+    await page
+      .locator('#grounding-choices input[data-group="requirements"]')
+      .check();
+
+    // Gone as the text changes, not when the pause ends: a Start pressed in
+    // between would otherwise send a requirement the JD no longer holds.
+    await jd.fill("Must know SQL");
+    const offered = await groundingText(page);
+    assert.ok(!offered.includes("Must know Go"), offered.join(", "));
+    assert.equal(
+      await page.locator("#grounding-choices input:checked").count(),
+      0,
+    );
+    await status.filter({ hasText: /^Parsed locally/ }).waitFor();
+    assert.deepEqual(await groundingText(page), ["Must know SQL"]);
+    await page.click("#grounding-clear");
+    assert.equal(await jd.inputValue(), "");
+    assert.deepEqual(await groundingText(page), []);
+  },
+);
+
+lobbyTest(
+  "an edited JD keeps the checks of the requirements it still holds",
+  async (page) => {
+    await lobby(page);
+    await page.locator(".advanced-settings > summary").click();
+    await page.click("details.interview-context summary");
+    const jd = page.locator("#grounding-jd");
+    const status = page.locator("#grounding-jd-status");
+    const requirement = (text) =>
+      page
+        .locator("#grounding-choices label", { hasText: text })
+        .locator("input");
+    const read = async (text) => {
+      await jd.fill(text);
+      await status.filter({ hasText: /^Parsed locally/ }).waitFor();
+    };
+
+    await read("Must know Rust\nMust know Go");
+    await requirement("Must know Go").check();
+    await read("Must know Rust\nMust know Go\nMust know SQL");
+    assert.equal(await requirement("Must know Go").isChecked(), true);
+    assert.equal(await requirement("Must know Rust").isChecked(), false);
+    assert.equal(await requirement("Must know SQL").isChecked(), false);
+
+    // Unchecked stays unchecked, and Clear forgets every check.
+    await requirement("Must know Go").uncheck();
+    await read("Must know Go");
+    assert.equal(await requirement("Must know Go").isChecked(), false);
+    await requirement("Must know Go").check();
+    await page.click("#grounding-clear");
+    await read("Must know Go");
+    assert.equal(await requirement("Must know Go").isChecked(), false);
   },
 );
 
@@ -5164,7 +5226,7 @@ lobbyTest(
 
     await page.setInputFiles(
       "#grounding-resume",
-      groundingTxt("slow.txt", "Skills: Rust, Go\nProjects\nBuilt a parser"),
+      resumePdf("slow.pdf", "Skills: Rust, Go\nProjects\nBuilt a parser"),
     );
     await page.click("#grounding-clear");
     await release();
@@ -7521,16 +7583,7 @@ lobbyTest(
     await lobby(page);
     await page.locator(".advanced-settings > summary").click();
     await page.click("details.interview-context summary");
-    const txt = (name, text) => ({
-      name,
-      mimeType: "text/plain",
-      buffer: Buffer.from(text),
-    });
-
-    await page.setInputFiles(
-      "#grounding-jd",
-      txt("first.txt", "Must know Rust"),
-    );
+    await page.fill("#grounding-jd", "Must know Rust");
     await page
       .locator('#grounding-choices input[data-group="requirements"]')
       .first()
@@ -7545,10 +7598,7 @@ lobbyTest(
     await page.fill("#github-login", "candidate");
     await page.click("#start");
     await page.click("#grounding-clear");
-    await page.setInputFiles(
-      "#grounding-jd",
-      txt("second.txt", "Must know SQL"),
-    );
+    await page.fill("#grounding-jd", "Must know SQL");
     await reaches(page, () =>
       document
         .querySelector("#grounding-choices label")
@@ -7576,11 +7626,7 @@ lobbyTest(
     await lobby(page);
     await page.locator(".advanced-settings > summary").click();
     await page.click("details.interview-context summary");
-    await page.setInputFiles("#grounding-jd", {
-      name: "jd.txt",
-      mimeType: "text/plain",
-      buffer: Buffer.from("Must know Rust"),
-    });
+    await page.fill("#grounding-jd", "Must know Rust");
     await page
       .locator('#grounding-choices input[data-group="requirements"]')
       .first()
@@ -7612,11 +7658,7 @@ lobbyTest(
     await lobby(page);
     await page.locator(".advanced-settings > summary").click();
     await page.click("details.interview-context summary");
-    await page.setInputFiles("#grounding-jd", {
-      name: "jd.txt",
-      mimeType: "text/plain",
-      buffer: Buffer.from("Must know Rust"),
-    });
+    await page.fill("#grounding-jd", "Must know Rust");
     await page
       .locator('#grounding-choices input[data-group="requirements"]')
       .first()
@@ -9435,20 +9477,14 @@ for (const trigger of ["Enter", "button"]) {
       await page.fill("#profile-role", "Backend engineer");
       await page.selectOption("#profile-seniority", "senior");
       await page.fill("#profile-company", "Example");
-      await page.setInputFiles(
-        "#grounding-jd",
-        groundingTxt("jd.txt", "Must know Rust\nMust know SQL"),
-      );
+      await page.fill("#grounding-jd", "Must know Rust\nMust know SQL");
       await page
         .locator('#grounding-choices input[data-group="requirements"]')
         .nth(1)
         .check();
       await page.setInputFiles(
         "#grounding-resume",
-        groundingTxt(
-          "resume.txt",
-          "Skills: Rust, Go\nProjects\nBuilt a parser",
-        ),
+        resumePdf("resume.pdf", "Skills: Rust, Go\nProjects\nBuilt a parser"),
       );
       await page
         .locator('#grounding-choices input[data-group="skills"]')
@@ -15918,10 +15954,7 @@ lobbyTest(
     await page.locator(".advanced-settings > summary").click();
     await page.locator(".interview-context > summary").click();
     await page.fill("#profile-role", "Backend engineer");
-    await page.setInputFiles(
-      "#grounding-jd",
-      groundingTxt("jd.txt", "Must know Rust"),
-    );
+    await page.fill("#grounding-jd", "Must know Rust");
     await page
       .locator('#grounding-choices input[data-group="requirements"]')
       .first()

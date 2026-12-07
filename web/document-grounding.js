@@ -1,18 +1,14 @@
 import { normalizeSnippet, stripListMarker } from "./document-text.js";
-import {
-  achievementKinds,
-  decomposeResume,
-  positionedLines,
-} from "./resume-document.js";
+import { achievementKinds, decomposeResume } from "./resume-document.js";
 import { decomposeJd } from "./job-description.js";
 import { hasPortrait } from "./resume-photo.js";
 
 export const groundingStorageKey = "codetrial.interview-grounding.v1";
 export const groundingConsentVersion = 1;
-export const maxGroundingFileBytes = 64 * 1024;
-// Embedded fonts and images can dwarf the text, which has its own .txt cap.
+/// The pasted JD, and the text a resume PDF yields, each fit in this.
+export const maxGroundingTextBytes = 64 * 1024;
+// Embedded fonts and images can dwarf the text, which has its own cap.
 export const maxGroundingPdfBytes = 4 * 1024 * 1024;
-const maxJdPdfPages = 10;
 // MAX_GROUNDING_TEXT_BYTES in src/agent.rs, and that is not a coincidence to
 // be maintained by memory: the server drops over-budget grounding silently.
 export const maxGroundingPacketBytes = 6 * 1024;
@@ -25,37 +21,44 @@ const maxSnippets = Object.values(limits).reduce(
 );
 const textLimit = 240;
 
+/// Which snippet groups each document supplies.
+export const groundingGroups = {
+  jd: ["requirements"],
+  resume: ["skills", "anchors"],
+};
+
+/// The candidate pastes the JD: it is usually a web page, and copying its
+/// text is quicker than saving it as a file to upload. Blank text is no
+/// document, as a file input with no file is, and reads as null.
+export function parseJobDescription(text) {
+  // Measured first: a whole web page pasted by mistake is refused before any
+  // other work is done on it.
+  if (encoder.encode(text).length > maxGroundingTextBytes) {
+    throw new Error("The job description must be 64 KiB or smaller.");
+  }
+  if (!normalizeSnippet(text)) return null;
+  const items = decomposeJd(text.split(/\r?\n/));
+  return {
+    requirements: groundingSnippets(
+      "requirements",
+      items.map(({ text }) => text),
+    ),
+    items,
+  };
+}
+
+/// A resume is always a one-page PDF: its layout is what the doctor reads.
 /// `extractPdfText` is a seam for the Node tests, which cannot run pdf.js; the
 /// browser always takes the default.
-export async function parseGroundingFile(
+export async function parseResumeFile(
   file,
-  kind,
   { extractPdfText = readPdfText } = {},
 ) {
-  if (!file) throw new Error("Choose a .txt or .pdf file.");
-  const pdf = isPdf(file)
-    ? await pdfFileText(file, kind, extractPdfText)
-    : null;
-  const text = pdf ? null : await textFileText(file);
-  if (!pdf && !normalizeSnippet(text)) {
-    throw new Error("The file contains no usable text.");
-  }
-  if (kind === "jd") {
-    const lines = pdf
-      ? pdf.pages.flatMap(positionedLines)
-      : text.split(/\r?\n/);
-    const items = decomposeJd(lines);
-    return {
-      requirements: groundingSnippets(
-        "requirements",
-        items.map(({ text }) => text),
-      ),
-      items,
-    };
-  }
+  if (!file) throw new Error("Choose a PDF resume.");
+  const pdf = await pdfFileText(file, extractPdfText);
   const resume = {
-    ...decomposeResume(pdf ? pdf.pages[0] : text),
-    hasPhoto: pdf ? (pdf.hasPhoto ?? null) : false,
+    ...decomposeResume(pdf.items),
+    hasPhoto: pdf.hasPhoto ?? null,
   };
   const skills = resume.sections
     .filter(({ kind }) => kind === "skills")
@@ -81,82 +84,49 @@ export async function parseGroundingFile(
   };
 }
 
-/// By name alone. The type is whatever the browser's platform has registered
-/// for the extension, which is an empty string on a system with no PDF
-/// handler, and nothing the candidate can do to the file changes it. The
-/// `%PDF-` header in `pdfFileText` is what settles whether it is one.
-function isPdf(file) {
-  return /\.pdf$/i.test(file.name || "");
-}
-
-async function textFileText(file) {
-  if (!/\.txt$/i.test(file.name || "") || file.type !== "text/plain") {
-    throw new Error("Use a UTF-8 .txt file with text/plain type, or a PDF.");
-  }
-  if (file.size === 0) throw new Error("The file is empty.");
-  if (file.size > maxGroundingFileBytes)
-    throw new Error("The file must be 64 KiB or smaller.");
-  try {
-    return new TextDecoder("utf-8", { fatal: true }).decode(
-      await file.arrayBuffer(),
-    );
-  } catch {
-    throw new Error("The file is not valid UTF-8.");
-  }
-}
-
-async function pdfFileText(file, kind, extractPdfText) {
+async function pdfFileText(file, extractPdfText) {
   if (file.size === 0) throw new Error("The file is empty.");
   if (file.size > maxGroundingPdfBytes)
     throw new Error("The PDF must be 4 MiB or smaller.");
   const bytes = new Uint8Array(await file.arrayBuffer());
 
-  // The header may sit anywhere in the first kilobyte. Checked here, before
-  // pdf.js is fetched at all, so a renamed file costs nothing to refuse.
+  // Judged by the header, which may sit anywhere in the first kilobyte, and
+  // not by the name or the type: a platform with no PDF handler reports an
+  // empty type. Checked before pdf.js is fetched at all, so another kind of
+  // file costs nothing to refuse.
   if (!latin1(bytes.subarray(0, 1024)).includes("%PDF-")) {
-    throw new Error("The file is not a PDF.");
+    throw new Error("The file is not a PDF. Upload the resume as a PDF.");
   }
-  const pageLimit = kind === "resume" ? 1 : maxJdPdfPages;
   let pdf;
   try {
-    pdf = await extractPdfText(bytes, pageLimit, {
-      detectPhoto: kind === "resume",
-    });
+    pdf = await extractPdfText(bytes);
   } catch (error) {
     if (error?.name === "PasswordException")
       throw new Error("The PDF is password-protected.");
     if (error?.name === pdfReaderMissing) {
       throw new Error(
-        "The PDF reader did not load, so PDFs cannot be read here right now. Use a .txt file instead.",
+        "The PDF reader did not load. Reload the page and choose the resume again.",
       );
     }
     throw new Error("The PDF could not be read.");
   }
-  if (pdf.pageCount > pageLimit) {
-    throw pageLimitError(pdf.pageCount, pageLimit);
+  if (pdf.pageCount > 1) {
+    throw new Error(
+      `The PDF has ${pdf.pageCount} pages and is a CV. Upload a one-page resume.`,
+    );
   }
-  const text = pdf.pages
-    .map((items) =>
-      items.map((item) => item.str + (item.hasEOL ? "\n" : "")).join(""),
-    )
-    .join("\n");
+  const text = pdf.items
+    .map((item) => item.str + (item.hasEOL ? "\n" : ""))
+    .join("");
   if (!/\p{L}/u.test(text)) {
     throw new Error(
       "The PDF has no selectable text. A scanned document needs a text version.",
     );
   }
-  if (encoder.encode(text).length > maxGroundingFileBytes) {
+  if (encoder.encode(text).length > maxGroundingTextBytes) {
     throw new Error("The PDF's text must be 64 KiB or smaller.");
   }
   return pdf;
-}
-
-function pageLimitError(pages, limit) {
-  return new Error(
-    limit === 1
-      ? `The PDF has ${pages} pages and is a CV. Upload a one-page resume.`
-      : `The PDF has ${pages} pages; it must have ${limit} or fewer.`,
-  );
 }
 
 function latin1(bytes) {
@@ -176,7 +146,7 @@ export const pdfReaderMissing = "PdfReaderMissing";
 /// Text only: no page is drawn, so nothing pdf.js needs for drawing is
 /// fetched or vendored. See web/vendor/pdfjs/README.md for what that leaves
 /// out and why it does not matter here.
-async function readPdfText(bytes, pageLimit, { detectPhoto }) {
+async function readPdfText(bytes) {
   // Its own failure, told apart from the file's: a deployment that never ran
   // scripts/fetch-vendor.sh has no reader to load, and the PDF is not at fault.
   let pdfjs;
@@ -198,32 +168,26 @@ async function readPdfText(bytes, pageLimit, { detectPhoto }) {
     const doc = await task.promise;
 
     // Refused rather than cut short, like every other limit here: reading the
-    // first pages of a longer document and reporting success would leave the
-    // candidate with fewer snippets and no reason for it. No page is read;
-    // `pdfFileText` refuses the count.
-    if (doc.numPages > pageLimit) {
-      return { pageCount: doc.numPages, pages: [] };
-    }
-    const pages = [];
-    let hasPhoto = null;
-    for (let number = 1; number <= doc.numPages; number += 1) {
-      const page = await doc.getPage(number);
-      const content = await page.getTextContent();
-      if (
-        detectPhoto &&
-        content.items.some((item) => /\p{L}/u.test(item.str ?? ""))
-      ) {
-        hasPhoto = await page
+    // first page of a CV and reporting success would leave the candidate with
+    // fewer snippets and no reason for it. No page is read; `pdfFileText`
+    // refuses the count.
+    if (doc.numPages > 1) return { pageCount: doc.numPages, items: [] };
+    const page = await doc.getPage(1);
+    const content = await page.getTextContent();
+    const hasPhoto = content.items.some((item) => /\p{L}/u.test(item.str ?? ""))
+      ? await page
           .getOperatorList()
           .then((list) => hasPortrait(list, pdfjs.OPS, page))
-          .catch(() => null);
-      }
-      pages.push(content.items.filter((item) => typeof item.str === "string"));
-    }
-    return { pageCount: doc.numPages, pages, hasPhoto };
+          .catch(() => null)
+      : null;
+    return {
+      pageCount: doc.numPages,
+      items: content.items.filter((item) => typeof item.str === "string"),
+      hasPhoto,
+    };
   } finally {
-    // Ends the worker along with the document. A candidate who picks a JD
-    // and then a resume would otherwise hold two parsers for the session.
+    // Ends the worker along with the document. A candidate who picks one
+    // resume and then another would otherwise hold two parsers for the session.
     // Its own failure is swallowed, so it cannot replace the error that says
     // what was wrong with the file.
     await task.destroy().catch(() => {});
@@ -231,7 +195,7 @@ async function readPdfText(bytes, pageLimit, { detectPhoto }) {
 }
 
 export function retainedSelection(selected, kind) {
-  const replaced = kind === "jd" ? ["requirements"] : ["skills", "anchors"];
+  const replaced = groundingGroups[kind];
   const retained = { requirements: [], skills: [], anchors: [] };
   for (const group of Object.keys(retained)) {
     if (!replaced.includes(group))

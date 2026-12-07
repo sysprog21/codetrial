@@ -64,8 +64,10 @@ import {
   recentPerformance,
 } from "./practice-insights.js";
 import {
+  groundingGroups,
   groundingSnippets,
-  parseGroundingFile,
+  parseJobDescription,
+  parseResumeFile,
   retainedSelection,
   selectedGroundingPacket,
   storeGroundingPacket,
@@ -1100,9 +1102,18 @@ function useRankedSnippets(kind, items, orderedIds) {
   renderGroundingChoices(selected);
 }
 
-nodes.groundingJd.addEventListener("change", () => loadGroundingFile("jd"));
+// Read once the candidate pauses, not on every keystroke: a read of the
+// largest JD takes long enough to be felt between keys. The snippets of the
+// text being replaced stop counting at once, so a Start pressed during the
+// pause cannot send them.
+let jdPause = null;
+nodes.groundingJd.addEventListener("input", () => {
+  clearTimeout(jdPause);
+  forgetGrounding("jd");
+  jdPause = setTimeout(() => loadGroundingDocument("jd"), 300);
+});
 nodes.groundingResume.addEventListener("change", () =>
-  loadGroundingFile("resume"),
+  loadGroundingDocument("resume"),
 );
 nodes.groundingClear.addEventListener("click", clearGrounding);
 
@@ -1388,39 +1399,68 @@ start.addEventListener("click", async () => {
   window.location.href = destination.toString();
 });
 
-async function loadGroundingFile(kind) {
-  const input = kind === "jd" ? nodes.groundingJd : nodes.groundingResume;
-  const status =
-    kind === "jd" ? nodes.groundingJdStatus : nodes.groundingResumeStatus;
+/// What was checked in each group the last time its snippets were on screen.
+/// A read of the edited JD, or of the resume chosen again, checks the same
+/// texts where they still appear word for word: correcting a typo should not
+/// undo the candidate's selection.
+let keptChecks = { requirements: [], skills: [], anchors: [] };
+
+const groundingStatus = (kind) =>
+  kind === "jd" ? nodes.groundingJdStatus : nodes.groundingResumeStatus;
+
+/// Drops what was read from one document at once, so a Start pressed before
+/// the next read finishes cannot send snippets of the text or file being
+/// replaced. Returns the number a read started now is checked against.
+function forgetGrounding(kind) {
   const read = ++groundingReads[kind];
-  status.textContent = "Reading locally...";
+  const selected = checkedGrounding();
+  for (const group of groundingGroups[kind]) {
+    // Only while the group is on screen, so an edit made during the pause
+    // keeps the checks taken before it, and an unchecked box stays unchecked.
+    if (grounding[group].length) {
+      keptChecks[group] = selected[group].map(
+        (index) => grounding[group][index],
+      );
+    }
+    grounding[group] = [];
+  }
   setReviewDocument(kind);
+  groundingStatus(kind).textContent = "";
+  renderGroundingChoices(retainedSelection(checkedGrounding(), kind));
+  return read;
+}
+
+async function loadGroundingDocument(kind) {
+  const read = forgetGrounding(kind);
+  const status = groundingStatus(kind);
   let parsed = null;
-  let message = "Parsed locally. Select only snippets you want to send.";
+  let message = "";
   try {
-    parsed = await parseGroundingFile(input.files[0], kind);
+    if (kind === "jd") {
+      parsed = parseJobDescription(nodes.groundingJd.value);
+    } else {
+      status.textContent = "Reading locally...";
+      parsed = await parseResumeFile(nodes.groundingResume.files[0]);
+    }
   } catch (error) {
     message = error.message;
   }
   if (read !== groundingReads[kind]) return;
-  if (kind === "jd") grounding.requirements = parsed?.requirements ?? [];
-  else {
-    grounding.skills = parsed?.skills ?? [];
-    grounding.anchors = parsed?.anchors ?? [];
-  }
-  setReviewDocument(kind, parsed);
-  if (
-    parsed &&
-    !(
-      parsed.requirements?.length ||
-      parsed.skills?.length ||
-      parsed.anchors?.length
-    )
-  ) {
-    message = "Parsed locally. No interview snippets were found.";
+  const selected = retainedSelection(checkedGrounding(), kind);
+  if (parsed) {
+    for (const group of groundingGroups[kind]) {
+      grounding[group] = parsed[group];
+      selected[group] = parsed[group].flatMap((text, index) =>
+        keptChecks[group].includes(text) ? [index] : [],
+      );
+    }
+    setReviewDocument(kind, parsed);
+    message = groundingGroups[kind].some((group) => parsed[group].length)
+      ? "Parsed locally. Select only snippets you want to send."
+      : "Parsed locally. No interview snippets were found.";
   }
   status.textContent = message;
-  renderGroundingChoices(retainedSelection(checkedGrounding(), kind));
+  renderGroundingChoices(selected);
 }
 
 function checkedGrounding() {
@@ -1457,18 +1497,14 @@ function renderGroundingChoices(selected) {
 }
 
 function clearGrounding() {
-  groundingReads.jd++;
-  groundingReads.resume++;
-  setReviewDocument("jd");
-  setReviewDocument("resume");
-  grounding = { requirements: [], skills: [], anchors: [] };
+  clearTimeout(jdPause);
   nodes.groundingJd.value = "";
   nodes.groundingResume.value = "";
-  nodes.groundingJdStatus.textContent = "";
-  nodes.groundingResumeStatus.textContent = "";
+  forgetGrounding("jd");
+  forgetGrounding("resume");
+  keptChecks = { requirements: [], skills: [], anchors: [] };
   nodes.groundingConsent.checked = false;
   nodes.groundingError.textContent = "";
-  nodes.groundingChoices.replaceChildren();
   try {
     storeGroundingPacket(tabStorage, null);
   } catch {

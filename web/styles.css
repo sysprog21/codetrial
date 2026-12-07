@@ -3966,6 +3966,7 @@ html:has(body.practice-page) {
 .lobby .progress-filters select,
 .lobby .interview-context input:not([type="checkbox"]),
 .lobby .interview-context select,
+.lobby .interview-context textarea,
 .lobby .editor-options-row select {
   min-width: 0;
   min-height: 2.5rem;
@@ -4414,8 +4415,15 @@ html:has(body.practice-page) {
 }
 
 .lobby .interview-context input:not([type="checkbox"]),
-.lobby .interview-context select {
+.lobby .interview-context select,
+.lobby .interview-context textarea {
   width: 100%;
+}
+
+.lobby .interview-context textarea {
+  min-height: 7.5rem;
+  line-height: 1.5;
+  resize: vertical;
 }
 
 .lobby .interview-context input::file-selector-button {

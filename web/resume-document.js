@@ -297,7 +297,7 @@ function columnOrder(lines) {
   ];
 }
 
-export function positionedLines(items) {
+function positionedLines(items) {
   const runs = runsAtBaseline(items);
   const sizes = runs.map(({ size }) => size).sort((a, b) => a - b);
   const bodySize = sizes[Math.floor(sizes.length / 2)] ?? 10;
