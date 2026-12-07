@@ -291,14 +291,14 @@ async fn a_followup_from_a_replaced_socket_precedes_the_next_answer() {
 
         if buffered_turn {
             session.observe_turn("before", buffered, 101);
-            session.reply_completed();
+            session.reply_completed(101, super::super::turn::LATE_TRANSCRIPT_GRACE);
             session
                 .record_check("trace", "unresolved", "initial", "before")
                 .unwrap();
             assert_eq!(session.checks["trace"].support, Support::None);
         }
         session.observe_turn("after", "The stack holds open brackets.", 102);
-        session.reply_completed();
+        session.reply_completed(102, super::super::turn::LATE_TRANSCRIPT_GRACE);
         session
             .record_check("trace", "covered", "initial", "after")
             .unwrap();

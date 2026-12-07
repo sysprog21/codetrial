@@ -345,8 +345,15 @@ pub struct TaskSession {
     pub hint_rungs_used: usize,
     support_opportunities: BTreeMap<String, SupportOpportunity>,
     /// Support Jim was granted during the reply in progress, which follows
-    /// the learner turn that reply completes.
+    /// the learner turn that reply completes, and how many turns were
+    /// captured when the first of it was granted.
     granted_in_reply: Vec<String>,
+    turns_at_grant: usize,
+    /// Support from a reply that completed with no turn captured, each with
+    /// the last second of the grace in which it waits for the answer that
+    /// reply addressed: that answer's transcription can arrive after the
+    /// completion.
+    awaiting_late_answer: Vec<(String, u64)>,
     targeted_followups: usize,
     pub capture_overflow: bool,
     pub dropped_run_revision_ids: BTreeSet<String>,
@@ -455,6 +462,8 @@ impl TaskSession {
             acknowledged_capture_request_id: None,
             support_opportunities: BTreeMap::new(),
             granted_in_reply: Vec::new(),
+            turns_at_grant: 0,
+            awaiting_late_answer: Vec::new(),
             targeted_followups: 0,
             capture_overflow: false,
             dropped_run_revision_ids: BTreeSet::new(),
@@ -900,6 +909,18 @@ impl TaskSession {
         if self.phase == Phase::Feedback {
             return;
         }
+
+        // Support waiting for a late answer follows a turn begun within its
+        // grace, and precedes one begun after it.
+        let before = self.turns.len();
+        self.push_turn(id, text, began, now);
+        let after = self.turns.len();
+        for (id, until) in std::mem::take(&mut self.awaiting_late_answer) {
+            self.settle_support(&id, if began > until { before } else { after });
+        }
+    }
+
+    fn push_turn(&mut self, id: &str, text: &str, began: u64, now: u64) {
         if opaque_id(id) && text.len() <= MAX_TURN_BYTES && self.turns.len() < MAX_TURNS {
             if self.turns.contains_key(id) {
                 return;
@@ -982,7 +1003,7 @@ impl TaskSession {
         let (on_item, total) = slot.give_hint(item)?;
         self.answers_at_last_hint = Some(answers);
         let id = format!("defense-hint-{total}");
-        self.granted_in_reply.push(id.clone());
+        self.grant_in_reply(&id);
         self.support_opportunities.insert(
             id.clone(),
             SupportOpportunity {
@@ -1030,7 +1051,7 @@ impl TaskSession {
         }
         self.targeted_followups += 1;
         let id = format!("followup-{}", self.targeted_followups);
-        self.granted_in_reply.push(id.clone());
+        self.grant_in_reply(&id);
         self.support_opportunities.insert(
             id.clone(),
             SupportOpportunity {

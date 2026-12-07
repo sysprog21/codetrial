@@ -108,6 +108,9 @@ async fn hints_are_reserved_within_the_budget_and_cap_their_item() {
     assert!(Config::parse(&too_many).is_err());
 }
 
+/// How long the room waits after a reply for the answer it replied to.
+const GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// A defense session on the real clock, its package allowing three hints,
 /// with the slot and its items open and no item begun yet.
 fn hint_session(label: &str) -> (Repo, Slot, crate::tasks::session::TaskSession, u64) {
@@ -214,7 +217,7 @@ async fn a_hint_needs_an_answer_since_the_item_opened_and_the_last_hint() {
     );
     // That answer is captured when the reply completes: still no new answer.
     session.observe_turn("turn-2", "It says the core is out of reset.", opened_at + 1);
-    session.reply_completed();
+    session.reply_completed(opened_at + 1, GRACE);
     assert!(
         session.defense_hint(&item, None).is_err(),
         "never two without an answer between"
@@ -229,7 +232,7 @@ async fn a_hint_needs_an_answer_since_the_item_opened_and_the_last_hint() {
     // The answer that hint replied to may be transcribed only after it was
     // granted; captured as the reply completes, it earns no second one.
     session.observe_turn("turn-4", "And the trap vector.", opened_at + 3);
-    session.reply_completed();
+    session.reply_completed(opened_at + 3, GRACE);
     assert!(
         session.defense_hint(&item, None).is_err(),
         "the answer a hint replied to earns no other"
@@ -360,10 +363,10 @@ async fn a_hint_granted_on_a_retired_socket_follows_the_answer_it_replied_to() {
                 session.defense_hint(&item, None).is_err(),
                 "the buffered answer earns no second hint"
             );
-            session.reply_completed();
+            session.reply_completed(opened_at + 2, GRACE);
         }
         session.observe_turn("turn-3", "It also checks halted.", opened_at + 3);
-        session.reply_completed();
+        session.reply_completed(opened_at + 3, GRACE);
         assert!(
             session.after_defense_hint("turn-3"),
             "the next answer follows the hint: {buffered:?}"
@@ -373,4 +376,58 @@ async fn a_hint_granted_on_a_retired_socket_follows_the_answer_it_replied_to() {
             "defense-hint-2"
         );
     }
+}
+
+/// The answer a hint replied to can be transcribed only after the reply
+/// granting the hint completed. Begun within the grace, it is captured on
+/// its own before the hint, cannot be cited as following it, and earns no
+/// second hint; the learner's next answer can.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hint_follows_an_answer_transcribed_after_its_reply() {
+    use crate::web::defense::{BeginRequest, begin, with_attempt};
+
+    let (_repo, slot, mut session, _) = hint_session("late-hint");
+    let item = slot.items()[0].clone();
+    let input: BeginRequest = serde_json::from_value(json!({"item": item})).unwrap();
+    let opened = with_attempt(slot.clone(), move |attempt, slot| {
+        begin(input, attempt, slot)
+    })
+    .await;
+    assert_eq!(opened.status().as_u16(), 200);
+    let opened_at = slot.begun_at(&item).unwrap();
+    session.observe_turn("turn-1", "It waits for reset.", opened_at + 1);
+    session.reply_completed(opened_at + 1, GRACE);
+
+    // Jim replies to an answer not yet transcribed, granting a hint, and his
+    // reply completes with nothing to capture.
+    let granted = session.defense_hint(&item, None).unwrap();
+    assert_eq!(granted["supportRequestId"], "defense-hint-1");
+    session.reply_completed(opened_at + 5, GRACE);
+    assert!(session.late_answer_due(Some(opened_at + 6), opened_at + 8));
+    session.observe_turn_begun(
+        "turn-2",
+        "It says the core is out of reset.",
+        opened_at + 6,
+        opened_at + 8,
+    );
+    assert!(
+        !session.after_defense_hint("turn-2"),
+        "the late answer came before the hint"
+    );
+    assert!(
+        session.defense_hint(&item, None).is_err(),
+        "the late answer earns no second hint"
+    );
+    session.observe_turn_begun(
+        "turn-3",
+        "It also checks halted.",
+        opened_at + 12,
+        opened_at + 15,
+    );
+    session.reply_completed(opened_at + 15, GRACE);
+    assert!(session.after_defense_hint("turn-3"));
+    assert_eq!(
+        session.defense_hint(&item, None).unwrap()["supportRequestId"],
+        "defense-hint-2"
+    );
 }

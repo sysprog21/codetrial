@@ -687,6 +687,21 @@ impl TaskRoom<'_> {
         if !muted_recording && !reply.trim().is_empty() {
             self.last_reply = reply;
         }
+        self.capture_turn().await;
+        self.session.reply_completed(
+            crate::current_epoch_seconds(),
+            super::turn::LATE_TRANSCRIPT_GRACE,
+        );
+        if let Some(text) = heard {
+            let line = transcript_line("jim", None, &text, crate::current_epoch_seconds());
+            publish(&self.room, TOPIC_TASK_TRANSCRIPT, &line).await;
+        }
+        self.suppress_output = self.wrap_up_recording_since.is_some();
+    }
+
+    /// Captures the learner speech buffered since the last turn as a turn,
+    /// and tells the model its ID.
+    async fn capture_turn(&mut self) {
         if !self.transcript.trim().is_empty() {
             self.turn += 1;
             let id = format!("turn-{}", self.turn);
@@ -719,15 +734,10 @@ impl TaskRoom<'_> {
                 } else if record_now {
                     self.wrap_up_recording_since = Some(now);
                     self.reply_owed_since = Some(Instant::now());
+                    self.suppress_output = true;
                 }
             }
         }
-        self.session.reply_completed();
-        if let Some(text) = heard {
-            let line = transcript_line("jim", None, &text, crate::current_epoch_seconds());
-            publish(&self.room, TOPIC_TASK_TRANSCRIPT, &line).await;
-        }
-        self.suppress_output = self.wrap_up_recording_since.is_some();
     }
 
     /// Ends the attempt as interrupted when the page is gone for good, before
@@ -759,6 +769,13 @@ impl TaskRoom<'_> {
         }
         if self.session.phase == Phase::Ready && Instant::now() >= self.setup_deadline {
             return Flow::Stop;
+        }
+
+        // The answer a reply granted support after, transcribed only once that
+        // reply completed, is captured apart from the answer to it.
+        let buffered = (!self.transcript.trim().is_empty()).then_some(self.transcript_since);
+        if self.session.late_answer_due(buffered, now) {
+            self.capture_turn().await;
         }
         let previous_phase = self.session.phase;
         if let Some(context) = self.session.tick(now, speaking(self.last_speech, now)) {
