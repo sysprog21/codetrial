@@ -298,8 +298,11 @@ test("harness generator covers every function problem without network access", (
       ["dup(", "fdopen(", "fflush(stdout", "fdopen(", "dup(1"],
       `C harness for ${id}`,
     );
-    assert.doesNotThrow(
-      () => generateHarness("cpp", spec, "class Solution {};"),
+    // #981: each C++ main returns through writeHarnessResults, which flushes
+    // the answer's narrow and wide output before it writes the results.
+    assert.match(
+      generateHarness("cpp", spec, "class Solution {};"),
+      /\n  return codetrial_harness::writeHarnessResults\(results\);\n\}$/,
       `C++ harness for ${id}`,
     );
     assert.doesNotThrow(
@@ -312,8 +315,9 @@ test("harness generator covers every function problem without network access", (
 test("harness generator covers every class problem without network access", () => {
   for (const [id, spec] of Object.entries(judges)) {
     if (spec.kind !== "class") continue;
-    assert.doesNotThrow(
-      () => generateHarness("cpp", spec, `class ${spec.className} {};`),
+    assert.match(
+      generateHarness("cpp", spec, `class ${spec.className} {};`),
+      /\n  return codetrial_harness::writeHarnessResults\(results\);\n\}$/,
       `C++ class harness for ${id}`,
     );
     assert.doesNotThrow(

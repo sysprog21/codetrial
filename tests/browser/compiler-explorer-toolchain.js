@@ -1,8 +1,16 @@
-import { execFile, execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
+import {
+  closeSync,
+  existsSync,
+  mkdtempSync,
+  openSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { generateHarness } from "../../web/compiler-explorer.js";
 import { runCompiled, compiledSkip } from "./source.js";
 import { judges } from "./compiler-explorer-fixture.js";
 
@@ -53,4 +61,26 @@ export function runJudge(
   return runCompiled(language, { ...judges[id], cases }, candidate, {
     flags,
   });
+}
+
+export const noDevFull = existsSync("/dev/full") ? false : "needs /dev/full";
+
+/// The exit status of the C++ harness for judge `id` run with stdout on
+/// /dev/full, where writes fail with ENOSPC once the stream flushes.
+export async function cppStatusOnFullStdout(id, candidate) {
+  const dir = mkdtempSync(join(tmpdir(), "codetrial-cpp-full-"));
+  const full = openSync("/dev/full", "w");
+  try {
+    const source = join(dir, "solution.cpp");
+    const binary = join(dir, "solution");
+    writeFileSync(source, generateHarness("cpp", judges[id], candidate));
+    await run("g++", ["-std=c++20", source, "-o", binary]);
+    return spawnSync(binary, {
+      stdio: ["ignore", full, "ignore"],
+      timeout: 10000,
+    }).status;
+  } finally {
+    closeSync(full);
+    rmSync(dir, { recursive: true, force: true });
+  }
 }

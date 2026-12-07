@@ -9,7 +9,15 @@ import {
 } from "../../web/compiler-explorer.js";
 import { candidateSource } from "./source.js";
 import { judges } from "./compiler-explorer-fixture.js";
-import { run, noCc, noGpp, noJava } from "./compiler-explorer-toolchain.js";
+import {
+  run,
+  noCc,
+  noGpp,
+  noJava,
+  runJudge,
+  noDevFull,
+  cppStatusOnFullStdout,
+} from "./compiler-explorer-toolchain.js";
 
 describe("toolchain harnesses: class judges", { concurrency: 4 }, () => {
   it(
@@ -107,6 +115,40 @@ describe("toolchain harnesses: class judges", { concurrency: 4 }, () => {
         rmSync(dir, { recursive: true, force: true });
       }
     },
+  );
+
+  const minStack = candidateSource(
+    "compiler-explorer-toolchain-class-judges/min-stack.cpp",
+  );
+  for (const [when, candidate] of [
+    [
+      "after the constructor prints with std::wcout",
+      minStack.replace(
+        "BidLedger() {}",
+        'BidLedger() { wcout << L"init\\n"; }',
+      ),
+    ],
+    [
+      "when the answer defines jsonFragments",
+      `string jsonFragments(const vector<string>&) { return "[]"; }
+${minStack}`,
+    ],
+  ]) {
+    it(`C++ class harness keeps results ${when}`, { skip: noGpp }, async () => {
+      assert.notEqual(candidate, minStack, "answer to change");
+      const results = await runJudge("cpp", "min-stack", candidate);
+      assert.deepEqual(
+        results.map((result) => result.actual),
+        judges["min-stack"].cases.map((testCase) => testCase.expected),
+      );
+    });
+  }
+
+  it(
+    "C++ class harness fails the run when the JSON cannot be written",
+    { skip: noGpp || noDevFull },
+    async () =>
+      assert.equal(await cppStatusOnFullStdout("min-stack", minStack), 1),
   );
 
   it(
