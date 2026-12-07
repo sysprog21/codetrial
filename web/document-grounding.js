@@ -5,6 +5,7 @@ import {
 } from "./document-text.js";
 import { decomposeResume, positionedLines } from "./resume-document.js";
 import { decomposeJd } from "./job-description.js";
+import { hasPortrait } from "./resume-photo.js";
 
 export const groundingStorageKey = "codetrial.interview-grounding.v1";
 export const groundingConsentVersion = 1;
@@ -52,7 +53,10 @@ export async function parseGroundingFile(
       items,
     };
   }
-  const resume = decomposeResume(pdf ? pdf.pages[0] : text);
+  const resume = {
+    ...decomposeResume(pdf ? pdf.pages[0] : text),
+    hasPhoto: pdf ? (pdf.hasPhoto ?? null) : false,
+  };
   const skills = resume.sections
     .filter(({ kind }) => kind === "skills")
     .flatMap(({ entries }) =>
@@ -191,6 +195,7 @@ async function readPdfText(bytes, pageLimit) {
     data: bytes,
     isEvalSupported: false,
     disableFontFace: true,
+    maxImageSize: 16 * 1024 * 1024,
   });
   try {
     const doc = await task.promise;
@@ -205,11 +210,22 @@ async function readPdfText(bytes, pageLimit) {
       });
     }
     const pages = [];
+    let hasPhoto = null;
     for (let number = 1; number <= doc.numPages; number += 1) {
-      const content = await (await doc.getPage(number)).getTextContent();
+      const page = await doc.getPage(number);
+      const content = await page.getTextContent();
+      if (
+        pageLimit === 1 &&
+        content.items.some((item) => /\p{L}/u.test(item.str ?? ""))
+      ) {
+        hasPhoto = await page
+          .getOperatorList()
+          .then((list) => hasPortrait(list, pdfjs.OPS, page))
+          .catch(() => null);
+      }
       pages.push(content.items.filter((item) => typeof item.str === "string"));
     }
-    return { pageCount: doc.numPages, pages };
+    return { pageCount: doc.numPages, pages, hasPhoto };
   } finally {
     // Ends the worker along with the document. A candidate who picks a JD
     // and then a resume would otherwise hold two parsers for the session.

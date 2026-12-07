@@ -1,4 +1,8 @@
-import { normalizeSnippet, stripListMarker } from "./document-text.js";
+import {
+  contactText,
+  normalizeSnippet,
+  stripListMarker,
+} from "./document-text.js";
 
 const headings = new Map(
   Object.entries({
@@ -49,14 +53,29 @@ const monthName =
   "jan(?:uary|uar)?|feb(?:ruary|ruar)?|mar(?:ch)?|m\u00e4r(?:z)?|apr(?:il)?|may|mai|jun(?:e|i)?|jul(?:y|i)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|okt(?:ober)?|nov(?:ember)?|dec(?:ember)?|dez(?:ember)?";
 const month = `(?:(?:${monthName})[.]? |\\d{1,2}[/.])?`;
 const year = "(?:19|20)\\d{2}";
+const dateValue = `(?:${year}-\\d{1,2}|${month}${year})`;
 const date = new RegExp(
-  `(?<![\\p{L}\\p{N}])(?:${month}${year}|${year}-\\d{2})\\s*(?:[-\\u2013\\u2014]|to|bis)\\s*(?:${month}${year}|${year}-\\d{2}|present|current|heute|now|aktuell)$`,
+  `(?<![\\p{L}\\p{N}])(${dateValue})\\s*(?:[-\\u2013\\u2014]|to|bis)\\s*(${dateValue}|present|current|heute|now|aktuell)$`,
   "iu",
 );
 const letterSpaced = /^(?:\p{L}\s+){2,}\p{L}$/u;
 
-export function resumeDate(text) {
-  return text.match(date)?.[0] ?? "";
+// An unrecognized section holding only contact details is part of the page
+// header and is excluded from the model request and section order.
+export function headerOnly({ kind, entries }) {
+  return (
+    kind === "unknown" &&
+    entries.some(({ items }) => items.length > 0) &&
+    entries.every(({ items }) => items.every(({ text }) => contactText(text)))
+  );
+}
+
+export function resumeDateParts(text) {
+  return text.match(date);
+}
+
+function resumeDate(text) {
+  return resumeDateParts(text)?.[0] ?? "";
 }
 
 function headingKind(text) {

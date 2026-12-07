@@ -2025,6 +2025,26 @@
                   class="muted small"
                   role="status"
                 ></p>
+                <section
+                  id="resume-doctor"
+                  hidden
+                  aria-labelledby="resume-doctor-title"
+                >
+                  <h3 id="resume-doctor-title">Resume doctor</h3>
+                  <p class="muted small">
+                    Checks follow American English resume conventions.
+                  </p>
+                  <label
+                    >Full-time work experience
+                    <select id="resume-doctor-group">
+                      <option value="">Use dates from resume</option>
+                      <option value="early">Under two years</option>
+                      <option value="experienced">Two years or more</option>
+                    </select>
+                  </label>
+                  <p id="resume-doctor-summary" role="status"></p>
+                  <ul id="resume-doctor-findings"></ul>
+                </section>
                 <div id="grounding-choices"></div>
                 <label
                   ><input id="grounding-consent" type="checkbox" /> Send only my

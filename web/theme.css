@@ -274,6 +274,13 @@ body {
     --accent-ink: #5520c4;
     --good: #137b56;
     --critical: #c52d43;
+    /* Alerts and notices: the Resume doctor's tier tags and marked words.
+       The dark page's inks read 2:1 or less on these surfaces; each ink here
+       is above 6.2:1 on its tint, the surface and the page. */
+    --alert-tint: #fbe9ec;
+    --alert-ink: #a3243a;
+    --notice-tint: #fdf1d6;
+    --notice-ink: #7a4f00;
     --practice-tint: #f3edff;
     --practice-tint-edge: #ddd0fb;
     /* The surfaces the dark page sets dark: a saved report opened in the

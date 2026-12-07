@@ -4558,7 +4558,7 @@ lobbyTest(
 /// line a text-showing operator in the standard Helvetica. What matters is
 /// that its text is only reachable through pdf.js, so a pass means the
 /// vendored parser loaded, ran its worker and found the lines.
-function pdfOf(pages) {
+function pdfOf(pages, imageSize = 0) {
   // Written out as latin1 below, which keeps only the low byte of anything
   // wider: a test that used other text would get a different PDF than it wrote.
   const wide = pages
@@ -4574,7 +4574,7 @@ function pdfOf(pages) {
     "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
   ];
   for (const [index, lines] of pages.entries()) {
-    const content = lines
+    let content = lines
       .map((line, offset) => {
         const {
           x,
@@ -4587,6 +4587,9 @@ function pdfOf(pages) {
         return `BT /F1 ${size} Tf ${x} ${y} Td (${escape(text)}) Tj ET`;
       })
       .join(" ");
+    if (imageSize && index === 0) {
+      content += ` q ${imageSize} 0 0 ${imageSize} 500 680 cm BI /W 2 /H 2 /CS /RGB /BPC 8 /F /AHx ID ff0000ff0000ff0000ff0000> EI Q`;
+    }
     objects.push(
       `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents ${5 + index * 2} 0 R >>`,
       `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
@@ -4725,6 +4728,53 @@ lobbyTest("an indented PDF JD line continues its bullet", async (page) => {
     "SQL",
   ]);
 });
+
+lobbyTest(
+  "resume doctor compares local findings and distinguishes an icon from a portrait",
+  async (page) => {
+    await lobby(page);
+    await page.locator(".advanced-settings > summary").click();
+    await page.click("details.interview-context summary");
+    const attempted = [];
+    await page.route("**/api/documents/**", (route) => {
+      attempted.push(route.request().url());
+      return route.abort();
+    });
+    const text = [
+      "Alex Example",
+      "Summary",
+      "Engineer focused on compilers.",
+      "Education",
+      "Example University",
+      "Work Experience",
+      "Engineer | Example Lab | Jan 2022 - Jan 2025",
+      "- Improved mysql queries by 40%.",
+    ];
+    const panel = page.locator("#resume-doctor");
+    const summary = panel.locator("#resume-doctor-summary");
+    for (const [size, suggestions] of [
+      [12, 0],
+      [72, 1],
+    ]) {
+      await page.setInputFiles("#grounding-resume", {
+        name: `resume-${size}.pdf`,
+        mimeType: "application/pdf",
+        buffer: pdfOf([text], size),
+      });
+      await summary
+        .filter({ hasText: `1 error, ${suggestions} suggestion` })
+        .waitFor({ timeout: 5000 });
+      assert.match(await summary.textContent(), /Section order not assessed/);
+      assert.equal(await panel.locator("mark").textContent(), "mysql");
+    }
+    await panel.locator("select").selectOption("experienced");
+    await summary.filter({ hasText: "2 errors" }).waitFor();
+    assert.doesNotMatch(await summary.textContent(), /not assessed/);
+    assert.deepEqual(attempted, []);
+    await page.click("#grounding-clear");
+    await panel.waitFor({ state: "hidden" });
+  },
+);
 
 lobbyTest("a two-page resume is refused as a CV", async (page) => {
   await lobby(page);

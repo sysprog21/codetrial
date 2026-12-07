@@ -4389,7 +4389,8 @@ html:has(body.practice-page) {
   min-width: 0;
 }
 
-.lobby .interview-context fieldset + fieldset {
+.lobby .interview-context fieldset + fieldset,
+.lobby #resume-doctor {
   padding-top: 1rem;
   border-top: 1px solid var(--hairline);
 }
@@ -4433,9 +4434,104 @@ html:has(body.practice-page) {
   line-height: 1.5;
 }
 
-.lobby .interview-context p:empty,
+/* An empty status line stays in the accessibility tree, so the first message
+   it gets is announced; until then it takes no space. */
+.lobby .interview-context p:empty:not([role="status"]),
 .lobby #grounding-choices:empty {
   display: none;
+}
+
+.lobby .interview-context p[role="status"]:empty {
+  margin: 0;
+}
+
+/* The Resume doctor is one more section of the grounding fieldset: its title
+   carries a legend's weight, not a page heading's, and the hairline above it
+   is the one between the panel's fieldsets. */
+.lobby #resume-doctor {
+  display: grid;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+}
+
+.lobby #resume-doctor h3 {
+  margin: 0;
+  font-size: var(--text-base);
+  font-weight: 400;
+}
+
+.lobby #resume-doctor-summary {
+  margin: 0;
+  color: var(--sub);
+  font-size: var(--text-md);
+}
+
+/* One row per finding: a tier tag, the fixed message, and the quoted item on
+   its own line so a long bullet does not bury the advice. The rows share the
+   list's tag column, so every message starts at the same edge. */
+.lobby #resume-doctor-findings {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.lobby #resume-doctor-findings li {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  row-gap: 0.25rem;
+  align-items: baseline;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  font-size: var(--text-md);
+  line-height: 1.45;
+}
+
+.lobby #resume-doctor-findings .finding-tier {
+  justify-self: start;
+  padding: 0.0625rem 0.5rem;
+  border-radius: var(--radius-pill);
+  background: var(--notice-tint);
+  color: var(--notice-ink);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.lobby #resume-doctor-findings li[data-tier="error"] .finding-tier {
+  background: var(--alert-tint);
+  color: var(--alert-ink);
+}
+
+.lobby #resume-doctor-findings q {
+  /* The message column: the second of two, or the only one on a phone. */
+  grid-column: -2;
+  color: var(--sub);
+  overflow-wrap: anywhere;
+}
+
+.lobby #resume-doctor-findings mark {
+  padding: 0 0.125rem;
+  border-radius: 3px;
+  background: var(--notice-tint);
+  color: inherit;
+  box-shadow: inset 0 -1px 0 var(--notice-ink);
+}
+
+.lobby .document-model-notice {
+  margin-bottom: 0.25rem;
+}
+
+/* A phone has no room for a tag column: the tag sits above its message. */
+@media (max-width: 30rem) {
+  .lobby #resume-doctor-findings {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .lobby .start-button {
