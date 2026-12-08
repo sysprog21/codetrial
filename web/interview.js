@@ -1974,6 +1974,7 @@ function runAudioCheck() {
         nodes.audioCheck.hidden = true;
       }
       resolve({
+        startedAt: Date.now(),
         userStream: pool.stream,
         cameraSkipped,
         cameraSkipReason,
@@ -2497,10 +2498,10 @@ async function connect(preflight, presenting, liveKitSdkReady) {
     if (error?.startup) {
       degraded.message = interviewerReconnectMessage(error.startup);
     }
-    // A deployment with no live session still offers the old timed practice.
-    // No failure after joining grants a replacement local clock.
+    // Offline work is available as soon as setup closes, so the connection
+    // wait counts against its timer too. Live timing still comes from readiness.
     if (!error?.startup && !state.joinedRoom) {
-      offlineStartup = { startedAt: Date.now() };
+      offlineStartup = { startedAt: preflight.startedAt };
     }
     setAgentStateLabel(degraded.label);
     // A degraded start without a reason reads as the product working. The server

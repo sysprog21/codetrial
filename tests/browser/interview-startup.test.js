@@ -2,7 +2,12 @@ import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { topics } from "../../web/lib.js";
-import { DEFAULT_RUNTIME_CONFIG, read, startStaticServer } from "./source.js";
+import {
+  DEFAULT_RUNTIME_CONFIG,
+  pauseClock,
+  read,
+  startStaticServer,
+} from "./source.js";
 
 let browser;
 let server;
@@ -669,7 +674,7 @@ for (const strict of [false, true]) {
 }
 
 test(
-  "Practice stays offline when the SDK loads after the startup timeout",
+  "Practice charges startup wait time and stays offline when the SDK loads late",
   { timeout: 15_000 },
   async (t) => {
     if (!browser) return t.skip("playwright chromium unavailable");
@@ -682,20 +687,30 @@ test(
         expectReplay: false,
         setup: sdk.setup,
       });
+      await pauseClock(page);
       await page.locator("#audio-check-join").click();
       await waitForSdkStartup(page, false);
       await page.clock.runFor(20_000);
       await page.waitForFunction(
-        () => document.querySelector("#agent-state").textContent === "Offline",
+        () =>
+          document.querySelector("#agent-state").textContent === "Offline" &&
+          window.testInterviewClocks === 1,
       );
+      assert.equal(await page.locator("#timer").textContent(), "44:40");
       assert.equal(
         await page.evaluate(() => Boolean(window.LivekitClient)),
         false,
       );
 
+      await page.clock.resume();
       sdk.release();
       await assertNoStartupPostsAfterSdkLoads(page, sdk);
       assert.equal(await page.locator("#agent-state").textContent(), "Offline");
+      assert.equal(await page.evaluate(() => window.testInterviewClocks), 1);
+      assert.match(
+        await page.locator("#timer").textContent(),
+        /^44:(?:[0-3]\d|40)$/,
+      );
     } finally {
       sdk.release();
     }

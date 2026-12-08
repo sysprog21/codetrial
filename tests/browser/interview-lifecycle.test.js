@@ -228,6 +228,7 @@ test("the actual connection preserves refusal reasons and gates the init deadlin
   ]) {
     const strict = outcome.startsWith("strict-");
     const refused = outcome.includes("refused") || outcome === "strict-timeout";
+    const startClickedAt = 2_000;
     const serverReason = "The interview service is at capacity.";
     const expectedReason =
       outcome === "strict-timeout"
@@ -263,7 +264,7 @@ test("the actual connection preserves refusal reasons and gates the init deadlin
           boardRefreshes += 1;
         },
       },
-      preflight: {},
+      preflight: { startedAt: startClickedAt },
       presenting: false,
       createInterviewerReadiness: () => {
         gate = createInterviewerReadiness({
@@ -454,7 +455,7 @@ test("the actual connection preserves refusal reasons and gates the init deadlin
       assert.equal(ticks, 1);
       assert.equal(intervals, 1);
     } else if (outcome === "offline" || outcome === "refused") {
-      assert.ok(context.state.endsAt > 0);
+      assert.equal(context.state.endsAt, startClickedAt + 45 * 60 * 1000);
       assert.equal(ticks, 1);
       assert.equal(intervals, 1);
     } else {
