@@ -541,7 +541,7 @@ async function assertNoStartupPostsAfterSdkLoads(page, sdk) {
       timeout: 1_000,
     }),
     { name: "TimeoutError" },
-    "cancelling must prevent both startup POSTs after the SDK loads",
+    "an abandoned start must not send either POST after the SDK loads",
   );
   assert.deepEqual(sdk.requests, { sdk: 1, posts: [] });
   assert.equal(await page.evaluate(() => Boolean(window.testRoom)), false);
@@ -665,6 +665,40 @@ for (const strict of [false, true]) {
     );
   }
 }
+
+test(
+  "Practice stays offline when the SDK loads after the startup timeout",
+  { timeout: 15_000 },
+  async (t) => {
+    if (!browser) return t.skip("playwright chromium unavailable");
+    const sdk = pendingSdk();
+    try {
+      const page = await joinedPage(t, {
+        beforeJoin: true,
+        clock: true,
+        recording: true,
+        expectReplay: false,
+        setup: sdk.setup,
+      });
+      await page.locator("#audio-check-join").click();
+      await waitForSdkStartup(page, false);
+      await page.clock.runFor(20_000);
+      await page.waitForFunction(
+        () => document.querySelector("#agent-state").textContent === "Offline",
+      );
+      assert.equal(
+        await page.evaluate(() => Boolean(window.LivekitClient)),
+        false,
+      );
+
+      sdk.release();
+      await assertNoStartupPostsAfterSdkLoads(page, sdk);
+      assert.equal(await page.locator("#agent-state").textContent(), "Offline");
+    } finally {
+      sdk.release();
+    }
+  },
+);
 
 test(
   "ending Practice while the SDK is pending prevents both startup POSTs",
