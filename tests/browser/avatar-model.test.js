@@ -15,17 +15,126 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  MODEL_CACHE,
   MODEL_MAX_BYTES,
   MODEL_SHA256,
   MODEL_URL,
   evictSuperseded,
   loadModelBytes,
   modelBytes,
+  modelCacheName,
   openModelCache,
 } from "../../web/avatar/model.js";
 import { LOAD_TIMEOUT_MS } from "../../web/avatar/avatar.js";
 import { failFetchWith, read } from "./source.js";
+import * as avatarModels from "../../web/avatar/model.js";
+
+const COMMIT_PIN_PATH = /^\/[^/]+\/[^/]+\/[0-9a-f]{40}\/.+\.vrm$/;
+
+test("framing preserves original Jim and gives Rocketbox its own headroom", () => {
+  assert.equal(avatarModels.getAvatarModel("jim").framingDropM, 0.08);
+  assert.equal(
+    avatarModels.getAvatarModel("jim-business-male-04").framingDropM,
+    0,
+  );
+  for (const model of avatarModels.SUPPORTED_MODELS)
+    assert.ok(Number.isFinite(model.framingDropM));
+});
+
+test("the supported-model registry binds immutable pins and rejects external input", async () => {
+  assert.equal(avatarModels.SUPPORTED_MODELS?.length, 2);
+  const original = avatarModels.getAvatarModel();
+  assert.equal(original.id, "jim");
+  assert.equal(original.url, MODEL_URL);
+  assert.equal(original.sha256, MODEL_SHA256);
+  const candidate = avatarModels.getAvatarModel("jim-business-male-04");
+  assert.equal(
+    candidate.sha256,
+    "d78146bc5edb21fce98d31d17127a2199a276f6f60396242dd432501fd922aef",
+  );
+  assert.ok(candidate.url.endsWith("/jim-business-male-04-upperbody-v3.vrm"));
+  assert.ok(Object.isFrozen(candidate));
+  assert.ok(Object.isFrozen(avatarModels.SUPPORTED_MODELS));
+  for (const model of avatarModels.SUPPORTED_MODELS) {
+    assert.match(
+      new URL(model.url).pathname,
+      COMMIT_PIN_PATH,
+      `${model.id} needs a full source commit pin`,
+    );
+    assert.match(model.sha256, /^[0-9a-f]{64}$/);
+    const license = read(model.license);
+    assert.ok(license.includes(model.sha256));
+    const commit = new URL(model.url).pathname.split("/")[3];
+    assert.ok(
+      license.includes(commit),
+      `${model.license} must record the commit ${model.id} is fetched from`,
+    );
+  }
+  for (const value of [
+    null,
+    "",
+    "unknown",
+    "https://example.com/model.vrm",
+    { url: MODEL_URL },
+  ]) {
+    assert.throws(
+      () => avatarModels.getAvatarModel(value),
+      /unsupported avatar/,
+    );
+    await withFetch(
+      () => {
+        throw new Error("invalid IDs must never fetch");
+      },
+      async () => {
+        await assert.rejects(
+          () => loadModelBytes(undefined, value),
+          /unsupported avatar/,
+        );
+      },
+    );
+  }
+});
+
+test("commit pins require the revision immediately after the owner and repository", () => {
+  const commit = "a".repeat(40);
+  for (const path of [
+    `/owner/repo/${commit}/model.vrm`,
+    `/owner/repo/${commit}/samples/model.vrm`,
+  ]) {
+    assert.match(path, COMMIT_PIN_PATH);
+  }
+  for (const path of [
+    `/owner/repo/main/${commit}/model.vrm`,
+    `/owner/repo/v1.0/${commit}/model.vrm`,
+    `/extra/owner/repo/${commit}/model.vrm`,
+    `/owner/${commit}/model.vrm`,
+    `/owner/repo/${commit.slice(0, 7)}/model.vrm`,
+  ]) {
+    assert.doesNotMatch(path, COMMIT_PIN_PATH, path);
+  }
+});
+
+test("both supported caches survive cleanup and selected cache uses its own hash", async () => {
+  assert.ok(avatarModels.SUPPORTED_MODELS);
+  assert.equal(typeof avatarModels.modelCacheName, "function");
+  const supported = avatarModels.SUPPORTED_MODELS.map(
+    avatarModels.modelCacheName,
+  );
+  assert.equal(new Set(supported).size, avatarModels.SUPPORTED_MODELS.length);
+  for (const [index, entry] of avatarModels.SUPPORTED_MODELS.entries())
+    assert.ok(supported[index].endsWith(entry.sha256), entry.id);
+  const retired = `codetrial-avatar-${"a".repeat(64)}`;
+  const deleted = [];
+  await evictSuperseded({
+    keys: async () => [...supported, retired, "another-app"],
+    delete: async (name) => deleted.push(name),
+  });
+  assert.deepEqual(deleted, [retired]);
+  const opened = await openModelCache(
+    { open: async (name) => ({ name }), keys: async () => [] },
+    "jim-business-male-04",
+  );
+  assert.equal(opened.name, supported[1]);
+});
 
 const MODEL = new TextEncoder().encode("stand-in for 11 MB of Seed-san").buffer;
 const IMPOSTOR = new TextEncoder().encode("something else entirely").buffer;
@@ -155,10 +264,13 @@ test("the CSP names the origin the model is actually fetched from", () => {
     origin,
     "src/web/policy.rs must keep naming the avatar model origin",
   );
-  assert.ok(
-    MODEL_URL.startsWith(`${origin}/`),
-    `MODEL_URL ${MODEL_URL} is not under the CSP-permitted origin ${origin}`,
-  );
+  for (const model of avatarModels.SUPPORTED_MODELS) {
+    assert.equal(
+      new URL(model.url).origin,
+      origin,
+      `${model.id} is outside the CSP-permitted origin ${origin}`,
+    );
+  }
 });
 
 test("a cold load fetches, verifies, stores, and returns the bytes", async () => {
@@ -275,7 +387,7 @@ test("the sweep collects superseded models and spares everything else", async ()
   await evictSuperseded({
     async keys() {
       return [
-        MODEL_CACHE,
+        modelCacheName(avatarModels.getAvatarModel()),
         SUPERSEDED,
         "some-other-app",
         "codetrial-avatar-short",
@@ -311,7 +423,7 @@ test("opening the cache does not wait for the sweep", async () => {
     },
   });
 
-  assert.equal(cache.name, MODEL_CACHE);
+  assert.equal(cache.name, modelCacheName(avatarModels.getAvatarModel()));
 });
 
 test("a context that cannot verify refuses rather than loading unchecked bytes", async () => {
@@ -338,7 +450,7 @@ test("a context that cannot verify refuses rather than loading unchecked bytes",
 // something that host can do to a candidate's tab in the middle of an
 // interview: send them somewhere else, send more than a model, or fail once.
 
-test("the ceiling is the top of the documented budget and clears the real model", () => {
+test("every supported model records a contract size within the documented ceiling", () => {
   const contract = read("docs/avatar-contract.md");
   assert.equal(
     MODEL_MAX_BYTES,
@@ -347,17 +459,25 @@ test("the ceiling is the top of the documented budget and clears the real model"
   );
   assert.match(contract, /5 to 15 MB/, "the budget the ceiling is taken from");
 
-  // The pinned model has to fit under its own ceiling, or this whole item
-  // breaks the avatar it was written to protect.
-  const recorded = contract.match(/\| Size \| ([\d,]+) bytes/)?.[1];
-  assert.ok(
-    recorded,
-    "docs/avatar-contract.md must keep recording the model's size",
+  const recorded = new Map(
+    Array.from(
+      contract.matchAll(/^\|\s*`([^`]+)`\s*\|\s*([\d,]+) bytes\s*\|$/gm),
+      ([, id, bytes]) => [id, Number(bytes.replaceAll(",", ""))],
+    ),
   );
-  assert.ok(
-    Number(recorded.replaceAll(",", "")) < MODEL_MAX_BYTES,
-    `the pinned model is ${recorded} bytes and must fit under the ${MODEL_MAX_BYTES} ceiling`,
-  );
+  assert.equal(recorded.size, avatarModels.SUPPORTED_MODELS.length);
+  for (const model of avatarModels.SUPPORTED_MODELS) {
+    assert.ok(Number.isSafeInteger(model.bytes) && model.bytes > 0, model.id);
+    assert.ok(
+      model.bytes <= MODEL_MAX_BYTES,
+      `${model.id} exceeds the ceiling`,
+    );
+    assert.equal(
+      model.bytes,
+      recorded.get(model.id),
+      `${model.id} contract size`,
+    );
+  }
 
   // The number is written as a commission's budget, so the sentence saying the
   // fetch enforces it is what tells a reader it is now two things. Anchored to

@@ -10,6 +10,11 @@
 
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
+import {
+  DEFAULT_MODEL_ID,
+  SUPPORTED_MODELS,
+  getAvatarModel,
+} from "../../web/avatar/model.js";
 
 import {
   closeSetupCheck,
@@ -57,6 +62,12 @@ async function openInterview(
     );
   }
   page ??= await browser.newPage({ viewport: { width, height } });
+  // Prefetch begins during setup, so hold the model before navigating. These
+  // placement checks need neither a model host nor geometry or WebGL.
+  await page.route(
+    "https://raw.githubusercontent.com/**",
+    () => new Promise(() => {}),
+  );
   if (drawing)
     await page.route("**/interview.js", (route) =>
       route.fulfill({
@@ -72,6 +83,13 @@ async function openInterview(
     () => document.querySelector("#candidate-case-input").placeholder !== "",
   );
   return page;
+}
+
+async function startAvatarForLayout(page) {
+  await page.evaluate(async () => {
+    const { startAvatar } = await import("/avatar/stage.js");
+    startAvatar();
+  });
 }
 
 // Two frames: the drawer repaints from observers a frame or two after a
@@ -513,6 +531,7 @@ test("an expanded Example drawing turns Jim's stage into the compact card over t
     const page = await openInterview(width, height, "&exampleDrawing=1");
     try {
       await closeSetupCheck(page);
+      await startAvatarForLayout(page);
       await page
         .locator("#example-board")
         .evaluate((node) => (node.open = true));
@@ -608,6 +627,7 @@ test("expanding with focus on Hide avatar moves it to Jim's stage", async (t) =>
   const page = await openInterview(1440, 900, "&exampleDrawing=1");
   try {
     await closeSetupCheck(page);
+    await startAvatarForLayout(page);
     await page.locator("#example-board").evaluate((node) => (node.open = true));
     await page.locator("#hide-avatar").focus();
     // A resize that leaves the window wide keeps the button, and its focus.
@@ -1360,7 +1380,13 @@ test("Move stage switches sides without moving the editor", async (t) => {
     await page.route("**/avatar/model.js", (route) =>
       route.fulfill({
         contentType: "text/javascript",
-        body: `export async function loadAvatarModel() {
+        body: `export const DEFAULT_MODEL_ID = ${JSON.stringify(DEFAULT_MODEL_ID)};
+        export const SUPPORTED_MODELS = ${JSON.stringify(SUPPORTED_MODELS)};
+        export ${getAvatarModel.toString()}
+        export function createModelPreload() {
+          return { select() {}, stop() {}, load: loadAvatarModel };
+        }
+        export async function loadAvatarModel() {
           return { apply() {}, dispose() {} };
         }`,
       }),
@@ -1368,6 +1394,7 @@ test("Move stage switches sides without moving the editor", async (t) => {
     await openInterview(width, height, "", false, page);
     try {
       await closeSetupCheck(page);
+      await startAvatarForLayout(page);
       await page.evaluate((fontFamily) => {
         document.body.style.fontFamily = fontFamily || "";
       }, fontFamily);

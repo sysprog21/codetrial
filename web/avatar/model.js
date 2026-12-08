@@ -5,17 +5,12 @@
 // one file in the repo that does. That is also what makes it testable: the
 // cache branches, the pin, and the storage failures below are the parts most
 // likely to break silently, and here `node --test` can drive all of them
-// against a fake cache without a browser or a renderer. Two references to the
-// renderer half: a dynamic import of `vrm.js` at the bottom, which no test
-// reaches and which is where Three.js enters, and the load deadline imported
-// from `avatar.js` below, which costs nothing because that file is arithmetic.
+// against a fake cache without a browser or a renderer. The stage owns model
+// construction; byte prefetch and module warming remain independently testable.
 
-// The deadline, from the renderer rather than beside it. `LOAD_TIMEOUT_MS` is
-// when the neutral panel appears, and that race cannot cancel anything, so a
-// second copy of the number here would be the fetch promising to stop at a time
-// somebody could move without it. Free to import: `avatar.js` imports nothing
-// and touches no `document` at module scope, so this pulls no renderer into a
-// `node --test` run.
+// Each download and the later rendering phase share this budget. Byte
+// preparation has room for the remaining prefetch and one recovery; it never
+// spends the renderer's allowance. This import pulls in no Three.js or DOM.
 import { LOAD_TIMEOUT_MS } from "./avatar.js";
 
 // Which bytes are Jim, and where they come from. Both live here, together,
@@ -27,6 +22,37 @@ export const MODEL_URL =
   "https://raw.githubusercontent.com/vrm-c/vrm-specification/837f156dbce43ad69183ce1bdab549961ae1c1ee/samples/Seed-san/vrm/Seed-san.vrm";
 export const MODEL_SHA256 =
   "624d0d554bc205bbdc33e22a68a2c3c20edebb3e573011ead8878a65e5329b23";
+
+export const DEFAULT_MODEL_ID = "jim";
+export const SUPPORTED_MODELS = Object.freeze([
+  Object.freeze({
+    id: DEFAULT_MODEL_ID,
+    label: "Jim (younger engineer, default)",
+    suggestedVoice: "Puck",
+    framingDropM: 0.08,
+    url: MODEL_URL,
+    sha256: MODEL_SHA256,
+    bytes: 10917800,
+    license: "web/vendor/avatar/LICENSE-jim-vrm.txt",
+  }),
+  Object.freeze({
+    id: "jim-business-male-04",
+    label: "Jim (middle-aged senior engineer)",
+    suggestedVoice: "Charon",
+    framingDropM: 0,
+    url: "https://raw.githubusercontent.com/codetrial-assets/codetrial-avatar-assets/4a08e53e50c53e52122cfbeb09280294448f77fd/jim-business-male-04-upperbody-v3.vrm",
+    sha256: "d78146bc5edb21fce98d31d17127a2199a276f6f60396242dd432501fd922aef",
+    bytes: 3524024,
+    license: "web/vendor/avatar/LICENSE-jim-vrm.txt",
+  }),
+]);
+
+/// Callers pass only IDs, so a replay cannot substitute a URL or a digest.
+export function getAvatarModel(id = DEFAULT_MODEL_ID) {
+  const model = SUPPORTED_MODELS.find((entry) => entry.id === id);
+  if (!model) throw new Error("unsupported avatar model");
+  return model;
+}
 
 // What the fetch will accept, in binary megabytes. `docs/avatar-contract.md`
 // sets 5 to 15 MB as the budget for a commissioned replacement and records the
@@ -43,7 +69,9 @@ export const MODEL_MAX_BYTES = 15 * 1024 * 1024;
 // would be claiming to be a single definition while sitting beside a copy.
 const CACHE_PREFIX = "codetrial-avatar-";
 const SUPERSEDED_CACHE = new RegExp(`^${CACHE_PREFIX}[0-9a-f]{64}$`);
-export const MODEL_CACHE = `${CACHE_PREFIX}${MODEL_SHA256}`;
+export function modelCacheName(model) {
+  return `${CACHE_PREFIX}${model.sha256}`;
+}
 
 async function sha256Hex(bytes) {
   const digest = await crypto.subtle.digest("SHA-256", bytes);
@@ -58,12 +86,13 @@ async function sha256Hex(bytes) {
 /// QuotaExceededError once 11 MB will not fit, and both of those describe a
 /// browser that can still download and render the model perfectly well. Losing
 /// the cache costs a download; refusing to load over it would cost the avatar.
-export async function openModelCache(caches = globalThis.caches) {
+export async function openModelCache(caches = globalThis.caches, modelId) {
+  const model = getAvatarModel(modelId);
   // Outside the try: it cannot reject, and a catch that covers more than the
   // calls that can fail hides the ones that do.
   if (!caches) return null;
   try {
-    const cache = await caches.open(MODEL_CACHE);
+    const cache = await caches.open(modelCacheName(model));
     void evictSuperseded(caches);
     return cache;
   } catch {
@@ -78,9 +107,10 @@ export async function openModelCache(caches = globalThis.caches) {
 /// Exported for the test, which has to await it: asserting on the side effect
 /// of a call nobody awaits would pass or fail on scheduling luck.
 export async function evictSuperseded(caches) {
+  const supported = new Set(SUPPORTED_MODELS.map(modelCacheName));
   try {
     for (const name of await caches.keys()) {
-      if (SUPERSEDED_CACHE.test(name) && name !== MODEL_CACHE)
+      if (SUPERSEDED_CACHE.test(name) && !supported.has(name))
         await caches.delete(name);
     }
   } catch {
@@ -169,6 +199,10 @@ export async function modelBytes(url, cache, expected, deadline, cancel) {
 /// question being asked is whether this module raised it.
 class Transient extends Error {}
 
+/// A fresh Start-time load may recover a dropped or expired prefetch, but a
+/// digest mismatch keeps only the existing per-load retry, not this recovery.
+class TransportFailure extends Transient {}
+
 /// One retry and only one. A mismatch has already discarded what it had and a
 /// dropped connection leaves the state it started from, so neither has anything
 /// to undo first. One transient blip must not cost a candidate the avatar for
@@ -212,7 +246,7 @@ async function download(url, expected, deadline) {
     // and is refused again on the second attempt. An expired deadline lands
     // here too, and `onceMore` is where that is told apart, by asking the
     // signal rather than by reading a name the browsers spell differently.
-    throw new Transient(`${url} could not be fetched`, { cause });
+    throw new TransportFailure(`${url} could not be fetched`, { cause });
   }
   // Released for the same reason the declared length below is: an error page
   // has a body too, and it is already arriving. Throwing straight past it
@@ -361,9 +395,12 @@ async function readChunk(url, reader) {
   try {
     return await reader.read();
   } catch (cause) {
-    throw new Transient(`${url} stopped sending partway through the body`, {
-      cause,
-    });
+    throw new TransportFailure(
+      `${url} stopped sending partway through the body`,
+      {
+        cause,
+      },
+    );
   }
 }
 
@@ -397,16 +434,17 @@ async function store(cache, url, bytes) {
 /// demonstrated, and it is the one place where quietly loading 11 MB of
 /// unverified third-party geometry would matter most. A browser that cannot
 /// check the pin gets the neutral panel, which is a state the page already has.
-export async function loadModelBytes(signal) {
+export async function loadModelBytes(signal, modelId) {
+  const model = getAvatarModel(modelId);
   if (!globalThis.crypto?.subtle) {
     throw new Error(
       "the avatar model cannot be verified without a secure context",
     );
   }
   return modelBytes(
-    MODEL_URL,
-    await openModelCache(),
-    MODEL_SHA256,
+    model.url,
+    await openModelCache(globalThis.caches, model.id),
+    model.sha256,
     undefined,
     signal,
   );
@@ -427,10 +465,138 @@ export async function loadModelBytes(signal) {
 /// import, and the WebGL context and glTF parse after it. Hiding the avatar is
 /// how a candidate under load asks for their CPU back, and a load that ran to
 /// the end only to be disposed spent it anyway.
-export async function loadAvatarModel(mount, signal) {
-  const bytes = await loadModelBytes(signal);
+export async function loadAvatarModel(mount, signal, modelId) {
+  const bytes = await loadModelBytes(signal, modelId);
+  return renderAvatarModel(mount, signal, bytes, modelId);
+}
+
+async function renderAvatarModel(mount, signal, bytes, modelId) {
   signal?.throwIfAborted();
+  const { framingDropM } = getAvatarModel(modelId);
   const renderer = await import("./vrm.js");
   signal?.throwIfAborted();
-  return renderer.loadVrm({ mount, bytes });
+  return renderer.loadVrm({ mount, bytes, framingDropM });
+}
+
+/// CacheStorage and digest operations cannot be aborted. Release their caller
+/// immediately on cancellation so a replacement can start preparing its bytes.
+async function waitForBytes(bytes, ...signals) {
+  const listeners = new Map();
+  const cancelled = new Promise((_, reject) => {
+    for (const signal of signals) {
+      if (!signal || listeners.has(signal)) continue;
+      if (signal.aborted) {
+        reject(signal.reason);
+        break;
+      }
+      const abort = () => reject(signal.reason);
+      listeners.set(signal, abort);
+      signal.addEventListener("abort", abort, { once: true });
+    }
+  });
+  try {
+    return await Promise.race([cancelled, bytes]);
+  } finally {
+    for (const [signal, abort] of listeners)
+      signal.removeEventListener("abort", abort);
+  }
+}
+
+/// One preflight owns one selected download. Its verified bytes go straight to
+/// the renderer: a pending cache write or unavailable storage must not cause a
+/// second fetch at Start. Dependencies let tests control download and render
+/// completion without a network or WebGL context.
+export function createModelPreload({
+  loadBytes = loadModelBytes,
+  render = renderAvatarModel,
+  warmRenderer = () => import("./vrm.js"),
+  onStop = () => {},
+} = {}) {
+  let current = null;
+  function stop() {
+    const abandoned = current;
+    current = null;
+    abandoned?.controller.abort();
+    onStop();
+  }
+  function select(modelId) {
+    const { id } = getAvatarModel(modelId);
+    if (current?.id === id) return;
+    stop();
+    // Imports cannot be cancelled. A later Start observes an import failure
+    // through renderAvatarModel; preflight itself must not reject unattended.
+    void Promise.resolve()
+      .then(warmRenderer)
+      .catch(() => {});
+    const controller = new AbortController();
+    const bytes = Promise.resolve().then(() => {
+      controller.signal.throwIfAborted();
+      return loadBytes(controller.signal, id);
+    });
+    // Keep the result until Start so the loader can decide whether to recover.
+    // Observe rejection now even when the candidate never starts rendering.
+    void bytes.catch(() => {});
+    current = { id, controller, bytes };
+  }
+  async function readSelection(signal, modelId, recover) {
+    const { id } = getAvatarModel(modelId);
+    const prefetched =
+      current?.id === id && current.bytes && !current.controller.signal.aborted
+        ? current
+        : null;
+    const cancel = () => prefetched?.controller.abort(signal.reason);
+    signal?.addEventListener("abort", cancel, { once: true });
+    try {
+      if (signal?.aborted) cancel();
+      signal?.throwIfAborted();
+      prefetched?.controller.signal.throwIfAborted();
+      let bytes;
+      try {
+        bytes = await waitForBytes(
+          prefetched?.bytes ?? loadBytes(signal, id),
+          signal,
+          prefetched?.controller.signal,
+        );
+      } catch (error) {
+        signal?.throwIfAborted();
+        prefetched?.controller.signal.throwIfAborted();
+        if (!recover || !prefetched || !canRecover(error)) throw error;
+        // Outside the try: this recovery gets one fresh load and deadline.
+        // Its failure must not restart the same fallback.
+        bytes = await waitForBytes(
+          loadBytes(signal, id),
+          signal,
+          prefetched.controller.signal,
+        );
+      }
+      signal?.throwIfAborted();
+      prefetched?.controller.signal.throwIfAborted();
+      return bytes;
+    } finally {
+      signal?.removeEventListener("abort", cancel);
+      if (recover && current === prefetched) current = null;
+    }
+  }
+  function prepare(signal, modelId) {
+    return readSelection(signal, modelId, true);
+  }
+  function preview(signal, modelId) {
+    return readSelection(signal, modelId, false);
+  }
+  function canRecover(error) {
+    return error instanceof TransportFailure;
+  }
+  async function load(mount, signal, modelId, bytes) {
+    getAvatarModel(modelId);
+    bytes ??= await prepare(signal, modelId);
+    signal?.throwIfAborted();
+    const selection = current;
+    try {
+      return await render(mount, signal, bytes, modelId);
+    } finally {
+      // Keep the selected ID but release bytes the parsed model has copied.
+      if (selection && current === selection) selection.bytes = null;
+    }
+  }
+  return { select, prepare, preview, canRecover, load, stop };
 }

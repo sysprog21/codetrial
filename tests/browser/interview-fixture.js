@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { SUPPORTED_MODELS } from "../../web/avatar/model.js";
 
 // Real MediaStream tracks with deterministic microphone samples exercise the
 // existing readiness gate without depending on headless audio scheduling.
@@ -127,14 +128,10 @@ export async function openInterview(
   );
   await page.route("**/api/token", handler);
   if (voiceOnly)
-    await page.route("**/avatar/model.js", (route) =>
-      route.fulfill({
-        contentType: "text/javascript",
-        body: `export async function loadAvatarModel() {
-          throw new Error("voice-only fixture");
-        }`,
-      }),
-    );
+    for (const { url } of SUPPORTED_MODELS)
+      await page.route(url, (route) =>
+        route.fulfill({ status: 404, body: "" }),
+      );
   await page.addInitScript(mediaAndRoom);
   await page.goto(`${base}/interview.html?${query}`);
   return page;

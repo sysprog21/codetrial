@@ -7,6 +7,161 @@ import {
   createRenderBudget,
 } from "../../web/avatar/avatar.js";
 import { stubGlobal } from "./source.js";
+import { createModelPreload, modelBytes } from "../../web/avatar/model.js";
+
+test(
+  "a prefetch expiring after Start leaves recovery and rendering their own deadlines",
+  { timeout: 5000 },
+  async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    t.mock.method(console, "warn", () => {});
+    const expired = AbortSignal.abort(
+      new DOMException("deadline", "TimeoutError"),
+    );
+    t.mock.method(globalThis, "fetch", async () => {
+      throw expired.reason;
+    });
+    let failure;
+    await assert.rejects(
+      modelBytes(
+        "https://fixture.invalid/model.vrm",
+        null,
+        "0".repeat(64),
+        expired,
+      ),
+      (error) => {
+        failure = error;
+        return true;
+      },
+    );
+    const requests = [];
+    const bytes = new ArrayBuffer(1);
+    let rendered = 0;
+    const preload = createModelPreload({
+      warmRenderer: async () => {},
+      loadBytes(signal) {
+        return new Promise((resolve, reject) => {
+          requests.push(signal);
+          setTimeout(
+            () => {
+              if (requests.length === 1) reject(failure);
+              else resolve(bytes);
+            },
+            requests.length === 1 ? 60 : 55,
+          );
+        });
+      },
+      render: async (_mount, _signal, prepared) => {
+        assert.equal(prepared, bytes);
+        rendered++;
+        // Simulated parsing must finish after the old Start-based deadline.
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        return { apply() {} };
+      },
+    });
+    const turn = () => new Promise((resolve) => setImmediate(resolve));
+    preload.select("jim");
+    await turn();
+    t.mock.timers.tick(40);
+    const avatar = createAvatar({
+      mount: { dataset: {} },
+      prepareModel: (signal) => preload.prepare(signal, "jim"),
+      loadModel: (signal, prepared) =>
+        preload.load({}, signal, "jim", prepared),
+      timeoutMs: 60,
+    });
+    await turn();
+    t.mock.timers.tick(20);
+    await turn();
+    assert.equal(
+      requests.length,
+      2,
+      "the expired prefetch starts one recovery",
+    );
+    t.mock.timers.tick(55);
+    await turn();
+    assert.equal(avatar.state(), "loading");
+    t.mock.timers.tick(50);
+    await turn();
+    assert.equal(
+      await avatar.ready,
+      true,
+      "the old Start timer must not cut off recovery",
+    );
+    assert.equal(rendered, 1);
+    assert.ok(requests.every((signal) => !signal.aborted));
+    avatar.destroy();
+  },
+);
+
+test(
+  "byte preparation has a bounded wait even if storage never settles",
+  { timeout: 5000 },
+  async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    t.mock.method(console, "warn", () => {});
+    let signal;
+    let renders = 0;
+    const avatar = createAvatar({
+      mount: { dataset: {} },
+      timeoutMs: 60,
+      prepareModel: (abort) => {
+        signal = abort;
+        return new Promise(() => {});
+      },
+      loadModel: () => renders++,
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    t.mock.timers.tick(119);
+    assert.equal(avatar.state(), "loading");
+    t.mock.timers.tick(1);
+    assert.equal(await avatar.ready, false);
+    assert.equal(signal.aborted, true);
+    assert.equal(renders, 0);
+  },
+);
+
+test(
+  "the rendering deadline is armed before renderer setup starts",
+  { timeout: 5000 },
+  async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    t.mock.method(console, "warn", () => {});
+    const avatar = createAvatar({
+      mount: { dataset: {} },
+      timeoutMs: 60,
+      prepareModel: async () => new ArrayBuffer(1),
+      loadModel: () => {
+        t.mock.timers.tick(61);
+        return { apply() {} };
+      },
+    });
+    assert.equal(await avatar.ready, false);
+  },
+);
+
+test(
+  "Hide during preparation prevents a late byte result from starting WebGL",
+  { timeout: 5000 },
+  async () => {
+    let finish;
+    let renders = 0;
+    const avatar = createAvatar({
+      mount: { dataset: {} },
+      prepareModel: () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+      loadModel: () => renders++,
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    avatar.destroy();
+    finish(new ArrayBuffer(1));
+    assert.equal(await avatar.ready, false);
+    assert.equal(renders, 0);
+    assert.equal(avatar.state(), "stopped");
+  },
+);
 
 test("render budget tolerates healthy rendering and isolated stalls", () => {
   const budget = createRenderBudget();
@@ -284,7 +439,14 @@ let stageCopies = 0;
 
 async function mountStage(
   env,
-  { load = "ready", drawCost = () => 0, width = 168 } = {},
+  {
+    load = "ready",
+    drawCost = () => 0,
+    width = 168,
+    prepareModel,
+    previewModel,
+    canRetryModel,
+  } = {},
 ) {
   // A fresh module per scenario: the stage's state is module-level by design.
   const stage = await import(`../../web/avatar/stage.js?copy=${++stageCopies}`);
@@ -294,6 +456,8 @@ async function mountStage(
     loads: 0,
     focused: 0,
     disposedAtLoad: [],
+    modelIds: [],
+    preparedBytes: [],
   };
   const retirements = [];
   let click;
@@ -320,8 +484,13 @@ async function mountStage(
   };
   stage.initAvatarStage({
     nodes,
+    prepareModel,
+    previewModel,
+    canRetryModel,
     onRetired: (message) => retirements.push(message),
-    loadModel: async (_mount, abort) => {
+    loadModel: async (_mount, abort, modelId, bytes) => {
+      counts.modelIds.push(modelId);
+      counts.preparedBytes.push(bytes);
       counts.loads++;
       // What had been disposed when each load began, so a test can tell a load
       // that waited for the last model's disposal from one that only followed
@@ -370,8 +539,8 @@ async function mountStage(
     signal: () => signal,
     // The page's order: the stage starts under the preflight overlay, which
     // closes and hands the loop back through setStageCovered.
-    async start() {
-      stage.startAvatar();
+    async start(modelId) {
+      stage.startAvatar(modelId);
       await settle();
     },
     closePreflight() {
@@ -388,6 +557,381 @@ async function mountStage(
     },
   };
 }
+
+test("the live stage passes the selected model's prepared bytes to its renderer", async (t) => {
+  const env = installBrowser(t);
+  const bytes = new ArrayBuffer(3);
+  let finish;
+  const s = await mountStage(env, {
+    prepareModel: (signal, id) => {
+      assert.equal(id, "jim-business-male-04");
+      assert.equal(signal.aborted, false);
+      return new Promise((resolve) => {
+        finish = resolve;
+      });
+    },
+  });
+  await s.start("jim-business-male-04");
+  assert.equal(s.counts.loads, 0);
+  finish(bytes);
+  await s.settle();
+  assert.equal(s.nodes.jimAvatar.dataset.avatarState, "ready");
+  assert.deepEqual(s.counts.modelIds, ["jim-business-male-04"]);
+  assert.deepEqual(s.counts.preparedBytes, [bytes]);
+  s.stage.stopAvatar();
+});
+
+test("the selected avatar survives Hide and Show", async (t) => {
+  const env = installBrowser(t);
+  const s = await mountStage(env);
+  await s.start("jim-business-male-04");
+  s.click();
+  await s.settle();
+  s.click();
+  await s.settle();
+  assert.deepEqual(s.counts.modelIds, [
+    "jim-business-male-04",
+    "jim-business-male-04",
+  ]);
+  s.stage.stopAvatar();
+});
+
+test("switching appearances releases a stalled preflight read before its deadline", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const env = installBrowser(t);
+  const first = "jim";
+  const second = "jim-business-male-04";
+  const bytes = new ArrayBuffer(2);
+  let firstSignal;
+  const preload = createModelPreload({
+    warmRenderer: async () => {},
+    loadBytes(signal, id) {
+      if (id === second) return Promise.resolve(bytes);
+      firstSignal = signal;
+      return new Promise(() => {});
+    },
+  });
+  const s = await mountStage(env, {
+    prepareModel: preload.prepare,
+    previewModel: preload.preview,
+  });
+  try {
+    preload.select(first);
+    s.stage.preloadAvatar(first);
+    await s.settle();
+    preload.select(second);
+    s.stage.preloadAvatar(second);
+    await s.settle();
+
+    assert.equal(firstSignal.aborted, true);
+    assert.equal(s.nodes.jimAvatar.dataset.avatarState, "ready");
+    assert.equal(s.nodes.jimAvatar.dataset.avatarModel, second);
+    assert.deepEqual(s.counts.modelIds, [second]);
+    assert.deepEqual(s.counts.preparedBytes, [bytes]);
+    s.stage.stopAvatar();
+    assert.equal(s.nodes.jimAvatar.dataset.avatarModel, undefined);
+  } finally {
+    preload.stop();
+    s.stage.stopAvatar();
+  }
+});
+
+test("Hide and Show recover a preflight download still pending at Start", async (t) => {
+  const env = installBrowser(t);
+  t.mock.method(console, "warn", () => {});
+  const requests = [];
+  const preload = createModelPreload({
+    warmRenderer: async () => {},
+    loadBytes(signal, id) {
+      return new Promise((resolve, reject) => {
+        requests.push({ signal, id, resolve });
+        signal.addEventListener("abort", () => reject(signal.reason), {
+          once: true,
+        });
+      });
+    },
+  });
+  const s = await mountStage(env, {
+    prepareModel: preload.prepare,
+    previewModel: preload.preview,
+    canRetryModel: preload.canRecover,
+  });
+  try {
+    const id = "jim-business-male-04";
+    preload.select(id);
+    s.stage.preloadAvatar(id);
+    await s.settle();
+    await s.start(id);
+    s.closePreflight();
+    assert.equal(s.nodes.jimAvatar.dataset.avatarState, "loading");
+    assert.equal(requests.length, 1);
+
+    s.click();
+    await s.settle();
+    assert.equal(requests[0].signal.aborted, true);
+    assert.equal(requests.length, 1, "Hide does not restart the download");
+    assert.equal(s.nodes.hideAvatar.textContent, "Show avatar");
+    assert.equal(s.nodes.hideAvatar.hidden, false);
+
+    s.click();
+    await s.settle();
+    assert.equal(
+      requests.length,
+      2,
+      "Show starts a new load for the same choice",
+    );
+    assert.equal(requests[1].id, id);
+    assert.equal(requests[1].signal.aborted, false);
+    const bytes = new ArrayBuffer(2);
+    requests[1].resolve(bytes);
+    await s.settle();
+    assert.equal(s.nodes.jimAvatar.dataset.avatarState, "ready");
+    assert.equal(s.nodes.jimAvatar.hidden, false);
+    assert.equal(s.nodes.hideAvatar.hidden, false);
+    assert.equal(s.nodes.hideAvatar.textContent, "Hide avatar");
+    assert.deepEqual(s.counts.modelIds, [id]);
+    assert.deepEqual(s.counts.preparedBytes, [bytes]);
+  } finally {
+    s.stage.stopAvatar();
+  }
+});
+
+test("preflight builds and draws once; Start reuses the same model", async (t) => {
+  const env = installBrowser(t);
+  const s = await mountStage(env);
+  s.stage.preloadAvatar("jim");
+  await s.settle();
+  assert.equal(s.counts.loads, 1);
+  assert.equal(s.counts.draws, 1, "one covered frame warms the first draw");
+  assert.equal(env.frames.size, 0, "preflight does not run an animation loop");
+  s.tick();
+  assert.equal(s.counts.draws, 1);
+  await s.start("jim");
+  assert.equal(s.counts.loads, 1);
+  s.closePreflight();
+  assert.ok(s.counts.draws > 1);
+  s.stage.stopAvatar();
+});
+
+test("switching preflight models waits for stale parse disposal and builds only the latest choice", async (t) => {
+  const env = installBrowser(t);
+  const s = await mountStage(env, { load: "pending" });
+  s.stage.preloadAvatar("jim");
+  await s.settle();
+  s.stage.preloadAvatar("jim-business-male-04");
+  s.stage.preloadAvatar("jim");
+  assert.equal(
+    s.counts.loads,
+    1,
+    "a second context cannot overlap the old parse",
+  );
+  s.finishLoading();
+  await s.settle();
+  assert.deepEqual(s.counts.modelIds, ["jim", "jim"]);
+  assert.equal(s.counts.disposedAtLoad[1], 1);
+  s.finishLoading();
+  await s.settle();
+  assert.equal(s.counts.draws, 1, "only the latest model warms a frame");
+  await s.start("jim");
+  assert.equal(s.counts.loads, 2);
+  s.stage.stopAvatar();
+});
+
+test("Start during preflight parsing adopts its result without a second load", async (t) => {
+  const env = installBrowser(t);
+  const s = await mountStage(env, { load: "pending" });
+  s.stage.preloadAvatar("jim");
+  await s.settle();
+  await s.start("jim");
+  s.closePreflight();
+  assert.equal(s.counts.loads, 1);
+  s.finishLoading();
+  await s.settle();
+  assert.equal(s.nodes.jimAvatar.dataset.avatarState, "ready");
+  assert.equal(s.counts.loads, 1);
+  s.stage.stopAvatar();
+});
+
+test("preflight cleanup releases its model but cannot stop a committed avatar", async (t) => {
+  const env = installBrowser(t);
+  const s = await mountStage(env);
+  s.stage.preloadAvatar("jim");
+  await s.settle();
+  s.stage.stopPreloadAvatar();
+  assert.equal(s.counts.disposed, 1);
+  s.stage.preloadAvatar("jim");
+  await s.settle();
+  await s.start("jim");
+  s.stage.stopPreloadAvatar();
+  assert.equal(s.counts.disposed, 1);
+  assert.equal(s.nodes.jimAvatar.dataset.avatarState, "ready");
+  s.stage.stopAvatar();
+});
+
+for (const afterStart of [false, true]) {
+  test(`a transient preview failure ${afterStart ? "after" : "before"} Start gets one committed recovery`, async (t) => {
+    const env = installBrowser(t);
+    let reject;
+    let prepared = 0;
+    const error = new Error("transport failed");
+    const s = await mountStage(env, {
+      previewModel: () =>
+        new Promise((_resolve, no) => {
+          reject = no;
+        }),
+      prepareModel: async () => {
+        prepared++;
+        return new ArrayBuffer(1);
+      },
+      canRetryModel: (failure) => failure === error,
+    });
+    s.stage.preloadAvatar("jim");
+    await s.settle();
+    if (afterStart) {
+      await s.start("jim");
+      s.stage.attachAvatarAnalyser(
+        { mediaStreamTrack: {} },
+        { identity: "interviewer-jim" },
+      );
+    }
+    reject(error);
+    await s.settle();
+    if (!afterStart) {
+      assert.equal(prepared, 0, "recovery must wait for Start");
+      await s.start("jim");
+    }
+    await s.settle();
+    assert.equal(prepared, 1);
+    assert.equal(s.counts.loads, 1);
+    assert.equal(s.nodes.jimAvatar.dataset.avatarState, "ready");
+    if (afterStart) {
+      assert.equal(env.contexts, 1);
+      assert.equal(env.closed ?? 0, 0, "model recovery must preserve lip sync");
+    }
+    s.stage.stopAvatar();
+  });
+}
+
+test("a permanent preview failure is not retried at Start", async (t) => {
+  const env = installBrowser(t);
+  let prepared = 0;
+  const s = await mountStage(env, {
+    previewModel: async () => {
+      throw new Error("HTTP 404");
+    },
+    prepareModel: async () => {
+      prepared++;
+    },
+    canRetryModel: () => false,
+  });
+  s.stage.preloadAvatar("jim");
+  await s.settle();
+  await s.start("jim");
+  assert.equal(prepared, 0);
+  assert.equal(s.nodes.jimAvatar.dataset.avatarState, "unavailable");
+  s.stage.stopAvatar();
+});
+
+test("a failed warmup disposes its model without blocking preflight or rebuilding at Start", async (t) => {
+  const env = installBrowser(t);
+  t.mock.method(console, "warn", () => {});
+  const s = await mountStage(env, {
+    drawCost: () => {
+      throw new Error("draw failed");
+    },
+  });
+  s.stage.preloadAvatar("jim");
+  await s.settle();
+  assert.equal(s.nodes.jimAvatar.dataset.avatarState, "unavailable");
+  assert.equal(s.counts.disposed, 1);
+  assert.equal(env.frames.size, 0);
+  await s.start("jim");
+  assert.equal(s.counts.loads, 1);
+  s.stage.stopAvatar();
+});
+
+test("avatar displayability follows CSS independently of the preflight cover", async (t) => {
+  const env = installBrowser(t);
+  const s = await mountStage(env);
+  assert.equal(typeof s.stage.avatarDisplayable, "function");
+  assert.equal(
+    s.stage.avatarDisplayable(),
+    true,
+    "wide preflight may prefetch",
+  );
+  env.display = "none";
+  assert.equal(s.stage.avatarDisplayable(), false);
+  env.display = "block";
+  assert.equal(s.stage.avatarDisplayable(), true);
+  s.nodes.jimAvatar = null;
+  assert.equal(s.stage.avatarDisplayable(), false);
+});
+
+test("display observers report transitions before Start and stop when unsubscribed", async (t) => {
+  const env = installBrowser(t);
+  env.display = "none";
+  const s = await mountStage(env, { width: 0 });
+  assert.equal(typeof s.stage.observeAvatarDisplay, "function");
+  const changes = [];
+  const stop = s.stage.observeAvatarDisplay((visible) => changes.push(visible));
+  assert.deepEqual(changes, [false]);
+  env.display = "block";
+  s.setWidth(200);
+  s.setWidth(240);
+  assert.deepEqual(
+    changes,
+    [false, true],
+    "width-only changes do not repeat visibility",
+  );
+  env.display = "none";
+  s.setWidth(0);
+  assert.deepEqual(changes, [false, true, false]);
+  assert.equal(
+    s.counts.loads,
+    0,
+    "observing display does not construct a renderer",
+  );
+  stop();
+  stop();
+  env.display = "block";
+  s.setWidth(240);
+  assert.deepEqual(changes, [false, true, false]);
+  const stopAgain = s.stage.observeAvatarDisplay((visible) =>
+    changes.push(visible),
+  );
+  assert.deepEqual(
+    changes,
+    [false, true, false, true],
+    "retry receives current state immediately",
+  );
+  stopAgain();
+  env.display = "none";
+  const initialChanges = [];
+  const stopInitial = s.stage.observeAvatarDisplay((visible) =>
+    initialChanges.push(visible),
+  );
+  env.display = "block";
+  s.setWidth(240);
+  assert.deepEqual(
+    initialChanges,
+    [false, true],
+    "initial notification may match the cached width but have a new display state",
+  );
+  stopInitial();
+});
+
+test("a compact stage remembers its selection before any model is loaded", async (t) => {
+  const env = installBrowser(t);
+  env.display = "none";
+  const s = await mountStage(env);
+  await s.start("jim-business-male-04");
+  assert.equal(s.counts.loads, 0);
+  env.display = "block";
+  s.setWidth(240);
+  await s.settle();
+  assert.deepEqual(s.counts.modelIds, ["jim-business-male-04"]);
+  s.stage.stopAvatar();
+});
 
 test("stage waits for the preflight before drawing or reachable controls", async (t) => {
   const env = installBrowser(t);

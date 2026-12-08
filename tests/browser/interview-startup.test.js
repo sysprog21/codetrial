@@ -2,6 +2,11 @@ import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { SDK_WAIT_MS } from "../../scripts/livekit-sdk-timeout.cjs";
+import {
+  DEFAULT_MODEL_ID,
+  SUPPORTED_MODELS,
+  getAvatarModel,
+} from "../../web/avatar/model.js";
 import { formatTime, topics } from "../../web/lib.js";
 import {
   DEFAULT_RUNTIME_CONFIG,
@@ -441,7 +446,13 @@ async function joinedPage(
   await page.route("**/avatar/model.js", (route) =>
     route.fulfill({
       contentType: "text/javascript",
-      body: `export async function loadAvatarModel() {
+      body: `export const DEFAULT_MODEL_ID = ${JSON.stringify(DEFAULT_MODEL_ID)};
+      export const SUPPORTED_MODELS = ${JSON.stringify(SUPPORTED_MODELS)};
+      export ${getAvatarModel.toString()}
+      export function createModelPreload() {
+        return { select() {}, stop() {}, load: loadAvatarModel };
+      }
+      export async function loadAvatarModel() {
       throw new Error("Startup fixture uses voice-only mode");
     }`,
     }),
