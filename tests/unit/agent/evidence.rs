@@ -1106,7 +1106,7 @@ fn a_hint_entry_is_stamped_with_the_clock_and_not_the_sequence() {
         "value = 1\n",
         true,
     );
-    ledger.record_hint(1_770_000_000_500, true, super::hints::HintOutcome::Given);
+    ledger.record_hint(1_770_000_000_500, true, super::evidence::HintOutcome::Given);
     assert_eq!(ledger.entries[1].receipt_timestamp_ms, 1_770_000_000_500);
     assert_eq!(ledger.hints.last_hint_sequence, Some(2));
 }
@@ -1411,9 +1411,9 @@ fn the_prompt_view_is_bounded_by_construction() {
     ] {
         ledger.record_test(Some(99), 99, &setup_failure(category));
     }
-    ledger.record_hint(100, true, super::hints::HintOutcome::Given);
-    ledger.record_hint(101, false, super::hints::HintOutcome::Given);
-    ledger.record_hint(102, true, super::hints::HintOutcome::LadderUsed);
+    ledger.record_hint(100, true, super::evidence::HintOutcome::Given);
+    ledger.record_hint(101, false, super::evidence::HintOutcome::Given);
+    ledger.record_hint(102, true, super::evidence::HintOutcome::LadderUsed);
     for purpose in [ViewFor::Watch, ViewFor::Interim, ViewFor::Report] {
         let view = ledger.prompt_view(purpose).join("\n");
         assert!(
@@ -3210,9 +3210,9 @@ fn each_prompt_gets_only_the_lines_it_does_not_already_state() {
     ledger.record_test(Some(4), 4_000, &failing_run(1));
     ledger.record_test(Some(5), 5_000, &failing_run(1));
     ledger.record_test(Some(6), 6_000, &setup_failure("syntax"));
-    ledger.record_hint(7_000, true, super::hints::HintOutcome::Given);
-    ledger.record_hint(7_100, false, super::hints::HintOutcome::Given);
-    ledger.record_hint(7_200, true, super::hints::HintOutcome::LadderUsed);
+    ledger.record_hint(7_000, true, super::evidence::HintOutcome::Given);
+    ledger.record_hint(7_100, false, super::evidence::HintOutcome::Given);
+    ledger.record_hint(7_200, true, super::evidence::HintOutcome::LadderUsed);
     ledger.record_conversation_turn(8_000, "candidate");
     ledger.record_lifecycle(9_000, LifecycleTransition::BehavioralStarted);
 
@@ -3319,12 +3319,12 @@ fn a_hint_line_appears_for_any_hint() {
     for (requested, outcome, line) in [
         (
             false,
-            super::hints::HintOutcome::Given,
+            super::evidence::HintOutcome::Given,
             "hints: 0 requested, 1 volunteered, 0 withheld, ladder at rung 0",
         ),
         (
             true,
-            super::hints::HintOutcome::LadderUsed,
+            super::evidence::HintOutcome::LadderUsed,
             "hints: 1 requested, 0 volunteered, 1 withheld, ladder at rung 0",
         ),
     ] {

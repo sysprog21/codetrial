@@ -7,8 +7,10 @@
 use crate::sha256_hex;
 use serde::{Deserialize, Serialize};
 
+mod hint_outcome;
 mod node_kinds;
 mod run_signals;
+pub(crate) use hint_outcome::{HeldBack, HintOutcome};
 pub(super) use node_kinds::comment_kind;
 use node_kinds::{
     closure_kind, control_kind, data_structure_kind, interface_kind, loop_kind, unnest,
@@ -857,39 +859,6 @@ impl EvidenceLedger {
             serde_json::json!({
                 "category": category,
                 "signature": signature,
-            }),
-        );
-    }
-
-    pub(crate) fn record_hint(
-        &mut self,
-        receipt_timestamp_ms: u64,
-        requested: bool,
-        outcome: super::hints::HintOutcome,
-    ) {
-        let delivered = outcome == super::hints::HintOutcome::Given;
-        if requested {
-            self.record_sequence("hint_request");
-            self.hints.requested += 1;
-        } else {
-            self.hints.volunteered += 1;
-        }
-        if delivered {
-            self.hints.current_level += u32::from(requested);
-            self.hints.last_hint_sequence = Some(self.next_sequence);
-        } else {
-            self.hints.withheld += 1;
-        }
-        self.append(
-            ObservationFamily::Hint,
-            Provenance::ServerObservation,
-            None,
-            receipt_timestamp_ms,
-            serde_json::json!({
-                "requested": requested,
-                "delivered": delivered,
-                "reason": outcome.reason(),
-                "level": self.hints.current_level,
             }),
         );
     }

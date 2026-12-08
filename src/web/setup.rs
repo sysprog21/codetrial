@@ -1167,5 +1167,5 @@ async fn submit_setup(
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/web/setup.rs"]
+#[path = "../../tests/unit/web/setup/setup.rs"]
 mod tests;
