@@ -91,7 +91,6 @@ use {
 /// for any socket that lived past `HEALTHY_GEMINI_SOCKET`: this bounds a
 /// failing endpoint, not the length of an interview.
 pub(crate) const GEMINI_RESTART_LIMIT: usize = 8;
-const LIVE_WEBSOCKET_ENDPOINT: &str = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
 const SETUP_TIMEOUT: Duration = Duration::from_secs(15);
 /// Bounds the socket itself, where `SETUP_TIMEOUT` bounds the exchange over it.
 /// Without this a connect that never answers hangs its caller for as long as
@@ -591,7 +590,7 @@ pub(crate) async fn live_session_with_keys(
     boot: &dyn LiveSession,
     handle: Option<(&str, &str)>,
 ) -> Result<GeminiLiveSession, Box<dyn std::error::Error + Send + Sync>> {
-    live_session_with_keys_at(LIVE_WEBSOCKET_ENDPOINT, keys, boot, handle).await
+    live_session_with_keys_at(keys.live_endpoint(), keys, boot, handle).await
 }
 
 pub(crate) async fn live_session_with_keys_at(
@@ -605,7 +604,7 @@ pub(crate) async fn live_session_with_keys_at(
         return Err(io::Error::other("Gemini credential changed; cold recovery required").into());
     }
     match open_live_session_redacted_at(
-        &live_websocket_url_at(endpoint, &key),
+        &gemini_live_websocket_url(endpoint, &key),
         boot,
         handle.map(|(_, handle)| handle),
         keys.redaction_keys(),
@@ -889,12 +888,13 @@ fn extend_busy(busy: &Mutex<Option<std::time::Instant>>, limit: Duration) {
     *busy = Some(busy.map_or(until, |current| current.max(until)));
 }
 
-pub(crate) fn gemini_live_websocket_url(api_key: &str) -> String {
-    live_websocket_url_at(LIVE_WEBSOCKET_ENDPOINT, api_key)
-}
-
-fn live_websocket_url_at(endpoint: &str, api_key: &str) -> String {
-    format!("{endpoint}?key={}", percent_encode_component(api_key))
+/// Appends the key, joining a query the endpoint already has.
+pub(crate) fn gemini_live_websocket_url(endpoint: &str, api_key: &str) -> String {
+    let separator = if endpoint.contains('?') { '&' } else { '?' };
+    format!(
+        "{endpoint}{separator}key={}",
+        percent_encode_component(api_key)
+    )
 }
 
 /// The model and words of the acknowledgement a tool round may play. Generated

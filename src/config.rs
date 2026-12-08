@@ -21,6 +21,11 @@ pub use providers::{
 
 pub const DEFAULT_GEMINI_LIVE_MODEL: &str = "gemini-3.1-flash-live-preview";
 
+/// Google's Live socket, which `CODETRIAL_GEMINI_LIVE_URL` replaces with
+/// another
+/// server that speaks `BidiGenerateContent`, such as a local voice pipeline.
+pub const DEFAULT_GEMINI_LIVE_URL: &str = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
+
 /// How long Gemini waits for silence before deciding the candidate has finished
 /// speaking. Left unset the API picks its own value, and the interview measured
 /// nearly five seconds between a candidate stopping and the reply starting,
@@ -323,6 +328,7 @@ pub struct AgentConfig {
     pub livekit_api_secret: String,
     pub google_api_keys: Vec<String>,
     pub gemini_live_model: String,
+    pub gemini_live_url: String,
     pub gemini_report_model: String,
     pub gemini_voice: String,
     pub gemini_silence_ms: u32,
@@ -568,6 +574,7 @@ pub fn load_from_pairs(
         livekit_api_secret,
         google_api_keys,
         gemini_live_model: optional(&values, "GEMINI_LIVE_MODEL", DEFAULT_GEMINI_LIVE_MODEL),
+        gemini_live_url: live_url(&values),
         gemini_report_model: report_model_or_default(&values),
         gemini_voice: optional(&values, "GEMINI_VOICE", DEFAULT_GEMINI_VOICE),
         gemini_silence_ms: optional_u32(&values, "GEMINI_SILENCE_MS", DEFAULT_GEMINI_SILENCE_MS)
@@ -662,6 +669,22 @@ pub(crate) fn present<'a>(values: &'a BTreeMap<String, String>, key: &str) -> Op
         .get(key)
         .map(|value| value.trim())
         .filter(|value| !value.is_empty())
+}
+
+/// `CODETRIAL_GEMINI_LIVE_URL`, or Google's socket when it is unset or blank.
+///
+/// A URL with no path, such as `ws://127.0.0.1:9000`, gets `/`: the key is
+/// appended as a query, and `ws://host:port?key=` is not a valid request URI.
+pub(crate) fn live_url(values: &BTreeMap<String, String>) -> String {
+    let Some(url) = present(values, "CODETRIAL_GEMINI_LIVE_URL") else {
+        return DEFAULT_GEMINI_LIVE_URL.to_string();
+    };
+    let start = url.find("://").map_or(0, |scheme| scheme + 3);
+    match url[start..].find(['/', '?']).map(|at| start + at) {
+        Some(at) if url[at..].starts_with('/') => url.to_string(),
+        Some(at) => format!("{}/{}", &url[..at], &url[at..]),
+        None => format!("{url}/"),
+    }
 }
 
 fn optional(values: &BTreeMap<String, String>, key: &str, default: &str) -> String {

@@ -376,6 +376,7 @@ async fn assignment_links_land_on_setup_before_configuration_exists() {
         addr.port(),
         "unused-test-config".into(),
         None,
+        None,
     );
     let server = tokio::spawn(async move {
         axum::serve(listener, router).await.unwrap();
@@ -401,6 +402,7 @@ async fn first_run_setup_cannot_be_framed() {
         false,
         addr.port(),
         "unused-test-config".into(),
+        None,
         None,
     );
     let server = tokio::spawn(async move {

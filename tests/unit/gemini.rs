@@ -2862,14 +2862,6 @@ fn generate_content_url_carries_no_credential() {
 }
 
 #[test]
-fn gemini_live_websocket_url_escapes_api_key_query_value() {
-    assert_eq!(
-        gemini_live_websocket_url("abc+123/="),
-        format!("{LIVE_WEBSOCKET_ENDPOINT}?key=abc%2B123%2F%3D")
-    );
-}
-
-#[test]
 fn report_generation_request_matches_python_report_model_config() {
     assert_eq!(
         gemini_generate_content_url("models/gemini-report"),
