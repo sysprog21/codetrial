@@ -661,6 +661,73 @@ printf 'python:%s\\n' "$*" >> "$CALLS"
         slices = self.shard({"a": 5, "b": 5, "c": 5}, 3)
         self.assertEqual(sorted(slices), [["a"], ["b"], ["c"]])
 
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_browser_timings_report_each_whole_suite(self):
+        # The hook is what a sum of the tests alone would miss.
+        suite = (
+            'import test, { before } from "node:test";\n'
+            "before(() => new Promise((done) => setTimeout(done, 400)));\n"
+            'test("quick", () => {});\n'
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            names = ["a.test.mjs", "b.test.mjs"]
+            for name in names:
+                (Path(directory) / name).write_text(suite)
+            reporter = ROOT / "scripts/browser-timing-reporter.mjs"
+            result = subprocess.run(
+                [
+                    "node",
+                    "--test",
+                    f"--test-reporter={reporter}",
+                    "--test-reporter-destination=stdout",
+                    *(str(Path(directory) / name) for name in names),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = [line.split() for line in result.stdout.splitlines()]
+        self.assertEqual(sorted(line[2] for line in lines), names)
+        for marker, seconds, _ in lines:
+            self.assertEqual(marker, "browser-time")
+            self.assertGreaterEqual(float(seconds), 0.4)
+
+    def test_browser_durations_take_the_median_over_ci_logs(self):
+        prefix = "gates (browser 1/3)\tRun gates\t2026-12-05T00:00:00Z "
+        log = "".join(
+            f"{prefix}browser-time {seconds} {name}\n"
+            for name, seconds in (
+                ("lobby.test.js", "10.0"),
+                ("lobby.test.js", "90.0"),
+                ("lobby.test.js", "12.0"),
+                ("account.test.js", "1.26"),
+                ("no-such-suite.test.js", "5.0"),
+            )
+        )
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "scripts/browser-durations.py")],
+            input=log + f"{prefix}a test that mentions browser-time 3\n",
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # A quick suite is left out, as is one that has since been removed.
+        self.assertEqual(json.loads(result.stdout), {"lobby.test.js": 12.0})
+
+    def test_browser_durations_refuse_a_log_without_timings(self):
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "scripts/browser-durations.py")],
+            input="nothing to see\n",
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "")
+
     def test_browser_shards_partition_the_static_suites(self):
         with tempfile.TemporaryDirectory() as directory:
             support.write_executable(
