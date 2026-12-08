@@ -453,6 +453,17 @@ export function failFetchWith(handler) {
   };
 }
 
+/// Wraps the fetch swap around one call, so a failing assertion cannot leak a
+/// stub into the next test.
+export async function withFetch(handler, body) {
+  const restore = failFetchWith(handler);
+  try {
+    return await body();
+  } finally {
+    restore();
+  }
+}
+
 /// What a stubbed fetch answers: a response that is `ok` or not and whose
 /// `json()` resolves to `body`. Shared by the account save tests in two files.
 export function response(body, ok = true) {
