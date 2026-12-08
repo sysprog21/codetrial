@@ -15,10 +15,9 @@ use super::WebServerConfig;
 /// origin the page will actually reach for.
 pub(crate) const COMPILER_EXPLORER_ORIGIN: &str = "https://godbolt.org";
 
-/// Where the avatar model is fetched from. Kept in step with `MODEL_URL` in
-/// `web/avatar/model.js`, which a browser test asserts: the model is not served
-/// from this origin any more, so a page that cannot reach this host renders the
-/// neutral panel instead of Jim.
+/// The origin of every `SUPPORTED_MODELS` URL in `web/avatar/model.js`, checked
+/// per descriptor by a browser test. Self-hosting must move every model here;
+/// an origin outside this policy leaves its appearance voice-only.
 const AVATAR_MODEL_ORIGIN: &str = "https://raw.githubusercontent.com";
 
 /// Built once, at startup. Parsing the policy per response was both wasted

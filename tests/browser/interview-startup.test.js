@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { SDK_WAIT_MS } from "../../scripts/livekit-sdk-timeout.cjs";
 import { formatTime, topics } from "../../web/lib.js";
+import { routeModelStub } from "./interview-fixture.js";
 import {
   DEFAULT_RUNTIME_CONFIG,
   pauseClock,
@@ -438,13 +439,9 @@ async function joinedPage(
   );
   // Readiness must also work in voice-only mode. Loading a VRM and software
   // WebGL here made Join clicks compete with rendering unrelated to this suite.
-  await page.route("**/avatar/model.js", (route) =>
-    route.fulfill({
-      contentType: "text/javascript",
-      body: `export async function loadAvatarModel() {
-      throw new Error("Startup fixture uses voice-only mode");
-    }`,
-    }),
+  await routeModelStub(
+    page,
+    'throw new Error("Startup fixture uses voice-only mode");',
   );
   await page.route("**/api/token", (route) =>
     route.fulfill({

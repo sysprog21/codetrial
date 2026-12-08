@@ -15,20 +15,173 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  MODEL_CACHE,
+  DEFAULT_MODEL_ID,
   MODEL_MAX_BYTES,
-  MODEL_SHA256,
-  MODEL_URL,
   evictSuperseded,
   loadModelBytes,
   modelBytes,
+  modelCacheName,
   openModelCache,
 } from "../../web/avatar/model.js";
 import { LOAD_TIMEOUT_MS } from "../../web/avatar/avatar.js";
 import { failFetchWith, read } from "./source.js";
+import * as avatarModels from "../../web/avatar/model.js";
+
+const COMMIT_PIN_PATH = /^\/[^/]+\/[^/]+\/[0-9a-f]{40}\/.+\.vrm$/;
+
+test("framing preserves original Jim and gives Rocketbox its own headroom", () => {
+  assert.equal(avatarModels.getAvatarModel("jim").framingDropM, 0.08);
+  assert.equal(
+    avatarModels.getAvatarModel("jim-business-male-04").framingDropM,
+    0,
+  );
+  for (const model of avatarModels.SUPPORTED_MODELS)
+    assert.ok(Number.isFinite(model.framingDropM));
+});
+
+test("the supported-model registry binds immutable pins and rejects external input", async () => {
+  assert.equal(avatarModels.SUPPORTED_MODELS?.length, 2);
+  const original = avatarModels.getAvatarModel(DEFAULT_MODEL_ID);
+  assert.equal(original.id, "jim");
+  assert.equal(avatarModels.getAvatarModel(), original);
+  const candidate = avatarModels.getAvatarModel("jim-business-male-04");
+  assert.equal(
+    candidate.sha256,
+    "d78146bc5edb21fce98d31d17127a2199a276f6f60396242dd432501fd922aef",
+  );
+  assert.ok(candidate.url.endsWith("/jim-business-male-04-upperbody-v3.vrm"));
+  assert.ok(Object.isFrozen(avatarModels.SUPPORTED_MODELS));
+  for (const model of avatarModels.SUPPORTED_MODELS) {
+    assert.ok(Object.isFrozen(model), model.id);
+    assert.match(
+      new URL(model.url).pathname,
+      COMMIT_PIN_PATH,
+      `${model.id} needs a full source commit pin`,
+    );
+    assert.match(model.sha256, /^[0-9a-f]{64}$/);
+    const license = read(model.license);
+    assert.ok(license.includes(model.sha256));
+    const commit = new URL(model.url).pathname.split("/")[3];
+    assert.ok(
+      license.includes(commit),
+      `${model.license} must record the commit ${model.id} is fetched from`,
+    );
+  }
+  for (const value of [
+    null,
+    "",
+    "unknown",
+    "https://example.com/model.vrm",
+    { url: original.url },
+  ]) {
+    assert.throws(
+      () => avatarModels.getAvatarModel(value),
+      /unsupported avatar/,
+    );
+    await withFetch(
+      () => {
+        throw new Error("invalid IDs must never fetch");
+      },
+      async () => {
+        await assert.rejects(
+          () => loadModelBytes(undefined, value),
+          /unsupported avatar/,
+        );
+      },
+    );
+  }
+});
+
+test("commit pins require the revision immediately after the owner and repository", () => {
+  const commit = "a".repeat(40);
+  for (const path of [
+    `/owner/repo/${commit}/model.vrm`,
+    `/owner/repo/${commit}/samples/model.vrm`,
+  ]) {
+    assert.match(path, COMMIT_PIN_PATH);
+  }
+  for (const path of [
+    `/owner/repo/main/${commit}/model.vrm`,
+    `/owner/repo/v1.0/${commit}/model.vrm`,
+    `/extra/owner/repo/${commit}/model.vrm`,
+    `/owner/${commit}/model.vrm`,
+    `/owner/repo/${commit.slice(0, 7)}/model.vrm`,
+  ]) {
+    assert.doesNotMatch(path, COMMIT_PIN_PATH, path);
+  }
+});
+
+test("both supported caches survive cleanup and selected cache uses its own hash", async () => {
+  assert.ok(avatarModels.SUPPORTED_MODELS);
+  assert.equal(typeof avatarModels.modelCacheName, "function");
+  const supported = avatarModels.SUPPORTED_MODELS.map(
+    avatarModels.modelCacheName,
+  );
+  assert.equal(new Set(supported).size, avatarModels.SUPPORTED_MODELS.length);
+  for (const [index, entry] of avatarModels.SUPPORTED_MODELS.entries())
+    assert.ok(supported[index].endsWith(entry.sha256), entry.id);
+  const retired = `codetrial-avatar-${"a".repeat(64)}`;
+  const deleted = [];
+  await evictSuperseded({
+    keys: async () => [...supported, retired, "another-app"],
+    delete: async (name) => deleted.push(name),
+  });
+  assert.deepEqual(deleted, [retired]);
+  const opened = await openModelCache("jim-business-male-04", {
+    open: async (name) => ({ name }),
+    keys: async () => [],
+  });
+  assert.equal(opened.name, supported[1]);
+});
+
+function installCaches(t, caches) {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "caches");
+  Object.defineProperty(globalThis, "caches", {
+    configurable: true,
+    value: caches,
+  });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, "caches", original);
+    else delete globalThis.caches;
+  });
+}
+
+test("loadModelBytes reads the selected appearance's cache", async (t) => {
+  const model = avatarModels.getAvatarModel("jim-business-male-04");
+  const cache = { match: t.mock.fn(async () => undefined) };
+  const open = t.mock.fn(async () => cache);
+  installCaches(t, { open, keys: async () => [] });
+  await withFetch(
+    async (url) => {
+      assert.equal(url, model.url);
+      return new Response(null, { status: 404 });
+    },
+    () => assert.rejects(() => loadModelBytes(undefined, model.id), /404/),
+  );
+  assert.deepEqual(
+    open.mock.calls.map((call) => call.arguments),
+    [[modelCacheName(model)]],
+  );
+  assert.deepEqual(
+    cache.match.mock.calls.map((call) => call.arguments),
+    [[model.url]],
+  );
+});
+
+test("an abandoned appearance does not read a cache that opens late", async (t) => {
+  const cancellation = new AbortController();
+  const cache = { match: t.mock.fn(async () => undefined) };
+  const { promise, resolve } = Promise.withResolvers();
+  installCaches(t, { open: () => promise, keys: async () => [] });
+  const loading = loadModelBytes(cancellation.signal, "jim-business-male-04");
+  cancellation.abort();
+  resolve(cache);
+  await assert.rejects(loading, { name: "AbortError" });
+  assert.equal(cache.match.mock.callCount(), 0);
+});
 
 const MODEL = new TextEncoder().encode("stand-in for 11 MB of Seed-san").buffer;
-const IMPOSTOR = new TextEncoder().encode("something else entirely").buffer;
+const IMPOSTOR = new ArrayBuffer(MODEL.byteLength);
 
 async function sha256Hex(bytes) {
   const digest = await crypto.subtle.digest("SHA-256", bytes);
@@ -38,6 +191,44 @@ async function sha256Hex(bytes) {
 }
 
 const PIN = await sha256Hex(MODEL);
+const MODEL_PIN = { url: "model-url", sha256: PIN, bytes: MODEL.byteLength };
+for (const step of ["lookup", "body read"]) {
+  test(
+    "an abandoned appearance stops cache work after a pending " + step,
+    async (t) => {
+      const cancellation = new AbortController();
+      const started = Promise.withResolvers();
+      const pending = Promise.withResolvers();
+      const readBody = t.mock.fn(() => {
+        if (step === "lookup") return Promise.resolve(IMPOSTOR);
+        started.resolve();
+        return pending.promise;
+      });
+      const hit = { arrayBuffer: readBody };
+      const cache = {
+        match() {
+          if (step === "body read") return Promise.resolve(hit);
+          started.resolve();
+          return pending.promise;
+        },
+        delete: t.mock.fn(async () => {}),
+      };
+      const loading = modelBytes(
+        MODEL_PIN,
+        cache,
+        undefined,
+        cancellation.signal,
+      );
+      await started.promise;
+      cancellation.abort();
+      pending.resolve(step === "lookup" ? hit : IMPOSTOR);
+      await assert.rejects(loading, { name: "AbortError" });
+      assert.equal(readBody.mock.callCount(), step === "lookup" ? 0 : 1);
+      assert.equal(cache.delete.mock.callCount(), 0);
+    },
+  );
+}
+
 // A previous model's cache: the same prefix, a different full-length hash.
 const SUPERSEDED = `codetrial-avatar-${"a".repeat(64)}`;
 
@@ -46,7 +237,7 @@ const SUPERSEDED = `codetrial-avatar-${"a".repeat(64)}`;
 /// Response object, so a hit reads back the same bytes a browser would.
 function fakeCache(seed) {
   const store = new Map();
-  if (seed) store.set("model-url", seed);
+  if (seed) store.set(MODEL_PIN.url, seed);
   return {
     puts: 0,
     deletes: 0,
@@ -134,20 +325,7 @@ function sends(bytes, chunk) {
     );
 }
 
-test("the pin in the module is the one the license record documents", () => {
-  // The model is not in the tree any more, so these two are the only places
-  // that say which bytes are Jim, and they have to agree.
-  assert.match(
-    read("web/vendor/avatar/LICENSE-jim-vrm.txt"),
-    new RegExp(MODEL_SHA256),
-  );
-});
-
 test("the CSP names the origin the model is actually fetched from", () => {
-  // The third copy of this fact, and the only one a language boundary forces.
-  // Drift here is invisible in the worst way: the CSP blocks the download and
-  // the avatar degrades to the neutral panel, which is what every other
-  // failure looks like too.
   const origin = read("src/web/policy.rs").match(
     /AVATAR_MODEL_ORIGIN: &str = "([^"]+)"/,
   )?.[1];
@@ -155,17 +333,20 @@ test("the CSP names the origin the model is actually fetched from", () => {
     origin,
     "src/web/policy.rs must keep naming the avatar model origin",
   );
-  assert.ok(
-    MODEL_URL.startsWith(`${origin}/`),
-    `MODEL_URL ${MODEL_URL} is not under the CSP-permitted origin ${origin}`,
-  );
+  for (const model of avatarModels.SUPPORTED_MODELS) {
+    assert.equal(
+      new URL(model.url).origin,
+      origin,
+      `${model.id} is outside the CSP-permitted origin ${origin}`,
+    );
+  }
 });
 
 test("a cold load fetches, verifies, stores, and returns the bytes", async () => {
   const cache = fakeCache();
   const network = counted();
   const bytes = await withFetch(network.fetch, () =>
-    modelBytes("model-url", cache, PIN),
+    modelBytes(MODEL_PIN, cache),
   );
 
   assert.equal(await sha256Hex(bytes), PIN);
@@ -177,7 +358,7 @@ test("a warm load reads the cache and never touches the network", async () => {
   const cache = fakeCache(MODEL);
   const network = counted();
   const bytes = await withFetch(network.fetch, () =>
-    modelBytes("model-url", cache, PIN),
+    modelBytes(MODEL_PIN, cache),
   );
 
   assert.equal(await sha256Hex(bytes), PIN);
@@ -185,11 +366,79 @@ test("a warm load reads the cache and never touches the network", async () => {
   assert.equal(cache.puts, 0);
 });
 
+test("a short body with a matching digest is rejected from the cache and network", async () => {
+  const cache = fakeCache(MODEL);
+  const network = counted();
+  const descriptor = { ...MODEL_PIN, bytes: MODEL.byteLength + 1 };
+  await withFetch(network.fetch, async () => {
+    await assert.rejects(
+      () => modelBytes(descriptor, cache),
+      /sent \d+ bytes, expected \d+/,
+    );
+  });
+  assert.equal(cache.deletes, 1);
+  assert.equal(network.calls, 2);
+  assert.equal(cache.puts, 0);
+});
+
+test("a clean short response can recover within the same download deadline", async () => {
+  const cache = fakeCache();
+  const deadline = new AbortController().signal;
+  const signals = [];
+  const bytes = await withFetch(
+    async (_url, { signal }) => {
+      signals.push(signal);
+      return new Response(signals.length === 1 ? MODEL.slice(1) : MODEL);
+    },
+    () => modelBytes(MODEL_PIN, cache, deadline),
+  );
+
+  assert.deepEqual(signals, [deadline, deadline]);
+  assert.deepEqual(bytes, MODEL);
+  assert.equal(cache.puts, 1, "only the complete verified bytes are cached");
+});
+
+test("cancelling during a short-body retry stops the download without caching it", async () => {
+  const cache = fakeCache();
+  const cancel = new AbortController();
+  let calls = 0;
+  await withFetch(
+    async (_url, { signal }) => {
+      calls += 1;
+      if (calls === 1) return new Response(MODEL.slice(1));
+      cancel.abort();
+      signal.throwIfAborted();
+      return new Response(MODEL);
+    },
+    async () => {
+      await assert.rejects(
+        () => modelBytes(MODEL_PIN, cache, undefined, cancel.signal),
+        /could not be fetched/,
+      );
+    },
+  );
+  assert.equal(calls, 2);
+  assert.equal(cache.puts, 0);
+});
+
+test("an invalid descriptor size is rejected before downloading", async () => {
+  const network = counted();
+  await withFetch(network.fetch, async () => {
+    for (const bytes of [undefined, 0, 1.5, MODEL_MAX_BYTES + 1]) {
+      await assert.rejects(
+        () => modelBytes({ ...MODEL_PIN, bytes }, null),
+        /invalid pinned size/,
+      );
+    }
+  });
+  assert.equal(network.calls, 0);
+});
+
 test("a cached entry that misses the pin is dropped and re-fetched, not trusted", async () => {
   const cache = fakeCache(IMPOSTOR);
   const network = counted();
   const bytes = await withFetch(network.fetch, () =>
-    modelBytes("model-url", cache, PIN),
+    modelBytes(MODEL_PIN, cache),
   );
 
   assert.equal(
@@ -245,7 +494,7 @@ for (const [why, cache] of [
   test(`losing the cache costs a download, not the avatar: ${why}`, async () => {
     const bytes = await withFetch(
       async () => new Response(MODEL),
-      () => modelBytes("model-url", cache, PIN),
+      () => modelBytes(MODEL_PIN, cache),
     );
     assert.equal(await sha256Hex(bytes), PIN);
   });
@@ -253,12 +502,12 @@ for (const [why, cache] of [
 
 test("an unopenable cache degrades to no cache instead of failing the load", async () => {
   assert.equal(
-    await openModelCache(undefined),
+    await openModelCache(DEFAULT_MODEL_ID, null),
     null,
     "a browser with no Cache API is not an error",
   );
   assert.equal(
-    await openModelCache({
+    await openModelCache(DEFAULT_MODEL_ID, {
       async open() {
         throw new DOMException("private browsing", "SecurityError");
       },
@@ -275,7 +524,7 @@ test("the sweep collects superseded models and spares everything else", async ()
   await evictSuperseded({
     async keys() {
       return [
-        MODEL_CACHE,
+        modelCacheName(avatarModels.getAvatarModel()),
         SUPERSEDED,
         "some-other-app",
         "codetrial-avatar-short",
@@ -299,7 +548,7 @@ test("the sweep collects superseded models and spares everything else", async ()
 test("opening the cache does not wait for the sweep", async () => {
   // The candidate is waiting on the model behind this. A sweep that hangs, or
   // that has an 11 MB delete to do first, must not hold the open.
-  const cache = await openModelCache({
+  const cache = await openModelCache(DEFAULT_MODEL_ID, {
     async open(name) {
       return { name };
     },
@@ -311,7 +560,7 @@ test("opening the cache does not wait for the sweep", async () => {
     },
   });
 
-  assert.equal(cache.name, MODEL_CACHE);
+  assert.equal(cache.name, modelCacheName(avatarModels.getAvatarModel()));
 });
 
 test("a context that cannot verify refuses rather than loading unchecked bytes", async () => {
@@ -338,7 +587,7 @@ test("a context that cannot verify refuses rather than loading unchecked bytes",
 // something that host can do to a candidate's tab in the middle of an
 // interview: send them somewhere else, send more than a model, or fail once.
 
-test("the ceiling is the top of the documented budget and clears the real model", () => {
+test("every supported model records a contract size within the documented ceiling", () => {
   const contract = read("docs/avatar-contract.md");
   assert.equal(
     MODEL_MAX_BYTES,
@@ -347,31 +596,35 @@ test("the ceiling is the top of the documented budget and clears the real model"
   );
   assert.match(contract, /5 to 15 MB/, "the budget the ceiling is taken from");
 
-  // The pinned model has to fit under its own ceiling, or this whole item
-  // breaks the avatar it was written to protect.
-  const recorded = contract.match(/\| Size \| ([\d,]+) bytes/)?.[1];
-  assert.ok(
-    recorded,
-    "docs/avatar-contract.md must keep recording the model's size",
+  const recorded = new Map(
+    Array.from(
+      contract.matchAll(/^\|\s*`([^`]+)`\s*\|\s*([\d,]+) bytes\s*\|$/gm),
+      ([, id, bytes]) => [id, Number(bytes.replaceAll(",", ""))],
+    ),
   );
-  assert.ok(
-    Number(recorded.replaceAll(",", "")) < MODEL_MAX_BYTES,
-    `the pinned model is ${recorded} bytes and must fit under the ${MODEL_MAX_BYTES} ceiling`,
-  );
+  assert.equal(recorded.size, avatarModels.SUPPORTED_MODELS.length);
+  for (const model of avatarModels.SUPPORTED_MODELS) {
+    assert.ok(Number.isSafeInteger(model.bytes) && model.bytes > 0, model.id);
+    assert.ok(
+      model.bytes <= MODEL_MAX_BYTES,
+      `${model.id} exceeds the ceiling`,
+    );
+    assert.equal(
+      model.bytes,
+      recorded.get(model.id),
+      `${model.id} contract size`,
+    );
+  }
 
-  // The number is written as a commission's budget, so the sentence saying the
-  // fetch enforces it is what tells a reader it is now two things. Anchored to
-  // that sentence: a bare `/enforce/` is satisfied by the word appearing
-  // anywhere in seventy lines, which is a test that cannot fail for its reason.
   assert.match(
     contract,
-    /size half of that budget is enforced rather than advisory/,
-    "the budget must say the fetch enforces it",
+    /selected descriptor's\s+`bytes` before reading the body/,
+    "the contract must distinguish the download size from the registry ceiling",
   );
   assert.match(
     contract,
     /MODEL_MAX_BYTES/,
-    "and must name the constant that does",
+    "the contract must name the registry ceiling",
   );
 });
 
@@ -388,7 +641,7 @@ test("a redirect is refused rather than followed to another origin", async () =>
 
   await withFetch(wanderingOrigin, async () => {
     await assert.rejects(
-      () => modelBytes("model-url", null, PIN),
+      () => modelBytes(MODEL_PIN, null),
       /could not be fetched/,
       "CSP permits Compiler Explorer and every LiveKit URL, so it does not pin this",
     );
@@ -398,11 +651,12 @@ test("a redirect is refused rather than followed to another origin", async () =>
   assert.equal(asked, 2);
 });
 
-test("a declared length over the ceiling is refused before the body is read", async () => {
-  const origin = declares(String(MODEL_MAX_BYTES + 1));
+test("a declared length over the selected model size is refused before the body is read", async () => {
+  const model = avatarModels.getAvatarModel("jim-business-male-04");
+  const origin = declares(String(model.bytes + 1));
   await withFetch(origin.fetch, async () => {
     await assert.rejects(
-      () => modelBytes("model-url", null, PIN),
+      () => loadModelBytes(undefined, model.id),
       /over the .* ceiling/,
     );
   });
@@ -427,48 +681,53 @@ test("a declared length over the ceiling is refused before the body is read", as
   );
 });
 
-test("a body that passes the ceiling while streaming is refused mid-transfer", async () => {
+test("a chunked body that passes the selected model size is refused mid-transfer", async () => {
+  const model = avatarModels.getAvatarModel("jim-business-male-04");
   // No declared length, so the check above cannot see this one coming: the
   // origin simply keeps sending. One megabyte per chunk, reused because nothing
   // ever reads it back.
   const chunk = new Uint8Array(1024 * 1024);
   let sent = 0;
-  const endlessBody = async () =>
-    new Response(
-      new ReadableStream({
-        pull(controller) {
-          sent += 1;
-          controller.enqueue(chunk);
-        },
-      }),
-    );
+  let released = 0;
+  const network = counted(
+    () =>
+      new Response(
+        new ReadableStream({
+          pull(controller) {
+            sent += 1;
+            controller.enqueue(chunk);
+          },
+          cancel() {
+            released += 1;
+          },
+        }),
+      ),
+  );
 
-  await withFetch(endlessBody, async () => {
+  await withFetch(network.fetch, async () => {
     await assert.rejects(
-      () => modelBytes("model-url", null, PIN),
+      () => loadModelBytes(undefined, model.id),
       /sent more than/,
     );
   });
   assert.ok(sent > 0, "the stream was read");
-  // Fifteen chunks fit under the ceiling, the sixteenth passes it, and the
-  // stream had already pulled one more ahead of the reader. Seventeen, then,
-  // and the point of the assertion is that it is bounded at all: `arrayBuffer()`
-  // never stops, and this stream never ends.
+  // The stream can pull one extra chunk ahead of the reader after the chunk
+  // that crosses the selected model's limit.
   assert.ok(
-    sent <= MODEL_MAX_BYTES / chunk.byteLength + 2,
+    sent <= Math.floor(model.bytes / chunk.byteLength) + 2,
     `read ${sent} MB from a body with no end, which is not a ceiling`,
   );
+  assert.equal(network.calls, 1);
+  assert.equal(released, 1);
 });
 
 test("bytes that miss the pin are never returned, and are tried exactly twice", async () => {
-  // The check the whole design rests on, and the one failure worth repeating: a
-  // truncated download has already discarded what it had, so a second attempt
-  // can answer differently. Twice, and not a loop.
+  // The impostor has the correct length, so the retry depends on the digest.
   const cache = fakeCache();
   const network = counted(() => new Response(IMPOSTOR));
   await withFetch(network.fetch, async () => {
     await assert.rejects(
-      () => modelBytes("model-url", cache, PIN),
+      () => modelBytes(MODEL_PIN, cache),
       /did not match its pinned SHA-256/,
     );
   });
@@ -498,10 +757,7 @@ test("a 404 is not retried: the origin will answer the same way twice", async ()
     );
   const network = counted(errorPage);
   await withFetch(network.fetch, async () => {
-    await assert.rejects(
-      () => modelBytes("model-url", null, PIN),
-      /answered 404/,
-    );
+    await assert.rejects(() => modelBytes(MODEL_PIN, null), /answered 404/);
   });
   assert.equal(
     network.calls,
@@ -531,7 +787,7 @@ test("one transient failure followed by a good response still loads the model", 
         throw new TypeError("NetworkError when attempting to fetch resource.");
       return new Response(MODEL);
     },
-    () => modelBytes("model-url", cache, PIN),
+    () => modelBytes(MODEL_PIN, cache),
   );
 
   assert.equal(await sha256Hex(bytes), PIN);
@@ -543,19 +799,28 @@ test("one transient failure followed by a good response still loads the model", 
   );
 });
 
-test("a declared length of exactly the ceiling is not refused", async () => {
-  // The boundary the refusal is written on. A `>=` here would refuse a model
-  // that weighs precisely the documented budget, which is a size the contract
-  // says is allowed. The body is the stand-in rather than 15 MB of anything:
-  // what is under test is the header, and the pin proves the read went through.
+test("a declared length of exactly the pinned size is accepted", async () => {
   const declaresTheCeiling = async () =>
     new Response(MODEL, {
-      headers: { "content-length": String(MODEL_MAX_BYTES) },
+      headers: { "content-length": String(MODEL_PIN.bytes) },
     });
 
   const bytes = await withFetch(declaresTheCeiling, () =>
-    modelBytes("model-url", null, PIN),
+    modelBytes(MODEL_PIN, null),
   );
+  assert.equal(await sha256Hex(bytes), PIN);
+});
+
+test("a declared length smaller than the complete decoded body is accepted", async () => {
+  // Fetch exposes decoded bytes while the header still describes the transfer.
+  const compressedResponse = async () =>
+    new Response(MODEL, {
+      headers: { "content-length": String(MODEL_PIN.bytes - 1) },
+    });
+  const bytes = await withFetch(compressedResponse, () =>
+    modelBytes(MODEL_PIN, null),
+  );
+  assert.equal(bytes.byteLength, MODEL_PIN.bytes);
   assert.equal(await sha256Hex(bytes), PIN);
 });
 
@@ -586,7 +851,7 @@ for (const [why, value, refusal] of [
     const origin = declares(value);
     await withFetch(origin.fetch, async () => {
       await assert.rejects(
-        () => modelBytes("model-url", null, PIN),
+        () => modelBytes(MODEL_PIN, null),
         refusal,
         "an origin whose declaration cannot be trusted is one to stop at, not to guess about",
       );
@@ -630,23 +895,19 @@ test("a body delivered in chunks is reassembled in the order it arrived", async 
       }),
     );
 
-  const bytes = await withFetch(inPieces, () =>
-    modelBytes("model-url", null, PIN),
-  );
+  const bytes = await withFetch(inPieces, () => modelBytes(MODEL_PIN, null));
   assert.equal(bytes.byteLength, whole.byteLength);
   assert.equal(await sha256Hex(bytes), PIN);
 });
 
 test("a body of exactly the ceiling streams through rather than being refused", async () => {
-  // The other side of the boundary above, on the running total rather than on
-  // the header, and the one place a full-size body is worth allocating: a `>=`
-  // here would refuse a model of exactly the budgeted size after paying for all
-  // of it. Zeroes, because only the length is under test.
+  // Check the boundary on the running total. Using `>=` would refuse a model
+  // of exactly the budgeted size after reading all of it.
   const full = new Uint8Array(MODEL_MAX_BYTES);
   const pin = await sha256Hex(full.buffer);
 
   const bytes = await withFetch(sends(full, 1024 * 1024), () =>
-    modelBytes("model-url", null, pin),
+    modelBytes({ ...MODEL_PIN, bytes: full.byteLength, sha256: pin }, null),
   );
   // The length, and not the hash: `modelBytes` returns nothing that missed the
   // pin, so hashing 15 MB again here would cost 20 ms to assert what returning
@@ -685,23 +946,11 @@ test("a connection that drops partway through the body is retried like any other
   };
 
   const bytes = await withFetch(dropsMidBody, () =>
-    modelBytes("model-url", null, PIN),
+    modelBytes(MODEL_PIN, null),
   );
   assert.equal(await sha256Hex(bytes), PIN);
   assert.equal(calls, 2, "a half-delivered body is worth one more try");
   assert.equal(delivered, 1, "and the first attempt really did get partway in");
-});
-
-test("the pinned path is a commit and not a branch", () => {
-  // A branch moves, and the pin then turns every later interview's avatar into
-  // the neutral panel until somebody re-reads the hash. `docs/avatar-contract.md`
-  // claims the path survives a force-push, and that claim is only true of a
-  // commit-pinned one.
-  assert.match(
-    MODEL_URL,
-    /\/[0-9a-f]{40}\//,
-    "MODEL_URL must name a full commit sha, not a branch or a tag",
-  );
 });
 
 for (const [why, respond] of [
@@ -722,6 +971,7 @@ for (const [why, respond] of [
         }),
       ),
   ],
+  ["after a short body", () => new Response(MODEL.slice(1))],
 ]) {
   test(`an expired deadline is not retried: ${why}`, async () => {
     // The failure looks exactly like a dropped connection, which is retried,
@@ -741,7 +991,7 @@ for (const [why, respond] of [
       },
       async () => {
         await assert.rejects(
-          () => modelBytes("model-url", null, PIN, expired.signal),
+          () => modelBytes(MODEL_PIN, null, expired.signal),
           /model-url/,
         );
       },
@@ -750,10 +1000,7 @@ for (const [why, respond] of [
   });
 }
 
-test("a body larger than the first allocation and shorter than the ceiling arrives whole", async () => {
-  // No `Content-Length`, so the read starts on a buffer it has to outgrow, and
-  // the bytes are distinct rather than zeroes so that a growth step which loses
-  // or repeats a run changes the hash instead of hiding in it.
+test("a chunked body without a declared length arrives whole", async () => {
   const size = 200 * 1024;
   const full = new Uint8Array(size);
   // Random rather than a per-byte loop, which cost more than everything this
@@ -764,13 +1011,9 @@ test("a body larger than the first allocation and shorter than the ceiling arriv
   const pin = await sha256Hex(full.buffer);
 
   const bytes = await withFetch(sends(full, 8 * 1024), () =>
-    modelBytes("model-url", null, pin),
+    modelBytes({ ...MODEL_PIN, bytes: full.byteLength, sha256: pin }, null),
   );
-  assert.equal(
-    bytes.byteLength,
-    size,
-    "no trailing slack from the buffer it grew into",
-  );
+  assert.equal(bytes.byteLength, size);
   assert.equal(await sha256Hex(bytes), pin);
 });
 
@@ -790,7 +1033,7 @@ test("the fetch carries the deadline, and both attempts carry the same one", asy
   };
 
   const bytes = await withFetch(noticesTheSignal, () =>
-    modelBytes("model-url", null, PIN),
+    modelBytes(MODEL_PIN, null),
   );
   assert.equal(await sha256Hex(bytes), PIN);
   assert.equal(signals.length, 2);
@@ -817,7 +1060,7 @@ test("a response with no body at all is refused rather than hashed", async () =>
     async () => ({ ok: true, status: 204, headers: new Headers(), body: null }),
     async () => {
       await assert.rejects(
-        () => modelBytes("model-url", null, PIN),
+        () => modelBytes(MODEL_PIN, null),
         /answered 204 with no body/,
       );
     },
@@ -847,10 +1090,10 @@ test("a reader that will not let go costs a connection, not the avatar", async (
   });
 
   await withFetch(wontRelease, async () => {
-    // An empty body, so what surfaces is the pin and not the cancel.
+    // The size refusal must survive the failed cleanup.
     await assert.rejects(
-      () => modelBytes("model-url", null, PIN),
-      /did not match its pinned SHA-256/,
+      () => modelBytes(MODEL_PIN, null),
+      /sent 0 bytes, expected \d+/,
     );
   });
 });
@@ -880,10 +1123,7 @@ test("a blip followed by a refusal reports the refusal, not the blip", async () 
       return new Response("gone", { status: 404 });
     },
     async () => {
-      await assert.rejects(
-        () => modelBytes("model-url", null, PIN),
-        /answered 404/,
-      );
+      await assert.rejects(() => modelBytes(MODEL_PIN, null), /answered 404/);
     },
   );
   assert.equal(calls, 2);
@@ -903,9 +1143,7 @@ test("an unreadable Content-Length is quoted back trimmed, not entire", async ()
   });
 
   await withFetch(declaresAnEssay, async () => {
-    const error = await modelBytes("model-url", null, PIN).catch(
-      (caught) => caught,
-    );
+    const error = await modelBytes(MODEL_PIN, null).catch((caught) => caught);
     assert.match(error.message, /unreadable Content-Length/);
     assert.ok(
       error.message.length < 200,
@@ -930,7 +1168,7 @@ test("the default deadline is the renderer's own, and it is a timeout", async ()
   try {
     const bytes = await withFetch(
       async () => new Response(MODEL),
-      () => modelBytes("model-url", null, PIN),
+      () => modelBytes(MODEL_PIN, null),
     );
     assert.equal(await sha256Hex(bytes), PIN);
   } finally {
@@ -954,7 +1192,7 @@ test("a warm cache hit builds no deadline it will not use", async () => {
     return real.call(AbortSignal, ms);
   };
   try {
-    const bytes = await modelBytes("model-url", fakeCache(MODEL), PIN);
+    const bytes = await modelBytes(MODEL_PIN, fakeCache(MODEL));
     assert.equal(await sha256Hex(bytes), PIN);
   } finally {
     AbortSignal.timeout = real;
@@ -969,7 +1207,7 @@ test("a warm cache hit builds no deadline it will not use", async () => {
 
 test("a cancelled load stops the download and is not retried", async () => {
   // Hiding the avatar mid-load is a candidate asking for their CPU back. The
-  // cancel joins the deadline, so the transfer stops and `onceMore` sees an
+  // cancel joins the deadline, so the transfer stops and `downloadWithRetry` sees an
   // aborted signal rather than a blip worth a second attempt.
   const cancel = new AbortController();
   const signals = [];
@@ -980,7 +1218,7 @@ test("a cancelled load stops the download and is not retried", async () => {
         cancel.abort();
         throw new TypeError("aborted");
       },
-      () => modelBytes("model-url", null, PIN, undefined, cancel.signal),
+      () => modelBytes(MODEL_PIN, null, undefined, cancel.signal),
     ),
   );
   assert.equal(signals.length, 1, "an abort is not retried");
