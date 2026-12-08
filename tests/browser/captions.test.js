@@ -1335,6 +1335,11 @@ test("clearCaptions stops an active reveal, suppresses late chunks, and allows c
   });
   finishJim(t, nodes, closing);
   assert.equal(nodes.captionsBar.hidden, false);
+
+  // Advancing past the retired turn's 12s idle deadline must not hide the
+  // farewell (guards clearTimeout(captionIdleTimer) inside clearCaptions).
+  t.mock.timers.tick(15000);
+  assert.equal(nodes.captionsBar.hidden, false);
 });
 
 test("clearCaptions hides a persistent turn while preserving unclear line marks", async (t) => {
@@ -1416,26 +1421,6 @@ test("clearCaptions suppresses a stream opened before End whose first chunk land
   assert.match(nodes.captionsText.textContent, /^\[Jim\]:/);
 });
 
-test("receiveControl interview_ending ends without publishing end_interview", () => {
-  const ended = [];
-  const room = { id: "room-1" };
-  const agent = { identity: "agent-1" };
-  const receiveControl = loadInterviewFunction("receiveControl", {
-    state: { room, phase: "live" },
-    isCurrentAgent: (p) => p === agent,
-    endInterview: (reason, opts) => ended.push({ reason, opts }),
-  });
-
-  const payload = new TextEncoder().encode(
-    JSON.stringify({ type: "interview_ending", reason: "interview_complete" }),
-  );
-  receiveControl(payload, agent, room);
-
-  assert.deepEqual(ended, [
-    { reason: "interview_complete", opts: { sendEnd: false } },
-  ]);
-});
-
 test("clearCaptions retires an active candidate caption", async (t) => {
   const { captions, nodes } = await setupCaptions(t);
   captions.updateCaptions(
@@ -1462,10 +1447,33 @@ test("clearCaptions retires an active candidate caption", async (t) => {
 test("endInterview clears a focused live caption and opens the ending overlay", async (t) => {
   const { captions, button, nodes } = await setupUnclear(t);
   const document = focusOn(button, nodes);
+  const interviewSource = read("web/interview.js");
+  assert.match(
+    interviewSource,
+    /import\s*\{[^}]*\bclearCaptions\b[^}]*\}\s*from\s*["']\.\/captions\.js["']/,
+  );
+  assert.match(
+    functionBody(interviewSource, "endInterview"),
+    /\bclearCaptions\(\)/,
+  );
+
+  let endingHidden = true;
+  let barHiddenWhenEndingOpened = null;
   Object.assign(nodes, {
     mutedSpeechReminder: { hidden: false },
     frameworkHint: { hidden: false },
-    ending: { id: "ending-overlay", hidden: true },
+    ending: {
+      id: "ending-overlay",
+      get hidden() {
+        return endingHidden;
+      },
+      set hidden(value) {
+        if (value === false) {
+          barHiddenWhenEndingOpened = nodes.captionsBar.hidden;
+        }
+        endingHidden = value;
+      },
+    },
     end: { disabled: false },
     forceReport: { hidden: true },
     skipReport: { hidden: true },
@@ -1526,6 +1534,7 @@ test("endInterview clears a focused live caption and opens the ending overlay", 
   assert.equal(document.activeElement, nodes.editor);
   assert.equal(nodes.ending.id, "ending-overlay");
   assert.equal(nodes.ending.hidden, false);
+  assert.equal(barHiddenWhenEndingOpened, true);
 
   // Neither the interrupted reveal timer nor the old idle timer may bring the
   // caption back while the ending overlay is open.

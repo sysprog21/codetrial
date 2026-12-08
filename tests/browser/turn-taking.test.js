@@ -91,6 +91,60 @@ test("the agent's thinking acknowledgement reaches applyThinking byte for byte",
   assert.deepEqual(applied, [true, false]);
 });
 
+test("the agent's interview_ending notice ends only for the live current room and agent", () => {
+  const room = { id: "room-1" };
+  const otherRoom = { id: "room-2" };
+  const agent = { identity: "agent-1" };
+  const intruder = { identity: "candidate-1" };
+  const state = { room, phase: "live" };
+  const ended = [];
+  const { receiveControl } = loadInterview(["receiveControl"], {
+    state,
+    isCurrentAgent: (p) => p === agent,
+    endInterview: (reason, opts) => ended.push({ reason, opts }),
+  });
+  const encode = (text) => new TextEncoder().encode(text);
+
+  // Refusals: wrong participant, stale room, or non-live phase must be ignored.
+  receiveControl(
+    encode('{"reason":"interview_complete","type":"interview_ending"}'),
+    intruder,
+    room,
+  );
+  receiveControl(
+    encode('{"reason":"interview_complete","type":"interview_ending"}'),
+    agent,
+    otherRoom,
+  );
+  state.phase = "ending";
+  receiveControl(
+    encode('{"reason":"interview_complete","type":"interview_ending"}'),
+    agent,
+    room,
+  );
+  assert.deepEqual(ended, []);
+
+  // Accepted: exact Rust bytes from `interview_ending_message` in
+  // src/livekit/session.rs, plus missing/empty reason fallback.
+  state.phase = "live";
+  receiveControl(
+    encode('{"reason":"interview_complete","type":"interview_ending"}'),
+    agent,
+    room,
+  );
+  receiveControl(encode('{"type":"interview_ending"}'), agent, room);
+  receiveControl(
+    encode('{"reason":"","type":"interview_ending"}'),
+    agent,
+    room,
+  );
+  assert.deepEqual(ended, [
+    { reason: "interview_complete", opts: { sendEnd: false } },
+    { reason: "interview_complete", opts: { sendEnd: false } },
+    { reason: "interview_complete", opts: { sendEnd: false } },
+  ]);
+});
+
 test("the turn controls publish only in a live, connected interview", () => {
   const sent = [];
   const state = {

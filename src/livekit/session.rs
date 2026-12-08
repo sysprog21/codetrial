@@ -18,7 +18,7 @@ mod floor;
 mod observations;
 mod recovery;
 mod tool_calls;
-mod wrap_up;
+pub(in crate::livekit) mod wrap_up;
 
 pub(in crate::livekit) use boundary::preserve_startup_speech;
 use floor::write_floor;
@@ -1395,11 +1395,6 @@ fn drop_output(state: &mut RuntimeState, activity: &mut RuntimeActivity) {
 /// `web/interview.js` is the consumer, and both sides test this exact shape.
 pub(super) fn thinking_state_message(thinking: bool) -> serde_json::Value {
     serde_json::json!({"type": "thinking_state", "thinking": thinking})
-}
-
-/// `web/interview.js` is the consumer, and both sides test this exact shape.
-pub(super) fn interview_ending_message(reason: &str) -> serde_json::Value {
-    serde_json::json!({"type": "interview_ending", "reason": reason})
 }
 
 /// Tells the page what `take_thinking_notice` holds, if anything. A page left
