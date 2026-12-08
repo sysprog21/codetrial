@@ -97,6 +97,10 @@ const AUXILIARIES: &[&str] = &[
     "is", "are", "do", "does", "did", "can", "could", "would", "will", "should", "have", "has",
 ];
 
+/// Subject pronouns, and existential "there", that follow an auxiliary when it
+/// opens a question ("could you", "is there").
+const SUBJECTS: &[&str] = &["i", "you", "we", "he", "she", "it", "they", "there"];
+
 /// Other words that open a question or a request for an answer.
 const ASK_OPENERS: &[&str] = &[
     "what", "how", "why", "when", "where", "which", "who", "whose", "explain", "describe",
@@ -379,16 +383,39 @@ fn coordinated_parts(part: &str) -> impl Iterator<Item = Vec<String>> {
 }
 
 /// Each sentence or joined clause of `reply`, as words: split on `.`, `?`, `!`
-/// and `;`, and on "and" or "or" between asks. A condition and the
-/// ask after it ("If the list is empty, what do you return?") are one clause,
-/// with the ask first. Each clause carries whether its sentence ends with a
-/// question mark.
+/// and `;`, into parts at commas, colons before a space and em dashes, and on
+/// "and" or "or" between asks. A condition and the ask after it ("If the list
+/// is empty, what do you return?") are one clause, with the ask first, and so
+/// are a leading part that asks nothing and the question after it ("Before we
+/// wrap up, could you ...?"). Each clause carries whether its sentence ends
+/// with a question mark.
 fn clauses(reply: &str) -> Vec<(Vec<String>, bool)> {
     let mut clauses = Vec::new();
     for sentence in reply.split_inclusive(['.', '?', '!', ';']) {
         let questioned = sentence.trim_end().ends_with('?');
         let mut current: Vec<String> = Vec::new();
-        for words in sentence.split(',').flat_map(coordinated_parts) {
+
+        // A colon before a space or an em dash sets a question apart as a comma
+        // does: "but I can ask: what kind of structure ...?". A colon inside a
+        // name stays, so `std::is_sorted` is no break.
+        let parts: Vec<Vec<String>> = sentence
+            .replace(": ", ", ")
+            .split([',', '\u{2014}'])
+            .flat_map(coordinated_parts)
+            .collect();
+
+        // Whether a later part of the sentence opens an ask of its own, not
+        // counting one that "and" or "or" joins on.
+        let asked_later: Vec<bool> = (0..parts.len())
+            .map(|at| {
+                parts[at + 1..].iter().any(|part| {
+                    !matches!(part.first().map(String::as_str), Some("and" | "or"))
+                        && opens_ask(part)
+                        && !relative_clause(part)
+                })
+            })
+            .collect();
+        for (words, asked_later) in parts.into_iter().zip(asked_later) {
             let joined = matches!(words.first().map(String::as_str), Some("and" | "or"))
                 && opens_ask(&words[1..])
                 && !offers_alternative(&current, &words);
@@ -400,14 +427,32 @@ fn clauses(reply: &str) -> Vec<(Vec<String>, bool)> {
             // it stop, and what does it return?" is two. A clause that is
             // itself a question ("When does it stop") is no condition, so an
             // ask after its comma is a second one.
+            //
+            // A question mark lets any leading part that asks nothing stand
+            // where a condition does: in "Before we wrap up, could you explain
+            // the complexity?" or "To confirm, what is the total?", the ask
+            // after the comma is the sentence's question, and left behind a
+            // part that opens no ask it would go uncounted. A sentence without
+            // one keeps its order ("Before we start, let's restate the task."),
+            // and a "where" part that describes stays behind what it describes.
+            // So does a part that opens like an ask but goes on as a statement
+            // when a later part asks: in "You used a hash map, which gives
+            // constant lookups, so what does it cost?" the question is the last
+            // part. A part that plainly asks ("could you", "how does") leads.
             let condition_clause = after_lead_ins(&current);
+            let fronted = questioned
+                && !condition_clause.is_empty()
+                && !opens_ask(&current)
+                && !relative_clause(&words)
+                && (!asked_later || plainly_asks(&words));
             let after_condition = !joined
-                && condition_clause
-                    .first()
-                    .is_some_and(|word| CONDITIONS.contains(&word.as_str()))
-                && !condition_clause
-                    .get(1)
-                    .is_some_and(|word| is_ask_opener(word))
+                && (fronted
+                    || condition_clause
+                        .first()
+                        .is_some_and(|word| CONDITIONS.contains(&word.as_str()))
+                        && !condition_clause
+                            .get(1)
+                            .is_some_and(|word| is_ask_opener(word)))
                 && opens_ask(&words);
             if after_condition {
                 let condition = std::mem::take(&mut current);
@@ -438,8 +483,11 @@ fn clauses(reply: &str) -> Vec<(Vec<String>, bool)> {
 /// clause before asks the candidate a yes-or-no question of its own ("would
 /// you", "are there"), no question word opens it, and one side reads as an
 /// offer: a wish ("would you like", "rather") before, or "else", "other",
-/// "ready" or "confident" after. Two questions joined by "or" ("Does it
-/// overflow, or can a reader see stale data?") stay two.
+/// "ready", "confident" or "comfortable" after. Two questions joined by "or"
+/// ("Does it overflow, or can a reader see stale data?") stay two. So does a
+/// question word's question with an offer after it, whether or not a part
+/// that asks nothing came first: "Before we start, how would you handle it,
+/// or are you ready to test?" is two, as it is without "Before we start".
 fn offers_alternative(current: &[String], words: &[String]) -> bool {
     let after = after_lead_ins(words);
     let yes_or_no = current.windows(2).any(|pair| {
@@ -450,9 +498,12 @@ fn offers_alternative(current: &[String], words: &[String]) -> bool {
         matches!(pair[1].as_str(), "rather" | "want" | "prefer")
             || (pair[1] == "like" && matches!(pair[0].as_str(), "you" | "d" | "would"))
     });
-    let offered = after
-        .iter()
-        .any(|word| matches!(word.as_str(), "else" | "other" | "ready" | "confident"));
+    let offered = after.iter().any(|word| {
+        matches!(
+            word.as_str(),
+            "else" | "other" | "ready" | "confident" | "comfortable"
+        )
+    });
     words.first().is_some_and(|word| word == "or")
         && after
             .first()
@@ -481,6 +532,27 @@ fn relative_clause(words: &[String]) -> bool {
         .first()
         .is_some_and(|word| AUXILIARIES.contains(&word.as_str()));
     rest.first().is_some_and(|word| word == "where") && !inverted && !auxiliary_first
+}
+
+/// Whether a part plainly asks by how it opens: an auxiliary before its subject
+/// ("could you", "is there"), a question word before an auxiliary ("how does",
+/// "what is"), "explain", "describe" or a request such as "tell me". "Which
+/// gives constant lookups" and "has duplicates adjacent" open like an ask but
+/// go on as statements.
+fn plainly_asks(words: &[String]) -> bool {
+    let rest = after_lead_ins(words);
+    match rest {
+        [first, second, ..] if AUXILIARIES.contains(&first.as_str()) => {
+            SUBJECTS.contains(&second.as_str())
+        }
+        [first, ..] if matches!(first.as_str(), "explain" | "describe") => true,
+        [first, second, ..] if ASK_OPENERS.contains(&first.as_str()) => {
+            AUXILIARIES.contains(&second.as_str())
+        }
+        _ => ASK_PHRASES
+            .iter()
+            .any(|phrase| rest.get(..2).is_some_and(|pair| pair == *phrase)),
+    }
 }
 
 /// The words of a clause after any lead-in such as "okay, so" or
@@ -512,12 +584,9 @@ fn opens_coordinated_ask(words: &[String]) -> bool {
     if let [auxiliary, tail @ ..] = rest
         && AUXILIARIES.contains(&auxiliary.as_str())
     {
-        return tail.first().is_some_and(|word| {
-            matches!(
-                word.as_str(),
-                "i" | "you" | "we" | "he" | "she" | "it" | "they" | "there"
-            )
-        });
+        return tail
+            .first()
+            .is_some_and(|word| SUBJECTS.contains(&word.as_str()));
     }
     opens_ask(rest)
 }

@@ -222,6 +222,106 @@ fn asks_are_counted_by_clause_not_by_question_mark() {
 }
 
 #[test]
+fn a_question_after_a_part_that_asks_nothing_is_counted() {
+    assert_eq!(
+        count_asks(
+            "Before we wrap up, could you explain the complexity? Also, are there any edge cases you've considered?"
+        ),
+        2
+    );
+    assert_eq!(
+        count_asks("To confirm, what is the total number of operations?"),
+        1
+    );
+    assert_eq!(
+        count_asks("For that example, where the target is 0, what amount would its partner need?"),
+        1
+    );
+    assert_eq!(
+        count_asks(
+            "Before we move on, what is the time complexity, and what is the space complexity?"
+        ),
+        2
+    );
+    // Without a question mark the order stays, and nothing is asked.
+    assert_eq!(
+        count_asks("Before we dive into the code, let's make sure we're on the same page."),
+        0
+    );
+    // An ask phrased as a statement is still not counted.
+    assert_eq!(
+        count_asks(
+            "Before we proceed, could you restate the inputs? Also, I'd love to hear your thoughts on the complexity."
+        ),
+        1
+    );
+}
+
+#[test]
+fn a_colon_or_a_dash_sets_a_question_apart() {
+    assert_eq!(
+        count_asks(
+            "I can't name it, but I can ask: what kind of structure checks membership quickly?"
+        ),
+        1
+    );
+    assert_eq!(
+        count_asks(
+            "Let's start with the problem itself\u{2014}what inputs are we given, and what should we return?"
+        ),
+        2
+    );
+    // A colon inside a name is no break.
+    assert_eq!(count_asks("What does `std::is_sorted` return?"), 1);
+}
+
+#[test]
+fn an_aside_that_states_stays_behind_the_question() {
+    for question in [
+        "You used a hash map, which gives constant lookups, so what does it cost in memory?",
+        "The inner loop, which runs for each element, is O(n), so how does that scale?",
+        "The array, once sorted, has duplicates adjacent, so how would you skip them?",
+        "To confirm, which approach is faster?",
+    ] {
+        assert_eq!(count_asks(question), 1, "{question}");
+    }
+
+    // A part that plainly asks still leads, so the question after it is a
+    // second one.
+    assert_eq!(
+        count_asks("Before we wrap up, could you explain the complexity, what about edge cases?"),
+        2
+    );
+}
+
+#[test]
+fn an_offer_stays_one_ask_after_a_part_that_asks_nothing() {
+    assert_eq!(
+        count_asks(
+            "Are there any other edge cases to consider, or are you comfortable with this implementation?"
+        ),
+        1
+    );
+    assert_eq!(
+        count_asks(
+            "Since you've met the constraints, do you think there are other edge cases, or are you comfortable with this implementation?"
+        ),
+        1
+    );
+
+    // A question word rules the offer out whether or not a part that asks
+    // nothing comes first: the leading part does not change the question.
+    for question in [
+        "How would you handle it, or are you ready to test?",
+        "Before we start, how would you handle it, or are you ready to test?",
+        "How would you like to handle it, or are you ready to test?",
+        "Since you noted that, how would you like to handle it, or are you ready to test?",
+    ] {
+        assert_eq!(count_asks(question), 2, "{question}");
+    }
+}
+
+#[test]
 fn a_reask_needs_an_earlier_question_that_was_answered() {
     // Four content words: complexity, loop, space, time.
     let question = "What is the time and space complexity of the loop?";

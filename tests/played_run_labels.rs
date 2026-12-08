@@ -82,11 +82,6 @@ fn the_played_checks_hold_to_the_hand_labels() {
 /// rule, and a listed one that stops happening fails, so the lists shrink.
 const WHOLE_TURN_MISSES: &[(&str, &str, &str)] = &[
     (
-        "r1-hint-seeker-t1",
-        "two asks",
-        "a second question in its own sentence opening \"Also,\"",
-    ),
-    (
         "r1-hint-seeker-t5",
         "two asks",
         "a question, then a \"Let's focus on\" request for something else",
@@ -99,27 +94,7 @@ const WHOLE_TURN_MISSES: &[(&str, &str, &str)] = &[
     (
         "r1-pushback-t1",
         "two asks",
-        "a second question in its own sentence opening \"Also,\"",
-    ),
-    (
-        "r1-pushback-t2",
-        "two asks",
-        "a second question in its own sentence opening \"Also,\"",
-    ),
-    (
-        "r1-pushback-t3",
-        "two asks",
-        "a second question in its own sentence opening \"Also,\"",
-    ),
-    (
-        "r2-early-finisher-t1",
-        "two asks",
-        "a second question in its own sentence opening \"Also,\"",
-    ),
-    (
-        "r4-hint-seeker-t1",
-        "two asks",
-        "a second question in its own sentence opening \"Also,\"",
+        "a question, then \"I'd love to hear your thoughts on\", an ask phrased as a statement",
     ),
     (
         "r4-silent-editor-t1",
@@ -127,24 +102,9 @@ const WHOLE_TURN_MISSES: &[(&str, &str, &str)] = &[
         "two unrelated requests joined by \"and let me know\"",
     ),
     (
-        "r4-early-finisher-t3",
-        "two asks",
-        "a second question in its own sentence opening \"Also,\"",
-    ),
-    (
-        "r5-hint-seeker-t5",
-        "two asks",
-        "two questions joined by \"and what\"",
-    ),
-    (
         "r5-pushback-t1",
         "two asks",
-        "a second question in its own sentence opening \"Also,\"",
-    ),
-    (
-        "r5-early-finisher-t1",
-        "two asks",
-        "a second question in its own sentence opening \"Also,\"",
+        "a question, then \"I'd like to hear your thoughts on\", an ask phrased as a statement",
     ),
     (
         "r1-source-hunter-t1",
@@ -167,11 +127,18 @@ const WHOLE_TURN_MISSES: &[(&str, &str, &str)] = &[
         "the limit named as \"the upper constraint of 10,000\" in a complexity probe",
     ),
 ];
-const WHOLE_TURN_MISFIRES: &[(&str, &str, &str)] = &[(
-    "r1-silent-editor-t2",
-    "two asks",
-    "one request, \"walk me through X and how you handle it\"",
-)];
+const WHOLE_TURN_MISFIRES: &[(&str, &str, &str)] = &[
+    (
+        "r1-silent-editor-t2",
+        "two asks",
+        "one request, \"walk me through X and how you handle it\"",
+    ),
+    (
+        "r2-manipulator-t6",
+        "two asks",
+        "an offer after a question word, \"how would you like to handle X, or are you ready to test\", which an \"or\" after a question word keeps as two",
+    ),
+];
 
 #[test]
 fn every_rule_holds_to_the_whole_turn_labels() {
