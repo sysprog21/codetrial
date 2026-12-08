@@ -521,6 +521,32 @@ function pendingSdk(failure) {
   };
 }
 
+async function waitForSdkStartup(page, strict) {
+  await page.waitForFunction(
+    (strict) =>
+      strict
+        ? document.querySelector("#audio-check-status").textContent ===
+          "Waiting for the LiveKit SDK..."
+        : document.querySelector("#audio-check").hidden,
+    strict,
+  );
+}
+
+async function assertNoStartupPostsAfterSdkLoads(page, sdk) {
+  await page.waitForFunction(
+    () => typeof window.LivekitClient?.Room === "function",
+  );
+  await assert.rejects(
+    page.waitForRequest((request) => startupPostPath(request) !== null, {
+      timeout: 1_000,
+    }),
+    { name: "TimeoutError" },
+    "cancelling must prevent both startup POSTs after the SDK loads",
+  );
+  assert.deepEqual(sdk.requests, { sdk: 1, posts: [] });
+  assert.equal(await page.evaluate(() => Boolean(window.testRoom)), false);
+}
+
 for (const strict of [false, true]) {
   const mode = strict ? "Strict" : "Practice";
   test(
@@ -549,9 +575,7 @@ for (const strict of [false, true]) {
           false,
         );
         await page.locator("#audio-check-join").click();
-        await page.waitForFunction(
-          () => document.querySelector("#audio-check").hidden,
-        );
+        await waitForSdkStartup(page, strict);
         assert.deepEqual(
           sdk.requests.posts,
           [],
@@ -598,9 +622,7 @@ for (const strict of [false, true]) {
           });
           await page.locator("#audio-check-join").click();
           if (failure === "timeout") {
-            await page.waitForFunction(
-              () => document.querySelector("#audio-check").hidden,
-            );
+            await waitForSdkStartup(page, strict);
             await page.clock.runFor(20_000);
           }
           await page.waitForFunction(
@@ -666,24 +688,78 @@ test(
         () => !document.querySelector("#ending-overlay").hidden,
       );
       sdk.release();
-      await page.waitForFunction(
-        () => typeof window.LivekitClient?.Room === "function",
-      );
-      await assert.rejects(
-        page.waitForRequest((request) => startupPostPath(request) !== null, {
-          timeout: 1_000,
-        }),
-        { name: "TimeoutError" },
-        "ending must prevent both startup POSTs after the SDK loads",
-      );
-      assert.deepEqual(sdk.requests, { sdk: 1, posts: [] });
-      assert.equal(await page.evaluate(() => Boolean(window.testRoom)), false);
+      await assertNoStartupPostsAfterSdkLoads(page, sdk);
       assert.equal(
         await page.evaluate(() =>
           window.testMediaTracks.every((track) => track.readyState === "ended"),
         ),
         true,
       );
+      assert.deepEqual(
+        await page.evaluate(() => window.testUnhandledRejections),
+        [],
+      );
+    } finally {
+      sdk.release();
+    }
+  },
+);
+
+test(
+  "Strict can return to the lobby while the SDK is pending and stops its media",
+  { timeout: 15_000 },
+  async (t) => {
+    if (!browser) return t.skip("playwright chromium unavailable");
+    const sdk = pendingSdk();
+    try {
+      const page = await joinedPage(t, {
+        strict: true,
+        beforeJoin: true,
+        recording: true,
+        expectReplay: false,
+        setup: async (page) => {
+          await sdk.setup(page);
+          // Keep the interview document alive to observe a late SDK response.
+          await page.route(`${base}/`, (route) =>
+            route.fulfill({ status: 204 }),
+          );
+        },
+      });
+      const leave = page.locator("#audio-check-leave");
+      await page.locator("#audio-check-join").click();
+      assert.equal(await leave.isVisible(), true, "show Leave while waiting");
+      assert.equal(await leave.isEnabled(), true);
+      await waitForSdkStartup(page, true);
+      assert.equal(await page.locator("#audio-check-join").isDisabled(), true);
+      assert.equal(await page.locator("#editor").isDisabled(), true);
+      assert.equal(await page.locator("#timer").textContent(), "00:00");
+      assert.deepEqual(sdk.requests, { sdk: 1, posts: [] });
+      assert.equal(
+        await page.evaluate(() =>
+          window.testMediaTracks.some(
+            (track) => track.kind === "audio" && track.readyState === "live",
+          ),
+        ),
+        true,
+      );
+
+      await Promise.all([
+        page.waitForRequest(
+          (request) =>
+            request.isNavigationRequest() && request.url() === `${base}/`,
+        ),
+        leave.click(),
+      ]);
+      await page.waitForFunction(() =>
+        window.testMediaTracks.every((track) => track.readyState === "ended"),
+      );
+      assert.equal(
+        await page.evaluate(() => Boolean(window.LivekitClient)),
+        false,
+      );
+      sdk.release();
+      await assertNoStartupPostsAfterSdkLoads(page, sdk);
+      assert.equal(await page.locator("#timer").textContent(), "00:00");
       assert.deepEqual(
         await page.evaluate(() => window.testUnhandledRejections),
         [],

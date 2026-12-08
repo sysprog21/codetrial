@@ -187,8 +187,12 @@ test("stopping the camera takes the self view down first", () => {
   );
   assertIncludesCompact(
     connect,
-    'const ended = () => { if (state.phase === "live") return false; abandonStart(preflight); return true; };',
-    "a start ended before its room must leave through abandonStart",
+    `const ended = () => {
+      if (state.phase === "live" && !leaveSignal?.aborted) return false;
+      abandonStart(preflight);
+      return true;
+    };`,
+    "a cancelled or ended start must leave through abandonStart",
   );
   assertIncludesCompact(
     connect,
