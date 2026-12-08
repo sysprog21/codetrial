@@ -4,8 +4,8 @@ import {
   createMediaSampler,
   assertJimAudio,
   installMediaProbe,
+  installMediaProbeOnPage,
   summarizeJimAudio,
-  mediaProbeSource,
 } from "../../scripts/media-probe.cjs";
 
 function fixture({
@@ -426,11 +426,20 @@ test("Chromium measures real received WebRTC packets and decoded tone without pr
       },
       body: script
         ? readFileSync(join(root, "web/vendor/livekit-client.js"), "utf8")
-        : '<html><body><script src="/vendor/livekit-client.js"></script></body></html>',
+        : "<html><body></body></html>",
     });
   });
   await page.goto("http://localhost:31999/");
-  await page.evaluate(mediaProbeSource());
+  assert.equal(
+    await page.evaluate(() => typeof window.LivekitClient),
+    "undefined",
+  );
+  await Promise.all([
+    installMediaProbeOnPage(page),
+    page.addScriptTag({
+      url: "http://localhost:31999/vendor/livekit-client.js",
+    }),
+  ]);
   const sdkProbe = await page.evaluate(async () => {
     const room = new globalThis.LivekitClient.Room();
     const result = await globalThis.__finishJimAudioProbe();

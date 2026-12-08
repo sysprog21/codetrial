@@ -464,6 +464,13 @@ function mediaProbeSource() {
   return `globalThis.__createMediaSampler = ${createMediaSampler.toString()}; globalThis.__summarizeJimAudio = ${summarizeJimAudio.toString()}; (${installMediaProbe.toString()})();`;
 }
 
+async function installMediaProbeOnPage(page) {
+  await page.waitForFunction(
+    () => typeof window.LivekitClient?.Room === "function",
+  );
+  await page.evaluate(mediaProbeSource());
+}
+
 function assertJimAudio(result) {
   const verdict = summarizeJimAudio(result?.generations ?? []);
   if (verdict.status !== "ok")
@@ -474,6 +481,7 @@ function assertJimAudio(result) {
 module.exports = {
   createMediaSampler,
   installMediaProbe,
+  installMediaProbeOnPage,
   summarizeJimAudio,
   mediaProbeSource,
   assertJimAudio,
