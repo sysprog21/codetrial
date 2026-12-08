@@ -619,7 +619,7 @@ ${candidateCode}
 int main() {
   vector<string> results;
 ${spec.cases.map((testCase, index) => cppCase(spec, testCase, index)).join("\n")}
-  cout << "{\\"results\\":["; for (size_t i = 0; i < results.size(); ++i) { if (i) cout << ","; cout << results[i]; } cout << "]}";
+  return codetrial_harness::writeHarnessResults(results);
 }`;
 }
 
@@ -629,6 +629,7 @@ function cppPrelude() {
 #include <chrono>
 #include <climits>
 #include <cmath>
+#include <cstdio>
 #include <deque>
 #include <functional>
 #include <iomanip>
@@ -674,17 +675,28 @@ Node* graphNode(vector<vector<int>> adjacency) { if (adjacency.empty()) { origin
 string graphToJson(Node* node) { if (!node) return "[]"; map<int, Node*> byValue; queue<Node*> q; q.push(node); while (!q.empty()) { auto* cur = q.front(); q.pop(); if (originalGraphNodes.count(cur)) throw runtime_error("Returned graph must be a deep copy."); if (byValue.count(cur->val)) { if (byValue.at(cur->val) != cur) throw runtime_error("Returned graph must not contain distinct nodes with the same ID."); continue; } byValue[cur->val] = cur; for (auto* next : cur->neighbors) { if (!next) throw runtime_error("Returned graph has a NULL neighbor."); q.push(next); } } if (node->val != 1) throw runtime_error("Returned graph must start at node 1."); string out = "["; bool first = true; for (auto& [value, cur] : byValue) { if (!first) out += ","; first = false; vector<int> neighbors; for (auto* next : cur->neighbors) neighbors.push_back(next->val); sort(neighbors.begin(), neighbors.end()); out += toJson(neighbors); } return out + "]"; }
 Node* nextTree(vector<optional<int>> values) { if (values.empty() || !values[0]) return nullptr; auto* root = new Node(*values[0]); queue<Node*> q; q.push(root); size_t i = 1; while (!q.empty() && i < values.size()) { auto* node = q.front(); q.pop(); if (i < values.size() && values[i]) { node->left = new Node(*values[i]); q.push(node->left); } ++i; if (i < values.size() && values[i]) { node->right = new Node(*values[i]); q.push(node->right); } ++i; } return root; }
 string nextTreeToJson(Node* root) { vector<string> levels; queue<Node*> q; unordered_set<Node*> seen; if (root) q.push(root); while (!q.empty()) { size_t count = q.size(); vector<Node*> level; for (size_t i = 0; i < count; ++i) { auto* node = q.front(); q.pop(); if (!seen.insert(node).second) throw runtime_error("Returned tree must not reach a node twice."); level.push_back(node); if (node->left) q.push(node->left); if (node->right) q.push(node->right); } vector<int> row; for (size_t i = 0; i < level.size(); ++i) { if (level[i]->next != (i + 1 < level.size() ? level[i + 1] : nullptr)) throw runtime_error("next pointers do not match the tree level order."); row.push_back(level[i]->val); } levels.push_back(toJson(row)); } string out = "["; for (size_t i = 0; i < levels.size(); ++i) { if (i) out += ","; out += levels[i]; } return out + "]"; }
-string quadTreeToJson(Node* root) { vector<string> rows; unordered_set<Node*> ancestors; function<void(Node*)> visit = [&](Node* node) { if (!node) return; if (!ancestors.insert(node).second) throw runtime_error("Returned tree must not contain a cycle."); if (rows.size() >= ${MAX_QUAD_TREE_NODES}) throw runtime_error("Returned quad tree must not expand to more than ${MAX_QUAD_TREE_NODES} nodes."); rows.push_back("[" + to_string(node->isLeaf ? 1 : 0) + "," + to_string(node->isLeaf ? (node->val ? 1 : 0) : 1) + "]"); if (!node->isLeaf) { visit(node->topLeft); visit(node->topRight); visit(node->bottomLeft); visit(node->bottomRight); } ancestors.erase(node); }; visit(root); string out = "["; for (size_t i = 0; i < rows.size(); ++i) { if (i) out += ","; out += rows[i]; } return out + "]"; }`;
+string quadTreeToJson(Node* root) { vector<string> rows; unordered_set<Node*> ancestors; function<void(Node*)> visit = [&](Node* node) { if (!node) return; if (!ancestors.insert(node).second) throw runtime_error("Returned tree must not contain a cycle."); if (rows.size() >= ${MAX_QUAD_TREE_NODES}) throw runtime_error("Returned quad tree must not expand to more than ${MAX_QUAD_TREE_NODES} nodes."); rows.push_back("[" + to_string(node->isLeaf ? 1 : 0) + "," + to_string(node->isLeaf ? (node->val ? 1 : 0) : 1) + "]"); if (!node->isLeaf) { visit(node->topLeft); visit(node->topRight); visit(node->bottomLeft); visit(node->bottomRight); } ancestors.erase(node); }; visit(root); string out = "["; for (size_t i = 0; i < rows.size(); ++i) { if (i) out += ","; out += rows[i]; } return out + "]"; }
+// Harness helpers stay out of the global namespace an answer defines names in.
+namespace codetrial_harness {
+// POSIX: <cstdio> declares fdopen only where the toolchain turns on its POSIX
+// extensions.
+extern "C" FILE* fdopen(int, const char*);
+string jsonFragments(const vector<string>& values) { string out = "["; for (size_t i = 0; i < values.size(); ++i) { if (i) out += ","; out += values[i]; } return out + "]"; }
+// An answer that printed wide text left stdout wide-oriented, where the bytes
+// cout writes are dropped, so the JSON goes through a new stream on the stdout
+// descriptor, after whatever the answer's streams still hold. No dup: an answer's
+// global named dup takes that C symbol. Closing it is the run's last output.
+int writeHarnessResults(const vector<string>& results) { cout.flush(); wcout.flush(); fflush(stdout); string json = "{\\"results\\":" + jsonFragments(results) + "}"; FILE* out = fdopen(1, "w"); if (!out) return 1; bool written = fwrite(json.data(), 1, json.size(), out) == json.size(); return fclose(out) || !written ? 1 : 0; }
+}`;
 }
 
 function cppClassHarness(spec, candidateCode) {
   return `${cppPrelude()}
-string jsonFragments(const vector<string>& values) { string out = "["; for (size_t i = 0; i < values.size(); ++i) { if (i) out += ","; out += values[i]; } return out + "]"; }
 ${candidateCode}
 int main() {
   vector<string> results;
 ${spec.cases.map((testCase) => cppClassCase(spec, testCase)).join("\n")}
-  cout << "{\\"results\\":["; for (size_t i = 0; i < results.size(); ++i) { if (i) cout << ","; cout << results[i]; } cout << "]}";
+  return codetrial_harness::writeHarnessResults(results);
 }`;
 }
 
@@ -751,7 +763,7 @@ ${methods
   )
   .join("\n")}
     auto elapsed = chrono::duration<double, milli>(chrono::steady_clock::now() - start).count();
-    results.push_back("{\\"actual\\":" + jsonFragments(actual) + ",\\"timeMs\\":" + toJson(elapsed) + "}");
+    results.push_back("{\\"actual\\":" + codetrial_harness::jsonFragments(actual) + ",\\"timeMs\\":" + toJson(elapsed) + "}");
   } catch (const exception& error) {
     results.push_back("{\\"error\\":" + jsonEscape(error.what()) + ",\\"timeMs\\":0}");
   }`;

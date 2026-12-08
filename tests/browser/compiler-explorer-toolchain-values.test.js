@@ -16,6 +16,8 @@ import {
   noGpp,
   noJava,
   runJudge,
+  noDevFull,
+  cppStatusOnFullStdout,
 } from "./compiler-explorer-toolchain.js";
 
 describe("toolchain harnesses: values", { concurrency: 4 }, () => {
@@ -226,6 +228,98 @@ struct TreeNode* nearestSharedApprover(struct TreeNode* root, struct TreeNode* p
       `C harness keeps ${name} when the answer prints to stdout`,
       { skip: noCc },
       async () => check(await runJudge("c", id, solution), judges[id].cases),
+    );
+  }
+
+  // #981: wide output leaves C's stdout wide-oriented, where the bytes cout
+  // writes afterwards are dropped. Unsynced streams buffer apart from stdout,
+  // so what they hold must still land ahead of the JSON.
+  const unsynced = "std::ios::sync_with_stdio(false); ";
+  for (const [name, print] of [
+    ["wprintf", 'wprintf(L"{debug x=%g n=%d}\\n", x, n);'],
+    ["std::wcout", 'std::wcout << L"{debug n=" << n << L"}\\n";'],
+    [
+      "unsynced std::wcout",
+      `${unsynced}std::wcout << L"{debug n=" << n << L"}\\n";`,
+    ],
+    [
+      "unsynced std::cout",
+      `${unsynced}std::cout << "{debug n=" << n << "}\\n";`,
+    ],
+    ["unsynced printf", `${unsynced}printf("{debug n=%d}\\n", n);`],
+  ]) {
+    it(
+      `C++ harness keeps a returned value after ${name}`,
+      { skip: noGpp },
+      async () =>
+        exponents(
+          await runJudge(
+            "cpp",
+            "powx-n",
+            `#include <cwchar>
+class Solution {
+public:
+    double growthOverPeriods(double x, int n) {
+        ${print}
+        return (double)n;
+    }
+};`,
+          ),
+          judges["powx-n"].cases,
+        ),
+    );
+  }
+
+  for (const [what, globals] of [
+    [
+      "reuses its helper names",
+      `int dup(int) { return -1; }
+string jsonFragments(const vector<string>&) { return "[]"; }
+int writeHarnessResults(const vector<string>&) { return 0; }`,
+    ],
+    // A global variable's name is not mangled, so it takes a C function's symbol.
+    ["has a global variable named dup", "unordered_set<int> dup;"],
+  ]) {
+    it(
+      `C++ harness keeps a returned value when the answer ${what}`,
+      { skip: noGpp },
+      async () =>
+        exponents(
+          await runJudge(
+            "cpp",
+            "powx-n",
+            `#include <cwchar>
+${globals}
+class Solution {
+public:
+    double growthOverPeriods(double x, int n) {
+        wprintf(L"{debug n=%d}\\n", n);
+        return (double)n;
+    }
+};`,
+          ),
+          judges["powx-n"].cases,
+        ),
+    );
+  }
+
+  for (const [what, id, code] of [
+    [
+      "the JSON",
+      "powx-n",
+      "class Solution { public: double growthOverPeriods(double x, int n) { return x; } };",
+    ],
+    // Past the stream buffer fwrite comes back short and fclose still succeeds.
+    [
+      "a JSON larger than the stream buffer",
+      "powx-n",
+      "class Solution { public: double growthOverPeriods(double x, int n) { throw runtime_error(string(8192, 'x')); } };",
+    ],
+  ]) {
+    it(
+      `C++ harness fails the run when ${what} cannot be written`,
+      { skip: noGpp || noDevFull },
+      async () => assert.equal(await cppStatusOnFullStdout(id, code), 1),
     );
   }
 
