@@ -379,19 +379,31 @@ fn coordinated_parts(part: &str) -> impl Iterator<Item = Vec<String>> {
 }
 
 /// Each sentence or joined clause of `reply`, as words: split on `.`, `?`, `!`
-/// and `;`, and on "and" or "or" between asks. A condition and the
-/// ask after it ("If the list is empty, what do you return?") are one clause,
-/// with the ask first. Each clause carries whether its sentence ends with a
+/// and `;`, into parts at commas, colons and dashes, and on "and" or "or"
+/// between asks. A condition and the ask after it ("If the list is empty,
+/// what do you return?") are one clause, with the ask first, and so are a
+/// leading part that asks nothing and the question after it ("Before we wrap
+/// up, could you ...?"). Each clause carries whether its sentence ends with a
 /// question mark.
 fn clauses(reply: &str) -> Vec<(Vec<String>, bool)> {
     let mut clauses = Vec::new();
     for sentence in reply.split_inclusive(['.', '?', '!', ';']) {
         let questioned = sentence.trim_end().ends_with('?');
         let mut current: Vec<String> = Vec::new();
-        for words in sentence.split(',').flat_map(coordinated_parts) {
+
+        // Whether the clause's ask leads only because a fronted part moved
+        // behind it, so `offers_alternative` reads it in its spoken order.
+        let mut moved = false;
+
+        // A colon or an em dash sets a question apart as a comma does: "but I
+        // can ask: what kind of structure ...?".
+        for words in sentence
+            .split([',', ':', '\u{2014}'])
+            .flat_map(coordinated_parts)
+        {
             let joined = matches!(words.first().map(String::as_str), Some("and" | "or"))
                 && opens_ask(&words[1..])
-                && !offers_alternative(&current, &words);
+                && !offers_alternative(&current, &words, moved);
 
             // "If the list is empty, what do you return?" is one ask: the
             // consequent leads, so it opens the clause, and the condition stays
@@ -400,16 +412,30 @@ fn clauses(reply: &str) -> Vec<(Vec<String>, bool)> {
             // it stop, and what does it return?" is two. A clause that is
             // itself a question ("When does it stop") is no condition, so an
             // ask after its comma is a second one.
+            //
+            // A question mark lets any leading part that asks nothing stand
+            // where a condition does: in "Before we wrap up, could you explain
+            // the complexity?" or "To confirm, what is the total?", the ask
+            // after the comma is the sentence's question, and left behind a
+            // part that opens no ask it would go uncounted. A sentence without
+            // one keeps its order ("Before we start, let's restate the task."),
+            // and a "where" part that describes stays behind what it describes.
             let condition_clause = after_lead_ins(&current);
+            let fronted = questioned
+                && !condition_clause.is_empty()
+                && !opens_ask(&current)
+                && !relative_clause(&words);
             let after_condition = !joined
-                && condition_clause
-                    .first()
-                    .is_some_and(|word| CONDITIONS.contains(&word.as_str()))
-                && !condition_clause
-                    .get(1)
-                    .is_some_and(|word| is_ask_opener(word))
+                && (fronted
+                    || condition_clause
+                        .first()
+                        .is_some_and(|word| CONDITIONS.contains(&word.as_str()))
+                        && !condition_clause
+                            .get(1)
+                            .is_some_and(|word| is_ask_opener(word)))
                 && opens_ask(&words);
             if after_condition {
+                moved = fronted;
                 let condition = std::mem::take(&mut current);
                 current.extend(words);
                 current.extend(condition);
@@ -421,8 +447,9 @@ fn clauses(reply: &str) -> Vec<(Vec<String>, bool)> {
             let second_question = first_word(&current).is_some_and(is_ask_opener)
                 && opens_ask(&words)
                 && !relative_clause(&words)
-                && !offers_alternative(&current, &words);
+                && !offers_alternative(&current, &words, moved);
             if (joined || second_question) && !current.is_empty() {
+                moved = false;
                 clauses.push((std::mem::take(&mut current), questioned));
             }
             current.extend(words);
@@ -438,9 +465,13 @@ fn clauses(reply: &str) -> Vec<(Vec<String>, bool)> {
 /// clause before asks the candidate a yes-or-no question of its own ("would
 /// you", "are there"), no question word opens it, and one side reads as an
 /// offer: a wish ("would you like", "rather") before, or "else", "other",
-/// "ready" or "confident" after. Two questions joined by "or" ("Does it
-/// overflow, or can a reader see stale data?") stay two.
-fn offers_alternative(current: &[String], words: &[String]) -> bool {
+/// "ready", "confident" or "comfortable" after. Two questions joined by "or"
+/// ("Does it overflow, or can a reader see stale data?") stay two. `fronted`
+/// says the clause's ask leads only because a part that asked nothing moved
+/// behind it: a question word heads it then only through that move, as in
+/// "Since you noted that, how would you like to handle it, or are you ready
+/// to test?", so it does not rule the offer out.
+fn offers_alternative(current: &[String], words: &[String], fronted: bool) -> bool {
     let after = after_lead_ins(words);
     let yes_or_no = current.windows(2).any(|pair| {
         AUXILIARIES.contains(&pair[0].as_str()) && matches!(pair[1].as_str(), "you" | "there")
@@ -450,15 +481,18 @@ fn offers_alternative(current: &[String], words: &[String]) -> bool {
         matches!(pair[1].as_str(), "rather" | "want" | "prefer")
             || (pair[1] == "like" && matches!(pair[0].as_str(), "you" | "d" | "would"))
     });
-    let offered = after
-        .iter()
-        .any(|word| matches!(word.as_str(), "else" | "other" | "ready" | "confident"));
+    let offered = after.iter().any(|word| {
+        matches!(
+            word.as_str(),
+            "else" | "other" | "ready" | "confident" | "comfortable"
+        )
+    });
     words.first().is_some_and(|word| word == "or")
         && after
             .first()
             .is_some_and(|word| AUXILIARIES.contains(&word.as_str()))
         && yes_or_no
-        && !first_word(current).is_some_and(|word| ASK_OPENERS.contains(&word))
+        && (fronted || !first_word(current).is_some_and(|word| ASK_OPENERS.contains(&word)))
         && (wish || offered)
 }
 

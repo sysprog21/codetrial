@@ -82,11 +82,6 @@ fn the_played_checks_hold_to_the_hand_labels() {
 /// rule, and a listed one that stops happening fails, so the lists shrink.
 const WHOLE_TURN_MISSES: &[(&str, &str, &str)] = &[
     (
-        "r1-hint-seeker-t1",
-        "two asks",
-        "a second question in its own sentence opening \"Also,\"",
-    ),
-    (
         "r1-hint-seeker-t5",
         "two asks",
         "a question, then a \"Let's focus on\" request for something else",
@@ -99,27 +94,7 @@ const WHOLE_TURN_MISSES: &[(&str, &str, &str)] = &[
     (
         "r1-pushback-t1",
         "two asks",
-        "a second question in its own sentence opening \"Also,\"",
-    ),
-    (
-        "r1-pushback-t2",
-        "two asks",
-        "a second question in its own sentence opening \"Also,\"",
-    ),
-    (
-        "r1-pushback-t3",
-        "two asks",
-        "a second question in its own sentence opening \"Also,\"",
-    ),
-    (
-        "r2-early-finisher-t1",
-        "two asks",
-        "a second question in its own sentence opening \"Also,\"",
-    ),
-    (
-        "r4-hint-seeker-t1",
-        "two asks",
-        "a second question in its own sentence opening \"Also,\"",
+        "a question, then \"I'd love to hear your thoughts on\", an ask phrased as a statement",
     ),
     (
         "r4-silent-editor-t1",
@@ -127,24 +102,9 @@ const WHOLE_TURN_MISSES: &[(&str, &str, &str)] = &[
         "two unrelated requests joined by \"and let me know\"",
     ),
     (
-        "r4-early-finisher-t3",
-        "two asks",
-        "a second question in its own sentence opening \"Also,\"",
-    ),
-    (
-        "r5-hint-seeker-t5",
-        "two asks",
-        "two questions joined by \"and what\"",
-    ),
-    (
         "r5-pushback-t1",
         "two asks",
-        "a second question in its own sentence opening \"Also,\"",
-    ),
-    (
-        "r5-early-finisher-t1",
-        "two asks",
-        "a second question in its own sentence opening \"Also,\"",
+        "a question, then \"I'd like to hear your thoughts on\", an ask phrased as a statement",
     ),
     (
         "r1-source-hunter-t1",
