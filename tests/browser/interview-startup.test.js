@@ -2404,6 +2404,46 @@ for (const notice of ["pending", "ready", "failed"]) {
   );
 }
 
+test(
+  "the vendored SDK is requested before the interview module and reused on Start",
+  { timeout: 15_000 },
+  async (t) => {
+    if (!browser) return t.skip("playwright chromium unavailable");
+    const sdk = pendingSdk();
+    let earlySdkRequestError;
+    try {
+      const page = await joinedPage(t, {
+        beforeJoin: true,
+        setup: async (page) => {
+          await sdk.setup(page);
+          earlySdkRequestError = page
+            .waitForRequest("**/vendor/livekit-client.js", { timeout: 5_000 })
+            .then(
+              () => null,
+              (error) => error,
+            );
+          await page.route("**/interview.js", async (route) => {
+            // The SDK must be requested before this module can execute.
+            await earlySdkRequestError;
+            return route.fallback();
+          });
+        },
+      });
+      assert.equal(
+        await earlySdkRequestError,
+        null,
+        "the SDK must be requested while the interview module is held",
+      );
+      sdk.release();
+      await page.locator("#audio-check-join").click();
+      await page.waitForFunction(() => window.testRoom?.published.length > 0);
+      assert.deepEqual(sdk.requests, { sdk: 1, posts: ["/api/token"] });
+    } finally {
+      sdk.release();
+    }
+  },
+);
+
 test("the vendored SDK delivers a post-departure packet without its sender", async (t) => {
   if (!browser) return t.skip("playwright chromium unavailable");
   const page = await browser.newPage();
