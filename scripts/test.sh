@@ -120,7 +120,8 @@ has_cryptography()
 failed=""
 
 # The Rust lane audits workspace membership with Python too. Only the browser
-# lane runs no Python gates and can use a machine with an older interpreter.
+# lane runs no Python gates and can use a machine with an older interpreter,
+# though a sharded run of it still needs a python3 to cut the slices.
 lane_runs_python=true
 if [ "$lane" = browser ]; then
     lane_runs_python=false

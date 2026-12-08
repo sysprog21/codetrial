@@ -747,6 +747,12 @@ printf 'python:%s\\n' "$*" >> "$CALLS"
                         "browser-timing-reporter.mjs" in result.stderr, expected
                     )
 
+    def test_browser_shards_assume_the_concurrency_node_is_given(self):
+        script = (ROOT / "scripts/browser-shards.py").read_text()
+        width = re.search(r"^WIDTH = (\d+)$", script, re.M)[1]
+        given = re.findall(r"--test-concurrency=(\d+)", function_body("browser_tests"))
+        self.assertEqual(set(given), {width})
+
     def test_browser_shards_partition_the_static_suites(self):
         with tempfile.TemporaryDirectory() as directory:
             support.write_executable(
