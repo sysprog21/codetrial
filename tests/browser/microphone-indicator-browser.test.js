@@ -522,22 +522,44 @@ for (const waiting of ["loading", "suspended"]) {
     await mutedAndWatched(page);
     await page.waitForFunction(
       (waiting) =>
+        window.__microphone.readyState === "live" &&
+        window.__clones.length === 1 &&
+        window.__clones[0].readyState === "live" &&
         window.__levelContexts.length === 1 &&
+        !window.__levelContexts[0].closing &&
         (waiting === "loading" ||
           (window.__levelContexts[0].loaded &&
             window.__levelContexts[0].context.state === "suspended")),
       waiting,
     );
+    // Capture the first relevant notification before later tasks can repair
+    // cleanup. Earlier queued microtasks may run before the observer, so this
+    // does not establish exact synchronous callback-return ordering.
+    await page.evaluate(() => {
+      const note = document.querySelector("#mic-input-note");
+      window.__strandedCleanup = null;
+      const observer = new MutationObserver(() => {
+        if (!note.textContent.includes("Jim cannot hear you")) return;
+        window.__strandedCleanup = {
+          input: window.__microphone.readyState,
+          clones: window.__clones.map((clone) => clone.readyState),
+          closing: window.__levelContexts.map((traced) => traced.closing),
+        };
+        observer.disconnect();
+      });
+      observer.observe(note, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+      });
+    });
     await pickRefused(page, "all", "Jim cannot hear you");
-    // Read in the task after the note appears, before any level could arrive.
-    assert.deepEqual(
-      await page.evaluate(() => ({
-        input: window.__microphone.readyState,
-        clones: window.__clones.map((clone) => clone.readyState),
-        closing: window.__levelContexts.map((traced) => traced.closing),
-      })),
-      { input: "ended", clones: ["ended"], closing: [true] },
-    );
+    await page.waitForFunction(() => window.__strandedCleanup !== null);
+    assert.deepEqual(await page.evaluate(() => window.__strandedCleanup), {
+      input: "ended",
+      clones: ["ended"],
+      closing: [true],
+    });
     await page.waitForFunction(() =>
       window.__levelContexts.every(
         (traced) => traced.context.state === "closed",
