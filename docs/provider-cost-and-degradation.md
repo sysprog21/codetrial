@@ -474,11 +474,11 @@ a judgment does not cool the key, so the judge cannot leave the final report
 without one, and neither does a rate limit on a peer transcription, which
 shares the report keys with the interviews running beside it.
 
-A local learner can send a help grade to Claude or Codex using
-`CODETRIAL_SECOND_OPINION=claude`, `codex`, or `auto`. Second opinions are off by
+A local learner can send a help grade to Claude and a document judgment to
+Claude or Codex using `CODETRIAL_SECOND_OPINION`. Second opinions are off by
 default. Auto checks Claude, Codex and agy without a model call and selects a
 provider only when exactly one qualifies. The initial version probes add up to
-three seconds per configured backend before the first grade. Each
+three seconds per configured backend before the first eligible request. Each
 call draws on the learner's own Claude or ChatGPT account. Both have a hard
 time limit (`CODETRIAL_SECOND_OPINION_TIMEOUT_S`, default 30 seconds, maximum
 120) and a 64 KiB output limit. See [second-opinion setup and data
@@ -491,14 +491,29 @@ Its structured-output mode may retry an invalid reply. Codex has no per-call
 dollar cap. Setting `CODETRIAL_SECOND_OPINION_MAX_USD` makes the Codex runner
 unavailable. The time and output limits do not guarantee a maximum charge.
 
+The document endpoints accept a 32 KiB JSON body and allow eight requests
+per client per minute. They admit the callers an interview admits (a
+signed-in account, verified where the server records, or a guest where guests
+may start an interview), and a refused caller spends none of that rate. They issue one judgment for a button press, with at
+most one Gemini repair using a fixed validation code. A JD snippet request
+sends that JD's requirement items; a resume snippet request sends Work
+Experience, Projects and Awards items; the Resume doctor sends the items its
+wording and achievement checks read and unfamiliar section headings. Contact
+details and Technical Skills stay in the browser, and a JD and a resume never
+share a request ([providers](providers.md#resume-doctor-and-document-snippets)).
+The items go to the selected CLI reader first, then to Gemini when that reader
+refuses or fails, so one press can reach both.
+Gemini quota refusals from document calls do not cool report keys. The
+document runner starts only while the local dispatcher is idle and has one
+slot of its own, so an overlapping start still has the full help-grade
+allowance. The browser keeps the local results when a model call fails.
+
 At most `CODETRIAL_MAX_CONCURRENT_SECOND_OPINIONS` (default
-2, at most 16) run at once across the process; a call past that is refused,
-not queued. A setting out of its range makes the second opinion unavailable
-rather than falling back to the default. A call that is refused, cut off or
-fails leaves its caller to use its Gemini path, which spends from that path's
-own cap, or to skip. Its first caller is the help grade: with the runner on,
-a grade goes to it first and to Gemini only when it fails or answers with no
-readable grade. Both share one of the help grade's
+2, at most 16) help grades run at once across the process. A call past that
+limit returns to Gemini immediately. A setting out of its range makes the
+second opinion unavailable rather than falling back to the default. With Claude selected, the grader tries
+it first and uses Gemini on failure or an unreadable grade. With Codex
+selected, the help grade goes directly to Gemini. Both share one of the help grade's
 `CODETRIAL_MAX_TURN_MONITOR_CALLS` slots, so a grade the runner gives costs no
 Gemini call, and one it fails can cost both. A grade still running when the
 room closes runs until its own deadline. On first use the process logs whether

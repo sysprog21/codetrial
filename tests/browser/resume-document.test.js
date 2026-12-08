@@ -1,0 +1,488 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { decomposeResume, monthNumber } from "../../web/resume-document.js";
+import { textItem as at } from "./resume-fixture.js";
+
+test("positioned sections are read by column with dates and wrapped bullets attached", () => {
+  const document = decomposeResume([
+    at("Alex Example", 42, 760, 20),
+    at("EDUCATION", 42, 710, 13),
+    at("Berufserfahrung", 218, 710, 13),
+    at("BSc, Example University", 42, 689),
+    at("Engineer | Example Works", 218, 689),
+    at("2023 - 2025", 490, 689),
+    at("\uf0b7 Halved processing time", 218, 671),
+    at("from 8 ms to 4 ms.", 230, 659),
+    at("TECHNICAL SKILLS", 42, 657, 13),
+    at("Rust, C++", 42, 635),
+    at("P R O J E C T S", 218, 628, 13),
+    at("Storage engine", 218, 606),
+    at("\u2022 Indexed 8 GB of logs", 218, 590),
+  ]);
+  assert.deepEqual(
+    document.sections.map(({ kind }) => kind),
+    ["education", "skills", "work", "projects"],
+  );
+  assert.deepEqual(
+    document.sections[2].entries.map(
+      ({ title, organization, date, items }) => ({
+        title,
+        organization,
+        date,
+        items: items.map(({ text }) => text),
+      }),
+    ),
+    [
+      {
+        title: "Engineer",
+        organization: "Example Works",
+        date: "2023 - 2025",
+        items: ["Halved processing time from 8 ms to 4 ms."],
+      },
+    ],
+  );
+  assert.equal(
+    document.sections[3].entries[0].items[0].text,
+    "Indexed 8 GB of logs",
+  );
+});
+
+test("text resumes distinguish contact, headings, entries and wrapped items", () => {
+  const document = decomposeResume(
+    [
+      "Alice Example",
+      "alice@example.invalid",
+      "Projects",
+      "Fast index | Sample Lab | Jan 2025 - Mar 2025",
+      "- Indexed 8 GB in 2 s",
+      "  on a laptop.",
+      "- Cut space by 40%.",
+      "",
+      "Selected Writing",
+      "- Notes on compilers",
+    ].join("\n"),
+  );
+  assert.deepEqual(
+    document.sections.map(({ kind }) => kind),
+    ["projects", "unknown"],
+  );
+  const [entry] = document.sections[0].entries;
+  assert.equal(entry.title, "Fast index");
+  assert.equal(entry.organization, "Sample Lab");
+  assert.equal(entry.date, "Jan 2025 - Mar 2025");
+  assert.deepEqual(
+    entry.items.map(({ text }) => text),
+    ["Indexed 8 GB in 2 s on a laptop.", "Cut space by 40%."],
+  );
+  const ids = document.sections.flatMap((section) => [
+    section.id,
+    ...section.entries.flatMap(({ id, items }) => [
+      id,
+      ...items.map((item) => item.id),
+    ]),
+  ]);
+  assert.equal(new Set(ids).size, ids.length);
+  assert.ok(ids.every(Number.isSafeInteger));
+});
+
+test("dates on title lines and standalone dates preserve title and organization", () => {
+  const document = decomposeResume(
+    [
+      "Work Experience",
+      "Senior Engineer - Example Lab 2021 - Present",
+      "- Halved memory use",
+      "Developer",
+      "Example Studio",
+      "2019 - 2021",
+      "- Cut latency by 20%",
+    ].join("\n"),
+  );
+  assert.deepEqual(
+    document.sections[0].entries.map(({ title, organization, date, items }) => [
+      title,
+      organization,
+      date,
+      items.map(({ text }) => text),
+    ]),
+    [
+      [
+        "Senior Engineer",
+        "Example Lab",
+        "2021 - Present",
+        ["Halved memory use"],
+      ],
+      ["Developer", "Example Studio", "2019 - 2021", ["Cut latency by 20%"]],
+    ],
+  );
+});
+
+const outline = ({ sections }) =>
+  sections.map(({ kind, heading, entries }) => [
+    kind === "unknown" ? heading : kind,
+    entries.flatMap(({ title, date, items }) => [
+      ...(title || date
+        ? [`# ${[title, date].filter(Boolean).join(" @ ")}`]
+        : []),
+      ...items.map(({ text }) => text),
+    ]),
+  ]);
+
+test("a bullet glyph or hyphen exported as its own item still starts that bullet", () => {
+  for (const marker of ["", "-"]) {
+    const document = decomposeResume([
+      at("Alex Example", 42, 760, 20),
+      at("WORK EXPERIENCE", 42, 720, 13),
+      at("Engineer | Example Works", 42, 700),
+      at("2023 - 2025", 490, 700),
+      at(marker, 50, 684, 10, 4),
+      at("Cut build time by 40%", 72, 684),
+      at(marker, 50, 670, 10, 4),
+      at("Shipped 3 releases", 72, 670),
+    ]);
+    assert.deepEqual(outline(document), [
+      [
+        "work",
+        [
+          "# Engineer @ 2023 - 2025",
+          "Cut build time by 40%",
+          "Shipped 3 releases",
+        ],
+      ],
+    ]);
+  }
+});
+
+test("two sections side by side above a full-width section are read in page order", () => {
+  const document = decomposeResume([
+    at("Alex Example", 42, 760, 20),
+    at("EDUCATION", 42, 720, 13),
+    at("AWARDS", 320, 720, 13),
+    at("BSc Example University", 42, 700),
+    at("Best paper award 2022", 320, 700),
+    at("WORK EXPERIENCE", 42, 660, 13),
+    at("Engineer | Example Works", 42, 640),
+    at("2023 - 2025", 490, 640),
+    at(
+      "• Cut build time by 40% across the monorepo and every CI pipeline",
+      50,
+      624,
+    ),
+  ]);
+  assert.deepEqual(outline(document), [
+    ["education", ["BSc Example University"]],
+    ["awards", ["Best paper award 2022"]],
+    [
+      "work",
+      [
+        "# Engineer @ 2023 - 2025",
+        "Cut build time by 40% across the monorepo and every CI pipeline",
+      ],
+    ],
+  ]);
+});
+
+test("a full-width summary does not stop the columns below it from splitting", () => {
+  const document = decomposeResume([
+    at("Alex Example", 42, 760, 20),
+    at("SUMMARY", 42, 730, 13),
+    at(
+      "Systems engineer focused on storage and latency work across the stack.",
+      42,
+      714,
+    ),
+    at("TECHNICAL SKILLS", 42, 690, 13),
+    at("WORK EXPERIENCE", 220, 690, 13),
+    at("Rust, MySQL, GitHub", 42, 672),
+    at("Engineer | Example Works", 220, 672),
+    at("2023 - 2025", 480, 672),
+    at("• Cut latency by 40%.", 220, 656),
+  ]);
+  assert.deepEqual(outline(document), [
+    [
+      "summary",
+      [
+        "Systems engineer focused on storage and latency work across the stack.",
+      ],
+    ],
+    ["skills", ["Rust, MySQL, GitHub"]],
+    ["work", ["# Engineer @ 2023 - 2025", "Cut latency by 40%."]],
+  ]);
+});
+
+test("a main-column date on a sidebar line's baseline stays in the main column", () => {
+  const document = decomposeResume([
+    at("Alex Example", 42, 760, 20),
+    at("EDUCATION", 42, 720, 13),
+    at("WORK EXPERIENCE", 218, 720, 13),
+    at("Engineer | Example Works", 218, 704),
+    at("Example University", 42, 690),
+    at("2021 - 2023", 490, 690),
+    at("• Cut build time by 40%", 218, 674),
+  ]);
+  assert.deepEqual(outline(document), [
+    ["education", ["Example University"]],
+    ["work", ["# Engineer @ 2021 - 2023", "Cut build time by 40%"]],
+  ]);
+});
+
+test("sidebar lines above the sidebar's first heading join no main-column bullet", () => {
+  const document = decomposeResume([
+    at("Alex Example", 42, 760, 20),
+    at("WORK EXPERIENCE", 42, 720, 13),
+    at("Engineer | Example Works", 42, 700),
+    at("2023 - 2025", 300, 700),
+    at("• Cut latency by 40%.", 42, 684),
+    at("Alex Example | alex@example.invalid", 380, 720),
+    at("+1 555-0199", 380, 706),
+    at("TECHNICAL SKILLS", 380, 680, 13),
+    at("Rust, MySQL", 380, 664),
+  ]);
+  assert.deepEqual(outline(document), [
+    ["work", ["# Engineer @ 2023 - 2025", "Cut latency by 40%."]],
+    ["skills", ["Rust, MySQL"]],
+  ]);
+});
+
+test("a wrapped line flush with its bullet continues that bullet", () => {
+  const document = decomposeResume([
+    at("PROJECTS", 42, 720, 13),
+    at("Log store", 42, 700),
+    at("- Built a distributed log store that cut tail latency", 42, 684),
+    at("by 50% across ten nodes.", 42, 670),
+    at("- Wrote the compaction scheduler.", 42, 656),
+  ]);
+  assert.deepEqual(outline(document), [
+    [
+      "projects",
+      [
+        "# Log store",
+        "Built a distributed log store that cut tail latency by 50% across ten nodes.",
+        "Wrote the compaction scheduler.",
+      ],
+    ],
+  ]);
+});
+
+test("a letter-spaced heading outside the lexicon is still a heading", () => {
+  const document = decomposeResume(
+    [
+      "Alex Example",
+      "EDUCATION",
+      "BSc, Example University 2020 - 2024",
+      "R E C O G N I T I O N",
+      "- Dean's list",
+    ].join("\n"),
+  );
+  assert.deepEqual(outline(document), [
+    ["education", ["# BSc, Example University @ 2020 - 2024"]],
+    ["R E C O G N I T I O N", ["Dean's list"]],
+  ]);
+});
+
+test("every English and German month spelling names its own month", () => {
+  const spellings = [
+    ["Jan", "January", "Januar"],
+    ["Feb", "February", "Februar"],
+    ["Mar", "March", "M\u00e4r", "M\u00e4rz"],
+    ["Apr", "April"],
+    ["May", "Mai"],
+    ["Jun", "June", "Juni"],
+    ["Jul", "July", "Juli"],
+    ["Aug", "August"],
+    ["Sep", "Sept", "September"],
+    ["Oct", "October", "Okt", "Oktober"],
+    ["Nov", "November"],
+    ["Dec", "December", "Dez", "Dezember"],
+  ];
+  for (const [month, words] of spellings.entries()) {
+    for (const word of words) assert.equal(monthNumber(word), month, word);
+  }
+  assert.equal(monthNumber("Marz"), -1);
+});
+
+test("a two-line entry header is one entry with its organization", () => {
+  const bullet = "- Reduced p95 latency from 18 ms to 9 ms.";
+  for (const source of [
+    `Work Experience\nSoftware Engineer | Jan 2024 - Present\nAcme Systems | San Francisco, CA\n${bullet}`,
+    `Work Experience\nAcme Systems | San Francisco, CA\nSoftware Engineer | Jan 2024 - Present\n${bullet}`,
+    [
+      at("Alex Example", 42, 760, 20),
+      at("WORK EXPERIENCE", 42, 720, 13),
+      at("Software Engineer", 42, 700),
+      at("Jan 2024 - Present", 460, 700),
+      at("Acme Systems", 42, 688),
+      at("San Francisco, CA", 460, 688),
+      at(`• ${bullet.slice(2)}`, 42, 676),
+    ],
+  ]) {
+    const document = decomposeResume(source);
+    assert.deepEqual(
+      document.sections[0].entries.map(({ title, organization, date }) => [
+        title,
+        organization,
+        date,
+      ]),
+      [
+        [
+          "Software Engineer",
+          "Acme Systems | San Francisco, CA",
+          "Jan 2024 - Present",
+        ],
+      ],
+    );
+    assert.deepEqual(outline(document)[0][1].slice(1), [bullet.slice(2)]);
+  }
+});
+
+test("a PDF column keeps its lines across gaps, unknown headings and dates", () => {
+  const name = at("Alex Example", 42, 760, 20);
+  const cases = [
+    [
+      [
+        name,
+        at("WORK EXPERIENCE", 42, 720, 13),
+        at("Engineer | Example Works", 42, 704),
+        at("2022 - 2024", 300, 704),
+        at("• Cut cost by 9%.", 42, 690),
+        at("Engineer | Other Works", 42, 640),
+        at("2020 - 2022", 300, 640),
+        at("• Halved memory usage.", 42, 626),
+        at("EDUCATION", 380, 720, 13),
+        at("BSc Example University", 380, 704),
+        at("TECHNICAL SKILLS", 380, 640, 13),
+        at("Rust, C++", 380, 624),
+      ],
+      [
+        [
+          "work",
+          [
+            "# Engineer @ 2022 - 2024",
+            "Cut cost by 9%.",
+            "# Engineer @ 2020 - 2022",
+            "Halved memory usage.",
+          ],
+        ],
+        ["education", ["BSc Example University"]],
+        ["skills", ["Rust, C++"]],
+      ],
+    ],
+    [
+      [
+        name,
+        at("CONTACT", 42, 720, 13),
+        at("alex@example.invalid", 42, 704),
+        at("San Francisco, CA", 42, 690),
+        at("WORK EXPERIENCE", 220, 720, 13),
+        at("Engineer | Example Works", 220, 704),
+        at("2022 - 2024", 480, 704),
+        at("• Cut cost by 9%.", 220, 690),
+      ],
+      [
+        ["CONTACT", ["alex@example.invalid", "San Francisco, CA"]],
+        ["work", ["# Engineer @ 2022 - 2024", "Cut cost by 9%."]],
+      ],
+    ],
+    [
+      [
+        name,
+        at("WORK EXPERIENCE", 42, 720, 13),
+        at("Engineer | Example Works", 42, 704),
+        at("• Cut cost by 9%.", 42, 690),
+        at("EDUCATION", 380, 720, 13),
+        at("BSc Computer Science", 380, 704),
+        at("Example University", 380, 690),
+        at("2020 - 2024", 380, 676),
+      ],
+      [
+        ["work", ["# Engineer", "Cut cost by 9%."]],
+        ["education", ["# BSc Computer Science @ 2020 - 2024"]],
+      ],
+    ],
+    [
+      [
+        name,
+        at("EDUCATION", 42, 720, 13),
+        at("AWARDS", 320, 720, 13),
+        at("BSc Example University", 42, 700),
+        at("Best paper award 2022", 320, 700),
+        at("CERTIFICATIONS", 42, 660, 13),
+        at("Example Cloud Architect", 42, 644),
+        at("WORK EXPERIENCE", 42, 600, 13),
+        at("Engineer | Example Works", 42, 584),
+        at("2023 - 2025", 490, 584),
+        at("• Cut cost by 9%.", 42, 570),
+      ],
+      [
+        ["education", ["BSc Example University"]],
+        ["awards", ["Best paper award 2022"]],
+        ["CERTIFICATIONS", ["Example Cloud Architect"]],
+        ["work", ["# Engineer @ 2023 - 2025", "Cut cost by 9%."]],
+      ],
+    ],
+    [
+      [
+        name,
+        at("EDUCATION", 42, 720, 13),
+        at("BSc Example University", 42, 704),
+        at("PROJECTS", 300, 720, 13),
+        at("FastKV", 300, 704),
+        at("• Served 1M keys per second.", 300, 690),
+        at("MiniShell", 300, 640),
+        at("• Cut startup by 40%.", 300, 626),
+      ],
+      [
+        ["education", ["BSc Example University"]],
+        [
+          "projects",
+          [
+            "# FastKV",
+            "Served 1M keys per second.",
+            "# MiniShell",
+            "Cut startup by 40%.",
+          ],
+        ],
+      ],
+    ],
+  ];
+  for (const [items, expected] of cases) {
+    assert.deepEqual(outline(decomposeResume(items)), expected);
+  }
+});
+
+test("an entry header leaves a wrapped bullet, a paren and a detail line alone", () => {
+  const entries = (text) =>
+    decomposeResume(text).sections[0].entries.map(
+      ({ title, organization, date, items }) => [
+        title,
+        organization,
+        date,
+        items.map(({ text: item }) => item),
+      ],
+    );
+  assert.deepEqual(
+    entries(
+      "Experience\nEngineer | Acme | 2018 - 2020\n- Built a pipeline that\nscaled to 1M users\nSenior Engineer | 2020 - 2022\n- Cut cost by 9%.",
+    ),
+    [
+      [
+        "Engineer",
+        "Acme",
+        "2018 - 2020",
+        ["Built a pipeline that scaled to 1M users"],
+      ],
+      ["Senior Engineer", "", "2020 - 2022", ["Cut cost by 9%."]],
+    ],
+  );
+  assert.equal(
+    entries(
+      "Experience\nEngineer (Remote, 2020 - 2022)\n- Cut cost by 9%.",
+    )[0][2],
+    "",
+  );
+  assert.deepEqual(
+    entries(
+      "Education\nB.S. Computer Science | MIT | 2018 - 2022\nGPA 3.9/4.0\n- Teaching assistant",
+    )[0][1],
+    "MIT",
+  );
+});

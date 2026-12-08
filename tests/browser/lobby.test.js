@@ -664,11 +664,7 @@ lobbyTest(
     await lobby(page);
     await page.locator(".advanced-settings > summary").click();
     await page.click("details.interview-context summary");
-    await page.setInputFiles("#grounding-jd", {
-      name: "jd.txt",
-      mimeType: "text/plain",
-      buffer: Buffer.from("Must know Rust"),
-    });
+    await page.fill("#grounding-jd", "Must know Rust");
     await page
       .locator('#grounding-choices input[data-group="requirements"]')
       .first()
@@ -712,11 +708,7 @@ lobbyTest(
     await page.fill("#github-login", "candidate");
     await page.locator(".advanced-settings > summary").click();
     await page.click("details.interview-context summary");
-    await page.setInputFiles("#grounding-jd", {
-      name: "jd.txt",
-      mimeType: "text/plain",
-      buffer: Buffer.from("Must know Rust"),
-    });
+    await page.fill("#grounding-jd", "Must know Rust");
     await page
       .locator('#grounding-choices input[data-group="requirements"]')
       .first()
@@ -4522,16 +4514,7 @@ lobbyTest(
     await lobby(page);
     await page.locator(".advanced-settings > summary").click();
     await page.click("details.interview-context summary");
-    const txt = (name, text) => ({
-      name,
-      mimeType: "text/plain",
-      buffer: Buffer.from(text),
-    });
-
-    await page.setInputFiles(
-      "#grounding-jd",
-      txt("jd.txt", "Must know Rust\nMust know SQL"),
-    );
+    await page.fill("#grounding-jd", "Must know Rust\nMust know SQL");
     const jd = page.locator(
       '#grounding-choices input[data-group="requirements"]',
     );
@@ -4540,7 +4523,7 @@ lobbyTest(
 
     await page.setInputFiles(
       "#grounding-resume",
-      txt("resume.txt", "Skills: Rust, Go\nBuilt a parser"),
+      resumePdf("resume.pdf", "Skills: Rust, Go\nProjects\nBuilt a parser"),
     );
     await page
       .locator('#grounding-choices input[data-group="skills"]')
@@ -4558,19 +4541,38 @@ lobbyTest(
 /// line a text-showing operator in the standard Helvetica. What matters is
 /// that its text is only reachable through pdf.js, so a pass means the
 /// vendored parser loaded, ran its worker and found the lines.
-function pdfOf(pages) {
+function pdfOf(pages, imageSize = 0) {
   // Written out as latin1 below, which keeps only the low byte of anything
   // wider: a test that used other text would get a different PDF than it wrote.
-  const wide = pages.flat().find((line) => /[^\u0000-\u00ff]/.test(line));
+  const wide = pages
+    .flat()
+    .find((line) =>
+      /[^\u0000-\u00ff]/.test(typeof line === "string" ? line : line.text),
+    );
   if (wide) throw new Error(`pdfOf writes Latin-1 only: ${wide}`);
   const escape = (line) => line.replace(/[\\()]/g, (char) => `\\${char}`);
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R >>",
     `<< /Type /Pages /Kids [${pages.map((_, index) => `${4 + index * 2} 0 R`).join(" ")}] /Count ${pages.length} >>`,
-    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
   ];
   for (const [index, lines] of pages.entries()) {
-    const content = `BT /F1 12 Tf 16 TL 72 720 Td ${lines.map((line) => `(${escape(line)}) Tj T*`).join(" ")} ET`;
+    let content = lines
+      .map((line, offset) => {
+        const {
+          x,
+          y,
+          size = 12,
+          text,
+        } = typeof line === "string"
+          ? { x: 72, y: 720 - 16 * offset, text: line }
+          : line;
+        return `BT /F1 ${size} Tf ${x} ${y} Td (${escape(text)}) Tj ET`;
+      })
+      .join(" ");
+    if (imageSize && index === 0) {
+      content += ` q ${imageSize} 0 0 ${imageSize} 500 680 cm BI /W 2 /H 2 /CS /RGB /BPC 8 /F /AHx ID ff0000ff0000ff0000ff0000> EI Q`;
+    }
     objects.push(
       `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents ${5 + index * 2} 0 R >>`,
       `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
@@ -4592,7 +4594,7 @@ function pdfOf(pages) {
 }
 
 lobbyTest(
-  "a resume and a JD read out of PDFs with the vendored pdf.js",
+  "a resume reads out of a PDF with the vendored pdf.js beside a pasted JD",
   async (page) => {
     await lobby(page);
     await page.locator(".advanced-settings > summary").click();
@@ -4606,27 +4608,27 @@ lobbyTest(
     await page.setInputFiles(
       "#grounding-resume",
       asPdf("resume.pdf", [
-        ["Skills: Rust, C, Python", "Led the (key-update) rollback fix"],
-        ["Built a parser"],
+        [
+          "Skills: Rust, C, Python",
+          "Projects",
+          "Led the (key-update) rollback fix",
+          "Built a parser",
+        ],
       ]),
     );
     await page
       .locator('#grounding-choices input[data-group="anchors"]')
       .nth(1)
       .waitFor();
-    await page.setInputFiles(
-      "#grounding-jd",
-      asPdf("jd.pdf", [["Must know Rust"]]),
-    );
+    await page.fill("#grounding-jd", "Must know Rust\nShould know C");
     await page
       .locator('#grounding-choices input[data-group="requirements"]')
       .first()
       .waitFor();
 
-    // Both pages, lines kept apart, and the escaped parentheses read back as
-    // the text the candidate wrote.
     assert.deepEqual(await groundingText(page), [
       "Must know Rust",
+      "Should know C",
       "Rust",
       "C",
       "Python",
@@ -4641,48 +4643,393 @@ lobbyTest(
 );
 
 lobbyTest(
+  "a German two-column resume offers local snippets without Skills:",
+  async (page) => {
+    await lobby(page);
+    await page.locator(".advanced-settings > summary").click();
+    await page.click("details.interview-context summary");
+    await page.setInputFiles("#grounding-resume", {
+      name: "lebenslauf.pdf",
+      mimeType: "application/pdf",
+      buffer: pdfOf([
+        [
+          { x: 44, y: 740, text: "Alex Beispiel", size: 20 },
+          { x: 44, y: 700, text: "Ausbildung", size: 14 },
+          { x: 230, y: 700, text: "Berufserfahrung", size: 14 },
+          { x: 44, y: 682, text: "FH Musterstadt" },
+          { x: 230, y: 682, text: "Ingenieur | Beispiel GmbH" },
+          { x: 465, y: 682, text: "2023 - 2025" },
+          { x: 230, y: 665, text: "- Laufzeit um 50% verk\u00fcrzt" },
+          { x: 240, y: 651, text: "bei gleicher Qualit\u00e4t." },
+          { x: 44, y: 652, text: "Kenntnisse", size: 14 },
+          { x: 44, y: 634, text: "Rust, Go" },
+        ],
+      ]),
+    });
+    await page
+      .locator('#grounding-choices input[data-group="anchors"]')
+      .waitFor({ timeout: 5000 });
+    assert.deepEqual(await groundingText(page), [
+      "Rust",
+      "Go",
+      "Laufzeit um 50% verk\u00fcrzt bei gleicher Qualit\u00e4t.",
+    ]);
+    assert.equal(
+      await page.locator("#grounding-choices input:checked").count(),
+      0,
+    );
+  },
+);
+
+lobbyTest("an indented pasted JD line continues its bullet", async (page) => {
+  await lobby(page);
+  await page.locator(".advanced-settings > summary").click();
+  await page.click("details.interview-context summary");
+  await page.fill(
+    "#grounding-jd",
+    [
+      "Qualifications",
+      "- Rust and Go",
+      "  in production",
+      "  with current standards",
+      "  and supported versions",
+      "- SQL",
+    ].join("\n"),
+  );
+  await page
+    .locator('#grounding-choices input[data-group="requirements"]')
+    .first()
+    .waitFor();
+  assert.deepEqual(await groundingText(page), [
+    "Rust and Go in production with current standards and supported versions",
+    "SQL",
+  ]);
+});
+
+lobbyTest(
+  "resume doctor compares local findings and distinguishes an icon from a portrait",
+  async (page) => {
+    await lobby(page);
+    await page.locator(".advanced-settings > summary").click();
+    await page.click("details.interview-context summary");
+    const attempted = [];
+    await page.route("**/api/documents/**", (route) => {
+      attempted.push(route.request().url());
+      return route.abort();
+    });
+    const text = [
+      "Alex Example",
+      "Summary",
+      "Engineer focused on compilers.",
+      "Education",
+      "Example University",
+      "Work Experience",
+      "Engineer | Example Lab | Jan 2022 - Jan 2025",
+      "- Improved mysql queries by 40%.",
+    ];
+    const panel = page.locator("#resume-doctor");
+    const summary = panel.locator("#resume-doctor-summary");
+    for (const [size, suggestions] of [
+      [12, 0],
+      [72, 1],
+    ]) {
+      await page.setInputFiles("#grounding-resume", {
+        name: `resume-${size}.pdf`,
+        mimeType: "application/pdf",
+        buffer: pdfOf([text], size),
+      });
+      await summary
+        .filter({ hasText: `1 error, ${suggestions} suggestion` })
+        .waitFor({ timeout: 5000 });
+      assert.match(await summary.textContent(), /Section order not assessed/);
+      assert.equal(await panel.locator("mark").textContent(), "mysql");
+      assert.deepEqual(
+        await panel
+          .locator("#resume-doctor-findings li")
+          .evaluateAll((rows) =>
+            rows.map((row) => [
+              row.dataset.tier,
+              row.querySelector(".finding-tier").textContent,
+            ]),
+          ),
+        [
+          ["error", "Error"],
+          ...Array(suggestions).fill(["suggestion", "Suggestion"]),
+        ],
+      );
+    }
+    await panel.locator("select").selectOption("experienced");
+    await summary.filter({ hasText: "2 errors" }).waitFor();
+    assert.doesNotMatch(await summary.textContent(), /not assessed/);
+    assert.deepEqual(attempted, []);
+    await page.click("#grounding-clear");
+    await panel.waitFor({ state: "hidden" });
+  },
+);
+
+async function documentModelLobby(page) {
+  await page.route("**/runtime-config.js", (route) =>
+    route.fulfill({
+      contentType: "text/javascript",
+      body: 'globalThis.CODETRIAL_DOCUMENT_RECIPIENTS = "anthropic,openai,google";',
+    }),
+  );
+  await lobby(page);
+  await page.locator(".advanced-settings > summary").click();
+  await page.click("details.interview-context summary");
+}
+
+lobbyTest(
+  "a checked snippet the model offered is checked again when an edit brings it back",
+  async (page) => {
+    await page.route("**/api/documents/jd_snippets", (route) => {
+      const items = route.request().postDataJSON();
+      const last = items.find(({ text }) => text.includes("number 12"));
+      return route.fulfill({ json: { ids: [last.id] } });
+    });
+    await documentModelLobby(page);
+    const jd = page.locator("#grounding-jd");
+    const model = page.locator("#document-model-jd_snippets");
+    // Eight requirements are offered locally; the model sees all twelve.
+    const posting = (first) =>
+      [
+        "Requirements",
+        `- ${first} in production`,
+        ...Array.from(
+          { length: 11 },
+          (_, index) => `- Skill number ${index + 2} in production`,
+        ),
+      ].join("\n");
+    const ranked = page
+      .locator("#grounding-choices label", { hasText: "number 12" })
+      .locator("input");
+    const rank = async () => {
+      await model.locator("button").click();
+      await model
+        .locator('[role="status"]')
+        .filter({ hasText: "Model review complete" })
+        .waitFor();
+    };
+
+    await jd.fill(posting("Rust"));
+    await model.waitFor({ timeout: 5000 });
+    await rank();
+    await ranked.check();
+
+    await jd.fill(posting("Go"));
+    await page
+      .locator("#grounding-jd-status")
+      .filter({ hasText: /^Parsed locally/ })
+      .waitFor();
+    assert.equal(await ranked.count(), 0);
+    await rank();
+    assert.equal(await ranked.isChecked(), true);
+  },
+);
+
+lobbyTest(
+  "document models ask for consent per document and render only local text",
+  async (page) => {
+    const calls = [];
+    await page.route("**/api/documents/**", (route) => {
+      const request = route.request();
+      const items = request.postDataJSON();
+      const operation = request.url().split("/").at(-1);
+      calls.push({
+        operation,
+        items,
+        recipients: request.headers()["x-codetrial-document-recipients"],
+      });
+      if (operation === "doctor") {
+        const item = items.find(({ text }) => text.includes("<fixture>"));
+        return route.fulfill({
+          json: {
+            quantifiedIds: [],
+            classifications: [
+              {
+                id: items.find(({ kind }) => kind === "unknown").id,
+                kind: "publications",
+              },
+            ],
+            findings: [
+              {
+                rule: "wording",
+                tier: "error",
+                itemIds: [item.id],
+                wordIndex: 1,
+                reason: "no_object",
+              },
+            ],
+          },
+        });
+      }
+      return route.fulfill({ json: { ids: [items.at(-1).id] } });
+    });
+    await documentModelLobby(page);
+    await page.setInputFiles(
+      "#grounding-resume",
+      resumePdf(
+        "resume.pdf",
+        "Alex Sample\nalex@example.invalid\nSummary\nStorage engineer.\nTechnical Skills\nRust, MySQL\nProjects\n- Released <fixture> 3x faster.\n- Cut lookup latency by 40%.\nWRITING\n- A storage case study.",
+      ),
+    );
+    await page.fill(
+      "#grounding-jd",
+      "Requirements\n- Rust in production\n- Go in production\nBenefits\n- Lunch",
+    );
+    const doctor = page.locator("#document-model-doctor");
+    const snippets = page.locator("#document-model-resume_snippets");
+    const jd = page.locator("#document-model-jd_snippets");
+    await snippets.waitFor({ timeout: 5000 });
+    await jd.waitFor({ timeout: 5000 });
+    assert.deepEqual(calls, []);
+    for (const control of [doctor, snippets, jd]) {
+      assert.match(
+        await control.locator(".document-model-notice").textContent(),
+        /CodeTrial server.*Anthropic \(Claude\).*OpenAI \(Codex\).*Google \(Gemini\)/,
+      );
+    }
+    const jdChoices = page.locator(
+      '#grounding-choices input[data-group="requirements"]',
+    );
+    await jdChoices.first().check();
+    await jd.locator("button").click();
+    await jd
+      .locator('[role="status"]')
+      .filter({ hasText: "Model review complete" })
+      .waitFor();
+    assert.equal(await jdChoices.count(), 2);
+    assert.equal(await jdChoices.first().isChecked(), true);
+    await snippets.locator("button").click();
+    await snippets
+      .locator('[role="status"]')
+      .filter({ hasText: "Model review complete" })
+      .waitFor();
+    assert.equal(
+      await page
+        .locator('#grounding-choices input[data-group="anchors"]')
+        .count(),
+      1,
+    );
+    assert.equal(
+      await page
+        .locator('#grounding-choices input[data-group="anchors"]')
+        .isChecked(),
+      false,
+    );
+    const summary = page.locator("#resume-doctor-summary");
+    const experience = page.locator("#resume-doctor-group");
+    await experience.selectOption("experienced");
+    assert.match(await summary.textContent(), /Section order not assessed/);
+    await doctor.locator("button").click();
+    await doctor
+      .locator('[role="status"]')
+      .filter({ hasText: "Model review complete" })
+      .waitFor();
+    assert.doesNotMatch(await summary.textContent(), /not assessed/);
+    assert.equal(
+      await page.locator("#resume-doctor-findings mark").textContent(),
+      "fixture",
+    );
+    assert.equal(
+      await page.locator("#resume-doctor-findings fixture").count(),
+      0,
+    );
+    assert.match(
+      await page.locator("#resume-doctor-findings q").textContent(),
+      /<fixture>/,
+    );
+
+    // An emptied JD takes its model button with it, so the old requirements
+    // cannot be sent for a review of text that is gone.
+    await page.fill("#grounding-jd", "");
+    await jd.waitFor({ state: "hidden" });
+
+    await page.setInputFiles(
+      "#grounding-resume",
+      resumePdf(
+        "replacement.pdf",
+        "Summary\nEngineer focused on tooling.\nProjects\n- Indexed 8 GB of logs.",
+      ),
+    );
+    await summary.filter({ hasText: "0 errors" }).waitFor();
+    assert.equal(await page.locator("#resume-doctor-findings mark").count(), 0);
+    assert.equal(await experience.inputValue(), "early");
+
+    assert.deepEqual(
+      calls.map(({ operation }) => operation),
+      ["jd_snippets", "resume_snippets", "doctor"],
+    );
+    assert.deepEqual(
+      calls[0].items.map(({ text }) => text),
+      ["Rust in production", "Go in production"],
+    );
+    assert.deepEqual(
+      calls[1].items.map(({ text }) => text),
+      ["Released <fixture> 3x faster.", "Cut lookup latency by 40%."],
+    );
+    for (const { items, recipients } of calls) {
+      assert.equal(recipients, "anthropic,openai,google");
+      assert.ok(
+        items.every((item) => Object.keys(item).join(",") === "id,kind,text"),
+      );
+      assert.doesNotMatch(
+        JSON.stringify(items),
+        /Alex Sample|example\.invalid|MySQL|Lunch/,
+      );
+    }
+  },
+);
+
+lobbyTest(
+  "a document-model failure keeps the local grounding choices",
+  async (page) => {
+    await page.route("**/api/documents/jd_snippets", (route) =>
+      route.fulfill({ status: 502, json: { code: "reader_unavailable" } }),
+    );
+    await documentModelLobby(page);
+    await page.fill("#grounding-jd", "Requirements\n- Must know Go");
+    const panel = page.locator("#document-model-jd_snippets");
+    await panel.locator("button").click();
+    await panel
+      .locator('[role="status"]')
+      .filter({ hasText: "could not finish" })
+      .waitFor();
+    assert.deepEqual(await groundingText(page), ["Must know Go"]);
+    assert.equal(await panel.locator("button").isEnabled(), true);
+  },
+);
+
+lobbyTest("a two-page resume is refused as a CV", async (page) => {
+  await lobby(page);
+  await page.locator(".advanced-settings > summary").click();
+  await page.click("details.interview-context summary");
+  await page.setInputFiles("#grounding-resume", {
+    name: "cv.pdf",
+    mimeType: "application/pdf",
+    buffer: pdfOf([["Led a migration"], ["Built a parser"]]),
+  });
+  const status = page.locator("#grounding-resume-status");
+  await status.filter({ hasText: /2 pages.*CV/ }).waitFor();
+  assert.deepEqual(await groundingText(page), []);
+});
+
+lobbyTest(
   "a PDF the platform types as something else is still read",
   async (page) => {
     await lobby(page);
     await page.locator(".advanced-settings > summary").click();
     await page.click("details.interview-context summary");
-    await page.setInputFiles("#grounding-jd", {
-      name: "jd.pdf",
+    await page.setInputFiles("#grounding-resume", {
+      name: "resume.pdf",
       mimeType: "application/octet-stream",
-      buffer: pdfOf([["Must know Rust"]]),
+      buffer: pdfOf([["Skills: Rust"]]),
     });
     await page
-      .locator('#grounding-choices input[data-group="requirements"]')
+      .locator('#grounding-choices input[data-group="skills"]')
       .first()
       .waitFor();
-    assert.deepEqual(await groundingText(page), ["Must know Rust"]);
-  },
-);
-
-lobbyTest(
-  "a PDF over the page limit is refused with its page count",
-  async (page) => {
-    await lobby(page);
-    await page.locator(".advanced-settings > summary").click();
-    await page.click("details.interview-context summary");
-    const pages = Array.from({ length: 11 }, (_, index) => [
-      `Must know topic ${index}`,
-    ]);
-    await page.setInputFiles("#grounding-jd", {
-      name: "long.pdf",
-      mimeType: "application/pdf",
-      buffer: pdfOf(pages),
-    });
-    await reaches(page, () =>
-      /11 pages/.test(
-        document.querySelector("#grounding-jd-status").textContent,
-      ),
-    );
-    assert.match(
-      await page.locator("#grounding-jd-status").textContent(),
-      /11 pages/,
-    );
-    assert.deepEqual(await groundingText(page), []);
+    assert.deepEqual(await groundingText(page), ["Rust"]);
   },
 );
 
@@ -4693,18 +5040,17 @@ lobbyTest(
     await lobby(page);
     await page.locator(".advanced-settings > summary").click();
     await page.click("details.interview-context summary");
-    await page.setInputFiles("#grounding-jd", {
-      name: "jd.pdf",
-      mimeType: "application/pdf",
-      buffer: pdfOf([["Must know Rust"]]),
-    });
+    await page.setInputFiles(
+      "#grounding-resume",
+      resumePdf("resume.pdf", "Skills: Rust"),
+    );
     await reaches(page, () =>
       /reader did not load/.test(
-        document.querySelector("#grounding-jd-status").textContent,
+        document.querySelector("#grounding-resume-status").textContent,
       ),
     );
     assert.match(
-      await page.locator("#grounding-jd-status").textContent(),
+      await page.locator("#grounding-resume-status").textContent(),
       /reader did not load/,
     );
   },
@@ -4734,7 +5080,32 @@ lobbyTest(
   },
 );
 
+// pdf.js as the page imports it, wrapped to count the parses it opens and
+// closes, so a test can wait until an obsolete read has had every chance to
+// reach the screen.
+const countedPdfjs = `
+import * as pdfjs from "/vendor/pdfjs/pdf.min.mjs?uncounted";
+export * from "/vendor/pdfjs/pdf.min.mjs?uncounted";
+export function getDocument(source) {
+  const task = pdfjs.getDocument(source);
+  globalThis.pdfReadsOpened++;
+  const destroy = task.destroy.bind(task);
+  task.destroy = () =>
+    destroy().finally(() => {
+      globalThis.pdfReadsClosed++;
+    });
+  return task;
+}`;
+
+/// Holds the read of a file named slow.pdf until the returned function is
+/// called, which resolves only once that file's parse has finished and the
+/// lobby has had a turn to act on it.
 async function holdSlowRead(page) {
+  await page.route("**/vendor/pdfjs/pdf.min.mjs*", (route) =>
+    route.request().url().endsWith("?uncounted")
+      ? route.continue()
+      : route.fulfill({ contentType: "text/javascript", body: countedPdfjs }),
+  );
   await page.evaluate(() => {
     const read = Blob.prototype.arrayBuffer;
     let open;
@@ -4743,29 +5114,53 @@ async function holdSlowRead(page) {
     });
     let done = null;
     Blob.prototype.arrayBuffer = async function () {
-      if (this.name === "slow.txt") {
+      if (this.name === "slow.pdf") {
         await gate;
         done = read.call(this);
         return done;
       }
       return read.call(this);
     };
+    // A pdf.js already imported is the uncounted one, which never settles.
+    if (
+      performance
+        .getEntriesByType("resource")
+        .some(({ name }) => name.includes("/vendor/pdfjs/pdf.min.mjs"))
+    )
+      throw new Error("holdSlowRead must run before the first PDF is read");
+    globalThis.pdfReadsOpened = 0;
+    globalThis.pdfReadsClosed = 0;
     window.releaseSlowRead = async () => {
+      const opened = globalThis.pdfReadsOpened;
       open();
       for (let wait = 0; !done && wait < 1000; wait++)
         await new Promise((resolve) => setTimeout(resolve, 10));
       if (!done) throw new Error("the gated read never started");
       await done;
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      return opened;
     };
   });
-  return () => page.evaluate(() => window.releaseSlowRead());
+  return async () => {
+    const opened = await page.evaluate(() => window.releaseSlowRead());
+    assert.ok(
+      await reaches(
+        page,
+        (before) =>
+          globalThis.pdfReadsOpened > before &&
+          globalThis.pdfReadsOpened === globalThis.pdfReadsClosed,
+        opened,
+      ),
+      "the held parse never finished",
+    );
+    await page.evaluate(() => new Promise((resolve) => setTimeout(resolve)));
+  };
 }
 
-const groundingTxt = (name, text) => ({
+/// A one-page resume PDF, one line of `text` per line of the page.
+const resumePdf = (name, text) => ({
   name,
-  mimeType: "text/plain",
-  buffer: Buffer.from(text),
+  mimeType: "application/pdf",
+  buffer: pdfOf([text.split("\n")]),
 });
 const groundingText = (page) =>
   page.evaluate(() =>
@@ -4775,7 +5170,55 @@ const groundingText = (page) =>
   );
 
 lobbyTest(
-  "a slower read of an earlier JD does not replace the one picked after it",
+  "a check is forgotten once a document without its text was on screen",
+  async (page) => {
+    await lobby(page);
+    await page.locator(".advanced-settings > summary").click();
+    await page.click("details.interview-context summary");
+    const status = page.locator("#grounding-resume-status");
+    const read = async (name, text) => {
+      await page.setInputFiles("#grounding-resume", resumePdf(name, text));
+      await status.filter({ hasText: /^Parsed locally/ }).waitFor();
+    };
+
+    await read("a.pdf", "Skills: Python");
+    await page.locator('#grounding-choices input[data-group="skills"]').check();
+    await read("b.pdf", "Skills: SQL");
+    await read("c.pdf", "Skills: Python");
+    assert.equal(
+      await page.locator("#grounding-choices input:checked").count(),
+      0,
+    );
+  },
+);
+
+lobbyTest(
+  "a JD read with no requirements forgets the checks of the one before",
+  async (page) => {
+    await lobby(page);
+    await page.locator(".advanced-settings > summary").click();
+    await page.click("details.interview-context summary");
+    const jd = page.locator("#grounding-jd");
+    const status = page.locator("#grounding-jd-status");
+
+    await jd.fill("Must know Rust");
+    await status.filter({ hasText: /^Parsed locally/ }).waitFor();
+    await page
+      .locator('#grounding-choices input[data-group="requirements"]')
+      .check();
+    await jd.fill("Benefits\n- Lunch");
+    await status.filter({ hasText: /No interview snippets/ }).waitFor();
+    await jd.fill("Must know Rust");
+    await status.filter({ hasText: /Select only snippets/ }).waitFor();
+    assert.equal(
+      await page.locator("#grounding-choices input:checked").count(),
+      0,
+    );
+  },
+);
+
+lobbyTest(
+  "a slower read of an earlier resume does not replace the one picked after it",
   async (page) => {
     await lobby(page);
     await page.locator(".advanced-settings > summary").click();
@@ -4783,12 +5226,12 @@ lobbyTest(
     const release = await holdSlowRead(page);
 
     await page.setInputFiles(
-      "#grounding-jd",
-      groundingTxt("slow.txt", "Must know Rust"),
+      "#grounding-resume",
+      resumePdf("slow.pdf", "Skills: Rust"),
     );
     await page.setInputFiles(
-      "#grounding-jd",
-      groundingTxt("jd.txt", "Must know SQL"),
+      "#grounding-resume",
+      resumePdf("resume.pdf", "Skills: SQL"),
     );
     await reaches(
       page,
@@ -4796,11 +5239,124 @@ lobbyTest(
     );
     await release();
 
-    assert.deepEqual(await groundingText(page), ["Must know SQL"]);
+    assert.deepEqual(await groundingText(page), ["SQL"]);
     assert.match(
-      await page.locator("#grounding-jd-status").textContent(),
+      await page.locator("#grounding-resume-status").textContent(),
       /^Parsed locally/,
     );
+  },
+);
+
+lobbyTest(
+  "a resume being replaced offers none of its snippets while the next one reads",
+  async (page) => {
+    await lobby(page);
+    await page.locator(".advanced-settings > summary").click();
+    await page.click("details.interview-context summary");
+    const release = await holdSlowRead(page);
+    await page.setInputFiles(
+      "#grounding-resume",
+      resumePdf("resume.pdf", "Skills: Rust"),
+    );
+    await page.locator('#grounding-choices input[data-group="skills"]').check();
+
+    await page.setInputFiles(
+      "#grounding-resume",
+      resumePdf("slow.pdf", "Skills: SQL"),
+    );
+    assert.deepEqual(await groundingText(page), []);
+    assert.equal(
+      await page.locator("#grounding-resume-status").textContent(),
+      "Reading locally...",
+    );
+    await release();
+    await page
+      .locator("#grounding-resume-status")
+      .filter({ hasText: /^Parsed locally/ })
+      .waitFor();
+    assert.deepEqual(await groundingText(page), ["SQL"]);
+  },
+);
+
+lobbyTest(
+  "a pasted JD is read when typing pauses, and emptying it removes its snippets",
+  async (page) => {
+    await lobby(page);
+    await page.locator(".advanced-settings > summary").click();
+    await page.click("details.interview-context summary");
+    const jd = page.locator("#grounding-jd");
+    const status = page.locator("#grounding-jd-status");
+
+    await jd.pressSequentially("Must know Rust");
+    await status.filter({ hasText: /^Parsed locally/ }).waitFor();
+    assert.deepEqual(await groundingText(page), ["Must know Rust"]);
+
+    await jd.fill(" \n ");
+    await reaches(
+      page,
+      () => document.querySelector("#grounding-choices label") === null,
+    );
+    assert.equal(await status.textContent(), "");
+
+    await jd.fill(`Must know Rust\n${"x".repeat(64 * 1024)}`);
+    await status.filter({ hasText: /64 KiB/ }).waitFor();
+    assert.deepEqual(await groundingText(page), []);
+
+    await jd.fill("Must know Go");
+    await status.filter({ hasText: /^Parsed locally/ }).waitFor();
+    await page
+      .locator('#grounding-choices input[data-group="requirements"]')
+      .check();
+
+    // Gone as the text changes, not when the pause ends: a Start pressed in
+    // between would otherwise send a requirement the JD no longer holds.
+    await jd.fill("Must know SQL");
+    const offered = await groundingText(page);
+    assert.ok(!offered.includes("Must know Go"), offered.join(", "));
+    assert.equal(
+      await page.locator("#grounding-choices input:checked").count(),
+      0,
+    );
+    await status.filter({ hasText: /^Parsed locally/ }).waitFor();
+    assert.deepEqual(await groundingText(page), ["Must know SQL"]);
+    await page.click("#grounding-clear");
+    assert.equal(await jd.inputValue(), "");
+    assert.deepEqual(await groundingText(page), []);
+  },
+);
+
+lobbyTest(
+  "an edited JD keeps the checks of the requirements it still holds",
+  async (page) => {
+    await lobby(page);
+    await page.locator(".advanced-settings > summary").click();
+    await page.click("details.interview-context summary");
+    const jd = page.locator("#grounding-jd");
+    const status = page.locator("#grounding-jd-status");
+    const requirement = (text) =>
+      page
+        .locator("#grounding-choices label", { hasText: text })
+        .locator("input");
+    const read = async (text) => {
+      await jd.fill(text);
+      await status.filter({ hasText: /^Parsed locally/ }).waitFor();
+    };
+
+    await read("Must know Rust\nMust know Go");
+    await requirement("Must know Go").check();
+    await read("Must know Rust\nMust know Go\nMust know SQL");
+    assert.equal(await requirement("Must know Go").isChecked(), true);
+    assert.equal(await requirement("Must know Rust").isChecked(), false);
+    assert.equal(await requirement("Must know SQL").isChecked(), false);
+
+    // Unchecked stays unchecked, and Clear forgets every check.
+    await requirement("Must know Go").uncheck();
+    await read("Must know Go");
+    assert.equal(await requirement("Must know Go").isChecked(), false);
+    await requirement("Must know Go").check();
+    await page.click("#grounding-clear");
+    await read("Must know Go");
+    assert.equal(await requirement("Must know Go").isChecked(), false);
   },
 );
 
@@ -4814,7 +5370,7 @@ lobbyTest(
 
     await page.setInputFiles(
       "#grounding-resume",
-      groundingTxt("slow.txt", "Skills: Rust, Go\nBuilt a parser"),
+      resumePdf("slow.pdf", "Skills: Rust, Go\nProjects\nBuilt a parser"),
     );
     await page.click("#grounding-clear");
     await release();
@@ -7171,16 +7727,7 @@ lobbyTest(
     await lobby(page);
     await page.locator(".advanced-settings > summary").click();
     await page.click("details.interview-context summary");
-    const txt = (name, text) => ({
-      name,
-      mimeType: "text/plain",
-      buffer: Buffer.from(text),
-    });
-
-    await page.setInputFiles(
-      "#grounding-jd",
-      txt("first.txt", "Must know Rust"),
-    );
+    await page.fill("#grounding-jd", "Must know Rust");
     await page
       .locator('#grounding-choices input[data-group="requirements"]')
       .first()
@@ -7195,10 +7742,7 @@ lobbyTest(
     await page.fill("#github-login", "candidate");
     await page.click("#start");
     await page.click("#grounding-clear");
-    await page.setInputFiles(
-      "#grounding-jd",
-      txt("second.txt", "Must know SQL"),
-    );
+    await page.fill("#grounding-jd", "Must know SQL");
     await reaches(page, () =>
       document
         .querySelector("#grounding-choices label")
@@ -7226,11 +7770,7 @@ lobbyTest(
     await lobby(page);
     await page.locator(".advanced-settings > summary").click();
     await page.click("details.interview-context summary");
-    await page.setInputFiles("#grounding-jd", {
-      name: "jd.txt",
-      mimeType: "text/plain",
-      buffer: Buffer.from("Must know Rust"),
-    });
+    await page.fill("#grounding-jd", "Must know Rust");
     await page
       .locator('#grounding-choices input[data-group="requirements"]')
       .first()
@@ -7262,11 +7802,7 @@ lobbyTest(
     await lobby(page);
     await page.locator(".advanced-settings > summary").click();
     await page.click("details.interview-context summary");
-    await page.setInputFiles("#grounding-jd", {
-      name: "jd.txt",
-      mimeType: "text/plain",
-      buffer: Buffer.from("Must know Rust"),
-    });
+    await page.fill("#grounding-jd", "Must know Rust");
     await page
       .locator('#grounding-choices input[data-group="requirements"]')
       .first()
@@ -9085,17 +9621,14 @@ for (const trigger of ["Enter", "button"]) {
       await page.fill("#profile-role", "Backend engineer");
       await page.selectOption("#profile-seniority", "senior");
       await page.fill("#profile-company", "Example");
-      await page.setInputFiles(
-        "#grounding-jd",
-        groundingTxt("jd.txt", "Must know Rust\nMust know SQL"),
-      );
+      await page.fill("#grounding-jd", "Must know Rust\nMust know SQL");
       await page
         .locator('#grounding-choices input[data-group="requirements"]')
         .nth(1)
         .check();
       await page.setInputFiles(
         "#grounding-resume",
-        groundingTxt("resume.txt", "Skills: Rust, Go\nBuilt a parser"),
+        resumePdf("resume.pdf", "Skills: Rust, Go\nProjects\nBuilt a parser"),
       );
       await page
         .locator('#grounding-choices input[data-group="skills"]')
@@ -15565,10 +16098,7 @@ lobbyTest(
     await page.locator(".advanced-settings > summary").click();
     await page.locator(".interview-context > summary").click();
     await page.fill("#profile-role", "Backend engineer");
-    await page.setInputFiles(
-      "#grounding-jd",
-      groundingTxt("jd.txt", "Must know Rust"),
-    );
+    await page.fill("#grounding-jd", "Must know Rust");
     await page
       .locator('#grounding-choices input[data-group="requirements"]')
       .first()

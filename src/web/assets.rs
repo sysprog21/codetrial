@@ -218,6 +218,15 @@ pub(crate) async fn runtime_config_handler(State(state): State<AppState>) -> Res
         crate::recording::REPLAY_VERSION
     ));
 
+    let recipients = state
+        .config
+        .document_models
+        .as_ref()
+        .map_or("", super::documents::DocumentModels::recipients);
+    body.push_str(&format!(
+        "globalThis.CODETRIAL_DOCUMENT_RECIPIENTS = \"{recipients}\";\n"
+    ));
+
     // Whether the lobby offers Change keys: only the launch that may rewrite
     // its config, which the page cannot work out for itself.
     body.push_str(&format!(

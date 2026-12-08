@@ -1,7 +1,7 @@
 # pdf.js Vendor Assets
 
 Mozilla's pdf.js, version 6.3.289 of the `pdfjs-dist` package, used by
-`web/document-grounding.js` to read the text out of a job description or resume
+`web/document-grounding.js` to read the text out of a resume, which is always
 supplied as a PDF. Upstream is <https://github.com/mozilla/pdf.js>,
 Apache-2.0; the license text is `web/vendor/LICENSE-apache-2.0.txt`.
 

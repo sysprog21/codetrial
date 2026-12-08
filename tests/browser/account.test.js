@@ -323,6 +323,7 @@ test("optional interview profile is accessible, bounded, and omitted when blank"
 test("document grounding is explicit, clearable, ephemeral, and absent from saved artifacts", () => {
   const lobby = read("index.html");
   const app = read("app.js");
+  const panel = read("grounding-panel.js");
   const interview = read("interview.js");
   for (const id of [
     "grounding-jd",
@@ -334,12 +335,17 @@ test("document grounding is explicit, clearable, ephemeral, and absent from save
   ]) {
     assert.match(lobby, new RegExp(`id="${id}"`));
   }
+  // A pasted JD that the browser restored on returning to the page would show
+  // text with no snippets read from it, and outlive the tab it was given in.
+  assert.match(lobby, /id="grounding-jd"[^>]*autocomplete="off"/);
+  // A browser's enhanced spell check sends what it checks to a server.
+  assert.match(lobby, /id="grounding-jd"[^>]*spellcheck="false"/);
   assert.match(
     lobby,
     /Send\s+only\s+my\s+selected\s+snippets\s+to\s+the\s+AI\s+interviewer\./,
   );
   assert.match(
-    app,
+    panel,
     /nodes\.groundingClear\.addEventListener\("click", clearGrounding\)/,
   );
   assert.match(

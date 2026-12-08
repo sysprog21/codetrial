@@ -145,6 +145,7 @@ fn server(db_path: &Path, slot: &Slot) -> (axum::Router, String, PinnedTask) {
         probe_provider_quota: false,
         update_check_commit: None,
         provision_rooms: false,
+        document_models: None,
         pool: ProviderPool {
             providers: Vec::new(),
         },

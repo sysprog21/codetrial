@@ -69,6 +69,7 @@ async fn static_home_markup_matches_frontend_contract() {
         probe_provider_quota: false,
         update_check_commit: None,
         provision_rooms: false,
+        document_models: None,
     })
     .await;
     let html = http_client()
@@ -132,6 +133,7 @@ async fn static_interview_markup_exposes_offline_surface() {
         probe_provider_quota: false,
         update_check_commit: None,
         provision_rooms: false,
+        document_models: None,
     })
     .await;
     let html = http_client()

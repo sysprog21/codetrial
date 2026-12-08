@@ -23,6 +23,7 @@ mod assets;
 mod auth;
 mod consent;
 pub(crate) mod defense;
+mod documents;
 mod interviews;
 mod limits;
 mod owner;
@@ -48,6 +49,7 @@ pub(crate) use {
 // `pub fn` here silently; this way adding one is a deliberate line.
 pub use assets::static_file_meta;
 pub use auth::login_config;
+pub use documents::DocumentModels;
 pub use interviews::{REPLAY_RATE_LIMIT, REPORT_RATE_LIMIT};
 use pool::{ProviderQuota, spawn_provider_quota_refresher};
 pub use recordings::READ_RATE_LIMIT;
@@ -149,6 +151,7 @@ pub struct WebServerConfig {
     /// what the tests build against placeholder hosts, and a call there would
     /// be live egress from a unit test. The binaries set it.
     pub provision_rooms: bool,
+    pub document_models: Option<DocumentModels>,
 }
 
 /// Redacting by hand, because the derive printed `session_secret` and
@@ -193,6 +196,7 @@ impl fmt::Debug for WebServerConfig {
             probe_provider_quota,
             update_check_commit,
             provision_rooms,
+            document_models,
         } = self;
         formatter
             .debug_struct("WebServerConfig")
@@ -226,6 +230,7 @@ impl fmt::Debug for WebServerConfig {
             .field("probe_provider_quota", probe_provider_quota)
             .field("update_check_commit", update_check_commit)
             .field("provision_rooms", provision_rooms)
+            .field("document_models", &document_models.is_some())
             .finish()
     }
 }
@@ -260,6 +265,9 @@ pub(crate) struct AppState {
     token_limit: TokenRateLimit,
     /// Anonymous traffic must not spend a signed-in candidate's allowance.
     guest_token_limit: TokenRateLimit,
+    document_limit: TokenRateLimit,
+    document_slots: Arc<tokio::sync::Semaphore>,
+    document_keys: Option<Arc<crate::gemini::GeminiKeys>>,
     /// Releases of abandoned starts. Reachable by guests and signed-in callers
     /// alike, so neither of the buckets above may pay for it.
     release_limit: TokenRateLimit,
@@ -543,6 +551,7 @@ pub(crate) fn web_router(
     let router = Router::new()
         .route("/healthz", get(|| async { "ok\n" }))
         .route("/api/token", post(token_handler))
+        .route("/api/documents/{kind}", post(documents::read_document))
         .route("/api/token/release", post(release_start_handler))
         .route(
             "/api/task-sets/{set_id}/unlock",
@@ -651,6 +660,10 @@ pub(crate) fn web_router(
         .layer(tower_http::compression::CompressionLayer::new())
         .with_state(AppState {
             web_dir_exists: config.web_dir.is_dir(),
+            document_keys: config
+                .document_models
+                .as_ref()
+                .map(|models| Arc::new(models.keys())),
             config: Arc::new(config),
             accounts,
             accounts_required,
@@ -659,6 +672,8 @@ pub(crate) fn web_router(
             recorder,
             token_limit: TokenRateLimit::with_limit(token::TOKEN_RATE_LIMIT),
             guest_token_limit: TokenRateLimit::with_limit(token::TOKEN_RATE_LIMIT),
+            document_limit: TokenRateLimit::with_limit(documents::PER_CLIENT),
+            document_slots: Arc::new(tokio::sync::Semaphore::new(4)),
             release_limit: TokenRateLimit::with_limit(token::TOKEN_RATE_LIMIT),
             login_limit: TokenRateLimit::with_limit(token::TOKEN_RATE_LIMIT),
             replay_limit: TokenRateLimit::with_limit(interviews::REPLAY_RATE_LIMIT),

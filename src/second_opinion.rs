@@ -268,6 +268,11 @@ fn checked_profile(
     Ok(dir)
 }
 
+enum Call {
+    Help,
+    Document,
+}
+
 enum Backend {
     Claude { max_usd: String },
     Codex,
@@ -293,9 +298,11 @@ pub struct Runner {
     backend: Backend,
     timeout: Duration,
     concurrent: usize,
-    /// Calls running now. One runner serves every interview of the process,
-    /// so this is the cap across them.
+    /// Help grades share a cap across the process. Documents use their own
+    /// slot.
     running: AtomicUsize,
+    document_running: AtomicUsize,
+    document_features: std::sync::OnceLock<()>,
     /// The binary identity and whether its version supports this backend's
     /// isolation controls. A failed probe can be retried within a later call.
     version_check: std::sync::Mutex<Option<(BinaryId, bool)>>,
@@ -377,6 +384,8 @@ impl Runner {
             timeout: Duration::from_secs(timeout),
             concurrent: usize::try_from(concurrent).unwrap_or(1),
             running: AtomicUsize::new(0),
+            document_running: AtomicUsize::new(0),
+            document_features: std::sync::OnceLock::new(),
             version_check: std::sync::Mutex::new(None),
             boundary,
         })
@@ -390,6 +399,26 @@ impl Runner {
             return Err(Failure::Unavailable("concurrent cap"));
         };
 
+        self.judgment(prompt, schema, Call::Help)
+    }
+
+    pub(crate) fn accepts_help_grade(&self) -> bool {
+        matches!(self.backend, Backend::Claude { .. })
+    }
+
+    pub(crate) fn ask_document_blocking(
+        &self,
+        prompt: &str,
+        schema: &Value,
+    ) -> Result<Value, Failure> {
+        // A document that started before a room cannot take a help-grade slot.
+        let Some(_slot) = Slot::take(&self.document_running, 1) else {
+            return Err(Failure::Unavailable("document concurrent cap"));
+        };
+        self.judgment(prompt, schema, Call::Document)
+    }
+
+    fn judgment(&self, prompt: &str, schema: &Value, call: Call) -> Result<Value, Failure> {
         // One deadline for the version check and the judgment, so a first call
         // holds its caller no longer than any other.
         let deadline = Instant::now() + self.timeout;
@@ -404,6 +433,16 @@ impl Runner {
             Backend::Codex => {
                 let mut command = self.command()?;
                 codex::configure(&mut command);
+                if matches!(call, Call::Document) {
+                    if self.document_features.get().is_none() {
+                        let mut probe = self.command()?;
+                        codex::configure_document_probe(&mut probe);
+                        codex::document_features(&Self::spawn_configured(probe, "", deadline)?)?;
+                        self.check_version(deadline)?;
+                        self.document_features.get_or_init(|| ());
+                    }
+                    codex::document_options(&mut command);
+                }
                 codex_protocol::judgment(command, &self.model, prompt, schema, deadline)
             }
         }
@@ -481,8 +520,16 @@ impl Runner {
     /// Runs a single command inside the boundary under the shared deadline.
     fn spawn(&self, args: &[String], input: &str, deadline: Instant) -> Result<Vec<u8>, Failure> {
         let mut command = self.command()?;
+        command.args(args);
+        Self::spawn_configured(command, input, deadline)
+    }
+
+    fn spawn_configured(
+        mut command: Command,
+        input: &str,
+        deadline: Instant,
+    ) -> Result<Vec<u8>, Failure> {
         command
-            .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
@@ -678,7 +725,7 @@ fn boundary_args(program: &Path) -> Vec<OsString> {
 /// `structured_output` object when the tool gave one, else the `result` text
 /// parsed as a JSON object. An error envelope is a failure.
 fn claude_reply(stdout: &[u8]) -> Result<Value, Failure> {
-    let envelope: Value = serde_json::from_slice(stdout).map_err(|_| Failure::Malformed)?;
+    let envelope = crate::strict_json::value(stdout).map_err(|_| Failure::Malformed)?;
     if envelope["is_error"] == true {
         return Err(Failure::Exited(None));
     }
@@ -724,7 +771,7 @@ fn holds(value: &Value, schema: &Value) -> bool {
 
 /// A reply that is one JSON object, and nothing else.
 fn json_object(text: &str) -> Result<Value, Failure> {
-    let value: Value = serde_json::from_str(text.trim()).map_err(|_| Failure::Malformed)?;
+    let value = crate::strict_json::value(text.as_bytes()).map_err(|_| Failure::Malformed)?;
     value.is_object().then_some(value).ok_or(Failure::Malformed)
 }
 

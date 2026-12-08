@@ -63,12 +63,8 @@ import {
   filterProblems,
   recentPerformance,
 } from "./practice-insights.js";
-import {
-  parseGroundingFile,
-  retainedSelection,
-  selectedGroundingPacket,
-  storeGroundingPacket,
-} from "./document-grounding.js";
+import { storeGroundingPacket } from "./document-grounding.js";
+import { mountGroundingPanel } from "./grounding-panel.js";
 import {
   DEFAULT_INDENT,
   loadEditorOptions,
@@ -241,13 +237,7 @@ const nodes = {
   profileRole: document.querySelector("#profile-role"),
   profileSeniority: document.querySelector("#profile-seniority"),
   profileCompany: document.querySelector("#profile-company"),
-  groundingJd: document.querySelector("#grounding-jd"),
-  groundingResume: document.querySelector("#grounding-resume"),
-  groundingJdStatus: document.querySelector("#grounding-jd-status"),
-  groundingResumeStatus: document.querySelector("#grounding-resume-status"),
-  groundingChoices: document.querySelector("#grounding-choices"),
   groundingConsent: document.querySelector("#grounding-consent"),
-  groundingClear: document.querySelector("#grounding-clear"),
   groundingError: document.querySelector("#grounding-error"),
   durationNote: document.querySelector("#duration-note"),
   costNote: document.querySelector("#cost-note"),
@@ -1075,14 +1065,11 @@ nodes.problemFiltersReset.addEventListener("click", () => {
   filterSelectionChanged();
 });
 
-let grounding = { requirements: [], skills: [], anchors: [] };
-const groundingReads = { jd: 0, resume: 0 };
-
-nodes.groundingJd.addEventListener("change", () => loadGroundingFile("jd"));
-nodes.groundingResume.addEventListener("change", () =>
-  loadGroundingFile("resume"),
+const groundingPanel = mountGroundingPanel(
+  document,
+  globalThis.CODETRIAL_DOCUMENT_RECIPIENTS ?? "",
+  tabStorage,
 );
-nodes.groundingClear.addEventListener("click", clearGrounding);
 
 let progressNormalized = [];
 let uncheckedHistoryProblemIds = null;
@@ -1308,11 +1295,7 @@ start.addEventListener("click", async () => {
     destination.searchParams.set("company", profile.targetCompany);
   let packet;
   try {
-    packet = selectedGroundingPacket(
-      grounding,
-      checkedGrounding(),
-      nodes.groundingConsent.checked,
-    );
+    packet = groundingPanel.selectedPacket(nodes.groundingConsent.checked);
   } catch (error) {
     showGroundingError(error);
     return;
@@ -1365,80 +1348,6 @@ start.addEventListener("click", async () => {
   }
   window.location.href = destination.toString();
 });
-
-async function loadGroundingFile(kind) {
-  const input = kind === "jd" ? nodes.groundingJd : nodes.groundingResume;
-  const status =
-    kind === "jd" ? nodes.groundingJdStatus : nodes.groundingResumeStatus;
-  const read = ++groundingReads[kind];
-  status.textContent = "Reading locally...";
-  let parsed = null;
-  let message = "Parsed locally. Select only snippets you want to send.";
-  try {
-    parsed = await parseGroundingFile(input.files[0], kind);
-  } catch (error) {
-    message = error.message;
-  }
-  if (read !== groundingReads[kind]) return;
-  if (kind === "jd") grounding.requirements = parsed?.requirements ?? [];
-  else {
-    grounding.skills = parsed?.skills ?? [];
-    grounding.anchors = parsed?.anchors ?? [];
-  }
-  status.textContent = message;
-  renderGroundingChoices(retainedSelection(checkedGrounding(), kind));
-}
-
-function checkedGrounding() {
-  const selected = { requirements: [], skills: [], anchors: [] };
-  for (const input of nodes.groundingChoices.querySelectorAll("input:checked"))
-    selected[input.dataset.group].push(Number(input.value));
-  return selected;
-}
-
-function renderGroundingChoices(selected) {
-  nodes.groundingChoices.replaceChildren();
-  for (const [group, label] of [
-    ["requirements", "JD requirements"],
-    ["skills", "Resume skills"],
-    ["anchors", "Resume experience/project anchors"],
-  ]) {
-    if (!grounding[group].length) continue;
-    const fieldset = document.createElement("fieldset");
-    const legend = document.createElement("legend");
-    legend.textContent = label;
-    fieldset.append(legend);
-    grounding[group].forEach((snippet, index) => {
-      const row = document.createElement("label");
-      const checkbox = document.createElement("input");
-      checkbox.type = "checkbox";
-      checkbox.dataset.group = group;
-      checkbox.value = String(index);
-      checkbox.checked = selected[group].includes(index);
-      row.append(checkbox, document.createTextNode(` ${snippet}`));
-      fieldset.append(row);
-    });
-    nodes.groundingChoices.append(fieldset);
-  }
-}
-
-function clearGrounding() {
-  groundingReads.jd++;
-  groundingReads.resume++;
-  grounding = { requirements: [], skills: [], anchors: [] };
-  nodes.groundingJd.value = "";
-  nodes.groundingResume.value = "";
-  nodes.groundingJdStatus.textContent = "";
-  nodes.groundingResumeStatus.textContent = "";
-  nodes.groundingConsent.checked = false;
-  nodes.groundingError.textContent = "";
-  nodes.groundingChoices.replaceChildren();
-  try {
-    storeGroundingPacket(tabStorage, null);
-  } catch {
-    /* clearing is best effort */
-  }
-}
 
 // Returning from the media preflight can restore this page from the browser's
 // back/forward cache after the start button was deliberately disabled.

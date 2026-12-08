@@ -1998,33 +1998,94 @@
               <fieldset>
                 <legend>Ground questions in selected document snippets</legend>
                 <p class="muted small">
-                  Optional. Files stay in this browser. Nothing is selected or
-                  sent automatically.
+                  Optional. The job description and resume stay in this browser.
+                  Nothing is selected or sent automatically: each review button
+                  names who receives the excerpts it sends, and only the
+                  snippets you choose reach the interviewer.
                 </p>
                 <label
-                  >Job description (.txt up to 64 KiB, or .pdf up to 4 MiB)
-                  <input
+                  >Job description (paste its text)
+                  <textarea
                     id="grounding-jd"
-                    type="file"
-                    accept=".txt,text/plain,.pdf,application/pdf"
-                /></label>
+                    rows="6"
+                    autocomplete="off"
+                    spellcheck="false"
+                    placeholder="Paste the job posting here."
+                  ></textarea>
+                </label>
                 <p
                   id="grounding-jd-status"
                   class="muted small"
                   role="status"
                 ></p>
+                <div id="document-model-jd_snippets" hidden>
+                  <p
+                    class="document-model-notice muted small"
+                    id="jd_snippets-recipients"
+                  ></p>
+                  <button
+                    type="button"
+                    aria-describedby="jd_snippets-recipients"
+                  >
+                    Find JD snippets with a model
+                  </button>
+                  <p class="muted small" role="status"></p>
+                </div>
                 <label
-                  >Resume (.txt up to 64 KiB, or .pdf up to 4 MiB)
+                  >Resume (a one-page PDF up to 4 MiB)
                   <input
                     id="grounding-resume"
                     type="file"
-                    accept=".txt,text/plain,.pdf,application/pdf"
+                    accept=".pdf,application/pdf"
                 /></label>
                 <p
                   id="grounding-resume-status"
                   class="muted small"
                   role="status"
                 ></p>
+                <div id="document-model-resume_snippets" hidden>
+                  <p
+                    class="document-model-notice muted small"
+                    id="resume_snippets-recipients"
+                  ></p>
+                  <button
+                    type="button"
+                    aria-describedby="resume_snippets-recipients"
+                  >
+                    Find resume snippets with a model
+                  </button>
+                  <p class="muted small" role="status"></p>
+                </div>
+                <section
+                  id="resume-doctor"
+                  hidden
+                  aria-labelledby="resume-doctor-title"
+                >
+                  <h3 id="resume-doctor-title">Resume doctor</h3>
+                  <p class="muted small">
+                    Checks follow American English resume conventions.
+                  </p>
+                  <label
+                    >Full-time work experience
+                    <select id="resume-doctor-group">
+                      <option value="">Use dates from resume</option>
+                      <option value="early">Under two years</option>
+                      <option value="experienced">Two years or more</option>
+                    </select>
+                  </label>
+                  <p id="resume-doctor-summary" role="status"></p>
+                  <ul id="resume-doctor-findings"></ul>
+                  <div id="document-model-doctor" hidden>
+                    <p
+                      class="document-model-notice muted small"
+                      id="doctor-recipients"
+                    ></p>
+                    <button type="button" aria-describedby="doctor-recipients">
+                      Review resume with a model
+                    </button>
+                    <p class="muted small" role="status"></p>
+                  </div>
+                </section>
                 <div id="grounding-choices"></div>
                 <label
                   ><input id="grounding-consent" type="checkbox" /> Send only my

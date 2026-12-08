@@ -1,0 +1,475 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { decomposeResume } from "../../web/resume-document.js";
+import { documentModelItems } from "../../web/document-model.js";
+import { readFileSync } from "node:fs";
+import {
+  achievementNumbers,
+  assessResume,
+  wordTokens,
+} from "../../web/resume-doctor.js";
+import { hasPortrait } from "../../web/resume-photo.js";
+import { goldenResume as sample } from "./resume-fixture.js";
+
+const today = new Date("2026-07-01");
+const report = (value = sample, options = {}) =>
+  assessResume(decomposeResume(value), { today, ...options });
+const reasons = ({ findings }) => findings.map(({ reason }) => reason).sort();
+// Full-time work entries in the order given, each with one quantified bullet.
+const work = (...dates) =>
+  report(
+    `Experience\n${dates
+      .map(
+        (date, index) =>
+          `Full-time Engineer | Example ${index} | ${date}\n- Cut cost by 9%.`,
+      )
+      .join("\n")}`,
+  );
+
+test("a strong new-graduate resume has zero local errors and a fixed suggestion list", () => {
+  const result = report();
+  assert.equal(result.group, "early");
+  assert.equal(result.assessOrder, true);
+  assert.deepEqual(result.findings, [
+    {
+      rule: "wording",
+      tier: "suggestion",
+      reason: "first_person",
+      itemIds: [3],
+      wordIndex: 0,
+    },
+  ]);
+});
+
+const changes = [
+  [
+    "section order",
+    "Education\nBSc in Computing | Example University\n\nAwards\n- Received the Department Project Award.",
+    "Awards\n- Received the Department Project Award.\n\nEducation\nBSc in Computing | Example University",
+    "order",
+    "error",
+  ],
+  [
+    "no result",
+    "Reduced p95 latency from 18 ms to 9 ms.",
+    "Reduced latency.",
+    "no_result",
+    "error",
+  ],
+  [
+    "patch counts",
+    "Cut lookup time by 40% across 3 projects.",
+    "Merged 12 patches across 3 projects.",
+    "activity_count",
+    "error",
+  ],
+  [
+    "product names",
+    "Rust, MySQL, GitHub",
+    "Rust, mysql, GitHub",
+    "product_case",
+    "error",
+  ],
+  [
+    "pronouns",
+    "Improved indexing throughput by 80%.",
+    "I improved indexing throughput by 80%.",
+    "first_person",
+    "suggestion",
+  ],
+  [
+    "summary",
+    "Summary\nMy focus is observability and storage.\n\n",
+    "",
+    "missing_summary",
+    "suggestion",
+  ],
+  [
+    "date format",
+    "Jan 2025 - Jun 2025",
+    "2025-01 - 2025-06",
+    "mixed_formats",
+    "suggestion",
+  ],
+  [
+    "invalid dates",
+    "Jan 2025 - Jun 2025",
+    "Jan 2025 - Dec 2024",
+    "invalid_range",
+    "suggestion",
+  ],
+  [
+    "newest first",
+    "Jun 2024 - Aug 2024",
+    "Jul 2025 - Aug 2025",
+    "newest_first",
+    "suggestion",
+  ],
+  ["missing dates", " | Jan 2025 - Jun 2025", "", "missing_date", "suggestion"],
+  [
+    "long bullet",
+    "Received the Department Project Award.",
+    `Received the ${"annual departmental ".repeat(14)}Project Award.`,
+    "long_bullet",
+    "suggestion",
+  ],
+];
+
+for (const [name, from, to, reason, tier] of changes) {
+  test(`one change to the golden resume triggers only ${name}`, () => {
+    const changed = sample.replace(from, to);
+    assert.notEqual(changed, sample);
+    const result = report(changed);
+    const expected =
+      name === "summary" ? [reason] : ["first_person", reason].sort();
+    assert.deepEqual(reasons(result), expected);
+    assert.equal(
+      result.findings.find((finding) => finding.reason === reason).tier,
+      tier,
+    );
+  });
+}
+
+test("an ambiguous or overlapping full-time history asks the candidate to choose a group", () => {
+  const changed = sample.replace(
+    "Intern | Example Systems",
+    "Engineer | Example Systems",
+  );
+  assert.equal(report(changed).group, null);
+  assert.equal(report(changed).assessOrder, false);
+  const full = changed
+    .replace("Engineer |", "Engineer (Full-time) |")
+    .replace("Jan 2025 - Jun 2025", "Jan 2022 - Jan 2025");
+  assert.equal(report(full).group, "experienced");
+  assert.deepEqual(reasons(report(full)), ["first_person", "order"]);
+  const overlap = full.replace(
+    "Intern | Example Observatory",
+    "Engineer (Full-time) | Example Observatory",
+  );
+  assert.equal(report(overlap).group, null);
+  assert.equal(report(overlap, { group: "early" }).assessOrder, true);
+});
+
+test("unclassified sections withhold an order assessment until classified", () => {
+  const resume = decomposeResume(sample.replace("Awards\n", "RECOGNITION\n"));
+  const section = resume.sections.find(({ kind }) => kind === "unknown");
+  assert.equal(assessResume(resume, { today }).assessOrder, false);
+  assert.equal(
+    assessResume(resume, {
+      today,
+      classifications: new Map([[section.id, "awards"]]),
+    }).assessOrder,
+    true,
+  );
+});
+
+test("operator transforms distinguish small icons from portraits", () => {
+  const ops = {
+    save: 10,
+    restore: 11,
+    transform: 12,
+    paintImageXObject: 85,
+    paintInlineImageXObject: 86,
+    paintInlineImageXObjectGroup: 87,
+    paintImageXObjectRepeat: 88,
+    paintFormXObjectBegin: 74,
+    paintFormXObjectEnd: 75,
+  };
+  const icon = {
+    fnArray: [10, 12, 85, 11],
+    argsArray: [[], [12, 0, 0, 12, 0, 0], ["image", 300, 300], []],
+  };
+  const page = { userUnit: 1, view: [0, 0, 612, 792] };
+  assert.equal(hasPortrait(icon, ops, page), false);
+  const portrait = {
+    fnArray: [...icon.fnArray, 74, 12, 85, 75],
+    argsArray: [
+      ...icon.argsArray,
+      [[0, 2, -2, 0, 0, 0]],
+      [32, 0, 0, 45, 0, 0],
+      ["image", 300, 300],
+      [],
+    ],
+  };
+  assert.equal(hasPortrait(portrait, ops, page), true);
+  const background = {
+    fnArray: [12, 85],
+    argsArray: [
+      [612, 0, 0, 792, 0, 0],
+      ["background", 612, 792],
+    ],
+  };
+  assert.equal(hasPortrait(background, ops, page), false);
+  const pdf = { ...decomposeResume(sample), hasPhoto: true };
+  assert.deepEqual(reasons(assessResume(pdf, { today })), [
+    "first_person",
+    "portrait",
+  ]);
+});
+
+test("counts in labeled notes do not count as achievements", () => {
+  assert.deepEqual(achievementNumbers("Patches: 14 and projects: 3"), {
+    count: true,
+    other: false,
+    clear: false,
+  });
+  assert.deepEqual(achievementNumbers("Patches: 14, reduced latency by 23%"), {
+    count: true,
+    other: true,
+    clear: true,
+  });
+  assert.equal(
+    report(
+      sample.replace(
+        "Improved indexing throughput by 80%.",
+        "Handled deployment 114.",
+      ),
+    ).uncertainResults,
+    true,
+  );
+});
+
+test("seniority counts both endpoint months and keeps ambiguous month ranges open", () => {
+  const fullTime = (date) =>
+    report(
+      sample.replace(
+        "Intern | Example Systems | Jan 2025 - Jun 2025",
+        `Full-time Contractor | Example Systems | ${date}`,
+      ),
+    );
+  assert.equal(fullTime("Jan 2019 - Dec 2020").group, "experienced");
+  assert.equal(fullTime("01/2019-12/2020").group, "experienced");
+  assert.equal(fullTime("2024-1 - 2025-12").group, "experienced");
+  assert.equal(fullTime("2019 - 2020").group, null);
+  assert.equal(fullTime("2019 - 2019").group, "early");
+  assert.equal(fullTime("2019 - Mar 2019").group, "early");
+  assert.equal(fullTime("Jan 2024 - Present").group, "experienced");
+  assert.equal(fullTime("Jan 2025 - heute").group, "early");
+});
+
+test("years and versions alone are not achievements", () => {
+  assert.equal(
+    achievementNumbers("Maintained legacy services from the 1990s").clear,
+    false,
+  );
+  assert.equal(
+    achievementNumbers("Merged 12 patches in 2024 for v2.4").other,
+    false,
+  );
+  assert.equal(
+    achievementNumbers("Worked on the platform from 2019 to 2021").clear,
+    false,
+  );
+});
+
+test("decade shorthand is distinct from an elapsed duration", () => {
+  for (const text of [
+    "Worked in the 90s",
+    "Started in '90s",
+    "Started in my 20s",
+    "Used since the 1990's",
+  ]) {
+    assert.equal(achievementNumbers(text).clear, false, text);
+  }
+  assert.equal(achievementNumbers("Reduced startup time to 30 s").clear, true);
+});
+
+test("wording handles product possessives and first-person contractions", () => {
+  const affected = sample
+    .replace(
+      "My focus is observability and storage.",
+      "I'm focused on observability and storage.",
+    )
+    .replace(
+      "Improved indexing throughput by 80%.",
+      "Improved github's indexing throughput by 80% in Phase I.",
+    );
+  assert.deepEqual(reasons(report(affected)), ["first_person", "product_case"]);
+});
+
+test("contact details are not judged as wording", () => {
+  const result = report(
+    "Alex Example\nCONTACT\nme@example.com\nlinkedin.com/in/alex\n\nExperience\nEngineer, Example Works 2020 - 2023\n- Reduced p95 latency from 18 ms to 9 ms.",
+  );
+  assert.deepEqual(reasons(result), ["missing_summary"]);
+});
+
+test("a telephone number in an entry is neither a result nor left for a model", () => {
+  const result = report(
+    "Experience\nEngineer, Example Works 2020 - 2023\n- Maintained the ingestion service.\n- Reach me at +1 555 123 4567",
+  );
+  assert.equal(result.uncertainResults, false);
+  assert.deepEqual(reasons(result), ["missing_summary", "no_result"]);
+});
+
+test("a numeric date range in a bullet is not a telephone number", () => {
+  const source =
+    "Experience\nIntern | Example Systems | Jan 2025 - Jun 2025\n- Cut latency by 40% (01/2025 - 06/2025).\n- Shipped releases in 2019-2021, 2022-2024 and 2025.\n- Halved cost by 2019.05 - 2021.03.";
+  assert.deepEqual(reasons(report(source)), ["missing_summary"]);
+  assert.equal(
+    documentModelItems({ resume: decomposeResume(source) }, "doctor").length,
+    3,
+  );
+});
+
+test("an address or a number holding date-like digits stays contact", () => {
+  const resume = decomposeResume(
+    "Experience\nIntern | Example Systems | Jan 2025 - Jun 2025\n- Cut latency by 40%.\n- jane.doe.12.2019@example.com\n- Tel (02) 2019-2021",
+  );
+  assert.doesNotMatch(
+    JSON.stringify(documentModelItems({ resume }, "doctor")),
+    /jane|Tel/u,
+  );
+});
+
+test("contractor status alone does not establish hours or seniority", () => {
+  const result = report(
+    sample.replace("Intern | Example Systems", "Contractor | Example Systems"),
+  );
+  assert.equal(result.group, null);
+  assert.equal(result.assessOrder, false);
+});
+
+test("a share of something is not a result and a qualified count is still a count", () => {
+  assert.equal(
+    achievementNumbers("Familiar with 90% of the technology stack").clear,
+    false,
+  );
+  assert.deepEqual(
+    reasons(
+      report(
+        sample.replace(
+          "Cut lookup time by 40% across 3 projects.",
+          "Merged 12 patches across 3 different projects.",
+        ),
+      ),
+    ),
+    ["activity_count", "first_person"],
+  );
+});
+
+test("a model cannot turn a locally clear result into an error", () => {
+  const resume = decomposeResume(sample);
+  const ids = resume.sections
+    .filter(({ kind }) => kind === "work" || kind === "projects")
+    .flatMap(({ entries }) => entries.flatMap(({ items }) => items))
+    .map(({ id }) => id);
+  const quantified = new Map(ids.map((id) => [id, false]));
+  assert.deepEqual(reasons(assessResume(resume, { today, quantified })), [
+    "first_person",
+  ]);
+});
+
+test("a header-only unknown section does not withhold the order assessment", () => {
+  for (const header of [
+    "SENIOR SOFTWARE ENGINEER",
+    " alex@example.invalid\n +1 555 0100",
+  ]) {
+    const resume = decomposeResume(
+      sample.replace(/^([^\n]*\n)/u, `$1${header}\n`),
+    );
+    assert.equal(assessResume(resume, { today }).assessOrder, true, header);
+  }
+});
+
+test("a contact section or a title below the email is page header", () => {
+  for (const header of [
+    "CONTACT\nSan Francisco, CA",
+    "alex@example.invalid\nSENIOR SOFTWARE ENGINEER",
+  ]) {
+    const resume = decomposeResume(
+      sample.replace("alex@example.invalid\n", `${header}\n`),
+    );
+    assert.equal(assessResume(resume, { today }).assessOrder, true, header);
+    assert.doesNotMatch(
+      JSON.stringify(documentModelItems({ resume }, "doctor")),
+      /CONTACT|SENIOR|San Francisco/u,
+    );
+  }
+});
+
+test("a letter-spaced unknown heading withholds the order assessment", () => {
+  const resume = decomposeResume(
+    sample.replace("Awards\n", "R E C O G N I T I O N\n"),
+  );
+  assert.equal(assessResume(resume, { today }).assessOrder, false);
+});
+
+test("the doctor judges American English words only", () => {
+  const result = report(
+    "Experience\nPraktikant, Example Works 2024 - 2025\n- Ich habe die Datenbank betreut.\n- Merged 12 patches across 3 projects.",
+  );
+  assert.equal(
+    result.findings.some(({ reason }) => reason === "first_person"),
+    false,
+  );
+});
+
+test("a 64 KiB line of number fragments is judged in linear time", () => {
+  // Each pattern starts a number chain only where a number starts; started
+  // at every digit of "1,1,1..." it took tens of seconds on this line.
+  const started = performance.now();
+  report(
+    `Experience\nEngineer, Example Works 2020 - 2023\n- ${"1,".repeat(16_000)} ${"from 1 ".repeat(4_000)}`,
+  );
+  assert.ok(performance.now() - started < 3_000);
+});
+
+test("word tokens agree with the server's word count", () => {
+  const cases = JSON.parse(
+    readFileSync(new URL("../fixtures/word-count.json", import.meta.url)),
+  );
+  assert.ok(cases.length >= 8);
+  for (const [text, words] of cases) {
+    assert.equal(wordTokens(text).length, words, text);
+  }
+});
+
+test("dates follow American resume practice for current roles and degrees", () => {
+  // A current role first, a shorter past role inside it below.
+  assert.deepEqual(reasons(work("Jan 2022 - Present", "Sep 2022 - May 2023")), [
+    "missing_summary",
+  ]);
+  assert.ok(
+    reasons(work("Sep 2022 - May 2023", "Jan 2022 - Present")).includes(
+      "newest_first",
+    ),
+  );
+  // Two current roles: the later start first.
+  assert.ok(
+    reasons(work("Jan 2022 - Present", "Mar 2024 - Present")).includes(
+      "newest_first",
+    ),
+  );
+  assert.equal(work("2026 - Present").group, "early");
+  const degree = report(
+    "Education\nBSc in Computer Science | Example University | Sep 2023 - May 2027",
+  );
+  assert.equal(reasons(degree).includes("invalid_range"), false);
+});
+
+test("a range may name its year once or sit in parentheses", () => {
+  assert.deepEqual(reasons(work("Jun - Aug 2024")), ["missing_summary"]);
+  assert.deepEqual(reasons(work("(Jan 2025 - Jun 2025)", "Jun - Aug 2024")), [
+    "missing_summary",
+  ]);
+  assert.ok(
+    reasons(work("Jun - Aug 2024", "(Jan 2025 - Jun 2025)")).includes(
+      "newest_first",
+    ),
+  );
+});
+
+test("a duration, a level and a course numeral are not first person", () => {
+  const result = report(
+    "Experience\nSoftware Engineer I | Example Works | 2020 - 2023\n- Cut p99 latency to 200 us.\n- Completed Algorithms I, II and III.\n- Algorithms I: 40 students, 4 sections.",
+  );
+  assert.deepEqual(reasons(result), ["missing_summary"]);
+  assert.ok(
+    reasons(
+      report(
+        "Experience\nEngineer | Example Works | 2020 - 2023\n- At Google I cut p99 latency to 200 us.",
+      ),
+    ).includes("first_person"),
+  );
+});

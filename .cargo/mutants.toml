@@ -1,7 +1,7 @@
 # Functions the mutation gate cannot judge, because `cargo test` cannot reach
 # them. Matched against the mutant names that `cargo mutants --list` prints.
 #
-# EXCLUSIONS: 102
+# EXCLUSIONS: 106
 #
 # That number is checked by `scripts/test.sh`, so adding an entry means editing
 # this line too. The point is not the count, it is that the list only ever grows
@@ -383,6 +383,18 @@
 # The decision inside it is tested apart: `claude_dir_in` with a handed-over
 # environment, `discover`, and `Runner::candidate`.
 #
+# `read_document` in gemini/document.rs is the document reader's
+# `generate_task_feedback`: it only names Google's URL, and
+# `read_document_at`, which takes the URL, is tested against a local server.
+# `ask_shared_cli` in web/documents.rs hands a prompt to the process's one CLI
+# runner, which `second_opinion::shared` discovers on `PATH` once and keeps in a
+# `OnceLock` every test shares; `cli_reply`, which decides whether to ask, is
+# tested with a stand-in for it.
+#
+# In strict_json.rs, serde_json calls a visitor method for every JSON value,
+# so `expecting` is never asked for, and `visit_unit` returns `Value::Null`,
+# which is also what `Default::default()` returns.
+#
 # Keep this list short and each entry justified. An entry that is really "we
 # never got around to testing this" belongs in a test, not here.
 exclude_re = [
@@ -427,6 +439,10 @@ exclude_re = [
     "publish_transcript",
     "generate_report",
     "replace generate_task_feedback -> ",
+    "^src/gemini/document\\.rs:\\d+:\\d+: replace read_document -> ",
+    "replace ask_shared_cli -> ",
+    "replace <impl Visitor<'de> for UniqueVisitor>::expecting -> ",
+    "replace <impl Visitor<'de> for UniqueVisitor>::visit_unit -> ",
     "report_packet",
     "publish_with_recovery",
     "LiveRecoveryRoom",
