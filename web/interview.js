@@ -1983,11 +1983,12 @@ function runAudioCheck() {
     };
 
     // Release devices on departure, including those held during the SDK wait.
-    const leave = () => {
+    const leave = async () => {
       if (!finished) stopChecks();
       setupExit?.abort();
       stopPreflight({ userStream: pool.stream });
       stopAvatar();
+      await localRecording.stop({ discard: true });
       window.location.assign("/");
     };
 

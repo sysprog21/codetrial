@@ -756,70 +756,134 @@ test(
   },
 );
 
-test(
-  "Strict can return to the lobby while the SDK is pending and stops its media",
-  { timeout: 15_000 },
-  async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
-    const sdk = pendingSdk();
-    try {
-      const page = await joinedPage(t, {
-        strict: true,
-        beforeJoin: true,
-        recording: true,
-        expectReplay: false,
-        setup: async (page) => {
-          await sdk.setup(page);
-          // Keep the interview document alive to observe a late SDK response.
-          await page.route(`${base}/`, (route) =>
-            route.fulfill({ status: 204 }),
-          );
-        },
-      });
-      const leave = page.locator("#audio-check-leave");
-      await page.locator("#audio-check-join").click();
-      assert.equal(await leave.isVisible(), true, "show Leave while waiting");
-      assert.equal(await leave.isEnabled(), true);
-      await waitForSdkStartup(page, true);
-      assert.equal(await page.locator("#audio-check-join").isDisabled(), true);
-      assert.equal(await page.locator("#editor").isDisabled(), true);
-      assert.equal(await page.locator("#timer").textContent(), "00:00");
-      assert.deepEqual(sdk.requests, { sdk: 1, posts: [] });
-      assert.equal(
-        await page.evaluate(() =>
-          window.testMediaTracks.some(
-            (track) => track.kind === "audio" && track.readyState === "live",
+for (const localRecording of [false, true]) {
+  const recordingMode = localRecording ? "local recording" : "server consent";
+  test(
+    `Strict can return to the lobby while the SDK is pending with ${recordingMode}`,
+    { timeout: 15_000 },
+    async (t) => {
+      if (!browser) return t.skip("playwright chromium unavailable");
+      const sdk = pendingSdk();
+      try {
+        const page = await joinedPage(t, {
+          strict: true,
+          beforeJoin: true,
+          recording: !localRecording,
+          camera: true,
+          expectReplay: false,
+          setup: async (page) => {
+            await sdk.setup(page);
+            await page.addInitScript((localRecording) => {
+              window.testDisplayTracks = [];
+              window.addEventListener("beforeunload", () => {
+                window.testTracksAtNavigation = {
+                  devices: window.testMediaTracks.map(
+                    (track) => track.readyState,
+                  ),
+                  display: window.testDisplayTracks.map(
+                    (track) => track.readyState,
+                  ),
+                };
+              });
+              if (!localRecording) return;
+              let captureHandle;
+              navigator.mediaDevices.setCaptureHandleConfig = ({ handle }) => {
+                captureHandle = handle;
+              };
+              navigator.mediaDevices.getDisplayMedia = async () => {
+                const canvas = document.createElement("canvas");
+                canvas.getContext("2d").fillRect(0, 0, 16, 16);
+                const video = canvas.captureStream(10).getVideoTracks()[0];
+                const settings = video.getSettings.bind(video);
+                video.getSettings = () => ({
+                  ...settings(),
+                  displaySurface: "browser",
+                });
+                video.getCaptureHandle = () => ({ handle: captureHandle });
+                const context = new AudioContext();
+                const tabAudio = context.createMediaStreamDestination();
+                const tone = context.createOscillator();
+                tone.connect(tabAudio);
+                tone.start();
+                window.testDisplayTracks = [
+                  video,
+                  ...tabAudio.stream.getAudioTracks(),
+                ];
+                return new MediaStream(window.testDisplayTracks);
+              };
+            }, localRecording);
+            // Keep the interview document alive to observe a late SDK response.
+            await page.route(`${base}/`, (route) =>
+              route.fulfill({ status: 204 }),
+            );
+          },
+        });
+        const leave = page.locator("#audio-check-leave");
+        await page
+          .locator(
+            localRecording ? "#local-recording-join" : "#audio-check-join",
+          )
+          .click();
+        await waitForSdkStartup(page, true);
+        assert.equal(await leave.isVisible(), true, "show Leave while waiting");
+        assert.equal(await leave.isEnabled(), true);
+        assert.equal(
+          await page.locator("#audio-check-join").isDisabled(),
+          true,
+        );
+        assert.equal(await page.locator("#editor").isDisabled(), true);
+        assert.equal(await page.locator("#timer").textContent(), "00:00");
+        assert.deepEqual(sdk.requests, { sdk: 1, posts: [] });
+        assert.equal(
+          await page.evaluate(() =>
+            window.testMediaTracks.some(
+              (track) => track.kind === "audio" && track.readyState === "live",
+            ),
           ),
-        ),
-        true,
-      );
+          true,
+        );
+        assert.deepEqual(
+          await page.evaluate(() =>
+            window.testDisplayTracks
+              .filter((track) => track.readyState === "live")
+              .map((track) => track.kind),
+          ),
+          localRecording ? ["video", "audio"] : [],
+        );
 
-      await Promise.all([
-        page.waitForRequest(
-          (request) =>
-            request.isNavigationRequest() && request.url() === `${base}/`,
-        ),
-        leave.click(),
-      ]);
-      await page.waitForFunction(() =>
-        window.testMediaTracks.every((track) => track.readyState === "ended"),
-      );
-      assert.equal(
-        await page.evaluate(() => Boolean(window.LivekitClient)),
-        false,
-      );
-      sdk.release();
-      await assertNoStartupPostsAfterSdkLoads(page, sdk);
-      assert.equal(await page.locator("#timer").textContent(), "00:00");
-      assert.deepEqual(
-        await page.evaluate(() => window.testUnhandledRejections),
-        [],
-      );
-    } finally {
-      sdk.release();
-    }
-  },
-);
+        await Promise.all([
+          page.waitForRequest(
+            (request) =>
+              request.isNavigationRequest() && request.url() === `${base}/`,
+          ),
+          leave.click(),
+        ]);
+        const stopped = await page.evaluate(
+          () => window.testTracksAtNavigation,
+        );
+        assert.ok(stopped, "capture media states as navigation starts");
+        assert.ok(stopped.devices.every((state) => state === "ended"));
+        assert.deepEqual(
+          stopped.display,
+          localRecording ? ["ended", "ended"] : [],
+        );
+        assert.equal(
+          await page.evaluate(() => Boolean(window.LivekitClient)),
+          false,
+        );
+        sdk.release();
+        await assertNoStartupPostsAfterSdkLoads(page, sdk);
+        assert.equal(await page.locator("#timer").textContent(), "00:00");
+        assert.deepEqual(
+          await page.evaluate(() => window.testUnhandledRejections),
+          [],
+        );
+      } finally {
+        sdk.release();
+      }
+    },
+  );
+}
 
 async function replayEvents(page) {
   // Flush the real queue, including any batch already in flight. A fixture
