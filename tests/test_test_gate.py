@@ -728,6 +728,25 @@ printf 'python:%s\\n' "$*" >> "$CALLS"
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stdout, "")
 
+    def test_only_a_sharded_run_reports_suite_times(self):
+        with tempfile.TemporaryDirectory() as directory:
+            support.write_executable(
+                Path(directory) / "node",
+                '#!/bin/sh\nprintf "%s\\n" "$@" >&2\n',
+            )
+            for shard, expected in (("1/3", True), ("", False)):
+                with self.subTest(shard=shard):
+                    result = self.run_browser_tests(
+                        ROOT,
+                        "static",
+                        path=directory,
+                        env={"BROWSER_SHARD": shard},
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(
+                        "browser-timing-reporter.mjs" in result.stderr, expected
+                    )
+
     def test_browser_shards_partition_the_static_suites(self):
         with tempfile.TemporaryDirectory() as directory:
             support.write_executable(

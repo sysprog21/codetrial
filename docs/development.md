@@ -99,23 +99,27 @@ cargo install cargo-deny          # dependency licenses and sources, deny.toml
 sudo apt install libwebkit2gtk-4.1-dev   # Linux: clippy and tests of desktop/
 ```
 
-CI runs `scripts/test.sh rust`, `scripts/test.sh portable` and
-`scripts/test.sh browser` in parallel, with fail-fast disabled so a failure in
-one lane does not hide the others. The browser lane runs as three jobs, each
-with a `BROWSER_SHARD` slice (`1/3`, `2/3`, `3/3`) that splits the suites by
-source size; set it locally to run one slice. Clippy and Rust tests share the
-Rust lane's build cache; the desktop app's clippy and tests run in the same
-lane against their own lockfile and cache. The Rust lane installs both crates'
-system packages in one apt transaction. Formatting, Python and shell checks
-run in the portable lane; Node browser tests have their own lane, except the
-face-detector suite, which needs the Rust binary and runs after its build. All
-lanes fetch and
-verify vendor assets; each restores the vendored-asset cache, and only the
-portable lane saves it, after its gates pass. Each lane has its own job
-timeout: 45 minutes for Rust, 20 for the others. The Rust and browser lanes
-clone only `HEAD`; the portable lane keeps full history for the commit-message
-check. The Rust lane deletes the runner's unused toolchains only when less than
-40 GB is free. Running `./scripts/test.sh` locally still runs every gate.
+CI runs `scripts/test.sh rust`, `scripts/test.sh portable` and `scripts/test.sh
+browser` in parallel, with fail-fast disabled so a failure in one lane does not
+hide the others. The browser lane runs as three jobs, each with a
+`BROWSER_SHARD` slice (`1/3`, `2/3`, `3/3`); set it locally to run one slice.
+`scripts/browser-shards.py` cuts the slices from the seconds recorded in
+`tests/browser/durations.json`, modeling that node starts files in name order,
+two at a time. The record names only the slow suites, and any other counts as
+one second. A sharded run prints each suite's time, and
+`scripts/browser-durations.py` rebuilds the record from those CI logs. Clippy
+and Rust tests share the Rust lane's build cache; the desktop app's clippy and
+tests run in the same lane against their own lockfile and cache. The Rust lane
+installs both crates' system packages in one apt transaction. Formatting,
+Python and shell checks run in the portable lane; Node browser tests have their
+own lane, except the face-detector suite, which needs the Rust binary and runs
+after its build. All lanes fetch and verify vendor assets; each restores the
+vendored-asset cache, and only the portable lane saves it, after its gates
+pass. Each lane has its own job timeout: 45 minutes for Rust, 20 for the
+others. The Rust and browser lanes clone only `HEAD`; the portable lane keeps
+full history for the commit-message check. The Rust lane deletes the runner's
+unused toolchains only when less than 40 GB is free. Running
+`./scripts/test.sh` locally still runs every gate.
 
 On a pull request a `preflight` job runs first, and the lanes, the mutation plan
 and the shards wait for it. It reads the gate receipt the pushed head carries
