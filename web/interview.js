@@ -1968,7 +1968,7 @@ function runAudioCheck() {
         )) {
           control.disabled = control !== nodes.audioLeave;
         }
-        nodes.audioStatus.textContent = "Waiting for the LiveKit SDK...";
+        nodes.audioStatus.textContent = "Connecting to the interview...";
         nodes.audioLeave.focus({ preventScroll: true });
       } else {
         nodes.audioCheck.hidden = true;
@@ -2188,6 +2188,12 @@ function loadLiveKitBrowserSdk() {
   });
 }
 
+function liveKitSdkUnavailable() {
+  return Object.assign(new Error("LiveKit browser SDK is unavailable."), {
+    code: "livekit_sdk_unavailable",
+  });
+}
+
 async function connect(preflight, presenting, liveKitSdkReady) {
   setAgentStateLabel(providerUiState("connecting").label);
   state.interviewerReadiness = createInterviewerReadiness();
@@ -2221,7 +2227,7 @@ async function connect(preflight, presenting, liveKitSdkReady) {
       leaveSignal?.removeEventListener("abort", stopSdkWait);
     });
     if (ended()) return false;
-    if (!sdkReady) throw new Error("LiveKit browser SDK is unavailable.");
+    if (!sdkReady) throw liveKitSdkUnavailable();
     if (leaveSignal) nodes.audioCheck.hidden = true;
     const previous = strict ? previousAssignment(tabStorage) : null;
     // The server requires a consent row before it grants a recorded room.
@@ -2431,12 +2437,19 @@ async function connect(preflight, presenting, liveKitSdkReady) {
     // interview is over, so no fallback is offered under its ending.
     if (state.phase !== "live") return false;
     if (!preserveMicrophone) localRecording.stop({ discard: true });
-    const reason = error?.startup
-      ? interviewerReconnectMessage(error.startup, { strict })
-      : strict &&
-          (error?.name === "TimeoutError" || [408, 504].includes(error?.status))
-        ? "Strict Interview connection timed out. Return to the lobby or retry media preflight."
-        : failure?.message;
+    let reason = failure?.message;
+    if (error?.startup) {
+      reason = interviewerReconnectMessage(error.startup, { strict });
+    } else if (strict && error?.code === "livekit_sdk_unavailable") {
+      reason =
+        "The interview connection could not start. Return to the lobby or retry media preflight.";
+    } else if (
+      strict &&
+      (error?.name === "TimeoutError" || [408, 504].includes(error?.status))
+    ) {
+      reason =
+        "Strict Interview connection timed out. Return to the lobby or retry media preflight.";
+    }
     if (strict) {
       const message = reason || "Could not start Strict Interview.";
       setAgentStateLabel("Not connected");
@@ -2526,7 +2539,7 @@ async function connect(preflight, presenting, liveKitSdkReady) {
 /// "Waiting" forever.
 async function connectLiveKit(connection, preflight, presenting = false) {
   const livekit = window.LivekitClient;
-  if (!livekit?.Room) throw new Error("LiveKit browser SDK is unavailable.");
+  if (!livekit?.Room) throw liveKitSdkUnavailable();
   const room = new livekit.Room({
     adaptiveStream: true,
     dynacast: true,

@@ -526,7 +526,7 @@ async function waitForSdkStartup(page, strict) {
     (strict) =>
       strict
         ? document.querySelector("#audio-check-status").textContent ===
-          "Waiting for the LiveKit SDK..."
+          "Connecting to the interview..."
         : document.querySelector("#audio-check").hidden,
     strict,
   );
@@ -630,7 +630,9 @@ for (const strict of [false, true]) {
               strict
                 ? document
                     .querySelector("#audio-check-status")
-                    .textContent.includes("LiveKit browser SDK is unavailable.")
+                    .textContent.includes(
+                      "The interview connection could not start. Return to the lobby or retry media preflight.",
+                    )
                 : document
                     .querySelector("#transcript-panel")
                     .textContent.includes("Offline mode is ready."),
