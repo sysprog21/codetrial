@@ -240,6 +240,7 @@ async function joinedPage(
     clock = false,
     departDuringConnect = false,
     recording = false,
+    expectReplay = true,
     replayOutcome = 200,
     camera = false,
     strict = false,
@@ -319,7 +320,7 @@ async function joinedPage(
         }
       }
       assert.deepEqual(errors, []);
-      if (recording && page) await replayEvents(page);
+      if (recording && expectReplay && page) await replayEvents(page);
     } finally {
       await page?.close();
     }
@@ -487,16 +488,23 @@ async function joinedPage(
   return page;
 }
 
+function startupPostPath(request) {
+  if (request.method() !== "POST") return null;
+  const path = new URL(request.url()).pathname;
+  return path === "/api/interviews" || path === "/api/token" ? path : null;
+}
+
 function pendingSdk(failure) {
   let release;
   const held = new Promise((resolve) => (release = resolve));
-  const requests = { sdk: 0, token: 0 };
+  const requests = { sdk: 0, posts: [] };
   return {
     requests,
     release,
     async setup(page) {
       page.on("request", (request) => {
-        if (new URL(request.url()).pathname === "/api/token") requests.token++;
+        const path = startupPostPath(request);
+        if (path) requests.posts.push(path);
       });
       await page.route("**/vendor/livekit-client.js", async (route) => {
         requests.sdk++;
@@ -516,7 +524,7 @@ function pendingSdk(failure) {
 for (const strict of [false, true]) {
   const mode = strict ? "Strict" : "Practice";
   test(
-    `${mode} preflight finishes while the SDK is pending and joins once it loads`,
+    `${mode} preflight finishes while the SDK is pending for over 20 seconds and joins once it loads`,
     { timeout: 15_000 },
     async (t) => {
       if (!browser) return t.skip("playwright chromium unavailable");
@@ -525,9 +533,12 @@ for (const strict of [false, true]) {
         const page = await joinedPage(t, {
           strict,
           beforeJoin: true,
+          clock: true,
+          recording: true,
           setup: sdk.setup,
         });
-        assert.deepEqual(sdk.requests, { sdk: 1, token: 0 });
+        await page.clock.runFor(21_000);
+        assert.deepEqual(sdk.requests, { sdk: 1, posts: [] });
         assert.equal(await page.locator("#audio-check-join").isEnabled(), true);
         assert.equal(
           await page.locator("#audio-check-leave").isEnabled(),
@@ -541,10 +552,10 @@ for (const strict of [false, true]) {
         await page.waitForFunction(
           () => document.querySelector("#audio-check").hidden,
         );
-        assert.equal(
-          sdk.requests.token,
-          0,
-          "Start must wait before asking for a token",
+        assert.deepEqual(
+          sdk.requests.posts,
+          [],
+          "Start must wait before creating an interview or requesting a token",
         );
         assert.equal(
           await page.evaluate(() => Boolean(window.testRoom)),
@@ -552,7 +563,10 @@ for (const strict of [false, true]) {
         );
         sdk.release();
         await page.waitForFunction(() => window.testRoom?.published.length > 0);
-        assert.deepEqual(sdk.requests, { sdk: 1, token: 1 });
+        assert.deepEqual(sdk.requests, {
+          sdk: 1,
+          posts: ["/api/interviews", "/api/token"],
+        });
         assert.equal(await page.evaluate(() => window.testRoomsCreated), 1);
         assert.deepEqual(
           await page.evaluate(() => window.testUnhandledRejections),
@@ -568,7 +582,7 @@ for (const strict of [false, true]) {
     ? ["missing Room", "timeout"]
     : ["download failure"]) {
     test(
-      `${mode} SDK ${failure} keeps the existing fallback without requesting a token`,
+      `${mode} SDK ${failure} keeps the existing fallback without creating an interview or requesting a token`,
       { timeout: 15_000 },
       async (t) => {
         if (!browser) return t.skip("playwright chromium unavailable");
@@ -578,10 +592,17 @@ for (const strict of [false, true]) {
             strict,
             beforeJoin: true,
             clock: failure === "timeout",
+            recording: true,
+            expectReplay: false,
             setup: sdk.setup,
           });
           await page.locator("#audio-check-join").click();
-          if (failure === "timeout") await page.clock.runFor(20_000);
+          if (failure === "timeout") {
+            await page.waitForFunction(
+              () => document.querySelector("#audio-check").hidden,
+            );
+            await page.clock.runFor(20_000);
+          }
           await page.waitForFunction(
             (strict) =>
               strict
@@ -593,7 +614,7 @@ for (const strict of [false, true]) {
                     .textContent.includes("Offline mode is ready."),
             strict,
           );
-          assert.deepEqual(sdk.requests, { sdk: 1, token: 0 });
+          assert.deepEqual(sdk.requests, { sdk: 1, posts: [] });
           assert.equal(
             await page.evaluate(() => Boolean(window.testRoom)),
             false,
@@ -624,13 +645,18 @@ for (const strict of [false, true]) {
 }
 
 test(
-  "ending Practice while the SDK is pending cannot mint a token when it loads",
+  "ending Practice while the SDK is pending prevents both startup POSTs",
   { timeout: 15_000 },
   async (t) => {
     if (!browser) return t.skip("playwright chromium unavailable");
     const sdk = pendingSdk();
     try {
-      const page = await joinedPage(t, { beforeJoin: true, setup: sdk.setup });
+      const page = await joinedPage(t, {
+        beforeJoin: true,
+        recording: true,
+        expectReplay: false,
+        setup: sdk.setup,
+      });
       await page.locator("#audio-check-join").click();
       await page.waitForFunction(
         () => document.querySelector("#audio-check").hidden,
@@ -643,7 +669,14 @@ test(
       await page.waitForFunction(
         () => typeof window.LivekitClient?.Room === "function",
       );
-      assert.deepEqual(sdk.requests, { sdk: 1, token: 0 });
+      await assert.rejects(
+        page.waitForRequest((request) => startupPostPath(request) !== null, {
+          timeout: 1_000,
+        }),
+        { name: "TimeoutError" },
+        "ending must prevent both startup POSTs after the SDK loads",
+      );
+      assert.deepEqual(sdk.requests, { sdk: 1, posts: [] });
       assert.equal(await page.evaluate(() => Boolean(window.testRoom)), false);
       assert.equal(
         await page.evaluate(() =>

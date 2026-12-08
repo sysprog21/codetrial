@@ -2158,13 +2158,11 @@ function loadLiveKitBrowserSdk() {
   return new Promise((resolve) => {
     const script = document.createElement("script");
     const finish = (ready) => {
-      clearTimeout(timer);
       script.onload = null;
       script.onerror = null;
       script.remove();
       resolve(ready);
     };
-    const timer = setTimeout(() => finish(false), LIVEKIT_SDK_LOAD_TIMEOUT_MS);
     script.onload = () =>
       finish(typeof window.LivekitClient?.Room === "function");
     script.onerror = () => finish(false);
@@ -2178,17 +2176,31 @@ async function connect(preflight, presenting, liveKitSdkReady) {
   state.interviewerReadiness = createInterviewerReadiness();
   let offlineStartup = null;
   let startupFailure = null;
+  // Practice can end during a startup await. Release the preflight tracks
+  // and stop any further steps when the candidate has already ended.
+  const ended = () => {
+    if (state.phase === "live") return false;
+    abandonStart(preflight);
+    return true;
+  };
   try {
-    // Before the token, because the token is what precedes an Egress call. The
-    // server refuses a recorded room without this row, so the ordering is
-    // enforced there rather than resting on this line staying above the next
-    // one.
-    // The gate the Start button enforces, restated where it is load bearing.
-    // The button is UI; this is the function that actually asks the server to
-    // write consent down, and it must not be reachable without one.
+    // The Start button checks consent too. This guards the write itself.
     if (!consentGiven())
       throw new Error("Agree to the recording notice before starting.");
+    if (ended()) return false;
+    // Give Start a full SDK wait even after a long device check. Only write
+    // consent once the SDK is ready to join.
+    let sdkTimer;
+    const sdkReady = await Promise.race([
+      liveKitSdkReady,
+      new Promise((resolve) => {
+        sdkTimer = setTimeout(resolve, LIVEKIT_SDK_LOAD_TIMEOUT_MS, false);
+      }),
+    ]).finally(() => clearTimeout(sdkTimer));
+    if (ended()) return false;
+    if (!sdkReady) throw new Error("LiveKit browser SDK is unavailable.");
     const previous = strict ? previousAssignment(tabStorage) : null;
+    // The server requires a consent row before it grants a recorded room.
     const interviewId = await recordConsent();
     state.interviewId = interviewId;
     // The token names the language the interview starts in. Only C waits for
@@ -2206,20 +2218,7 @@ async function connect(preflight, presenting, liveKitSdkReady) {
       ]);
       clearTimeout(timer);
     }
-    // The workspace is open from here until the room is joined, so the
-    // candidate may end during any await of this start. Carrying on would give
-    // that ended interview a room and an interviewer. The tracks are released
-    // here too: the report and leave paths stop `state.localUserStream`, which
-    // only a finished join assigns.
-    const ended = () => {
-      if (state.phase === "live") return false;
-      abandonStart(preflight);
-      return true;
-    };
     if (ended()) return false;
-    const sdkReady = await liveKitSdkReady;
-    if (ended()) return false;
-    if (!sdkReady) throw new Error("LiveKit browser SDK is unavailable.");
     languageChoiceCommitted = true;
     // `hideExamples` goes only when ticked, so Jim is not told the examples are
     // on a screen that does not show them. The preflight holding the box is

@@ -280,6 +280,9 @@ test("the actual connection preserves refusal reasons and gates the init deadlin
       recordConsent: async () =>
         outcome === "recording-failed" ? "interview-one" : null,
       AbortSignal,
+      setTimeout,
+      clearTimeout,
+      LIVEKIT_SDK_LOAD_TIMEOUT_MS: 20_000,
       TOKEN_REQUEST_TIMEOUT_MS: 30_000,
       fetch: async () => {
         if (outcome === "offline")
