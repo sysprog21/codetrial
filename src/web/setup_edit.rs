@@ -368,5 +368,5 @@ pub(super) async fn save_handler(
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/web/setup_edit.rs"]
+#[path = "../../tests/unit/web/setup/setup_edit.rs"]
 mod tests;

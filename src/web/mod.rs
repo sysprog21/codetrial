@@ -433,7 +433,7 @@ impl BackgroundTasks {
 ///
 /// Returns the timer so the caller owns its lifetime; what it does on each tick
 /// is [`sweep_sessions_once`], tested directly against a database in
-/// tests/unit/web/setup.rs.
+/// tests/unit/web/setup/setup.rs.
 ///
 /// Every unverified sign-in leaves a session row and a throwaway account row,
 /// and nothing else reclaims either. Sweeping once at startup bounded that to

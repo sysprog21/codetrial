@@ -1221,7 +1221,7 @@ async fn spawn_counting_quota_stub(
 // crate statically links libwebrtc. Helpers and imports stay here, and each
 // module opens with `use super::*`.
 
-#[path = "web/github_stub.rs"]
+#[path = "web/accounts/github_stub.rs"]
 mod github_stub;
 use github_stub::{
     MOCK_GITHUB_CLIENT_ID, MOCK_GITHUB_CLIENT_SECRET, MOCK_GITHUB_CODE, spawn_github_stub_with_id,
@@ -1257,7 +1257,7 @@ mod peer;
 #[path = "web/peer/auth.rs"]
 mod peer_auth;
 
-#[path = "web/accounts.rs"]
+#[path = "web/accounts/mod.rs"]
 mod accounts;
 
 #[path = "web/accounts/oauth_callback.rs"]

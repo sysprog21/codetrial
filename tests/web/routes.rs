@@ -453,7 +453,7 @@ fn router_routes_match_a_fixed_allowlist() {
 /// These handlers take an `Owner` extractor rather than checking inline. The
 /// compiler proves the extractor runs; this proves what it answers when nobody
 /// is signed in, for every owner-scoped route rather than the five that had
-/// coverage scattered through tests/web/accounts.rs.
+/// coverage scattered through tests/web/accounts/mod.rs.
 ///
 /// The second half keeps the first half honest. The table is hand-written, so
 /// a thirteenth owner-scoped route would otherwise join nothing: instead every
