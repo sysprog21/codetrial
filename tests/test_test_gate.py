@@ -1,6 +1,7 @@
 """Exercise CI lane selection without executing the expensive gate commands."""
 
 import importlib.util
+import json
 import os
 import re
 import shlex
@@ -600,6 +601,65 @@ printf 'python:%s\\n' "$*" >> "$CALLS"
                         else []
                     )
                     self.assertEqual(calls, expected_calls)
+
+    def shard(self, seconds, count, names=None):
+        """The names browser-shards.py puts in each of count slices."""
+        with tempfile.TemporaryDirectory() as directory:
+            names = names or sorted(seconds)
+            for name in names:
+                (Path(directory) / name).write_text("")
+            record = Path(directory) / "durations.json"
+            if seconds is not None:
+                record.write_text(json.dumps(seconds))
+            slices = []
+            for index in range(1, count + 1):
+                result = subprocess.run(
+                    [
+                        sys.executable,
+                        str(ROOT / "scripts/browser-shards.py"),
+                        f"{index}/{count}",
+                        str(record),
+                        *(str(Path(directory) / name) for name in names),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                slices.append([Path(line).name for line in result.stdout.split()])
+        return slices
+
+    def test_browser_shards_follow_recorded_time(self):
+        slices = self.shard({"a": 9, "b": 1, "c": 1}, 2)
+        self.assertEqual(sorted(slices), [["a"], ["b", "c"]])
+
+    def test_browser_shards_model_the_order_node_starts_files_in(self):
+        # Two files run at once, taken in name order. Evening out the totals
+        # gives a, c, d against b, e, whose slowest slice takes 3; a, b, c
+        # against d, e takes 2.
+        slices = self.shard({"a": 1, "b": 1, "c": 1, "d": 2, "e": 2}, 2)
+        self.assertEqual(sorted(slices), [["a", "b", "c"], ["d", "e"]])
+
+    def test_browser_shards_count_an_unrecorded_suite_as_one_second(self):
+        named = self.shard({"a": 9, "b": 1, "c": 1, "d": 1}, 2)
+        self.assertEqual(self.shard({"a": 9}, 2, names=list("abcd")), named)
+
+    def test_browser_shards_run_without_a_record(self):
+        slices = self.shard(None, 2, names=list("abcd"))
+        self.assertEqual(sorted(sum(slices, [])), list("abcd"))
+        self.assertTrue(all(slices))
+
+    def test_browser_shards_ignore_the_order_of_their_arguments(self):
+        seconds = {"a": 1, "b": 1, "c": 1, "d": 2, "e": 2}
+        self.assertEqual(
+            self.shard(seconds, 2), self.shard(seconds, 2, names=list("ecadb"))
+        )
+
+    def test_browser_shards_leave_no_slice_empty(self):
+        # Putting two files in one slice would cost no time, since two run at
+        # once, but an empty slice fails the lane.
+        slices = self.shard({"a": 5, "b": 5, "c": 5}, 3)
+        self.assertEqual(sorted(slices), [["a"], ["b"], ["c"]])
 
     def test_browser_shards_partition_the_static_suites(self):
         with tempfile.TemporaryDirectory() as directory:
