@@ -3,6 +3,7 @@
 //! last one.
 
 // This module reads the hub's imports and types through `use super::*`.
+use super::evidence::{HeldBack, HintOutcome};
 use super::framework::HintAttemptMark;
 #[cfg_attr(
     not(test),
@@ -62,40 +63,6 @@ impl RuntimeState {
                 .is_some_and(|reply| self.transcript[reply..].iter().any(interviewer))
         {
             self.hint_attempt.mark = Some(HintAttemptMark { cut: true, ..mark });
-        }
-    }
-}
-
-/// Why a requested rung was not given.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum HeldBack {
-    Held,
-    KeyStep,
-}
-
-impl HeldBack {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::Held => "held",
-            Self::KeyStep => "key_step",
-        }
-    }
-}
-
-/// What one `log_hint` call did, as the evidence ledger records it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum HintOutcome {
-    Given,
-    Withheld(HeldBack),
-    /// No reason: the debrief already shows every rung given.
-    LadderUsed,
-}
-
-impl HintOutcome {
-    pub(crate) fn reason(self) -> Option<&'static str> {
-        match self {
-            Self::Withheld(held) => Some(held.as_str()),
-            Self::Given | Self::LadderUsed => None,
         }
     }
 }
