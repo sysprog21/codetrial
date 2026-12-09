@@ -673,6 +673,12 @@ printf 'python:%s\\n' "$*" >> "$CALLS"
             names = ["a.test.mjs", "b.test.mjs"]
             for name in names:
                 (Path(directory) / name).write_text(suite)
+            # A suite its hook cuts short has no time worth recording.
+            (Path(directory) / "c.test.mjs").write_text(
+                'import test, { before } from "node:test";'
+                'before(() => { throw new Error("no browser"); });'
+                'test("never runs", () => {});'
+            )
             reporter = ROOT / "scripts/browser-timing-reporter.mjs"
             result = subprocess.run(
                 [
@@ -680,14 +686,14 @@ printf 'python:%s\\n' "$*" >> "$CALLS"
                     "--test",
                     f"--test-reporter={reporter}",
                     "--test-reporter-destination=stdout",
-                    *(str(Path(directory) / name) for name in names),
+                    *(str(Path(directory) / name) for name in [*names, "c.test.mjs"]),
                 ],
                 capture_output=True,
                 text=True,
                 timeout=60,
                 check=False,
             )
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.returncode, 1, result.stderr)
         lines = [line.split() for line in result.stdout.splitlines()]
         self.assertEqual(sorted(line[2] for line in lines), names)
         for marker, seconds, _ in lines:
