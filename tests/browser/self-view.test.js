@@ -185,14 +185,17 @@ test("stopping the camera takes the self view down first", () => {
     "await abandonStart(preflight, { preserveMicrophone, flushed: error?.startup?.flushed, });",
     "the offline fallback after a failed connect must leave through abandonStart",
   );
+  const ended = /const ended = \(\) => \{([\s\S]*?)\n  \};/.exec(connect);
+  assert.ok(ended, "connect must check for a cancelled or ended start");
+  assertIncludesCompact(
+    ended[1],
+    "abandonStart(preflight); return true;",
+    "a cancelled or ended start must leave through abandonStart",
+  );
   assertIncludesCompact(
     connect,
-    `const ended = () => {
-      if (state.phase === "live" && !leaveSignal?.aborted) return false;
-      abandonStart(preflight);
-      return true;
-    };`,
-    "a cancelled or ended start must leave through abandonStart",
+    "if (ended()) return false; if (!sdkReady)",
+    "an ended start must stop before handling SDK failure",
   );
   assertIncludesCompact(
     connect,
