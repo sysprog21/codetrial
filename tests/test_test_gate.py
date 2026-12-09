@@ -706,16 +706,58 @@ printf 'python:%s\\n' "$*" >> "$CALLS"
                 ("no-such-suite.test.js", "5.0"),
             )
         )
-        result = subprocess.run(
-            [sys.executable, str(ROOT / "scripts/browser-durations.py")],
-            input=log + f"{prefix}a test that mentions browser-time 3\n",
-            capture_output=True,
-            text=True,
-            check=False,
+        result = self.rebuild_durations(
+            log + f"{prefix}a test that mentions browser-time 3\n",
+            suites=("lobby.test.js", "account.test.js"),
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         # A quick suite is left out, as is one that has since been removed.
         self.assertEqual(json.loads(result.stdout), {"lobby.test.js": 12.0})
+
+    def rebuild_durations(self, log, suites, record=None):
+        """Run the script in a tree holding only these suites and this record."""
+        with tempfile.TemporaryDirectory() as directory:
+            tree = Path(directory)
+            (tree / "scripts").mkdir()
+            (tree / "tests/browser").mkdir(parents=True)
+            script = tree / "scripts/browser-durations.py"
+            shutil.copy(ROOT / "scripts/browser-durations.py", script)
+            for name in suites:
+                (tree / "tests/browser" / name).touch()
+            if record is not None:
+                path = tree / "tests/browser/durations.json"
+                path.write_text(json.dumps(record))
+            return subprocess.run(
+                [sys.executable, str(script)],
+                input=log,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+    def test_browser_durations_keep_what_a_partial_log_leaves_out(self):
+        result = self.rebuild_durations(
+            "browser-time 20.0 lobby.test.js\nbrowser-time 1.0 history.test.js\n",
+            suites=("lobby.test.js", "history.test.js", "account.test.js"),
+            record={
+                "account.test.js": 30.0,
+                "history.test.js": 40.0,
+                "lobby.test.js": 10.0,
+                "removed.test.js": 50.0,
+            },
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # Reported as quick goes, unreported stays, and a deleted suite goes.
+        self.assertEqual(
+            json.loads(result.stdout),
+            {"account.test.js": 30.0, "lobby.test.js": 20.0},
+        )
+        self.assertIn("no time for account.test.js, keeping 30.0", result.stderr)
+
+    def test_browser_durations_name_existing_suites(self):
+        record = json.loads((ROOT / "tests/browser/durations.json").read_text())
+        suites = ROOT / "tests/browser"
+        self.assertEqual([n for n in record if not (suites / n).is_file()], [])
 
     def test_browser_durations_refuse_a_log_without_timings(self):
         result = subprocess.run(

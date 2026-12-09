@@ -3,11 +3,13 @@
 """Rebuild tests/browser/durations.json from CI logs on standard input.
 
     for run in RUN...; do gh run view "$run" --log; done |
-        python3 scripts/browser-durations.py > durations.new
+        python3 scripts/browser-durations.py > durations.new &&
     mv durations.new tests/browser/durations.json
 
 Each suite gets the median of the times the logs report for it. Suites quicker
-than FLOOR seconds are left out, so the record changes less often.
+than FLOOR seconds are left out, so the record changes less often. A recorded
+suite the logs say nothing about keeps its time, since a cancelled job or a
+skipped run does not make it quick.
 """
 
 from __future__ import annotations
@@ -34,7 +36,13 @@ def main() -> int:
         return 1
     medians = {name: statistics.median(seen) for name, seen in sorted(times.items())}
     slow = {name: round(s, 1) for name, s in medians.items() if s >= FLOOR}
-    print(json.dumps(slow, indent=2))
+    record = SUITES / "durations.json"
+    old = json.loads(record.read_text()) if record.exists() else {}
+    for name, seconds in old.items():
+        if name not in medians and (SUITES / name).is_file():
+            print(f"no time for {name}, keeping {seconds}", file=sys.stderr)
+            slow[name] = seconds
+    print(json.dumps(dict(sorted(slow.items())), indent=2))
     return 0
 
 
