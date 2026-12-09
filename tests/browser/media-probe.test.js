@@ -8,6 +8,23 @@ import {
   summarizeJimAudio,
 } from "../../scripts/media-probe.cjs";
 
+test("the media probe names the SDK when its readiness wait fails", async () => {
+  const timeout = new Error("waiting for Room timed out");
+  const page = {
+    async waitForFunction(_predicate, _arg, options) {
+      assert.equal(options?.timeout, 20_000);
+      throw timeout;
+    },
+    async evaluate() {
+      assert.fail("the probe must not install before the SDK is ready");
+    },
+  };
+  await assert.rejects(installMediaProbeOnPage(page), {
+    message: "LiveKit browser SDK did not load: waiting for Room timed out",
+    cause: timeout,
+  });
+});
+
 function fixture({
   counts = [0, 10, 20],
   rms = 0.1,

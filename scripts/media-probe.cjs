@@ -465,9 +465,17 @@ function mediaProbeSource() {
 }
 
 async function installMediaProbeOnPage(page) {
-  await page.waitForFunction(
-    () => typeof window.LivekitClient?.Room === "function",
-  );
+  await page
+    .waitForFunction(
+      () => typeof window.LivekitClient?.Room === "function",
+      null,
+      { timeout: 20_000 },
+    )
+    .catch((error) => {
+      throw new Error(`LiveKit browser SDK did not load: ${error.message}`, {
+        cause: error,
+      });
+    });
   await page.evaluate(mediaProbeSource());
 }
 
