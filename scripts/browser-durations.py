@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 
-"""Rebuild tests/browser/durations.json from CI logs on standard input.
+r"""Rebuild tests/browser/durations.json from CI logs on standard input.
 
-    (for run in RUN...; do gh run view "$run" --log > "$run.log" || exit 1; done) &&
-        cat *.log | python3 scripts/browser-durations.py > durations.new &&
+    logs=$(mktemp -d) &&
+    runs=$(gh run list --workflow check.yml --branch main --status success \
+            --limit 5 --json databaseId -q '.[].databaseId') &&
+    (for run in $runs; do gh run view "$run" --log > "$logs/$run.log" || exit 1; done) &&
+        cat "$logs"/*.log | python3 scripts/browser-durations.py > durations.new &&
     mv durations.new tests/browser/durations.json
 
-Run it in an empty directory. Each log goes to a file first, so a run whose log
-cannot be fetched stops the refresh instead of leaving a median over fewer runs.
+Run it from the repository root, on runs from after the timing reporter landed.
+Each log goes to a file first, so a run whose log cannot be fetched stops the
+refresh instead of leaving a median over fewer runs.
 
 Each suite gets the median of the times the logs report for it. Suites quicker
 than FLOOR seconds are left out, so the record changes less often. A recorded
