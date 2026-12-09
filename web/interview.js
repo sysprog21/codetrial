@@ -1989,7 +1989,10 @@ function runAudioCheck() {
       setupExit?.abort();
       stopPreflight({ userStream: pool.stream });
       stopAvatar();
-      await localRecording.stop({ discard: true });
+      const recordingStopped = localRecording.stop({ discard: true });
+      // Dispose before navigation so a late grant cannot start recording.
+      localRecording.dispose();
+      await recordingStopped;
       window.location.assign("/");
     };
 

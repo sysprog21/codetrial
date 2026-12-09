@@ -1190,6 +1190,7 @@ for (const outcome of [
   "denial uses plain join",
   "lost mic stays in setup",
   "publish failure keeps local recording available",
+  "strict leaves while the tab picker is pending",
   "strict token failure discards setup recording",
   "strict publish failure discards setup recording",
   "strict dock recording stops on disconnect",
@@ -1207,6 +1208,8 @@ for (const outcome of [
   test(`preflight recording ${outcome}`, async (t) => {
     if (!browser) return t.skip("playwright chromium unavailable");
     const strict = outcome.startsWith("strict ");
+    const leavesPendingPicker =
+      outcome === "strict leaves while the tab picker is pending";
     const publishFailure = outcome.includes("publish failure");
     const page = await browser.newPage();
     t.after(() => page.close());
@@ -1251,6 +1254,16 @@ for (const outcome of [
           window.downloadClicks++;
       });
       window.microphones = [];
+      if (outcome === "strict leaves while the tab picker is pending") {
+        const resume = AudioContext.prototype.resume;
+        AudioContext.prototype.resume = async function () {
+          if (window.recordingCapture) {
+            window.recordingOrder.push("resume");
+            await new Promise((resolve) => (window.allowAudioResume = resolve));
+          }
+          return resume.call(this);
+        };
+      }
       if (
         outcome === "readiness loss restarts with the replacement microphone" ||
         joinedRoom ||
@@ -1826,6 +1839,47 @@ for (const outcome of [
         .count(),
       1,
     );
+    if (leavesPendingPicker) {
+      // Keep the document around so it can receive a grant after Back.
+      await page.route(`${base}/`, (route) => route.fulfill({ status: 204 }));
+      await Promise.all([
+        page.waitForRequest(
+          (request) =>
+            request.isNavigationRequest() && request.url() === `${base}/`,
+          { timeout: 5_000 },
+        ),
+        page.locator("#audio-check-leave").click(),
+      ]);
+      assert.equal(
+        await page.evaluate(() => window.preflightMic.readyState),
+        "ended",
+      );
+      try {
+        await page.evaluate(() => window.allowCapture());
+        await page.waitForFunction(
+          () =>
+            window.recordingCapture &&
+            (window.allowAudioResume ||
+              window.recordingCapture
+                .getTracks()
+                .every((track) => track.readyState === "ended")),
+        );
+        assert.deepEqual(
+          await page.evaluate(() => ({
+            tracks: window.recordingCapture
+              .getTracks()
+              .map((track) => track.readyState),
+            order: window.recordingOrder,
+            downloads: window.downloadClicks,
+          })),
+          { tracks: ["ended", "ended"], order: ["capture"], downloads: 0 },
+        );
+        assert.equal(tokenRequests, 0);
+      } finally {
+        await page.evaluate(() => window.allowAudioResume?.());
+      }
+      return;
+    }
     await page.evaluate((outcome) => {
       if (outcome === "lost mic stays in setup") {
         window.loseMicrophone = true;
