@@ -5,7 +5,7 @@ use std::path::Path;
 /// Bumped whenever a migration is added below. SQLite carries it in the file
 /// header, so an existing database announces which migrations it has already
 /// run instead of quietly keeping an old shape behind `IF NOT EXISTS`.
-pub const ACCOUNT_SCHEMA_VERSION: i64 = 16;
+pub const ACCOUNT_SCHEMA_VERSION: i64 = 17;
 
 /// Migrations in order, each one taking the database from index `n` to `n + 1`.
 /// Append, never edit: an entry that has already run somewhere will not run
@@ -31,6 +31,7 @@ const ACCOUNT_MIGRATIONS: &[&str] = &[
     ),
     INDEX_PEER_SESSIONS_BY_CREATOR,
     ADD_DRIVE_DELIVERY_COLUMNS,
+    ADD_DRIVE_PERMISSION_EXPIRES_AT,
 ];
 
 pub fn initialize_account_database(path: &Path) -> rusqlite::Result<()> {
@@ -384,6 +385,14 @@ const ADD_DRIVE_DELIVERY_COLUMNS: &str = "
             CHECK (drive_upload_pending = 0
                 OR (drive_upload_pending = 1 AND drive_file_id IS NOT NULL));
         ALTER TABLE recordings ADD COLUMN drive_create_sent_at INTEGER;
+";
+
+/// The deadline Google Drive holds on the grant `drive_permission_id` names,
+/// written when the share succeeds and copied into `expires_at` when
+/// `finish_delivery` marks the recording `ready`, so `expires_at` stays the
+/// retention deadline only.
+const ADD_DRIVE_PERMISSION_EXPIRES_AT: &str = "
+        ALTER TABLE recordings ADD COLUMN drive_permission_expires_at INTEGER;
 ";
 
 /// Every webhook LiveKit has delivered, by its own event id.

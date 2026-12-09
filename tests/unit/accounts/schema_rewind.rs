@@ -19,12 +19,17 @@ use std::path::Path;
 /// `DROP COLUMN` needs SQLite 3.35, which the bundled build has and which
 /// production never needs. That asymmetry is the price of the fixture and
 /// is worth naming.
-pub(super) fn rewind_to(path: &Path, version: i64) {
+pub(in super::super) fn rewind_to(path: &Path, version: i64) {
     let connection = rusqlite::Connection::open(path).unwrap();
 
     // Newest first: `recordings` has foreign keys into `interviews`, so
     // dropping them the other way round would leave a table pointing at one
     // that is gone.
+    if version < 17 {
+        connection
+            .execute_batch("ALTER TABLE recordings DROP COLUMN drive_permission_expires_at;")
+            .unwrap();
+    }
     if version < 16 {
         connection
             .execute_batch(

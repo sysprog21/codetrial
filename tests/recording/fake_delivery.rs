@@ -46,10 +46,11 @@ impl DeliveryProvider for FakeDelivery {
         &'a self,
         _drive_file_id: &'a str,
         _recipient_email: &'a str,
-        _expires_at: i64,
+        expires_at: i64,
     ) -> BoxFuture<'a, Result<String, String>> {
         Box::pin(async move {
             self.calls.lock().unwrap().push("share".to_string());
+            self.shared_expires_at.lock().unwrap().push(expires_at);
             if let Some(path) = self.preempt_share.lock().unwrap().as_ref() {
                 rusqlite::Connection::open(path)
                     .unwrap()
@@ -63,6 +64,24 @@ impl DeliveryProvider for FakeDelivery {
                 return Err("the permission was refused".to_string());
             }
             Ok("permission-1".to_string())
+        })
+    }
+
+    fn extend_permission<'a>(
+        &'a self,
+        drive_file_id: &'a str,
+        permission_id: &'a str,
+        expires_at: i64,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            self.calls.lock().unwrap().push(format!(
+                "extend_permission on={drive_file_id} permission={permission_id}"
+            ));
+            if *self.refuse_share.lock().unwrap() {
+                return Err("the permission extension was refused".to_string());
+            }
+            self.shared_expires_at.lock().unwrap().push(expires_at);
+            Ok(())
         })
     }
 
@@ -143,4 +162,29 @@ impl DeliveryProvider for FakeDelivery {
         self.calls.lock().unwrap().push(format!("find_file {id}"));
         Box::pin(async move { self.drive_holds.lock().unwrap().clone().transpose() })
     }
+}
+
+pub(crate) async fn deliver(
+    accounts: &Arc<Accounts>,
+    recorder: &Recorder,
+    delivery: &dyn DeliveryProvider,
+    recording: &Recording,
+) -> Result<RecordingState, Failure> {
+    let now = recorder.clock.now();
+    codetrial::recording::enqueue_delivery(accounts, &recording.id, now).unwrap();
+    let (_, claim) = codetrial::recording::claim_delivery(accounts, now)
+        .unwrap()
+        .unwrap();
+    let outcome = deliver_recording(
+        accounts,
+        recorder,
+        delivery,
+        recording,
+        "one@example.test",
+        codetrial::recording::RETENTION_SECONDS,
+        &claim,
+    )
+    .await;
+    codetrial::recording::finish_delivery_work(accounts, &recording.id, &claim).unwrap();
+    outcome
 }
