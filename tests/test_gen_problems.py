@@ -664,6 +664,7 @@ class VariantValidationTests(unittest.TestCase):
             "starterCode": {
                 "python": "class LRUCache:\n    def get(self, key): pass\n",
                 "c": "LRUCache* lRUCacheCreate(int capacity) {}\nint lRUCacheGet(LRUCache* obj, int key) {}\n",
+                "cpp": "class LRUCache {\npublic:\n    int get(int key) {}\n};\n",
             },
             # Published as calls; the judge case holds the same arguments.
             "examples": [{"input": "LRUCache(2), get(1)", "output": "[null,-1]"}],
@@ -726,6 +727,30 @@ class VariantValidationTests(unittest.TestCase):
             )
         with self.assertRaisesRegex(RuntimeError, "not a new name"):
             GEN.validated_variant(problem, judge, {**variant, "className": "LruCache"})
+        # `get` returns an int, so cases that expect only null from it must not
+        # publish it as void, even behind a class that declares a void get.
+        self.assertEqual(posed["judge"]["methodReturnTypes"], {"get": "value"})
+        only_null = {
+            **judge,
+            "cases": [{**c, "expected": [None, None]} for c in judge["cases"]],
+        }
+        for ahead in (
+            "",
+            "class CacheView {\npublic:\n    void get(int& out) {}\n};\n",
+        ):
+            cpp = ahead + problem["starterCode"]["cpp"]
+            starters = {
+                **problem,
+                "starterCode": {**problem["starterCode"], "cpp": cpp},
+            }
+            with (
+                self.subTest(cpp=cpp),
+                self.assertRaisesRegex(
+                    RuntimeError,
+                    "lru-cache: the cases make get void, but the cpp starter",
+                ),
+            ):
+                GEN.validated_variant(starters, only_null, variant)
 
     def test_the_title_counts_however_it_is_spaced_but_not_as_a_near_miss(self):
         self.assertTrue(GEN.names_source("LRU Cache", "Implement LRUCache now."))
@@ -1344,6 +1369,76 @@ class RuleStepTests(unittest.TestCase):
         broken = {**shipped, "starterCode": {**shipped["starterCode"], "c": "int f();"}}
         with self.assertRaisesRegex(RuntimeError, "c starter does not define"):
             GEN.check_entry_named("coin-change", self.variant["brief"], broken, graded)
+
+    def test_check_method_return_types_reads_the_declaration_in_the_cpp_starter(self):
+        def check(cpp, kind):
+            starter = {"cpp": cpp} if cpp else {"python": "class BidLedger:\n"}
+            types = {"top": kind}
+            graded = {
+                "kind": "class",
+                "className": "BidLedger",
+                "methodReturnTypes": types,
+            }
+            GEN.check_method_return_types("min-stack", {"starterCode": starter}, graded)
+
+        ledger = "class BidLedger {{\n{}\n}};\n".format
+        int_top = ledger("    int top() { return 0; }")
+        check(int_top + "/**\n * int param_2 = obj->top();\n */\n", "value")
+        check(ledger("    int/**/top() { return 0; }"), "value")
+        check(ledger("    [[nodiscard]] int top() { return 0; }"), "value")
+        check(ledger("    void top() {}"), "void")
+        check(None, "value")
+        check(
+            ledger("    auto top() const -> int {\n        return 0;\n    }"), "value"
+        )
+        check(ledger("    auto top() const -> int override {}"), "value")
+        # A brace in a line comment or a literal is not one.
+        check(
+            ledger("    // }\n    char open() { return '{'; }\n    int top();"), "value"
+        )
+        one_line = ledger("    void top() {} int top(int x) { return x; }")
+        for cpp, kind, error in (
+            (int_top, "void", "make top void, but the cpp starter returns int"),
+            (ledger("    void top() {}"), "value", "make top value, but .* void"),
+            # A declaration inside a block comment is not one.
+            (ledger("/*\n    int top();\n*/"), "value", "does not declare top"),
+            # A pointer to void is a value.
+            (ledger("    void* top() {}"), "void", r"returns void\*"),
+            (
+                "class StackView {\n    int top();\n};\n",
+                "value",
+                "not define BidLedger",
+            ),
+            # Only the class's own members count: not another class declared
+            # first, and not a nested type.
+            (
+                "class StackView {\n    void top(int& out) {}\n};\n" + int_top,
+                "void",
+                "int",
+            ),
+            (
+                ledger(
+                    "    struct Node {\n        void top(int& out) {}\n    };\n"
+                    "    int top() { return 0; }"
+                ),
+                "void",
+                "returns int",
+            ),
+            (
+                ledger("    void top(int& out) { out = top(); }\n    int top();"),
+                "void",
+                "overloads top as both void and int",
+            ),
+            # Two declarations on one line are both read.
+            (one_line, "void", "overloads top as both void and int"),
+            # A trailing return type states the kind; auto alone states none.
+            (ledger("    auto top() -> void {}"), "value", "returns void"),
+            (ledger("    auto top() -> void override;"), "value", "returns void"),
+            (ledger("    virtual auto top() -> void = 0;"), "value", "returns void"),
+            (ledger("    auto top() { return 0; }"), "value", "without a trailing"),
+        ):
+            with self.subTest(cpp=cpp), self.assertRaisesRegex(RuntimeError, error):
+                check(cpp, kind)
 
     def test_published_cases_finds_the_published_case_and_what_prose_may_not_quote(
         self,

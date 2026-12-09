@@ -498,6 +498,11 @@ class TaskPackageTests(unittest.TestCase):
         self.assertEqual(
             actual["starterCode"], {"python": expected["starterCode"]["python"]}
         )
+        # A class task with no cpp starter keeps the kinds its cases imply.
+        source["problems"] = [{**row["problem"], "starterCode": actual["starterCode"]}]
+        self.assertEqual(
+            preview(source, "min-stack")["starterCode"], actual["starterCode"]
+        )
 
     def test_encryption_roundtrip_uses_fresh_nonces_and_salts(self):
         source = package()
