@@ -44,6 +44,13 @@
         1
       ],
       "expected": "I"
+    },
+    {
+      "label": "fours in three places",
+      "input": [
+        444
+      ],
+      "expected": "CDXLIV"
     }
   ],
   "paramNames": [
