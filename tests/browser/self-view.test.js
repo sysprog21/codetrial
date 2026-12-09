@@ -189,6 +189,11 @@ test("stopping the camera takes the self view down first", () => {
   assert.ok(ended, "connect must check for a cancelled or ended start");
   assertIncludesCompact(
     ended[1],
+    'if (state.phase === "live" && !sdkWaitSignal?.aborted) return false;',
+    "an active start must continue until its phase changes or it is cancelled",
+  );
+  assertIncludesCompact(
+    ended[1],
     "abandonStart(preflight); return true;",
     "a cancelled or ended start must leave through abandonStart",
   );
