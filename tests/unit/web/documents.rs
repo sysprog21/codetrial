@@ -261,6 +261,19 @@ async fn the_cli_is_asked_only_while_no_interview_runs() {
         cli_reply(&claude, Some(&turns(0)), &reading, &slot, UNASKED).await,
         None
     );
+    if claude.recipients() == "google" {
+        assert_ne!(
+            std::env::consts::OS,
+            "linux",
+            "Linux keeps a CLI runner for document review"
+        );
+        // Where no CLI runner may read documents, none is asked.
+        assert_eq!(
+            cli_reply(&claude, Some(&turns(9)), &reading, &slot, UNASKED).await,
+            None
+        );
+        return;
+    }
     // An interview that starts while the request waits for the worker.
     assert_eq!(
         cli_reply(&claude, Some(&turns(1)), &reading, &slot, UNASKED).await,
