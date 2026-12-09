@@ -2118,6 +2118,13 @@ for (const saved of [false, true]) {
         ),
         "report-history-receipt",
       );
+      if (!saved) {
+        await page.route(`${base}/`, (route) =>
+          route.fulfill({ contentType: "text/html", body: "<p>Lobby</p>" }),
+        );
+        await page.locator("#done").click();
+        await page.waitForURL(`${base}/`);
+      }
     },
   );
 }

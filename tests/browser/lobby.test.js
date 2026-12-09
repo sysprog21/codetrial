@@ -15152,6 +15152,54 @@ lobbyTest(
   },
 );
 
+for (const fragment of ["attempt-history-title", "attempt=saved-0"]) {
+  lobbyTest(
+    `Back restores scroll on a fresh load of #${fragment}`,
+    async (page) => {
+      await seedHistory(
+        page,
+        "account",
+        pagedEntries("saved", 1, () => ({})),
+      );
+      const target = `${base}/index.html#${fragment}`;
+      await page.goto(target);
+      await page.locator("#attempt-history > li").waitFor();
+      await page.evaluate(() => scrollTo(0, 0));
+      await page.goto(`${base}/interview`);
+
+      const history = Promise.withResolvers();
+      holdReports = history.promise;
+      try {
+        await page.goBack({ waitUntil: "domcontentloaded" });
+        await page.waitForURL(target);
+        assert.equal(
+          await page.evaluate(
+            () => performance.getEntriesByType("navigation")[0].type,
+          ),
+          "back_forward",
+        );
+        assert.equal(
+          await page.locator("#past-attempts-link").isHidden(),
+          true,
+        );
+        history.resolve();
+        await page.locator("#attempt-history > li").waitFor();
+        assert.equal(await page.evaluate(() => scrollY), 0);
+        assert.equal(
+          await isFocused(page.locator("#attempt-history-title")),
+          false,
+        );
+        assert.equal(
+          await isFocused(page.getByRole("button", { name: "Open report" })),
+          false,
+        );
+      } finally {
+        history.resolve();
+      }
+    },
+  );
+}
+
 for (const state of ["history", "empty", "failed"]) {
   lobbyTest(
     `a missing saved attempt with ${state} leaves the proper destination`,

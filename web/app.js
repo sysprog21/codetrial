@@ -1076,7 +1076,10 @@ let progressNormalized = [];
 let uncheckedHistoryProblemIds = null;
 let progressSuffix = "saved";
 let progressLogin = null;
-let initialHistoryHash = window.location.hash ?? "";
+let initialHistoryHash =
+  performance.getEntriesByType("navigation")[0]?.type === "back_forward"
+    ? ""
+    : (window.location.hash ?? "");
 /// From learning that the history belongs to another login until its rows land.
 /// The old list stays visible meanwhile; lock pagination, selection, and
 /// "Download selected" until the new account's list is drawn, which clears
