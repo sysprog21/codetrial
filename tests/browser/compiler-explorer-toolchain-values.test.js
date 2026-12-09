@@ -8,7 +8,7 @@ import {
   ORIGINAL_TREE_NODE_ERROR,
   parseCompilerResults,
 } from "../../web/compiler-explorer.js";
-import { candidateSource } from "./source.js";
+import { candidateSource, runCompiled } from "./source.js";
 import { judges } from "./compiler-explorer-fixture.js";
 import {
   run,
@@ -230,6 +230,87 @@ struct TreeNode* nearestSharedApprover(struct TreeNode* root, struct TreeNode* p
       async () => check(await runJudge("c", id, solution), judges[id].cases),
     );
   }
+
+  // #1007: the harness called dup, so an answer's dup replaced libc's or,
+  // as a variable, did not compile.
+  for (const [what, globals] of [
+    ["defines its own dup", "int dup(int fd) { return -1; }"],
+    ["has a global variable named dup", "int dup;"],
+  ]) {
+    it(
+      `C harness keeps a returned value when the answer ${what}`,
+      { skip: noCc },
+      async () =>
+        exponents(
+          await runJudge(
+            "c",
+            "powx-n",
+            `#include <wchar.h>
+${globals}
+double growthOverPeriods(double x, int n) {
+    wprintf(L"{debug n=%d}\\n", n);
+    return (double)n;
+}`,
+          ),
+          judges["powx-n"].cases,
+        ),
+    );
+  }
+
+  // An atexit handler prints after the harness closed descriptor 1, so its
+  // output is dropped; on a copy of the descriptor it followed the JSON.
+  it(
+    "C harness keeps a returned value when the answer prints at exit",
+    { skip: noCc },
+    async () =>
+      exponents(
+        await runJudge(
+          "c",
+          "powx-n",
+          `#include <stdio.h>
+#include <stdlib.h>
+static void late(void) { printf("{debug at exit}\\n"); }
+double growthOverPeriods(double x, int n) {
+    static int registered;
+    if (!registered++) atexit(late);
+    return (double)n;
+}`,
+        ),
+        judges["powx-n"].cases,
+      ),
+  );
+
+  // A failed reopen keeps the results: a failing exit status would make the
+  // page discard them.
+  for (const [language, skip, solution] of [
+    [
+      "c",
+      noCc,
+      "double growthOverPeriods(double x, int n) { return (double)n; }",
+    ],
+    [
+      "cpp",
+      noGpp,
+      "class Solution { public: double growthOverPeriods(double x, int n) { return (double)n; } };",
+    ],
+  ])
+    it(
+      `${language === "c" ? "C" : "C++"} harness keeps the results when stdout cannot be reopened`,
+      { skip },
+      async () =>
+        exponents(
+          await runCompiled(language, judges["powx-n"], solution, {
+            transformHarness: (source) => {
+              assert.ok(source.includes('freopen("/dev/null"'), source);
+              return source.replace(
+                'freopen("/dev/null"',
+                'freopen("/nonexistent/null"',
+              );
+            },
+          }),
+          judges["powx-n"].cases,
+        ),
+    );
 
   // #981: wide output leaves C's stdout wide-oriented, where the bytes cout
   // writes afterwards are dropped. Unsynced streams buffer apart from stdout,

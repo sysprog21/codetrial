@@ -420,7 +420,6 @@ function cHarness(spec, candidateCode) {
 /* POSIX, hidden by -std=c17. Declared alone: _POSIX_C_SOURCE would also
    declare strdup and getline, which an answer may define itself. */
 FILE* open_memstream(char** buffer, size_t* size);
-int dup(int fd);
 FILE* fdopen(int fd, const char* mode);
 struct ListNode { int val; struct ListNode* next; };
 struct TreeNode { int val; struct TreeNode* left; struct TreeNode* right; };
@@ -471,12 +470,17 @@ ${spec.cases.map((testCase, index) => cCase(spec, testCase, index)).join("\n")}
   fputs("]}", harnessOut);
   if (fclose(harnessOut)) exit(EXIT_FAILURE);
   /* An answer that called wprintf left stdout wide-oriented, where byte
-     output is dropped, so the JSON goes through a new stream on a copy of
-     the stdout descriptor. */
+     output is dropped, so the JSON goes through a new stream on the stdout
+     descriptor. Closing it closes descriptor 1, and reopening stdout on
+     /dev/null takes the descriptor back: what an atexit handler prints is
+     dropped rather than trailing the JSON, and a file the answer opens gets
+     its own descriptor. A failed reopen is not an error: the results are
+     already out, and a failing exit status would discard them. */
   fflush(stdout);
-  FILE* harnessStdout = fdopen(dup(1), "w");
+  FILE* harnessStdout = fdopen(1, "w");
   if (!harnessStdout) exit(EXIT_FAILURE);
   if (fwrite(harnessResults, 1, harnessResultsSize, harnessStdout) != harnessResultsSize || fclose(harnessStdout)) exit(EXIT_FAILURE);
+  if (!freopen("/dev/null", "w", stdout)) {}
   free(harnessResults);
   return 0;
 }`;
@@ -685,8 +689,12 @@ string jsonFragments(const vector<string>& values) { string out = "["; for (size
 // An answer that printed wide text left stdout wide-oriented, where the bytes
 // cout writes are dropped, so the JSON goes through a new stream on the stdout
 // descriptor, after whatever the answer's streams still hold. No dup: an answer's
-// global named dup takes that C symbol. Closing it is the run's last output.
-int writeHarnessResults(const vector<string>& results) { cout.flush(); wcout.flush(); fflush(stdout); string json = "{\\"results\\":" + jsonFragments(results) + "}"; FILE* out = fdopen(1, "w"); if (!out) return 1; bool written = fwrite(json.data(), 1, json.size(), out) == json.size(); return fclose(out) || !written ? 1 : 0; }
+// global named dup takes that C symbol. Closing it closes descriptor 1, and
+// reopening stdout on /dev/null takes the descriptor back: what an atexit
+// handler or a static destructor prints is dropped rather than trailing the
+// JSON, and a file the answer opens gets its own descriptor. A failed reopen is
+// not an error: the results are already out.
+int writeHarnessResults(const vector<string>& results) { cout.flush(); wcout.flush(); fflush(stdout); string json = "{\\"results\\":" + jsonFragments(results) + "}"; FILE* out = fdopen(1, "w"); if (!out) return 1; bool written = fwrite(json.data(), 1, json.size(), out) == json.size(); bool closed = fclose(out) == 0; if (!freopen("/dev/null", "w", stdout)) {} return closed && written ? 0 : 1; }
 }`;
 }
 
