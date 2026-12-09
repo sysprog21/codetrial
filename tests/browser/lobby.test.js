@@ -15154,6 +15154,36 @@ lobbyTest(
 
 for (const fragment of ["attempt-history-title", "attempt=saved-0"]) {
   lobbyTest(
+    `delayed history keeps the active lobby control on #${fragment}`,
+    async (page) => {
+      await seedHistory(
+        page,
+        "account",
+        pagedEntries("saved", 1, () => ({})),
+      );
+      const release = holdHistory();
+      try {
+        await page.goto(`${base}/index.html#${fragment}`);
+        const link = page.getByRole("link", { name: "Past attempts" });
+        assert.equal(await link.isHidden(), true);
+        const selection = page.getByRole("combobox", { name: "Selection" });
+        await selection.focus();
+        assert.equal(await isFocused(selection), true);
+        const scroll = await page.evaluate(() => scrollY);
+
+        release();
+        await page.getByRole("button", { name: "Open report" }).waitFor();
+        assert.equal(await isFocused(selection), true);
+        assert.equal(await page.evaluate(() => scrollY), scroll);
+      } finally {
+        release();
+      }
+    },
+  );
+}
+
+for (const fragment of ["attempt-history-title", "attempt=saved-0"]) {
+  lobbyTest(
     `Back restores scroll on a fresh load of #${fragment}`,
     async (page) => {
       await seedHistory(
@@ -15231,7 +15261,7 @@ for (const state of ["history", "empty", "failed"]) {
 
 for (const state of ["empty", "failed"]) {
   lobbyTest(
-    `Past attempts moves focus before hiding after a ${state} refresh`,
+    `the lobby heading is focused after ${state} history hides Past attempts`,
     async (page) => {
       await seedHistory(
         page,

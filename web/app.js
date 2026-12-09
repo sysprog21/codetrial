@@ -2571,8 +2571,12 @@ function showProgress(entries, suffix, uncheckedProblemIds = null) {
   );
   // Only the first load owns the incoming fragment. Back, later refreshes,
   // filters and report deletions retain their own scroll and focus behavior.
+  const focused = document.activeElement;
   const destination =
-    initialHistoryHash === window.location.hash ? initialHistoryHash : "";
+    (focused === document.body || focused === null) &&
+    initialHistoryHash === window.location.hash
+      ? initialHistoryHash
+      : "";
   initialHistoryHash = "";
   const targetId = new URLSearchParams(destination.slice(1)).get("attempt");
   const target = renderProgress(targetId);
