@@ -303,6 +303,11 @@ const EDITOR_WRAP_KEY = "codetrial:editorWrap";
 const SELF_VIEW_KEY = "codetrial:selfView";
 const SIDEBAR_WIDTH_KEY = "codetrial:sidebarWidth";
 const TEST_DRAWER_HEIGHT_KEY = "codetrial:testDrawerHeight";
+/// Kept for a reload only, in `tabStorage`: a reload is how the page recovers,
+/// and the stage should come back on the side the candidate moved it to. The
+/// lobby starts the next interview in the same tab, so any other navigation
+/// clears the key and starts on the right edge.
+const STAGE_SIDE_KEY = "codetrial:stageSide";
 // The sidebar's narrowest is the width it had before it could be resized. The
 // panel beside it keeps more than its widest toolbar item, the row of language
 // tabs, needs, so the toolbar wraps but nothing in it is cut off.
@@ -363,6 +368,18 @@ const strict = params.get("selection") === "strict";
 const sessionPromise = fetch("/api/session")
   .then((response) => (response.ok ? response.json() : null))
   .catch(() => null);
+/// Read once, through `storageArea`: at module scope a blocked `sessionStorage`
+/// would otherwise stop the whole page from loading.
+const tabStorage = storageArea("sessionStorage");
+/// Fixed for the page load. A reload is how the page recovers, so the stage's
+/// side and the candidate's cases both read this one value to agree on whether
+/// this load continues the same interview.
+const pageReloaded =
+  performance.getEntriesByType("navigation")[0]?.type === "reload";
+// Cleared before the problem loads: a load that fails stops the module before
+// init(), and the reload the page then asks for must not bring back a side
+// from the interview this tab showed before.
+if (!pageReloaded) writeStored(STAGE_SIDE_KEY, "", tabStorage);
 // Practice keeps its URL lookup, including legacy aliases and fallback.
 // Strict does not load a problem until preflight and server assignment finish.
 let problem = strict
@@ -512,9 +529,6 @@ function renderRoundPlan() {
       ? `Coding-only loop · ${codingMinutes} minute coding budget.`
       : `Coding + behavioral loop · ${codingMinutes} minute coding budget · ${behavioralMinutes} minute behavioral reserve.`;
 }
-/// Read once, through `storageArea`: at module scope a blocked `sessionStorage`
-/// would otherwise stop the whole page from loading.
-const tabStorage = storageArea("sessionStorage");
 const interviewProfile = {
   role: params.get("role") || "",
   seniority: params.get("seniority") || "",
@@ -4284,18 +4298,16 @@ async function runTests() {
 }
 
 async function initializeCandidateCases() {
-  const isReload =
-    performance.getEntriesByType("navigation")[0]?.type === "reload";
   const activeSessionKey = "codetrial.activeSession";
   const wasActive = Boolean(readStored(activeSessionKey, tabStorage));
   writeStored(activeSessionKey, "1", tabStorage);
 
-  if (!strict && !isReload && wasActive) {
+  if (!strict && !pageReloaded && wasActive) {
     writeStored(candidateCaseStorageKey, "", tabStorage);
   }
   try {
     const saved =
-      strict || (!isReload && wasActive)
+      strict || (!pageReloaded && wasActive)
         ? []
         : JSON.parse(readStored(candidateCaseStorageKey, tabStorage) || "[]");
     state.candidateCases = Array.isArray(saved)
@@ -6124,7 +6136,8 @@ function compactJimStageBesideNarrowPanel(panel) {
     moveStage.setAttribute("aria-label", `Move stage to the ${side} edge`);
   };
   moveStage.addEventListener("click", () => {
-    nodes.jimStage.classList.toggle("on-left");
+    const onLeft = nodes.jimStage.classList.toggle("on-left");
+    writeStored(STAGE_SIDE_KEY, onLeft ? "left" : "", tabStorage);
     nameMoveStage();
     fit();
   });
@@ -6138,6 +6151,10 @@ function compactJimStageBesideNarrowPanel(panel) {
       if (!event.relatedTarget && event.target.getClientRects().length === 0)
         nodes.jimStage.focus({ preventScroll: true });
     });
+  nodes.jimStage.classList.toggle(
+    "on-left",
+    pageReloaded && readStored(STAGE_SIDE_KEY, tabStorage) === "left",
+  );
   nameMoveStage();
   fit();
   return fit;
