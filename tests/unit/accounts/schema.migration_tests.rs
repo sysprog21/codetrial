@@ -125,7 +125,7 @@ fn sweeping_removes_expired_throwaways_and_keeps_everything_earned() {
 /// run overwrote the last, but it also let two concurrent `cargo test` runs
 /// migrate each other's database. Making it unique without also cleaning up
 /// traded a rare race for an unbounded pile in the system temp directory.
-struct Scratch(PathBuf);
+pub(super) struct Scratch(PathBuf);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
@@ -152,7 +152,7 @@ impl std::ops::Deref for Scratch {
     }
 }
 
-fn scratch(label: &str) -> Scratch {
+pub(super) fn scratch(label: &str) -> Scratch {
     Scratch(std::env::temp_dir().join(format!(
         "codetrial-migration-{label}-{}-{}.db",
         std::process::id(),
@@ -163,7 +163,7 @@ fn scratch(label: &str) -> Scratch {
     )))
 }
 
-fn user_version(path: &Path) -> i64 {
+pub(super) fn user_version(path: &Path) -> i64 {
     rusqlite::Connection::open(path)
         .unwrap()
         .query_row("PRAGMA user_version", [], |row| row.get(0))
@@ -179,7 +179,7 @@ fn set_user_version(path: &Path, version: i64) {
 
 #[path = "schema_rewind.rs"]
 mod rewind;
-use rewind::rewind_to;
+pub(super) use rewind::rewind_to;
 
 fn tables(path: &Path) -> Vec<String> {
     let connection = rusqlite::Connection::open(path).unwrap();
