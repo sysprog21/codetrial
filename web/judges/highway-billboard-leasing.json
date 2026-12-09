@@ -59,6 +59,101 @@
         ]
       ],
       "expected": 4
+    },
+    {
+      "label": "high offer between two modest ones",
+      "input": [
+        [
+          2,
+          3,
+          2
+        ]
+      ],
+      "expected": 4
+    },
+    {
+      "label": "both ends lose to the middle",
+      "input": [
+        [
+          1,
+          5,
+          1
+        ]
+      ],
+      "expected": 5
+    },
+    {
+      "label": "last site pays the most",
+      "input": [
+        [
+          2,
+          3,
+          2,
+          5
+        ]
+      ],
+      "expected": 8
+    },
+    {
+      "label": "zero offer between two sites",
+      "input": [
+        [
+          2,
+          0,
+          3
+        ]
+      ],
+      "expected": 5
+    },
+    {
+      "label": "two adjacent sites",
+      "input": [
+        [
+          3,
+          2
+        ]
+      ],
+      "expected": 3
+    },
+    {
+      "label": "second of two sites pays more",
+      "input": [
+        [
+          2,
+          3
+        ]
+      ],
+      "expected": 3
+    },
+    {
+      "label": "both ends and two middle sites stay empty",
+      "input": [
+        [
+          0,
+          2,
+          3,
+          2,
+          0,
+          0,
+          1,
+          0
+        ]
+      ],
+      "expected": 5
+    },
+    {
+      "label": "first site, then two empty ones",
+      "input": [
+        [
+          1,
+          0,
+          0,
+          2,
+          3,
+          2
+        ]
+      ],
+      "expected": 5
     }
   ],
   "paramNames": [
