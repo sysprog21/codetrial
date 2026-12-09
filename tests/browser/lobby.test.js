@@ -15050,6 +15050,108 @@ lobbyTest(
   },
 );
 
+for (const width of [320, 375]) {
+  for (const colorScheme of ["light", "dark"]) {
+    lobbyTest(
+      `Past attempts supports keyboard navigation at ${width}px in ${colorScheme}`,
+      async (page) => {
+        await seedHistory(
+          page,
+          "account",
+          pagedEntries("saved", 2, () => ({})),
+        );
+        await lobby(page);
+        const link = page.getByRole("link", { name: "Past attempts" });
+        const heading = page.getByRole("heading", { name: "Past attempts" });
+        await link.waitFor();
+        await page.keyboard.press("Tab");
+        assert.equal(await isFocused(link), true);
+        const target = await link.boundingBox();
+        assert.ok(target.width >= 24 && target.height >= 44);
+        assert.equal(
+          await link.evaluate((node) => node.matches(":focus-visible")),
+          true,
+        );
+        await page.keyboard.press("Enter");
+        await page.waitForURL(`${base}/#attempt-history-title`);
+        assert.equal(await isFocused(heading), true);
+        assert.equal(
+          await heading.evaluate((node) => node.matches(":focus-visible")),
+          true,
+        );
+        const destination = await heading.boundingBox();
+        assert.ok(
+          destination.y >= 0 &&
+            destination.y + destination.height <= page.viewportSize().height,
+        );
+        const actions = page.locator("#attempt-history > li").first();
+        const open = actions.getByRole("button", { name: "Open report" });
+        await open.click();
+        assert.equal(
+          await actions
+            .getByRole("button", { name: "Collapse report" })
+            .isVisible(),
+          true,
+        );
+        assert.equal(
+          await actions
+            .getByRole("button", { name: /Download report/ })
+            .isEnabled(),
+          true,
+        );
+        assert.equal(
+          await actions.getByRole("button", { name: "Try again" }).isEnabled(),
+          true,
+        );
+        assert.equal(
+          await actions.getByRole("button", { name: /Delete the/ }).isEnabled(),
+          true,
+        );
+        assert.equal(
+          await page.evaluate(() => document.documentElement.scrollWidth),
+          width,
+        );
+      },
+      { viewport: { width, height: 736 }, colorScheme },
+    );
+  }
+}
+
+lobbyTest(
+  "Past attempts waits for history on reload and uses native Back",
+  async (page) => {
+    await seedHistory(
+      page,
+      "account",
+      pagedEntries("saved", 2, () => ({})),
+    );
+    await lobby(page);
+    await page.getByRole("link", { name: "Past attempts" }).click();
+    const heading = page.locator("#attempt-history-title");
+    await page.waitForURL(`${base}/#attempt-history-title`);
+    await page.goBack();
+    await page.waitForURL(`${base}/`);
+    await page.waitForFunction(() => scrollY === 0);
+    await page.goForward();
+    const history = Promise.withResolvers();
+    holdReports = history.promise;
+    try {
+      await page.reload({ waitUntil: "domcontentloaded" });
+      assert.equal(await heading.isVisible(), false);
+      history.resolve();
+      await heading.waitFor();
+      await page.waitForFunction(() => {
+        const { top, bottom } = document
+          .querySelector("#attempt-history-title")
+          .getBoundingClientRect();
+        return top >= 0 && bottom <= innerHeight;
+      });
+    } finally {
+      history.resolve();
+    }
+  },
+);
+
 async function openSavedList(page, ids) {
   await page.addInitScript(
     ([key, ids]) => localStorage.setItem(key, JSON.stringify(ids)),

@@ -3953,6 +3953,19 @@ html:has(body.practice-page) {
   letter-spacing: -0.02em;
 }
 
+#past-attempts-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 1.5rem;
+  margin-inline-end: auto;
+  color: var(--accent-ink);
+  font-weight: 700;
+}
+
+#attempt-history-title {
+  scroll-margin-block: 0.75rem;
+}
+
 .lobby .account-row {
   margin: 0;
 }
@@ -4667,6 +4680,7 @@ html:has(body.practice-page) {
   .lobby .setting-option,
   .lobby .duration-button,
   .lobby #random-problem,
+  #past-attempts-link,
   .lobby #attempt-page-size,
   .lobby .attempt-page-navigation > button,
   .lobby #practice-list-pick {
