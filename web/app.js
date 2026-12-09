@@ -1080,6 +1080,7 @@ let initialHistoryHash =
   performance.getEntriesByType("navigation")[0]?.type === "back_forward"
     ? ""
     : (window.location.hash ?? "");
+const initialHistoryScrollY = window.scrollY;
 /// From learning that the history belongs to another login until its rows land.
 /// The old list stays visible meanwhile; lock pagination, selection, and
 /// "Download selected" until the new account's list is drawn, which clears
@@ -2574,6 +2575,7 @@ function showProgress(entries, suffix, uncheckedProblemIds = null) {
   const focused = document.activeElement;
   const destination =
     (focused === document.body || focused === null) &&
+    window.scrollY === initialHistoryScrollY &&
     initialHistoryHash === window.location.hash
       ? initialHistoryHash
       : "";

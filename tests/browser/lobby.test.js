@@ -15133,6 +15133,7 @@ lobbyTest(
     await page.waitForURL(`${base}/`);
     await page.waitForFunction(() => scrollY === 0);
     await page.goForward();
+    await page.evaluate(() => scrollTo(0, 200));
     const history = Promise.withResolvers();
     holdReports = history.promise;
     try {
@@ -15179,6 +15180,39 @@ for (const fragment of ["attempt-history-title", "attempt=saved-0"]) {
         release();
       }
     },
+  );
+
+  lobbyTest(
+    `delayed history keeps the scrolled lobby position on #${fragment}`,
+    async (page) => {
+      await seedHistory(
+        page,
+        "account",
+        pagedEntries("saved", 1, () => ({})),
+      );
+      const release = holdHistory();
+      try {
+        await page.goto(`${base}/index.html#${fragment}`);
+        await page.mouse.move(64, 150);
+        await page.mouse.wheel(0, 48);
+        await page.waitForFunction(() => scrollY > 0);
+        const selectionTop = () =>
+          page
+            .getByRole("combobox", { name: "Selection" })
+            .evaluate((node) => node.getBoundingClientRect().top);
+        const top = await selectionTop();
+        const body = page.locator("body");
+        assert.equal(await isFocused(body), true);
+
+        release();
+        await page.getByRole("button", { name: "Open report" }).waitFor();
+        assert.equal(await selectionTop(), top);
+        assert.equal(await isFocused(body), true);
+      } finally {
+        release();
+      }
+    },
+    { viewport: { width: 1053, height: 600 } },
   );
 }
 
