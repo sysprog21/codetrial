@@ -15181,6 +15181,28 @@ for (const state of ["history", "empty", "failed"]) {
   );
 }
 
+for (const state of ["empty", "failed"]) {
+  lobbyTest(
+    `Past attempts moves focus before hiding after a ${state} refresh`,
+    async (page) => {
+      await seedHistory(
+        page,
+        "account",
+        pagedEntries("saved", 1, () => ({})),
+      );
+      await lobby(page);
+      const link = page.getByRole("link", { name: "Past attempts" });
+      await link.focus();
+      assert.equal(await isFocused(link), true);
+      reports = [];
+      if (state === "failed") failing.add("/api/reports");
+      await restore(page);
+      await link.waitFor({ state: "hidden" });
+      assert.equal(await isFocused(page.locator("#practice-title")), true);
+    },
+  );
+}
+
 async function openSavedList(page, ids) {
   await page.addInitScript(
     ([key, ids]) => localStorage.setItem(key, JSON.stringify(ids)),

@@ -2464,9 +2464,14 @@ function title(card) {
   return card.button.querySelector(".problem-title").textContent;
 }
 
+function setPastAttemptsAvailable(available) {
+  if (!available) moveFocusOut(nodes.practiceTitle, nodes.pastAttemptsLink);
+  nodes.pastAttemptsLink.hidden = !available;
+}
+
 function showProgressError(message) {
   initialHistoryHash = "";
-  nodes.pastAttemptsLink.hidden = true;
+  setPastAttemptsAvailable(false);
   if (paginationSourcePending) {
     unselectedAttempts.clear();
     // A failed replacement must not retain the previous account's page.
@@ -2519,7 +2524,7 @@ function showProgress(entries, suffix, uncheckedProblemIds = null) {
   // these rows, so a dropdown change has nothing to re-sanitize.
   progressNormalized = normalizeProgressEntries(entries);
   uncheckedHistoryProblemIds = uncheckedProblemIds;
-  nodes.pastAttemptsLink.hidden = progressNormalized.length === 0;
+  setPastAttemptsAvailable(progressNormalized.length > 0);
   renderProblemAttempts(progressNormalized);
   // A different store or login replaces the list. Even when the new rows use
   // the same ids, selection and page position belong to the previous source.
