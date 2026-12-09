@@ -726,6 +726,7 @@ fn static_problem_bank_and_judges_cover_each_problem() {
         ),
         ("simplify-path", "dot names are directories"),
         ("min-stack", "duplicate minimum survives one pop"),
+        ("min-stack", "signed 32-bit bid boundaries"),
         (
             "evaluate-reverse-polish-notation",
             "negative division truncates toward zero",

@@ -55,7 +55,7 @@ const {
   pageController,
   silenceGateTone,
 } = require("./long-interview-page.cjs");
-const { problemPages, judgeCaseCount } = require("./judge-case-counts.cjs");
+const { problemPages, judgeCases } = require("./judge-case-counts.cjs");
 const {
   bootstrapMinutes,
   deadlineMinutes,
@@ -153,10 +153,13 @@ const PROBLEM_IDS = {
 
 // Resolve every flow's judge before launching the browser or starting an interview.
 const scenarios = new Map(
-  Object.values(PROBLEM_IDS).map((problemId) => [
-    problemId,
-    { ...problemPages[problemId], caseCount: judgeCaseCount(problemId) },
-  ]),
+  Object.values(PROBLEM_IDS).map((problemId) => {
+    const cases = judgeCases(problemId);
+    return [
+      problemId,
+      { ...problemPages[problemId], cases, caseCount: cases.length },
+    ];
+  }),
 );
 
 // The browser loads scenario names, while the checks stay keyed by the stable
@@ -3416,6 +3419,12 @@ PatternLexicon.prototype.search = function(word) {
 });
 
 function startCompilerExplorerMock() {
+  const minStackStdout = JSON.stringify({
+    results: scenario(PROBLEM_IDS.minStack).cases.map(({ expected }) => ({
+      actual: expected,
+      timeMs: 1,
+    })),
+  });
   const server = http.createServer((request, response) => {
     const headers = {
       "Access-Control-Allow-Headers": "content-type",
@@ -3469,8 +3478,7 @@ function startCompilerExplorerMock() {
           "instance.top()",
         ].every((pattern) => source.includes(pattern))
       ) {
-        stdout =
-          '{"results":[{"actual":[null,null,null,null,-3,null,0,-2],"timeMs":1},{"actual":[null,null,null,null,1,null,1,null,2],"timeMs":1},{"actual":[null,null,null,3,3,null,5,5],"timeMs":1},{"actual":[null,null,null,null,-1,-1],"timeMs":1},{"actual":[null],"timeMs":1}]}';
+        stdout = minStackStdout;
       } else if (
         executes &&
         payload.options?.userArguments === "" &&
