@@ -35,14 +35,38 @@ for (const saveOrder of [
     const page = await browser.newPage({ acceptDownloads: true });
     const saved = Promise.withResolvers();
     const mapped = Promise.withResolvers();
+    const history = Promise.withResolvers();
     const downloads = [];
+    let savedReport;
     page.on("download", (download) => downloads.push(download));
     page.on("dialog", (dialog) => dialog.accept());
     await page.route("**/api/session", (route) =>
-      route.fulfill({ json: { signedIn: true } }),
+      route.fulfill({
+        json: { signedIn: true, user: { login: "candidate" } },
+      }),
     );
     await page.route("**/api/reports", async (route) => {
-      if (route.request().method() === "POST") await saved.promise;
+      if (route.request().method() === "POST") {
+        savedReport = route.request().postDataJSON();
+        await saved.promise;
+        await route.fulfill({ json: {} });
+        return;
+      }
+      if (new URL(page.url()).pathname === "/index.html") {
+        await history.promise;
+        const newer = Array.from({ length: 10 }, (_, index) => ({
+          ...savedReport,
+          id: `newer-${index}`,
+          date: new Date(Date.UTC(2100, 0, index + 1)).toISOString(),
+          problemTitle: `Newer attempt ${index}`,
+        }));
+        const reports = [...newer, savedReport].map((payload) => ({
+          id: payload.id,
+          payload,
+        }));
+        await route.fulfill({ json: { reports } });
+        return;
+      }
       await route.fulfill({ json: { reports: [] } });
     });
     await page.route("**/problem-pages.json", async (route) => {
@@ -114,10 +138,42 @@ for (const saveOrder of [
       }
       assert.equal(await done.isEnabled(), true);
       await done.click();
-      await page.waitForURL(`${base}/`);
+      const lobby = new URL("/index.html", base);
+      lobby.hash = new URLSearchParams({ attempt: savedReport.id }).toString();
+      await page.waitForURL(lobby.toString());
+      assert.equal(
+        await page.locator("#past-attempts-link").isVisible(),
+        false,
+      );
+      history.resolve();
+      const row = page
+        .locator("#attempt-history > li")
+        .filter({ hasText: savedReport.problemTitle });
+      const open = row.getByRole("button", {
+        name: "Open report",
+        exact: true,
+      });
+      await open.waitFor();
+      assert.equal(
+        await page.locator("#attempt-page-status").textContent(),
+        "Page 2 of 2",
+      );
+      assert.equal(
+        await open.evaluate((button) => button === document.activeElement),
+        true,
+      );
+      const bounds = await open.boundingBox();
+      assert.ok(
+        bounds.y >= 0 && bounds.y + bounds.height <= page.viewportSize().height,
+      );
+      if (saveOrder === "before download") {
+        await page.goBack({ waitUntil: "domcontentloaded" });
+        assert.equal(new URL(page.url()).pathname, "/interview.html");
+      }
     } finally {
       saved.resolve();
       mapped.resolve();
+      history.resolve();
       await page.close();
     }
   });

@@ -4592,6 +4592,10 @@ html:has(body.practice-page) {
   color: var(--critical);
 }
 
+.lobby #attempt-history > li > button:focus-visible {
+  outline-offset: -4px;
+}
+
 .lobby .attempt-page-navigation > button:disabled,
 .lobby .attempt-selection > button:disabled,
 .lobby #attempt-history > li > button:disabled {

@@ -2566,9 +2566,13 @@ function showProgress(entries, suffix, uncheckedProblemIds = null) {
   const destination =
     initialHistoryHash === window.location.hash ? initialHistoryHash : "";
   initialHistoryHash = "";
-  renderProgress();
-  if (!nodes.history.hidden && destination === "#attempt-history-title") {
-    const focus = nodes.attemptHistoryTitle;
+  const targetId = new URLSearchParams(destination.slice(1)).get("attempt");
+  const target = renderProgress(targetId);
+  if (
+    !nodes.history.hidden &&
+    (targetId || destination === "#attempt-history-title")
+  ) {
+    const focus = target ?? nodes.attemptHistoryTitle;
     focus.focus({ preventScroll: true });
     focus.scrollIntoView({ block: "center" });
   }
@@ -2694,11 +2698,16 @@ function renderRecentPerformance() {
 /// Taken rather than re-derived: normalizing again here is what let the trends
 /// panel and this list disagree about which stored rows count as an attempt,
 /// and it cost one more sanitizing pass over every stored report.
-function renderAttemptHistory(attempts, preserveDownloadNote = false) {
-  const pageAttempts = attemptPagination.items(attempts);
+function renderAttemptHistory(
+  attempts,
+  preserveDownloadNote = false,
+  targetId,
+) {
+  const pageAttempts = attemptPagination.items(attempts, targetId);
   nodes.attemptHistory.replaceChildren();
   visibleReportDownloadButtons.clear();
   shownAttempts = attempts;
+  let target;
   for (const attempt of pageAttempts) {
     const saved = savedAttemptReport(attempt);
     const item = document.createElement("li");
@@ -2761,6 +2770,7 @@ function renderAttemptHistory(attempts, preserveDownloadNote = false) {
     const open = document.createElement("button");
     open.type = "button";
     open.textContent = "Open report";
+    if (targetId && attempt.id === targetId) target = open;
     const download = document.createElement("button");
     download.type = "button";
     download.textContent = "Download report (.md)";
@@ -2879,6 +2889,7 @@ function renderAttemptHistory(attempts, preserveDownloadNote = false) {
     nodes.attemptHistory.append(item);
   }
   syncAttemptSelection(preserveDownloadNote);
+  return target;
 }
 
 /// The id where there is one, which a reload keeps. A row with none has nothing
@@ -3319,7 +3330,7 @@ function renderFrameworkChart(framework, model) {
   return table;
 }
 
-function renderProgress() {
+function renderProgress(targetId) {
   const filters = {
     problemId: nodes.progressProblem.value,
     difficulty: nodes.progressDifficulty.value,
@@ -3333,7 +3344,7 @@ function renderProgress() {
   nodes.progressTopics.replaceChildren();
   // Loading, filtering, and deletion redraw the history without announcing a page.
   nodes.attemptPageAnnouncement.textContent = "";
-  renderAttemptHistory(model.attempts);
+  const target = renderAttemptHistory(model.attempts, false, targetId);
   if (model.total === 0) {
     moveFocusOut(nodes.practiceTitle, nodes.history);
     nodes.history.hidden = true;
@@ -3393,6 +3404,7 @@ function renderProgress() {
       nodes.progressTopics.append(item);
     }
   }
+  return target;
 }
 function syncFilter(select, options, allLabel = "All") {
   const selected = select.value;

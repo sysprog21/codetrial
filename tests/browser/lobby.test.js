@@ -15152,6 +15152,35 @@ lobbyTest(
   },
 );
 
+for (const state of ["history", "empty", "failed"]) {
+  lobbyTest(
+    `a missing saved attempt with ${state} leaves the proper destination`,
+    async (page) => {
+      if (state === "history")
+        await seedHistory(
+          page,
+          "device",
+          pagedEntries("saved", 1, () => ({})),
+        );
+      if (state === "failed") failing.add("/api/reports");
+      await page.goto(`${base}/index.html#attempt=missing`);
+      await page.waitForFunction(
+        () => document.querySelector("#recommendation").textContent !== "",
+      );
+      const link = page.locator("#past-attempts-link");
+      const heading = page.locator("#attempt-history-title");
+      assert.equal(await link.isVisible(), state === "history");
+      assert.equal(await isFocused(heading), state === "history");
+      if (state === "failed")
+        assert.match(
+          await page.locator("#progress-summary").textContent(),
+          /Could not load/,
+        );
+      if (state === "empty") assert.equal(await heading.isVisible(), false);
+    },
+  );
+}
+
 async function openSavedList(page, ids) {
   await page.addInitScript(
     ([key, ids]) => localStorage.setItem(key, JSON.stringify(ids)),

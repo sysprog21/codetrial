@@ -42,10 +42,17 @@ export function mountAttemptPagination({
     hasMultiplePages() {
       return pages > 1;
     },
-    items(attempts) {
+    items(attempts, targetId) {
       const focused = document.activeElement;
       const count = attempts.length;
       const limit = Number(size.value);
+      const newestFirst = [...attempts].reverse();
+      if (targetId) {
+        const index = newestFirst.findIndex(
+          (attempt) => attempt.id === targetId,
+        );
+        if (index >= 0) page = Math.floor(index / limit) + 1;
+      }
       pages = Math.ceil(count / limit);
       // Keep the controls available when the list exceeds the smallest page
       // size, even if the chosen size fits every attempt on one page.
@@ -67,7 +74,7 @@ export function mountAttemptPagination({
       }
       status.textContent = count ? `Page ${page} of ${pages}` : "";
       history.start = (page - 1) * limit + 1;
-      return [...attempts].reverse().slice((page - 1) * limit, page * limit);
+      return newestFirst.slice((page - 1) * limit, page * limit);
     },
   };
 }

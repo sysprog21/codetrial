@@ -1621,7 +1621,12 @@ function bindEvents() {
       void leaveRoom(practiceButton);
       return;
     }
-    if (event.target.closest("#done")) leaveRoom();
+    if (event.target.closest("#done")) {
+      const destination = state.reportPersisted
+        ? `/index.html#attempt=${encodeURIComponent(state.reportId)}`
+        : "/";
+      void leaveRoom(null, destination);
+    }
     if (event.target.closest("#download-report")) void downloadReport();
   });
   // Typing, applyEditorEdit and restoreEditorHistory all end in an input event,
@@ -5139,7 +5144,7 @@ async function skipReport() {
   await leaveRoom();
 }
 
-async function leaveRoom(practiceButton = null) {
+async function leaveRoom(practiceButton = null, destination = "/") {
   if (state.downloadingReport) return;
   if (state.phase === "report_recovery") {
     if (state.reportSkipped) {
@@ -5174,7 +5179,7 @@ async function leaveRoom(practiceButton = null) {
   stopAvatar();
   stopLocalMedia();
   await localRecording.stop();
-  window.location.href = "/";
+  window.location.href = destination;
 }
 
 async function showReport() {
