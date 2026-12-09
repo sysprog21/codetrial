@@ -11556,6 +11556,30 @@
           ]
         ],
         "expected": 1
+      },
+      {
+        "label": "portal lands on another portal",
+        "input": [
+          [
+            [-1, -1, -1, -1],
+            [-1, -1, -1, -1],
+            [16, -1, -1, -1],
+            [-1, 8, -1, -1]
+          ]
+        ],
+        "expected": 2
+      },
+      {
+        "label": "portal lands on a portal leading back",
+        "input": [
+          [
+            [-1, -1, -1, -1],
+            [-1, 1, -1, -1],
+            [-1, -1, -1, -1],
+            [-1, 10, -1, -1]
+          ]
+        ],
+        "expected": 2
       }
     ],
     "paramNames": [

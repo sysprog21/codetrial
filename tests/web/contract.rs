@@ -894,6 +894,11 @@ fn static_problem_bank_and_judges_cover_each_problem() {
         ("course-schedule", "long loop"),
         ("course-schedule-ii", "branching dependencies"),
         ("snakes-and-ladders", "unreachable trap"),
+        ("snakes-and-ladders", "portal lands on another portal"),
+        (
+            "snakes-and-ladders",
+            "portal lands on a portal leading back",
+        ),
         ("minimum-genetic-mutation", "target not approved"),
         (
             "minimum-genetic-mutation",
