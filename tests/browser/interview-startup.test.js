@@ -718,7 +718,7 @@ test(
 );
 
 test(
-  "ending Practice while the SDK is pending prevents both startup POSTs",
+  "ending Practice while the SDK is pending releases media and stops the wait",
   { timeout: 15_000 },
   async (t) => {
     if (!browser) return t.skip("playwright chromium unavailable");
@@ -730,22 +730,47 @@ test(
         expectReplay: false,
         setup: sdk.setup,
       });
+      await page.evaluate(() => {
+        const schedule = window.setTimeout.bind(window);
+        const cancel = window.clearTimeout.bind(window);
+        const sdkDeadlines = (window.testSdkDeadlines = new Set());
+        window.setTimeout = (callback, delay, ...args) => {
+          const timer = schedule(callback, delay, ...args);
+          if (delay === 20_000) sdkDeadlines.add(timer);
+          return timer;
+        };
+        window.clearTimeout = (timer) => {
+          sdkDeadlines.delete(timer);
+          cancel(timer);
+        };
+      });
       await page.locator("#audio-check-join").click();
-      await page.waitForFunction(
-        () => document.querySelector("#audio-check").hidden,
+      await page.waitForFunction(() => window.testSdkDeadlines.size === 1);
+      const liveKinds = await page.evaluate(() =>
+        window.testMediaTracks
+          .filter((track) => track.readyState === "live")
+          .map((track) => track.kind),
       );
+      assert.deepEqual([...new Set(liveKinds)].sort(), ["audio", "video"]);
       await page.locator("#end").click();
       await page.waitForFunction(
         () => !document.querySelector("#ending-overlay").hidden,
       );
-      sdk.release();
-      await assertNoStartupPostsAfterSdkLoads(page, sdk);
       assert.equal(
         await page.evaluate(() =>
           window.testMediaTracks.every((track) => track.readyState === "ended"),
         ),
         true,
+        "End releases the microphone and camera before the SDK responds",
       );
+      assert.equal(
+        await page.evaluate(() => window.testSdkDeadlines.size),
+        0,
+        "End clears the SDK wait deadline without waiting for the response",
+      );
+      assert.deepEqual(sdk.requests, { sdk: 1, posts: [] });
+      sdk.release();
+      await assertNoStartupPostsAfterSdkLoads(page, sdk);
       assert.deepEqual(
         await page.evaluate(() => window.testUnhandledRejections),
         [],

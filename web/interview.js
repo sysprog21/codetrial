@@ -578,6 +578,7 @@ const state = {
   offlinePractice: false,
   initialMediaPublished: false,
   interviewerReadiness: null,
+  practiceStartupEnd: strict ? null : new AbortController(),
   /// The consent this interview is running under, `null` where the server
   /// records nothing. The withdrawal button needs it and has nowhere else to
   /// read it from.
@@ -2202,9 +2203,10 @@ async function connect(preflight, presenting, liveKitSdkReady) {
   let offlineStartup = null;
   let startupFailure = null;
   const { leaveSignal } = preflight;
+  const sdkWaitSignal = leaveSignal ?? state.practiceStartupEnd?.signal;
   // Practice can end during startup; Strict can leave during the SDK wait.
   const ended = () => {
-    if (state.phase === "live" && !leaveSignal?.aborted) return false;
+    if (state.phase === "live" && !sdkWaitSignal?.aborted) return false;
     abandonStart(preflight);
     return true;
   };
@@ -2221,12 +2223,12 @@ async function connect(preflight, presenting, liveKitSdkReady) {
       liveKitSdkReady,
       new Promise((resolve) => {
         stopSdkWait = () => resolve(false);
-        leaveSignal?.addEventListener("abort", stopSdkWait, { once: true });
+        sdkWaitSignal?.addEventListener("abort", stopSdkWait, { once: true });
         sdkTimer = setTimeout(stopSdkWait, LIVEKIT_SDK_LOAD_TIMEOUT_MS);
       }),
     ]).finally(() => {
       clearTimeout(sdkTimer);
-      leaveSignal?.removeEventListener("abort", stopSdkWait);
+      sdkWaitSignal?.removeEventListener("abort", stopSdkWait);
     });
     if (ended()) return false;
     if (!sdkReady) throw liveKitSdkUnavailable();
@@ -4986,6 +4988,7 @@ function endInterview(reason) {
   const exampleFinished = exampleBoard?.finish();
   state.phase = "ending";
   if (startupPending) {
+    state.practiceStartupEnd?.abort();
     state.interviewerReadiness.fail();
     stopLocalMedia();
     const room = state.room;
