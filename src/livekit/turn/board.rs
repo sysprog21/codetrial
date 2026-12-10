@@ -3,15 +3,15 @@
 //! Its own module because a board does not arrive the way anything else the
 //! browser sends does. Every other message is one small JSON packet, handled
 //! where it is received; a board is tens of kilobytes of JPEG, several times
-//! what a single LiveKit data packet carries, so it comes as a byte stream
-//! that has to be drained before it is a message at all. Draining it inside
-//! the room loop would park that loop on a read while the candidate's audio
-//! queued behind it, so what the loop sees here is a channel of finished
-//! boards and nothing else.
+//! what a single LiveKit data packet carries, so it comes as a byte stream that
+//! has to be drained before it is a message at all. Draining it inside the room
+//! loop would park that loop on a read while the candidate's audio queued
+//! behind it, so what the loop sees here is a channel of finished boards and
+//! nothing else.
 //!
-//! Whiteboard changes reach Gemini through realtime image input. Coding
-//! example drawings are retained locally and sent only for `read_board`;
-//! neither edits, turn handovers nor reconnects send them automatically.
+//! Whiteboard changes reach Gemini through realtime image input. Coding example
+//! drawings are retained locally and sent only for `read_board`; neither edits,
+//! turn handovers nor reconnects send them automatically.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -41,16 +41,16 @@ pub(crate) const MAX_BOARD_BYTES: usize = 512 * 1024;
 ///
 /// The browser already waits for the drawing to settle before it exports one,
 /// so this is not the debounce; it is the floor that holds when the browser is
-/// not the one sending. A candidate drawing continuously would otherwise bill
-/// a realtime image per stroke.
+/// not the one sending. A candidate drawing continuously would otherwise bill a
+/// realtime image per stroke.
 const BOARD_SEND_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Boards that may be waiting for the room loop at once.
 ///
-/// Small, because each one may weigh `MAX_BOARD_BYTES` and a board is the
-/// whole state of the drawing rather than a change to it: the loop records
-/// every one in the order it was read and only the newest is shown, so a
-/// longer queue would only be more memory spent on boards about to be replaced.
+/// Small, because each one may weigh `MAX_BOARD_BYTES` and a board is the whole
+/// state of the drawing rather than a change to it: the loop records every one
+/// in the order it was read and only the newest is shown, so a longer queue
+/// would only be more memory spent on boards about to be replaced.
 const BOARD_QUEUE: usize = 2;
 
 /// Board streams this process reads at once.
@@ -94,6 +94,8 @@ pub(in crate::livekit) struct BoardSnapshot {
     /// The REACTO phase whose completion caused this snapshot, when it is a
     /// checkpoint rather than the ordinary settled board sent to Jim.
     checkpoint: Option<&'static str>,
+    /// The order the browser took this checkpoint in, when it said.
+    taken: Option<u32>,
 }
 
 impl BoardSnapshot {
@@ -102,6 +104,16 @@ impl BoardSnapshot {
         self.strokes
     }
 }
+
+/// The label of the checkpoint the report reads a restatement on the board
+/// from.
+const REPEAT_CHECKPOINT: &str = "Repeat checkpoint";
+
+/// What a Repeat checkpoint is called in the report when nothing shows it was
+/// the first image taken; see `Board::report_boards`. Without "Repeat
+/// checkpoint" in it, so the rule that credits that image never reads it, and
+/// still saying what it is, as a later checkpoint does.
+const UNPLACED_REPEAT: &str = "Checkpoint not known to be the first taken";
 
 /// One image handed to the report model, with the words that precede it in the
 /// multimodal request.
@@ -121,12 +133,13 @@ pub(in crate::livekit) struct Board {
     /// At most one image per coding phase. Kept beside the socket rather than
     /// in `RuntimeState` for the same reason as `latest`: these JPEGs are not
     /// cloned with the interview state and nothing else needs to mutate them.
-    checkpoints: Vec<(&'static str, Vec<u8>)>,
+    /// Each keeps the order the browser took it in; see `file_checkpoint`.
+    checkpoints: Vec<(&'static str, Option<u32>, Vec<u8>)>,
     last_sent: Option<Instant>,
     tx: Sender<BoardSnapshot>,
     /// Finished boards, in the order their readers finished. Held here rather
-    /// than by the room loop so the ending can take what is still queued
-    /// before the report is frozen; see `settle_for_report`.
+    /// than by the room loop so the ending can take what is still queued before
+    /// the report is frozen; see `settle_for_report`.
     rx: Receiver<BoardSnapshot>,
     /// One permit per stream being read; see `MAX_BOARD_READERS`.
     readers: Arc<Semaphore>,
@@ -184,19 +197,20 @@ impl Board {
 
     /// Records every board still on its way, for a report about to be frozen.
     ///
-    /// Waits for streams still being read as well as for boards already
-    /// queued, and at most `BOARD_FINAL_WAIT`. Readers are done when every
-    /// permit is back; a reader waiting on a full queue holds its permit, so
-    /// the queue is drained while waiting rather than after.
+    /// Waits for streams still being read as well as for boards already queued,
+    /// and at most `BOARD_FINAL_WAIT`. Readers are done when every permit is
+    /// back; a reader waiting on a full queue holds its permit, so the queue is
+    /// drained while waiting rather than after.
     pub(in crate::livekit) async fn settle_for_report(&mut self, state: &mut RuntimeState) {
         self.settle_pending(state, BOARD_FINAL_WAIT).await;
     }
 
-    /// Takes a board still being read before `read_board` answers, so the
-    /// model sees what the candidate just drew rather than the board before
-    /// it. Returns at once when no stream is in flight, since every reader
-    /// permit is then free; only a board actually on its way holds the room
-    /// loop, and for at most 100 ms, while the tool acknowledgement plays.
+    /// Takes a board still being read before `read_board` answers, so the model
+    /// sees what the candidate just drew rather than the board before it.
+    ///
+    /// Returns at once when no stream is in flight, since every reader permit
+    /// is then free; only a board actually on its way holds the room loop, and
+    /// for at most 100 ms, while the tool acknowledgement plays.
     pub(in crate::livekit) async fn settle_for_read(&mut self, state: &mut RuntimeState) {
         self.settle_pending(state, Duration::from_millis(100)).await;
     }
@@ -229,8 +243,21 @@ impl Board {
         }
     }
 
-    /// Phase checkpoints in REACTO order, plus the final board when it differs
-    /// from the last checkpoint.
+    /// Phase checkpoints in the order the browser took them, plus the final
+    /// board when it differs from the last one taken.
+    ///
+    /// The report reads that order as such: writing on the board counts for
+    /// Repeat only when the Repeat checkpoint is the first, so sorting them
+    /// into REACTO order would credit a Repeat image taken after the candidate
+    /// moved on, and keeping the order they arrived in would refuse one whose
+    /// upload failed and went out after a later one.
+    ///
+    /// First among those that arrived is not first taken: an Example image
+    /// still held when the interview ends, or ignored while both readers were
+    /// busy, leaves a Repeat taken second at the front. So a Repeat image goes
+    /// to the report as the Repeat checkpoint only when it was taken first, and
+    /// otherwise under `UNPLACED_REPEAT`, which no rule credits. A label rather
+    /// than a later place, since it may be the only image.
     ///
     /// Copied only when the report begins, because the farewell keeps using the
     /// live board and the report runs beside it. Six ordinary JPEGs are still
@@ -244,8 +271,12 @@ impl Board {
         let mut images = self
             .checkpoints
             .iter()
-            .map(|(label, bytes)| ReportBoard {
-                label,
+            .map(|(label, taken, bytes)| ReportBoard {
+                label: if *label == REPEAT_CHECKPOINT && !first_taken(&self.checkpoints, *taken) {
+                    UNPLACED_REPEAT
+                } else {
+                    label
+                },
                 bytes: bytes.clone(),
             })
             .collect::<Vec<_>>();
@@ -253,7 +284,7 @@ impl Board {
             && self
                 .checkpoints
                 .last()
-                .is_none_or(|(_, checkpoint)| checkpoint != latest)
+                .is_none_or(|(_, _, checkpoint)| checkpoint != latest)
         {
             images.push(ReportBoard {
                 label: "Final board",
@@ -262,6 +293,20 @@ impl Board {
         }
         images
     }
+}
+
+/// Whether a Repeat image numbered `taken` was the first one taken. Two kept
+/// images numbered 1 come from a page that was reloaded and counted again, so
+/// neither is known to be first, and an image with no number may have been
+/// taken before it.
+fn first_taken(checkpoints: &[(&'static str, Option<u32>, Vec<u8>)], taken: Option<u32>) -> bool {
+    taken == Some(1)
+        && checkpoints.iter().all(|(_, other, _)| other.is_some())
+        && checkpoints
+            .iter()
+            .filter(|(_, other, _)| *other == Some(1))
+            .count()
+            == 1
 }
 
 /// Whether a stream that just opened is a board this interview wants.
@@ -297,8 +342,8 @@ pub(in crate::livekit) fn board_stream_refusal(
 /// strings on the wire, so the parse is where a browser and an agent can come
 /// to disagree; `tests/fixtures/board-stream.json` is the browser's own output
 /// and this is tested against it. Anything missing or unparseable is zero
-/// rather than an error: the picture is the message, and a board is still
-/// worth showing when the count beside it did not survive.
+/// rather than an error: the picture is the message, and a board is still worth
+/// showing when the count beside it did not survive.
 pub(in crate::livekit) fn strokes_from_attributes(attributes: &HashMap<String, String>) -> u32 {
     attributes
         .get("strokes")
@@ -314,7 +359,7 @@ pub(in crate::livekit) fn checkpoint_from_attributes(
     attributes: &HashMap<String, String>,
 ) -> Option<&'static str> {
     match attributes.get("checkpoint").map(String::as_str) {
-        Some("repeat") => Some("Repeat checkpoint"),
+        Some("repeat") => Some(REPEAT_CHECKPOINT),
         Some("example") => Some("Example checkpoint"),
         Some("algorithm") => Some("Approach checkpoint"),
         Some("coding") => Some("Trace checkpoint"),
@@ -324,14 +369,25 @@ pub(in crate::livekit) fn checkpoint_from_attributes(
     }
 }
 
+/// The order the browser says it took a checkpoint in, counted from one. Like
+/// the stroke count it is the candidate's own page speaking, and it only orders
+/// images the page already chose to send; anything missing, zero or unparseable
+/// is no order, and that checkpoint keeps its place of arrival.
+fn taken_from_attributes(attributes: &HashMap<String, String>) -> Option<u32> {
+    attributes
+        .get("taken")
+        .and_then(|taken| taken.parse::<u32>().ok())
+        .filter(|taken| *taken > 0)
+}
+
 /// Reads one board off the wire and hands it to the room loop.
 ///
 /// Both bounds are applied while reading rather than after: a sender that
 /// declares nothing and then writes forever would otherwise be a stream this
-/// process buffers to the end of memory before deciding it was too big, and
-/// one that never finishes would hold its permit for good. The deadline covers
-/// the read and not the wait for the queue below, which is the room loop's to
-/// end, not the sender's.
+/// process buffers to the end of memory before deciding it was too big, and one
+/// that never finishes would hold its permit for good. The deadline covers the
+/// read and not the wait for the queue below, which is the room loop's to end,
+/// not the sender's.
 ///
 /// Any stream of chunks rather than the LiveKit reader alone, because the SDK
 /// offers no way to build one outside a room and the bounds are the part of
@@ -339,7 +395,7 @@ pub(in crate::livekit) fn checkpoint_from_attributes(
 async fn drain<C, E>(
     chunks: impl Stream<Item = Result<C, E>> + Unpin,
     strokes: u32,
-    checkpoint: Option<&'static str>,
+    checkpoint: Option<(&'static str, Option<u32>)>,
     tx: Sender<BoardSnapshot>,
 ) where
     C: AsRef<[u8]>,
@@ -359,7 +415,8 @@ async fn drain<C, E>(
     let snapshot = BoardSnapshot {
         bytes,
         strokes,
-        checkpoint,
+        checkpoint: checkpoint.map(|(label, _)| label),
+        taken: checkpoint.and_then(|(_, taken)| taken),
     };
 
     // Every board waits for room rather than being dropped. Dropping the one
@@ -406,15 +463,33 @@ where
 /// image `read_board` and the next send will use. Sends nothing, so an ending
 /// interview can keep a board without showing it.
 ///
-/// The counts land in the interview state whether or not the image ever
-/// reaches the socket, because they are what the candidate drew.
+/// The counts land in the interview state whether or not the image ever reaches
+/// the socket, because they are what the candidate drew.
+///
+/// A checkpoint taken before one already kept arrived late, its upload held
+/// after a failure: it takes its place among the checkpoints, and its strokes
+/// still count as drawn, but nothing else, since the board and counts after it
+/// are already here, and as the newest board it would show the interviewer, and
+/// the report as its final board, a drawing the candidate has moved past. Only
+/// a later checkpoint tells: an ordinary board carries no number, so a
+/// checkpoint retried after one is the newest until the board the page sends
+/// behind it arrives, a known limit. A checkpoint whose phase is already kept
+/// is not filed again, but is still the newest board, since it can be the only
+/// upload carrying a stroke drawn since; see `file_checkpoint`.
 pub(in crate::livekit) fn record(
     board: &mut Board,
     state: &mut RuntimeState,
     snapshot: BoardSnapshot,
 ) -> bool {
-    let changed = board.latest.as_deref() != Some(snapshot.bytes.as_slice());
     board.example = !state.interview_mode.is_whiteboard();
+    let strokes = snapshot.strokes;
+    if file_checkpoint(board, &snapshot) {
+        // Not the newest board, but drawn on all the same: a later board may be
+        // a cleared one, and the evidence that something was drawn is kept.
+        state.board_drawn |= strokes >= crate::agent::MIN_BOARD_STROKES;
+        return false;
+    }
+    let changed = board.latest.as_deref() != Some(snapshot.bytes.as_slice());
     state.board_snapshots = state.board_snapshots.saturating_add(1);
     let revisions = &mut state.hint_attempt.board_revisions;
     *revisions = revisions.saturating_add(u32::from(changed));
@@ -426,19 +501,46 @@ pub(in crate::livekit) fn record(
     // send is still the one `read_board` answers with. Dropping it here would
     // mean asking for the board during a busy stretch of drawing returns the
     // one before it.
-    if let Some(label) = snapshot.checkpoint.filter(|_| !board.example) {
-        if let Some((_, bytes)) = board
-            .checkpoints
-            .iter_mut()
-            .find(|(stored, _)| *stored == label)
-        {
-            bytes.clone_from(&snapshot.bytes);
-        } else {
-            board.checkpoints.push((label, snapshot.bytes.clone()));
-        }
-    }
     board.hold(snapshot.bytes);
     changed
+}
+
+/// Keeps a checkpoint among the others, in the order the browser took them, and
+/// says whether it arrived after a checkpoint taken later, so it is not the
+/// newest board. A phase already kept is not filed again.
+///
+/// Ordered by when each was taken, not by when it arrived: one whose upload
+/// failed is held and sent after a later one, and the readers that drain two
+/// streams at once can finish out of order. The sort is stable, so checkpoints
+/// that carry no order keep the one they arrived in, behind those that do.
+///
+/// The first image of a phase is the one kept, with its number. A page takes
+/// each phase once and sends it again only as a retry of that held capture, so
+/// a second one is an older copy of the image already here, and one from a page
+/// that did not take the first, which starts with no phase taken and counts
+/// from one, was taken when it was sent the phases recorded so far and numbered
+/// against its own images: replacing the first would let it date a Repeat the
+/// candidate moved on from, or move a Repeat taken second to the front.
+fn file_checkpoint(board: &mut Board, snapshot: &BoardSnapshot) -> bool {
+    let Some(label) = snapshot.checkpoint.filter(|_| !board.example) else {
+        return false;
+    };
+    if board.checkpoints.iter().any(|(kept, _, _)| *kept == label) {
+        return false;
+    }
+    let late = snapshot.taken.is_some_and(|taken| {
+        board
+            .checkpoints
+            .iter()
+            .any(|(_, kept, _)| kept.is_some_and(|kept| kept > taken))
+    });
+    board
+        .checkpoints
+        .push((label, snapshot.taken, snapshot.bytes.clone()));
+    board
+        .checkpoints
+        .sort_by_key(|(_, taken, _)| taken.unwrap_or(u32::MAX));
+    late
 }
 
 /// Takes in a board for a room that has no interview state to count it in, and
@@ -449,10 +551,8 @@ impl Board {
     ///
     /// Returns whether the event was this module's, so the room loop can pass
     /// anything else along. The reader is moved onto its own task: the loop
-    /// learns
-    /// about the board when the whole of it has arrived, and stays free to
-    /// carry
-    /// the interview's audio in the meantime.
+    /// learns about the board when the whole of it has arrived, and stays free
+    /// to carry the interview's audio in the meantime.
     pub(in crate::livekit) fn handle_event(
         &self,
         mode: crate::agent::InterviewMode,
@@ -495,8 +595,10 @@ impl Board {
             eprintln!("ignoring a board stream: {MAX_BOARD_READERS} are already being read");
             return true;
         };
-        let strokes = strokes_from_attributes(&reader.info().attributes());
-        let checkpoint = checkpoint_from_attributes(&reader.info().attributes());
+        let attributes = reader.info().attributes();
+        let strokes = strokes_from_attributes(&attributes);
+        let checkpoint = checkpoint_from_attributes(&attributes)
+            .map(|label| (label, taken_from_attributes(&attributes)));
         let tx = self.sender();
         tokio::spawn(async move {
             drain(reader, strokes, checkpoint, tx).await;
@@ -539,10 +641,9 @@ impl Board {
     /// `read_board` and for a session that lost its memory.
     ///
     /// Not throttled: this is an explicit ask rather than the drawing arriving
-    /// on
-    /// its own, and answering it with silence leaves the model looking at a
-    /// board
-    /// several minutes old while the tool has told it the current one is there.
+    /// on its own, and answering it with silence leaves the model looking at a
+    /// board several minutes old while the tool has told it the current one is
+    /// there.
     pub(in crate::livekit) async fn resend(
         &mut self,
         gemini: &mut GeminiLiveSession,
@@ -580,8 +681,8 @@ impl Board {
     }
 }
 
-/// Whether a board sent at `last_sent` is too recent for another at `now`.
-/// A whole interval since is not too soon.
+/// Whether a board sent at `last_sent` is too recent for another at `now`. A
+/// whole interval since is not too soon.
 fn too_soon(last_sent: Option<Instant>, now: Instant) -> bool {
     last_sent.is_some_and(|sent| now.duration_since(sent) < BOARD_SEND_INTERVAL)
 }

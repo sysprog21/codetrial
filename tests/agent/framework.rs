@@ -2,11 +2,11 @@
 //! holds.
 //!
 //! Split out of `tests/agent.rs`, which is still the test target: cargo
-//! discovers only `tests/*.rs`, so this compiles as a module of that one
-//! binary rather than relinking the crate for a file of its own.
+//! discovers only `tests/*.rs`, so this compiles as a module of that one binary
+//! rather than relinking the crate for a file of its own.
 //!
-//! `include_str!` resolves against this file, so every fixture path here is
-//! one directory deeper than it was in the parent.
+//! `include_str!` resolves against this file, so every fixture path here is one
+//! directory deeper than it was in the parent.
 
 use super::*;
 
@@ -396,10 +396,10 @@ fn block<'a>(prompt: &'a str, name: &str) -> &'a str {
     &prompt[start..start + end]
 }
 
-/// Whether the follow-up was used, or the candidate declined, lives only in
-/// the conversation. A recovered tail that starts after the round's question
-/// cannot show either, so the one follow-up is withdrawn rather than offered
-/// to a replacement that may be reopening a declined probe.
+/// Whether the follow-up was used, or the candidate declined, lives only in the
+/// conversation. A recovered tail that starts after the round's question cannot
+/// show either, so the one follow-up is withdrawn rather than offered to a
+/// replacement that may be reopening a declined probe.
 #[test]
 fn cold_restart_offers_the_star_follow_up_only_while_the_round_start_is_recovered() {
     // A long coding round before the question, which the index must discount:
@@ -430,8 +430,8 @@ fn cold_restart_offers_the_star_follow_up_only_while_the_round_start_is_recovere
 }
 
 /// A connection lost between the round opening and Jim's first word: the
-/// round's question was never asked, and a replacement told it was would
-/// close the round without one.
+/// round's question was never asked, and a replacement told it was would close
+/// the round without one.
 #[test]
 fn cold_restart_asks_the_behavioral_question_the_round_opened_without() {
     let mut state = RuntimeState {
@@ -2266,10 +2266,10 @@ fn a_missing_runner_lets_a_hand_trace_stand_for_test() {
     tested(&mut state).unwrap();
 }
 
-/// A run credited while the editor showed another language's starter could
-/// not tick Test, since nothing the candidate wrote was on screen. Switching
-/// back puts that run's code on screen again, and the platform records Test
-/// then, rather than leaving the earlier run for the model to reconcile.
+/// A run credited while the editor showed another language's starter could not
+/// tick Test, since nothing the candidate wrote was on screen. Switching back
+/// puts that run's code on screen again, and the platform records Test then,
+/// rather than leaving the earlier run for the model to reconcile.
 #[test]
 fn switching_back_to_a_tested_language_records_test_from_the_earlier_run() {
     let problem = get_problem(Some("two-sum"));
@@ -2554,9 +2554,9 @@ fn a_passing_rerun_after_the_analysis_does_not_reopen_optimizations() {
     assert!(nudge.contains("The Test and Optimizations steps are done"));
 }
 
-/// The editor stays live while the runner works. A result for the code before
-/// a larger edit is credited to the code that ran, and the prompts then say
-/// the code changed since that run rather than that it is unchanged.
+/// The editor stays live while the runner works. A result for the code before a
+/// larger edit is credited to the code that ran, and the prompts then say the
+/// code changed since that run rather than that it is unchanged.
 #[test]
 fn a_result_for_code_since_edited_is_not_claimed_as_tested() {
     let mut state = with_written_code(RuntimeState::default());
@@ -2572,8 +2572,8 @@ fn a_result_for_code_since_edited_is_not_claimed_as_tested() {
     assert!(nudge.contains("only a qualifying run of candidate-written code can complete Test"));
 }
 
-/// Analysis given for an earlier solution does not cover a rewrite of it, and
-/// a first run against an empty editor is not a rerun of anything.
+/// Analysis given for an earlier solution does not cover a rewrite of it, and a
+/// first run against an empty editor is not a rerun of anything.
 #[test]
 fn a_rewrite_after_the_analysis_asks_whether_it_still_holds() {
     let mut state = with_written_code(RuntimeState::default());
@@ -2768,8 +2768,8 @@ fn reconnect_briefings_state_the_test_progress() {
     assert!(!silence_nudge(&solved, "", None).contains("changed since the latest run"));
 }
 
-/// A socket replaced while the interviewer owed an answer asks for that
-/// answer; otherwise the update is silent and the candidate keeps the floor.
+/// A socket replaced while the interviewer owed an answer asks for that answer;
+/// otherwise the update is silent and the candidate keeps the floor.
 #[test]
 fn resumed_context_answers_only_an_owed_turn() {
     let state = RuntimeState {
@@ -3068,8 +3068,8 @@ fn the_time_warning_does_not_reask_recorded_complexity() {
     assert!(time_warning(&state).contains("confirm any final change"));
 }
 
-/// A rerun after an edit the Test gate would still credit as the same code is
-/// a repeat too, not only a rerun of identical bytes.
+/// A rerun after an edit the Test gate would still credit as the same code is a
+/// repeat too, not only a rerun of identical bytes.
 #[test]
 fn a_rerun_after_a_tiny_edit_is_still_a_repeat() {
     let mut state = with_written_code(RuntimeState::default());
@@ -3084,10 +3084,10 @@ fn a_rerun_after_a_tiny_edit_is_still_a_repeat() {
     );
 }
 
-/// The reported timeline with no reconnect at all, as a control: a passing
-/// run, the analysis given out loud, then every prompt that can follow it.
-/// None of them may send the candidate back to testing or ask for the
-/// analysis again, whether the model recorded it or left it in the transcript.
+/// The reported timeline with no reconnect at all, as a control: a passing run,
+/// the analysis given out loud, then every prompt that can follow it. None of
+/// them may send the candidate back to testing or ask for the analysis again,
+/// whether the model recorded it or left it in the transcript.
 #[test]
 fn the_reported_timeline_asks_for_nothing_already_done() {
     let mut state = with_written_code(RuntimeState::default());
@@ -3271,8 +3271,8 @@ fn a_late_result_for_superseded_code_leaves_a_rerun_open() {
     assert!(!reply.contains("or another run"));
 }
 
-/// The complexity given over a draft describes the algorithm the candidate
-/// then finishes: the first run of the finished code is not a rewrite of it.
+/// The complexity given over a draft describes the algorithm the candidate then
+/// finishes: the first run of the finished code is not a rewrite of it.
 #[test]
 fn an_analysis_of_a_draft_covers_the_finished_code() {
     let mut state = with_written_code(RuntimeState::default());
@@ -3784,13 +3784,13 @@ fn a_held_run_keeps_its_reconciliation_and_released_follow_ups() {
     assert_eq!(framework_progress(&state), ["optimizations", "test"]);
 }
 
-fn judged(steps: Value) -> String {
+pub(super) fn judged(steps: Value) -> String {
     json!({ "steps": steps }).to_string()
 }
 
 /// A judgment as the room makes one: the window is taken, which records what
 /// the judge was shown, and the answer is applied to the state as it is then.
-fn judge(state: &mut RuntimeState, steps: Value) -> Vec<FrameworkEvidence> {
+pub(super) fn judge(state: &mut RuntimeState, steps: Value) -> Vec<FrameworkEvidence> {
     take_phase_judge_window(state, get_problem(Some("insert-interval")));
     apply_phase_judgment(state, &judged(steps))
 }
@@ -3964,8 +3964,8 @@ fn the_phase_judge_grounds_coding_in_what_the_candidate_typed() {
 
 /// At an editor the interviewer has no evidence tool, so the judge records the
 /// behavioral round too: from what the candidate said inside it, never from an
-/// answer given before it was asked for, and never from a story the
-/// interviewer told first and the candidate agreed with.
+/// answer given before it was asked for, and never from a story the interviewer
+/// told first and the candidate agreed with.
 #[test]
 fn the_phase_judge_records_star_only_from_inside_the_round() {
     let story = "I traced the outage to a cache entry that never expired";
@@ -4281,8 +4281,8 @@ fn a_judgment_landing_at_the_end_is_still_recorded() {
     assert_eq!(apply_phase_judgment(&mut state, &steps).len(), 1);
 }
 
-/// The interviewer is told what the judge recorded, and when that completed
-/// the coding round, given the follow-ups an evidence reply would have carried.
+/// The interviewer is told what the judge recorded, and when that completed the
+/// coding round, given the follow-ups an evidence reply would have carried.
 #[test]
 fn the_interviewer_hears_what_the_judge_recorded_and_the_follow_ups_it_released() {
     let problem = get_problem(Some("two-sum"));
@@ -4391,8 +4391,8 @@ fn the_phase_judge_is_due_only_for_what_it_has_not_read() {
 /// An interviewer saying the candidate's approach back, which is how one
 /// confirms they followed, leaves the candidate's words theirs; only words the
 /// interviewer said first are agreement. And one answer the recognizer split
-/// into two lines is still one turn, so a quote may cross the split, but not
-/// an interviewer line between two answers.
+/// into two lines is still one turn, so a quote may cross the split, but not an
+/// interviewer line between two answers.
 #[test]
 fn the_echo_rule_reads_who_spoke_first_and_a_split_turn_is_one_turn() {
     let mut state = RuntimeState {
@@ -4434,9 +4434,9 @@ fn the_echo_rule_reads_who_spoke_first_and_a_split_turn_is_one_turn() {
     );
 }
 
-/// One answer can complete several steps, and the judge lists them in any
-/// order. Coding closing the spoken steps to later calls must not refuse a
-/// restatement listed after it in the same answer.
+/// One answer can complete several steps, listed in any order; a restatement is
+/// tried before Coding, so the steps read once are pinned by the example in
+/// `coding_in_an_answer_does_not_close_an_example_listed_after_it`.
 #[test]
 fn steps_in_one_judgment_are_judged_against_the_steps_open_when_it_was_asked() {
     let mut state = with_written_code(RuntimeState {
@@ -4456,10 +4456,10 @@ fn steps_in_one_judgment_are_judged_against_the_steps_open_when_it_was_asked() {
     let phases = recorded.iter().map(|row| row.phase).collect::<Vec<_>>();
     assert_eq!(
         phases,
-        [FrameworkPhase::Coding, FrameworkPhase::Repeat],
+        [FrameworkPhase::Repeat, FrameworkPhase::Coding],
         "{recorded:?}"
     );
-    assert!(recorded[1].summary.starts_with("Restated."), "{recorded:?}");
+    assert!(recorded[0].summary.starts_with("Restated."), "{recorded:?}");
 
     // A later call, with Coding and Optimizations recorded, no longer records a
     // spoken step; with Optimizations still open it does.
@@ -4575,8 +4575,8 @@ fn a_failed_judgment_leaves_its_window_to_be_read_again() {
 }
 
 /// A call the editor alone asked for that fails opens only the editor again:
-/// its retry is still an editor-only call, at the editor's pace and against
-/// its cap, rather than a speech call over words already judged.
+/// its retry is still an editor-only call, at the editor's pace and against its
+/// cap, rather than a speech call over words already judged.
 #[test]
 fn a_failed_editor_judgment_is_retried_as_one() {
     let problem = get_problem(Some("insert-interval"));

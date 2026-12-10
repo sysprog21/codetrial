@@ -1,6 +1,5 @@
 //! The `tests` module of `src/livekit/turn/board.rs`, which declares this file
-//! by
-//! path. Everything here reaches into that file through `super`, so it is a
+//! by path. Everything here reaches into that file through `super`, so it is a
 //! unit test and not an integration test: private items are in scope.
 
 use super::*;
@@ -128,13 +127,38 @@ fn refuses_a_header_larger_than_a_board() {
 }
 
 /// The browser's own output, not a restatement of it: the cases come from
-/// `web/lib.js` by way of the wire-fixture generator, so a producer that
-/// starts spelling either attribute differently fails here rather than in an
-/// interview. The checkpoint matters as much as the count: renamed, every
-/// phase image would arrive as an ordinary board, and the report would lose
-/// the boards the candidate cleared.
+/// `web/lib.js` by way of the wire-fixture generator, so a producer that starts
+/// spelling either attribute differently fails here rather than in an
+/// interview. The checkpoint matters as much as the count: renamed, every phase
+/// image would arrive as an ordinary board, and the report would lose the
+/// boards the candidate cleared.
 #[test]
 fn reads_the_attributes_the_browser_sent() {
+    let read = fixture_attributes()
+        .iter()
+        .map(|attributes| {
+            (
+                strokes_from_attributes(attributes),
+                checkpoint_from_attributes(attributes),
+                taken_from_attributes(attributes),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        read,
+        vec![
+            (3, None, None),
+            (214, Some("Approach checkpoint"), None),
+            (0, None, None),
+            (12, Some("Example checkpoint"), Some(2)),
+            (9, Some("Repeat checkpoint"), Some(1)),
+        ]
+    );
+}
+
+/// Each case of the board wire fixture, its attributes as the agent reads them
+/// off a stream header.
+fn fixture_attributes() -> Vec<HashMap<String, String>> {
     let fixture: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string("tests/fixtures/board-stream.json")
             .expect("the board wire fixture is generated into tests/fixtures"),
@@ -147,33 +171,60 @@ fn reads_the_attributes_the_browser_sent() {
     );
     let cases = fixture["cases"].as_array().expect("cases is an array");
 
-    // Asserted, because a fixture that lost its cases would otherwise pass this
+    // Asserted, because a fixture that lost its cases would otherwise pass a
     // test by having nothing to check.
-    assert_eq!(cases.len(), 3);
-    let read = cases
+    assert_eq!(cases.len(), 5);
+    cases
         .iter()
         .map(|case| {
-            let attributes = case["options"]["attributes"]
+            case["options"]["attributes"]
                 .as_object()
                 .expect("a stream header carries attributes")
                 .iter()
                 .map(|(key, value)| {
-                    (
-                        key.clone(),
-                        value.as_str().expect("attributes are strings").to_string(),
-                    )
+                    let value = value.as_str().expect("attributes are strings");
+                    (key.clone(), value.to_string())
                 })
-                .collect::<HashMap<_, _>>();
-            (
-                strokes_from_attributes(&attributes),
-                checkpoint_from_attributes(&attributes),
-            )
+                .collect()
         })
+        .collect()
+}
+
+/// Repeat's upload failed twice, so the page sent Example first and the held
+/// Repeat after it: the last two fixture cases, in that order, as the page's
+/// own uploads are checked to be in
+/// tests/browser/board-checkpoint-order.test.js. Read through the same parse
+/// the stream opener uses, the report still sees Repeat first, so writing it
+/// showed before the candidate moved on counts.
+#[test]
+fn a_repeat_checkpoint_sent_after_example_is_still_first() {
+    let mut board = Board::new();
+    let mut state = RuntimeState {
+        interview_mode: InterviewMode::Whiteboard,
+        ..RuntimeState::default()
+    };
+    for (byte, attributes) in fixture_attributes().iter().skip(3).enumerate() {
+        let snapshot = BoardSnapshot {
+            bytes: vec![0xff, 0xd8, u8::try_from(byte).unwrap()],
+            strokes: strokes_from_attributes(attributes),
+            checkpoint: checkpoint_from_attributes(attributes),
+            taken: taken_from_attributes(attributes),
+        };
+        record(&mut board, &mut state, snapshot);
+    }
+
+    // Arriving late, Repeat is not the board as it is now: the board after it
+    // is, so it is neither shown as the newest nor added as the final board,
+    // and the counts stay those of the board after it.
+    let labels = board
+        .report_boards()
+        .iter()
+        .map(|image| image.label)
         .collect::<Vec<_>>();
-    assert_eq!(
-        read,
-        vec![(3, None), (214, Some("Approach checkpoint")), (0, None)]
-    );
+    assert_eq!(labels, ["Repeat checkpoint", "Example checkpoint"]);
+    assert_eq!(board.latest.as_deref(), Some(&[0xff, 0xd8, 0][..]));
+    assert_eq!(state.board_strokes, 12);
+    assert_eq!(state.board_snapshots, 1);
 }
 
 #[test]
@@ -202,6 +253,20 @@ fn reads_only_known_checkpoint_phases() {
         )])),
         None
     );
+}
+
+/// The order a checkpoint was taken in counts from one; anything else is no
+/// order, and the checkpoint keeps its place of arrival.
+#[test]
+fn only_a_positive_whole_taken_orders_a_checkpoint() {
+    let taken = |value: &str| {
+        taken_from_attributes(&HashMap::from([("taken".to_string(), value.to_string())]))
+    };
+    assert_eq!(taken("3"), Some(3));
+    for value in ["0", "-1", "1.5", "first", ""] {
+        assert_eq!(taken(value), None, "{value:?}");
+    }
+    assert_eq!(taken_from_attributes(&HashMap::new()), None);
 }
 
 #[test]
@@ -250,12 +315,13 @@ fn snapshot(byte: u8) -> BoardSnapshot {
         bytes: vec![0xff, 0xd8, byte],
         strokes: u32::from(byte),
         checkpoint: None,
+        taken: None,
     }
 }
 
-/// A board that finds the queue full waits for room rather than being
-/// dropped. Dropping it threw away the newest board and kept the older ones,
-/// so a candidate who stopped drawing left the interviewer on a stale board.
+/// A board that finds the queue full waits for room rather than being dropped.
+/// Dropping it threw away the newest board and kept the older ones, so a
+/// candidate who stopped drawing left the interviewer on a stale board.
 #[tokio::test]
 async fn a_board_behind_a_full_queue_waits_and_arrives_last() {
     let (tx, mut rx) = channel(BOARD_QUEUE);
@@ -318,6 +384,18 @@ async fn drained(chunks: Vec<Result<Vec<u8>, &'static str>>) -> Option<BoardSnap
     rx.try_recv().ok()
 }
 
+/// The checkpoint and the order it was taken in, read off the stream header,
+/// reach the room loop with the board.
+#[tokio::test]
+async fn a_drained_checkpoint_keeps_the_order_it_was_taken_in() {
+    let (tx, mut rx) = channel(BOARD_QUEUE);
+    let chunks = futures_util::stream::iter([Ok::<_, &str>(vec![0xff, 0xd8, 1])]);
+    drain(chunks, 5, Some(("Repeat checkpoint", Some(1))), tx).await;
+    let board = rx.try_recv().expect("the board arrives");
+    assert_eq!(board.checkpoint, Some("Repeat checkpoint"));
+    assert_eq!(board.taken, Some(1));
+}
+
 #[tokio::test]
 async fn a_board_is_read_whole_up_to_the_bound_and_not_past_it() {
     let board = drained(vec![Ok(vec![1, 2]), Ok(vec![3])])
@@ -363,8 +441,8 @@ async fn a_stream_that_never_finishes_is_given_up() {
     assert!(rx.try_recv().is_err(), "half a board is not a board");
 }
 
-/// A Gemini Live socket that completes setup and reports every frame it is
-/// sent afterwards.
+/// A Gemini Live socket that completes setup and reports every frame it is sent
+/// afterwards.
 async fn live_session() -> (
     GeminiLiveSession,
     tokio::sync::mpsc::UnboundedReceiver<String>,
@@ -433,6 +511,7 @@ async fn a_board_is_counted_kept_and_sent_once_per_interval() {
         bytes: vec![0xff, 0xd8, 0xff],
         strokes: 4,
         checkpoint: Some("Example checkpoint"),
+        taken: None,
     };
     let start = Instant::now();
     record(&mut board, &mut state, first);
@@ -453,6 +532,7 @@ async fn a_board_is_counted_kept_and_sent_once_per_interval() {
         bytes: vec![0xff, 0xd8, 0x00],
         strokes: 6,
         checkpoint: None,
+        taken: None,
     };
     record(&mut board, &mut state, second);
     let early = start + BOARD_SEND_INTERVAL - Duration::from_millis(1);
@@ -492,8 +572,9 @@ async fn a_board_is_counted_kept_and_sent_once_per_interval() {
 }
 
 /// Each phase keeps its own image: a second phase is added after the first
-/// rather than written over it, and the same phase again replaces its image in
-/// place rather than adding a second one under the same label.
+/// rather than written over it, and the same phase again keeps the image
+/// already held rather than replacing it or adding a second one under the same
+/// label.
 #[test]
 fn a_checkpoint_is_kept_per_phase() {
     let mut board = Board::new();
@@ -510,6 +591,7 @@ fn a_checkpoint_is_kept_per_phase() {
             bytes,
             strokes: 1,
             checkpoint: Some(checkpoint),
+            taken: None,
         };
         record(&mut board, &mut state, snapshot);
     }
@@ -517,15 +599,221 @@ fn a_checkpoint_is_kept_per_phase() {
     let labels = board
         .checkpoints
         .iter()
-        .map(|(label, bytes)| (*label, bytes.clone()))
+        .map(|(label, _, bytes)| (*label, bytes.clone()))
         .collect::<Vec<_>>();
     assert_eq!(
         labels,
         [
-            ("Example checkpoint", vec![0xff, 0xd8, 0x03]),
+            ("Example checkpoint", vec![0xff, 0xd8, 0x01]),
             ("Approach checkpoint", vec![0xff, 0xd8, 0x02]),
         ]
     );
+}
+
+/// A page sends a phase twice only to retry the capture it holds, so a second
+/// capture of a phase already kept is an older copy of that image, or one taken
+/// later than the step it is labeled with: it changes no kept image, no number
+/// and no order, but it is still an ordinary board, since it can be the only
+/// upload carrying the candidate's newest stroke. Here the candidate went
+/// straight to an example and restated later, so Example was taken first and
+/// Repeat second; a second Repeat numbered 1 and a second Example numbered 2
+/// leave Repeat behind, its image the one taken when Repeat was recorded, and
+/// not the first taken.
+#[test]
+fn a_second_capture_of_a_kept_phase_is_an_ordinary_board() {
+    let mut board = Board::new();
+    let mut state = RuntimeState {
+        interview_mode: InterviewMode::Whiteboard,
+        ..RuntimeState::default()
+    };
+    let mut arrive = |byte: u8, checkpoint: Option<&'static str>, taken: Option<u32>| {
+        let snapshot = BoardSnapshot {
+            bytes: vec![0xff, 0xd8, byte],
+            strokes: u32::from(byte),
+            checkpoint,
+            taken,
+        };
+        let changed = record(&mut board, &mut state, snapshot);
+        (
+            changed,
+            board.latest.clone(),
+            state.board_strokes,
+            state.board_snapshots,
+        )
+    };
+    arrive(1, Some("Example checkpoint"), Some(1));
+    arrive(2, Some("Repeat checkpoint"), Some(2));
+    let (_, _, _, snapshots) = arrive(3, None, None);
+
+    for (byte, label, taken) in [
+        (4, "Repeat checkpoint", Some(1)),
+        (5, "Example checkpoint", Some(2)),
+        (6, "Repeat checkpoint", None),
+    ] {
+        let (changed, latest, strokes, count) = arrive(byte, Some(label), taken);
+        assert!(changed);
+        assert_eq!(latest, Some(vec![0xff, 0xd8, byte]));
+        assert_eq!(strokes, u32::from(byte));
+        assert_eq!(count, snapshots + u32::from(byte) - 3);
+    }
+
+    let kept = board
+        .checkpoints
+        .iter()
+        .map(|(label, taken, bytes)| (*label, *taken, bytes.clone()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        kept,
+        [
+            ("Example checkpoint", Some(1), vec![0xff, 0xd8, 1]),
+            ("Repeat checkpoint", Some(2), vec![0xff, 0xd8, 2]),
+        ]
+    );
+    let labels = board
+        .report_boards()
+        .iter()
+        .map(|image| image.label)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        labels,
+        ["Example checkpoint", UNPLACED_REPEAT, "Final board"]
+    );
+}
+
+/// Checkpoints that carry no order reach the report in the order they arrived,
+/// never sorted into REACTO order, and a Repeat with no number is not known to
+/// be the first taken, so it never reaches the report as the Repeat checkpoint,
+/// whatever its place.
+#[test]
+fn checkpoints_reach_the_report_in_the_order_they_arrived() {
+    let mut board = Board::new();
+    let mut state = RuntimeState {
+        interview_mode: InterviewMode::Whiteboard,
+        ..RuntimeState::default()
+    };
+    for checkpoint in ["Example checkpoint", "Repeat checkpoint"] {
+        let snapshot = BoardSnapshot {
+            bytes: vec![0xff, 0xd8, 0x01],
+            strokes: 1,
+            checkpoint: Some(checkpoint),
+            taken: None,
+        };
+        record(&mut board, &mut state, snapshot);
+    }
+    let labels = board
+        .report_boards()
+        .iter()
+        .map(|image| image.label)
+        .collect::<Vec<_>>();
+    assert_eq!(labels, ["Example checkpoint", UNPLACED_REPEAT]);
+}
+
+/// Numbered checkpoints that arrive in the order they were taken are each the
+/// newest board, and one sent again under its own number is too, as an ordinary
+/// board; only one taken before a checkpoint already kept is late. A checkpoint
+/// with no number goes behind the numbered ones, and leaves a Repeat numbered 1
+/// not known to be first.
+#[test]
+fn only_a_checkpoint_taken_before_one_kept_is_late() {
+    let mut board = Board::new();
+    let mut state = RuntimeState {
+        interview_mode: InterviewMode::Whiteboard,
+        ..RuntimeState::default()
+    };
+    let mut arrive = |byte: u8, label: &'static str, taken: Option<u32>| {
+        let snapshot = BoardSnapshot {
+            bytes: vec![0xff, 0xd8, byte],
+            strokes: u32::from(byte),
+            checkpoint: Some(label),
+            taken,
+        };
+        record(&mut board, &mut state, snapshot);
+        (board.latest.clone(), state.board_strokes)
+    };
+    let newest = |byte: u8| (Some(vec![0xff, 0xd8, byte]), u32::from(byte));
+    assert_eq!(arrive(1, "Example checkpoint", Some(2)), newest(1));
+    assert_eq!(arrive(2, "Approach checkpoint", Some(3)), newest(2));
+    assert_eq!(arrive(3, "Approach checkpoint", Some(3)), newest(3));
+    assert_eq!(arrive(4, "Trace checkpoint", None), newest(4));
+    assert_eq!(arrive(5, "Repeat checkpoint", Some(1)), newest(4));
+
+    // Only a broken page numbers two checkpoints alike; neither was taken
+    // before the other, so neither is late.
+    assert_eq!(arrive(6, "Complexity checkpoint", Some(3)), newest(6));
+
+    let labels = board
+        .report_boards()
+        .iter()
+        .map(|image| image.label)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        labels,
+        [
+            UNPLACED_REPEAT,
+            "Example checkpoint",
+            "Approach checkpoint",
+            "Complexity checkpoint",
+            "Trace checkpoint",
+            "Final board"
+        ]
+    );
+}
+
+/// A candidate who goes straight to an example and restates later has Example
+/// taken first and Repeat second. When the Example image never reaches the
+/// agent, still held when the interview ends or ignored while both readers were
+/// busy, Repeat is the only checkpoint but was not taken first, so the report
+/// is not handed it as the Repeat checkpoint at all: writing on it was drawn
+/// after the candidate moved on.
+#[test]
+fn a_repeat_taken_after_a_missing_checkpoint_is_not_the_repeat_image() {
+    let mut board = Board::new();
+    let mut state = RuntimeState {
+        interview_mode: InterviewMode::Whiteboard,
+        ..RuntimeState::default()
+    };
+    let mut arrive = |byte: u8, checkpoint: Option<&'static str>, taken: Option<u32>| {
+        let snapshot = BoardSnapshot {
+            bytes: vec![0xff, 0xd8, byte],
+            strokes: 1,
+            checkpoint,
+            taken,
+        };
+        record(&mut board, &mut state, snapshot);
+        board
+            .report_boards()
+            .iter()
+            .map(|image| image.label)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        arrive(1, Some("Repeat checkpoint"), Some(2)),
+        [UNPLACED_REPEAT]
+    );
+    assert_eq!(
+        arrive(2, Some("Approach checkpoint"), Some(3)),
+        [UNPLACED_REPEAT, "Approach checkpoint"]
+    );
+    assert_eq!(
+        arrive(3, None, None),
+        [UNPLACED_REPEAT, "Approach checkpoint", "Final board"]
+    );
+
+    // An image from a page that numbers nothing cannot show it came first.
+    let mut unnumbered = Board::new();
+    let snapshot = BoardSnapshot {
+        bytes: vec![0xff, 0xd8, 1],
+        strokes: 1,
+        checkpoint: Some("Repeat checkpoint"),
+        taken: None,
+    };
+    record(&mut unnumbered, &mut state, snapshot);
+    let labels = unnumbered
+        .report_boards()
+        .iter()
+        .map(|image| image.label)
+        .collect::<Vec<_>>();
+    assert_eq!(labels, [UNPLACED_REPEAT]);
 }
 
 /// Clearing the board between steps does not take back the work drawn before
@@ -543,6 +831,7 @@ fn a_cleared_board_keeps_the_work_drawn_before_it() {
             bytes: vec![0xff, 0xd8],
             strokes,
             checkpoint: None,
+            taken: None,
         };
         record(&mut board, &mut state, snapshot);
         (state.board_strokes, crate::agent::written_work(&state))
@@ -572,6 +861,7 @@ fn completed_coding_idle_board_progress_uses_encoded_bytes_not_repeated_receipt(
         bytes,
         strokes,
         checkpoint: None,
+        taken: None,
     };
     assert!(record(&mut board, &mut state, snapshot(vec![1, 2, 3], 1)));
     assert!(!record(&mut board, &mut state, snapshot(vec![1, 2, 3], 2)));
@@ -729,4 +1019,120 @@ async fn the_next_finished_board_is_handed_over_in_the_order_it_finished() {
     board.sender().try_send(snapshot(2)).unwrap();
     assert_eq!(board.recv().await.unwrap().bytes[2], 1);
     assert_eq!(board.recv().await.unwrap().bytes[2], 2);
+}
+
+/// Two checkpoints both numbered 1 come from a page that was reloaded and
+/// counted again, so neither is known to be first.
+#[test]
+fn two_checkpoints_numbered_one_do_not_date_a_repeat() {
+    let mut board = Board::new();
+    let mut state = RuntimeState {
+        interview_mode: InterviewMode::Whiteboard,
+        ..RuntimeState::default()
+    };
+    for (byte, label) in [(1, "Example checkpoint"), (2, "Repeat checkpoint")] {
+        let snapshot = BoardSnapshot {
+            bytes: vec![0xff, 0xd8, byte],
+            strokes: 1,
+            checkpoint: Some(label),
+            taken: Some(1),
+        };
+        record(&mut board, &mut state, snapshot);
+    }
+    let labels = board
+        .report_boards()
+        .iter()
+        .map(|image| image.label)
+        .collect::<Vec<_>>();
+    assert_eq!(labels[1], UNPLACED_REPEAT);
+}
+
+/// A Repeat numbered 1 among later numbered images is the one known to be
+/// first, however many other images there are.
+#[test]
+fn a_repeat_numbered_first_among_several_is_placed() {
+    let mut board = Board::new();
+    let mut state = RuntimeState {
+        interview_mode: InterviewMode::Whiteboard,
+        ..RuntimeState::default()
+    };
+    for (byte, label, taken) in [
+        (1, "Repeat checkpoint", 1),
+        (2, "Example checkpoint", 2),
+        (3, "Approach checkpoint", 3),
+    ] {
+        let snapshot = BoardSnapshot {
+            bytes: vec![0xff, 0xd8, byte],
+            strokes: 1,
+            checkpoint: Some(label),
+            taken: Some(taken),
+        };
+        record(&mut board, &mut state, snapshot);
+    }
+    let labels = board
+        .report_boards()
+        .iter()
+        .map(|image| image.label)
+        .collect::<Vec<_>>();
+    assert!(labels.contains(&REPEAT_CHECKPOINT));
+    assert!(!labels.contains(&UNPLACED_REPEAT));
+}
+
+/// A late checkpoint is not the newest board, but its strokes still count
+/// toward the sticky drawn flag, since a later board may be a cleared one.
+#[test]
+fn a_late_checkpoint_still_shows_something_was_drawn() {
+    let mut board = Board::new();
+    let mut state = RuntimeState {
+        interview_mode: InterviewMode::Whiteboard,
+        ..RuntimeState::default()
+    };
+    let arrive = |board: &mut Board, state: &mut RuntimeState, label, taken, strokes| {
+        let snapshot = BoardSnapshot {
+            bytes: vec![0xff, 0xd8, taken as u8],
+            strokes,
+            checkpoint: Some(label),
+            taken: Some(taken),
+        };
+        record(board, state, snapshot);
+    };
+    arrive(&mut board, &mut state, "Example checkpoint", 2, 0);
+    assert!(!state.board_drawn);
+    arrive(
+        &mut board,
+        &mut state,
+        "Repeat checkpoint",
+        1,
+        crate::agent::MIN_BOARD_STROKES,
+    );
+    assert!(state.board_drawn);
+}
+
+/// An image with no number may have been taken before a Repeat numbered 1, so
+/// that Repeat is not known to be first.
+#[test]
+fn an_unnumbered_checkpoint_leaves_a_repeat_unplaced() {
+    let mut board = Board::new();
+    let mut state = RuntimeState {
+        interview_mode: InterviewMode::Whiteboard,
+        ..RuntimeState::default()
+    };
+    for (byte, label, taken) in [
+        (1, "Example checkpoint", None),
+        (2, "Repeat checkpoint", Some(1)),
+    ] {
+        let snapshot = BoardSnapshot {
+            bytes: vec![0xff, 0xd8, byte],
+            strokes: 1,
+            checkpoint: Some(label),
+            taken,
+        };
+        record(&mut board, &mut state, snapshot);
+    }
+    let labels = board
+        .report_boards()
+        .iter()
+        .map(|image| image.label)
+        .collect::<Vec<_>>();
+    assert!(labels.contains(&UNPLACED_REPEAT));
 }
