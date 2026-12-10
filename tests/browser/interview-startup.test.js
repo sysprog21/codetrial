@@ -1,8 +1,14 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
-import { topics } from "../../web/lib.js";
-import { DEFAULT_RUNTIME_CONFIG, read, startStaticServer } from "./source.js";
+import { SDK_WAIT_MS } from "../../scripts/livekit-sdk-timeout.cjs";
+import { formatTime, topics } from "../../web/lib.js";
+import {
+  DEFAULT_RUNTIME_CONFIG,
+  pauseClock,
+  read,
+  startStaticServer,
+} from "./source.js";
 
 let browser;
 let server;
@@ -38,6 +44,7 @@ function sdkFixture() {
   const other = { identity: "agent-other", kind: "AGENT", attributes: {} };
   class Room {
     constructor() {
+      window.testRoomsCreated = (window.testRoomsCreated || 0) + 1;
       this.handlers = new Map();
       this.state = "connected";
       this.remoteParticipants = new Map(
@@ -239,10 +246,12 @@ async function joinedPage(
     clock = false,
     departDuringConnect = false,
     recording = false,
+    expectReplay = true,
     replayOutcome = 200,
     camera = false,
     strict = false,
     candidateLed = false,
+    beforeJoin = false,
     beforePublication = false,
     setup = async () => {},
   } = {},
@@ -317,7 +326,7 @@ async function joinedPage(
         }
       }
       assert.deepEqual(errors, []);
-      if (recording && page) await replayEvents(page);
+      if (recording && expectReplay && page) await replayEvents(page);
     } finally {
       await page?.close();
     }
@@ -457,6 +466,7 @@ async function joinedPage(
   phase = "loading interview";
   await page.goto(
     `${base}/interview.html?${strict ? "selection=strict" : "problem=chargeback-pair-match"}&duration=45${candidateLed ? "&candidateLed=1" : ""}`,
+    { waitUntil: beforeJoin ? "domcontentloaded" : "load" },
   );
   phase = "media preflight";
   if (!recording && !camera) await page.locator("#camera-skip").click();
@@ -466,6 +476,7 @@ async function joinedPage(
   await page.waitForFunction(
     () => !document.querySelector("#audio-check-join").disabled,
   );
+  if (beforeJoin) return page;
   phase = "clicking Join";
   await page.locator("#audio-check-join").click();
   phase = "waiting for room publication";
@@ -481,6 +492,453 @@ async function joinedPage(
   else await page.waitForFunction(() => window.testRoom?.published.length > 0);
   phase = "startup scenario after room publication";
   return page;
+}
+
+function startupPostPath(request) {
+  if (request.method() !== "POST") return null;
+  const path = new URL(request.url()).pathname;
+  return path === "/api/interviews" || path === "/api/token" ? path : null;
+}
+
+function pendingSdk(failure) {
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  const requests = { sdk: 0, posts: [] };
+  return {
+    requests,
+    release,
+    async setup(page) {
+      page.on("request", (request) => {
+        const path = startupPostPath(request);
+        if (path) requests.posts.push(path);
+      });
+      await page.route("**/vendor/livekit-client.js", async (route) => {
+        requests.sdk++;
+        if (failure === "download failure") return route.abort("failed");
+        if (failure === "missing Room")
+          return route.fulfill({
+            contentType: "text/javascript",
+            body: "window.LivekitClient = {};",
+          });
+        await held;
+        return route.fallback();
+      });
+    },
+  };
+}
+
+async function waitForSdkStartup(page, strict) {
+  await page.waitForFunction(
+    (strict) =>
+      strict
+        ? document.querySelector("#audio-check-status").textContent ===
+          "Connecting to the interview..."
+        : document.querySelector("#audio-check").hidden,
+    strict,
+  );
+}
+
+async function assertNoStartupPostsAfterSdkLoads(page, sdk) {
+  await page.waitForFunction(
+    () => typeof window.LivekitClient?.Room === "function",
+  );
+  await assert.rejects(
+    page.waitForRequest((request) => startupPostPath(request) !== null, {
+      timeout: 1_000,
+    }),
+    { name: "TimeoutError" },
+    "an abandoned start must not send either POST after the SDK loads",
+  );
+  assert.deepEqual(sdk.requests, { sdk: 1, posts: [] });
+  assert.equal(await page.evaluate(() => Boolean(window.testRoom)), false);
+}
+
+for (const strict of [false, true]) {
+  const mode = strict ? "Strict" : "Practice";
+  test(
+    `${mode} preflight can outlast the SDK wait budget and join once the SDK loads`,
+    { timeout: 15_000 },
+    async (t) => {
+      if (!browser) return t.skip("playwright chromium unavailable");
+      const sdk = pendingSdk();
+      try {
+        const page = await joinedPage(t, {
+          strict,
+          beforeJoin: true,
+          clock: true,
+          recording: true,
+          setup: sdk.setup,
+        });
+        await page.clock.runFor(SDK_WAIT_MS + 1_000);
+        assert.deepEqual(sdk.requests, { sdk: 1, posts: [] });
+        assert.equal(await page.locator("#audio-check-join").isEnabled(), true);
+        assert.equal(
+          await page.locator("#audio-check-leave").isEnabled(),
+          true,
+        );
+        assert.equal(
+          await page.evaluate(() => Boolean(window.LivekitClient)),
+          false,
+        );
+        await page.locator("#audio-check-join").click();
+        await waitForSdkStartup(page, strict);
+        assert.deepEqual(
+          sdk.requests.posts,
+          [],
+          "Start must wait before creating an interview or requesting a token",
+        );
+        assert.equal(
+          await page.evaluate(() => Boolean(window.testRoom)),
+          false,
+        );
+        sdk.release();
+        await page.waitForFunction(() => window.testRoom?.published.length > 0);
+        assert.deepEqual(sdk.requests, {
+          sdk: 1,
+          posts: ["/api/interviews", "/api/token"],
+        });
+        assert.equal(await page.evaluate(() => window.testRoomsCreated), 1);
+        assert.deepEqual(
+          await page.evaluate(() => window.testUnhandledRejections),
+          [],
+        );
+      } finally {
+        sdk.release();
+      }
+    },
+  );
+
+  for (const failure of strict
+    ? ["missing Room", "timeout"]
+    : ["download failure"]) {
+    test(
+      `${mode} SDK ${failure} keeps the existing fallback without creating an interview or requesting a token`,
+      { timeout: 15_000 },
+      async (t) => {
+        if (!browser) return t.skip("playwright chromium unavailable");
+        const sdk = pendingSdk(failure);
+        try {
+          const page = await joinedPage(t, {
+            strict,
+            beforeJoin: true,
+            clock: failure === "timeout",
+            recording: true,
+            expectReplay: false,
+            setup: sdk.setup,
+          });
+          await page.locator("#audio-check-join").click();
+          if (failure === "timeout") {
+            await waitForSdkStartup(page, strict);
+            await page.clock.runFor(SDK_WAIT_MS);
+          }
+          await page.waitForFunction(
+            (strict) =>
+              strict
+                ? document
+                    .querySelector("#audio-check-status")
+                    .textContent.includes(
+                      "The interview connection could not start. Return to the lobby or retry media preflight.",
+                    )
+                : document
+                    .querySelector("#transcript-panel")
+                    .textContent.includes("Offline mode is ready."),
+            strict,
+          );
+          assert.deepEqual(sdk.requests, { sdk: 1, posts: [] });
+          assert.equal(
+            await page.evaluate(() => Boolean(window.testRoom)),
+            false,
+          );
+          assert.equal(await page.locator("#editor").isDisabled(), strict);
+          assert.equal(await page.locator("#audio-check").isVisible(), strict);
+          if (strict) {
+            assert.equal(
+              await page.locator("#audio-check-leave").isEnabled(),
+              true,
+            );
+            assert.equal(
+              await page.locator("#audio-check-join").textContent(),
+              "Retry media preflight",
+            );
+            assert.equal(await page.locator("#timer").textContent(), "00:00");
+          }
+          assert.deepEqual(
+            await page.evaluate(() => window.testUnhandledRejections),
+            [],
+          );
+        } finally {
+          sdk.release();
+        }
+      },
+    );
+  }
+}
+
+test(
+  "Practice charges startup wait time and stays offline when the SDK loads late",
+  { timeout: 15_000 },
+  async (t) => {
+    if (!browser) return t.skip("playwright chromium unavailable");
+    const sdk = pendingSdk();
+    try {
+      const page = await joinedPage(t, {
+        beforeJoin: true,
+        clock: true,
+        recording: true,
+        expectReplay: false,
+        setup: sdk.setup,
+      });
+      await pauseClock(page);
+      await page.locator("#audio-check-join").click();
+      await waitForSdkStartup(page, false);
+      await page.clock.runFor(SDK_WAIT_MS);
+      await page.waitForFunction(
+        () =>
+          document.querySelector("#agent-state").textContent === "Offline" &&
+          window.testInterviewClocks === 1,
+      );
+      const remaining = Math.round(45 * 60 - SDK_WAIT_MS / 1000);
+      const timer = page.locator("#timer");
+      assert.equal(await timer.textContent(), formatTime(remaining));
+      assert.equal(
+        await page.evaluate(() => Boolean(window.LivekitClient)),
+        false,
+      );
+
+      await page.clock.resume();
+      sdk.release();
+      await assertNoStartupPostsAfterSdkLoads(page, sdk);
+      assert.equal(await page.locator("#agent-state").textContent(), "Offline");
+      assert.equal(await page.evaluate(() => window.testInterviewClocks), 1);
+      const [minutes, seconds] = (await timer.textContent())
+        .split(":")
+        .map(Number);
+      const afterRelease = minutes * 60 + seconds;
+      assert.ok(
+        afterRelease >= remaining - 10 && afterRelease <= remaining,
+        "a late SDK response must not reset the offline countdown",
+      );
+    } finally {
+      sdk.release();
+    }
+  },
+);
+
+test(
+  "ending Practice while the SDK is pending releases media and stops the wait",
+  { timeout: 15_000 },
+  async (t) => {
+    if (!browser) return t.skip("playwright chromium unavailable");
+    const sdk = pendingSdk();
+    try {
+      const page = await joinedPage(t, {
+        beforeJoin: true,
+        recording: true,
+        expectReplay: false,
+        setup: sdk.setup,
+      });
+      await page.evaluate((sdkWait) => {
+        const addListener = AbortSignal.prototype.addEventListener;
+        const schedule = window.setTimeout.bind(window);
+        const cancel = window.clearTimeout.bind(window);
+        const abortHandlers = new WeakSet();
+        const sdkDeadlines = (window.testSdkDeadlines = new Map());
+        AbortSignal.prototype.addEventListener = function (
+          type,
+          listener,
+          options,
+        ) {
+          if (
+            type === "abort" &&
+            options?.once &&
+            typeof listener === "function"
+          )
+            abortHandlers.add(listener);
+          return addListener.call(this, type, listener, options);
+        };
+        window.setTimeout = (callback, delay, ...args) => {
+          const timer = schedule(callback, delay, ...args);
+          if (abortHandlers.has(callback)) sdkDeadlines.set(timer, delay);
+          return timer;
+        };
+        window.clearTimeout = (timer) => {
+          sdkDeadlines.delete(timer);
+          cancel(timer);
+        };
+        // Another timer with the same delay is not the SDK's abortable wait.
+        window.setTimeout(() => {}, sdkWait);
+      }, SDK_WAIT_MS);
+      await page.locator("#audio-check-join").click();
+      await page.waitForFunction(() => window.testSdkDeadlines.size > 0, null, {
+        timeout: 5_000,
+      });
+      assert.deepEqual(
+        await page.evaluate(() => [...window.testSdkDeadlines.values()]),
+        [SDK_WAIT_MS],
+        "Start schedules one abortable deadline with the SDK wait budget",
+      );
+      const liveKinds = await page.evaluate(() =>
+        window.testMediaTracks
+          .filter((track) => track.readyState === "live")
+          .map((track) => track.kind),
+      );
+      assert.deepEqual([...new Set(liveKinds)].sort(), ["audio", "video"]);
+      await page.locator("#end").click();
+      await page.waitForFunction(
+        () => !document.querySelector("#ending-overlay").hidden,
+      );
+      assert.equal(
+        await page.evaluate(() =>
+          window.testMediaTracks.every((track) => track.readyState === "ended"),
+        ),
+        true,
+        "End releases the microphone and camera before the SDK responds",
+      );
+      assert.equal(
+        await page.evaluate(() => window.testSdkDeadlines.size),
+        0,
+        "End clears the SDK wait deadline without waiting for the response",
+      );
+      assert.deepEqual(sdk.requests, { sdk: 1, posts: [] });
+      sdk.release();
+      await assertNoStartupPostsAfterSdkLoads(page, sdk);
+      assert.deepEqual(
+        await page.evaluate(() => window.testUnhandledRejections),
+        [],
+      );
+    } finally {
+      sdk.release();
+    }
+  },
+);
+
+for (const localRecording of [false, true]) {
+  const recordingMode = localRecording ? "local recording" : "server consent";
+  test(
+    `Strict can return to the lobby while the SDK is pending with ${recordingMode}`,
+    { timeout: 15_000 },
+    async (t) => {
+      if (!browser) return t.skip("playwright chromium unavailable");
+      const sdk = pendingSdk();
+      try {
+        const page = await joinedPage(t, {
+          strict: true,
+          beforeJoin: true,
+          recording: !localRecording,
+          camera: true,
+          expectReplay: false,
+          setup: async (page) => {
+            await sdk.setup(page);
+            await page.addInitScript((localRecording) => {
+              window.testDisplayTracks = [];
+              window.addEventListener("beforeunload", () => {
+                window.testTracksAtNavigation = {
+                  devices: window.testMediaTracks.map(
+                    (track) => track.readyState,
+                  ),
+                  display: window.testDisplayTracks.map(
+                    (track) => track.readyState,
+                  ),
+                };
+              });
+              if (!localRecording) return;
+              let captureHandle;
+              navigator.mediaDevices.setCaptureHandleConfig = ({ handle }) => {
+                captureHandle = handle;
+              };
+              navigator.mediaDevices.getDisplayMedia = async () => {
+                const canvas = document.createElement("canvas");
+                canvas.getContext("2d").fillRect(0, 0, 16, 16);
+                const video = canvas.captureStream(10).getVideoTracks()[0];
+                const settings = video.getSettings.bind(video);
+                video.getSettings = () => ({
+                  ...settings(),
+                  displaySurface: "browser",
+                });
+                video.getCaptureHandle = () => ({ handle: captureHandle });
+                const context = new AudioContext();
+                const tabAudio = context.createMediaStreamDestination();
+                const tone = context.createOscillator();
+                tone.connect(tabAudio);
+                tone.start();
+                window.testDisplayTracks = [
+                  video,
+                  ...tabAudio.stream.getAudioTracks(),
+                ];
+                return new MediaStream(window.testDisplayTracks);
+              };
+            }, localRecording);
+            // Keep the interview document alive to observe a late SDK response.
+            await page.route(`${base}/`, (route) =>
+              route.fulfill({ status: 204 }),
+            );
+          },
+        });
+        const leave = page.locator("#audio-check-leave");
+        await page
+          .locator(
+            localRecording ? "#local-recording-join" : "#audio-check-join",
+          )
+          .click();
+        await waitForSdkStartup(page, true);
+        assert.equal(await leave.isVisible(), true, "show Leave while waiting");
+        assert.equal(await leave.isEnabled(), true);
+        assert.equal(
+          await page.locator("#audio-check-join").isDisabled(),
+          true,
+        );
+        assert.equal(await page.locator("#editor").isDisabled(), true);
+        assert.equal(await page.locator("#timer").textContent(), "00:00");
+        assert.deepEqual(sdk.requests, { sdk: 1, posts: [] });
+        assert.equal(
+          await page.evaluate(() =>
+            window.testMediaTracks.some(
+              (track) => track.kind === "audio" && track.readyState === "live",
+            ),
+          ),
+          true,
+        );
+        assert.deepEqual(
+          await page.evaluate(() =>
+            window.testDisplayTracks
+              .filter((track) => track.readyState === "live")
+              .map((track) => track.kind),
+          ),
+          localRecording ? ["video", "audio"] : [],
+        );
+
+        await Promise.all([
+          page.waitForRequest(
+            (request) =>
+              request.isNavigationRequest() && request.url() === `${base}/`,
+          ),
+          leave.click(),
+        ]);
+        const stopped = await page.evaluate(
+          () => window.testTracksAtNavigation,
+        );
+        assert.ok(stopped, "capture media states as navigation starts");
+        assert.ok(stopped.devices.every((state) => state === "ended"));
+        assert.deepEqual(
+          stopped.display,
+          localRecording ? ["ended", "ended"] : [],
+        );
+        assert.equal(
+          await page.evaluate(() => Boolean(window.LivekitClient)),
+          false,
+        );
+        sdk.release();
+        await assertNoStartupPostsAfterSdkLoads(page, sdk);
+        assert.equal(await page.locator("#timer").textContent(), "00:00");
+        assert.deepEqual(
+          await page.evaluate(() => window.testUnhandledRejections),
+          [],
+        );
+      } finally {
+        sdk.release();
+      }
+    },
+  );
 }
 
 async function replayEvents(page) {
@@ -2193,13 +2651,51 @@ for (const notice of ["pending", "ready", "failed"]) {
   );
 }
 
+test(
+  "the vendored SDK is requested before the interview module and reused on Start",
+  { timeout: 15_000 },
+  async (t) => {
+    if (!browser) return t.skip("playwright chromium unavailable");
+    const sdk = pendingSdk();
+    let earlySdkRequestError;
+    try {
+      const page = await joinedPage(t, {
+        beforeJoin: true,
+        setup: async (page) => {
+          await sdk.setup(page);
+          earlySdkRequestError = page
+            .waitForRequest("**/vendor/livekit-client.js", { timeout: 5_000 })
+            .then(
+              () => null,
+              (error) => error,
+            );
+          await page.route("**/interview.js", async (route) => {
+            // The SDK must be requested before this module can execute.
+            await earlySdkRequestError;
+            return route.fallback();
+          });
+        },
+      });
+      assert.equal(
+        await earlySdkRequestError,
+        null,
+        "the SDK must be requested while the interview module is held",
+      );
+      sdk.release();
+      await page.locator("#audio-check-join").click();
+      await page.waitForFunction(() => window.testRoom?.published.length > 0);
+      assert.deepEqual(sdk.requests, { sdk: 1, posts: ["/api/token"] });
+    } finally {
+      sdk.release();
+    }
+  },
+);
+
 test("the vendored SDK delivers a post-departure packet without its sender", async (t) => {
   if (!browser) return t.skip("playwright chromium unavailable");
   const page = await browser.newPage();
   t.after(() => page.close());
-  await page.goto(
-    `${base}/interview.html?problem=chargeback-pair-match&duration=45`,
-  );
+  await page.addScriptTag({ content: read("web/vendor/livekit-client.js") });
   const events = await page.evaluate(async () => {
     const sdk = window.LivekitClient;
     const room = new sdk.Room();

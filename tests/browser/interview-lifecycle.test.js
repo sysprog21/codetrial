@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { runInNewContext } from "node:vm";
+import { SDK_WAIT_MS } from "../../scripts/livekit-sdk-timeout.cjs";
 import {
   LANGUAGE_KEY,
   createInterviewerReadiness,
@@ -108,7 +109,7 @@ test("interview wiring starts after preflight and only persistence releases it",
   const page = read("web/interview.js");
   const init = functionBody(page, "init");
   const preflight = init.indexOf("const preflight = await runAudioCheck()");
-  const connect = init.indexOf("await connect(preflight, presenting)");
+  const connect = init.indexOf("await connect(preflight,");
   const deadline = init.indexOf("state.endsAt = startup.startedAt");
   const guard = init.indexOf("updateBeforeUnloadGuard()", deadline);
 
@@ -228,6 +229,7 @@ test("the actual connection preserves refusal reasons and gates the init deadlin
   ]) {
     const strict = outcome.startsWith("strict-");
     const refused = outcome.includes("refused") || outcome === "strict-timeout";
+    const startClickedAt = 2_000;
     const serverReason = "The interview service is at capacity.";
     const expectedReason =
       outcome === "strict-timeout"
@@ -263,7 +265,7 @@ test("the actual connection preserves refusal reasons and gates the init deadlin
           boardRefreshes += 1;
         },
       },
-      preflight: {},
+      preflight: { startedAt: startClickedAt },
       presenting: false,
       createInterviewerReadiness: () => {
         gate = createInterviewerReadiness({
@@ -280,6 +282,9 @@ test("the actual connection preserves refusal reasons and gates the init deadlin
       recordConsent: async () =>
         outcome === "recording-failed" ? "interview-one" : null,
       AbortSignal,
+      setTimeout,
+      clearTimeout,
+      LIVEKIT_SDK_LOAD_TIMEOUT_MS: SDK_WAIT_MS,
       TOKEN_REQUEST_TIMEOUT_MS: 30_000,
       fetch: async () => {
         if (outcome === "offline")
@@ -331,6 +336,7 @@ test("the actual connection preserves refusal reasons and gates the init deadlin
         endingWithdrawConsent: {},
       },
       applyGrantedDuration() {},
+      liveKitSdkReady: Promise.resolve(true),
       connectLiveKit: async () => {
         context.state.joinedRoom = true;
         if (outcome === "joined-error")
@@ -450,7 +456,7 @@ test("the actual connection preserves refusal reasons and gates the init deadlin
       assert.equal(ticks, 1);
       assert.equal(intervals, 1);
     } else if (outcome === "offline" || outcome === "refused") {
-      assert.ok(context.state.endsAt > 0);
+      assert.equal(context.state.endsAt, startClickedAt + 45 * 60 * 1000);
       assert.equal(ticks, 1);
       assert.equal(intervals, 1);
     } else {

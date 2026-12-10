@@ -1,12 +1,30 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { SDK_WAIT_MS } from "../../scripts/livekit-sdk-timeout.cjs";
 import {
   createMediaSampler,
   assertJimAudio,
   installMediaProbe,
+  installMediaProbeOnPage,
   summarizeJimAudio,
-  mediaProbeSource,
 } from "../../scripts/media-probe.cjs";
+
+test("the media probe names the SDK when its readiness wait fails", async () => {
+  const timeout = new Error("waiting for Room timed out");
+  const page = {
+    async waitForFunction(_predicate, _arg, options) {
+      assert.equal(options?.timeout, SDK_WAIT_MS);
+      throw timeout;
+    },
+    async evaluate() {
+      assert.fail("the probe must not install before the SDK is ready");
+    },
+  };
+  await assert.rejects(installMediaProbeOnPage(page), {
+    message: "LiveKit browser SDK did not load: waiting for Room timed out",
+    cause: timeout,
+  });
+});
 
 function fixture({
   counts = [0, 10, 20],
@@ -426,11 +444,20 @@ test("Chromium measures real received WebRTC packets and decoded tone without pr
       },
       body: script
         ? readFileSync(join(root, "web/vendor/livekit-client.js"), "utf8")
-        : '<html><body><script src="/vendor/livekit-client.js"></script></body></html>',
+        : "<html><body></body></html>",
     });
   });
   await page.goto("http://localhost:31999/");
-  await page.evaluate(mediaProbeSource());
+  assert.equal(
+    await page.evaluate(() => typeof window.LivekitClient),
+    "undefined",
+  );
+  await Promise.all([
+    installMediaProbeOnPage(page),
+    page.addScriptTag({
+      url: "http://localhost:31999/vendor/livekit-client.js",
+    }),
+  ]);
   const sdkProbe = await page.evaluate(async () => {
     const room = new globalThis.LivekitClient.Room();
     const result = await globalThis.__finishJimAudioProbe();

@@ -287,6 +287,7 @@ let editorParseSlow = false;
 // The agent reads the editor once per 2s watch tick, so publishing every
 // keystroke sends ~10x more full-buffer packets than anyone consumes.
 const CODE_PUBLISH_DEBOUNCE_MS = 300;
+const LIVEKIT_SDK_LOAD_TIMEOUT_MS = 20_000;
 // Bounds startup through the response headers. The server may finish claim and
 // dispatch after the browser has fallen back to offline practice.
 const TOKEN_REQUEST_TIMEOUT_MS = 20_000;
@@ -577,6 +578,7 @@ const state = {
   offlinePractice: false,
   initialMediaPublished: false,
   interviewerReadiness: null,
+  practiceStartupEnd: strict ? null : new AbortController(),
   /// The consent this interview is running under, `null` where the server
   /// records nothing. The withdrawal button needs it and has nowhere else to
   /// read it from.
@@ -1068,6 +1070,7 @@ async function init() {
   // and making someone prove their microphone first only to bounce them is a
   // waste of their time.
   if (await signInRequired()) return;
+  const liveKitSdkReady = loadLiveKitBrowserSdk();
   // Before the media check, not after it. The media check is an overlay over an
   // already laid out shell, so the mount is measurable here, and the candidate
   // is about to spend ten to thirty seconds playing a tone and granting a
@@ -1099,7 +1102,7 @@ async function init() {
     state.workStarted = true;
     updateBeforeUnloadGuard();
   }
-  const startup = await connect(preflight, presenting);
+  const startup = await connect(preflight, presenting, liveKitSdkReady);
   if (state.phase !== "live") return;
   nodes.end.disabled = strict && !startup;
   if (!startup) return;
@@ -1736,6 +1739,7 @@ function runAudioCheck() {
     nodes.audioStatus.after(recordingStatus);
     const mediaDevices = navigator.mediaDevices;
     const browserSupported = Boolean(mediaDevices?.getUserMedia);
+    const setupExit = strict ? new AbortController() : null;
     let outputConfirmed = false;
     let advanced = false;
     let joining = false;
@@ -1890,6 +1894,7 @@ function runAudioCheck() {
       });
 
     const refresh = () => {
+      if (finished) return;
       const state = sampleReadiness();
       if (hint && Date.now() >= hintUntil) hint = null;
       state.cameraSkipped = cameraSkipped;
@@ -1956,18 +1961,38 @@ function runAudioCheck() {
         }
       }
       stopChecks();
-      nodes.audioCheck.hidden = true;
-      resolve({ userStream: pool.stream, cameraSkipped, cameraSkipReason });
+      if (setupExit) {
+        // Strict cannot end an interview before it starts. Keep Back to lobby
+        // available until the SDK wait finishes.
+        for (const control of nodes.audioCheck.querySelectorAll(
+          "button, input, select",
+        )) {
+          control.disabled = control !== nodes.audioLeave;
+        }
+        nodes.audioStatus.textContent = "Connecting to the interview...";
+        nodes.audioLeave.focus({ preventScroll: true });
+      } else {
+        nodes.audioCheck.hidden = true;
+      }
+      resolve({
+        startedAt: Date.now(),
+        userStream: pool.stream,
+        cameraSkipped,
+        cameraSkipReason,
+        leaveSignal: setupExit?.signal,
+      });
     };
 
-    // The checks gate the room, not the page. A candidate who denied a device
-    // or changed their mind had only the browser's own navigation, which
-    // leaves releasing the devices to the unload. Never resolves: nothing
-    // after the preflight should run on the way out.
-    const leave = () => {
-      stopChecks();
+    // Release devices on departure, including those held during the SDK wait.
+    const leave = async () => {
+      if (!finished) stopChecks();
+      setupExit?.abort();
       stopPreflight({ userStream: pool.stream });
       stopAvatar();
+      const recordingStopped = localRecording.stop({ discard: true });
+      // Dispose before navigation so a late grant cannot start recording.
+      localRecording.dispose();
+      await recordingStopped;
       window.location.assign("/");
     };
 
@@ -2150,22 +2175,69 @@ function runAudioCheck() {
   });
 }
 
-async function connect(preflight, presenting = false) {
+// The SDK can load during device checks. Resolve with a readiness result so a
+// failed background load is handled on Start, even if it fails before a click.
+function loadLiveKitBrowserSdk() {
+  return new Promise((resolve) => {
+    const script = document.createElement("script");
+    const finish = (ready) => {
+      script.onload = null;
+      script.onerror = null;
+      script.remove();
+      resolve(ready);
+    };
+    script.onload = () =>
+      finish(typeof window.LivekitClient?.Room === "function");
+    script.onerror = () => finish(false);
+    script.src = "/vendor/livekit-client.js";
+    document.head.append(script);
+  });
+}
+
+function liveKitSdkUnavailable() {
+  return Object.assign(new Error("LiveKit browser SDK is unavailable."), {
+    code: "livekit_sdk_unavailable",
+  });
+}
+
+async function connect(preflight, presenting, liveKitSdkReady) {
   setAgentStateLabel(providerUiState("connecting").label);
   state.interviewerReadiness = createInterviewerReadiness();
   let offlineStartup = null;
   let startupFailure = null;
+  const { leaveSignal } = preflight;
+  const sdkWaitSignal = leaveSignal ?? state.practiceStartupEnd?.signal;
+  // Practice can end during startup; Strict can leave during the SDK wait.
+  const ended = () => {
+    if (state.phase === "live" && !sdkWaitSignal?.aborted) return false;
+    abandonStart(preflight);
+    return true;
+  };
   try {
-    // Before the token, because the token is what precedes an Egress call. The
-    // server refuses a recorded room without this row, so the ordering is
-    // enforced there rather than resting on this line staying above the next
-    // one.
-    // The gate the Start button enforces, restated where it is load bearing.
-    // The button is UI; this is the function that actually asks the server to
-    // write consent down, and it must not be reachable without one.
+    // The Start button checks consent too. This guards the write itself.
     if (!consentGiven())
       throw new Error("Agree to the recording notice before starting.");
+    if (ended()) return false;
+    // Give Start a full SDK wait even after a long device check. Only write
+    // consent once the SDK is ready to join.
+    let sdkTimer;
+    let stopSdkWait;
+    const sdkReady = await Promise.race([
+      liveKitSdkReady,
+      new Promise((resolve) => {
+        stopSdkWait = () => resolve(false);
+        sdkWaitSignal?.addEventListener("abort", stopSdkWait, { once: true });
+        sdkTimer = setTimeout(stopSdkWait, LIVEKIT_SDK_LOAD_TIMEOUT_MS);
+      }),
+    ]).finally(() => {
+      clearTimeout(sdkTimer);
+      sdkWaitSignal?.removeEventListener("abort", stopSdkWait);
+    });
+    if (ended()) return false;
+    if (!sdkReady) throw liveKitSdkUnavailable();
+    if (leaveSignal) nodes.audioCheck.hidden = true;
     const previous = strict ? previousAssignment(tabStorage) : null;
+    // The server requires a consent row before it grants a recorded room.
     const interviewId = await recordConsent();
     state.interviewId = interviewId;
     // The token names the language the interview starts in. Only C waits for
@@ -2183,16 +2255,6 @@ async function connect(preflight, presenting = false) {
       ]);
       clearTimeout(timer);
     }
-    // The workspace is open from here until the room is joined, so the
-    // candidate may end during any await of this start. Carrying on would give
-    // that ended interview a room and an interviewer. The tracks are released
-    // here too: the report and leave paths stop `state.localUserStream`, which
-    // only a finished join assigns.
-    const ended = () => {
-      if (state.phase === "live") return false;
-      abandonStart(preflight);
-      return true;
-    };
     if (ended()) return false;
     languageChoiceCommitted = true;
     // `hideExamples` goes only when ticked, so Jim is not told the examples are
@@ -2382,12 +2444,19 @@ async function connect(preflight, presenting = false) {
     // interview is over, so no fallback is offered under its ending.
     if (state.phase !== "live") return false;
     if (!preserveMicrophone) localRecording.stop({ discard: true });
-    const reason = error?.startup
-      ? interviewerReconnectMessage(error.startup, { strict })
-      : strict &&
-          (error?.name === "TimeoutError" || [408, 504].includes(error?.status))
-        ? "Strict Interview connection timed out. Return to the lobby or retry media preflight."
-        : failure?.message;
+    let reason = failure?.message;
+    if (error?.startup) {
+      reason = interviewerReconnectMessage(error.startup, { strict });
+    } else if (strict && error?.code === "livekit_sdk_unavailable") {
+      reason =
+        "The interview connection could not start. Return to the lobby or retry media preflight.";
+    } else if (
+      strict &&
+      (error?.name === "TimeoutError" || [408, 504].includes(error?.status))
+    ) {
+      reason =
+        "Strict Interview connection timed out. Return to the lobby or retry media preflight.";
+    }
     if (strict) {
       const message = reason || "Could not start Strict Interview.";
       setAgentStateLabel("Not connected");
@@ -2435,10 +2504,10 @@ async function connect(preflight, presenting = false) {
     if (error?.startup) {
       degraded.message = interviewerReconnectMessage(error.startup);
     }
-    // A deployment with no live session still offers the old timed practice.
-    // No failure after joining grants a replacement local clock.
+    // Offline work is available as soon as setup closes, so the connection
+    // wait counts against its timer too. Live timing still comes from readiness.
     if (!error?.startup && !state.joinedRoom) {
-      offlineStartup = { startedAt: Date.now() };
+      offlineStartup = { startedAt: preflight.startedAt };
     }
     setAgentStateLabel(degraded.label);
     // A degraded start without a reason reads as the product working. The server
@@ -2477,7 +2546,7 @@ async function connect(preflight, presenting = false) {
 /// "Waiting" forever.
 async function connectLiveKit(connection, preflight, presenting = false) {
   const livekit = window.LivekitClient;
-  if (!livekit?.Room) throw new Error("LiveKit browser SDK is unavailable.");
+  if (!livekit?.Room) throw liveKitSdkUnavailable();
   const room = new livekit.Room({
     adaptiveStream: true,
     dynacast: true,
@@ -4922,6 +4991,7 @@ function endInterview(reason) {
   const exampleFinished = exampleBoard?.finish();
   state.phase = "ending";
   if (startupPending) {
+    state.practiceStartupEnd?.abort();
     state.interviewerReadiness.fail();
     stopLocalMedia();
     const room = state.room;

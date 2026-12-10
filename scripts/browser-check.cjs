@@ -16,7 +16,10 @@ if (process.env.BROWSER_CHECK_VALIDATE_ENV_ONLY) {
 const { chromium } = require(process.env.PLAYWRIGHT_PATH);
 const assert = require("node:assert/strict");
 const fs = require("fs");
-const { mediaProbeSource, assertJimAudio } = require("./media-probe.cjs");
+const {
+  installMediaProbeOnPage,
+  assertJimAudio,
+} = require("./media-probe.cjs");
 const { installBargeReplay } = require("./barge-replay.cjs");
 const { loadFixture } = require("./replay-fixture.cjs");
 const {
@@ -3032,7 +3035,7 @@ PatternLexicon.prototype.search = function(word) {
     // would fail a tone fixture that never makes Jim speak.
     probingSwapAudio = credentialed && flow === "long-interview";
     if (probingAudio || probingSwapAudio) {
-      await page.evaluate(mediaProbeSource());
+      await installMediaProbeOnPage(page);
     }
     let joinGuarded = false;
     await clearMediaGate(
