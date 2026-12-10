@@ -1,3 +1,5 @@
+const { SDK_WAIT_MS } = require("./livekit-sdk-timeout.cjs");
+
 // The sampler is also injected into Chromium. Keep it independent of Node and
 // LiveKit internals: getRTCStatsReport is the public, track-specific receiver API.
 function createMediaSampler({
@@ -469,7 +471,7 @@ async function installMediaProbeOnPage(page) {
     .waitForFunction(
       () => typeof window.LivekitClient?.Room === "function",
       null,
-      { timeout: 20_000 },
+      { timeout: SDK_WAIT_MS },
     )
     .catch((error) => {
       throw new Error(`LiveKit browser SDK did not load: ${error.message}`, {

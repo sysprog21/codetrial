@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { runInNewContext } from "node:vm";
+import { SDK_WAIT_MS } from "../../scripts/livekit-sdk-timeout.cjs";
 import {
   LANGUAGE_KEY,
   createInterviewerReadiness,
@@ -283,7 +284,7 @@ test("the actual connection preserves refusal reasons and gates the init deadlin
       AbortSignal,
       setTimeout,
       clearTimeout,
-      LIVEKIT_SDK_LOAD_TIMEOUT_MS: 20_000,
+      LIVEKIT_SDK_LOAD_TIMEOUT_MS: SDK_WAIT_MS,
       TOKEN_REQUEST_TIMEOUT_MS: 30_000,
       fetch: async () => {
         if (outcome === "offline")

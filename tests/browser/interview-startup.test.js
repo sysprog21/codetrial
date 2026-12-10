@@ -1,7 +1,8 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
-import { topics } from "../../web/lib.js";
+import { SDK_WAIT_MS } from "../../scripts/livekit-sdk-timeout.cjs";
+import { formatTime, topics } from "../../web/lib.js";
 import {
   DEFAULT_RUNTIME_CONFIG,
   pauseClock,
@@ -555,7 +556,7 @@ async function assertNoStartupPostsAfterSdkLoads(page, sdk) {
 for (const strict of [false, true]) {
   const mode = strict ? "Strict" : "Practice";
   test(
-    `${mode} preflight finishes while the SDK is pending for over 20 seconds and joins once it loads`,
+    `${mode} preflight can outlast the SDK wait budget and join once the SDK loads`,
     { timeout: 15_000 },
     async (t) => {
       if (!browser) return t.skip("playwright chromium unavailable");
@@ -568,7 +569,7 @@ for (const strict of [false, true]) {
           recording: true,
           setup: sdk.setup,
         });
-        await page.clock.runFor(21_000);
+        await page.clock.runFor(SDK_WAIT_MS + 1_000);
         assert.deepEqual(sdk.requests, { sdk: 1, posts: [] });
         assert.equal(await page.locator("#audio-check-join").isEnabled(), true);
         assert.equal(
@@ -628,7 +629,7 @@ for (const strict of [false, true]) {
           await page.locator("#audio-check-join").click();
           if (failure === "timeout") {
             await waitForSdkStartup(page, strict);
-            await page.clock.runFor(20_000);
+            await page.clock.runFor(SDK_WAIT_MS);
           }
           await page.waitForFunction(
             (strict) =>
@@ -690,13 +691,15 @@ test(
       await pauseClock(page);
       await page.locator("#audio-check-join").click();
       await waitForSdkStartup(page, false);
-      await page.clock.runFor(20_000);
+      await page.clock.runFor(SDK_WAIT_MS);
       await page.waitForFunction(
         () =>
           document.querySelector("#agent-state").textContent === "Offline" &&
           window.testInterviewClocks === 1,
       );
-      assert.equal(await page.locator("#timer").textContent(), "44:40");
+      const remaining = Math.round(45 * 60 - SDK_WAIT_MS / 1000);
+      const timer = page.locator("#timer");
+      assert.equal(await timer.textContent(), formatTime(remaining));
       assert.equal(
         await page.evaluate(() => Boolean(window.LivekitClient)),
         false,
@@ -707,9 +710,13 @@ test(
       await assertNoStartupPostsAfterSdkLoads(page, sdk);
       assert.equal(await page.locator("#agent-state").textContent(), "Offline");
       assert.equal(await page.evaluate(() => window.testInterviewClocks), 1);
-      assert.match(
-        await page.locator("#timer").textContent(),
-        /^44:(?:[0-3]\d|40)$/,
+      const [minutes, seconds] = (await timer.textContent())
+        .split(":")
+        .map(Number);
+      const afterRelease = minutes * 60 + seconds;
+      assert.ok(
+        afterRelease >= remaining - 10 && afterRelease <= remaining,
+        "a late SDK response must not reset the offline countdown",
       );
     } finally {
       sdk.release();
@@ -730,22 +737,46 @@ test(
         expectReplay: false,
         setup: sdk.setup,
       });
-      await page.evaluate(() => {
+      await page.evaluate((sdkWait) => {
+        const addListener = AbortSignal.prototype.addEventListener;
         const schedule = window.setTimeout.bind(window);
         const cancel = window.clearTimeout.bind(window);
-        const sdkDeadlines = (window.testSdkDeadlines = new Set());
+        const abortHandlers = new WeakSet();
+        const sdkDeadlines = (window.testSdkDeadlines = new Map());
+        AbortSignal.prototype.addEventListener = function (
+          type,
+          listener,
+          options,
+        ) {
+          if (
+            type === "abort" &&
+            options?.once &&
+            typeof listener === "function"
+          )
+            abortHandlers.add(listener);
+          return addListener.call(this, type, listener, options);
+        };
         window.setTimeout = (callback, delay, ...args) => {
           const timer = schedule(callback, delay, ...args);
-          if (delay === 20_000) sdkDeadlines.add(timer);
+          if (abortHandlers.has(callback)) sdkDeadlines.set(timer, delay);
           return timer;
         };
         window.clearTimeout = (timer) => {
           sdkDeadlines.delete(timer);
           cancel(timer);
         };
-      });
+        // Another timer with the same delay is not the SDK's abortable wait.
+        window.setTimeout(() => {}, sdkWait);
+      }, SDK_WAIT_MS);
       await page.locator("#audio-check-join").click();
-      await page.waitForFunction(() => window.testSdkDeadlines.size === 1);
+      await page.waitForFunction(() => window.testSdkDeadlines.size > 0, null, {
+        timeout: 5_000,
+      });
+      assert.deepEqual(
+        await page.evaluate(() => [...window.testSdkDeadlines.values()]),
+        [SDK_WAIT_MS],
+        "Start schedules one abortable deadline with the SDK wait budget",
+      );
       const liveKinds = await page.evaluate(() =>
         window.testMediaTracks
           .filter((track) => track.readyState === "live")

@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { SDK_WAIT_MS } from "../../scripts/livekit-sdk-timeout.cjs";
 import {
   createMediaSampler,
   assertJimAudio,
@@ -12,7 +13,7 @@ test("the media probe names the SDK when its readiness wait fails", async () => 
   const timeout = new Error("waiting for Room timed out");
   const page = {
     async waitForFunction(_predicate, _arg, options) {
-      assert.equal(options?.timeout, 20_000);
+      assert.equal(options?.timeout, SDK_WAIT_MS);
       throw timeout;
     },
     async evaluate() {
