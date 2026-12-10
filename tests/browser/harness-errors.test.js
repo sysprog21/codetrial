@@ -5,6 +5,7 @@ import { webFile } from "./compiler-explorer-fixture.js";
 import {
   candidateSource,
   compiledSkip,
+  runJsWorker,
   pythonSkip,
   runCompiled,
   runPythonDriver,
@@ -72,17 +73,30 @@ it("Java and Python harness templates raise no generic exception type", () => {
   );
 });
 
+function runRefusalCases(language, code, spec) {
+  if (language === "python") return runPythonDriver(code, spec).results;
+  if (language !== "javascript") return runCompiled(language, spec, code);
+
+  return runJsWorker(
+    `${code}\nself.__codetrialEntry = harnessAnswers[${JSON.stringify(spec.entry)}];`,
+    spec,
+  );
+}
+
 describe("harness refusal messages", { concurrency: 4 }, () => {
-  for (const language of ["java", "python"]) {
-    const skip = language === "java" ? compiledSkip(language) : pythonSkip();
-    const run = async (spec, fixture) => {
-      const code = fixtures[language][fixture];
-      return language === "java"
-        ? runCompiled(language, spec, code)
-        : runPythonDriver(code, spec).results;
-    };
-    const prefix =
-      language === "java" ? "java.lang.IllegalArgumentException" : "TypeError";
+  for (const [language, code] of [
+    ["c", candidateSource("harness-errors/candidate.c")],
+    ["cpp", candidateSource("harness-errors/candidate.cpp")],
+    ["java", fixtures.java.candidate],
+    ["javascript", candidateSource("harness-errors/candidate.js")],
+    ["python", fixtures.python.candidate],
+  ]) {
+    const skip =
+      language === "javascript"
+        ? false
+        : language === "python"
+          ? pythonSkip()
+          : compiledSkip(language);
     for (const [entry, type, wire, input, errors, expected] of [
       [
         "list",
@@ -149,20 +163,18 @@ describe("harness refusal messages", { concurrency: 4 }, () => {
           );
           const nullControl = entry === "graph" || entry === "next";
           if (nullControl) cases.push({ input: [[], errors.length + 1] });
-          const results = await run(
-            {
-              kind: "function",
-              entry,
-              paramNames: ["value", "mode"],
-              paramTypes: [type, "integer"],
-              argTypes: [wire, "integer"],
-              returnType: entry === "prefix" ? "integer" : type,
-              outputType: wire,
-              ...(entry === "prefix" ? { outputPrefixParam: 0 } : {}),
-              cases,
-            },
-            "candidate",
-          );
+          const results = await runRefusalCases(language, code, {
+            kind: "function",
+            entry:
+              language === "c" && entry === "random" ? "randomAnswer" : entry,
+            paramNames: ["value", "mode"],
+            paramTypes: [type, "integer"],
+            argTypes: [wire, "integer"],
+            returnType: entry === "prefix" ? "integer" : type,
+            outputType: wire,
+            ...(entry === "prefix" ? { outputPrefixParam: 0 } : {}),
+            cases,
+          });
           assert.equal(results.length, errors.length + 1 + Number(nullControl));
           errors.forEach((error, index) =>
             assert.equal(results[index].error, error),
@@ -176,6 +188,17 @@ describe("harness refusal messages", { concurrency: 4 }, () => {
         },
       );
     }
+  }
+  for (const language of ["java", "python"]) {
+    const skip = language === "java" ? compiledSkip(language) : pythonSkip();
+    const run = async (spec, fixture) => {
+      const code = fixtures[language][fixture];
+      return language === "java"
+        ? runCompiled(language, spec, code)
+        : runPythonDriver(code, spec).results;
+    };
+    const prefix =
+      language === "java" ? "java.lang.IllegalArgumentException" : "TypeError";
     it(
       `${language} preserves candidate exception identity and continues cases`,
       { skip },

@@ -9,6 +9,7 @@ import { checkAnswer } from "../../web/lib.js";
 import {
   read,
   jsWorkerSource,
+  runJsWorker,
   runnerSpec,
   runCompiled,
   compiledSkip,
@@ -115,17 +116,7 @@ function candidate(language, mode) {
 }
 
 async function execute(language, spec, code) {
-  if (language === "javascript") {
-    let response;
-    const self = {
-      postMessage: (message) => {
-        response = message;
-      },
-    };
-    runInNewContext(code + worker, { self, performance });
-    self.onmessage({ data: { spec: runnerSpec(spec), name: spec.entry } });
-    return JSON.parse(JSON.stringify(response)).results;
-  }
+  if (language === "javascript") return runJsWorker(code, spec);
   return language === "python"
     ? runPythonDriver(code, spec).results
     : runCompiled(language, spec, code);
