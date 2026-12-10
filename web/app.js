@@ -1080,7 +1080,21 @@ let initialHistoryHash =
   performance.getEntriesByType("navigation")[0]?.type === "back_forward"
     ? ""
     : (window.location.hash ?? "");
-const initialHistoryScrollY = window.scrollY;
+const initialHistoryInteraction = new AbortController();
+if (initialHistoryHash) {
+  const options = {
+    capture: true,
+    once: true,
+    signal: initialHistoryInteraction.signal,
+  };
+  for (const type of ["scroll", "pointerdown", "keydown"]) {
+    window.addEventListener(
+      type,
+      () => initialHistoryInteraction.abort(),
+      options,
+    );
+  }
+}
 /// From learning that the history belongs to another login until its rows land.
 /// The old list stays visible meanwhile; lock pagination, selection, and
 /// "Download selected" until the new account's list is drawn, which clears
@@ -2475,6 +2489,7 @@ function setPastAttemptsAvailable(available) {
 
 function showProgressError(message) {
   initialHistoryHash = "";
+  initialHistoryInteraction.abort();
   setPastAttemptsAvailable(false);
   if (paginationSourcePending) {
     unselectedAttempts.clear();
@@ -2573,16 +2588,17 @@ function showProgress(entries, suffix, uncheckedProblemIds = null) {
   // Only the first load owns the incoming fragment. Back, later refreshes,
   // filters and report deletions retain their own scroll and focus behavior.
   const focused = document.activeElement;
+  const canMoveFocus =
+    !initialHistoryInteraction.signal.aborted &&
+    (focused === document.body || focused === null);
+  initialHistoryInteraction.abort();
   const destination =
-    (focused === document.body || focused === null) &&
-    window.scrollY === initialHistoryScrollY &&
-    initialHistoryHash === window.location.hash
-      ? initialHistoryHash
-      : "";
+    initialHistoryHash === window.location.hash ? initialHistoryHash : "";
   initialHistoryHash = "";
   const targetId = new URLSearchParams(destination.slice(1)).get("attempt");
   const target = renderProgress(targetId);
   if (
+    canMoveFocus &&
     !nodes.history.hidden &&
     (targetId || destination === "#attempt-history-title")
   ) {

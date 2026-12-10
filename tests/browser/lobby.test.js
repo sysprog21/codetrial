@@ -15134,13 +15134,13 @@ lobbyTest(
     await page.waitForFunction(() => scrollY === 0);
     await page.goForward();
     await page.evaluate(() => scrollTo(0, 200));
-    const history = Promise.withResolvers();
-    holdReports = history.promise;
+    const release = holdHistory();
     try {
       await page.reload({ waitUntil: "domcontentloaded" });
       assert.equal(await heading.isVisible(), false);
-      history.resolve();
+      release();
       await heading.waitFor();
+      assert.equal(await isFocused(heading), true);
       await page.waitForFunction(() => {
         const { top, bottom } = document
           .querySelector("#attempt-history-title")
@@ -15148,72 +15148,80 @@ lobbyTest(
         return top >= 0 && bottom <= innerHeight;
       });
     } finally {
-      history.resolve();
+      release();
     }
   },
 );
 
-for (const fragment of ["attempt-history-title", "attempt=saved-0"]) {
-  lobbyTest(
-    `delayed history keeps the active lobby control on #${fragment}`,
-    async (page) => {
-      await seedHistory(
-        page,
-        "account",
-        pagedEntries("saved", 1, () => ({})),
-      );
-      const release = holdHistory();
-      try {
-        await page.goto(`${base}/index.html#${fragment}`);
-        const link = page.getByRole("link", { name: "Past attempts" });
-        assert.equal(await link.isHidden(), true);
-        const selection = page.getByRole("combobox", { name: "Selection" });
-        await selection.focus();
-        assert.equal(await isFocused(selection), true);
-        const scroll = await page.evaluate(() => scrollY);
+async function scrollLobby(page) {
+  await page.mouse.move(64, 150);
+  await page.mouse.wheel(0, 48);
+  await page.waitForFunction(() => scrollY > 0);
+}
 
-        release();
-        await page.getByRole("button", { name: "Open report" }).waitFor();
-        assert.equal(await isFocused(selection), true);
-        assert.equal(await page.evaluate(() => scrollY), scroll);
-      } finally {
-        release();
-      }
-    },
-  );
+for (const [fragment, count, expectedPage] of [
+  ["attempt-history-title", 1, "Page 1 of 1"],
+  ["attempt=saved-0", 11, "Page 2 of 2"],
+]) {
+  for (const [activity, interact, focus = "body"] of [
+    [
+      "focusing Selection",
+      (page) => page.locator("#selection-mode").focus(),
+      "selection-mode",
+    ],
+    ["scrolling", scrollLobby],
+    [
+      "scrolling away and back",
+      async (page) => {
+        await scrollLobby(page);
+        await page.mouse.wheel(0, -96);
+        await page.waitForFunction(() => scrollY === 0);
+      },
+    ],
+    ["clicking text", (page) => page.locator("#challenge-heading").click()],
+    ["pressing a key", (page) => page.keyboard.press("Escape")],
+  ]) {
+    lobbyTest(
+      `delayed history keeps focus and viewport after ${activity} on #${fragment}`,
+      async (page) => {
+        await seedHistory(
+          page,
+          "account",
+          pagedEntries("saved", count, () => ({})),
+        );
+        const release = holdHistory();
+        try {
+          await page.goto(`${base}/#${fragment}`);
+          assert.ok(await page.locator("#past-attempts-link").isHidden());
+          await interact(page);
+          const lobbyPosition = () =>
+            page.locator("#selection-mode").evaluate((selection) => ({
+              focus:
+                document.activeElement === document.body
+                  ? "body"
+                  : document.activeElement.id,
+              atTop: scrollY === 0,
+              selectionTop:
+                scrollY === 0 ? null : selection.getBoundingClientRect().top,
+            }));
+          const before = await lobbyPosition();
+          assert.equal(before.focus, focus);
+          assert.equal(before.atTop, activity !== "scrolling");
 
-  lobbyTest(
-    `delayed history keeps the scrolled lobby position on #${fragment}`,
-    async (page) => {
-      await seedHistory(
-        page,
-        "account",
-        pagedEntries("saved", 1, () => ({})),
-      );
-      const release = holdHistory();
-      try {
-        await page.goto(`${base}/index.html#${fragment}`);
-        await page.mouse.move(64, 150);
-        await page.mouse.wheel(0, 48);
-        await page.waitForFunction(() => scrollY > 0);
-        const selectionTop = () =>
-          page
-            .getByRole("combobox", { name: "Selection" })
-            .evaluate((node) => node.getBoundingClientRect().top);
-        const top = await selectionTop();
-        const body = page.locator("body");
-        assert.equal(await isFocused(body), true);
-
-        release();
-        await page.getByRole("button", { name: "Open report" }).waitFor();
-        assert.equal(await selectionTop(), top);
-        assert.equal(await isFocused(body), true);
-      } finally {
-        release();
-      }
-    },
-    { viewport: { width: 1053, height: 600 } },
-  );
+          release();
+          await page.locator("#attempt-history > li").first().waitFor();
+          assert.deepEqual(await lobbyPosition(), before);
+          assert.equal(
+            await page.locator("#attempt-page-status").textContent(),
+            expectedPage,
+          );
+        } finally {
+          release();
+        }
+      },
+      { viewport: { width: 1053, height: 600 } },
+    );
+  }
 }
 
 for (const fragment of ["attempt-history-title", "attempt=saved-0"]) {
@@ -15225,14 +15233,13 @@ for (const fragment of ["attempt-history-title", "attempt=saved-0"]) {
         "account",
         pagedEntries("saved", 1, () => ({})),
       );
-      const target = `${base}/index.html#${fragment}`;
+      const target = `${base}/#${fragment}`;
       await page.goto(target);
       await page.locator("#attempt-history > li").waitFor();
       await page.evaluate(() => scrollTo(0, 0));
       await page.goto(`${base}/interview`);
 
-      const history = Promise.withResolvers();
-      holdReports = history.promise;
+      const release = holdHistory();
       try {
         await page.goBack({ waitUntil: "domcontentloaded" });
         await page.waitForURL(target);
@@ -15242,11 +15249,8 @@ for (const fragment of ["attempt-history-title", "attempt=saved-0"]) {
           ),
           "back_forward",
         );
-        assert.equal(
-          await page.locator("#past-attempts-link").isHidden(),
-          true,
-        );
-        history.resolve();
+        assert.ok(await page.locator("#past-attempts-link").isHidden());
+        release();
         await page.locator("#attempt-history > li").waitFor();
         assert.equal(await page.evaluate(() => scrollY), 0);
         assert.equal(
@@ -15258,7 +15262,7 @@ for (const fragment of ["attempt-history-title", "attempt=saved-0"]) {
           false,
         );
       } finally {
-        history.resolve();
+        release();
       }
     },
   );
@@ -15275,7 +15279,7 @@ for (const state of ["history", "empty", "failed"]) {
           pagedEntries("saved", 1, () => ({})),
         );
       if (state === "failed") failing.add("/api/reports");
-      await page.goto(`${base}/index.html#attempt=missing`);
+      await page.goto(`${base}/#attempt=missing`);
       await page.waitForFunction(
         () => document.querySelector("#recommendation").textContent !== "",
       );
