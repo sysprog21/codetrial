@@ -2012,6 +2012,13 @@
           "I"
         ],
         "expected": 1
+      },
+      {
+        "label": "fours in three places",
+        "input": [
+          "CDXLIV"
+        ],
+        "expected": 444
       }
     ],
     "paramNames": [
@@ -2068,6 +2075,13 @@
           1
         ],
         "expected": "I"
+      },
+      {
+        "label": "fours in three places",
+        "input": [
+          444
+        ],
+        "expected": "CDXLIV"
       }
     ],
     "paramNames": [

@@ -45,6 +45,18 @@ export const assertRejects = (problem, label, run, message) => {
   );
 };
 
+/// Asserts that the judge rejects `run` on at least one built-in case of
+/// `problem`, for a wrong solution that no one case is meant to pin.
+export const assertRejectsSome = (problem, run, message) => {
+  const judge = judges[problem];
+  assert.ok(
+    judge.cases.some(
+      (row) => !checkAnswer(judge, row, run(...structuredClone(row.input))),
+    ),
+    message,
+  );
+};
+
 /// Asserts that the judge accepts `solve` on every built-in case of `problem`.
 export const assertSolves = (problem, solve, message) => {
   const judge = judges[problem];
