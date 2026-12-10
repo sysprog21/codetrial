@@ -684,7 +684,7 @@ printf 'python:%s\\n' "$*" >> "$CALLS"
                 [
                     "node",
                     "--test",
-                    f"--test-reporter={reporter}",
+                    f"--test-reporter={reporter.as_uri()}",
                     "--test-reporter-destination=stdout",
                     *(str(Path(directory) / name) for name in [*names, "c.test.mjs"]),
                 ],
