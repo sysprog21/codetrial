@@ -3,10 +3,10 @@
 r"""Rebuild tests/browser/durations.json from CI logs on standard input.
 
     logs=$(mktemp -d) &&
-    runs=$(gh run list --workflow check.yml --branch main --event push \
-            --status success \
-            --limit 5 --json databaseId -q '.[].databaseId') &&
-    (for run in $runs; do gh run view "$run" --log > "$logs/$run.log" || exit 1; done) &&
+    (for run in $(gh run list --workflow check.yml --branch main --event push \
+            --status success --limit 5 --json databaseId -q '.[].databaseId'); do
+        gh run view "$run" --log > "$logs/$run.log" || exit 1
+    done) &&
         cat "$logs"/*.log | python3 scripts/browser-durations.py > durations.new &&
     mv durations.new tests/browser/durations.json
 
