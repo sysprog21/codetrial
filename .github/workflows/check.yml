@@ -241,7 +241,7 @@ jobs:
           # Browser suites are the critical path: with two slices the slower
           # one spent 374s in the gates. Three runners keep the per-runner
           # concurrency bounded while spreading independent files.
-          # BROWSER_SHARD partitions by size (see scripts/test.sh).
+          # scripts/browser-shards.py partitions by recorded run time.
           - lane: browser
             shard: 1/3
             timeout: 20

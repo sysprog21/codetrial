@@ -1,6 +1,7 @@
 """Exercise CI lane selection without executing the expensive gate commands."""
 
 import importlib.util
+import json
 import os
 import re
 import shlex
@@ -600,6 +601,205 @@ printf 'python:%s\\n' "$*" >> "$CALLS"
                         else []
                     )
                     self.assertEqual(calls, expected_calls)
+
+    def shard(self, seconds, count, names=None):
+        """The names browser-shards.py puts in each of count slices."""
+        with tempfile.TemporaryDirectory() as directory:
+            names = names or sorted(seconds)
+            for name in names:
+                (Path(directory) / name).write_text("")
+            record = Path(directory) / "durations.json"
+            if seconds is not None:
+                record.write_text(json.dumps(seconds))
+            slices = []
+            for index in range(1, count + 1):
+                result = subprocess.run(
+                    [
+                        sys.executable,
+                        str(ROOT / "scripts/browser-shards.py"),
+                        f"{index}/{count}",
+                        str(record),
+                        *(str(Path(directory) / name) for name in names),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                slices.append([Path(line).name for line in result.stdout.split()])
+        return slices
+
+    def test_browser_shards_follow_recorded_time(self):
+        slices = self.shard({"a": 9, "b": 1, "c": 1}, 2)
+        self.assertEqual(sorted(slices), [["a"], ["b", "c"]])
+
+    def test_browser_shards_model_the_order_node_starts_files_in(self):
+        # Two files run at once, taken in name order. Evening out the totals
+        # gives a, c, d against b, e, whose slowest slice takes 3; a, b, c
+        # against d, e takes 2.
+        slices = self.shard({"a": 1, "b": 1, "c": 1, "d": 2, "e": 2}, 2)
+        self.assertEqual(sorted(slices), [["a", "b", "c"], ["d", "e"]])
+
+    def test_browser_shards_count_an_unrecorded_suite_as_one_second(self):
+        named = self.shard({"a": 9, "b": 1, "c": 1, "d": 1}, 2)
+        self.assertEqual(self.shard({"a": 9}, 2, names=list("abcd")), named)
+
+    def test_browser_shards_run_without_a_record(self):
+        slices = self.shard(None, 2, names=list("abcd"))
+        self.assertEqual(sorted(sum(slices, [])), list("abcd"))
+        self.assertTrue(all(slices))
+
+    def test_browser_shards_ignore_the_order_of_their_arguments(self):
+        seconds = {"a": 1, "b": 1, "c": 1, "d": 2, "e": 2}
+        self.assertEqual(
+            self.shard(seconds, 2), self.shard(seconds, 2, names=list("ecadb"))
+        )
+
+    def test_browser_shards_leave_no_slice_empty(self):
+        # Putting two files in one slice would cost no time, since two run at
+        # once, but an empty slice fails the lane.
+        slices = self.shard({"a": 5, "b": 5, "c": 5}, 3)
+        self.assertEqual(sorted(slices), [["a"], ["b"], ["c"]])
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_browser_timings_report_each_whole_suite(self):
+        # The hook is what a sum of the tests alone would miss.
+        suite = (
+            'import test, { before } from "node:test";\n'
+            "before(() => new Promise((done) => setTimeout(done, 400)));\n"
+            'test("quick", () => {});\n'
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            names = ["a.test.mjs", "b.test.mjs"]
+            for name in names:
+                (Path(directory) / name).write_text(suite)
+            # A suite its hook cuts short has no time worth recording.
+            (Path(directory) / "c.test.mjs").write_text(
+                'import test, { before } from "node:test";'
+                'before(() => { throw new Error("no browser"); });'
+                'test("never runs", () => {});'
+            )
+            reporter = ROOT / "scripts/browser-timing-reporter.mjs"
+            result = subprocess.run(
+                [
+                    "node",
+                    "--test",
+                    f"--test-reporter={reporter.as_uri()}",
+                    "--test-reporter-destination=stdout",
+                    *(str(Path(directory) / name) for name in [*names, "c.test.mjs"]),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        lines = [line.split() for line in result.stdout.splitlines()]
+        self.assertEqual(sorted(line[2] for line in lines), names)
+        for marker, seconds, _ in lines:
+            self.assertEqual(marker, "browser-time")
+            self.assertGreaterEqual(float(seconds), 0.4)
+
+    def test_browser_durations_take_the_median_over_ci_logs(self):
+        prefix = "gates (browser 1/3)\tRun gates\t2026-12-05T00:00:00Z "
+        log = "".join(
+            f"{prefix}browser-time {seconds} {name}\n"
+            for name, seconds in (
+                ("lobby.test.js", "10.0"),
+                ("lobby.test.js", "90.0"),
+                ("lobby.test.js", "12.0"),
+                ("account.test.js", "1.26"),
+                ("no-such-suite.test.js", "5.0"),
+            )
+        )
+        result = self.rebuild_durations(
+            log + f"{prefix}a test that mentions browser-time 3\n",
+            suites=("lobby.test.js", "account.test.js"),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # A quick suite is left out, as is one that has since been removed.
+        self.assertEqual(json.loads(result.stdout), {"lobby.test.js": 12.0})
+
+    def rebuild_durations(self, log, suites, record=None):
+        """Run the script in a tree holding only these suites and this record."""
+        with tempfile.TemporaryDirectory() as directory:
+            tree = Path(directory)
+            (tree / "scripts").mkdir()
+            (tree / "tests/browser").mkdir(parents=True)
+            script = tree / "scripts/browser-durations.py"
+            shutil.copy(ROOT / "scripts/browser-durations.py", script)
+            for name in suites:
+                (tree / "tests/browser" / name).touch()
+            if record is not None:
+                path = tree / "tests/browser/durations.json"
+                path.write_text(json.dumps(record))
+            return subprocess.run(
+                [sys.executable, str(script)],
+                input=log,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+    def test_browser_durations_keep_what_a_partial_log_leaves_out(self):
+        result = self.rebuild_durations(
+            "browser-time 20.0 lobby.test.js\nbrowser-time 1.0 history.test.js\n",
+            suites=("lobby.test.js", "history.test.js", "account.test.js"),
+            record={
+                "account.test.js": 30.0,
+                "history.test.js": 40.0,
+                "lobby.test.js": 10.0,
+                "removed.test.js": 50.0,
+            },
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # Reported as quick goes, unreported stays, and a deleted suite goes.
+        self.assertEqual(
+            json.loads(result.stdout),
+            {"account.test.js": 30.0, "lobby.test.js": 20.0},
+        )
+        self.assertIn("no time for account.test.js, keeping 30.0", result.stderr)
+
+    def test_browser_durations_name_existing_suites(self):
+        record = json.loads((ROOT / "tests/browser/durations.json").read_text())
+        suites = ROOT / "tests/browser"
+        self.assertEqual([n for n in record if not (suites / n).is_file()], [])
+
+    def test_browser_durations_refuse_a_log_without_timings(self):
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "scripts/browser-durations.py")],
+            input="nothing to see\n",
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "")
+
+    def test_only_a_sharded_run_reports_suite_times(self):
+        with tempfile.TemporaryDirectory() as directory:
+            support.write_executable(
+                Path(directory) / "node",
+                '#!/bin/sh\nprintf "%s\\n" "$@" >&2\n',
+            )
+            for shard, expected in (("1/3", True), ("", False)):
+                with self.subTest(shard=shard):
+                    result = self.run_browser_tests(
+                        ROOT,
+                        "static",
+                        path=directory,
+                        env={"BROWSER_SHARD": shard},
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(
+                        "browser-timing-reporter.mjs" in result.stderr, expected
+                    )
+
+    def test_browser_shards_assume_the_concurrency_node_is_given(self):
+        script = (ROOT / "scripts/browser-shards.py").read_text()
+        width = re.search(r"^WIDTH = (\d+)$", script, re.M)[1]
+        given = re.findall(r"--test-concurrency=(\d+)", function_body("browser_tests"))
+        self.assertEqual(set(given), {width})
 
     def test_browser_shards_partition_the_static_suites(self):
         with tempfile.TemporaryDirectory() as directory:

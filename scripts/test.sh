@@ -120,7 +120,8 @@ has_cryptography()
 failed=""
 
 # The Rust lane audits workspace membership with Python too. Only the browser
-# lane runs no Python gates and can use a machine with an older interpreter.
+# lane runs no Python gates and can use a machine with an older interpreter,
+# though a sharded run of it still needs a python3 to cut the slices.
 lane_runs_python=true
 if [ "$lane" = browser ]; then
     lane_runs_python=false
@@ -260,10 +261,9 @@ browser_tests()
     fi
 
     # BROWSER_SHARD=i/n runs one slice of the static suites, so CI can spread
-    # the lane over runners. The slices partition the files: each goes to the
-    # slice with the least source so far, largest first, which keeps the slow
-    # editor suites apart without a hand-kept list. An unset variable runs them
-    # all, which is what a local run wants.
+    # the lane over runners. scripts/browser-shards.py cuts the slices from the
+    # recorded run times. An unset variable runs every suite, which is what a
+    # local run wants, and needs no Python.
     if [ "$tier" = static ] && [ -n "${BROWSER_SHARD:-}" ]; then
         case $BROWSER_SHARD in
             [1-9]/[1-9]) ;;
@@ -276,15 +276,9 @@ browser_tests()
             echo "BROWSER_SHARD $BROWSER_SHARD names a slice past the last" >&2
             return 1
         fi
-        slice=$(wc -c "$@" | sort -k1,1nr -k2 | awk \
-            -v index_="${BROWSER_SHARD%/*}" -v total="${BROWSER_SHARD#*/}" '
-            $2 == "total" { next }
-            {
-                pick = 0
-                for (k = 1; k < total; k++) if (load[k] < load[pick]) pick = k
-                load[pick] += $1
-                if (pick == index_ - 1) { sub(/^ *[0-9]+ /, ""); print }
-            }')
+        slice=$("${PYTHON:-python3}" "$ROOT/scripts/browser-shards.py" \
+            "$BROWSER_SHARD" "$ROOT/tests/browser/durations.json" "$@") \
+            || return 1
         set --
         while IFS= read -r test_file; do
             [ -n "$test_file" ] && set -- "$@" "$test_file"
@@ -295,6 +289,9 @@ SLICE
             echo "browser shard $BROWSER_SHARD is empty" >&2
             return 1
         fi
+        # The CI log is where the next record of run times comes from.
+        set -- --test-reporter="$ROOT/scripts/browser-timing-reporter.mjs" \
+            --test-reporter-destination=stdout "$@"
     fi
 
     # Two reporters: `spec` to the terminal for whoever is watching, and `tap`
@@ -787,9 +784,9 @@ gate agent-workflow-hooks-tests unittest_gate "$ROOT/tests/test_agent_workflow_h
 gate diffmodel-tests unittest_gate "$ROOT/tests/test_diffmodel.py"
 gate --lane browser browser-tests browser_tests static
 
-# Not a browser test, so not in a browser shard: those are cut by file size, and
-# this is CPU-heavy for its size. The portable lane runs well inside the time
-# the slowest browser shard takes.
+# Not a browser test, so not in a browser shard: it is CPU-heavy and has no
+# recorded run time. The portable lane runs well inside the time the slowest
+# browser shard takes.
 gate c-cpp-harness-audit node --test "$ROOT/tests/harness/harness-audit.test.js"
 gate test-timing node "$ROOT/scripts/check-test-timing.mjs"
 gate test-timing-tests unittest_gate "$ROOT/tests/test_check_test_timing.py"
