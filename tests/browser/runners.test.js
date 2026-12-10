@@ -788,7 +788,7 @@ test("both runners refuse a returned list that loops back into itself", () => {
   );
   assert.match(
     python,
-    /if id\(node\) in seen:\s*raise TypeError\("Returned list must not reach a node twice\."\)/,
+    /if id\(node\) in seen:\s*raise _HarnessCheck\("Returned list must not reach a node twice\."\)/,
   );
   assert.doesNotMatch(python, /id\(node\) not in seen/);
 });
@@ -812,7 +812,7 @@ test("both runners refuse a copied random list that loops back into itself", () 
   );
   assert.match(
     python,
-    /if id\(node\) in seen:\s*raise TypeError\("Returned list must not reach a node twice\."\)/,
+    /if id\(node\) in seen:\s*raise _HarnessCheck\("Returned list must not reach a node twice\."\)/,
   );
   assert.doesNotMatch(python, /id\(node\) not in seen/);
 });
