@@ -591,6 +591,9 @@
           </button>
           <div class="sync-state"><span></span>Live-synced to Jim</div>
         </div>
+        <div class="board-warning-layer">
+          <p id="board-status" class="board-status small" role="status"></p>
+        </div>
         <div class="board-surface">
           <canvas
             id="board"
@@ -600,7 +603,6 @@
             aria-label="Whiteboard"
           ></canvas>
         </div>
-        <p id="board-status" class="board-status small" role="status"></p>
         <p class="board-note muted small">
           Jim sees the board a moment after you stop drawing. Nothing here runs:
           trace your examples by hand.

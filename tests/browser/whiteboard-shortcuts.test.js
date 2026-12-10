@@ -11,7 +11,10 @@ import {
   startStaticServer,
 } from "./source.js";
 import { MAX_STROKES, MAX_STROKES_MESSAGE } from "../../web/whiteboard.js";
-import { exerciseLimitAnnouncement } from "./board-limit-fixture.js";
+import {
+  exerciseLimitAnnouncement,
+  waitForLimitAnnouncement,
+} from "./board-limit-fixture.js";
 
 let browser;
 let server;
@@ -107,13 +110,18 @@ after(async () => {
   await new Promise((resolve) => (server ? server.close(resolve) : resolve()));
 });
 
-async function boardPage(t, mac = false, deviceScaleFactor = 1) {
+async function boardPage(
+  t,
+  mac = false,
+  deviceScaleFactor = 1,
+  viewport = { width: 1440, height: 1000 },
+) {
   if (!browser) {
     t.skip("playwright chromium unavailable");
     return null;
   }
   const page = await browser.newPage({
-    viewport: { width: 1440, height: 1000 },
+    viewport,
     deviceScaleFactor,
   });
   t.after(() => page.close());
@@ -1240,3 +1248,204 @@ test("a refused stroke on a full whiteboard is announced every time", async (t) 
   // the status line; the tests above keep their cases.
   await exerciseLimitAnnouncement(page);
 });
+
+async function checkRefusalInView(
+  t,
+  {
+    viewport = { width: 390, height: 844 },
+    canvasTopRatio = 0.6,
+    fontSize,
+    stageSide,
+  } = {},
+) {
+  const ctx = await boardPage(t, false, 1, viewport);
+  if (!ctx) return;
+  const { page } = ctx;
+  const board = page.locator("#board");
+  const status = page.locator("#board-status");
+  const stage = page.locator(".jim-stage:visible");
+
+  await page.evaluate((max) => globalThis.boardTest.fill(max), MAX_STROKES);
+  const count = () => page.evaluate(() => globalThis.boardTest.strokeCount());
+  assert.equal(await count(), MAX_STROKES);
+  assert.equal(await status.textContent(), "");
+
+  if (fontSize) {
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Page.setFontSizes", { fontSizes: { standard: fontSize } });
+    assert.equal(
+      await page.evaluate(
+        () => getComputedStyle(document.documentElement).fontSize,
+      ),
+      `${fontSize}px`,
+      "the default font size did not take effect",
+    );
+  }
+  if (stageSide === "left") {
+    await page.locator("#move-stage").click();
+  }
+  if (canvasTopRatio !== null) {
+    await board.evaluate((canvas, ratio) => {
+      window.scrollBy({
+        top: canvas.getBoundingClientRect().top - innerHeight * ratio,
+        behavior: "instant",
+      });
+    }, canvasTopRatio);
+  }
+  const scrollY = await page.evaluate(() => window.scrollY);
+  if (canvasTopRatio === null) {
+    assert.equal(scrollY, 0, "the test must start at the top of the page");
+  } else {
+    const top = await board.evaluate((c) => c.getBoundingClientRect().top);
+    assert.ok(
+      Math.abs(top - viewport.height * canvasTopRatio) <= 1,
+      `the scroll was clamped: canvas top ${top} at scrollY=${scrollY}`,
+    );
+  }
+  assert.equal(await stage.count(), 1, "expected one visible Jim stage");
+  const panel = await stage.boundingBox();
+  assert.ok(panel, "the visible Jim stage must have a bounding box");
+  if (stageSide === "right") {
+    assert.ok(
+      panel.x >= viewport.width / 2,
+      "Jim's stage must be on the right",
+    );
+  }
+  const besideStage = stageSide === "left";
+  if (besideStage) {
+    assert.ok(
+      await stage.evaluate((element) => element.classList.contains("on-left")),
+      "Jim's stage must be set to the left",
+    );
+    assert.ok(
+      panel.x + panel.width <= viewport.width / 2,
+      "Jim's stage must be on the left",
+    );
+  }
+  const drag = await board.evaluate(
+    (canvas, { panel, besideStage }) => {
+      const box = canvas.getBoundingClientRect();
+      const left = Math.max(
+        0,
+        box.left,
+        besideStage ? panel.x + panel.width : 0,
+      );
+      const right = Math.min(innerWidth, box.right);
+      const top = Math.max(0, box.top, besideStage ? panel.y : 0);
+      const stageEdge = besideStage ? panel.y + panel.height : panel.y;
+      const bottom = Math.min(innerHeight, box.bottom, stageEdge);
+      if (left >= right || top >= bottom) return null;
+      const y = Math.floor((top + bottom) / 2);
+      const start = Math.floor(left + (right - left) / 3);
+      const end = Math.floor(right - (right - left) / 3);
+      if (
+        start >= end ||
+        ![start, (start + end) / 2, end].every(
+          (x) => document.elementFromPoint(x, y) === canvas,
+        )
+      )
+        return null;
+      return { start, end, y };
+    },
+    { panel, besideStage },
+  );
+  assert.ok(drag, "the drag must reach an exposed part of the canvas");
+  const canvasBox = await board.boundingBox();
+  await page.mouse.move(drag.start, drag.y);
+  await page.mouse.down();
+  await page.mouse.move(drag.end, drag.y, { steps: 6 });
+  await page.mouse.up();
+  await waitForLimitAnnouncement(page);
+
+  assert.equal(await count(), MAX_STROKES);
+  assert.equal(await page.evaluate(() => window.scrollY), scrollY);
+  assert.deepEqual(
+    await board.boundingBox(),
+    canvasBox,
+    "the refusal moved the canvas",
+  );
+  assert.equal(await status.textContent(), MAX_STROKES_MESSAGE);
+  assert.equal(await status.getAttribute("role"), "status");
+
+  const box = await status.boundingBox();
+  assert.ok(
+    box && box.width > 0 && box.height > 0,
+    "the warning must have a visible box",
+  );
+  assert.ok(
+    box.x >= 0 &&
+      box.y >= 0 &&
+      box.x + box.width <= viewport.width &&
+      box.y + box.height <= viewport.height,
+    `warning box ${JSON.stringify(box)} must fit inside ${viewport.width} x ${viewport.height} at scrollY=${scrollY}`,
+  );
+  const blocked = await page.evaluate(
+    ({ x, y }) =>
+      Boolean(document.elementFromPoint(x, y)?.closest("#board-status")),
+    { x: box.x + box.width / 2, y: box.y + box.height / 2 },
+  );
+  assert.equal(blocked, false, "the warning must not take pointer events");
+  assert.equal(await stage.count(), 1, "expected one visible Jim stage");
+  const fixed = await stage.boundingBox();
+  assert.ok(fixed, "the visible Jim stage must have a bounding box");
+  assert.ok(
+    box.x + box.width <= fixed.x ||
+      fixed.x + fixed.width <= box.x ||
+      box.y + box.height <= fixed.y ||
+      fixed.y + fixed.height <= box.y,
+    `warning box ${JSON.stringify(box)} overlaps the interview panel ${JSON.stringify(fixed)}`,
+  );
+  const { background, surface, alpha } = await status.evaluate((warning) => {
+    const background = getComputedStyle(warning).backgroundColor;
+    const surface = getComputedStyle(
+      document.querySelector("#board-panel"),
+    ).backgroundColor;
+    const context = document.createElement("canvas").getContext("2d");
+    context.fillStyle = background;
+    context.fillRect(0, 0, 1, 1);
+    return {
+      background,
+      surface,
+      alpha: context.getImageData(0, 0, 1, 1).data[3],
+    };
+  });
+  assert.equal(alpha, 255, "the refusal background must be opaque");
+  assert.equal(
+    background,
+    surface,
+    "the refusal must use the board surface color",
+  );
+}
+
+// These layouts check the warning against the viewport and Jim's stage.
+// The font-size rows leave drawing room above the taller phone stage.
+const refusalLayouts = [
+  ["leaves the warning in view on a narrow viewport", {}],
+  ...[30, 32].map((fontSize) => [
+    `keeps the canvas in place at a ${fontSize}px default font size`,
+    { fontSize, canvasTopRatio: 0.2 },
+  ]),
+  [
+    "keeps the warning clear of the right-hand desktop stage",
+    {
+      viewport: { width: 1024, height: 844 },
+      canvasTopRatio: null,
+      fontSize: 16,
+      stageSide: "right",
+    },
+  ],
+  [
+    "keeps the warning clear of the left-hand stage without scrolling",
+    {
+      viewport: { width: 800, height: 844 },
+      canvasTopRatio: null,
+      fontSize: 16,
+      stageSide: "left",
+    },
+  ],
+];
+
+for (const [name, options] of refusalLayouts) {
+  test(`a refused whiteboard stroke ${name}`, (t) =>
+    checkRefusalInView(t, options));
+}

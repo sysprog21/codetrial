@@ -2790,18 +2790,38 @@ table.phase-scores {
   box-shadow: none;
 }
 
-.board-note,
-.board-status {
+.board-note {
   margin: 0;
   border-top: 1px solid var(--hairline);
   padding: 0.5rem 0.75rem;
 }
-.board-status {
-  color: var(--critical);
+
+.board-warning-layer {
+  position: relative;
+  height: 0;
+  flex: none;
+  z-index: 4;
+  pointer-events: none;
 }
-.board-status:empty {
-  border-top: 0;
-  padding: 0;
+
+.board-status {
+  width: max-content;
+  max-width: 100%;
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--alert-ink);
+}
+
+.board-status:not(:empty) {
+  padding: 0.25em 0.5em;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+
+@media not all and (max-width: 480px) {
+  body:has(.jim-stage.on-left) .board-status {
+    margin-left: auto;
+  }
 }
 
 /* Pre-flight media gate. Sits above the shell until required local media
