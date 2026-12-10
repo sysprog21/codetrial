@@ -15,7 +15,8 @@ with only the standard library so the gate can run it:
 - two independent arms of sessions: Fisher, one-sided (exact and mid-p) and
   two-sided, and the Newcombe hybrid-score interval for the risk difference
   (Newcombe 1998); a permutation test for per-session rates that are not
-  0/1, since on 0/1 sessions it is Fisher;
+  0/1, since on 0/1 sessions it is Fisher; and the exact two-sided
+  Mann-Whitney test on per-session values such as medians, ties included;
 - paired cases (the same replay case before and after a change): McNemar
   exact, mid-p and asymptotic, the Newcombe paired interval (method 10), and
   for repeated generations a case-level sign-flip test (exact with equal
@@ -44,6 +45,7 @@ import collections
 import itertools
 import json
 import math
+import operator
 import random
 import statistics
 import sys
@@ -260,6 +262,51 @@ def permutation_sessions(
         hits = sum(sum(rng.sample(pooled, nb)) >= threshold for _ in range(100_000))
         p, method = (hits + 1) / 100_001, "monte carlo, 100000 relabellings"
     return {"difference": observed, "p": p, "method": method}
+
+
+def mann_whitney(x: list[float], y: list[float]) -> dict:
+    """Exact two-sided Mann-Whitney test on two independent samples, such as
+    per-session medians. `u` counts the pairs where x is larger, a tie as
+    half, and `x_larger` is u / (m * n): the chance that a random x exceeds a
+    random y, ties counting half. The p is the share of relabellings of the
+    observed values whose U lies at least as far from m * n / 2 as the
+    observed one, so ties are handled exactly rather than read from a no-ties
+    table. It counts relabellings by the sum of mid-ranks, never listing
+    them. `min_p` is the smallest p any relabelling of these values could
+    give: 2 / C(m + n, m) without ties, more with them; above the level the
+    test cannot report a difference whatever the data."""
+    m, n = len(x), len(y)
+    if not m or not n:
+        raise ValueError("need at least one value in each sample")
+    pooled = sorted(x + y)
+    # Twice the mid-rank keeps every rank sum an integer.
+    rank2 = {}
+    for i, value in enumerate(pooled):
+        rank2.setdefault(value, []).append(2 * i + 2)
+    rank2 = {value: sum(r) // len(r) for value, r in rank2.items()}
+    # ways[k][s]: subsets of k values whose doubled rank sum is s.
+    # Exact counts cost about 0.6 s at 50 a side and 20 s at 120;
+    # sample relabellings as permutation_sessions does if logs get that big.
+    top = 2 * len(pooled) * m
+    ways = [[0] * (top + 1) for _ in range(m + 1)]
+    ways[0][0] = 1
+    for value in pooled:
+        w = rank2[value]
+        for k in range(m, 0, -1):
+            ways[k][w:] = map(operator.add, ways[k][w:], ways[k - 1])
+    centre = m * (m + n + 1)
+    observed = abs(sum(rank2[v] for v in x) - centre)
+    counts = {s - centre: c for s, c in enumerate(ways[m]) if c}
+    total = math.comb(m + n, m)
+    widest = max(abs(d) for d in counts)
+    u = (sum(rank2[v] for v in x) - m * (m + 1)) / 2
+    return {
+        "u": u,
+        "x_larger": u / (m * n),
+        "p": sum(c for d, c in counts.items() if abs(d) >= observed) / total,
+        "min_p": sum(c for d, c in counts.items() if abs(d) == widest) / total,
+        "method": "exact, relabelling the observed values",
+    }
 
 
 def newcombe_difference(

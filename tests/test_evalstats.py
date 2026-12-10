@@ -5,7 +5,9 @@ regression pins computed here, checked against a closed form where one
 exists, so a change that breaks a method fails here rather than in a
 report."""
 
+import itertools
 import math
+import random
 import sys
 import unittest
 from pathlib import Path
@@ -108,6 +110,91 @@ class TwoArmTests(unittest.TestCase):
         self.assertAlmostEqual(result["fisher_before_greater"], 1 / 70)
         self.assertLess(result["after_minus_before"]["difference"], 0)
         self.assertGreater(result["fisher_two_sided"], result["fisher_before_greater"])
+
+
+def mann_whitney_by_listing(x, y):
+    """The two-sided p over every relabelling, listed one by one."""
+    pooled, m, n = x + y, len(x), len(y)
+
+    def u(chosen):
+        rest = [pooled[i] for i in range(len(pooled)) if i not in chosen]
+        return sum(
+            (a > b) + (a == b) / 2 for a in (pooled[i] for i in chosen) for b in rest
+        )
+
+    us = [u(c) for c in itertools.combinations(range(m + n), m)]
+    observed = abs(u(range(m)) - m * n / 2)
+    return sum(abs(v - m * n / 2) >= observed for v in us) / len(us)
+
+
+def mann_whitney_by_no_ties_table(x, y):
+    """The p read from the no-ties null distribution of U, as a pilot did."""
+    m, n = len(x), len(y)
+    table = {(0, j): [1] for j in range(n + 1)} | {(i, 0): [1] for i in range(m + 1)}
+    for i in range(1, m + 1):
+        for j in range(1, n + 1):
+            out = [0] * (i * j + 1)
+            for k, c in enumerate(table[i - 1, j]):
+                out[k + j] += c
+            for k, c in enumerate(table[i, j - 1]):
+                out[k] += c
+            table[i, j] = out
+    counts = table[m, n]
+    k = round(sum((a > b) + (a == b) / 2 for a in x for b in y))
+    return min(1.0, 2 * min(sum(counts[: k + 1]), sum(counts[k:])) / sum(counts))
+
+
+class MannWhitneyTests(unittest.TestCase):
+    def test_the_p_equals_listing_every_relabelling(self):
+        rng = random.Random(5)
+        for m, n in ((3, 4), (4, 4), (5, 3), (6, 6)):
+            for name, draw in (
+                ("no ties", lambda: rng.random()),
+                ("ties", lambda: rng.randrange(4)),
+            ):
+                x = [draw() for _ in range(m)]
+                y = [draw() for _ in range(n)]
+                with self.subTest(m=m, n=n, data=name):
+                    self.assertAlmostEqual(
+                        E.mann_whitney(x, y)["p"], mann_whitney_by_listing(x, y), 12
+                    )
+
+    def test_ties_are_not_read_from_a_no_ties_table(self):
+        # Pooled 5 6 7 7 7 7 8 9: the observed split is the most extreme,
+        # and 6 of the C(4, 2) ways to place the tied 7s give it at each
+        # end, so p = 12 / 70. A no-ties table gives 8 / 70, too small.
+        x, y = [7, 7, 8, 9], [5, 6, 7, 7]
+        result = E.mann_whitney(x, y)
+        self.assertAlmostEqual(result["p"], 12 / 70)
+        self.assertAlmostEqual(result["min_p"], 12 / 70)
+        self.assertEqual(result["u"], 14)
+        self.assertEqual(result["x_larger"], 14 / 16)
+        self.assertAlmostEqual(mann_whitney_by_no_ties_table(x, y), 8 / 70)
+        # Without ties the table is right, so only the tied case tells them apart.
+        x, y = [7, 7.5, 8, 9], [5, 6, 6.5, 7.25]
+        self.assertAlmostEqual(
+            E.mann_whitney(x, y)["p"], mann_whitney_by_no_ties_table(x, y)
+        )
+
+    def test_the_smallest_p_depends_on_the_sessions(self):
+        # Three a side: 2 / C(6, 3) = 0.1, so no data can reach 0.05.
+        self.assertAlmostEqual(E.mann_whitney([1, 2, 3], [4, 5, 6])["p"], 0.1)
+        self.assertAlmostEqual(E.mann_whitney([1, 2, 3], [4, 5, 6])["min_p"], 0.1)
+        rng = random.Random(9)
+        x = [rng.random() for _ in range(12)]
+        y = [rng.random() + 1 for _ in range(12)]
+        result = E.mann_whitney(x, y)
+        self.assertEqual(result["min_p"], 2 / math.comb(24, 12))
+        self.assertEqual(result["p"], result["min_p"])
+        self.assertEqual(result["x_larger"], 0.0)
+
+    def test_identical_values_give_no_evidence(self):
+        result = E.mann_whitney([5, 5], [5, 5, 5])
+        self.assertEqual(
+            (result["p"], result["min_p"], result["x_larger"]), (1, 1, 0.5)
+        )
+        with self.assertRaises(ValueError):
+            E.mann_whitney([], [1])
 
 
 class PairedTests(unittest.TestCase):
