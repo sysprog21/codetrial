@@ -2119,11 +2119,14 @@ for (const saved of [false, true]) {
         "report-history-receipt",
       );
       if (!saved) {
-        await page.route(`${base}/`, (route) =>
+        await page.evaluate(() => {
+          globalThis.CODETRIAL_LOBBY_PATH = "/index.html";
+        });
+        await page.route(`${base}/index.html`, (route) =>
           route.fulfill({ contentType: "text/html", body: "<p>Lobby</p>" }),
         );
         await page.locator("#done").click();
-        await page.waitForURL(`${base}/`);
+        await page.waitForURL(`${base}/index.html`, { timeout: 4000 });
       }
     },
   );

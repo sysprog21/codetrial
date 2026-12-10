@@ -202,6 +202,7 @@ import {
   readDeviceHistory,
   reportIsPersisted,
   saveReportHistory,
+  sessionState,
 } from "./history.js";
 import {
   createBeforeUnloadGuard,
@@ -543,6 +544,8 @@ const state = {
   // True only after the latest report save confirms a local or account copy
   // the Past attempts flow can reopen.
   reportPersisted: false,
+  reportSaveResult: null,
+  leavingRoom: false,
   isGuest: false,
   phase: "live",
   transcript: null, // createTranscriptView, built in init once nodes exist
@@ -1621,13 +1624,8 @@ function bindEvents() {
       void leaveRoom(practiceButton);
       return;
     }
-    if (event.target.closest("#done")) {
-      const lobbyPath = globalThis.CODETRIAL_LOBBY_PATH ?? "/";
-      const destination = state.reportPersisted
-        ? `${lobbyPath}#attempt=${encodeURIComponent(state.reportId)}`
-        : "/";
-      void leaveRoom(null, destination);
-    }
+    if (event.target.closest("#done"))
+      void leaveRoom(null, reportLobbyDestination);
     if (event.target.closest("#download-report")) void downloadReport();
   });
   // Typing, applyEditorEdit and restoreEditorHistory all end in an input event,
@@ -5145,8 +5143,23 @@ async function skipReport() {
   await leaveRoom();
 }
 
-async function leaveRoom(practiceButton = null, destination = "/") {
-  if (state.downloadingReport) return;
+async function reportLobbyDestination() {
+  const path = globalThis.CODETRIAL_LOBBY_PATH ?? "/";
+  if (!state.reportPersisted) return path;
+  const { account, local } = state.reportSaveResult;
+  if (account !== "saved" || local !== "saved") {
+    const session = await sessionState();
+    if (
+      (session === "in" && account !== "saved") ||
+      (session === "out" && local !== "saved")
+    )
+      return `${path}#attempt-history-title`;
+  }
+  return `${path}#attempt=${encodeURIComponent(state.reportId)}`;
+}
+
+async function leaveRoom(practiceButton = null, destination = null) {
+  if (state.downloadingReport || state.leavingRoom) return;
   if (state.phase === "report_recovery") {
     if (state.reportSkipped) {
       reportRecovery.stop();
@@ -5174,13 +5187,14 @@ async function leaveRoom(practiceButton = null, destination = "/") {
   ) {
     return;
   }
+  state.leavingRoom = true;
   beforeUnloadGuard.dispose();
   stopEndingClock();
   void state.room?.disconnect?.();
   stopAvatar();
   stopLocalMedia();
   await localRecording.stop();
-  window.location.href = destination;
+  window.location.href = destination ? await destination() : "/";
 }
 
 async function showReport() {
@@ -5490,6 +5504,7 @@ async function saveHistory(report = state.report) {
     persistAccount: !state.isGuest,
   });
   if (generation === saveGeneration && reportIsPersisted(result)) {
+    state.reportSaveResult = result;
     state.reportPersisted = true;
     updateBeforeUnloadGuard();
   }

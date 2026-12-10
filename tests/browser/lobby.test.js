@@ -15050,63 +15050,44 @@ lobbyTest(
   },
 );
 
+function seedSavedAttempts(page, count, storage = "account") {
+  const entries = pagedEntries("saved", count, () => ({}));
+  return seedHistory(page, storage, entries);
+}
+
 for (const width of [320, 375]) {
   for (const colorScheme of ["light", "dark"]) {
     lobbyTest(
       `Past attempts supports keyboard navigation at ${width}px in ${colorScheme}`,
       async (page) => {
-        await seedHistory(
-          page,
-          "account",
-          pagedEntries("saved", 2, () => ({})),
-        );
+        await seedSavedAttempts(page, 2);
         await lobby(page);
         const link = page.getByRole("link", { name: "Past attempts" });
         const heading = page.getByRole("heading", { name: "Past attempts" });
+        const hasFocusRing = (control) =>
+          control.evaluate((node) => node.matches(":focus-visible"));
         await link.waitFor();
         await page.keyboard.press("Tab");
-        assert.equal(await isFocused(link), true);
         const target = await link.boundingBox();
         assert.ok(target.width >= 24 && target.height >= 44);
-        assert.equal(
-          await link.evaluate((node) => node.matches(":focus-visible")),
-          true,
-        );
+        assert.ok(await hasFocusRing(link));
         await page.keyboard.press("Enter");
         await page.waitForURL(`${base}/#attempt-history-title`);
-        assert.equal(await isFocused(heading), true);
-        assert.equal(
-          await heading.evaluate((node) => node.matches(":focus-visible")),
-          true,
-        );
+        assert.ok(await hasFocusRing(heading));
         const destination = await heading.boundingBox();
         assert.ok(
           destination.y >= 0 &&
             destination.y + destination.height <= page.viewportSize().height,
         );
         const actions = page.locator("#attempt-history > li").first();
-        const open = actions.getByRole("button", { name: "Open report" });
-        await open.click();
-        assert.equal(
-          await actions
-            .getByRole("button", { name: "Collapse report" })
-            .isVisible(),
-          true,
-        );
-        assert.equal(
-          await actions
-            .getByRole("button", { name: /Download report/ })
-            .isEnabled(),
-          true,
-        );
-        assert.equal(
-          await actions.getByRole("button", { name: "Try again" }).isEnabled(),
-          true,
-        );
-        assert.equal(
-          await actions.getByRole("button", { name: /Delete the/ }).isEnabled(),
-          true,
-        );
+        await actions.getByRole("button", { name: "Open report" }).click();
+        const collapse = actions.getByRole("button", {
+          name: "Collapse report",
+        });
+        assert.ok(await collapse.isVisible());
+        for (const name of [/Download report/, "Try again", /Delete the/]) {
+          assert.ok(await actions.getByRole("button", { name }).isEnabled());
+        }
         assert.equal(
           await page.evaluate(() => document.documentElement.scrollWidth),
           width,
@@ -15120,11 +15101,7 @@ for (const width of [320, 375]) {
 lobbyTest(
   "Past attempts waits for history on reload and uses native Back",
   async (page) => {
-    await seedHistory(
-      page,
-      "account",
-      pagedEntries("saved", 2, () => ({})),
-    );
+    await seedSavedAttempts(page, 2);
     await lobby(page);
     await page.getByRole("link", { name: "Past attempts" }).click();
     const heading = page.locator("#attempt-history-title");
@@ -15184,11 +15161,7 @@ for (const [fragment, count, expectedPage] of [
     lobbyTest(
       `delayed history keeps focus and viewport after ${activity} on #${fragment}`,
       async (page) => {
-        await seedHistory(
-          page,
-          "account",
-          pagedEntries("saved", count, () => ({})),
-        );
+        await seedSavedAttempts(page, count);
         const release = holdHistory();
         try {
           await page.goto(`${base}/#${fragment}`);
@@ -15228,11 +15201,7 @@ for (const fragment of ["attempt-history-title", "attempt=saved-0"]) {
   lobbyTest(
     `Back restores scroll on a fresh load of #${fragment}`,
     async (page) => {
-      await seedHistory(
-        page,
-        "account",
-        pagedEntries("saved", 1, () => ({})),
-      );
+      await seedSavedAttempts(page, 1);
       const target = `${base}/#${fragment}`;
       await page.goto(target);
       await page.locator("#attempt-history > li").waitFor();
@@ -15253,14 +15222,10 @@ for (const fragment of ["attempt-history-title", "attempt=saved-0"]) {
         release();
         await page.locator("#attempt-history > li").waitFor();
         assert.equal(await page.evaluate(() => scrollY), 0);
-        assert.equal(
-          await isFocused(page.locator("#attempt-history-title")),
-          false,
-        );
-        assert.equal(
-          await isFocused(page.getByRole("button", { name: "Open report" })),
-          false,
-        );
+        const heading = page.locator("#attempt-history-title");
+        const open = page.getByRole("button", { name: "Open report" });
+        assert.equal(await isFocused(heading), false);
+        assert.equal(await isFocused(open), false);
       } finally {
         release();
       }
@@ -15272,12 +15237,7 @@ for (const state of ["history", "empty", "failed"]) {
   lobbyTest(
     `a missing saved attempt with ${state} leaves the proper destination`,
     async (page) => {
-      if (state === "history")
-        await seedHistory(
-          page,
-          "device",
-          pagedEntries("saved", 1, () => ({})),
-        );
+      if (state === "history") await seedSavedAttempts(page, 1, "device");
       if (state === "failed") failing.add("/api/reports");
       await page.goto(`${base}/#attempt=missing`);
       await page.waitForFunction(
@@ -15301,11 +15261,7 @@ for (const state of ["empty", "failed"]) {
   lobbyTest(
     `the lobby heading is focused after ${state} history hides Past attempts`,
     async (page) => {
-      await seedHistory(
-        page,
-        "account",
-        pagedEntries("saved", 1, () => ({})),
-      );
+      await seedSavedAttempts(page, 1);
       await lobby(page);
       const link = page.getByRole("link", { name: "Past attempts" });
       await link.focus();

@@ -25,11 +25,20 @@ after(async () => {
   await new Promise((closed) => (server ? server.close(closed) : closed()));
 });
 
-for (const [saveOrder, limit, count, newerCount, expectedPage, taskMode] of [
+for (const [
+  saveOrder,
+  limit,
+  count,
+  newerCount,
+  expectedPage,
+  taskMode,
+  localOnly,
+] of [
   ["before download", 10, 10, 9, "Page 1 of 1"],
   ["before download", 10, 11, 9, "Page 1 of 2"],
   ["during download", 10, 11, 10, "Page 2 of 2"],
   ["after download", 5, 6, 5, "Page 2 of 2"],
+  ["before download", 10, 2, 1, "Page 1 of 1", false, true],
   ["before download", 10, 11, 10, "Page 2 of 2", true],
 ]) {
   const lobbyPath = taskMode ? "/index.html" : "/";
@@ -66,7 +75,7 @@ for (const [saveOrder, limit, count, newerCount, expectedPage, taskMode] of [
       if (route.request().method() === "POST") {
         savedReport = route.request().postDataJSON();
         await saved.promise;
-        await route.fulfill({ json: {} });
+        await route.fulfill({ status: localOnly ? 503 : 200, json: {} });
         return;
       }
       if (new URL(page.url()).pathname === lobbyPath) {
@@ -82,6 +91,7 @@ for (const [saveOrder, limit, count, newerCount, expectedPage, taskMode] of [
             problemTitle: `Other attempt ${index}`,
           };
         });
+        if (localOnly) attempts.splice(newerCount, 1);
         const reports = attempts.map((payload) => ({
           id: payload.id,
           payload,
@@ -116,9 +126,10 @@ for (const [saveOrder, limit, count, newerCount, expectedPage, taskMode] of [
       await done.waitFor();
       const waitForSave = () =>
         page.waitForFunction(
-          () =>
+          (message) =>
             document.querySelector("#report-save-status").textContent ===
-            "Saved to your account",
+            message,
+          localOnly ? "Saved on this device only" : "Saved to your account",
         );
       if (saveOrder === "before download") {
         await waitForSave();
@@ -161,10 +172,10 @@ for (const [saveOrder, limit, count, newerCount, expectedPage, taskMode] of [
       assert.equal(await done.isEnabled(), true);
       await done.click();
       const lobby = new URL(lobbyPath, base);
-      lobby.hash = new URLSearchParams({ attempt: savedReport.id }).toString();
-      await page.waitForURL(
-        (url) => url.href === lobby.href || url.pathname === "/t/default/rubik",
-      );
+      lobby.hash = localOnly
+        ? "attempt-history-title"
+        : new URLSearchParams({ attempt: savedReport.id }).toString();
+      await page.waitForURL((url) => url.pathname !== "/interview.html");
       assert.equal(page.url(), lobby.href);
       assert.ok(await page.locator("#past-attempts-link").isHidden());
       if (limit !== 10) {
@@ -179,6 +190,13 @@ for (const [saveOrder, limit, count, newerCount, expectedPage, taskMode] of [
         await page.locator("#attempt-page-status").textContent(),
         expectedPage,
       );
+      if (localOnly) {
+        assert.equal(
+          await page.evaluate(() => document.activeElement.id),
+          "attempt-history-title",
+        );
+        return;
+      }
       const row = rows.filter({ hasText: savedReport.problemTitle });
       const open = row.getByRole("button", {
         name: "Open report",

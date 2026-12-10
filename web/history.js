@@ -569,7 +569,7 @@ async function saveAccountReport(entry, fetcher) {
   }
 }
 
-async function sessionState(fetcher) {
+export async function sessionState(fetcher = fetch) {
   try {
     const response = await fetcher("/api/session", {
       signal: AbortSignal.timeout(requestTimeoutMs),
