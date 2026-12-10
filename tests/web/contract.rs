@@ -739,6 +739,8 @@ fn static_problem_bank_and_judges_cover_each_problem() {
         ("basic-calculator", "minus before a two-digit number"),
         ("basic-calculator", "number added after a negated group"),
         ("basic-calculator", "space before a minus inside a group"),
+        ("maximum-sum-circular-subarray", "net energy loss"),
+        ("maximum-sum-circular-subarray", "whole orbit is best"),
         ("search-in-rotated-sorted-array", "last entry after a wrap"),
         (
             "search-in-rotated-sorted-array",

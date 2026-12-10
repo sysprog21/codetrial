@@ -72,6 +72,27 @@
         ]
       ],
       "expected": 15
+    },
+    {
+      "label": "net energy loss",
+      "input": [
+        [
+          2,
+          -5,
+          2
+        ]
+      ],
+      "expected": 4
+    },
+    {
+      "label": "whole orbit is best",
+      "input": [
+        [
+          2,
+          3
+        ]
+      ],
+      "expected": 5
     }
   ],
   "paramNames": [
