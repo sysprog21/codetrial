@@ -15407,6 +15407,38 @@
           ]
         ],
         "expected": 4
+      },
+      {
+        "label": "blocked diagonal corner",
+        "input": [
+          [
+            [
+              "0",
+              "1"
+            ],
+            [
+              "1",
+              "1"
+            ]
+          ]
+        ],
+        "expected": 1
+      },
+      {
+        "label": "blocked left neighbour",
+        "input": [
+          [
+            [
+              "1",
+              "1"
+            ],
+            [
+              "0",
+              "1"
+            ]
+          ]
+        ],
+        "expected": 1
       }
     ],
     "paramNames": [
