@@ -383,6 +383,69 @@ test("unorderedGroups checker ignores group and word order", () => {
   }
 });
 
+function shuffleAnagramFixture(values, seed) {
+  const result = values.slice();
+  for (let i = result.length - 1; i > 0; i--) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    const j = Math.floor((seed / 4294967296) * (i + 1));
+    [result[i], result[j]] = [result[j], result[i]];
+  }
+  return result;
+}
+
+function anagramSortFixture(count) {
+  const groups = Array.from({ length: count }, (_, i) => {
+    const a = Math.floor(i / 50) + 1;
+    const b = (i % 50) + 1;
+    const word = "a".repeat(a) + "b".repeat(b) + "c".repeat(100 - a - b);
+    return Array.from(
+      { length: 10 },
+      (_, shift) => word.slice(shift) + word.slice(0, shift),
+    );
+  });
+  const expected = shuffleAnagramFixture(groups, 123);
+  const actual = shuffleAnagramFixture(groups, 1122).map((group, i) =>
+    shuffleAnagramFixture(group, 123 + i),
+  );
+  for (const result of [actual, expected]) {
+    result.forEach(Object.freeze);
+    Object.freeze(result);
+  }
+  return { testCase: { input: [groups.flat()], expected }, actual };
+}
+
+for (const count of [0, 1, 10, 100, 1000]) {
+  test(`unorderedGroups keeps serialization work linear for ${count} groups`, (t) => {
+    const { testCase, actual } = anagramSortFixture(count);
+    const stringify = JSON.stringify;
+    let serializations = 0;
+    let accepted;
+    try {
+      JSON.stringify = (group, ...args) => {
+        serializations++;
+        return stringify(group, ...args);
+      };
+      accepted = checkAnswer(unorderedGroups, testCase, actual);
+    } finally {
+      JSON.stringify = stringify;
+    }
+    assert.equal(accepted, true);
+    t.diagnostic(`${count} groups: ${serializations} serializations`);
+    // Allow another per-group pass and a small fixed setup cost.
+    assert.ok(
+      serializations <= 4 * count + 4,
+      "serialization work must stay within a linear budget",
+    );
+    if (count) {
+      assert.equal(
+        checkAnswer(unorderedGroups, testCase, actual.slice(1)),
+        false,
+        "a missing group must still fail",
+      );
+    }
+  });
+}
+
 test("balancedBst checker accepts any balanced BST with the same inorder values", () => {
   assert.equal(
     checkAnswer(balancedBst, { input: [[1, 3]], expected: [3, 1] }, [

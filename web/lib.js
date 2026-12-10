@@ -159,11 +159,12 @@ function sortedAnagramGroups(value) {
   }
   // Collation ignores some characters, so two distinct groups could compare
   // equal and keep their input order; code-unit order of the JSON cannot tie.
-  return groups.sort((left, right) => {
-    const a = JSON.stringify(left);
-    const b = JSON.stringify(right);
-    return a < b ? -1 : a > b ? 1 : 0;
-  });
+  return groups
+    .map((group) => ({ group, key: JSON.stringify(group) }))
+    .sort((left, right) =>
+      left.key < right.key ? -1 : left.key > right.key ? 1 : 0,
+    )
+    .map(({ group }) => group);
 }
 
 function treeFromLevelOrder(values) {
