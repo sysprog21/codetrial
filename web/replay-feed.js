@@ -21,6 +21,7 @@ export function initReplay(deps) {
   ({ state, nodes, recordingEnabled, consentVersion, replayVersion } = deps);
 }
 
+const CONSENT_REQUEST_TIMEOUT_MS = 20_000;
 const REPLAY_FLUSH_MS = 1000;
 const REPLAY_MAX_BATCH = 32;
 const REPLAY_RETRY_MS = 60_000;
@@ -321,14 +322,14 @@ export function recordStage() {
 /// `null` where the server records nothing: there is no consent to take, and
 /// the token endpoint ignores the field.
 ///
-/// A failure throws into `connect`'s catch, which is the right place: an
-/// interview that cannot record consent must not start, and the candidate gets
-/// the server's own sentence plus the offline practice editor rather than a
-/// recording nobody agreed to.
+/// The token deadline starts only after consent. Bound this request through
+/// the body read too, so `connect` can release the devices on timeout. The
+/// server may already have saved consent, so leave retries to the candidate.
 export async function recordConsent() {
   if (!recordingEnabled) return null;
   const response = await fetch("/api/interviews", {
     method: "POST",
+    signal: AbortSignal.timeout(CONSENT_REQUEST_TIMEOUT_MS),
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ consentVersion }),
   });
