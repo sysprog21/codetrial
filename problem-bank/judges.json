@@ -6129,6 +6129,45 @@
         "expected": [
           null
         ]
+      },
+      {
+        "label": "signed 32-bit bid boundaries",
+        "input": [
+          [
+            "MinStack",
+            "push",
+            "push",
+            "top",
+            "getMin",
+            "pop",
+            "top",
+            "getMin"
+          ],
+          [
+            [],
+            [
+              2147483647
+            ],
+            [
+              -2147483648
+            ],
+            [],
+            [],
+            [],
+            [],
+            []
+          ]
+        ],
+        "expected": [
+          null,
+          null,
+          null,
+          -2147483648,
+          -2147483648,
+          null,
+          2147483647,
+          2147483647
+        ]
       }
     ]
   },

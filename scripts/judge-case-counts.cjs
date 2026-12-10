@@ -6,7 +6,7 @@ const problemPages = JSON.parse(
   fs.readFileSync(path.join(webRoot, "problem-pages.json"), "utf8"),
 );
 
-function judgeCaseCount(problemId) {
+function judgeCases(problemId) {
   const page = problemPages[problemId]?.page;
   if (!page) throw new Error(`no scenario page for ${problemId}`);
   const fixture = JSON.parse(
@@ -14,7 +14,11 @@ function judgeCaseCount(problemId) {
   );
   if (!Array.isArray(fixture.cases) || !fixture.cases.length)
     throw new Error(`${problemId}: judge has no cases`);
-  return fixture.cases.length;
+  return fixture.cases;
+}
+
+function judgeCaseCount(problemId) {
+  return judgeCases(problemId).length;
 }
 
 function validateJudgeCaseCounts() {
@@ -54,6 +58,7 @@ function validateReportCaseCount(resultText, problemId) {
 
 module.exports = {
   problemPages,
+  judgeCases,
   judgeCaseCount,
   validateJudgeCaseCounts,
   reportCaseCounts,

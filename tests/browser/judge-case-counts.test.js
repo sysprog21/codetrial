@@ -83,7 +83,7 @@ function browserCheck() {
   };
 }
 
-test("browser flows read their judges once before launch and reuse the counts", (t) => {
+test("browser flows reuse the case data and counts loaded before launch", (t) => {
   const cases = [
     { input: [], expected: [] },
     { input: [], expected: [] },
@@ -94,7 +94,7 @@ test("browser flows read their judges once before launch and reuse the counts", 
   );
   const judge = fileURLToPath(
     new URL(
-      `../../web/judges/${counts.problemPages["two-sum"].page}.json`,
+      `../../web/judges/${counts.problemPages["min-stack"].page}.json`,
       import.meta.url,
     ),
   );
@@ -110,8 +110,13 @@ test("browser flows read their judges once before launch and reuse the counts", 
   assert.equal(reads.size, check.evaluate("Object.values(PROBLEM_IDS).length"));
   assert.ok([...reads.values()].every((count) => count === 1));
   cases.push({ input: [], expected: [] });
-  for (let i = 0; i < 2; i++)
-    assert.equal(check.evaluate("scenario(PROBLEM_IDS.twoSum).caseCount"), 2);
+  for (let i = 0; i < 2; i++) {
+    assert.equal(check.evaluate("scenario(PROBLEM_IDS.minStack).caseCount"), 2);
+    assert.equal(
+      check.evaluate("scenario(PROBLEM_IDS.minStack).cases.length"),
+      2,
+    );
+  }
   assert.ok([...reads.values()].every((count) => count === 1));
   assert.throws(
     () => check.evaluate("scenario(undefined)"),
