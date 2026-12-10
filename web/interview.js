@@ -1622,8 +1622,9 @@ function bindEvents() {
       return;
     }
     if (event.target.closest("#done")) {
+      const lobbyPath = globalThis.CODETRIAL_LOBBY_PATH ?? "/";
       const destination = state.reportPersisted
-        ? `/index.html#attempt=${encodeURIComponent(state.reportId)}`
+        ? `${lobbyPath}#attempt=${encodeURIComponent(state.reportId)}`
         : "/";
       void leaveRoom(null, destination);
     }

@@ -700,7 +700,7 @@ test("a join finishing after a report's receipt went out does not take the room 
     await saved;
     await route.fulfill({ json: {} });
   });
-  await context.route(`${base}/index.html`, (route) =>
+  await context.route(`${base}/`, (route) =>
     route.fulfill({ contentType: "text/html", body: "<p>Lobby</p>" }),
   );
   const page = await interview(
@@ -740,7 +740,7 @@ test("a join finishing after a report's receipt went out does not take the room 
   save();
   await page.locator("#done:not([disabled])").waitFor();
   await page.locator("#done").click();
-  await page.waitForURL(/\/index\.html#attempt=.+$/);
+  await page.waitForURL(/\/#attempt=.+$/);
   assert.equal(
     await page.evaluate(() => sessionStorage.getItem("leftAfterReport")),
     null,

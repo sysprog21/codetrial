@@ -25,12 +25,15 @@ after(async () => {
   await new Promise((closed) => (server ? server.close(closed) : closed()));
 });
 
-for (const saveOrder of [
-  "before download",
-  "during download",
-  "after download",
+for (const [saveOrder, limit, count, newerCount, expectedPage, taskMode] of [
+  ["before download", 10, 10, 9, "Page 1 of 1"],
+  ["before download", 10, 11, 9, "Page 1 of 2"],
+  ["during download", 10, 11, 10, "Page 2 of 2"],
+  ["after download", 5, 6, 5, "Page 2 of 2"],
+  ["before download", 10, 11, 10, "Page 2 of 2", true],
 ]) {
-  test(`Done waits for export when saving finishes ${saveOrder}`, async (t) => {
+  const lobbyPath = taskMode ? "/index.html" : "/";
+  test(`Done waits for export when saving finishes ${saveOrder} with ${count} attempts at ${limit} per page on ${lobbyPath}`, async (t) => {
     if (!browser) return t.skip("playwright chromium unavailable");
     const page = await browser.newPage({ acceptDownloads: true });
     const saved = Promise.withResolvers();
@@ -40,6 +43,20 @@ for (const saveOrder of [
     let savedReport;
     page.on("download", (download) => downloads.push(download));
     page.on("dialog", (dialog) => dialog.accept());
+    if (taskMode) {
+      await page.route("**/runtime-config.js", (route) =>
+        route.fulfill({
+          contentType: "text/javascript",
+          body: `${DEFAULT_RUNTIME_CONFIG}globalThis.CODETRIAL_LOBBY_PATH = "/index.html";`,
+        }),
+      );
+      await page.route(`${base}/`, (route) =>
+        route.fulfill({
+          status: 307,
+          headers: { location: "/t/default/rubik" },
+        }),
+      );
+    }
     await page.route("**/api/session", (route) =>
       route.fulfill({
         json: { signedIn: true, user: { login: "candidate" } },
@@ -52,15 +69,20 @@ for (const saveOrder of [
         await route.fulfill({ json: {} });
         return;
       }
-      if (new URL(page.url()).pathname === "/index.html") {
+      if (new URL(page.url()).pathname === lobbyPath) {
         await history.promise;
-        const newer = Array.from({ length: 10 }, (_, index) => ({
-          ...savedReport,
-          id: `newer-${index}`,
-          date: new Date(Date.UTC(2100, 0, index + 1)).toISOString(),
-          problemTitle: `Newer attempt ${index}`,
-        }));
-        const reports = [...newer, savedReport].map((payload) => ({
+        const attempts = Array.from({ length: count }, (_, index) => {
+          if (index === newerCount) return savedReport;
+          return {
+            ...savedReport,
+            id: `other-${index}`,
+            date: new Date(
+              Date.UTC(index < newerCount ? 2100 : 2000, 0, index + 1),
+            ).toISOString(),
+            problemTitle: `Other attempt ${index}`,
+          };
+        });
+        const reports = attempts.map((payload) => ({
           id: payload.id,
           payload,
         }));
@@ -138,29 +160,33 @@ for (const saveOrder of [
       }
       assert.equal(await done.isEnabled(), true);
       await done.click();
-      const lobby = new URL("/index.html", base);
+      const lobby = new URL(lobbyPath, base);
       lobby.hash = new URLSearchParams({ attempt: savedReport.id }).toString();
-      await page.waitForURL(lobby.toString());
-      assert.equal(
-        await page.locator("#past-attempts-link").isVisible(),
-        false,
+      await page.waitForURL(
+        (url) => url.href === lobby.href || url.pathname === "/t/default/rubik",
       );
+      assert.equal(page.url(), lobby.href);
+      assert.ok(await page.locator("#past-attempts-link").isHidden());
+      if (limit !== 10) {
+        await page
+          .locator("#attempt-page-size")
+          .evaluate((select, value) => (select.value = String(value)), limit);
+      }
       history.resolve();
-      const row = page
-        .locator("#attempt-history > li")
-        .filter({ hasText: savedReport.problemTitle });
+      const rows = page.locator("#attempt-history > li");
+      await rows.first().waitFor();
+      assert.equal(
+        await page.locator("#attempt-page-status").textContent(),
+        expectedPage,
+      );
+      const row = rows.filter({ hasText: savedReport.problemTitle });
       const open = row.getByRole("button", {
         name: "Open report",
         exact: true,
       });
       await open.waitFor();
-      assert.equal(
-        await page.locator("#attempt-page-status").textContent(),
-        "Page 2 of 2",
-      );
-      assert.equal(
+      assert.ok(
         await open.evaluate((button) => button === document.activeElement),
-        true,
       );
       const bounds = await open.boundingBox();
       assert.ok(
