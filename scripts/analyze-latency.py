@@ -13,6 +13,13 @@ import random
 import re
 import sys
 from collections import Counter
+from pathlib import Path
+
+# evalstats lives beside this script, which runs as a file rather than as part
+# of a package and is loaded by path in the tests.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import evalstats  # noqa: E402
 
 MARKER = "codetrial latency "
 FLOOR_MARKER = "codetrial floor "
@@ -1933,6 +1940,34 @@ def median_shift(before, after, rng):
     }
 
 
+def session_shift(rows):
+    """After's sessions against before's, each session one value: the median
+    of its replies, grouped by (room, session) as `paired_samples` does.
+
+    The exact Mann-Whitney test needs only the sessions to be exchangeable,
+    so unlike the reply-level interval it holds when sessions differ in
+    provider speed. `after_faster` is the chance that a session after is
+    faster than one before, ties counting half; `min_p` is the smallest p
+    these sessions could give, so above 0.05 no data could show a shift.
+    """
+    medians = {}
+    for name, side in rows.items():
+        sessions = {}
+        for r in side:
+            sessions.setdefault((r["room"], r["session"]), []).append(
+                r["beyond_window_ms"]
+            )
+        medians[name] = sorted(median(v) for v in sessions.values())
+    test = evalstats.mann_whitney(medians["before"], medians["after"])
+    return {
+        "sessions": {name: len(v) for name, v in medians.items()},
+        "medians_ms": medians,
+        "p": test["p"],
+        "after_faster": test["x_larger"],
+        "min_p": test["min_p"],
+    }
+
+
 def compare(before, after):
     """How replies of each origin changed between two reports.
 
@@ -1942,7 +1977,8 @@ def compare(before, after):
     change in the mean is split exactly into mix, the part from a different
     share of tool replies, and speed, the part from each kind getting faster or
     slower. A kind one side never saw is priced at the other side's mean, so it
-    counts as mix.
+    counts as mix. Each kind's `shift` resamples replies as if independent;
+    its `session_shift` treats each session as one value and is the one to read.
     """
     rng = random.Random(0)
     sides = {
@@ -1959,13 +1995,15 @@ def compare(before, after):
             for name, rows in sides.items()
         }
         for kind in ("no_tool", "tool"):
-            values = {
+            picked = {
                 name: [
-                    r["beyond_window_ms"]
-                    for r in rows
-                    if r["origin"] == origin and tool_label(r) == kind
+                    r for r in rows if r["origin"] == origin and tool_label(r) == kind
                 ]
                 for name, rows in sides.items()
+            }
+            values = {
+                name: [r["beyond_window_ms"] for r in rows]
+                for name, rows in picked.items()
             }
             if not any(values.values()):
                 continue
@@ -1991,6 +2029,9 @@ def compare(before, after):
                 "after": statistics(values["after"]),
                 "shift": median_shift(values["before"], values["after"], rng)
                 if all(len(v) > 1 for v in values.values())
+                else None,
+                "session_shift": session_shift(picked)
+                if all(picked.values())
                 else None,
             }
         means = {
@@ -2022,6 +2063,11 @@ def render_comparison(comparison):
         "Time beyond the silence window, after less before. Medians per kind of",
         "reply, with a 95% bootstrap interval; the mean's change split into mix",
         "(share of tool replies) and speed (each kind faster or slower).",
+        "The interval resamples replies as if independent and ignores that",
+        "replies in one session share its provider speed, so it can report shifts",
+        "that are not there; read the session line under it: an exact two-sided",
+        "Mann-Whitney p on per-session medians, and the chance a session after",
+        "is faster than one before (ties count half).",
     ]
     for origin, entry in comparison["origins"].items():
         share = entry["tool_share"]
@@ -2044,6 +2090,16 @@ def render_comparison(comparison):
                 low, high = stats["shift"]["ci95_ms"]
                 line += f"  shift {stats['shift']['ms']:+} [{low:+}, {high:+}]"
             lines.append(line)
+            if sessions := stats["session_shift"]:
+                count = sessions["sessions"]
+                line = (
+                    f"           sessions {count['before']} -> {count['after']}"
+                    f"  p={sessions['p']:.3g}"
+                    f"  after faster {sessions['after_faster']:.2f}"
+                )
+                if sessions["min_p"] > 0.05:
+                    line += f"  (p cannot fall below {sessions['min_p']:.3g})"
+                lines.append(line)
         mean = entry["mean_ms"]
         if None not in mean.values():
             lines.append(
@@ -2488,7 +2544,7 @@ class AdapterRefused(ValueError):
 def control_view(report):
     """The control report restricted to what a legacy log can show: the
     comparison reads only typical, measured replies and the stall rate."""
-    keep = ("typical", "origin", "beyond_window_ms", "tool_batches")
+    keep = ("typical", "origin", "beyond_window_ms", "tool_batches", "room", "session")
     return {
         "turns": [{k: r[k] for k in keep} for r in report["turns"]],
         "stalls": report["stalls"],

@@ -158,8 +158,18 @@ each kind with a 95% bootstrap interval for its shift, and the change in the
 mean split exactly into mix, from a different share of tool replies, and
 speed, from each kind getting faster or slower. Stalls are compared as rates.
 The intervals resample replies one by one and so ignore what replies in one
-session share; interleave the two arms' sessions so that provider drift falls
-on both alike.
+session share: once sessions differ in provider speed they are too narrow and
+can report shifts that are not there. Beside each interval the comparison
+therefore gives a session-level result, the one to read: replies grouped by
+`(room, session)` as in the paired screen below, each session reduced to the
+median of its replies, and an exact two-sided Mann-Whitney test on those
+medians (`evalstats.mann_whitney`, the p counted over relabellings of the
+observed values, so tied medians are exact), reported as p and as the chance
+that a session after is faster than one before, ties counting half. The
+smallest p the test can give is 2 / C(m + n, m) for m and n sessions without
+ties; when it is above 0.05 (three sessions a side: 0.1) the line says so,
+since no data could then show a shift. Interleave the two arms' sessions so
+that provider drift falls on both alike.
 
 For a pre-change soak baseline, build and run a checkout pinned to its recorded
 revision. Use an isolated copy of the selected provider config when comparing
