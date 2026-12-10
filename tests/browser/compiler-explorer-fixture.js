@@ -36,13 +36,15 @@ export const pinnedCase = (problem, label) => {
   return row;
 };
 
-/// Asserts that the judge rejects `run` on the built-in case `label`.
+// Whether the judge rejects `solve` on the case `row`, run on a copy of its
+// input.
+const rejects = (judge, row, solve) =>
+  !checkAnswer(judge, row, solve(...structuredClone(row.input)));
+
+/// Asserts that the judge rejects `run` on the built-in case `label`. Only
+/// that case is run: a wrong solution may throw on the others.
 export const assertRejects = (problem, label, run, message) => {
-  const row = pinnedCase(problem, label);
-  assert.ok(
-    !checkAnswer(judges[problem], row, run(...structuredClone(row.input))),
-    message,
-  );
+  assert.ok(rejects(judges[problem], pinnedCase(problem, label), run), message);
 };
 
 /// Asserts that the judge rejects `run` on at least one built-in case of
@@ -50,11 +52,20 @@ export const assertRejects = (problem, label, run, message) => {
 export const assertRejectsSome = (problem, run, message) => {
   const judge = judges[problem];
   assert.ok(
-    judge.cases.some(
-      (row) => !checkAnswer(judge, row, run(...structuredClone(row.input))),
-    ),
+    judge.cases.some((row) => rejects(judge, row, run)),
     message,
   );
+};
+
+/// The labels of every built-in case of `problem` that rejects `solve`, in
+/// case order, for a test that asks which cases a wrong solution depends on:
+/// a solution only one case rejects is what the judge accepts again without
+/// that case. `solve` must return on every case.
+export const rejectingLabels = (problem, solve) => {
+  const judge = judges[problem];
+  return judge.cases
+    .filter((row) => rejects(judge, row, solve))
+    .map((row) => row.label);
 };
 
 /// Asserts that the judge accepts `solve` on every built-in case of `problem`.

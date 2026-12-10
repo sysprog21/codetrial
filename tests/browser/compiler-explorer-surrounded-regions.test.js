@@ -1,0 +1,377 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  assertRejects,
+  assertSolves,
+  rejectingLabels,
+} from "./compiler-explorer-fixture.js";
+
+const problem = "surrounded-regions";
+const sides = [
+  [1, 0],
+  [-1, 0],
+  [0, 1],
+  [0, -1],
+];
+const corners = [
+  [1, 1],
+  [1, -1],
+  [-1, 1],
+  [-1, -1],
+];
+const onEdge = (r, c, rows, cols) =>
+  r === 0 || c === 0 || r === rows - 1 || c === cols - 1;
+const fill = (board, safe) => {
+  board.forEach((row, r) =>
+    row.forEach((cell, c) => {
+      if (cell === "O" && !safe(r, c)) row[c] = "X";
+    }),
+  );
+  return board;
+};
+
+const cellKey = (r, c, rows, cols) => r * cols + c;
+// A search over air from the cells `start` picks, moving by `steps`, at most
+// `reach` moves deep, telling visited cells apart by `key`. The correct answer
+// starts on every edge, moves to the four side neighbours, has no depth limit
+// and gives each cell its own key.
+const search =
+  (steps, start = onEdge, reach = Infinity, key = cellKey) =>
+  (board) => {
+    const [rows, cols] = [board.length, board[0].length];
+    const safe = new Set();
+    const queue = [];
+    const visit = (r, c, depth) => {
+      if (board[r]?.[c] !== "O" || safe.has(key(r, c, rows, cols))) return;
+      safe.add(key(r, c, rows, cols));
+      queue.push([r, c, depth]);
+    };
+    for (let r = 0; r < rows; r++)
+      for (let c = 0; c < cols; c++)
+        if (start(r, c, rows, cols)) visit(r, c, 0);
+    for (let at = 0; at < queue.length; at++) {
+      const [r, c, depth] = queue[at];
+      if (depth < reach)
+        for (const [dr, dc] of steps) visit(r + dr, c + dc, depth + 1);
+    }
+    return fill(board, (r, c) => safe.has(key(r, c, rows, cols)));
+  };
+
+// Marks air safe in fixed passes over the grid, forward then backward in
+// turn, instead of searching: a cell is safe when it is on the edge or a
+// side neighbour is already safe. The cases reject one and two passes and
+// accept three or more, on purpose. A path needs one more pass for each time
+// it reverses against the sweep, so a board with a longer winding path would
+// reject three passes and accept four, and the next would reject four and
+// accept five: each board moves the count up by one and none ends it, while a
+// loop that sweeps until nothing changes is a correct answer. The cases stop
+// at two; a board added to reject `sweeps(3)` only moves the count to four.
+const sweeps = (passes) => (board) => {
+  const [rows, cols] = [board.length, board[0].length];
+  const safe = board.map((row) => row.map(() => false));
+  for (let pass = 0; pass < passes; pass++) {
+    for (let k = 0; k < rows * cols; k++) {
+      const at = pass % 2 ? rows * cols - 1 - k : k;
+      const [r, c] = [Math.floor(at / cols), at % cols];
+      if (board[r][c] !== "O") continue;
+      safe[r][c] ||=
+        onEdge(r, c, rows, cols) ||
+        sides.some(([dr, dc]) => safe[r + dr]?.[c + dc]);
+    }
+  }
+  return fill(board, (r, c) => safe[r][c]);
+};
+
+// Fills a cell when a rock lies somewhere on each side of it in its row and
+// in its column, without asking whether the air between them connects.
+const rays = (board) => {
+  const rock = (cells) => cells.includes("X");
+  const column = (c) => board.map((row) => row[c]);
+  const sealed = board.map((row, r) =>
+    row.map(
+      (_, c) =>
+        rock(row.slice(0, c)) &&
+        rock(row.slice(c + 1)) &&
+        rock(column(c).slice(0, r)) &&
+        rock(column(c).slice(r + 1)),
+    ),
+  );
+  return fill(board, (r, c) => !sealed[r][c]);
+};
+
+// Fills a cell only when its four side neighbours are all rock.
+const boxed = (board) => {
+  const sealed = board.map((row, r) =>
+    row.map((_, c) =>
+      sides.every(([dr, dc]) => board[r + dr]?.[c + dc] === "X"),
+    ),
+  );
+  return fill(board, (r, c) => !sealed[r][c]);
+};
+
+const without = (dr, dc) => sides.filter(([r, c]) => r !== dr || c !== dc);
+const corner = (r, c, rows, cols) =>
+  (r === 0 || r === rows - 1) && (c === 0 || c === cols - 1);
+// Start cells of a search that walks three of the four edges and forgets the
+// one numbered `skipped` (top, bottom, left, right). A corner belongs to two
+// edges, so it is still a start through the other one.
+const edges = (skipped) => (r, c, rows, cols) =>
+  [r === 0, r === rows - 1, c === 0, c === cols - 1].some(
+    (on, edge) => on && edge !== skipped,
+  );
+// The correct search with every bound taken from the row count, as on a
+// square board. On a board wider than that, columns past the count are never
+// read and the column at the count is taken for the right edge. On a narrower
+// one, the cells past the last column read as nothing, so the last column is
+// not an edge.
+const square = (board) => {
+  const size = board.length;
+  const within = board.map((row) =>
+    Array.from({ length: size }, (_, c) => row[c]),
+  );
+  search(sides)(within).forEach((row, r) =>
+    board[r].splice(0, size, ...row.slice(0, board[r].length)),
+  );
+  return board;
+};
+// Start cells of an edge walk whose loops stop one short of the corner at
+// (`row`, `col`), each 0 for the first and 1 for the last.
+const missing = (row, col) => (r, c, rows, cols) =>
+  onEdge(r, c, rows, cols) &&
+  !(r === row * (rows - 1) && c === col * (cols - 1));
+// Asks of each air pocket in turn whether it has a way out, trying the side
+// neighbours in `order` and stopping at the first step off the board, with one
+// visited set for all pockets. The cells the early stop never reached are
+// asked again later, find their way out already visited, and are filled.
+const pockets = (order) => (board) => {
+  const [rows, cols] = [board.length, board[0].length];
+  const seen = new Set();
+  const escapes = (r, c, pocket) => {
+    if (r < 0 || c < 0 || r >= rows || c >= cols) return true;
+    if (board[r][c] !== "O" || seen.has(r * cols + c)) return false;
+    seen.add(r * cols + c);
+    pocket.push([r, c]);
+    return order.some(([dr, dc]) => escapes(r + dr, c + dc, pocket));
+  };
+  for (let r = 0; r < rows; r++)
+    for (let c = 0; c < cols; c++) {
+      const pocket = [];
+      if (!escapes(r, c, pocket))
+        for (const [y, x] of pocket) board[y][x] = "X";
+    }
+  return board;
+};
+const orders = (steps) =>
+  steps.length < 2
+    ? [steps]
+    : steps.flatMap((step, at) =>
+        orders(steps.filter((_, other) => other !== at)).map((rest) => [
+          step,
+          ...rest,
+        ]),
+      );
+const [down, up, right, left] = sides;
+const corridor = "corridor with four turns stays";
+const loneAir = "lone air on every side stays";
+const wide = "wide board with open air stays";
+const tall = "tall board with open air stays";
+const edgePocket = "sealed and edge pockets";
+const sealedPocket = "sealed pocket fills";
+// [what the solution does, the solution, a case that rejects it]
+const wrong = [
+  ["keeping only air on the edge", search(sides, onEdge, 0), edgePocket],
+  ["keeping air one step from the edge", search(sides, onEdge, 1), corridor],
+  ["a search that never moves up", search(without(-1, 0)), corridor],
+  ["a search that never moves down", search(without(1, 0)), corridor],
+  ["a search that never moves left", search(without(0, -1)), edgePocket],
+  ["a search that never moves right", search(without(0, 1)), corridor],
+  ["joining air at corners", search([...sides, ...corners]), sealedPocket],
+  [
+    "starting from the top and bottom rows only",
+    search(sides, (r, c, rows) => r === 0 || r === rows - 1),
+    edgePocket,
+  ],
+  [
+    "starting from the left and right columns only",
+    search(sides, (r, c, rows, cols) => c === 0 || c === cols - 1),
+    sealedPocket,
+  ],
+  [
+    "starting from the top row and left column only",
+    search(sides, (r, c) => r === 0 || c === 0),
+    sealedPocket,
+  ],
+  [
+    "starting from the bottom row and right column only",
+    search(sides, (r, c, rows, cols) => r === rows - 1 || c === cols - 1),
+    corridor,
+  ],
+  ["one forward sweep", sweeps(1), edgePocket],
+  ["a forward then a backward sweep", sweeps(2), corridor],
+  ["filling where rock lies in all four directions", rays, corridor],
+  ["filling only where four neighbours are rock", boxed, sealedPocket],
+  [
+    "starting from every edge but the top row",
+    search(sides, edges(0)),
+    loneAir,
+  ],
+  [
+    "starting from every edge but the bottom row",
+    search(sides, edges(1)),
+    loneAir,
+  ],
+  [
+    "starting from every edge but the left column",
+    search(sides, edges(2)),
+    loneAir,
+  ],
+  [
+    "starting from every edge but the right column",
+    search(sides, edges(3)),
+    loneAir,
+  ],
+  [
+    "starting from every edge cell but the corners",
+    search(
+      sides,
+      (r, c, rows, cols) =>
+        onEdge(r, c, rows, cols) && !corner(r, c, rows, cols),
+    ),
+    loneAir,
+  ],
+  [
+    "a search whose step right moves two cells",
+    search([...without(0, 1), [0, 2]]),
+    loneAir,
+  ],
+  ["taking the row count for the column count", square, loneAir],
+  [
+    "taking the column count for the last row and the row count for the last column",
+    search(
+      sides,
+      (r, c, rows, cols) =>
+        r === 0 || c === 0 || r === cols - 1 || c === rows - 1,
+    ),
+    loneAir,
+  ],
+  [
+    "an edge walk that misses the top left corner",
+    search(sides, missing(0, 0)),
+    loneAir,
+  ],
+  [
+    "an edge walk that misses the top right corner",
+    search(sides, missing(0, 1)),
+    loneAir,
+  ],
+  [
+    "an edge walk that misses the bottom left corner",
+    search(sides, missing(1, 0)),
+    loneAir,
+  ],
+  [
+    "an edge walk that misses the bottom right corner",
+    search(sides, missing(1, 1)),
+    loneAir,
+  ],
+  [
+    "an edge walk whose top and bottom loop runs to the row count",
+    search(
+      sides,
+      (r, c, rows, cols) =>
+        c === 0 || c === cols - 1 || ((r === 0 || r === rows - 1) && c < rows),
+    ),
+    wide,
+  ],
+  [
+    "an edge walk whose left and right loop runs to the column count",
+    search(
+      sides,
+      (r, c, rows, cols) =>
+        r === 0 || r === rows - 1 || ((c === 0 || c === cols - 1) && r < cols),
+    ),
+    tall,
+  ],
+  [
+    "a visited key of the row times the row count plus the column",
+    search(sides, onEdge, Infinity, (r, c, rows) => r * rows + c),
+    wide,
+  ],
+  [
+    "a pocket check that stops at the first way out, trying down first",
+    pockets([down, up, right, left]),
+    wide,
+  ],
+  [
+    "a pocket check that stops at the first way out, trying right first",
+    pockets([right, down, up, left]),
+    tall,
+  ],
+  ["keeping air two steps from the edge", search(sides, onEdge, 2), corridor],
+];
+
+// The solutions each new case alone rejects: what the judge would accept again
+// if that case were dropped. A later case that also rejects one of them moves
+// it out of this table, so the table stays the account of what each case is
+// needed for.
+const soleRejections = {
+  [corridor]: ["keeping air two steps from the edge"],
+  [loneAir]: [
+    "starting from every edge cell but the corners",
+    "an edge walk that misses the top left corner",
+    "an edge walk that misses the top right corner",
+    "an edge walk that misses the bottom left corner",
+    "an edge walk that misses the bottom right corner",
+  ],
+  [wide]: [
+    "an edge walk whose top and bottom loop runs to the row count",
+    "a visited key of the row times the row count plus the column",
+    "a pocket check that stops at the first way out, trying down first",
+  ],
+  [tall]: [
+    "an edge walk whose left and right loop runs to the column count",
+    "a pocket check that stops at the first way out, trying right first",
+  ],
+};
+
+test("surrounded-regions cases reject each wrong search by name", () => {
+  assertSolves(
+    problem,
+    search(sides),
+    (label) => `"${label}" must accept a full search from every edge`,
+  );
+  for (const [name, solve, label] of wrong) {
+    assertRejects(problem, label, solve, `"${label}" must reject ${name}`);
+  }
+});
+
+test("each added case is the only one rejecting the solutions it covers", () => {
+  const rejecting = new Map(
+    wrong.map(([name, solve]) => [name, rejectingLabels(problem, solve)]),
+  );
+  for (const [label, names] of Object.entries(soleRejections)) {
+    const sole = wrong
+      .map(([name]) => name)
+      .filter((name) => rejecting.get(name).join() === label);
+    assert.deepEqual(sole, names, `solutions only "${label}" rejects`);
+  }
+});
+
+test("the wide and tall boards reject the early pocket check in every order", () => {
+  const rejecting = orders(sides).map((order) =>
+    rejectingLabels(problem, pockets(order)),
+  );
+  for (const label of [wide, tall]) {
+    const other = label === wide ? tall : wide;
+    assert.ok(
+      rejecting.some(
+        (labels) => labels.includes(label) && !labels.includes(other),
+      ),
+      `some order must pass "${other}" and fail "${label}"`,
+    );
+  }
+  assert.ok(
+    rejecting.every((labels) => labels.includes(wide) || labels.includes(tall)),
+    "every order of the four steps must fail the wide or the tall board",
+  );
+});
