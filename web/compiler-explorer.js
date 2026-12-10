@@ -502,7 +502,7 @@ function cCase(spec, testCase, index) {
     .map((type, paramIndex) => cDeclaration(spec, testCase, type, paramIndex))
     .join("\n");
   return `  ${index ? 'fputs(",", harnessOut);' : ""}
-  {
+  do {
 ${declarations}
     ${
       spec.originalTreeNodeError
@@ -525,7 +525,7 @@ ${declarations}
     fputs("{\\"actual\\":", harnessOut);
     ${cPrintActual(spec)}
     fprintf(harnessOut, ",\\"timeMs\\":%.3f}", elapsed);
-  }`;
+  } while (0);`;
 }
 
 function cCall(spec) {
@@ -1130,7 +1130,12 @@ function cDeclaration(spec, testCase, type, index) {
     return cTreeDeclaration(name, value, "nextTree", "struct Node*");
   if (argType === "treeNodeValue") {
     const root = originalTreeRoot(spec).name;
-    return `    struct TreeNode* ${name} = findTreeNode(${root}, ${nativeLiteral(value, "integer", "c")});`;
+    const literal = nativeLiteral(value, "integer", "c");
+    return `    struct TreeNode* ${name} = findTreeNode(${root}, ${literal});
+    if (!${name}) {
+      fprintf(harnessOut, "{\\"actual\\":null,\\"error\\":\\"Could not find tree node value %d.\\",\\"timeMs\\":0}", (int)(${literal}));
+      break;
+    }`;
   }
   if (argType === "randomList") return cRandomListDeclaration(name, value);
   if (argType === "graphNode")

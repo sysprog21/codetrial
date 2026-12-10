@@ -132,7 +132,7 @@ async function execute(language, spec, code) {
 }
 
 describe("ancestor node identity", { concurrency: 3 }, () => {
-  for (const language of ["cpp", "java", "javascript", "python"]) {
+  for (const language of ["c", "cpp", "java", "javascript", "python"]) {
     test(
       `${language} reports missing tree node values exactly and continues cases`,
       { skip: skip(language) },
@@ -147,7 +147,12 @@ describe("ancestor node identity", { concurrency: 3 }, () => {
         const results = await execute(
           language,
           { ...judge, cases: inputs.map((input) => ({ input })) },
-          candidate(language, "original"),
+          language === "c"
+            ? `struct TreeNode* nearestSharedApprover(struct TreeNode* root, struct TreeNode* p, struct TreeNode* q) {
+                static int called;
+                return ++called == 1 && p && q ? root : NULL;
+              }`
+            : candidate(language, "original"),
         );
         assert.equal(results.length, inputs.length);
         [...missing, 7, 7].forEach((value, index) => {
