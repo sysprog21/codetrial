@@ -15197,14 +15197,19 @@ for (const [fragment, count, expectedPage] of [
   }
 }
 
-for (const fragment of ["attempt-history-title", "attempt=saved-0"]) {
+for (const [fragment, count] of [
+  ["attempt-history-title", 1],
+  ["attempt=saved-0", 11],
+]) {
   lobbyTest(
     `Back restores scroll on a fresh load of #${fragment}`,
     async (page) => {
-      await seedSavedAttempts(page, 1);
+      await seedSavedAttempts(page, count);
       const target = `${base}/#${fragment}`;
       await page.goto(target);
-      await page.locator("#attempt-history > li").waitFor();
+      const rows = page.locator("#attempt-history > li");
+      const saved = rows.filter({ hasText: "Saved attempt 0" });
+      await saved.waitFor();
       await page.evaluate(() => scrollTo(0, 0));
       await page.goto(`${base}/interview`);
 
@@ -15220,10 +15225,15 @@ for (const fragment of ["attempt-history-title", "attempt=saved-0"]) {
         );
         assert.ok(await page.locator("#past-attempts-link").isHidden());
         release();
-        await page.locator("#attempt-history > li").waitFor();
+        await rows.first().waitFor();
+        assert.equal(
+          await page.locator("#attempt-page-status").textContent(),
+          count === 11 ? "Page 2 of 2" : "Page 1 of 1",
+        );
         assert.equal(await page.evaluate(() => scrollY), 0);
+        assert.ok(await saved.isVisible());
         const heading = page.locator("#attempt-history-title");
-        const open = page.getByRole("button", { name: "Open report" });
+        const open = saved.getByRole("button", { name: "Open report" });
         assert.equal(await isFocused(heading), false);
         assert.equal(await isFocused(open), false);
       } finally {
@@ -15231,6 +15241,55 @@ for (const fragment of ["attempt-history-title", "attempt=saved-0"]) {
       }
     },
   );
+}
+
+for (const height of [390, 520]) {
+  for (const colorScheme of ["light", "dark"]) {
+    lobbyTest(
+      `Late update notice keeps the focused report visible at 320x${height} in ${colorScheme}`,
+      async (page) => {
+        await seedSavedAttempts(page, 1);
+        const update = Promise.withResolvers();
+        await page.route("**/api/update", async (route) => {
+          await update.promise;
+          await route.fulfill({
+            json: {
+              enabled: true,
+              available: true,
+              current: "abc1234",
+              latest: "def5678",
+              url: "https://github.com/sysprog21/codetrial/releases/tag/test",
+            },
+          });
+        });
+        try {
+          await page.goto(`${base}/#attempt=saved-0`);
+          const open = page.getByRole("button", { name: "Open report" });
+          await open.waitFor();
+          const focusedAndVisible = () =>
+            open.evaluate((button) => {
+              const { x, y, width, height } = button.getBoundingClientRect();
+              return (
+                document.activeElement === button &&
+                button.contains(
+                  document.elementFromPoint(x + width / 2, y + height / 2),
+                )
+              );
+            });
+          assert.ok(await focusedAndVisible());
+          update.resolve();
+          await page
+            .locator("#update-notice-text")
+            .getByText(/def5678/)
+            .waitFor();
+          assert.ok(await focusedAndVisible());
+        } finally {
+          update.resolve();
+        }
+      },
+      { viewport: { width: 320, height }, colorScheme },
+    );
+  }
 }
 
 for (const state of ["history", "empty", "failed"]) {

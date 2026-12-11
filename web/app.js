@@ -1076,12 +1076,11 @@ let progressNormalized = [];
 let uncheckedHistoryProblemIds = null;
 let progressSuffix = "saved";
 let progressLogin = null;
-let initialHistoryHash =
-  performance.getEntriesByType("navigation")[0]?.type === "back_forward"
-    ? ""
-    : (window.location.hash ?? "");
+const restoredFromHistory =
+  performance.getEntriesByType("navigation")[0]?.type === "back_forward";
+let initialHistoryHash = window.location.hash;
 const initialHistoryInteraction = new AbortController();
-if (initialHistoryHash) {
+if (initialHistoryHash && !restoredFromHistory) {
   const options = {
     capture: true,
     once: true,
@@ -2589,6 +2588,7 @@ function showProgress(entries, suffix, uncheckedProblemIds = null) {
   // filters and report deletions retain their own scroll and focus behavior.
   const focused = document.activeElement;
   const canMoveFocus =
+    !restoredFromHistory &&
     !initialHistoryInteraction.signal.aborted &&
     (focused === document.body || focused === null);
   initialHistoryInteraction.abort();
@@ -3463,7 +3463,18 @@ function select(selector, chosen) {
 
 mountProblemGrid();
 
-const updateNotice = mountUpdateNotice({ fetchJson, readStored, writeStored });
+const updateNotice = mountUpdateNotice({
+  fetchJson,
+  readStored,
+  writeStored,
+  onShow(notice) {
+    const focused = document.activeElement;
+    if (!nodes.attemptHistory.contains(focused)) return;
+    const { x, y, width, height } = focused.getBoundingClientRect();
+    const center = document.elementFromPoint(x + width / 2, y + height / 2);
+    if (notice.contains(center)) focused.scrollIntoView({ block: "center" });
+  },
+});
 void updateNotice.refresh();
 
 function syncFocusSharing() {
