@@ -6948,30 +6948,76 @@ lobbyTest(
       [
         {
           ...savedAttempt("retired-problem").payload,
+          id: "retired-checked",
           date,
           pageMapChecked: true,
-          problemTitle: "Checked attempt",
+          problemTitle: "Checked retired attempt",
+          report: {
+            decision: "HIRE",
+            summary: "Checked retired report",
+          },
+        },
+        {
+          ...savedAttempt("retired-problem").payload,
+          id: "retired-unchecked",
+          date,
+          problemTitle: "Unverified retired attempt",
+          report: {
+            decision: "NO_HIRE",
+            summary: "Unverified retired report",
+          },
         },
         {
           ...savedAttempt("two-sum").payload,
+          id: "legacy-available",
           date,
           problemTitle: "Legacy attempt",
         },
+        {
+          id: "missing-problem-id",
+          date,
+          problemTitle: "Missing ID attempt",
+          report: { decision: "HIRE" },
+        },
+        {
+          ...savedAttempt("retired-problem").payload,
+          id: "numeric-problem-id",
+          problemId: 42,
+          date,
+          problemTitle: "Numeric ID attempt",
+        },
+        {
+          ...savedAttempt("retired-problem").payload,
+          id: "blank-problem-id",
+          problemId: "  ",
+          date,
+          problemTitle: "Blank ID attempt",
+        },
       ],
     );
+    let pageMapRequests = 0;
     const pageMap = "**/problem-pages.json";
-    await page.route(pageMap, (route) =>
-      route.fulfill({ status: 503, body: "unavailable" }),
-    );
+    await page.route(pageMap, (route) => {
+      pageMapRequests += 1;
+      return route.fulfill({ status: 503, body: "unavailable" });
+    });
     await lobby(page);
 
     const rows = page.locator("#attempt-history > li");
     const row = rows.filter({ hasText: "Legacy attempt" });
-    const checked = rows.filter({ hasText: "Checked attempt" });
+    const checked = rows.filter({ hasText: "Checked retired attempt" });
+    const unchecked = rows.filter({ hasText: "Unverified retired attempt" });
+    const missingId = rows.filter({ hasText: "Missing ID attempt" });
+    const numericId = rows.filter({ hasText: "Numeric ID attempt" });
+    const blankId = rows.filter({ hasText: "Blank ID attempt" });
     const availability = row.locator(".attempt-unavailable");
     const checkedAvailability = checked.locator(".attempt-unavailable");
-    const retry = row.getByRole("button", { name: "Try again", exact: true });
+    const uncheckedAvailability = unchecked.locator(".attempt-unavailable");
+    const retryName = { name: "Try again", exact: true };
+    const retry = row.getByRole("button", retryName);
     await availability.waitFor();
+    // One shared lookup per history load, with fetchJson's single 503 retry.
+    assert.equal(pageMapRequests, 2);
     assert.match(
       await availability.textContent(),
       /^Could not check problem availability\./,
@@ -6982,10 +7028,49 @@ lobbyTest(
       await checkedAvailability.textContent(),
       "Problem no longer available",
     );
+    assert.equal(await checked.getByRole("button", retryName).count(), 0);
+    assert.equal(await uncheckedAvailability.isVisible(), true);
+    assert.match(
+      await uncheckedAvailability.textContent(),
+      /^Could not check problem availability\./,
+    );
+    assert.equal(await unchecked.getByRole("button", retryName).count(), 0);
+    for (const malformed of [missingId, numericId, blankId]) {
+      assert.equal(
+        await malformed.locator(".attempt-unavailable").textContent(),
+        "Problem no longer available",
+      );
+      assert.equal(await malformed.getByRole("button", retryName).count(), 0);
+    }
+
+    await checked
+      .getByRole("button", { name: "Open report", exact: true })
+      .click();
+    assert.equal(
+      await checked.getByText("Checked retired report").isVisible(),
+      true,
+    );
+    await unchecked
+      .getByRole("button", { name: "Open report", exact: true })
+      .click();
+    assert.equal(
+      await unchecked.getByText("Unverified retired report").isVisible(),
+      true,
+    );
 
     await page.unroute(pageMap);
     await lobby(page);
     await retry.waitFor();
+    assert.equal(
+      await checkedAvailability.textContent(),
+      "Problem no longer available",
+    );
+    assert.equal(
+      await uncheckedAvailability.textContent(),
+      "Problem no longer available",
+    );
+    assert.equal(await checked.getByRole("button", retryName).count(), 0);
+    assert.equal(await unchecked.getByRole("button", retryName).count(), 0);
     assert.notEqual((await snapshot(page)).card, EASY[0]);
     await retry.click();
     assert.equal(await availability.count(), 0);
