@@ -84,6 +84,24 @@
         ]
       ],
       "expected": 0
+    },
+    {
+      "label": "one viable start among equal costs",
+      "input": [
+        [
+          2,
+          1,
+          4,
+          5
+        ],
+        [
+          3,
+          3,
+          3,
+          3
+        ]
+      ],
+      "expected": 2
     }
   ],
   "paramNames": [
