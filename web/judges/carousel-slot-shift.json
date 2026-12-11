@@ -95,6 +95,38 @@
         20,
         30
       ]
+    },
+    {
+      "label": "shift three elements right by seven",
+      "input": [
+        [
+          1,
+          2,
+          3
+        ],
+        7
+      ],
+      "expected": [
+        3,
+        1,
+        2
+      ]
+    },
+    {
+      "label": "shift three elements right by five",
+      "input": [
+        [
+          1,
+          2,
+          3
+        ],
+        5
+      ],
+      "expected": [
+        2,
+        3,
+        1
+      ]
     }
   ],
   "paramNames": [
