@@ -2578,6 +2578,27 @@
           "Step on no pets!"
         ],
         "expected": true
+      },
+      {
+        "label": "last lowercase ASCII letter and digit",
+        "input": [
+          "z9"
+        ],
+        "expected": false
+      },
+      {
+        "label": "last uppercase ASCII letter and digit",
+        "input": [
+          "Z9"
+        ],
+        "expected": false
+      },
+      {
+        "label": "mixed-case ASCII endpoint palindrome",
+        "input": [
+          "Z9z"
+        ],
+        "expected": true
       }
     ],
     "paramNames": [
