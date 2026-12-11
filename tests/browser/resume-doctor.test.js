@@ -9,12 +9,27 @@ import {
   wordTokens,
 } from "../../web/resume-doctor.js";
 import { hasPortrait } from "../../web/resume-photo.js";
-import { goldenResume as sample } from "./resume-fixture.js";
+import { goldenResume as sample, projectPair } from "./resume-fixture.js";
 
 const today = new Date("2026-07-01");
 const report = (value = sample, options = {}) =>
   assessResume(decomposeResume(value), { today, ...options });
 const reasons = ({ findings }) => findings.map(({ reason }) => reason).sort();
+
+test("a result in the next project does not hide a missing result", () => {
+  const document = decomposeResume(projectPair("Spring 2026", 430));
+  const alpha = document.sections[0].entries[0].items.find(
+    ({ text }) => text === "Built a feature.",
+  );
+  assert.ok(alpha);
+  const { findings } = assessResume(document, { today });
+  assert.deepEqual(
+    findings
+      .filter(({ reason }) => reason === "no_result")
+      .map(({ itemIds }) => itemIds),
+    [[alpha.id]],
+  );
+});
 // Full-time work entries in the order given, each with one quantified bullet.
 const work = (...dates) =>
   report(
