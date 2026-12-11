@@ -3470,9 +3470,16 @@ const updateNotice = mountUpdateNotice({
   onShow(notice) {
     const focused = document.activeElement;
     if (!nodes.history.contains(focused)) return;
-    const { x, y, width, height } = focused.getBoundingClientRect();
-    const center = document.elementFromPoint(x + width / 2, y + height / 2);
-    if (notice.contains(center)) focused.scrollIntoView({ block: "center" });
+    const control = focused.getBoundingClientRect();
+    const card = notice.getBoundingClientRect();
+    if (
+      control.left < card.right &&
+      control.right > card.left &&
+      control.top < card.bottom &&
+      control.bottom > card.top
+    ) {
+      focused.scrollIntoView({ block: "center" });
+    }
   },
 });
 void updateNotice.refresh();

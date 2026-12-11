@@ -15243,16 +15243,24 @@ for (const [fragment, count] of [
   );
 }
 
-for (const [height, colorScheme, fragment = "attempt=saved-0", control] of [
-  [390, "light"],
-  [390, "dark"],
-  [520, "light"],
-  [520, "dark"],
-  [390, "light", "attempt=missing"],
-  [390, "light", "attempt=missing", "#attempt-page-next"],
+for (const [
+  width,
+  height,
+  colorScheme,
+  fragment = "attempt=saved-0",
+  control,
+] of [
+  [320, 390, "light"],
+  [320, 390, "dark"],
+  [320, 520, "light"],
+  [320, 520, "dark"],
+  [375, 390, "light"],
+  [375, 390, "dark"],
+  [320, 390, "light", "attempt=missing"],
+  [320, 390, "light", "attempt=missing", "#attempt-page-next"],
 ]) {
   lobbyTest(
-    `Late update notice keeps the history focus visible for ${control ?? fragment} at 320x${height} in ${colorScheme}`,
+    `Late update notice keeps the history focus visible for ${control ?? fragment} at ${width}x${height} in ${colorScheme}`,
     async (page) => {
       await seedSavedAttempts(page, control ? 11 : 1);
       const update = Promise.withResolvers();
@@ -15280,10 +15288,15 @@ for (const [height, colorScheme, fragment = "attempt=saved-0", control] of [
         const focusedAndVisible = () =>
           focused.evaluate((button) => {
             const { x, y, width, height } = button.getBoundingClientRect();
+            const points = [
+              [x + width / 2, y + height / 2],
+              [x + width / 4, y + height - 2],
+              [x + (3 * width) / 4, y + height - 2],
+            ];
             return (
               document.activeElement === button &&
-              button.contains(
-                document.elementFromPoint(x + width / 2, y + height / 2),
+              points.every(([px, py]) =>
+                button.contains(document.elementFromPoint(px, py)),
               )
             );
           });
@@ -15298,7 +15311,7 @@ for (const [height, colorScheme, fragment = "attempt=saved-0", control] of [
         update.resolve();
       }
     },
-    { viewport: { width: 320, height }, colorScheme },
+    { viewport: { width, height }, colorScheme },
   );
 }
 
