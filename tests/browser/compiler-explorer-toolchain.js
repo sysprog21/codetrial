@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { generateHarness } from "../../web/compiler-explorer.js";
-import { runCompiled, compiledSkip } from "./source.js";
+import { runCompiledOutput, compiledSkip } from "./source.js";
 import { judges } from "./compiler-explorer-fixture.js";
 
 export const run = promisify(execFile);
@@ -51,17 +51,20 @@ export const noAsan =
   noCc || (sanitizes() ? false : "cc cannot build with AddressSanitizer");
 
 // Fixtures select a bank judge and may override only its cases.
-export function runJudge(
+export function runJudgeOutput(
   language,
   id,
   candidate,
   cases = judges[id].cases,
   flags = [],
 ) {
-  return runCompiled(language, { ...judges[id], cases }, candidate, {
+  return runCompiledOutput(language, { ...judges[id], cases }, candidate, {
     flags,
   });
 }
+
+export const runJudge = async (...args) =>
+  (await runJudgeOutput(...args)).results;
 
 export const noDevFull = existsSync("/dev/full") ? false : "needs /dev/full";
 

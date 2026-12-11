@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -16,6 +16,7 @@ import {
   noGpp,
   noJava,
   runJudge,
+  runJudgeOutput,
   noDevFull,
   cppStatusOnFullStdout,
 } from "./compiler-explorer-toolchain.js";
@@ -183,6 +184,17 @@ describe("toolchain harnesses: values", { concurrency: 4 }, () => {
       results.map((result) => result.actual),
       cases.map(({ input: [, n] }) => n),
     );
+  // The flushes before the JSON keep what the answer printed: without them it
+  // is dropped with descriptor 1, which the harness closes and reopens on
+  // /dev/null after the results.
+  const printedFirst = (stdout) => {
+    const printed = stdout.lastIndexOf("{debug");
+    const results = stdout.indexOf('{"results"');
+    assert.ok(
+      printed >= 0 && printed < results,
+      `answer output should precede the results: ${JSON.stringify(results < 0 ? stdout : stdout.slice(0, results + 12))}`,
+    );
+  };
 
   for (const [name, id, solution, check] of [
     [
@@ -212,7 +224,7 @@ double growthOverPeriods(double x, int n) {
       `#include <stdio.h>
 #include <stdlib.h>
 struct TreeNode* nearestSharedApprover(struct TreeNode* root, struct TreeNode* p, struct TreeNode* q) {
-    printf("visit %d\\n", root ? root->val : -1);
+    printf("{debug visit %d}\\n", root ? root->val : -1);
     struct TreeNode* copy = calloc(1, sizeof(*copy));
     copy->val = p->val;
     return copy;
@@ -227,22 +239,37 @@ struct TreeNode* nearestSharedApprover(struct TreeNode* root, struct TreeNode* p
     it(
       `C harness keeps ${name} when the answer prints to stdout`,
       { skip: noCc },
-      async () => check(await runJudge("c", id, solution), judges[id].cases),
+      async () => {
+        const { results, stdout } = await runJudgeOutput("c", id, solution);
+        check(results, judges[id].cases);
+        printedFirst(stdout);
+      },
     );
   }
 
-  // #1007: the harness called dup, so an answer's dup replaced libc's or,
-  // as a variable, did not compile.
-  for (const [what, globals] of [
-    ["defines its own dup", "int dup(int fd) { return -1; }"],
-    ["has a global variable named dup", "int dup;"],
-  ]) {
-    it(
-      `C harness keeps a returned value when the answer ${what}`,
-      { skip: noCc },
-      async () =>
-        exponents(
-          await runJudge(
+  // #1007: the harness declares the POSIX names -std=c17 hides, so an answer's
+  // own function replaces libc's or a global of that name does not compile.
+  // dup is no longer called; fdopen and open_memstream still clash, so their
+  // cases expect the compile error. They run even once the block stops
+  // declaring them, so the #1007 follow-up turns them red until it drops them
+  // here. A todo would do the same, but CI fails a run that leaves one unchecked.
+  const stillClashes = ["fdopen", "open_memstream"];
+  const posixBlock = generateHarness("c", judges["powx-n"], "").match(
+    /hidden by -std=c17[\s\S]*?\*\/([\s\S]*?)\nstruct /,
+  );
+  assert.ok(posixBlock, "the C harness lost its POSIX prototype block");
+  const posixNames = posixBlock[1].match(/\w+(?=\()/g) ?? [];
+  for (const name of new Set(["dup", ...stillClashes, ...posixNames])) {
+    const clashes = stillClashes.includes(name);
+    for (const [what, globals] of [
+      [`defines its own ${name}`, `int ${name}(int n) { return -1; }`],
+      [`has a global variable named ${name}`, `int ${name};`],
+    ])
+      it(
+        `C harness ${clashes ? "still fails to compile" : "keeps a returned value"} when the answer ${what}`,
+        { skip: noCc },
+        async () => {
+          const run = runJudgeOutput(
             "c",
             "powx-n",
             `#include <wchar.h>
@@ -251,34 +278,90 @@ double growthOverPeriods(double x, int n) {
     wprintf(L"{debug n=%d}\\n", n);
     return (double)n;
 }`,
-          ),
-          judges["powx-n"].cases,
-        ),
-    );
+          );
+          // gcc quotes with ‘’ under a UTF-8 locale and '' otherwise.
+          const quoted = `[‘']${name}[’']`;
+          if (clashes)
+            return assert.rejects(run, (error) =>
+              new RegExp(
+                `conflicting types for ${quoted}|${quoted} (redeclared )?as different kind of symbol`,
+              ).test(error.stderr),
+            );
+          const { results, stdout } = await run;
+          exponents(results, judges["powx-n"].cases);
+          printedFirst(stdout);
+        },
+      );
   }
 
-  // An atexit handler prints after the harness closed descriptor 1, so its
-  // output is dropped; on a copy of the descriptor it followed the JSON.
-  it(
-    "C harness keeps a returned value when the answer prints at exit",
-    { skip: noCc },
-    async () =>
-      exponents(
-        await runJudge(
-          "c",
-          "powx-n",
-          `#include <stdio.h>
+  // What prints at exit comes after the harness gave descriptor 1 to
+  // /dev/null, so it is dropped: on a copy of the descriptor it followed the
+  // JSON, and with descriptor 1 left closed it landed in the next file opened.
+  // The handler opens one, which must exist, showing it ran, and stay empty.
+  for (const [what, language, skip, solution] of [
+    [
+      "an atexit handler",
+      "c",
+      noCc,
+      (file) => `#include <stdio.h>
 #include <stdlib.h>
-static void late(void) { printf("{debug at exit}\\n"); }
+static void late(void) { printf("{debug at exit}\\n"); fopen(${file}, "w"); }
 double growthOverPeriods(double x, int n) {
     static int registered;
     if (!registered++) atexit(late);
     return (double)n;
 }`,
-        ),
-        judges["powx-n"].cases,
-      ),
-  );
+    ],
+    [
+      "an atexit handler",
+      "cpp",
+      noGpp,
+      (file) => `#include <cstdio>
+#include <cstdlib>
+static void late() { std::printf("{debug at exit}\\n"); std::fopen(${file}, "w"); }
+class Solution {
+public:
+    double growthOverPeriods(double x, int n) {
+        static bool registered = (std::atexit(late), true);
+        return registered ? (double)n : 0;
+    }
+};`,
+    ],
+    [
+      "a static destructor",
+      "cpp",
+      noGpp,
+      (file) => `#include <cstdio>
+struct Late {
+    ~Late() { std::printf("{debug at exit}\\n"); std::fopen(${file}, "w"); }
+};
+static Late late;
+class Solution {
+public:
+    double growthOverPeriods(double x, int n) { return (double)n; }
+};`,
+    ],
+  ])
+    it(
+      `${language === "c" ? "C" : "C++"} harness drops what ${what} prints`,
+      { skip },
+      async () => {
+        const dir = mkdtempSync(join(tmpdir(), "codetrial-at-exit-"));
+        try {
+          const file = join(dir, "late.txt");
+          const { results, stdout } = await runJudgeOutput(
+            language,
+            "powx-n",
+            solution(JSON.stringify(file)),
+          );
+          exponents(results, judges["powx-n"].cases);
+          assert.ok(!stdout.includes("{debug at exit}"), stdout);
+          assert.equal(readFileSync(file, "utf8"), "");
+        } finally {
+          rmSync(dir, { recursive: true, force: true });
+        }
+      },
+    );
 
   // A failed reopen keeps the results: a failing exit status would make the
   // page discard them.
@@ -332,12 +415,11 @@ double growthOverPeriods(double x, int n) {
     it(
       `C++ harness keeps a returned value after ${name}`,
       { skip: noGpp },
-      async () =>
-        exponents(
-          await runJudge(
-            "cpp",
-            "powx-n",
-            `#include <cwchar>
+      async () => {
+        const { results, stdout } = await runJudgeOutput(
+          "cpp",
+          "powx-n",
+          `#include <cwchar>
 class Solution {
 public:
     double growthOverPeriods(double x, int n) {
@@ -345,9 +427,10 @@ public:
         return (double)n;
     }
 };`,
-          ),
-          judges["powx-n"].cases,
-        ),
+        );
+        exponents(results, judges["powx-n"].cases);
+        printedFirst(stdout);
+      },
     );
   }
 
