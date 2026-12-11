@@ -498,11 +498,18 @@ class TaskPackageTests(unittest.TestCase):
         self.assertEqual(
             actual["starterCode"], {"python": expected["starterCode"]["python"]}
         )
-        # A class task with no cpp starter keeps the kinds its cases imply.
+        # A class task with no cpp starter is held to its python annotations.
         source["problems"] = [{**row["problem"], "starterCode": actual["starterCode"]}]
         self.assertEqual(
             preview(source, "min-stack")["starterCode"], actual["starterCode"]
         )
+        python = actual["starterCode"]["python"].replace(
+            "def top(self) -> int:", "def top(self) -> None:"
+        )
+        self.assertNotEqual(python, actual["starterCode"]["python"])
+        source["problems"] = [{**row["problem"], "starterCode": {"python": python}}]
+        with self.assertRaisesRegex(RuntimeError, "python starter returns None"):
+            preview(source, "min-stack")
 
     def test_encryption_roundtrip_uses_fresh_nonces_and_salts(self):
         source = package()
