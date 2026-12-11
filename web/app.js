@@ -35,6 +35,7 @@ import {
 } from "./problem-picker.js";
 import {
   normalizeProgressEntries,
+  pendingPageMapProblemId,
   problemAttemptSummaries,
   phaseChartData,
   pickerEntry,
@@ -1072,7 +1073,7 @@ const groundingPanel = mountGroundingPanel(
 );
 
 let progressNormalized = [];
-let uncheckedHistoryProblemIds = null;
+let historyPageMapLookupFailed = false;
 let progressSuffix = "saved";
 let progressLogin = null;
 /// From learning that the history belongs to another login until its rows land.
@@ -1774,23 +1775,24 @@ async function renderLocalHistory(generation = historyLoad) {
     // attempts long after the 20-row history has dropped them, so it can hold
     // a published id the history no longer shows.
     let entries = readDeviceHistory();
-    let uncheckedProblemIds = new Set();
-    for (const entry of entries) {
-      const { problemId } = pickerEntry(entry);
-      if (!cardById.has(problemId) && entry?.pageMapChecked !== true)
-        uncheckedProblemIds.add(problemId);
-    }
-    if (uncheckedProblemIds.size > 0) {
+    let pageMapLookupFailed = false;
+    if (
+      entries.some((entry) => {
+        const problemId = pendingPageMapProblemId(entry);
+        return problemId !== null && !cardById.has(problemId);
+      })
+    ) {
       const pages = await loadPageMapWithin(requestTimeoutMs);
       if (generation !== historyLoad) return;
       if (pages) {
         renameLocalHistory(pages, undefined, true);
         entries = resolveHistoryProblemIds(readDeviceHistory(), pages);
-        uncheckedProblemIds = null;
+      } else {
+        pageMapLookupFailed = true;
       }
     }
     reports = entries.map(pickerEntry);
-    showProgress(entries, "saved on this device", uncheckedProblemIds);
+    showProgress(entries, "saved on this device", pageMapLookupFailed);
   } catch {
     if (generation !== historyLoad) return;
     showProgressError("Could not load progress saved on this device.");
@@ -2476,7 +2478,7 @@ function showProgressError(message) {
   reports = [];
   selectedPracticeFocus = null;
   progressNormalized = [];
-  uncheckedHistoryProblemIds = null;
+  historyPageMapLookupFailed = false;
   nodes.progressProblem.length = 1;
   nodes.progressProblem.value = "all";
   nodes.progressMode.length = 1;
@@ -2507,14 +2509,14 @@ function renderProblemAttempts(attempts) {
   }
 }
 
-function showProgress(entries, suffix, uncheckedProblemIds = null) {
+function showProgress(entries, suffix, pageMapLookupFailed = false) {
   renderPracticeFocus();
   renderSequelSuggestion();
   renderRecentPerformance();
   // Normalized once here, not per render: the filters below only select from
   // these rows, so a dropdown change has nothing to re-sanitize.
   progressNormalized = normalizeProgressEntries(entries);
-  uncheckedHistoryProblemIds = uncheckedProblemIds;
+  historyPageMapLookupFailed = pageMapLookupFailed;
   renderProblemAttempts(progressNormalized);
   // A different store or login replaces the list. Even when the new rows use
   // the same ids, selection and page position belong to the previous source.
@@ -2736,11 +2738,10 @@ function renderAttemptHistory(attempts, preserveDownloadNote = false) {
     if (!card) {
       const availability = document.createElement("span");
       availability.className = "attempt-unavailable";
-      availability.textContent = uncheckedHistoryProblemIds?.has(
-        attempt.problemId,
-      )
-        ? "Could not check problem availability. Reload the lobby to try again."
-        : "Problem no longer available";
+      availability.textContent =
+        historyPageMapLookupFailed && attempt.pageMapPending
+          ? "Could not check problem availability. Reload the lobby to try again."
+          : "Problem no longer available";
       line.append(" · ", availability);
     }
     const open = document.createElement("button");
