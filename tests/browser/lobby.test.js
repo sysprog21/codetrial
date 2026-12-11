@@ -15243,17 +15243,18 @@ for (const [fragment, count] of [
   );
 }
 
-for (const [height, colorScheme, fragment = "attempt=saved-0"] of [
+for (const [height, colorScheme, fragment = "attempt=saved-0", control] of [
   [390, "light"],
   [390, "dark"],
   [520, "light"],
   [520, "dark"],
   [390, "light", "attempt=missing"],
+  [390, "light", "attempt=missing", "#attempt-page-next"],
 ]) {
   lobbyTest(
-    `Late update notice keeps the history focus visible for #${fragment} at 320x${height} in ${colorScheme}`,
+    `Late update notice keeps the history focus visible for ${control ?? fragment} at 320x${height} in ${colorScheme}`,
     async (page) => {
-      await seedSavedAttempts(page, 1);
+      await seedSavedAttempts(page, control ? 11 : 1);
       const update = Promise.withResolvers();
       await page.route("**/api/update", async (route) => {
         await update.promise;
@@ -15269,11 +15270,13 @@ for (const [height, colorScheme, fragment = "attempt=saved-0"] of [
       });
       try {
         await page.goto(`${base}/#${fragment}`);
-        const focused =
-          fragment === "attempt=missing"
+        const focused = control
+          ? page.locator(control)
+          : fragment === "attempt=missing"
             ? page.locator("#attempt-history-title")
             : page.getByRole("button", { name: "Open report", exact: true });
         await focused.waitFor();
+        if (control) await focused.focus();
         const focusedAndVisible = () =>
           focused.evaluate((button) => {
             const { x, y, width, height } = button.getBoundingClientRect();

@@ -5149,7 +5149,10 @@ async function reportLobbyDestination() {
   const { account, local } = state.reportSaveResult;
   if (account !== "saved" || local !== "saved") {
     const download = nodes.report.querySelector("#download-report");
+    const status = nodes.report.querySelector("#report-save-status");
+    const savedMessage = status.textContent;
     download.disabled = true;
+    status.textContent = "Returning to the lobby...";
     try {
       const session = await sessionState();
       if (
@@ -5158,6 +5161,7 @@ async function reportLobbyDestination() {
       )
         return `${path}#attempt-history-title`;
     } finally {
+      status.textContent = savedMessage;
       download.disabled = false;
     }
   }

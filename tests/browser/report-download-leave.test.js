@@ -182,6 +182,13 @@ for (const [
           });
           await Promise.all([requested, done.click()]);
           assert.ok(await downloadButton.isDisabled());
+          assert.equal(
+            await page
+              .getByRole("status")
+              .filter({ hasText: "Returning to the lobby" })
+              .count(),
+            1,
+          );
         } finally {
           finishSession.resolve();
         }
