@@ -1,11 +1,11 @@
 //! What the prompts say, and the goldens that keep them from drifting.
 //!
 //! Split out of `tests/agent.rs`, which is still the test target: cargo
-//! discovers only `tests/*.rs`, so this compiles as a module of that one
-//! binary rather than relinking the crate for a file of its own.
+//! discovers only `tests/*.rs`, so this compiles as a module of that one binary
+//! rather than relinking the crate for a file of its own.
 //!
-//! `include_str!` resolves against this file, so every fixture path here is
-//! one directory deeper than it was in the parent.
+//! `include_str!` resolves against this file, so every fixture path here is one
+//! directory deeper than it was in the parent.
 
 use super::*;
 
@@ -240,8 +240,8 @@ fn prompt_golden_digest_matches_versions() {
     // its hash is a string nothing checks. The pair is still asserted, because
     // the failure worth catching is a version bumped with the golden left
     // alone, which a digest comparison on its own reads as fine.
-    let recorded_versions = (37, 27);
-    let recorded_digest = "39b6aa5e9cac3f5c55141e4f0c8393e8a6581799e3bb3b0a081bd4b1907ce8f2";
+    let recorded_versions = (38, 28);
+    let recorded_digest = "a595cadc3007ca3adbd19f45fca66de85a5b759eca0fbb25aea82819e62c6f25";
 
     assert_eq!(
         (LIVE_PROMPT_VERSION, REPORT_PROMPT_VERSION),
@@ -982,8 +982,8 @@ fn an_unrecognized_turn_is_left_out_of_assessment() {
 }
 
 /// The interviewer hears the audio the recognizer garbled, so what it records
-/// from that turn would reach the report as the candidate's speech although
-/// the report never reads the turn. Speech evidence waits for the repeat; the
+/// from that turn would reach the report as the candidate's speech although the
+/// report never reads the turn. Speech evidence waits for the repeat; the
 /// editor and a test run are not the recognizer's to garble.
 #[test]
 fn speech_evidence_waits_for_a_turn_the_report_can_read() {
@@ -1140,8 +1140,8 @@ fn profile_text_is_bounded_and_prompt_context_cannot_change_the_coding_rubric() 
     assert!(!generic.contains("OPTIONAL INTERVIEW CONTEXT"));
 }
 
-/// Hidden examples change what the interviewer is told is on screen and
-/// nothing else: the rest of the prompt, down to the rubric, is the same.
+/// Hidden examples change what the interviewer is told is on screen and nothing
+/// else: the rest of the prompt, down to the rubric, is the same.
 #[test]
 fn hidden_examples_are_not_on_screen_for_the_interviewer() {
     let prompt = |examples_hidden| {
@@ -1525,17 +1525,17 @@ fn interview_contract_versions_are_one_closed_bundle() {
         "the bundle table has no row for {INTERVIEW_CONTRACT_BUNDLE_VERSION}"
     );
 
-    assert_eq!(INTERVIEW_CONTRACT_BUNDLE_VERSION, 50);
-    assert_eq!(LIVE_PROMPT_VERSION, 37);
-    assert_eq!(REPORT_PROMPT_VERSION, 27);
+    assert_eq!(INTERVIEW_CONTRACT_BUNDLE_VERSION, 51);
+    assert_eq!(LIVE_PROMPT_VERSION, 38);
+    assert_eq!(REPORT_PROMPT_VERSION, 28);
     assert_eq!(RUBRIC_VERSION, 1);
     assert_eq!(REPORT_SCHEMA_VERSION, 4);
     assert_eq!(
         interview_contract_json(),
         json!({
-            "bundleVersion": 50,
-            "livePromptVersion": 37,
-            "reportPromptVersion": 27,
+            "bundleVersion": 51,
+            "livePromptVersion": 38,
+            "reportPromptVersion": 28,
             "rubricVersion": 1,
             "reportSchemaVersion": 4,
         })
@@ -1667,8 +1667,8 @@ fn a_reaction_reads_one_failing_case() {
     assert!(format_test_run(Some(&unlisted), 1).ends_with("- 1 failing case not listed"));
 }
 
-/// The numbered editor's byte cap, at its edge: a buffer whose numbered form
-/// is exactly the cap is shown whole, and one byte more is cut.
+/// The numbered editor's byte cap, at its edge: a buffer whose numbered form is
+/// exactly the cap is shown whole, and one byte more is cut.
 #[test]
 fn the_numbered_cap_holds_at_its_edge() {
     // Lines of one width, then a last line sized to land on the cap.

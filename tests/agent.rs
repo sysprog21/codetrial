@@ -54,9 +54,8 @@ fn board_instructions(problem: &Problem, duration_min: u32) -> String {
     )
 }
 
-/// Whether a piece of text gives away which published problem an exercise
-/// was written from, by the rule `words::names_title` shares with the
-/// generator.
+/// Whether a piece of text gives away which published problem an exercise was
+/// written from, by the rule `words::names_title` shares with the generator.
 fn names_source(problem: &Problem, text: &str) -> bool {
     words::names_title(problem.source_title().unwrap_or(""), text)
 }
@@ -144,8 +143,8 @@ fn canonical_json(value: &Value) -> String {
 }
 
 /// A state whose editor holds code the candidate wrote. Coding, Test and
-/// Optimizations evidence is refused without it, so a test about something
-/// else that records those phases starts here.
+/// Optimizations evidence is refused without it, so a test about something else
+/// that records those phases starts here.
 fn with_written_code(state: RuntimeState) -> RuntimeState {
     // An empty starter on file, so a packet a test sends later is measured
     // against it instead of becoming the language's first buffer itself.
@@ -167,8 +166,7 @@ fn observed_source(phase: &str) -> &'static str {
 }
 
 /// A run that executed one case against the code in the editor now. The unit
-/// tests keep the same helper in tests/unit/livekit.rs, which this crate
-/// cannot
+/// tests keep the same helper in tests/unit/livekit.rs, which this crate cannot
 /// reach; change the two together.
 fn receive_test_run(state: &mut RuntimeState) {
     let run = json!({"passed": 1, "total": 1, "code": state.code, "language": state.language});
@@ -186,22 +184,22 @@ fn near_time_up(state: RuntimeState) -> RuntimeState {
     }
 }
 
-/// One candidate turn that outruns the 12,000 bytes a cold restart recovers
-/// on its own, so whatever came before it is out of the replacement's view.
+/// One candidate turn that outruns the 12,000 bytes a cold restart recovers on
+/// its own, so whatever came before it is out of the replacement's view.
 fn overflowing_turn() -> String {
     format!("Candidate: {}", "so ".repeat(4_000))
 }
 
-/// What `EvidenceLedger::prompt_view` renders for a session nobody has typed
-/// in yet (`early`), and for one a few minutes in (`working`).
+/// What `EvidenceLedger::prompt_view` renders for a session nobody has typed in
+/// yet (`early`), and for one a few minutes in (`working`).
 ///
 /// Real output, and held to it. `prompt_view` is crate-internal, so this file
 /// cannot call it. The projections live in the fixture named below, and the
-/// unit test `the_prompt_samples_carry_what_prompt_view_renders` builds the
-/// two ledgers and fails when the fixture stops matching.
-/// Frozen strings here used to be checked against nothing, so a change to the
-/// projection's shape would have been regenerated straight into the prompt
-/// golden while the samples described a ledger production no longer sends.
+/// unit test `the_prompt_samples_carry_what_prompt_view_renders` builds the two
+/// ledgers and fails when the fixture stops matching. Frozen strings here used
+/// to be checked against nothing, so a change to the projection's shape would
+/// have been regenerated straight into the prompt golden while the samples
+/// described a ledger production no longer sends.
 fn evidence_projection(which: &str) -> String {
     let projections: Value =
         serde_json::from_str(include_str!("fixtures/evidence-projections.json"))
@@ -663,6 +661,7 @@ fn prompt_samples() -> Value {
         "phaseJudge": phase_judge_prompt(&PhaseJudgeInput {
             problem,
             open: &["repeat", "optimizations"],
+            repeat: RepeatCue::None,
             transcript_window: "Candidate: I return the indices of the two numbers.",
             code: "seen = {}",
             language: "python",
@@ -671,6 +670,7 @@ fn prompt_samples() -> Value {
         "phaseJudgeBoard": phase_judge_prompt(&PhaseJudgeInput {
             problem,
             open: &["repeat", "algorithm"],
+            repeat: RepeatCue::None,
             transcript_window: "Candidate: I draw the array and sweep it once.",
             code: "",
             language: "python",
@@ -896,6 +896,9 @@ fn prompt_samples() -> Value {
             communication_evidence: CommunicationEvidence::Sufficient,
         }),
     });
+    for (key, prompt) in report_grounding::phase_judge_repeat_samples(problem) {
+        prompts[key] = json!(prompt);
+    }
     prompts["openQuestionNote"] = json!(codetrial::agent::open_question_note(3));
     prompts["earlyCloseCorrection"] =
         json!(codetrial::agent::early_close_correction(&RuntimeState {
@@ -1448,6 +1451,9 @@ mod prompts;
 #[path = "agent/excerpt.rs"]
 mod excerpt;
 
+#[path = "agent/report_grounding.rs"]
+mod report_grounding;
+
 #[path = "agent/framework.rs"]
 mod framework;
 
@@ -1456,6 +1462,9 @@ mod follow_ups;
 
 #[path = "agent/pushback.rs"]
 mod pushback;
+
+#[path = "agent/restatement_comments.rs"]
+mod restatement_comments;
 
 #[path = "agent/wire.rs"]
 mod wire;

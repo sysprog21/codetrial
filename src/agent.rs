@@ -11,8 +11,8 @@
 //! coerces JSON the way the browser and Python actually behave, and `problems`
 //! and `prompts` are the data this file used to hold. `framework` records
 //! evidence and reads progress back, `phase_judge` checks a judgment against
-//! what was said, `code_work` tells what the candidate has written and run,
-//! and `transcript` bounds and marks the lines the report reads.
+//! what was said, `code_work` tells what the candidate has written and run, and
+//! `transcript` bounds and marks the lines the report reads.
 
 mod events;
 mod turn_taking;
@@ -72,8 +72,8 @@ pub use problems::{DEFAULT_PROBLEM_ID, PROBLEMS, find_problem, get_problem, topi
 pub(crate) use prompts::BEHAVIORAL_ROUND_MARK;
 pub use prompts::{
     BehavioralRound, InterimReviewInput, LanguageChoiceContext, MAX_EXCERPT_LINE_CHARS,
-    MAX_NUMBERED_BYTES, PhaseJudgeInput, ReportPromptInput, RuntimeOptions, SincePrevious,
-    behavioral_silence_nudge, behavioral_time_warning, board_silence_nudge,
+    MAX_NUMBERED_BYTES, PhaseJudgeInput, RepeatCue, ReportPromptInput, RuntimeOptions,
+    SincePrevious, behavioral_silence_nudge, behavioral_time_warning, board_silence_nudge,
     build_instructions_for_plan, changed_excerpt, cold_restart, compressed_context,
     earlier_references, early_close_correction, format_test_run, format_test_run_for_reaction,
     greeting, greeting_with_language, hint_ladder_used_text, hint_rung_text,
@@ -175,8 +175,8 @@ pub const MAX_INTEGRITY_TEXT: usize = 80;
 /// the code and the transcript in the report prompt.
 const MAX_TEST_TEXT: usize = 200;
 /// Clamp on the reported pass and case counts. The largest judge in the bank
-/// holds seven cases, so this only has to stop a forged count from rendering
-/// as a wall of digits; it is not a claim that the number is true.
+/// holds seven cases, so this only has to stop a forged count from rendering as
+/// a wall of digits; it is not a claim that the number is true.
 const MAX_TEST_CASES: i64 = 99;
 /// How many failures a run may carry into the prompt. Named because both the
 /// sanitizer and the renderer cap the list and the two have to agree: the
@@ -195,9 +195,9 @@ pub const WATCH_TICK_S: f64 = 2.0;
 /// Sized for a candidate composing an answer in a second language, which is
 /// most of them here. At fifteen seconds this fired while people were still
 /// thinking, and being asked a new question is the most expensive possible
-/// interruption of someone assembling a sentence. The cost of the other
-/// mistake is ten more seconds of silence for a candidate who really is stuck,
-/// and `SILENCE_COOLDOWN_S` already says they will be asked again.
+/// interruption of someone assembling a sentence. The cost of the other mistake
+/// is ten more seconds of silence for a candidate who really is stuck, and
+/// `SILENCE_COOLDOWN_S` already says they will be asked again.
 ///
 /// Interpolated into the prompt by `silence_nudge`, so the number Jim is told
 /// and the number that fires cannot drift apart.
@@ -232,15 +232,15 @@ pub const TIME_WARNING_S: u64 = 300;
 /// candidate stayed silent, which could be the rest of the interview.
 pub const THINKING_CHECK_IN_S: u64 = 120;
 
-/// A Continue this soon after the last one releases the hold without asking
-/// the interviewer to say anything. Each release is otherwise a generated
-/// turn, and a candidate clicking Thinking on and off would buy one per click.
+/// A Continue this soon after the last one releases the hold without asking the
+/// interviewer to say anything. Each release is otherwise a generated turn, and
+/// a candidate clicking Thinking on and off would buy one per click.
 pub(crate) const THINKING_RELEASE_COOLDOWN: std::time::Duration =
     std::time::Duration::from_secs(10);
 
-pub const INTERVIEW_CONTRACT_BUNDLE_VERSION: u32 = 50;
-pub const LIVE_PROMPT_VERSION: u32 = 37;
-pub const REPORT_PROMPT_VERSION: u32 = 27;
+pub const INTERVIEW_CONTRACT_BUNDLE_VERSION: u32 = 51;
+pub const LIVE_PROMPT_VERSION: u32 = 38;
+pub const REPORT_PROMPT_VERSION: u32 = 28;
 pub const RUBRIC_VERSION: u32 = 1;
 pub const REPORT_SCHEMA_VERSION: u32 = 4;
 
@@ -293,8 +293,8 @@ pub struct ProblemVariant {
     pub follow_ups: &'static [&'static str],
     /// Three rungs, spoken in order: a nudge, a direction, the key step.
     pub hints: &'static [&'static str],
-    /// Each language's starter, by language id: the server's own copy, so
-    /// no packet can set the baseline written code is measured against.
+    /// Each language's starter, by language id: the server's own copy, so no
+    /// packet can set the baseline written code is measured against.
     pub starters: &'static [(&'static str, &'static str)],
 }
 
@@ -455,8 +455,8 @@ impl InterviewLoop {
 ///
 /// A whiteboard interview takes the same problem bank and the same six REACTO
 /// steps; what it does not have is an editor, a starter, or a test runner, so
-/// every rule written against one of those needs the mode beside it rather
-/// than a second copy of the prompt.
+/// every rule written against one of those needs the mode beside it rather than
+/// a second copy of the prompt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum InterviewMode {
     #[default]
@@ -716,26 +716,26 @@ pub struct RuntimeState {
     /// The declared hold state the page has not been told yet; see
     /// `take_thinking_notice`.
     pub thinking_notice: Option<bool>,
-    /// The checklist the page was last told, cleared when the candidate
-    /// rejoins with an empty one; see `framework_progress_unpublished`.
+    /// The checklist the page was last told, cleared when the candidate rejoins
+    /// with an empty one; see `framework_progress_unpublished`.
     pub framework_published: Vec<&'static str>,
     /// A reply the hold dropped is still in the model's history, and the
     /// release has to say so; see `thinking_resume`.
     pub thinking_unheard_reply: bool,
     /// A recovery briefing, sent at once or held for the end of a hold, asked
-    /// for a reply that has not ended yet. Its answer proves
-    /// nothing about the socket, so it does not reset the restart budget.
+    /// for a reply that has not ended yet. Its answer proves nothing about the
+    /// socket, so it does not reset the restart budget.
     pub recovery_reply_pending: bool,
     pub framework_evidence: Vec<FrameworkEvidence>,
-    /// Deterministic, bounded facts derived from the live session.  The ledger
-    /// deliberately holds no editor text or runner diagnostics: those remain
-    /// at their existing boundary and are available to a model only on demand.
+    /// Deterministic, bounded facts derived from the live session. The ledger
+    /// deliberately holds no editor text or runner diagnostics: those remain at
+    /// their existing boundary and are available to a model only on demand.
     pub evidence_ledger: EvidenceLedger,
     pub code: String,
     /// Kept only while an editor buffer is syntactically invalid, keyed by
     /// language so switching tabs cannot overwrite another tab's recovery
-    /// baseline. These runtime-only recovery baselines never enter the
-    /// evidence ledger.
+    /// baseline. These runtime-only recovery baselines never enter the evidence
+    /// ledger.
     pub last_parseable_code: std::collections::BTreeMap<String, String>,
     /// The last buffer parsed and its tree, so the next update does not parse
     /// it again. Runtime-only for the same reason as the baselines above.
@@ -747,9 +747,9 @@ pub struct RuntimeState {
     pub code_edited: bool,
     /// Each language's starter, seeded from the problem by
     /// [`RuntimeState::for_problem`] and never overwritten, because the browser
-    /// keeps a buffer per tab and switching back restores the candidate's
-    /// work, and because an emptied editor followed by a paste is work too.
-    /// What the candidate wrote is measured against it; see `code_written`.
+    /// keeps a buffer per tab and switching back restores the candidate's work,
+    /// and because an emptied editor followed by a paste is work too. What the
+    /// candidate wrote is measured against it; see `code_written`.
     pub code_templates: std::collections::BTreeMap<String, String>,
     pub language: String,
     /// Whether `language` is a choice the candidate made, as opposed to the
@@ -758,8 +758,8 @@ pub struct RuntimeState {
     /// choice tells a candidate who wanted C++ that they picked Python and is
     /// forbidden from asking again.
     pub language_chosen: bool,
-    /// How many board snapshots have reached the interviewer, and when the
-    /// last one did in milliseconds since the interview started.
+    /// How many board snapshots have reached the interviewer, and when the last
+    /// one did in milliseconds since the interview started.
     ///
     /// The image itself is not here. It lives beside the Gemini socket in
     /// `livekit::board`, because nothing that can read this state is able to
@@ -774,14 +774,14 @@ pub struct RuntimeState {
     pub board_strokes: u32,
     /// Whether any board so far carried `MIN_BOARD_STROKES`. Sticky, unlike
     /// `board_strokes`, because it is what `written_work` asks: clearing the
-    /// board between steps is how a whiteboard is used, and work the
-    /// candidate drew and then wiped is still work they did.
+    /// board between steps is how a whiteboard is used, and work the candidate
+    /// drew and then wiped is still work they did.
     pub board_drawn: bool,
     pub last_board_at_ms: Option<u64>,
     /// `read_board` asking the room loop to put the latest board in front of
-    /// the model again. A tool response carries JSON and cannot carry an
-    /// image, so what the tool can do is ask, the same way `end_requested`
-    /// asks for the interview to be closed.
+    /// the model again. A tool response carries JSON and cannot carry an image,
+    /// so what the tool can do is ask, the same way `end_requested` asks for
+    /// the interview to be closed.
     pub board_resend_requested: bool,
     pub transcript: Vec<String>,
     /// Local delivery evidence; raw transcript text retains recognition and
@@ -790,16 +790,15 @@ pub struct RuntimeState {
     /// Observation-only flags on delivered interviewer turns.
     pub turn_monitor: turn_monitor::TurnMonitor,
     pub last_test_run: Option<serde_json::Value>,
-    /// Submitted source belonging to the displayed report, including runs
-    /// that earned no Test credit. Missing submission leaves provenance
-    /// unknown.
+    /// Submitted source belonging to the displayed report, including runs that
+    /// earned no Test credit. Missing submission leaves provenance unknown.
     pub last_test_run_code: Option<TestedCode>,
     pub test_runs: u32,
-    /// The language and code of the latest run that executed cases against
-    /// code the candidate wrote, as the browser submitted it to the runner.
-    /// Test is judged against this snapshot rather than a flag, so a run of an
-    /// early stub, or of another language's buffer, does not vouch for code
-    /// written after it.
+    /// The language and code of the latest run that executed cases against code
+    /// the candidate wrote, as the browser submitted it to the runner. Test is
+    /// judged against this snapshot rather than a flag, so a run of an early
+    /// stub, or of another language's buffer, does not vouch for code written
+    /// after it.
     pub tested_code: Option<TestedCode>,
     /// Whether every case passed in the run that owns `tested_code`. Later
     /// outages, empty runs or uncredited submissions may replace the displayed
@@ -812,8 +811,8 @@ pub struct RuntimeState {
     /// The language whose latest run said the platform could not run tests at
     /// all: the judge is missing or the execution service could not start a
     /// run. A trace of the written code in that language can complete Test
-    /// while it is unavailable; switching to a language whose runner works
-    /// does not inherit the exception.
+    /// while it is unavailable; switching to a language whose runner works does
+    /// not inherit the exception.
     pub runner_unavailable: Option<String>,
     pub hints_used: u32,
     pub volunteered_hints: u32,
@@ -823,15 +822,15 @@ pub struct RuntimeState {
     /// The note owed to the interviewer about the latest such turn, until it is
     /// sent, the turn is recorded, or it goes stale.
     pub pending_turn_note: Option<TurnNote>,
-    /// The line of the latest coding question the candidate's reply left
-    /// open, owed one private note allowing a narrower re-ask, until it is
-    /// sent or goes stale; and whether one was sent, which is once a session.
+    /// The line of the latest coding question the candidate's reply left open,
+    /// owed one private note allowing a narrower re-ask, until it is sent or
+    /// goes stale; and whether one was sent, which is once a session.
     pub pending_reask: Option<usize>,
     pub reasked: bool,
     /// The interviewer line whose early goodbye was answered: one a session.
     pub early_close_answered: Option<usize>,
-    /// The latest revision a `review_opportunity:` line named, so each is
-    /// named once.
+    /// The latest revision a `review_opportunity:` line named, so each is named
+    /// once.
     pub review_opportunity_logged: u64,
     /// Served one rung per request by `record_hint`, never held in the live
     /// prompt: a model holding all three leads with the third, undetected.
@@ -879,12 +878,11 @@ pub struct RuntimeState {
     /// this one gives it. A socket resumed from the cold one inherits the debt,
     /// since its memory starts from that cold session.
     pub needs_cold_brief: bool,
-    /// A replacement socket took over from a session that owed a reply while
-    /// a thinking hold kept the interviewer quiet. The reply cannot be asked
-    /// for then, since it would be discarded; ending the hold asks for it.
-    /// Hold the raw event, not its formatted request, so recovery cannot nest
-    /// briefings. Some(None) owes a reply without a known event; None owes no
-    /// reply.
+    /// A replacement socket took over from a session that owed a reply while a
+    /// thinking hold kept the interviewer quiet. The reply cannot be asked for
+    /// then, since it would be discarded; ending the hold asks for it. Hold the
+    /// raw event, not its formatted request, so recovery cannot nest briefings.
+    /// Some(None) owes a reply without a known event; None owes no reply.
     pub owed_reply_on_resume: Option<Option<String>>,
     /// Observations a reviewer recorded in the pauses, while the interview was
     /// still running. Held apart from `framework_evidence`, which is the
@@ -895,8 +893,8 @@ pub struct RuntimeState {
     /// shown. The window it gets is everything after this, so a pause that
     /// arrives with nothing new said costs no call at all.
     pub interim_transcript_lines: usize,
-    /// How many transcript lines the phase judge has been shown, and the
-    /// editor it last read; a call is due only when one of them moved. See
+    /// How many transcript lines the phase judge has been shown, and the editor
+    /// it last read; a call is due only when one of them moved. See
     /// `phase_judge_due`.
     pub judged_transcript_lines: usize,
     pub judged_last_turn: String,
@@ -914,14 +912,14 @@ pub struct RuntimeState {
     /// since the interviewer may have recorded Algorithm meanwhile.
     pub judged_algorithm_open: bool,
     /// Whether the phase judge found the candidate declining the behavioral
-    /// question. The steps of that probe stay unassessed rather than skipped
-    /// at the end, which in a session without the evidence tool the platform
+    /// question. The steps of that probe stay unassessed rather than skipped at
+    /// the end, which in a session without the evidence tool the platform
     /// writes on the interviewer's behalf.
     pub star_declined: bool,
-    /// The editor the last idle-window review was sent. A review whose code
-    /// has not changed since says so instead of sending up to four kilobytes
-    /// a note on record already read; like the transcript cursor, it moves
-    /// when the call goes out.
+    /// The editor the last idle-window review was sent. A review whose code has
+    /// not changed since says so instead of sending up to four kilobytes a note
+    /// on record already read; like the transcript cursor, it moves when the
+    /// call goes out.
     pub interim_code: String,
     /// The earlier steps an evidence reply has already named as open, so each
     /// is named once; see `unrecorded_earlier_phases`. A reminder written into
@@ -949,15 +947,15 @@ pub struct RuntimeState {
     /// about whether compression is on.
     pub context_compression: Option<crate::config::GeminiContextCompression>,
     /// Whether the next input could be the one the provider cuts the context
-    /// on, as the room last measured it. Under compression the continuity a
-    /// cut needs rides beside every input, and stays in the context billed
-    /// again each turn, so it is attached only while this holds. True until
-    /// something has been measured.
+    /// on, as the room last measured it. Under compression the continuity a cut
+    /// needs rides beside every input, and stays in the context billed again
+    /// each turn, so it is attached only while this holds. True until something
+    /// has been measured.
     pub context_cut_plausible: bool,
 }
 
-/// Defined as a macro so the prompts that describe the marker can `concat!`
-/// the same text.
+/// Defined as a macro so the prompts that describe the marker can `concat!` the
+/// same text.
 macro_rules! cancelled_interviewer_output {
     () => {
         "[Interviewer output cancelled; delivery uncertain; generated words omitted.]"
@@ -983,16 +981,16 @@ pub const MAX_INTERIM_LINES_PER_REVIEW: usize = 4;
 ///
 /// The whole list was passed at first, which meant every review re-sent every
 /// note taken so far: prefill growing quadratically across a session, to defend
-/// against a repeat that `record_interim_notes` already drops. The recent
-/// ones are the ones a new note is likely to duplicate, so this is where the
-/// defense is worth paying for.
+/// against a repeat that `record_interim_notes` already drops. The recent ones
+/// are the ones a new note is likely to duplicate, so this is where the defense
+/// is worth paying for.
 ///
 /// The notes have no phase to protect, so they cannot be evicted by the rule
 /// the evidence uses. They are still ordered in time, though, and a plain
 /// oldest-first cap spends the opening of the interview first -- the problem
 /// restatement and the clarifying questions, which is REACTO's R and E and the
-/// part a reviewer has the least other evidence for. So the opening is
-/// reserved and the eviction starts after it.
+/// part a reviewer has the least other evidence for. So the opening is reserved
+/// and the eviction starts after it.
 pub(crate) const INTERIM_CONTEXT_NOTES: usize = 12;
 /// Notes from the opening of the interview that the cap may not evict.
 pub(crate) const INTERIM_OPENING_KEPT: usize = 8;
@@ -1025,17 +1023,17 @@ pub(crate) fn unreviewed_from(state: &RuntimeState) -> usize {
 
 /// The head of the editor, within a byte budget, on a character boundary.
 ///
-/// The budget covers the code. The notice that follows a cut is added on top
-/// of it, so a truncated head is the budget plus that fixed string: a cap on
-/// what is quoted, not on the length of the return value. Reserving its width
-/// instead would buy an exact ceiling by dropping a line of code for a
-/// constant thirty-odd bytes, which is not the thing being bounded.
+/// The budget covers the code. The notice that follows a cut is added on top of
+/// it, so a truncated head is the budget plus that fixed string: a cap on what
+/// is quoted, not on the length of the return value. Reserving its width
+/// instead would buy an exact ceiling by dropping a line of code for a constant
+/// thirty-odd bytes, which is not the thing being bounded.
 ///
 /// The head and not the tail, unlike a transcript: code is read from the top,
-/// and the signature and the approach are what a reviewer needs. Nothing
-/// bounds `state.code` on the way in -- `apply_code_update` appends whatever
-/// the browser sent -- so a large paste would otherwise be re-sent whole to
-/// every idle-window review, each of which has twelve seconds to answer.
+/// and the signature and the approach are what a reviewer needs. Nothing bounds
+/// `state.code` on the way in -- `apply_code_update` appends whatever the
+/// browser sent -- so a large paste would otherwise be re-sent whole to every
+/// idle-window review, each of which has twelve seconds to answer.
 pub fn code_head(code: &str, budget: usize) -> String {
     if code.len() <= budget {
         return code.to_string();
@@ -1101,8 +1099,8 @@ pub enum EvidenceSource {
     CandidateSpeech,
     EditorSnapshot,
     /// A whiteboard interview's counterpart to an editor snapshot: the board
-    /// image the interviewer was shown. Spelled apart from the editor because
-    /// a reviewer reading the report has to be able to tell which surface an
+    /// image the interviewer was shown. Spelled apart from the editor because a
+    /// reviewer reading the report has to be able to tell which surface an
     /// observation was made on.
     BoardSnapshot,
     TestEvent,
@@ -1169,11 +1167,11 @@ fn evict_one_observation(evidence: &mut Vec<FrameworkEvidence>) {
 /// from the conversation and the editor and Test from the run or a spoken
 /// trace, so the tool only costs time; neither a prompt telling the model not
 /// to call it nor leaving steps out of its schema stopped the calls. Only a
-/// whiteboard needs it, where Coding and Test are drawn and the judge, which
-/// is not shown the board, cannot see them.
+/// whiteboard needs it, where Coding and Test are drawn and the judge, which is
+/// not shown the board, cannot see them.
 ///
-/// Fixed for the session, since a replaced or resumed socket is set up from
-/// the same boot.
+/// Fixed for the session, since a replaced or resumed socket is set up from the
+/// same boot.
 pub fn evidence_tool_declared(mode: InterviewMode) -> bool {
     mode.is_whiteboard()
 }
@@ -1181,8 +1179,8 @@ pub fn evidence_tool_declared(mode: InterviewMode) -> bool {
 /// Strokes a board must carry before the phases about written work are
 /// reachable, the board's answer to `MIN_WRITTEN_CHARS`.
 ///
-/// A floor against nothing at all, not a measure of quality: three strokes is
-/// a line and two marks, which is less than any real diagram and more than the
+/// A floor against nothing at all, not a measure of quality: three strokes is a
+/// line and two marks, which is less than any real diagram and more than the
 /// stray dot a candidate leaves while finding the pen.
 pub const MIN_BOARD_STROKES: u32 = 3;
 
@@ -1205,8 +1203,8 @@ pub(crate) fn saturating_ms(duration: std::time::Duration) -> u64 {
 /// How long ago the candidate's newest board arrived, in whole seconds, or
 /// `None` before the first one.
 ///
-/// Arrival rather than the last send, because what `read_board` reports with
-/// it is how long ago the candidate left the board that way, and the same call
+/// Arrival rather than the last send, because what `read_board` reports with it
+/// is how long ago the candidate left the board that way, and the same call
 /// puts that board in front of the interviewer again.
 pub fn board_age_seconds(state: &RuntimeState) -> Option<u64> {
     Some(elapsed_ms(state).saturating_sub(state.last_board_at_ms?) / 1000)
@@ -1215,9 +1213,9 @@ pub fn board_age_seconds(state: &RuntimeState) -> Option<u64> {
 /// Whether the candidate has produced the written work that Coding, Test and
 /// Optimizations are about: code in the editor, or a drawing on the board.
 ///
-/// One question with two surfaces under it. Asking `code_written` directly in
-/// a whiteboard interview answers about an editor nobody has, which is always
-/// no, and that refuses the second half of the interview outright.
+/// One question with two surfaces under it. Asking `code_written` directly in a
+/// whiteboard interview answers about an editor nobody has, which is always no,
+/// and that refuses the second half of the interview outright.
 pub fn written_work(state: &RuntimeState) -> bool {
     match state.interview_mode {
         InterviewMode::Coding => code_written(state),
@@ -1299,8 +1297,8 @@ pub struct MetadataConfig {
     pub code_execution_disabled: bool,
     pub example_drawing_enabled: bool,
     pub candidate_led_enabled: bool,
-    /// The language the candidate chose before joining, an id
-    /// `spoken_language` accepts, and never set at a whiteboard.
+    /// The language the candidate chose before joining, an id `spoken_language`
+    /// accepts, and never set at a whiteboard.
     pub language: Option<String>,
 }
 
@@ -1435,9 +1433,9 @@ pub(crate) fn unstamped_event(prompt: &str) -> &str {
     }
 }
 
-/// A stage direction, with the clock the model does not have. Told the
-/// duration once and warned at five minutes, it guessed the one number its
-/// instructions name: five minutes left with fifteen still on the timer.
+/// A stage direction, with the clock the model does not have. Told the duration
+/// once and warned at five minutes, it guessed the one number its instructions
+/// name: five minutes left with fifteen still on the timer.
 pub fn with_timer(state: &RuntimeState, prompt: String) -> String {
     // Stamped whatever the prompt already says: most carry the candidate's
     // code, so skipping one that reads as stamped would let a sentence typed
@@ -1555,8 +1553,8 @@ pub fn timing_decision(input: &TimingInput) -> TimingDecision {
 }
 
 /// `must_react` is a run the model has to hear about whatever the cooldown
-/// says, because nothing else would tell it: one that makes Test recordable,
-/// or the first to find the runner missing for the code on screen.
+/// says, because nothing else would tell it: one that makes Test recordable, or
+/// the first to find the runner missing for the code on screen.
 pub fn test_reaction_decision(
     ended: bool,
     since_last_test_reaction_seconds: f64,
