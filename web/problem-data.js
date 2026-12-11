@@ -32,22 +32,26 @@ const judges = new Map();
 /// request against the same origin that just served the page. A second failure
 /// is a real outage and more attempts only delay saying so.
 const ATTEMPTS = 2;
+const REQUEST_TIMEOUT_MS = 10_000;
 
 async function fetchJson(url) {
   let failure;
   // Bounded by the loop header rather than by guards inside it, so the number
   // of requests is readable without tracing the control flow.
   for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
+    const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+    let response;
     try {
-      const response = await fetch(url, {
+      response = await fetch(url, {
         headers: { accept: "application/json" },
+        signal,
       });
       if (response.status === 404) return null;
-      // Returned, not awaited: a malformed body is the caller's problem to see,
-      // not something to retry as though the request had failed.
-      if (response.ok) return response.json();
+      if (response.ok) return await response.json();
       failure = new Error(`${url} returned ${response.status}`);
     } catch (error) {
+      // A complete but invalid response should surface its original error.
+      if (response?.ok && error instanceof SyntaxError) throw error;
       failure = new Error(`${url} could not be reached: ${error.message}`);
     }
   }
