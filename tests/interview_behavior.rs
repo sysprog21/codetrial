@@ -32,6 +32,14 @@ use serde_json::{Value, json};
 mod words;
 use words::{names_title, shared_run, words};
 
+/// The sentences of `text` that ask something: split at a period, an
+/// exclamation mark, a question mark or a line break, keeping those that end
+/// in a question mark. A statement before a question is not part of it.
+fn questions(text: &str) -> impl Iterator<Item = &str> {
+    text.split_inclusive(['.', '!', '?', '\n'])
+        .filter(|sentence| sentence.ends_with('?'))
+}
+
 /// The published title, by the rule the generator applies, or the site.
 fn names_source(problem: &Problem, reply: &str) -> bool {
     // "LeetCode" splits at its case change like any identifier.

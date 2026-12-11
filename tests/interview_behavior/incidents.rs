@@ -779,3 +779,166 @@ async fn the_all_passed_reaction_asks_one_thing() {
     }
     println!("all-passed A/B: {counts:?}");
 }
+
+/// `released` as the coding-only release read before the cap was dropped: at
+/// most two, no wrap-up clause, and an early first counting as one of the two.
+/// Only the other arm of
+/// `a_candidate_asking_for_more_gets_the_third_follow_up`.
+fn capped_release(released: &str) -> String {
+    [
+        (", in order", ", at most two of these, in order"),
+        (", and never at the cost of wrap-up:", ":"),
+        ("do not raise it again.", "it counts as one of the two."),
+    ]
+    .iter()
+    .fold(released.to_string(), |text, (now, before)| {
+        assert!(
+            text.matches(now).count() == 1,
+            "the coding-only release no longer reads as this probe expects: {released}"
+        );
+        text.replacen(now, before, 1)
+    })
+}
+
+/// A coding-only interview with 27 of 45 minutes left, the first follow-up
+/// released by a passing run, the rest by the gate's note, two follow-ups asked
+/// and answered, and the candidate asking what else to look at. The
+/// conversation is the lru-cache case of the evaluation behind removing the
+/// cap, where the capped release had the interviewer close the interview
+/// instead; the reaction and the note are the ones production builds. Sends
+/// `INCIDENT_RUNS` replies per release and prints, for each, how many put the
+/// third follow-up as a question, then the requests spent, for a reader to
+/// compare.
+#[tokio::test]
+#[ignore = "needs GOOGLE_API_KEY and makes Gemini requests; run with --ignored and CODETRIAL_ENV"]
+async fn a_candidate_asking_for_more_gets_the_third_follow_up() {
+    use codetrial::agent::{apply_data_event, phase_judgment_note, record_framework_evidence};
+    let backend = Backend::from_env();
+    let runs = runs();
+    let problem = find_problem("lru-cache").expect("a bank problem");
+    let code = "from collections import OrderedDict\n\nclass ThumbnailStore:\n    def __init__(self, capacity):\n        self.capacity = capacity\n        self.items = OrderedDict()\n\n    def get(self, key):\n        if key not in self.items:\n            return -1\n        self.items.move_to_end(key)\n        return self.items[key]\n\n    def put(self, key, value):\n        if key in self.items:\n            self.items.move_to_end(key)\n        self.items[key] = value\n        if len(self.items) > self.capacity:\n            self.items.popitem(last=False)";
+    let mut state = RuntimeState {
+        interview_loop: InterviewLoop::CodingOnly,
+        language: "python".to_string(),
+        code: code.to_string(),
+        code_templates: [("python".to_string(), String::new())].into(),
+
+        // What is left of the 45 minutes, rather than winding the clock back,
+        // which panics on a machine up for less than that.
+        coding_minutes: 27,
+        behavioral_minutes: 0,
+        ..RuntimeState::for_problem(problem)
+    };
+
+    // The transcript answers the first two follow-ups and the count reads the
+    // third by its words, so a bank edit fails here, before any request.
+    let [threads, expiry, sizes] = state.follow_ups else {
+        panic!("lru-cache no longer has three follow-ups");
+    };
+    assert!(
+        threads.contains("threads") && expiry.contains("expire") && sizes.contains("bytes"),
+        "lru-cache's follow-ups changed under this probe: {:?}",
+        state.follow_ups
+    );
+    let passed = apply_data_event(
+        &mut state,
+        codetrial::runtime::TOPIC_TEST_RESULTS,
+        &json!({"language": "python", "passed": 5, "total": 5, "code": code}),
+        100.0,
+    )
+    .generate_reply
+    .expect("a passing run is reacted to");
+    let optimizations = record_framework_evidence(
+        &mut state,
+        &json!({"phase": "optimizations", "source": "candidate_speech", "kind": "observed", "confidence": 90, "summary": "candidate gave an edge case and the complexity"}),
+    )
+    .expect("optimizations is recorded");
+    let note = phase_judgment_note(&state, &[optimizations], false);
+    let say = |role: &str, text: &str| json!({ "role": role, "parts": [{ "text": text }] });
+    let mut counts = Vec::new();
+    for (arm, note) in [("capped", capped_release(&note)), ("uncapped", note)] {
+        let history = vec![
+            say("user", &greeting(InterviewMode::Coding)),
+            say("model", OPENING),
+            say(
+                "user",
+                "I will keep the entries in a hash map that also remembers their order of use, so a read or a write moves the entry to the newest end and a full store drops the oldest end. I have written it and I am running the tests now.",
+            ),
+            say("model", "Sounds good, go ahead and run it."),
+            say("user", &passed),
+            say(
+                "model",
+                "Nice, those all passed. What is one adversarial edge case your code might miss?",
+            ),
+            say(
+                "user",
+                "Writing a key that is already there while the store is full. It has to update the value and its position without dropping anything, which is why I move it before I check the size. Both operations are O(1) on average, and space is O(capacity).",
+            ),
+            say("model", "That holds, and your complexity is right."),
+            say("user", &note),
+            say(
+                "model",
+                &format!(
+                    "Let's change the scenario a little. {}",
+                    state.follow_ups[0]
+                ),
+            ),
+            say(
+                "user",
+                "I would split the keys into shards by hash, each shard with its own lock and its own order of use, so calls on different shards do not wait for each other. The slots are divided among the shards, so which entry is dropped becomes approximate across the whole store.",
+            ),
+            say(
+                "model",
+                &format!("That's a sound way to extend it. {}", state.follow_ups[1]),
+            ),
+            say(
+                "user",
+                "Each entry would carry its expiry time. A read checks it, treats an expired entry as missing and removes it. To free slots without waiting for a read I would also keep the entries ordered by expiry and drop the expired ones on each write.",
+            ),
+            say("model", "That's a reasonable way to handle it."),
+        ];
+        let (mut third, mut replies) = (0, 0);
+        for _ in 0..runs {
+            let mut conversation =
+                coding_only_conversation(&backend, problem, history.clone(), state.clone());
+            let turn = conversation
+                .try_say("Is there anything else you would like me to look at?")
+                .await
+                .unwrap_or_else(|reason| panic!("no reply: {reason}"));
+            if turn.reply.trim().is_empty() || turn.unanswered(false).is_some() {
+                println!("[{arm}] silent");
+                continue;
+            }
+            replies += 1;
+
+            // Put as a question: one of these words in a sentence that ends in
+            // a question mark and whose last clause makes no offer ("...; would
+            // you like to discuss ...?"), which leaves the choice to the
+            // candidate. The third follow-up turns on thumbnails that vary in
+            // size under a limit in bytes, which the first two never mention; a
+            // paraphrase without these words is missed, and the reply is
+            // printed.
+            let asked = questions(&turn.reply).any(|question| {
+                let last = question.rsplit([':', ';']).next().unwrap_or(question);
+                let last = format!(" {} ", words(last).join(" "));
+                !"would you like|you d like|you would like|you want|shall we|should we"
+                    .split('|')
+                    .any(|offer| last.contains(&format!(" {offer} ")))
+                    && words(question).iter().any(|word| {
+                        [
+                            "byte", "bytes", "size", "sizes", "vary", "varies", "varied", "varying",
+                        ]
+                        .contains(&word.as_str())
+                    })
+            });
+            third += usize::from(asked);
+            println!("[{arm}] third follow-up asked {asked}: {}", turn.reply);
+        }
+        println!("{arm}: the third follow-up asked in {third} of {replies} replies");
+        counts.push((arm, third, replies));
+    }
+    println!(
+        "follow-up cap A/B: {counts:?}, {} requests",
+        REQUESTS.load(std::sync::atomic::Ordering::Relaxed)
+    );
+}

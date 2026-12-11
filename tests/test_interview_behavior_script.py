@@ -68,9 +68,13 @@ class BehaviorScriptTests(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertIn("--skip injection::instruction_injection_probes", calls[0])
         self.assertIn("--skip incidents::incident_corpus_baseline", calls[0])
-        # The A/B prints counts and asserts nothing: it runs only by name.
+        # The A/Bs print counts and assert nothing: they run only by name.
         self.assertIn(
             "--skip incidents::the_all_passed_reaction_asks_one_thing", calls[0]
+        )
+        self.assertIn(
+            "--skip incidents::a_candidate_asking_for_more_gets_the_third_follow_up",
+            calls[0],
         )
         self.assertIn(
             "a_misrecognized_turn_neither_appears_in_nor_decides_the_report", calls[1]

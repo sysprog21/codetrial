@@ -1481,7 +1481,9 @@ narrows it to named cases, `INCIDENT_RUNS` sets the replies per turn, and
 `INCIDENT_ARM=no-reference` replays without the private rubric's optimal
 approach and pitfalls. `docs/interviewer-quality.md` says what the corpus
 holds. The all-passed A/B test, `incidents::the_all_passed_reaction_asks_one_thing`,
-prints counts for a reader to compare and runs only when named.
+and the follow-up cap A/B,
+`incidents::a_candidate_asking_for_more_gets_the_third_follow_up`, print counts
+for a reader to compare and run only when named.
 
 The end-to-end browser check additionally needs Playwright and Chromium:
 
