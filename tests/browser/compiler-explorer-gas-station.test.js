@@ -1,0 +1,109 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { assertSolves, rejectingLabels } from "./compiler-explorer-fixture.js";
+
+const sum = (values) => values.reduce((total, value) => total + value, 0);
+const short = (gas, cost) => sum(gas) < sum(cost);
+
+const greedy = (gas, cost) => {
+  if (short(gas, cost)) return -1;
+  let tank = 0;
+  let start = 0;
+  for (let i = 0; i < gas.length; i += 1) {
+    tank += gas[i] - cost[i];
+    if (tank < 0) {
+      tank = 0;
+      start = i + 1;
+    }
+  }
+  return start;
+};
+
+// The largest single-station gain, taking the first or last on a tie.
+const largestGain = (last) => (gas, cost) => {
+  if (short(gas, cost)) return -1;
+  let best = 0;
+  for (let i = 1; i < gas.length; i += 1) {
+    const gain = gas[i] - cost[i];
+    const top = gas[best] - cost[best];
+    if (gain > top || (last && gain === top)) best = i;
+  }
+  return best;
+};
+
+const mostGas = (gas, cost) =>
+  short(gas, cost) ? -1 : gas.indexOf(Math.max(...gas));
+
+const firstCovered = (gas, cost) =>
+  short(gas, cost) ? -1 : gas.findIndex((g, i) => g >= cost[i]);
+
+// The station right after the last one whose gas does not cover its cost.
+const afterLastLoss = (gas, cost) =>
+  short(gas, cost)
+    ? -1
+    : (gas.findLastIndex((g, i) => g < cost[i]) + 1) % gas.length;
+
+// The covered run with the largest total gain, first or last on a tie.
+const bestCoveredRun = (last) => (gas, cost) => {
+  if (short(gas, cost)) return -1;
+  let [best, bestGain] = [0, -1];
+  for (let i = 0; i < gas.length; i += 1) {
+    if (gas[i] < cost[i] || (i > 0 && gas[i - 1] >= cost[i - 1])) continue;
+    let gain = 0;
+    for (let j = i; j < gas.length && gas[j] >= cost[j]; j += 1) {
+      gain += gas[j] - cost[j];
+    }
+    if (gain > bestGain || (last && gain === bestGain))
+      [best, bestGain] = [i, gain];
+  }
+  return best;
+};
+
+// Only a route that uses up every unit of gas counts as feasible.
+const exactFuel = (gas, cost) =>
+  sum(gas) === sum(cost) ? greedy(gas, cost) : -1;
+
+// The first start whose first few legs keep the tank non-negative.
+const lookahead = (legs) => (gas, cost) => {
+  if (short(gas, cost)) return -1;
+  return gas.findIndex((_, start) => {
+    let tank = 0;
+    for (let k = 0; k < Math.min(legs, gas.length); k += 1) {
+      const i = (start + k) % gas.length;
+      tank += gas[i] - cost[i];
+      if (tank < 0) return false;
+    }
+    return true;
+  });
+};
+
+test("gas-station cases reject starts that are not always viable", () => {
+  const problem = "gas-station";
+  const deficit = "start after deficit";
+  const wraparound = "wraparound start";
+  const equalDrains = "one viable start among equal drains";
+  const surplus = "surplus left after the only viable start";
+  assertSolves(
+    problem,
+    greedy,
+    (name) => `the one-pass greedy start must solve "${name}"`,
+  );
+  for (const [name, start, labels] of [
+    ["the first largest gain", largestGain(false), [equalDrains, surplus]],
+    ["the last largest gain", largestGain(true), [deficit, equalDrains]],
+    ["the most gas", mostGas, [deficit, wraparound, equalDrains, surplus]],
+    ["the first covered station", firstCovered, [wraparound, surplus]],
+    ["the start after the last loss", afterLastLoss, [surplus]],
+    ["the first best covered run", bestCoveredRun(false), [surplus]],
+    ["the last best covered run", bestCoveredRun(true), [surplus]],
+    ["an exact-fuel route", exactFuel, [surplus]],
+    ["a two-leg lookahead", lookahead(2), [surplus]],
+    ["a three-leg lookahead", lookahead(3), [surplus]],
+  ]) {
+    assert.deepEqual(
+      rejectingLabels(problem, start),
+      labels,
+      `${name} is not always a viable start`,
+    );
+  }
+});

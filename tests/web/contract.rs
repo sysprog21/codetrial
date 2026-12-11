@@ -641,6 +641,8 @@ fn static_problem_bank_and_judges_cover_each_problem() {
         ("insert-delete-getrandom-o1", "removed value"),
         ("product-of-array-except-self", "two zeros"),
         ("gas-station", "wraparound"),
+        ("gas-station", "one viable start among equal drains"),
+        ("gas-station", "surplus left after the only viable start"),
         ("candy", "plateau between"),
         ("trapping-rain-water", "right boundary"),
         ("roman-to-integer", "compound subtractive"),
