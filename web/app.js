@@ -3469,7 +3469,11 @@ const updateNotice = mountUpdateNotice({
   writeStored,
   onShow(notice) {
     const focused = document.activeElement;
-    if (!nodes.attemptHistory.contains(focused)) return;
+    if (
+      focused !== nodes.attemptHistoryTitle &&
+      !nodes.attemptHistory.contains(focused)
+    )
+      return;
     const { x, y, width, height } = focused.getBoundingClientRect();
     const center = document.elementFromPoint(x + width / 2, y + height / 2);
     if (notice.contains(center)) focused.scrollIntoView({ block: "center" });

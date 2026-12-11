@@ -15243,53 +15243,60 @@ for (const [fragment, count] of [
   );
 }
 
-for (const height of [390, 520]) {
-  for (const colorScheme of ["light", "dark"]) {
-    lobbyTest(
-      `Late update notice keeps the focused report visible at 320x${height} in ${colorScheme}`,
-      async (page) => {
-        await seedSavedAttempts(page, 1);
-        const update = Promise.withResolvers();
-        await page.route("**/api/update", async (route) => {
-          await update.promise;
-          await route.fulfill({
-            json: {
-              enabled: true,
-              available: true,
-              current: "abc1234",
-              latest: "def5678",
-              url: "https://github.com/sysprog21/codetrial/releases/tag/test",
-            },
-          });
+for (const [height, colorScheme, fragment = "attempt=saved-0"] of [
+  [390, "light"],
+  [390, "dark"],
+  [520, "light"],
+  [520, "dark"],
+  [390, "light", "attempt=missing"],
+]) {
+  lobbyTest(
+    `Late update notice keeps the history focus visible for #${fragment} at 320x${height} in ${colorScheme}`,
+    async (page) => {
+      await seedSavedAttempts(page, 1);
+      const update = Promise.withResolvers();
+      await page.route("**/api/update", async (route) => {
+        await update.promise;
+        await route.fulfill({
+          json: {
+            enabled: true,
+            available: true,
+            current: "abc1234",
+            latest: "def5678",
+            url: "https://github.com/sysprog21/codetrial/releases/tag/test",
+          },
         });
-        try {
-          await page.goto(`${base}/#attempt=saved-0`);
-          const open = page.getByRole("button", { name: "Open report" });
-          await open.waitFor();
-          const focusedAndVisible = () =>
-            open.evaluate((button) => {
-              const { x, y, width, height } = button.getBoundingClientRect();
-              return (
-                document.activeElement === button &&
-                button.contains(
-                  document.elementFromPoint(x + width / 2, y + height / 2),
-                )
-              );
-            });
-          assert.ok(await focusedAndVisible());
-          update.resolve();
-          await page
-            .locator("#update-notice-text")
-            .getByText(/def5678/)
-            .waitFor();
-          assert.ok(await focusedAndVisible());
-        } finally {
-          update.resolve();
-        }
-      },
-      { viewport: { width: 320, height }, colorScheme },
-    );
-  }
+      });
+      try {
+        await page.goto(`${base}/#${fragment}`);
+        const focused =
+          fragment === "attempt=missing"
+            ? page.locator("#attempt-history-title")
+            : page.getByRole("button", { name: "Open report", exact: true });
+        await focused.waitFor();
+        const focusedAndVisible = () =>
+          focused.evaluate((button) => {
+            const { x, y, width, height } = button.getBoundingClientRect();
+            return (
+              document.activeElement === button &&
+              button.contains(
+                document.elementFromPoint(x + width / 2, y + height / 2),
+              )
+            );
+          });
+        assert.ok(await focusedAndVisible());
+        update.resolve();
+        await page
+          .locator("#update-notice-text")
+          .getByText(/def5678/)
+          .waitFor();
+        assert.ok(await focusedAndVisible());
+      } finally {
+        update.resolve();
+      }
+    },
+    { viewport: { width: 320, height }, colorScheme },
+  );
 }
 
 for (const state of ["history", "empty", "failed"]) {

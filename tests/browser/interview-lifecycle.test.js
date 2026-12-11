@@ -687,6 +687,9 @@ test("the Leave button releases the warning before tearing down the session", as
     "navigate:/",
   ]);
   assert.equal(target.removed, 1);
+
+  await leaveRoom();
+  assert.equal(calls.filter((call) => call === "navigate:/").length, 2);
 });
 
 test("Practice this enables after saving and handles report clicks", () => {

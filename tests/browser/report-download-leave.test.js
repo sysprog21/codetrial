@@ -170,7 +170,24 @@ for (const [
         await waitForSave();
       }
       assert.equal(await done.isEnabled(), true);
-      await done.click();
+      if (localOnly) {
+        const finishSession = Promise.withResolvers();
+        await page.route("**/api/session", async (route) => {
+          await finishSession.promise;
+          await route.fallback();
+        });
+        try {
+          const requested = page.waitForRequest("**/api/session", {
+            timeout: 5000,
+          });
+          await Promise.all([requested, done.click()]);
+          assert.ok(await downloadButton.isDisabled());
+        } finally {
+          finishSession.resolve();
+        }
+      } else {
+        await done.click();
+      }
       const lobby = new URL(lobbyPath, base);
       lobby.hash = localOnly
         ? "attempt-history-title"

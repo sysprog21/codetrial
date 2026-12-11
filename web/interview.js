@@ -5148,12 +5148,18 @@ async function reportLobbyDestination() {
   if (!state.reportPersisted) return path;
   const { account, local } = state.reportSaveResult;
   if (account !== "saved" || local !== "saved") {
-    const session = await sessionState();
-    if (
-      (session === "in" && account !== "saved") ||
-      (session === "out" && local !== "saved")
-    )
-      return `${path}#attempt-history-title`;
+    const download = nodes.report.querySelector("#download-report");
+    download.disabled = true;
+    try {
+      const session = await sessionState();
+      if (
+        (session === "in" && account !== "saved") ||
+        (session === "out" && local !== "saved")
+      )
+        return `${path}#attempt-history-title`;
+    } finally {
+      download.disabled = false;
+    }
   }
   return `${path}#attempt=${encodeURIComponent(state.reportId)}`;
 }
@@ -5188,13 +5194,17 @@ async function leaveRoom(practiceButton = null, destination = null) {
     return;
   }
   state.leavingRoom = true;
-  beforeUnloadGuard.dispose();
-  stopEndingClock();
-  void state.room?.disconnect?.();
-  stopAvatar();
-  stopLocalMedia();
-  await localRecording.stop();
-  window.location.href = destination ? await destination() : "/";
+  try {
+    beforeUnloadGuard.dispose();
+    stopEndingClock();
+    void state.room?.disconnect?.();
+    stopAvatar();
+    stopLocalMedia();
+    await localRecording.stop();
+    window.location.href = destination ? await destination() : "/";
+  } finally {
+    state.leavingRoom = false;
+  }
 }
 
 async function showReport() {
@@ -5514,7 +5524,7 @@ async function saveHistory(report = state.report) {
 async function downloadReport() {
   const button = nodes.report.querySelector?.("#download-report");
   const done = nodes.report.querySelector?.("#done");
-  if (state.downloadingReport || button?.disabled) return;
+  if (state.leavingRoom || state.downloadingReport || button?.disabled) return;
   state.downloadingReport = true;
   syncPracticeFocusButtons();
   if (button) button.disabled = true;
