@@ -1082,6 +1082,9 @@ fn prompt_samples() -> Value {
         "Compiler Explorer returned HTTP 503.",
         None
     ));
+    for (name, prompt) in follow_ups::golden_samples() {
+        prompts[name] = json!(prompt);
+    }
     prompts
 }
 

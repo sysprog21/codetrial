@@ -16,8 +16,21 @@ fn pass_the_gate(state: &mut RuntimeState) {
     record_observed(state, "optimizations");
 }
 
-/// A report brief for `state`'s problem with `released`, the rest left empty.
-fn report_with(released: FollowUpRelease) -> String {
+/// Two-sum in `interview_loop` past the gate, after one run passing `passed`
+/// of three tests: a full pass released the first follow-up early.
+fn gated(interview_loop: InterviewLoop, passed: i64) -> RuntimeState {
+    let mut state = RuntimeState {
+        interview_loop,
+        ..two_sum()
+    };
+    run_tests(&mut state, passed, 3);
+    pass_the_gate(&mut state);
+    state
+}
+
+/// A report brief for two-sum with `released` and the behavioral round at
+/// `round`, the rest left empty.
+fn report_with(released: FollowUpRelease, round: BehavioralRound) -> String {
     report_prompt(ReportPromptInput {
         problem: get_problem(Some("two-sum")),
         interview_mode: InterviewMode::Coding,
@@ -34,10 +47,35 @@ fn report_with(released: FollowUpRelease) -> String {
         test_summary: "",
         practice_level: None,
         evidence: "",
-        behavioral_round: BehavioralRound::Opened,
+        behavioral_round: round,
         follow_up_release: released,
-        communication_evidence: CommunicationEvidence::Sufficient,
+        communication_evidence: CommunicationEvidence::NoSpeech,
     })
+}
+
+/// The prompt golden's samples of the gate's release after an early pass, in
+/// each plan, and of the coding-only brief that repeats its limit: the states
+/// `prompt_samples` builds itself list no follow-ups.
+pub(super) fn golden_samples() -> [(&'static str, String); 3] {
+    let two_round = gated(InterviewLoop::CodingBehavioral, 3);
+    let coding_only = gated(InterviewLoop::CodingOnly, 3);
+    [
+        (
+            "releasedFollowUps",
+            released_follow_ups(&two_round).unwrap(),
+        ),
+        (
+            "releasedFollowUpsCodingOnly",
+            released_follow_ups(&coding_only).unwrap(),
+        ),
+        (
+            "reportCodingOnly",
+            report_with(
+                follow_up_release(&coding_only),
+                BehavioralRound::of(&coding_only),
+            ),
+        ),
+    ]
 }
 
 #[test]
@@ -127,10 +165,43 @@ fn the_gate_releases_the_rest_and_says_the_first_went_earlier() {
     );
 }
 
+/// The gate's release in each plan: a coding-only interview may raise every
+/// follow-up short of the wrap-up, one with a behavioral round at most two. The
+/// last line, on the first going out early, is there only when it did.
+/// `golden_samples` freezes both texts word for word.
+#[test]
+fn each_plan_hands_over_the_follow_ups_under_its_own_limit() {
+    let [coding_only, two_round] = [InterviewLoop::CodingOnly, InterviewLoop::CodingBehavioral]
+        .map(|interview_loop| {
+            let after_early = released_follow_ups(&gated(interview_loop, 3)).unwrap();
+            let (listed, _) = after_early.rsplit_once('\n').unwrap();
+            assert_eq!(
+                released_follow_ups(&gated(interview_loop, 1)).as_deref(),
+                Some(listed),
+                "{interview_loop:?} with nothing released early"
+            );
+            after_early
+        });
+    assert!(!coding_only.contains("at most two"), "{coding_only}");
+    assert!(
+        coding_only.contains(", and never at the cost of wrap-up:"),
+        "{coding_only}"
+    );
+    assert!(
+        coding_only.ends_with("do not raise it again."),
+        "{coding_only}"
+    );
+    assert!(two_round.contains("at most two of these"), "{two_round}");
+    assert!(
+        two_round.ends_with("it counts as one of the two."),
+        "{two_round}"
+    );
+}
+
 #[test]
 fn the_report_judges_only_the_follow_ups_the_interviewer_held() {
     let follow_ups = get_problem(Some("two-sum")).variant().follow_ups;
-    let early = report_with(FollowUpRelease::First);
+    let early = report_with(FollowUpRelease::First, BehavioralRound::Opened);
     assert!(
         early.contains(follow_ups[0]) && !early.contains(follow_ups[1]),
         "{early}"
@@ -139,14 +210,50 @@ fn the_report_judges_only_the_follow_ups_the_interviewer_held() {
         early.contains("released only the first follow-up"),
         "{early}"
     );
-    let all = report_with(FollowUpRelease::All);
+    let all = report_with(FollowUpRelease::All, BehavioralRound::Opened);
     assert!(
         follow_ups.iter().all(|follow_up| all.contains(follow_up)),
         "{all}"
     );
-    let none = report_with(FollowUpRelease::Withheld);
+    let none = report_with(FollowUpRelease::Withheld, BehavioralRound::Opened);
     assert!(none.contains("None were released"), "{none}");
     assert!(FollowUpRelease::First.released(&[]).is_empty());
+}
+
+/// The brief repeats the limit the interviewer was given: no cap in a
+/// coding-only interview, at most two where a behavioral round follows, even
+/// one that never opened. The release keys on the plan and the brief on the
+/// behavioral round, so both are read off one state per plan. The early
+/// release alone reads the same in a coding-only interview.
+#[test]
+fn the_report_brief_repeats_the_limit_of_its_plan() {
+    for interview_loop in [InterviewLoop::CodingOnly, InterviewLoop::CodingBehavioral] {
+        let state = gated(interview_loop, 3);
+        let release = released_follow_ups(&state).unwrap();
+        let brief = report_with(follow_up_release(&state), BehavioralRound::of(&state));
+        assert_eq!(
+            release.contains("at most two"),
+            brief.contains("at most two"),
+            "{interview_loop:?}"
+        );
+    }
+    let state = gated(InterviewLoop::CodingOnly, 3);
+    let coding_only = report_with(follow_up_release(&state), BehavioralRound::of(&state));
+    assert!(
+        coding_only.contains("to raise in order and one at a time"),
+        "{coding_only}"
+    );
+    assert!(!coding_only.contains("at most two"), "{coding_only}");
+    let two_round = report_with(FollowUpRelease::All, BehavioralRound::NeverOpened);
+    assert!(
+        two_round.contains("to raise at most two of them in order"),
+        "{two_round}"
+    );
+    let early = report_with(FollowUpRelease::First, BehavioralRound::NotConfigured);
+    assert!(
+        early.contains("released only the first follow-up"),
+        "{early}"
+    );
 }
 
 /// A whiteboard has no runner: editor packets sent there release nothing.

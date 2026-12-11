@@ -32,9 +32,11 @@ question word ("try 6, and tell me which coin goes first?") is one ask.
 Order the follow-ups by when they fit. The first is handed to the interviewer
 with the reaction to a passing run of the exact code on screen, before the
 coding round completes, as a change to the scenario rather than a second task;
-the rest wait until the coding round completes, and at most two are raised in
-all. Where nothing can run (a whiteboard, or execution turned off), every
-follow-up waits.
+the rest wait until the coding round completes. A coding-only interview may
+raise every one, in order and one at a time, never at the cost of wrap-up; an
+interview with a behavioral round raises at most two in all, an early first
+counting as one. Where nothing can run (a whiteboard, or execution turned off),
+every follow-up waits.
 
 A variant may also carry three private fields for the interviewer, which the
 generator validates and never ships to the browser:
