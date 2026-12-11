@@ -22,11 +22,21 @@ function rollingDistance(source, target, useInitialRow) {
 
 test("empty target requires deleting all source characters", () => {
   const problem = "edit-distance";
+  const emptyTarget = "empty target";
   assertRejects(
     problem,
-    "empty target",
+    emptyTarget,
     (source, target) => rollingDistance(source, target, false),
     "The judge must reject returning zero when no row was computed",
+  );
+  assertRejects(
+    problem,
+    emptyTarget,
+    (source, target) =>
+      target.length === 0
+        ? new Set(source).size
+        : rollingDistance(source, target, true),
+    "The judge must reject counting distinct source characters",
   );
   assertSolves(
     problem,

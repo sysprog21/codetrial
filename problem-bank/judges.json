@@ -15639,7 +15639,7 @@
       {
         "label": "empty target",
         "input": [
-          "abc",
+          "aaa",
           ""
         ],
         "expected": 3
