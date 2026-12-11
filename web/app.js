@@ -1,4 +1,5 @@
 import { mountAttemptPagination } from "./attempt-pagination.js";
+import { mountProgressDates } from "./progress-dates.js";
 import { mountProblemGrid, setProblemPickerOpener } from "./problem-grid.js";
 import { resetAssignments } from "./selection.js";
 import {
@@ -1103,6 +1104,16 @@ const selectedProgressPhases = new Map();
 /// answers, and never assumed false, because a browser that cannot ask is not a
 /// browser that knows there is nothing on the server.
 let accountHistory = null;
+
+const readProgressDates = mountProgressDates({
+  from: document.querySelector("#progress-from"),
+  to: document.querySelector("#progress-to"),
+  status: document.querySelector("#progress-date-error"),
+  onChange() {
+    attemptPagination.reset();
+    renderProgress();
+  },
+});
 
 for (const filter of [
   nodes.progressProblem,
@@ -3311,6 +3322,7 @@ function renderProgress() {
     language: nodes.progressLanguage.value,
     durationMin: nodes.progressDuration.value,
     interviewMode: nodes.progressMode.value,
+    ...readProgressDates(),
   };
   const model = progressModelFrom(progressNormalized, filters);
   nodes.progressTrends.replaceChildren();

@@ -629,8 +629,14 @@ p {
   font-size: var(--text-md);
 }
 
-.progress-filters select {
+.progress-filters select,
+.progress-filters input {
   width: 100%;
+}
+
+#progress-date-error {
+  grid-column: 1 / -1;
+  margin: 0;
 }
 
 .history table {
@@ -3984,6 +3990,7 @@ html:has(body.practice-page) {
 .lobby #session-preset-name,
 .lobby .practice-filters select,
 .lobby .progress-filters select,
+.lobby .progress-filters input,
 .lobby .interview-context input:not([type="checkbox"]),
 .lobby .interview-context select,
 .lobby .interview-context textarea,
@@ -4688,6 +4695,7 @@ html:has(body.practice-page) {
   .lobby .duration-button,
   .lobby #random-problem,
   .lobby #attempt-page-size,
+  .lobby .progress-filters input,
   .lobby .attempt-page-navigation > button,
   .lobby #practice-list-pick {
     min-height: 2.75rem;

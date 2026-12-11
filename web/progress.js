@@ -214,7 +214,9 @@ export function progressModelFrom(normalized, filters = {}) {
       matches(entry, "interviewMode") &&
       matches(entry, "difficulty") &&
       matches(entry, "language") &&
-      matches(entry, "durationMin"),
+      matches(entry, "durationMin") &&
+      (filters.from == null || entry.at >= filters.from) &&
+      (filters.to == null || entry.at < filters.to),
   );
   const series = Object.fromEntries(progressPhases.map((phase) => [phase, []]));
   const weaknessByPhase = new Map();
