@@ -15635,6 +15635,14 @@
           "split"
         ],
         "expected": 3
+      },
+      {
+        "label": "empty target",
+        "input": [
+          "abc",
+          ""
+        ],
+        "expected": 3
       }
     ],
     "paramNames": [
