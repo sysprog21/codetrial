@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import ast
+import contextlib
 import functools
+import io
 import json
 import re
+import tokenize
 
 from .bank import (
     GUIDE_SOURCE,
@@ -897,15 +901,19 @@ def class_members(code: str, class_name: str) -> str | None:
 
 
 def check_method_return_types(problem_id: str, shipped: dict, graded: dict) -> None:
-    """Each class operation's kind is the one its C++ starter declares.
+    """Each class operation's kind is the one its starters declare.
 
     `posed` infers the kind from the expected values alone, and every harness
     drops what a void call returns. A value-returning operation whose cases all
     expect null would ship as void and accept any return value in every
-    language, so each kind is held to the return type the C++ starter states.
+    language, so each kind is held to the return type the C++ starter states,
+    and to the python annotation where the python starter gives one.
     """
     if graded["kind"] != "class":
         return
+    # The python starter is held to the cases whether or not a cpp one ships,
+    # so a python starter that drifts from its cpp sibling fails generation.
+    check_python_return_types(problem_id, shipped, graded)
     code = shipped["starterCode"].get("cpp")
     if code is None:
         return  # A packaged class task may ship only a python starter.
@@ -963,6 +971,83 @@ def check_method_return_types(problem_id: str, shipped: dict, graded: dict) -> N
             raise RuntimeError(
                 f"{problem_id}: the cases make {operation} {kind}, "
                 f"but the cpp starter returns {returned}"
+            )
+
+
+def python_methods(
+    code: str, class_name: str
+) -> dict[str, ast.FunctionDef | ast.AsyncFunctionDef] | None:
+    """The method nodes of class `class_name`, by name."""
+    code = code.replace("\r\n", "\n").replace("\r", "\n")
+    lines = code.split("\n")
+    raw = tokenize.generate_tokens(io.StringIO(code).readline)
+    tokens = [t for t in raw if t.type not in (tokenize.NL, tokenize.COMMENT)]
+    skip = (tokenize.INDENT, tokenize.DEDENT, tokenize.ENDMARKER)
+    heads, head, depth = [], None, 0
+    for t in tokens:
+        if head is None and t.type not in skip and t.string != "async":
+            head = t.string
+        heads.append(head)
+        if t.type == tokenize.OP:
+            depth += (t.string in "([{") - (t.string in ")]}")
+            if t.string == ":" and not depth:
+                head = ":"  # The rest of the line is the header's one-line body.
+        if t.type == tokenize.NEWLINE:
+            head = None
+    for i, (colon, end, after) in enumerate(zip(tokens, tokens[1:], tokens[2:])):
+        is_block = colon.string == ":" and end.type == tokenize.NEWLINE
+        if is_block and after.type != tokenize.INDENT and heads[i] in ("def", "class"):
+            row, col = colon.end
+            lines[row - 1] = f"{lines[row - 1][:col]} ...{lines[row - 1][col:]}"
+    body = ast.parse("\n".join(lines)).body
+    classes = [n for n in body if isinstance(n, ast.ClassDef) and n.name == class_name]
+    if not classes:
+        return None
+    kinds = (ast.FunctionDef, ast.AsyncFunctionDef)
+    return {node.name: node for node in classes[-1].body if isinstance(node, kinds)}
+
+
+def unquote(note: ast.expr | None) -> ast.expr | None:
+    """A quoted annotation read as the expression it quotes, when it is one."""
+    if isinstance(note, ast.Constant) and isinstance(note.value, str):
+        with contextlib.suppress(SyntaxError):
+            return ast.parse(note.value.strip(), mode="eval").body
+    return note
+
+
+def check_python_return_types(problem_id: str, shipped: dict, graded: dict) -> None:
+    """Hold each kind to the python annotation: `-> None` is void, else value."""
+    code = shipped["starterCode"].get("python")
+    if code is None:
+        return
+    try:
+        methods = python_methods(code, graded["className"])
+    except (tokenize.TokenError, SyntaxError) as error:
+        raise RuntimeError(
+            f"{problem_id}: the python starter does not parse: {error}"
+        ) from error
+    if methods is None:
+        raise RuntimeError(
+            f"{problem_id}: the python starter does not define {graded['className']}"
+        )
+    for operation, kind in graded["methodReturnTypes"].items():
+        if operation not in methods:
+            raise RuntimeError(
+                f"{problem_id}: the python starter does not declare {operation}"
+            )
+        node = methods[operation]
+        if isinstance(node, ast.AsyncFunctionDef):
+            raise RuntimeError(
+                f"{problem_id}: the python starter declares {operation} async"
+            )
+        note = unquote(node.returns)
+        if note is None:
+            continue
+        void = isinstance(note, ast.Constant) and note.value is None
+        if kind != ("void" if void else "value"):
+            raise RuntimeError(
+                f"{problem_id}: the cases make {operation} {kind}, "
+                f"but the python starter returns {ast.unparse(note)}"
             )
 
 
