@@ -9,6 +9,7 @@ import { checkAnswer } from "../../web/lib.js";
 import {
   read,
   jsWorkerSource,
+  runJsWorker,
   runnerSpec,
   runCompiled,
   compiledSkip,
@@ -115,24 +116,14 @@ function candidate(language, mode) {
 }
 
 async function execute(language, spec, code) {
-  if (language === "javascript") {
-    let response;
-    const self = {
-      postMessage: (message) => {
-        response = message;
-      },
-    };
-    runInNewContext(code + worker, { self, performance });
-    self.onmessage({ data: { spec: runnerSpec(spec), name: spec.entry } });
-    return JSON.parse(JSON.stringify(response)).results;
-  }
+  if (language === "javascript") return runJsWorker(code, spec);
   return language === "python"
     ? runPythonDriver(code, spec).results
     : runCompiled(language, spec, code);
 }
 
 describe("ancestor node identity", { concurrency: 3 }, () => {
-  for (const language of ["cpp", "java", "javascript", "python"]) {
+  for (const language of ["c", "cpp", "java", "javascript", "python"]) {
     test(
       `${language} reports missing tree node values exactly and continues cases`,
       { skip: skip(language) },
@@ -147,7 +138,12 @@ describe("ancestor node identity", { concurrency: 3 }, () => {
         const results = await execute(
           language,
           { ...judge, cases: inputs.map((input) => ({ input })) },
-          candidate(language, "original"),
+          language === "c"
+            ? `struct TreeNode* nearestSharedApprover(struct TreeNode* root, struct TreeNode* p, struct TreeNode* q) {
+                static int called;
+                return ++called == 1 && p && q ? root : NULL;
+              }`
+            : candidate(language, "original"),
         );
         assert.equal(results.length, inputs.length);
         [...missing, 7, 7].forEach((value, index) => {

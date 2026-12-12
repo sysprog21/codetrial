@@ -79,6 +79,14 @@ export function jsWorkerSource() {
   });
 }
 
+export function runJsWorker(code, spec) {
+  let response;
+  const self = { postMessage: (message) => (response = message) };
+  runInNewContext(code + "\n" + jsWorkerSource(), { self, performance });
+  self.onmessage({ data: { spec: runnerSpec(spec), name: spec.entry } });
+  return JSON.parse(JSON.stringify(response)).results;
+}
+
 const toolProbes = new Map();
 function probeTool(command, versionArg) {
   const key = JSON.stringify([command, versionArg]);
