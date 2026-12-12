@@ -6,6 +6,13 @@ import { projectPair, textItem as at } from "./resume-fixture.js";
 for (const date of [
   "2026",
   "Spring 2026",
+  "Summer 2026",
+  "Fall 2026",
+  "Autumn 2026",
+  "Winter 2026",
+  "Fr\u00fchling 2026",
+  "Sommer 2026",
+  "Herbst 2026",
   "Present",
   "Jan 2026 - Mar 2026",
   "Mar. 2026",
@@ -17,25 +24,28 @@ for (const date of [
     ["adjacent", 225],
     ["right-aligned", 430],
   ]) {
-    test(`projects stay separate with ${layout} ${date}`, () => {
-      const { entries } = decomposeResume(projectPair(date, x)).sections[0];
-      const range = date === "Jan 2026 - Mar 2026";
-      assert.deepEqual(
-        entries.map(({ title, date: parsedDate, items }) => [
-          title,
-          parsedDate,
-          items.map(({ text }) => text),
-        ]),
-        [
-          ["Alpha Service", "Oct 2025 - Nov 2025", ["Built a feature."]],
+    for (const splitTitle of [false, true]) {
+      test(`projects stay separate with ${layout} ${date}, split title ${splitTitle}`, () => {
+        const { entries } = decomposeResume(projectPair(date, x, splitTitle))
+          .sections[0];
+        const range = date === "Jan 2026 - Mar 2026";
+        assert.deepEqual(
+          entries.map(({ title, date: parsedDate, items }) => [
+            title,
+            parsedDate,
+            items.map(({ text }) => text),
+          ]),
           [
-            range ? "Beta Service" : `Beta Service ${date}`,
-            range ? date : "",
-            ["Reduced latency to 15 ms."],
+            ["Alpha Service", "Oct 2025 - Nov 2025", ["Built a feature."]],
+            [
+              range ? "Beta Service" : `Beta Service ${date}`,
+              range ? date : "",
+              ["Reduced latency to 15 ms."],
+            ],
           ],
-        ],
-      );
-    });
+        );
+      });
+    }
   }
 }
 
@@ -169,6 +179,10 @@ for (const parts of [
   ["Reduced latency by", "40%.", "Source"],
   ["Reduced latency by", "40%. Source"],
   ["Implementation language", "Rust"],
+  ["Implementation language", "Shipped 2026"],
+  ["Runtime", "Version 2026"],
+  ["Status", "Released 2026"],
+  ["Reduced latency by", "40%.", "2026"],
 ]) {
   test(`a split PDF detail ${parts.join(" | ")} stays in its project`, () => {
     const document = decomposeResume([

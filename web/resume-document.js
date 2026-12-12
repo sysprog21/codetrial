@@ -73,9 +73,11 @@ const monthOnly = `(?:${monthSpellings.join("|")})[.]?`;
 const month = `(?:${monthOnly} |\\d{1,2}[/.])?`;
 const year = "(?:19|20)\\d{2}";
 const dateValue = `(?:${year}-\\d{1,2}|${month}${year})`;
+const season =
+  "spring|summer|fall|autumn|winter|fr\u00fchling|fruehling|sommer|herbst";
 // Header labels can identify an entry without supplying a calendar range.
 const dateLabel = new RegExp(
-  `^(?:(?:\\p{L}+\\s+)?${year}|${ongoing}|${dateValue})$`,
+  `^(?:(?:(?:${season})\\s+)?${year}|${ongoing}|${dateValue})$`,
   "iu",
 );
 // "Jun - Aug 2024" names its year once, and a range may sit in parentheses.
@@ -448,6 +450,32 @@ export function decomposeResume(source) {
         previous = lines[end - 1];
         continue;
       }
+      const parts = lines.slice(index, end).map(({ text: part }) => part);
+      const title = parts.join(" ");
+      const rowRange = resumeDate(title);
+      const labelAt = parts.findIndex(
+        (_, offset) =>
+          offset > 0 && dateLabel.test(parts.slice(offset).join(" ")),
+      );
+      // A PDF may separate a detail sentence from its punctuation and a
+      // reference label. Joining that row must not turn it into a header.
+      if (
+        section.kind === "projects" &&
+        end > index + 1 &&
+        (rowRange || labelAt > 0) &&
+        !/[.!?](?:\s|$)/u.test(
+          rowRange
+            ? title.slice(0, -rowRange.length)
+            : parts.slice(0, labelAt).join(" "),
+        ) &&
+        !continues &&
+        isBulletLine(lines[end])
+      ) {
+        newEntry(entryFields(title, rowRange));
+        headerThrough = end - 1;
+        previous = lines[end - 1];
+        continue;
+      }
       // The organization may come first, above "Title | Jan 2024 - Present".
       const fields = nextRange ? entryFields(nextText, nextRange) : undefined;
       if (
@@ -479,29 +507,6 @@ export function decomposeResume(source) {
         newEntry({ title: text, organization: nextText, date: later });
         headerThrough = index + 2;
         previous = following;
-        continue;
-      }
-      const title = lines
-        .slice(index, end)
-        .map(({ text: part }) => part)
-        .join(" ");
-      const label = lines
-        .slice(index + 1, end)
-        .map(({ text: part }) => part)
-        .join(" ");
-      // A PDF may separate a detail sentence from its punctuation and a
-      // reference label. Joining that row must not turn it into a header.
-      if (
-        section.kind === "projects" &&
-        end > index + 1 &&
-        dateLabel.test(label) &&
-        !/[.!?](?:\s|$)/u.test(text) &&
-        !continues &&
-        isBulletLine(lines[end])
-      ) {
-        newEntry(entryFields(title, ""));
-        headerThrough = end - 1;
-        previous = lines[end - 1];
         continue;
       }
     }
