@@ -185,6 +185,7 @@ function joinDates(lines) {
     const previous = joined.at(-1);
     if (previous && Math.abs(previous.y - line.y) <= 3 && isDateRun(line)) {
       previous.text += ` | ${line.text}`;
+      previous.dateColumn = { x: line.x, right: line.right };
       continue;
     }
     joined.push({ ...line });
@@ -367,9 +368,11 @@ export function decomposeResume(source) {
   let itemLine;
   let number = 0;
   let headerThrough = -1;
+  let dateColumns = [];
   const newSection = ({ kind, heading }) => {
     section = { id: ++number, kind, heading, entries: [] };
     sections.push(section);
+    dateColumns = [];
     entry = undefined;
     previous = undefined;
   };
@@ -387,6 +390,7 @@ export function decomposeResume(source) {
     // A column that does not open with a heading opens like the page does.
     if (line.columnStart) {
       section = undefined;
+      dateColumns = [];
       entry = undefined;
       previous = undefined;
     }
@@ -403,6 +407,7 @@ export function decomposeResume(source) {
       newSection({ kind: "unknown", heading: "" });
     }
     const range = bullet ? "" : resumeDate(text);
+    if (range && line.dateColumn) dateColumns.push(line.dateColumn);
     const item = entry?.items.at(-1);
     // An indented line, or a flush one going on in lower case from an
     // unfinished bullet, continues the last item.
@@ -433,6 +438,62 @@ export function decomposeResume(source) {
       while (line.y !== undefined && Math.abs(lines[end]?.y - line.y) <= 3) {
         end += 1;
       }
+      const parts = lines.slice(index, end).map(({ text: part }) => part);
+      const title = parts.join(" ");
+      const rowRange = resumeDate(title);
+      const labelAt = parts.findIndex(
+        (_, offset) =>
+          offset > 0 && dateLabel.test(parts.slice(offset).join(" ")),
+      );
+      const label =
+        labelAt > 0
+          ? {
+              x: lines[index + labelAt].x,
+              right: Math.max(
+                ...lines.slice(index + labelAt, end).map(({ right }) => right),
+              ),
+            }
+          : undefined;
+      const alignedDate =
+        label &&
+        dateColumns.some(
+          ({ x, right }) =>
+            Math.abs(label.x - x) <= 3 || Math.abs(label.right - right) <= 3,
+        );
+      // A larger gap after a bullet is a paragraph break, independent of
+      // whether a short adjacent date occupies the section's date column.
+      const preceding = lines[index - 1];
+      const separated =
+        isBulletLine(previous) &&
+        preceding &&
+        preceding.y - line.y > 2 * Math.max(preceding.size, line.size);
+      const headerTitle = rowRange
+        ? title.slice(0, -rowRange.length)
+        : parts.slice(0, labelAt).join(" ");
+      if (
+        section.kind === "projects" &&
+        end > index + 1 &&
+        (rowRange || (labelAt > 0 && (alignedDate || separated))) &&
+        !/[.!?](?:\s|$)/u.test(
+          headerTitle.replace(/^(?:Dr|Mr|Mrs|Ms|Prof)\.\s+/iu, ""),
+        ) &&
+        !continues &&
+        isBulletLine(lines[end])
+      ) {
+        newEntry(entryFields(title, rowRange));
+        const column = label ?? lines[end - 1].dateColumn;
+        if (column) dateColumns.push(column);
+        headerThrough = end - 1;
+        previous = lines[end - 1];
+        continue;
+      }
+      if (section.kind === "projects" && labelAt > 0) {
+        if (continues) item.text += ` ${title}`;
+        else addItem(title, line);
+        headerThrough = end - 1;
+        previous = lines[end - 1];
+        continue;
+      }
       if (
         entry?.date &&
         !entry.organization &&
@@ -446,32 +507,6 @@ export function decomposeResume(source) {
         ]
           .filter(Boolean)
           .join(" | ");
-        headerThrough = end - 1;
-        previous = lines[end - 1];
-        continue;
-      }
-      const parts = lines.slice(index, end).map(({ text: part }) => part);
-      const title = parts.join(" ");
-      const rowRange = resumeDate(title);
-      const labelAt = parts.findIndex(
-        (_, offset) =>
-          offset > 0 && dateLabel.test(parts.slice(offset).join(" ")),
-      );
-      // A PDF may separate a detail sentence from its punctuation and a
-      // reference label. Joining that row must not turn it into a header.
-      if (
-        section.kind === "projects" &&
-        end > index + 1 &&
-        (rowRange || labelAt > 0) &&
-        !/[.!?](?:\s|$)/u.test(
-          rowRange
-            ? title.slice(0, -rowRange.length)
-            : parts.slice(0, labelAt).join(" "),
-        ) &&
-        !continues &&
-        isBulletLine(lines[end])
-      ) {
-        newEntry(entryFields(title, rowRange));
         headerThrough = end - 1;
         previous = lines[end - 1];
         continue;
