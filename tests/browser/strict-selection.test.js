@@ -740,7 +740,7 @@ test("a join finishing after a report's receipt went out does not take the room 
   save();
   await page.locator("#done:not([disabled])").waitFor();
   await page.locator("#done").click();
-  await page.waitForURL(`${base}/`);
+  await page.waitForURL(/\/#attempt=.+$/);
   assert.equal(
     await page.evaluate(() => sessionStorage.getItem("leftAfterReport")),
     null,
@@ -2118,6 +2118,16 @@ for (const saved of [false, true]) {
         ),
         "report-history-receipt",
       );
+      if (!saved) {
+        await page.evaluate(() => {
+          globalThis.CODETRIAL_LOBBY_PATH = "/index.html";
+        });
+        await page.route(`${base}/index.html`, (route) =>
+          route.fulfill({ contentType: "text/html", body: "<p>Lobby</p>" }),
+        );
+        await page.locator("#done").click();
+        await page.waitForURL(`${base}/index.html`, { timeout: 4000 });
+      }
     },
   );
 }

@@ -233,6 +233,10 @@ pub(crate) async fn runtime_config_handler(State(state): State<AppState>) -> Res
         "globalThis.CODETRIAL_SETUP_ENABLED = {};\n",
         state.setup.is_some()
     ));
+    // Task mode reserves the root path for the default assignment.
+    if state.config.tasks.is_some() {
+        body.push_str("globalThis.CODETRIAL_LOBBY_PATH = \"/index.html\";\n");
+    }
     (
         StatusCode::OK,
         [

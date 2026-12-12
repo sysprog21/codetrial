@@ -18,6 +18,9 @@
     <main class="lobby">
       <header>
         <div class="brand">CODETRIAL</div>
+        <a id="past-attempts-link" href="#attempt-history-title" hidden
+          >Past attempts</a
+        >
         <div class="account-row" aria-live="polite">
           <span id="account-status">Checking account...</span>
           <input
@@ -2191,6 +2194,10 @@
         <p id="recent-weak-topics" class="muted small"></p>
       </section>
 
+      <p id="device-report-note" tabindex="-1" hidden>
+        This report is saved on this device. Sign out to open it in Past
+        attempts.
+      </p>
       <div id="history-header" class="history-header" hidden>
         <h2 id="progress-title">Interview progress</h2>
         <a

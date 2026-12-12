@@ -47,6 +47,7 @@ export function mountUpdateNotice({
   readStored,
   writeStored,
   now = () => new Date(),
+  onShow = () => {},
   nextFrame = (callback) => requestAnimationFrame(callback),
 } = {}) {
   const notice = root.querySelector("#update-notice");
@@ -89,6 +90,7 @@ export function mountUpdateNotice({
     nextFrame(() => {
       if (shown !== release) return;
       text.textContent = `This copy is build ${release.current}, and the latest release is build ${release.latest}. Replace the executable and keep config/ beside it.`;
+      onShow(notice);
     });
   }
 

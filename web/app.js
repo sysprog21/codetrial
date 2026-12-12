@@ -198,6 +198,7 @@ const nodes = {
   logout: document.querySelector("#logout"),
   sessionHeading: document.querySelector("#session-heading"),
   recordingHistory: document.querySelector("#recording-history"),
+  deviceReportNote: document.querySelector("#device-report-note"),
   historyHeader: document.querySelector("#history-header"),
   history: document.querySelector("#history"),
   deleteReports: document.querySelector("#delete-reports"),
@@ -218,6 +219,7 @@ const nodes = {
     "#practice-focus-share-input",
   ),
   progressSummary: document.querySelector("#progress-summary"),
+  pastAttemptsLink: document.querySelector("#past-attempts-link"),
   attemptHistoryTitle: document.querySelector("#attempt-history-title"),
   attemptPageAnnouncement: document.querySelector("#attempt-page-announcement"),
   attemptPagination: document.querySelector("#attempt-pagination"),
@@ -1075,6 +1077,24 @@ let progressNormalized = [];
 let uncheckedHistoryProblemIds = null;
 let progressSuffix = "saved";
 let progressLogin = null;
+const restoredFromHistory =
+  performance.getEntriesByType("navigation")[0]?.type === "back_forward";
+let initialHistoryHash = window.location.hash;
+const initialHistoryInteraction = new AbortController();
+if (initialHistoryHash && !restoredFromHistory) {
+  const options = {
+    capture: true,
+    once: true,
+    signal: initialHistoryInteraction.signal,
+  };
+  for (const type of ["scroll", "pointerdown", "keydown"]) {
+    window.addEventListener(
+      type,
+      () => initialHistoryInteraction.abort(),
+      options,
+    );
+  }
+}
 /// From learning that the history belongs to another login until its rows land.
 /// The old list stays visible meanwhile; lock pagination, selection, and
 /// "Download selected" until the new account's list is drawn, which clears
@@ -2462,7 +2482,21 @@ function title(card) {
   return card.button.querySelector(".problem-title").textContent;
 }
 
+function setPastAttemptsAvailable(available) {
+  if (!available) moveFocusOut(nodes.practiceTitle, nodes.pastAttemptsLink);
+  nodes.pastAttemptsLink.hidden = !available;
+}
+
+function setDeviceReportNote(available) {
+  if (!available) moveFocusOut(nodes.practiceTitle, nodes.deviceReportNote);
+  nodes.deviceReportNote.hidden = !available;
+}
+
 function showProgressError(message) {
+  initialHistoryHash = "";
+  initialHistoryInteraction.abort();
+  setPastAttemptsAvailable(false);
+  setDeviceReportNote(false);
   if (paginationSourcePending) {
     unselectedAttempts.clear();
     // A failed replacement must not retain the previous account's page.
@@ -2515,6 +2549,7 @@ function showProgress(entries, suffix, uncheckedProblemIds = null) {
   // these rows, so a dropdown change has nothing to re-sanitize.
   progressNormalized = normalizeProgressEntries(entries);
   uncheckedHistoryProblemIds = uncheckedProblemIds;
+  setPastAttemptsAvailable(progressNormalized.length > 0);
   renderProblemAttempts(progressNormalized);
   // A different store or login replaces the list. Even when the new rows use
   // the same ids, selection and page position belong to the previous source.
@@ -2523,7 +2558,8 @@ function showProgress(entries, suffix, uncheckedProblemIds = null) {
     attemptPagination.reset();
   }
   progressSuffix = suffix;
-  const erasable = entries.length > 0 || readDeviceHistory().length > 0;
+  const deviceEntries = entries.length === 0 ? readDeviceHistory() : [];
+  const erasable = entries.length > 0 || deviceEntries.length > 0;
   nodes.historyHeader.hidden =
     !erasable && nodes.recordingHistory?.hidden !== false;
   nodes.deleteReports.hidden = !erasable;
@@ -2556,7 +2592,42 @@ function showProgress(entries, suffix, uncheckedProblemIds = null) {
     })),
     "All workspaces",
   );
-  renderProgress();
+  // Only the first load owns the incoming fragment. Back, later refreshes,
+  // filters and report deletions retain their own scroll and focus behavior.
+  const focused = document.activeElement;
+  const canMoveFocus =
+    !restoredFromHistory &&
+    !initialHistoryInteraction.signal.aborted &&
+    (focused === document.body || focused === null);
+  initialHistoryInteraction.abort();
+  const destination =
+    initialHistoryHash === window.location.hash ? initialHistoryHash : "";
+  initialHistoryHash = "";
+  const linkedAttemptId = new URLSearchParams(
+    window.location.hash.slice(1),
+  ).get("attempt");
+  const targetId = destination ? linkedAttemptId : null;
+  const target = renderProgress(targetId);
+  const deviceOnly =
+    accountHistory === true &&
+    nodes.history.hidden &&
+    Boolean(linkedAttemptId) &&
+    normalizeProgressEntries(
+      deviceEntries.filter((entry) => entry?.id === linkedAttemptId),
+    ).length > 0;
+  setDeviceReportNote(deviceOnly);
+  if (
+    canMoveFocus &&
+    ((deviceOnly && targetId) ||
+      (!nodes.history.hidden &&
+        (targetId || destination === "#attempt-history-title")))
+  ) {
+    const focus = deviceOnly
+      ? nodes.deviceReportNote
+      : (target ?? nodes.attemptHistoryTitle);
+    focus.focus({ preventScroll: true });
+    focus.scrollIntoView({ block: "center" });
+  }
 }
 
 function focusProblemPicker() {
@@ -2679,11 +2750,16 @@ function renderRecentPerformance() {
 /// Taken rather than re-derived: normalizing again here is what let the trends
 /// panel and this list disagree about which stored rows count as an attempt,
 /// and it cost one more sanitizing pass over every stored report.
-function renderAttemptHistory(attempts, preserveDownloadNote = false) {
-  const pageAttempts = attemptPagination.items(attempts);
+function renderAttemptHistory(
+  attempts,
+  preserveDownloadNote = false,
+  targetId,
+) {
+  const pageAttempts = attemptPagination.items(attempts, targetId);
   nodes.attemptHistory.replaceChildren();
   visibleReportDownloadButtons.clear();
   shownAttempts = attempts;
+  let target;
   for (const attempt of pageAttempts) {
     const saved = savedAttemptReport(attempt);
     const item = document.createElement("li");
@@ -2746,6 +2822,7 @@ function renderAttemptHistory(attempts, preserveDownloadNote = false) {
     const open = document.createElement("button");
     open.type = "button";
     open.textContent = "Open report";
+    if (targetId && attempt.id === targetId) target = open;
     const download = document.createElement("button");
     download.type = "button";
     download.textContent = "Download report (.md)";
@@ -2864,6 +2941,7 @@ function renderAttemptHistory(attempts, preserveDownloadNote = false) {
     nodes.attemptHistory.append(item);
   }
   syncAttemptSelection(preserveDownloadNote);
+  return target;
 }
 
 /// The id where there is one, which a reload keeps. A row with none has nothing
@@ -3304,7 +3382,7 @@ function renderFrameworkChart(framework, model) {
   return table;
 }
 
-function renderProgress() {
+function renderProgress(targetId) {
   const filters = {
     problemId: nodes.progressProblem.value,
     difficulty: nodes.progressDifficulty.value,
@@ -3318,7 +3396,7 @@ function renderProgress() {
   nodes.progressTopics.replaceChildren();
   // Loading, filtering, and deletion redraw the history without announcing a page.
   nodes.attemptPageAnnouncement.textContent = "";
-  renderAttemptHistory(model.attempts);
+  const target = renderAttemptHistory(model.attempts, false, targetId);
   if (model.total === 0) {
     moveFocusOut(nodes.practiceTitle, nodes.history);
     nodes.history.hidden = true;
@@ -3378,6 +3456,7 @@ function renderProgress() {
       nodes.progressTopics.append(item);
     }
   }
+  return target;
 }
 function syncFilter(select, options, allLabel = "All") {
   const selected = select.value;
@@ -3406,7 +3485,26 @@ function select(selector, chosen) {
 
 mountProblemGrid();
 
-const updateNotice = mountUpdateNotice({ fetchJson, readStored, writeStored });
+const updateNotice = mountUpdateNotice({
+  fetchJson,
+  readStored,
+  writeStored,
+  onShow(notice) {
+    const focused = document.activeElement;
+    if (focused !== nodes.deviceReportNote && !nodes.history.contains(focused))
+      return;
+    const control = focused.getBoundingClientRect();
+    const card = notice.getBoundingClientRect();
+    if (
+      control.left < card.right &&
+      control.right > card.left &&
+      control.top < card.bottom &&
+      control.bottom > card.top
+    ) {
+      focused.scrollIntoView({ block: "center" });
+    }
+  },
+});
 void updateNotice.refresh();
 
 function syncFocusSharing() {
