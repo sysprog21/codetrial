@@ -199,6 +199,10 @@ describe("harness refusal messages", { concurrency: 4 }, () => {
     };
     const prefix =
       language === "java" ? "java.lang.IllegalArgumentException" : "TypeError";
+    // A Python error the candidate raised names its editor line (#783); the
+    // Java harness names none.
+    const at = (line, name) =>
+      language === "python" ? ` (line ${line}, in ${name})` : "";
     it(
       `${language} preserves candidate exception identity and continues cases`,
       { skip },
@@ -214,10 +218,13 @@ describe("harness refusal messages", { concurrency: 4 }, () => {
           },
           "candidate",
         );
-        assert.equal(results[0].error, `${prefix}: ${message}`);
+        assert.equal(
+          results[0].error,
+          `${prefix}: ${message}${at(27, "inspect")}`,
+        );
         assert.equal(
           results[1].error,
-          `${language === "java" ? "HarnessCheck" : "_HarnessCheck"}: ${message}`,
+          `${language === "java" ? "HarnessCheck" : "_HarnessCheck"}: ${message}${at(29, "inspect")}`,
         );
         assert.equal(results[2].error, undefined);
         assert.equal(results[2].actual, 7);
@@ -246,8 +253,14 @@ describe("harness refusal messages", { concurrency: 4 }, () => {
           },
           "counter",
         );
-        assert.equal(results[0].error, `${prefix}: ${message}`);
-        assert.equal(results[1].error, `${prefix}: ${message}`);
+        assert.equal(
+          results[0].error,
+          `${prefix}: ${message}${at(4, "__init__")}`,
+        );
+        assert.equal(
+          results[1].error,
+          `${prefix}: ${message}${at(8, "inspect")}`,
+        );
         assert.equal(results[2].error, undefined);
         assert.deepEqual(results[2].actual, [null, 7]);
       },
@@ -274,8 +287,8 @@ describe("harness refusal messages", { concurrency: 4 }, () => {
         reply.results.map((result) => result.error),
         [
           "Returned list must not reach a node twice.",
-          "SystemExit: 3",
-          "_UnprintableError: <exception str() failed>",
+          "SystemExit: 3 (line 69, in recover)",
+          "_UnprintableError: <exception str() failed> (line 71, in recover)",
           undefined,
         ],
       );
@@ -284,9 +297,13 @@ describe("harness refusal messages", { concurrency: 4 }, () => {
   );
 
   for (const [mode, expected] of [
-    [4, "_ForgedHarnessCheck: Returned list must not reach a node twice."],
-    [5, "_BrokenHarnessCheck: <exception str() failed>"],
-    [6, "_ExitingHarnessCheck: <exception str() failed>"],
+    // Raised by the candidate on line 74, so each names that line.
+    [
+      4,
+      "_ForgedHarnessCheck: Returned list must not reach a node twice. (line 74, in recover)",
+    ],
+    [5, "_BrokenHarnessCheck: <exception str() failed> (line 74, in recover)"],
+    [6, "_ExitingHarnessCheck: <exception str() failed> (line 74, in recover)"],
   ]) {
     it(
       `Python subclasses of the harness check retain their identity (${mode})`,
