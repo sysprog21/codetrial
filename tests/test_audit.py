@@ -43,7 +43,15 @@ class AuditTests(unittest.TestCase):
         self.assertIn("--base must name", result.stderr)
 
     def run_tracking(
-        self, pages, *, findings="true", old="", current="", fail="", comments=()
+        self,
+        pages,
+        *,
+        findings="true",
+        old="",
+        current="",
+        fail="",
+        comments=(),
+        title="Dependency security audit",
     ):
         workflow = (support.ROOT / ".github/workflows/audit.yml").read_text()
         tracking = support.step(support.job("audit", workflow), "Track remediation")
@@ -65,6 +73,7 @@ class AuditTests(unittest.TestCase):
                     "FAIL_ACTION": fail,
                     "FINDINGS": findings,
                     "GH_REPO": "sysprog21/codetrial",
+                    "AUDIT_TITLE": title,
                 },
                 capture_output=True,
                 text=True,
@@ -83,6 +92,64 @@ class AuditTests(unittest.TestCase):
                         Path(call[call.index("--body-file") + 1]).read_text(), current
                     )
             return result, calls
+
+    @unittest.skipUnless(shutil.which("jq"), "jq is not installed")
+    def test_clean_avatar_scan_cannot_close_a_dependency_issue(self):
+        result, calls = self.run_tracking(
+            [[ISSUE]], findings="false", title="Avatar asset availability audit"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(calls), 1)
+
+    @unittest.skipUnless(shutil.which("jq"), "jq is not installed")
+    def test_avatar_failure_creates_its_own_tracking_issue(self):
+        result, calls = self.run_tracking(
+            [[ISSUE]], title="Avatar asset availability audit"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls[1][:2], ["issue", "create"])
+        self.assertIn("Avatar asset availability audit", calls[1])
+
+    def test_daily_audits_dispatch_independently(self):
+        workflow = (support.ROOT / ".github/workflows/audit.yml").read_text()
+        job = support.job("audit", workflow)
+        self.assertIn("fail-fast: false", job)
+        self.assertIn("title: Dependency security audit", job)
+        self.assertIn("title: Avatar asset availability audit", job)
+        installation = support.step(job, "Install cargo-audit")
+        self.assertIn("if: matrix.kind == 'dependency'", installation)
+        command = support.run_block(support.step(job, "Audit main"))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            stub = '#!/bin/sh\nprintf "%s\\n" "$0 $*" >> "$AUDIT_CALLS"\nexit "$AUDIT_EXIT"\n'
+            for tool in ("node", "python3"):
+                support.write_executable(root / tool, stub)
+            for kind, tool, script in (
+                ("avatar", "node", "scripts/audit-avatar.mjs"),
+                ("dependency", "python3", "scripts/audit.py"),
+            ):
+                for status in (0, 1):
+                    with self.subTest(kind=kind, status=status):
+                        calls = root / f"calls-{kind}-{status}"
+                        result = subprocess.run(
+                            ["bash", "-euo", "pipefail", "-c", command],
+                            env={
+                                **os.environ,
+                                "PATH": str(root) + os.pathsep + os.environ["PATH"],
+                                "AUDIT_KIND": kind,
+                                "AUDIT_CALLS": str(calls),
+                                "AUDIT_EXIT": str(status),
+                                "RUNNER_TEMP": str(root),
+                            },
+                            capture_output=True,
+                            text=True,
+                            timeout=30,
+                        )
+                        self.assertEqual(result.returncode, status, result.stderr)
+                        self.assertEqual(
+                            calls.read_text().splitlines(),
+                            [f"{root / tool} {script} --report {root / 'audit.md'}"],
+                        )
 
     def test_only_trusted_main_runs_with_issue_write_access(self):
         workflow = (support.ROOT / ".github/workflows/audit.yml").read_text()

@@ -69,6 +69,18 @@ comments or secrets. Maintainers should subscribe to the tracking issue and
 workflow failures, assign an owner and a repair deadline, and link the repair
 PR in the issue. A recurring scan is not a repair deadline.
 
+The same daily workflow independently checks every supported avatar URL against
+its descriptor's SHA-256, exact byte count and `MODEL_MAX_BYTES`. Each download
+attempt has a 60-second deadline and stops at the byte ceiling. The audit retries
+a transport failure or a temporary HTTP failure once. Size and digest mismatches
+are reported on the first attempt. Findings fingerprints use the model ID and
+failure category. The issue body retains the error details. Findings use a separate
+`Avatar asset availability audit` issue, so a clean asset scan cannot close a
+dependency issue. Both matrix jobs run even when the other fails. Run the asset
+scan with `node scripts/audit-avatar.mjs --report /tmp/avatar-audit.md`; the
+credential-free gate tests this scanner with offline responses only. The weekly
+browser check still verifies real model rendering.
+
 Enable Dependabot alerts and security updates in repository settings; the
 existing `.github/dependabot.yml` groups coupled security updates. RustSec
 findings may precede GitHub's advisory import, so the daily audit remains

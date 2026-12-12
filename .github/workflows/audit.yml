@@ -2,7 +2,7 @@ name: security audit
 
 on:
   schedule:
-    - cron: '43 4 * * *'
+    - cron: "43 4 * * *"
   workflow_dispatch:
 
 permissions:
@@ -17,6 +17,14 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - kind: dependency
+            title: Dependency security audit
+          - kind: avatar
+            title: Avatar asset availability audit
     permissions:
       contents: read
       issues: write
@@ -25,18 +33,27 @@ jobs:
         with:
           persist-credentials: false
       - name: Install cargo-audit
+        if: matrix.kind == 'dependency'
         uses: ./.github/actions/install-audit
       - name: Audit main
         id: audit
-        run: python3 scripts/audit.py --report "$RUNNER_TEMP/audit.md"
+        env:
+          AUDIT_KIND: ${{ matrix.kind }}
+        run: |
+          if [ "$AUDIT_KIND" = avatar ]; then
+            node scripts/audit-avatar.mjs --report "$RUNNER_TEMP/audit.md"
+          else
+            python3 scripts/audit.py --report "$RUNNER_TEMP/audit.md"
+          fi
       - name: Track remediation
         if: ${{ !cancelled() && steps.audit.outputs.findings != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           FINDINGS: ${{ steps.audit.outputs.findings }}
+          AUDIT_TITLE: ${{ matrix.title }}
         run: |
-          title='Dependency security audit'
+          title=$AUDIT_TITLE
           fingerprint() { sed -n '/^Findings fingerprint:/p'; }
           # gh refuses --slurp with --jq, so filter the slurped pages with jq.
           # Closed issues count too: reopening keeps existing subscribers.
