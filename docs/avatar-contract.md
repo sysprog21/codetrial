@@ -363,7 +363,14 @@ in full, without `CAPTION_MAX_CHARS` truncation or an idle timeout. It stays
 until the candidate's next transcribed speech or an edit that changes the code
 text. Speech replaces it with the candidate's caption; a code text change hides
 the bar. Clicking or focusing the editor and switching languages preserve Jim's
-caption. A new Jim turn replaces the previous one.
+caption. A new Jim turn replaces the previous one. Ending the interview
+(whether the candidate clicks End, the timer expires, or the agent sends
+an `interview_ending` control notice before its wrap-up) retires the
+active interviewer or candidate turn and any caption stream already opened
+before the end, stops reveal and idle timers, and hides the bar and
+Unclear button while preserving recorded Unclear marks. Jim's closing
+lines still show as a new turn on the lifted stage during the evaluation
+wait.
 
 While a Jim turn reveals, the bar follows its newest words. Only the
 candidate's scrolling changes that: scrolling up to reread stops the follow,

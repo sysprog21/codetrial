@@ -539,7 +539,7 @@ pub(in crate::livekit) async fn apply_data_packet(
     finish_interview(room, context, interview, reason).await
 }
 
-async fn finish_interview(
+pub(super) async fn finish_interview(
     room: &RoomLink,
     context: &mut GeminiEventContext<'_>,
     interview: InterviewContext<'_>,
@@ -550,6 +550,18 @@ async fn finish_interview(
     }
 
     session::flush_thinking_notice(room, context.state).await;
+
+    // Tell the page the interview has ended before the wrap-up turn starts, so
+    // it can open the wait overlay and retire pre-end captions without letting
+    // a late End click retire Jim's farewell. Ends the page already started
+    // (`candidate_ended`, its own `time_up`, `face_missing_severe`) receive
+    // this after leaving `live` and ignore it harmlessly.
+    session::publish_control(
+        room,
+        &session::wrap_up::interview_ending_message(&reason),
+        "the interview ending notice",
+    )
+    .await;
 
     // The assessment ends here, before the goodbye: the reducer has closed the
     // unasked steps of a round that never opened, and the turns still open are

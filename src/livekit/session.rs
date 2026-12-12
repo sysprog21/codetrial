@@ -18,7 +18,7 @@ mod floor;
 mod observations;
 mod recovery;
 mod tool_calls;
-mod wrap_up;
+pub(in crate::livekit) mod wrap_up;
 
 pub(in crate::livekit) use boundary::preserve_startup_speech;
 use floor::write_floor;

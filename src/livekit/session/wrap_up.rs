@@ -76,3 +76,8 @@ pub(in crate::livekit) async fn send_wrap_up_and_wait(
         }
     }
 }
+
+/// `web/interview.js` is the consumer, and both sides test this exact shape.
+pub(in crate::livekit) fn interview_ending_message(reason: &str) -> serde_json::Value {
+    serde_json::json!({"type": "interview_ending", "reason": reason})
+}
