@@ -130,7 +130,8 @@ export function compiledSkip(language) {
 
 const runProcess = promisify(execFile);
 
-export async function runCompiled(
+/// The parsed results, and the raw stdout for what the answer printed around them.
+export async function runCompiledOutput(
   language,
   spec,
   code,
@@ -177,11 +178,14 @@ export async function runCompiled(
     );
     const parsed = parseCompilerResults(stdout);
     assert.equal(parsed.setupError, undefined, parsed.setupError);
-    return parsed.results;
+    return { results: parsed.results, stdout };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+export const runCompiled = async (...args) =>
+  (await runCompiledOutput(...args)).results;
 
 const pythonCommand = () => process.env.PYTHON || "python3";
 export const pythonSkip = () => probeTool(pythonCommand(), "--version").skip;

@@ -281,9 +281,10 @@ test("harness generator covers every function problem without network access", (
     if (spec.kind !== "function") continue;
     // #945: the C harness buffers its results and writes them to descriptor 1
     // once, so what an answer prints cannot land inside them. Names that can
-    // write to descriptor 1 may appear only in the dup and fdopen prototypes,
-    // the flush of the answer's output, and that final stream. runnerSpec adds
-    // the original-node check the browser runs.
+    // write to descriptor 1 may appear only in the fdopen prototype, the flush
+    // of the answer's output, that final stream, and the reopen of stdout on
+    // /dev/null after it. runnerSpec adds the original-node check the browser
+    // runs.
     const cStdout = generateHarness(
       "c",
       runnerSpec(spec),
@@ -291,11 +292,11 @@ test("harness generator covers every function problem without network access", (
     )
       .replace(/\/\*[\s\S]*?\*\//g, "")
       .match(
-        /\w*\(?\bstdout\b|(?<![\w.])(?:v?w?printf|v?dprintf|puts|putw?char(?:_unlocked)?|write|fdopen|dup2?)\s*\(\d*/g,
+        /\w*\(?\bstdout\b|(?<![\w.])(?:v?w?printf|v?dprintf|puts|putw?char(?:_unlocked)?|write|fdopen|freopen|dup2?)\s*\(\d*/g,
       );
     assert.deepEqual(
       cStdout,
-      ["dup(", "fdopen(", "fflush(stdout", "fdopen(", "dup(1"],
+      ["fdopen(", "fflush(stdout", "fdopen(1", "freopen(", "stdout"],
       `C harness for ${id}`,
     );
     // #981: each C++ main returns through writeHarnessResults, which flushes
