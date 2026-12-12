@@ -467,15 +467,16 @@ export function decomposeResume(source) {
       const titleGaps = titleRuns
         .slice(1)
         .map((run, offset) => run.x - titleRuns[offset].right);
-      // Comparable run spacing can place a label beside a split title,
-      // rather than in the section's fixed date column.
+      // An adjacent label can follow one title run or share the spacing
+      // between several; neither placement requires the fixed date column.
       const adjacentDate =
         label &&
         Math.abs(line.x - entryX) <= 1 &&
-        titleGaps.length > 0 &&
         titleGaps.every((gap) => gap > 0 && gap <= line.size * 4) &&
-        label.x - titleRuns.at(-1).right <=
-          Math.max(...titleGaps) + Math.max(14, line.size * 1.6);
+        label.x - (titleRuns.at(-1) ?? line).right <=
+          (titleGaps.length
+            ? Math.max(...titleGaps) + Math.max(14, line.size * 1.6)
+            : line.size * 4);
       // A larger gap after a bullet is a paragraph break, independent of
       // whether a short adjacent date occupies the section's date column.
       const preceding = lines[index - 1];
@@ -493,7 +494,10 @@ export function decomposeResume(source) {
           (labelAt > 0 &&
             (alignedDate || adjacentDate || separated || !entry))) &&
         !/[.!?](?:\s|$)/u.test(
-          headerTitle.replace(/^(?:Dr|Mr|Mrs|Ms|Prof)\.\s+/iu, ""),
+          headerTitle.replace(
+            /(?<!\S)(?:(?:Dr|Mr|Mrs|Ms|Prof|St|Inc|Corp|Ltd|Co|Jr|Sr)\.|(?:\p{L}\.){2,})(?=\s|$)/giu,
+            "",
+          ),
         ) &&
         !continues &&
         (isBulletLine(lines[end]) || !entry)

@@ -9,7 +9,11 @@ import {
   wordTokens,
 } from "../../web/resume-doctor.js";
 import { hasPortrait } from "../../web/resume-photo.js";
-import { goldenResume as sample, projectPair } from "./resume-fixture.js";
+import {
+  goldenResume as sample,
+  projectPair,
+  textItem as at,
+} from "./resume-fixture.js";
 
 const today = new Date("2026-07-01");
 const report = (value = sample, options = {}) =>
@@ -49,6 +53,33 @@ for (const [alphaDate, betaDate] of [
     });
   }
 }
+test("a one-run title with a separate adjacent year keeps its result ownership", () => {
+  const document = decomposeResume([
+    at("Projects", 40, 750, 14),
+    at("Alpha Service", 40, 725, 10, 100),
+    at("2025", 160, 725, 10, 20),
+    at("- Built a feature.", 40, 707),
+    at("Search Indexer Rewrite", 40, 689, 10, 140),
+    at("2026", 200, 689, 10, 20),
+    at("- Reduced latency to 15 ms.", 40, 671),
+  ]);
+  const entries = document.sections[0].entries;
+  assert.deepEqual(
+    entries.map(({ title, items }) => [title, items.map(({ text }) => text)]),
+    [
+      ["Alpha Service 2025", ["Built a feature."]],
+      ["Search Indexer Rewrite 2026", ["Reduced latency to 15 ms."]],
+    ],
+  );
+  const { findings } = assessResume(document, { today });
+  assert.deepEqual(
+    findings
+      .filter(({ reason }) => reason === "no_result")
+      .map(({ itemIds }) => itemIds),
+    [[entries[0].items[0].id]],
+  );
+});
+
 // Full-time work entries in the order given, each with one quantified bullet.
 const work = (...dates) =>
   report(

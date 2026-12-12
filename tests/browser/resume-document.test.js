@@ -271,29 +271,37 @@ for (const parts of [
   });
 }
 
-test("a project title with an abbreviation uses the section date column", () => {
-  const document = decomposeResume([
-    at("Projects", 40, 750, 14),
-    at("Alpha Service", 40, 725),
-    at("Oct 2025 - Nov 2025", 430, 725),
-    at("- Built a feature.", 40, 708),
-    at("Dr. Watson", 40, 690),
-    at("2026", 430, 690),
-    at("- Added a cache.", 40, 674),
-  ]);
-  assert.deepEqual(outline(document), [
-    [
-      "projects",
+for (const title of [
+  "Dr. Watson",
+  "St. Louis Transit",
+  "Acme Inc. Platform",
+  "U.S. Transit",
+  "Acme Inc.",
+  "U.S.",
+]) {
+  test(`project title ${title} uses the section date column`, () => {
+    const document = decomposeResume([
+      at("Projects", 40, 750, 14),
+      at("Alpha Service", 40, 725),
+      at("Oct 2025 - Nov 2025", 430, 725),
+      at("- Built a feature.", 40, 708),
+      at(title, 40, 690),
+      at("2026", 430, 690),
+      at("- Added a cache.", 40, 674),
+    ]);
+    assert.deepEqual(outline(document), [
       [
-        "# Alpha Service @ Oct 2025 - Nov 2025",
-        "Built a feature.",
-        "# Dr. Watson 2026",
-        "Added a cache.",
+        "projects",
+        [
+          "# Alpha Service @ Oct 2025 - Nov 2025",
+          "Built a feature.",
+          `# ${title} 2026`,
+          "Added a cache.",
+        ],
       ],
-    ],
-  ]);
-});
-
+    ]);
+  });
+}
 test("a wrapped bullet does not create a paragraph gap before a detail year", () => {
   const document = decomposeResume([
     at("Projects", 40, 750, 14),
