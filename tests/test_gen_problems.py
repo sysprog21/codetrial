@@ -3,6 +3,7 @@ import io
 import json
 import tempfile
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
@@ -1761,6 +1762,106 @@ class ReferenceTests(unittest.TestCase):
                 {"sum": "def other(nums):\n    return 1\n"},
             )
 
+    @contextmanager
+    def _reference_refuser(self, source, judge_id):
+        directory = GEN.ROOT / "problem-bank" / "references"
+
+        with tempfile.TemporaryDirectory() as temporary:
+            only = Path(temporary)
+            (only / f"{judge_id}.py").write_text(
+                (directory / f"{judge_id}.py").read_text()
+            )
+
+            def refuse(args):
+                judges = {
+                    **source,
+                    judge_id: {
+                        **source[judge_id],
+                        "cases": [{"input": args, "expected": None}],
+                    },
+                }
+                with self.assertRaisesRegex(
+                    RuntimeError, f"^{judge_id}: case 1 raises ValueError"
+                ):
+                    GEN.check_references(judges, only)
+
+            yield refuse
+
+    def test_references_refuse_out_of_contract_inputs(self):
+        source = GEN.read_json(GEN.JUDGE_SOURCE)
+        refused = [
+            ("h-index", [[]]),
+            ("house-robber", [123]),
+            ("house-robber", [None]),
+            ("house-robber", ["123"]),
+            ("interleaving-string", [["a"], "b", "ab"]),
+            ("is-subsequence", [["a"], "ab"]),
+            ("isomorphic-strings", [["a"], ["b"]]),
+            ("isomorphic-strings", ["a\x00a", "x\x00y"]),
+            ("isomorphic-strings", ["a\x00a", "xyz"]),
+            ("isomorphic-strings", ["abc", "x\x00y"]),
+            ("jump-game-ii", [[0, 1]]),
+            ("length-of-last-word", [["a"]]),
+            ("longest-substring-without-repeating-characters", [["a"]]),
+            ("longest-substring-without-repeating-characters", ["a\nb"]),
+            ("longest-substring-without-repeating-characters", ["a\tb"]),
+            ("longest-substring-without-repeating-characters", ["é"]),
+            ("majority-element", [[1, 2]]),
+            ("max-points-on-a-line", [[[0, 0], [0, 0]]]),
+            ("maximal-square", [["11", "11"]]),
+            ("maximal-square", [[[1]]]),
+            ("maximal-square", [[["1", "1"], ["1"]]]),
+            ("merge-intervals", [[[1]]]),
+            ("merge-intervals", [[[3, 1]]]),
+        ]
+        for judge_id, args in refused:
+            with self.subTest(judge_id=judge_id, args=args):
+                with self._reference_refuser(source, judge_id) as refuse:
+                    refuse(args)
+
+    def test_references_refuse_non_integer_values(self):
+        source = GEN.read_json(GEN.JUDGE_SOURCE)
+
+        integer_judges = (
+            "h-index",
+            "integer-to-roman",
+            "ipo",
+            "jump-game",
+            "jump-game-ii",
+            "kth-largest-element-in-an-array",
+            "longest-consecutive-sequence",
+            "longest-increasing-subsequence",
+            "majority-element",
+            "max-points-on-a-line",
+            "maximum-subarray",
+            "maximum-sum-circular-subarray",
+            "merge-intervals",
+        )
+
+        def variants(value):
+            if type(value) is int:
+                yield (), "boolean", bool(value)
+                yield (), "fractional", value + 0.5
+            elif type(value) is list:
+                for index, item in enumerate(value):
+                    for position, kind, replacement in variants(item):
+                        mutated = value.copy()
+                        mutated[index] = replacement
+                        yield (index, *position), kind, mutated
+
+        for judge_id in integer_judges:
+            with self._reference_refuser(source, judge_id) as refuse:
+                judge = source[judge_id]
+                for number, case in enumerate(judge["cases"], start=1):
+                    for position, kind, args in variants(case["input"]):
+                        with self.subTest(
+                            judge_id=judge_id,
+                            case=number,
+                            position=position,
+                            variant=kind,
+                        ):
+                            refuse(args)
+
     def test_every_reference_in_the_bank_passes(self):
         # check_references visits only the files it finds, so a reference
         # deleted, or the whole folder, would drop its judge's check silently.
@@ -1788,8 +1889,27 @@ class ReferenceTests(unittest.TestCase):
             "find-the-index-of-the-first-occurrence-in-a-string",
             "game-of-life",
             "gas-station",
+            "h-index",
             "happy-number",
             "house-robber",
+            "integer-to-roman",
+            "interleaving-string",
+            "ipo",
+            "is-subsequence",
+            "isomorphic-strings",
+            "jump-game",
+            "jump-game-ii",
+            "kth-largest-element-in-an-array",
+            "length-of-last-word",
+            "longest-consecutive-sequence",
+            "longest-increasing-subsequence",
+            "longest-substring-without-repeating-characters",
+            "majority-element",
+            "max-points-on-a-line",
+            "maximal-square",
+            "maximum-subarray",
+            "maximum-sum-circular-subarray",
+            "merge-intervals",
             "merge-sorted-array",
             "minimum-genetic-mutation",
             "minimum-number-of-arrows-to-burst-balloons",
