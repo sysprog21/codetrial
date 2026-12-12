@@ -398,22 +398,52 @@ test("a split indented PDF row continues its project bullet", () => {
   ]);
 });
 
-test("an indented date label stays in its wrapped bullet", () => {
+for (const [label, x] of [
+  ["Spring", 52],
+  ["spring of", 40],
+]) {
+  test(`a date row keeps later wraps in its bullet at x ${x}`, () => {
+    const document = decomposeResume([
+      at("Projects", 40, 750, 14),
+      at("Alpha Service", 40, 725),
+      at("Oct 2025 - Nov 2025", 430, 725),
+      at("- Built the service by", 40, 708, 10, 250),
+      at(label, x, 696, 10, 100),
+      at("2026", 190, 696, 10, 60),
+      at("and shipped it to users.", x, 684, 10, 150),
+      at("- Added a cache.", 40, 668, 10, 250),
+    ]);
+    assert.deepEqual(outline(document), [
+      [
+        "projects",
+        [
+          "# Alpha Service @ Oct 2025 - Nov 2025",
+          `Built the service by ${label} 2026 and shipped it to users.`,
+          "Added a cache.",
+        ],
+      ],
+    ]);
+  });
+}
+
+test("a new date-labelled detail keeps its following lowercase wrap", () => {
   const document = decomposeResume([
     at("Projects", 40, 750, 14),
     at("Alpha Service", 40, 725),
     at("Oct 2025 - Nov 2025", 430, 725),
-    at("- Built the service by", 40, 708, 10, 250),
-    at("Spring", 52, 696, 10, 100),
-    at("2026", 190, 696, 10, 60),
-    at("- Added a cache.", 40, 680, 10, 250),
+    at("- Built a feature.", 40, 708),
+    at("Built service in", 40, 690, 10, 120),
+    at("2026", 430, 690),
+    at("and shipped it to users.", 40, 678),
+    at("- Added a cache.", 40, 662),
   ]);
   assert.deepEqual(outline(document), [
     [
       "projects",
       [
         "# Alpha Service @ Oct 2025 - Nov 2025",
-        "Built the service by Spring 2026",
+        "Built a feature.",
+        "Built service in 2026 and shipped it to users.",
         "Added a cache.",
       ],
     ],

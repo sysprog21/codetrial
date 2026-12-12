@@ -550,10 +550,13 @@ export function decomposeResume(source) {
         continue;
       }
       if (header?.labelAt > 0) {
-        if (continues) item.text += ` ${header.title}`;
-        else addItem(header.title, line);
         headerThrough = end - 1;
-        previous = lines[end - 1];
+        if (continues) {
+          item.text += ` ${header.title}`;
+        } else {
+          addItem(header.title, line);
+          previous = line;
+        }
         continue;
       }
       if (
