@@ -69,6 +69,41 @@ for (const splitTitle of [false, true]) {
   });
 }
 
+for (const [alphaDate, betaDate] of [
+  ["2025", "2026"],
+  ["Present", "Spring 2026"],
+  ["Mar 2025", "Jan 2026"],
+]) {
+  for (const splitTitle of [false, true]) {
+    for (const alphaBullet of [true, false]) {
+      test(`single labels ${alphaDate} and ${betaDate} establish their date column, split ${splitTitle}, first bullet ${alphaBullet}`, () => {
+        const { entries } = decomposeResume(
+          projectPair(betaDate, 430, splitTitle, alphaBullet, {
+            alphaDate,
+            compact: true,
+          }),
+        ).sections[0];
+        assert.deepEqual(
+          entries.map(({ title, organization, date, items }) => [
+            title,
+            organization,
+            date,
+            items.map(({ text }) => text),
+          ]),
+          [
+            [
+              `Alpha Service ${alphaDate}`,
+              "",
+              "",
+              alphaBullet ? ["Built a feature."] : [],
+            ],
+            [`Beta Service ${betaDate}`, "", "", ["Reduced latency to 15 ms."]],
+          ],
+        );
+      });
+    }
+  }
+}
 test("positioned sections are read by column with dates and wrapped bullets attached", () => {
   const document = decomposeResume([
     at("Alex Example", 42, 760, 20),

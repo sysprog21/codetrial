@@ -473,12 +473,12 @@ export function decomposeResume(source) {
       if (
         section.kind === "projects" &&
         end > index + 1 &&
-        (rowRange || (labelAt > 0 && (alignedDate || separated))) &&
+        (rowRange || (labelAt > 0 && (alignedDate || separated || !entry))) &&
         !/[.!?](?:\s|$)/u.test(
           headerTitle.replace(/^(?:Dr|Mr|Mrs|Ms|Prof)\.\s+/iu, ""),
         ) &&
         !continues &&
-        isBulletLine(lines[end])
+        (isBulletLine(lines[end]) || !entry)
       ) {
         newEntry(entryFields(title, rowRange));
         const column = label ?? lines[end - 1].dateColumn;

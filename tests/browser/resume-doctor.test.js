@@ -16,23 +16,33 @@ const report = (value = sample, options = {}) =>
   assessResume(decomposeResume(value), { today, ...options });
 const reasons = ({ findings }) => findings.map(({ reason }) => reason).sort();
 
-for (const splitTitle of [false, true]) {
-  test(`a result in the next project does not hide a missing result, split title ${splitTitle}`, () => {
-    const document = decomposeResume(
-      projectPair("Spring 2026", 430, splitTitle),
-    );
-    const alpha = document.sections[0].entries[0].items.find(
-      ({ text }) => text === "Built a feature.",
-    );
-    assert.ok(alpha);
-    const { findings } = assessResume(document, { today });
-    assert.deepEqual(
-      findings
-        .filter(({ reason }) => reason === "no_result")
-        .map(({ itemIds }) => itemIds),
-      [[alpha.id]],
-    );
-  });
+for (const [alphaDate, betaDate] of [
+  ["Oct 2025 - Nov 2025", "Spring 2026"],
+  ["2025", "2026"],
+  ["Present", "Spring 2026"],
+  ["Mar 2025", "Jan 2026"],
+]) {
+  for (const splitTitle of [false, true]) {
+    test(`a result in the next project does not hide a missing result, ${alphaDate}, split title ${splitTitle}`, () => {
+      const document = decomposeResume(
+        projectPair(betaDate, 430, splitTitle, true, {
+          alphaDate,
+          compact: alphaDate !== "Oct 2025 - Nov 2025",
+        }),
+      );
+      const alpha = document.sections[0].entries[0].items.find(
+        ({ text }) => text === "Built a feature.",
+      );
+      assert.ok(alpha);
+      const { findings } = assessResume(document, { today });
+      assert.deepEqual(
+        findings
+          .filter(({ reason }) => reason === "no_result")
+          .map(({ itemIds }) => itemIds),
+        [[alpha.id]],
+      );
+    });
+  }
 }
 // Full-time work entries in the order given, each with one quantified bullet.
 const work = (...dates) =>
