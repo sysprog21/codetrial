@@ -332,6 +332,14 @@ covers, so the last rows and the caret typing there scroll above it. A stage
 that does not fit in the window where it floats scrolls with the page under the
 toolbar and adds no such room.
 
+The side is kept across a reload in session storage, because a reload is also
+how the page recovers after a crash or a dropped connection: after a reload the
+stage is back on the side the candidate left it before the setup check closes,
+and the button's name follows. Any other navigation clears it and starts on the
+right edge, including the next interview the lobby opens in the same tab, as
+does a new tab or a browser that blocks session storage. The side is layout
+state only; it is not sent to the agent and does not reach the report.
+
 Every VRM loads in a T-pose and the format ships no idle animation, so
 `loadVrm` drops the upper arms once at load. This is model-independent: without
 it any model stands in frame with its arms straight out. It does not help a

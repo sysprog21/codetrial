@@ -68,11 +68,15 @@ async function openInterview(
     `${base}/interview.html?problem=chargeback-pair-match${query}`,
     { waitUntil: "domcontentloaded" },
   );
-  await page.waitForFunction(
-    () => document.querySelector("#candidate-case-input").placeholder !== "",
-  );
+  await interviewReady(page);
   return page;
 }
+
+/// The problem has loaded and the page's handlers are bound.
+const interviewReady = (page) =>
+  page.waitForFunction(
+    () => document.querySelector("#candidate-case-input").placeholder !== "",
+  );
 
 // Two frames: the drawer repaints from observers a frame or two after a
 // change, and a wheel scrolls on a later frame.
@@ -1544,6 +1548,147 @@ test("Move stage switches sides without moving the editor", async (t) => {
     } finally {
       await page.close();
     }
+  }
+});
+
+// A reload is also how the page recovers after a crash or a dropped
+// connection, so the side the candidate moved the stage to is kept across a
+// reload: the stage is back there before the setup check closes, and the
+// button names the edge the next press goes to. Any other navigation, such as
+// the lobby starting the next interview in the same tab, starts on the right.
+// Each test records where the stage sits on each side and compares later loads
+// against that, so the tests are about the side rather than the geometry.
+async function stageSide(page) {
+  await settled(page);
+  return page.evaluate(() => ({
+    onLeft: document.querySelector("#jim-stage").classList.contains("on-left"),
+    left: document.querySelector("#jim-stage").getBoundingClientRect().left,
+    name: document.querySelector("#move-stage").getAttribute("aria-label"),
+  }));
+}
+
+/// Records the stage on the right, presses Move stage, and records it on the
+/// left, checking each recording names the side it was taken on.
+async function recordStageSides(page) {
+  const right = await stageSide(page);
+  assert.equal(right.onLeft, false, "starts on the right");
+  assert.equal(right.name, "Move stage to the left edge");
+  await page.getByRole("button", { name: "Move stage" }).click();
+  const left = await stageSide(page);
+  assert.equal(left.onLeft, true, "moved left");
+  assert.equal(left.name, "Move stage to the right edge");
+  assert.ok(left.left < right.left, "the stage moved toward the left edge");
+  return { left, right };
+}
+
+/// Reloads, and checks the side both while the setup check still covers the
+/// page and after it closes.
+async function reloadInterview(page, expected, message) {
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await interviewReady(page);
+  assert.deepEqual(
+    await stageSide(page),
+    expected,
+    `${message}, before the setup check closes`,
+  );
+  await closeSetupCheck(page);
+  assert.deepEqual(await stageSide(page), expected, message);
+}
+
+test("Move stage keeps its side across a reload in the same tab", async (t) => {
+  if (!browser) return t.skip("playwright chromium unavailable");
+  // One context, so the second tab shares the first one's origin and cookies
+  // but, as a new tab does, not its session storage.
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+  });
+  try {
+    const page = await openInterview(
+      1280,
+      800,
+      "",
+      false,
+      await context.newPage(),
+    );
+    await closeSetupCheck(page);
+    const { left, right } = await recordStageSides(page);
+    const button = page.getByRole("button", { name: "Move stage" });
+    await reloadInterview(page, left, "still left after a reload");
+    await button.click();
+    await reloadInterview(page, right, "back right after a reload");
+    await button.click();
+    const other = await openInterview(
+      1280,
+      800,
+      "",
+      false,
+      await context.newPage(),
+    );
+    await closeSetupCheck(other);
+    assert.deepEqual(
+      await stageSide(other),
+      right,
+      "a new tab starts on the right",
+    );
+    // The lobby starts the next interview in the same tab, by navigation.
+    await page.goto(page.url(), { waitUntil: "domcontentloaded" });
+    await interviewReady(page);
+    await closeSetupCheck(page);
+    assert.deepEqual(
+      await stageSide(page),
+      right,
+      "a new interview in the same tab starts on the right",
+    );
+    await reloadInterview(
+      page,
+      right,
+      "a reload after it does not bring the old side back",
+    );
+    // The next interview's problem fails to load, which stops the page before
+    // init(); the reload it asks for must still start on the right. A 500, as
+    // a 404 falls back to the default problem instead of failing.
+    await button.click();
+    const problemJson = /\/problems\/[^/]+\.json$/;
+    await page.route(problemJson, (route) => route.fulfill({ status: 500 }));
+    await page.goto(page.url(), { waitUntil: "domcontentloaded" });
+    await page.waitForFunction(() =>
+      document
+        .querySelector("#problem-title")
+        ?.textContent.includes("could not load its problem"),
+    );
+    await page.unroute(problemJson);
+    await reloadInterview(
+      page,
+      right,
+      "a reload after a failed problem load starts on the right",
+    );
+  } finally {
+    await context.close();
+  }
+});
+
+test("Move stage still works where session storage cannot be reached", async (t) => {
+  if (!browser) return t.skip("playwright chromium unavailable");
+  const page = await browser.newPage({
+    viewport: { width: 1280, height: 800 },
+  });
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  try {
+    await page.addInitScript(() => {
+      Object.defineProperty(window, "sessionStorage", {
+        get() {
+          throw new DOMException("blocked", "SecurityError");
+        },
+      });
+    });
+    await openInterview(1280, 800, "", false, page);
+    await closeSetupCheck(page);
+    const { right } = await recordStageSides(page);
+    await reloadInterview(page, right, "nothing to restore");
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
   }
 });
 
