@@ -3848,13 +3848,12 @@ test("each provider outage names its own cause", () => {
       /no available session capacity/,
     ],
     ["failed to publish microphone track", /microphone could not be connected/],
-    ["Connection timed out", /connection timed out/],
     ["ECONNREFUSED", /could not be reached/],
   ]) {
     assert.match(reason(detail), pattern, detail);
     distinct.add(reason(detail));
   }
-  assert.equal(distinct.size, 5, "five causes, five sentences");
+  assert.equal(distinct.size, 4, "four causes, four sentences");
 
   // Ordered, and the order is a claim: rate limiting is reported ahead of quota
   // because a detail naming both is a busy provider, not an exhausted account.

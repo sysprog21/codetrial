@@ -2424,12 +2424,12 @@ async function connect(preflight, presenting, liveKitSdkReady) {
       return false;
     }
     error = startupFailure || error;
-    const failure =
-      !strict && error?.name === "TimeoutError"
-        ? new Error(
-            "The interview connection timed out. Offline practice is ready.",
-          )
-        : error;
+    const practiceTimeout = !strict && error?.name === "TimeoutError";
+    const failure = practiceTimeout
+      ? new Error(
+          "The interview connection timed out. Offline practice is ready.",
+        )
+      : error;
     // Swallowed for the candidate, logged for everyone else. Offline practice
     // mode is a reasonable fallback but a terrible diagnosis: it looks the same
     // whether the server has no LiveKit credentials, the token was refused, or
@@ -2511,6 +2511,8 @@ async function connect(preflight, presenting, liveKitSdkReady) {
     const degraded = providerUiState("degraded", reason);
     if (error?.startup) {
       degraded.message = interviewerReconnectMessage(error.startup);
+    } else if (practiceTimeout) {
+      degraded.message = failure.message;
     }
     // Offline work is available as soon as setup closes, so the connection
     // wait counts against its timer too. Live timing still comes from readiness.

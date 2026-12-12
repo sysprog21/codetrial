@@ -1581,9 +1581,9 @@ for (const strict of [true, false]) {
           .textContent.includes("Offline mode is ready"),
       );
       assert.equal(await page.locator("#agent-state").textContent(), "Offline");
-      assert.match(
+      assert.equal(
         await page.locator("#presence-banner").textContent(),
-        /connection timed out.*You can still work the problem/,
+        "The interview connection timed out. Offline practice is ready.",
       );
       assert.equal(await page.locator("#editor").isEnabled(), true);
       assert.equal(await page.locator("#audio-check").isHidden(), true);

@@ -1947,9 +1947,7 @@ export function providerUiState(kind, detail = "") {
       ? "The live interview provider has no available session capacity."
       : /microphone|publish/.test(detailText)
         ? "The microphone could not be connected to the live interview."
-        : /connection timed out/.test(detailText)
-          ? "The interview connection timed out. Offline practice is ready."
-          : "The live interview provider could not be reached.";
+        : "The live interview provider could not be reached.";
   const states = {
     connecting: {
       label: "Connecting",

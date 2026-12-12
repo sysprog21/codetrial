@@ -795,9 +795,9 @@ for (const selection of ["practice", "strict"]) {
           () =>
             document.querySelector("#agent-state").textContent === "Offline",
         );
-        assert.match(
+        assert.equal(
           await page.locator("#presence-banner").textContent(),
-          /The interview connection timed out\. Offline practice is ready\./,
+          "The interview connection timed out. Offline practice is ready.",
         );
         assert.equal(await page.locator("#editor").isEnabled(), true);
       }
