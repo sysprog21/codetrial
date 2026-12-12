@@ -736,17 +736,32 @@ for (const selection of ["practice", "strict"]) {
           deadlines.set(controller.signal, { controller, ms });
           return controller.signal;
         };
-        window.fetch = (url, init) => {
-          if (url === "/api/interviews")
-            window.consentDeadline = deadlines.get(init?.signal);
-          return nativeFetch(url, init);
+        window.fetch = async (url, init) => {
+          if (url !== "/api/interviews") return nativeFetch(url, init);
+          const { signal } = init;
+          window.consentDeadline = deadlines.get(signal);
+          // A browser can report AbortError even when the signal timed out.
+          const browserAbort = (error) => {
+            if (signal.aborted)
+              throw new DOMException(
+                "The operation was aborted.",
+                "AbortError",
+              );
+            throw error;
+          };
+          const response = await nativeFetch(url, init).catch(browserAbort);
+          const json = response.json.bind(response);
+          response.json = () => json().catch(browserAbort);
+          return response;
         };
       });
       const sent = page.waitForRequest("**/api/interviews");
       await page.locator("#audio-check-join").click();
-      const consent = await sent;
-      if (stage === "body")
-        assert.equal((await consent.response()).status(), 201);
+      const consent = await within(sent, "consent request");
+      if (stage === "body") {
+        const response = await within(consent.response(), "consent headers");
+        assert.equal(response.status(), 201);
+      }
       assert.equal(
         await page.evaluate(() => window.consentDeadline?.ms),
         20_000,
@@ -755,12 +770,17 @@ for (const selection of ["practice", "strict"]) {
         "requestfailed",
         (request) => request === consent,
       );
-      await page.evaluate(() =>
-        window.consentDeadline.controller.abort(
-          new DOMException("Consent deadline", "TimeoutError"),
-        ),
+      await page.evaluate(
+        (stage) =>
+          window.consentDeadline.controller.abort(
+            new DOMException(
+              "Consent deadline",
+              stage === "headers" ? "AbortError" : "TimeoutError",
+            ),
+          ),
+        stage,
       );
-      await aborted;
+      await within(aborted, "consent abort");
       if (selection === "strict") {
         await strictFailure(
           page,
@@ -774,6 +794,10 @@ for (const selection of ["practice", "strict"]) {
         await page.waitForFunction(
           () =>
             document.querySelector("#agent-state").textContent === "Offline",
+        );
+        assert.match(
+          await page.locator("#presence-banner").textContent(),
+          /The interview connection timed out\. Offline practice is ready\./,
         );
         assert.equal(await page.locator("#editor").isEnabled(), true);
       }

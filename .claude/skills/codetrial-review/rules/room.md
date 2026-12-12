@@ -128,7 +128,7 @@ Applies to: `src/livekit*.rs`, `src/config*`, `src/web/token.rs`
 A constant sized for one job changes meaning when it is reused.
 `RECONNECT_NOTICE_LIMIT` (1 s, for a droppable notice) made fatal for the ready
 notice. `CODETRIAL_GEMINI_FIRST_OUTPUT_S` (recovery eagerness) deciding when
-the whole interview ends. A browser `TOKEN_REQUEST_TIMEOUT_MS` equal to the
+the whole interview ends. A browser `START_REQUEST_TIMEOUT_MS` equal to the
 server's `TOKEN_BODY_READ_LIMIT`, so the browser gives up before the server's
 408 arrives. Also flag durations shown to the candidate that no longer match
 the wait: "did not respond within 20 seconds" after two 20 s attempts, "about 2

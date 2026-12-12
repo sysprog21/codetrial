@@ -21,7 +21,7 @@ export function initReplay(deps) {
   ({ state, nodes, recordingEnabled, consentVersion, replayVersion } = deps);
 }
 
-const CONSENT_REQUEST_TIMEOUT_MS = 20_000;
+const START_REQUEST_TIMEOUT_MS = 20_000;
 const REPLAY_FLUSH_MS = 1000;
 const REPLAY_MAX_BATCH = 32;
 const REPLAY_RETRY_MS = 60_000;
@@ -327,19 +327,35 @@ export function recordStage() {
 /// server may already have saved consent, so leave retries to the candidate.
 export async function recordConsent() {
   if (!recordingEnabled) return null;
-  const response = await fetch("/api/interviews", {
-    method: "POST",
-    signal: AbortSignal.timeout(CONSENT_REQUEST_TIMEOUT_MS),
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ consentVersion }),
+  const { response, body } = await postStartJson("/api/interviews", {
+    consentVersion,
   });
   if (!response.ok) {
-    throw new Error(
-      (await response.json())?.error ||
-        "Could not record your recording consent.",
-    );
+    throw new Error(body?.error || "Could not record your recording consent.");
   }
-  return (await response.json()).interviewId;
+  return body.interviewId;
+}
+
+/// Consent and token each get a fresh deadline through the JSON body read.
+export async function postStartJson(url, payload) {
+  const signal = AbortSignal.timeout(START_REQUEST_TIMEOUT_MS);
+  let response;
+  try {
+    response = await fetch(url, {
+      method: "POST",
+      signal,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    return { response, body: await response.json() };
+  } catch (error) {
+    // Firefox can report AbortError at either stage of a timed-out fetch.
+    if (signal.aborted)
+      throw new DOMException("Interview start timed out", "TimeoutError");
+    // Strict also recognizes gateway timeouts with a non-JSON body.
+    if (response && !response.ok) error.status = response.status;
+    throw error;
+  }
 }
 
 /// The clock and the problem heading, restated on a throttle.
