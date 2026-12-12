@@ -6,6 +6,7 @@ import {
   DEFAULT_RUNTIME_CONFIG,
   launchChromium,
   startStaticServer,
+  waitInViewport,
 } from "./source.js";
 
 let browser = null;
@@ -25,21 +26,67 @@ after(async () => {
   await new Promise((closed) => (server ? server.close(closed) : closed()));
 });
 
-for (const [
+for (const {
   saveOrder,
   limit,
   count,
   newerCount,
   expectedPage,
-  taskMode,
-  localOnly,
-] of [
-  ["before download", 10, 10, 9, "Page 1 of 1"],
-  ["before download", 10, 11, 9, "Page 1 of 2"],
-  ["during download", 10, 11, 10, "Page 2 of 2"],
-  ["after download", 5, 6, 5, "Page 2 of 2"],
-  ["before download", 10, 2, 1, "Page 1 of 1", false, true],
-  ["before download", 10, 11, 10, "Page 2 of 2", true],
+  taskMode = false,
+  localOnly = false,
+} of [
+  {
+    saveOrder: "before download",
+    limit: 10,
+    count: 10,
+    newerCount: 9,
+    expectedPage: "Page 1 of 1",
+  },
+  {
+    saveOrder: "before download",
+    limit: 10,
+    count: 11,
+    newerCount: 9,
+    expectedPage: "Page 1 of 2",
+  },
+  {
+    saveOrder: "during download",
+    limit: 10,
+    count: 11,
+    newerCount: 10,
+    expectedPage: "Page 2 of 2",
+  },
+  {
+    saveOrder: "after download",
+    limit: 5,
+    count: 6,
+    newerCount: 5,
+    expectedPage: "Page 2 of 2",
+  },
+  {
+    saveOrder: "before download",
+    limit: 10,
+    count: 2,
+    newerCount: 1,
+    expectedPage: "Page 1 of 1",
+    localOnly: true,
+  },
+  {
+    saveOrder: "before download",
+    limit: 10,
+    count: 1,
+    newerCount: 0,
+    expectedPage: null,
+    localOnly: true,
+  },
+  {
+    saveOrder: "before download",
+    limit: 10,
+    count: 11,
+    newerCount: 10,
+    expectedPage: "Page 2 of 2",
+    taskMode: true,
+  },
 ]) {
   const lobbyPath = taskMode ? "/index.html" : "/";
   test(`Done waits for export when saving finishes ${saveOrder} with ${count} attempts at ${limit} per page on ${lobbyPath}`, async (t) => {
@@ -50,6 +97,8 @@ for (const [
     const history = Promise.withResolvers();
     const downloads = [];
     let savedReport;
+    let signedIn = true;
+    let interviewSessionRequests = 0;
     page.on("download", (download) => downloads.push(download));
     page.on("dialog", (dialog) => dialog.accept());
     if (taskMode) {
@@ -66,11 +115,20 @@ for (const [
         }),
       );
     }
-    await page.route("**/api/session", (route) =>
-      route.fulfill({
-        json: { signedIn: true, user: { login: "candidate" } },
-      }),
-    );
+    await page.route("**/api/session", (route) => {
+      if (
+        new URL(route.request().headers().referer).pathname ===
+        "/interview.html"
+      )
+        interviewSessionRequests += 1;
+      return route.fulfill({
+        json: { signedIn, user: { login: "candidate" } },
+      });
+    });
+    await page.route("**/api/logout", (route) => {
+      signedIn = false;
+      return route.fulfill({ json: {} });
+    });
     await page.route("**/api/reports", async (route) => {
       if (route.request().method() === "POST") {
         savedReport = route.request().postDataJSON();
@@ -170,38 +228,20 @@ for (const [
         await waitForSave();
       }
       assert.equal(await done.isEnabled(), true);
-      if (localOnly) {
-        const finishSession = Promise.withResolvers();
-        await page.route("**/api/session", async (route) => {
-          await finishSession.promise;
-          await route.fallback();
-        });
-        try {
-          const requested = page.waitForRequest("**/api/session", {
-            timeout: 5000,
-          });
-          await Promise.all([requested, done.click()]);
-          assert.ok(await downloadButton.isDisabled());
-          assert.equal(
-            await page
-              .getByRole("status")
-              .filter({ hasText: "Returning to the lobby" })
-              .count(),
-            1,
-          );
-        } finally {
-          finishSession.resolve();
-        }
-      } else {
-        await done.click();
+      if (expectedPage === null) {
+        await page.setViewportSize({ width: 375, height: 390 });
+        await page.emulateMedia({ colorScheme: "dark" });
       }
+      const sessionRequestsBeforeDone = interviewSessionRequests;
+      await done.click();
       const lobby = new URL(lobbyPath, base);
-      lobby.hash = localOnly
-        ? "attempt-history-title"
-        : new URLSearchParams({ attempt: savedReport.id }).toString();
+      lobby.hash = new URLSearchParams({ attempt: savedReport.id }).toString();
       await page.waitForURL((url) => url.pathname !== "/interview.html");
+      assert.equal(interviewSessionRequests, sessionRequestsBeforeDone);
       assert.equal(page.url(), lobby.href);
       assert.ok(await page.locator("#past-attempts-link").isHidden());
+      const note = page.locator("#device-report-note");
+      assert.ok(await note.isHidden());
       if (limit !== 10) {
         await page
           .locator("#attempt-page-size")
@@ -209,6 +249,36 @@ for (const [
       }
       history.resolve();
       const rows = page.locator("#attempt-history > li");
+      const open = rows
+        .filter({ hasText: savedReport.problemTitle })
+        .getByRole("button", { name: "Open report", exact: true });
+      if (expectedPage === null) {
+        await note.waitFor();
+        assert.match(
+          await note.textContent(),
+          /saved on this device.*Sign out/s,
+        );
+        assert.ok(
+          await note.evaluate((node) => node === document.activeElement),
+        );
+        await waitInViewport(page, "#device-report-note");
+        assert.ok(await page.locator("#past-attempts-link").isHidden());
+        assert.ok(await page.locator("#history").isHidden());
+        await page.evaluate(() =>
+          window.dispatchEvent(
+            new PageTransitionEvent("pageshow", { persisted: true }),
+          ),
+        );
+        await page.locator("#start:enabled").waitFor();
+        assert.ok(await note.isVisible());
+        assert.ok(
+          await note.evaluate((node) => node === document.activeElement),
+        );
+        await page.getByRole("button", { name: "Sign out" }).click();
+        await open.waitFor();
+        assert.ok(await note.isHidden());
+        return;
+      }
       await rows.first().waitFor();
       assert.equal(
         await page.locator("#attempt-page-status").textContent(),
@@ -219,21 +289,14 @@ for (const [
           await page.evaluate(() => document.activeElement.id),
           "attempt-history-title",
         );
+        assert.ok(await note.isHidden());
         return;
       }
-      const row = rows.filter({ hasText: savedReport.problemTitle });
-      const open = row.getByRole("button", {
-        name: "Open report",
-        exact: true,
-      });
       await open.waitFor();
       assert.ok(
         await open.evaluate((button) => button === document.activeElement),
       );
-      const bounds = await open.boundingBox();
-      assert.ok(
-        bounds.y >= 0 && bounds.y + bounds.height <= page.viewportSize().height,
-      );
+      await waitInViewport(page, "#attempt-history button:focus");
       if (saveOrder === "before download") {
         await page.goBack({ waitUntil: "domcontentloaded" });
         assert.equal(new URL(page.url()).pathname, "/interview.html");

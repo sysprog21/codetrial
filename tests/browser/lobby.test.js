@@ -23,6 +23,7 @@ import {
   reaches,
   read,
   startStaticServer,
+  waitInViewport,
 } from "./source.js";
 import { ACTIVE_CONTRACT, frameworkPhases } from "../../web/lib.js";
 import { PRACTICE_LIST_KEY } from "../../web/practice-list.js";
@@ -743,13 +744,7 @@ lobbyTest(
     );
     // The refusal the candidate just answered does not stay beside the reason.
     assert.equal(await page.locator("#grounding-error").textContent(), "");
-    assert.equal(
-      await page.locator("#account-status").evaluate((node) => {
-        const box = node.getBoundingClientRect();
-        return box.top >= 0 && box.bottom <= window.innerHeight;
-      }),
-      true,
-    );
+    await waitInViewport(page, "#account-status");
     assert.equal(new URL(page.url()).pathname, "/");
     assert.equal(logins, 0);
     assert.equal(await page.isDisabled("#start"), false);
@@ -3153,12 +3148,7 @@ for (const [activation, viewport, reducedMotion] of [
             summaryFocused: true,
           },
         );
-        await page.waitForFunction(() => {
-          const rect = document
-            .querySelector("#recommendation")
-            .getBoundingClientRect();
-          return rect.top >= 0 && rect.bottom <= innerHeight;
-        });
+        await waitInViewport(page, "#recommendation");
       }
 
       await activate(summary);
@@ -12357,12 +12347,7 @@ for (const entry of ["weak topic", "offscreen picker"]) {
         before,
         { timeout: 3000 },
       );
-      assert.ok(
-        await button.evaluate((node) => {
-          const rect = node.getBoundingClientRect();
-          return rect.top >= 0 && rect.bottom <= innerHeight;
-        }),
-      );
+      await waitInViewport(page, "#recent-weak-topics button");
     },
   );
 }
@@ -15074,11 +15059,7 @@ for (const width of [320, 375]) {
         await page.keyboard.press("Enter");
         await page.waitForURL(`${base}/#attempt-history-title`);
         assert.ok(await hasFocusRing(heading));
-        const destination = await heading.boundingBox();
-        assert.ok(
-          destination.y >= 0 &&
-            destination.y + destination.height <= page.viewportSize().height,
-        );
+        await waitInViewport(page, "#attempt-history-title");
         const actions = page.locator("#attempt-history > li").first();
         await actions.getByRole("button", { name: "Open report" }).click();
         const collapse = actions.getByRole("button", {
@@ -15118,12 +15099,7 @@ lobbyTest(
       release();
       await heading.waitFor();
       assert.equal(await isFocused(heading), true);
-      await page.waitForFunction(() => {
-        const { top, bottom } = document
-          .querySelector("#attempt-history-title")
-          .getBoundingClientRect();
-        return top >= 0 && bottom <= innerHeight;
-      });
+      await waitInViewport(page, "#attempt-history-title");
     } finally {
       release();
     }
@@ -15320,6 +15296,14 @@ for (const state of ["history", "empty", "failed"]) {
     `a missing saved attempt with ${state} leaves the proper destination`,
     async (page) => {
       if (state === "history") await seedSavedAttempts(page, 1, "device");
+      if (state === "empty") {
+        await page.addInitScript(() => {
+          localStorage.setItem(
+            "codetrial_review_history",
+            '[{"id":"missing"}]',
+          );
+        });
+      }
       if (state === "failed") failing.add("/api/reports");
       await page.goto(`${base}/#attempt=missing`);
       await page.waitForFunction(
@@ -15327,6 +15311,7 @@ for (const state of ["history", "empty", "failed"]) {
       );
       const link = page.locator("#past-attempts-link");
       const heading = page.locator("#attempt-history-title");
+      assert.ok(await page.locator("#device-report-note").isHidden());
       assert.equal(await link.isVisible(), state === "history");
       assert.equal(await isFocused(heading), state === "history");
       if (state === "failed")

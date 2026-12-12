@@ -198,6 +198,7 @@ const nodes = {
   logout: document.querySelector("#logout"),
   sessionHeading: document.querySelector("#session-heading"),
   recordingHistory: document.querySelector("#recording-history"),
+  deviceReportNote: document.querySelector("#device-report-note"),
   historyHeader: document.querySelector("#history-header"),
   history: document.querySelector("#history"),
   deleteReports: document.querySelector("#delete-reports"),
@@ -2486,10 +2487,16 @@ function setPastAttemptsAvailable(available) {
   nodes.pastAttemptsLink.hidden = !available;
 }
 
+function setDeviceReportNote(available) {
+  if (!available) moveFocusOut(nodes.practiceTitle, nodes.deviceReportNote);
+  nodes.deviceReportNote.hidden = !available;
+}
+
 function showProgressError(message) {
   initialHistoryHash = "";
   initialHistoryInteraction.abort();
   setPastAttemptsAvailable(false);
+  setDeviceReportNote(false);
   if (paginationSourcePending) {
     unselectedAttempts.clear();
     // A failed replacement must not retain the previous account's page.
@@ -2551,7 +2558,8 @@ function showProgress(entries, suffix, uncheckedProblemIds = null) {
     attemptPagination.reset();
   }
   progressSuffix = suffix;
-  const erasable = entries.length > 0 || readDeviceHistory().length > 0;
+  const deviceEntries = entries.length === 0 ? readDeviceHistory() : [];
+  const erasable = entries.length > 0 || deviceEntries.length > 0;
   nodes.historyHeader.hidden =
     !erasable && nodes.recordingHistory?.hidden !== false;
   nodes.deleteReports.hidden = !erasable;
@@ -2595,14 +2603,28 @@ function showProgress(entries, suffix, uncheckedProblemIds = null) {
   const destination =
     initialHistoryHash === window.location.hash ? initialHistoryHash : "";
   initialHistoryHash = "";
-  const targetId = new URLSearchParams(destination.slice(1)).get("attempt");
+  const linkedAttemptId = new URLSearchParams(
+    window.location.hash.slice(1),
+  ).get("attempt");
+  const targetId = destination ? linkedAttemptId : null;
   const target = renderProgress(targetId);
+  const deviceOnly =
+    accountHistory === true &&
+    nodes.history.hidden &&
+    Boolean(linkedAttemptId) &&
+    normalizeProgressEntries(
+      deviceEntries.filter((entry) => entry?.id === linkedAttemptId),
+    ).length > 0;
+  setDeviceReportNote(deviceOnly);
   if (
     canMoveFocus &&
-    !nodes.history.hidden &&
-    (targetId || destination === "#attempt-history-title")
+    ((deviceOnly && targetId) ||
+      (!nodes.history.hidden &&
+        (targetId || destination === "#attempt-history-title")))
   ) {
-    const focus = target ?? nodes.attemptHistoryTitle;
+    const focus = deviceOnly
+      ? nodes.deviceReportNote
+      : (target ?? nodes.attemptHistoryTitle);
     focus.focus({ preventScroll: true });
     focus.scrollIntoView({ block: "center" });
   }
@@ -3469,7 +3491,8 @@ const updateNotice = mountUpdateNotice({
   writeStored,
   onShow(notice) {
     const focused = document.activeElement;
-    if (!nodes.history.contains(focused)) return;
+    if (focused !== nodes.deviceReportNote && !nodes.history.contains(focused))
+      return;
     const control = focused.getBoundingClientRect();
     const card = notice.getBoundingClientRect();
     if (

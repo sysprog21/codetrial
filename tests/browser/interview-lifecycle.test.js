@@ -646,7 +646,9 @@ test("the Leave button releases the warning before tearing down the session", as
     },
   };
   const body = functionBody(source, "leaveRoom");
+  const runtime = {};
   const leaveRoom = new Function(
+    "globalThis",
     "state",
     "reportRecovery",
     "beforeUnloadGuard",
@@ -657,6 +659,7 @@ test("the Leave button releases the warning before tearing down the session", as
     "localRecording",
     `${body}\n}\nreturn leaveRoom;`,
   )(
+    runtime,
     {
       phase: "ending",
       reportReceiving: false,
@@ -688,8 +691,9 @@ test("the Leave button releases the warning before tearing down the session", as
   ]);
   assert.equal(target.removed, 1);
 
+  runtime.CODETRIAL_LOBBY_PATH = "/index.html";
   await leaveRoom();
-  assert.equal(calls.filter((call) => call === "navigate:/").length, 2);
+  assert.equal(calls.at(-1), "navigate:/index.html");
 });
 
 test("Practice this enables after saving and handles report clicks", () => {

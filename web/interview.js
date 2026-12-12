@@ -202,7 +202,6 @@ import {
   readDeviceHistory,
   reportIsPersisted,
   saveReportHistory,
-  sessionState,
 } from "./history.js";
 import {
   createBeforeUnloadGuard,
@@ -544,7 +543,6 @@ const state = {
   // True only after the latest report save confirms a local or account copy
   // the Past attempts flow can reopen.
   reportPersisted: false,
-  reportSaveResult: null,
   leavingRoom: false,
   isGuest: false,
   phase: "live",
@@ -5143,29 +5141,10 @@ async function skipReport() {
   await leaveRoom();
 }
 
-async function reportLobbyDestination() {
-  const path = globalThis.CODETRIAL_LOBBY_PATH ?? "/";
-  if (!state.reportPersisted) return path;
-  const { account, local } = state.reportSaveResult;
-  if (account !== "saved" || local !== "saved") {
-    const download = nodes.report.querySelector("#download-report");
-    const status = nodes.report.querySelector("#report-save-status");
-    const savedMessage = status.textContent;
-    download.disabled = true;
-    status.textContent = "Returning to the lobby...";
-    try {
-      const session = await sessionState();
-      if (
-        (session === "in" && account !== "saved") ||
-        (session === "out" && local !== "saved")
-      )
-        return `${path}#attempt-history-title`;
-    } finally {
-      status.textContent = savedMessage;
-      download.disabled = false;
-    }
-  }
-  return `${path}#attempt=${encodeURIComponent(state.reportId)}`;
+function reportLobbyDestination(path) {
+  return state.reportPersisted
+    ? `${path}#attempt=${encodeURIComponent(state.reportId)}`
+    : path;
 }
 
 async function leaveRoom(practiceButton = null, destination = null) {
@@ -5205,7 +5184,8 @@ async function leaveRoom(practiceButton = null, destination = null) {
     stopAvatar();
     stopLocalMedia();
     await localRecording.stop();
-    window.location.href = destination ? await destination() : "/";
+    const path = globalThis.CODETRIAL_LOBBY_PATH ?? "/";
+    window.location.href = destination ? destination(path) : path;
   } finally {
     state.leavingRoom = false;
   }
@@ -5518,7 +5498,6 @@ async function saveHistory(report = state.report) {
     persistAccount: !state.isGuest,
   });
   if (generation === saveGeneration && reportIsPersisted(result)) {
-    state.reportSaveResult = result;
     state.reportPersisted = true;
     updateBeforeUnloadGuard();
   }
