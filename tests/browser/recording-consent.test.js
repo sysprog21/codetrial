@@ -184,7 +184,7 @@ test("recording-consent is recorded before a token is asked for", () => {
     "the gate is restated where consent is actually written down, not only on the button",
   );
   const consent = body.indexOf("await recordConsent()");
-  const token = body.indexOf('fetch("/api/token"');
+  const token = body.indexOf('postStartJson("/api/token"');
   assert.ok(consent !== -1, "connect records consent");
   assert.ok(token !== -1, "connect asks for a token");
   assert.ok(
@@ -200,12 +200,12 @@ test("recording-consent is recorded before a token is asked for", () => {
 test("recording-consent bounds a stalled token request before offline practice", () => {
   const body = withoutComments(functionBody(script, "connect"));
   assert.ok(
-    code.includes("const TOKEN_REQUEST_TIMEOUT_MS = 20_000;"),
+    code.includes("const START_REQUEST_TIMEOUT_MS = 20_000;"),
     "the browser deadline must leave the server's body deadline time to answer",
   );
   assertIncludesCompact(
-    body,
-    "signal: AbortSignal.timeout(TOKEN_REQUEST_TIMEOUT_MS)",
+    withoutComments(functionBody(script, "postStartJson")),
+    "const signal = AbortSignal.timeout(START_REQUEST_TIMEOUT_MS)",
     "the deadline signal must cover the token request and its response body",
   );
   assert.ok(
@@ -223,7 +223,7 @@ test("recording-consent bounds a stalled token request before offline practice",
 test("recording-consent sends the version it displayed", () => {
   const body = withoutComments(functionBody(script, "recordConsent"));
   assert.ok(
-    body.includes('fetch("/api/interviews"'),
+    body.includes('postStartJson("/api/interviews"'),
     "consent is posted, not assumed",
   );
   assert.ok(

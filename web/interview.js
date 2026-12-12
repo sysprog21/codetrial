@@ -155,6 +155,7 @@ import {
 import {
   flushReplay,
   initReplay,
+  postStartJson,
   recordAvatarState,
   recordConsent,
   recordReplay,
@@ -288,9 +289,6 @@ let editorParseSlow = false;
 // keystroke sends ~10x more full-buffer packets than anyone consumes.
 const CODE_PUBLISH_DEBOUNCE_MS = 300;
 const LIVEKIT_SDK_LOAD_TIMEOUT_MS = 20_000;
-// Bounds startup through the response headers. The server may finish claim and
-// dispatch after the browser has fallen back to offline practice.
-const TOKEN_REQUEST_TIMEOUT_MS = 20_000;
 // How long Start waits for a pending judge, which only C needs, before the
 // token names the language. A slow judge must not hold the interview back.
 const JUDGE_LANGUAGE_WAIT_MS = 5_000;
@@ -2279,49 +2277,40 @@ async function connect(preflight, presenting, liveKitSdkReady) {
     // `hideExamples` goes only when ticked, so Jim is not told the examples are
     // on a screen that does not show them. The preflight holding the box is
     // closed for good by now, so this is the choice the page renders.
-    const response = await fetch("/api/token", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      signal: AbortSignal.timeout(TOKEN_REQUEST_TIMEOUT_MS),
-      body: JSON.stringify({
-        ...(strict
-          ? {
-              selectionMode: "strict",
-              ...(params.has("difficulty")
-                ? { difficulties: params.getAll("difficulty") }
-                : {}),
-              ...(previous ? { previousAssignment: previous } : {}),
-            }
-          : { problemId: problem.page }),
-        ...(namedDuration ? { durationMin } : {}),
-        interviewId,
-        interviewLoop,
-        interviewMode: mode,
-        ...(!whiteboard ? { language: state.language } : {}),
-        interviewProfile,
-        ...(interviewGrounding ? { interviewGrounding } : {}),
-        ...(nodes.interviewerAccent.value
-          ? { interviewerAccent: nodes.interviewerAccent.value }
-          : {}),
-        ...(nodes.interviewerVoice.value
-          ? { interviewerVoice: nodes.interviewerVoice.value }
-          : {}),
-        ...(nodes.hideExamples.checked ? { hideExamples: true } : {}),
-        ...(exampleDrawingEnabled ? { exampleDrawing: true } : {}),
-        ...(candidateLedEnabled ? { candidateLed: true } : {}),
-        ...(!editorOptions.execution ? { codeExecution: false } : {}),
-      }),
+    const { response, body: connection } = await postStartJson("/api/token", {
+      ...(strict
+        ? {
+            selectionMode: "strict",
+            ...(params.has("difficulty")
+              ? { difficulties: params.getAll("difficulty") }
+              : {}),
+            ...(previous ? { previousAssignment: previous } : {}),
+          }
+        : { problemId: problem.page }),
+      ...(namedDuration ? { durationMin } : {}),
+      interviewId,
+      interviewLoop,
+      interviewMode: mode,
+      ...(!whiteboard ? { language: state.language } : {}),
+      interviewProfile,
+      ...(interviewGrounding ? { interviewGrounding } : {}),
+      ...(nodes.interviewerAccent.value
+        ? { interviewerAccent: nodes.interviewerAccent.value }
+        : {}),
+      ...(nodes.interviewerVoice.value
+        ? { interviewerVoice: nodes.interviewerVoice.value }
+        : {}),
+      ...(nodes.hideExamples.checked ? { hideExamples: true } : {}),
+      ...(exampleDrawingEnabled ? { exampleDrawing: true } : {}),
+      ...(candidateLedEnabled ? { candidateLed: true } : {}),
+      ...(!editorOptions.execution ? { codeExecution: false } : {}),
     });
     if (!response.ok) {
-      const failure = await response.json().catch((error) => {
-        throw Object.assign(error, { status: response.status });
-      });
       throw Object.assign(
-        new Error(failure?.error || "Failed to create a session."),
-        { code: failure?.code, status: response.status },
+        new Error(connection?.error || "Failed to create a session."),
+        { code: connection?.code, status: response.status },
       );
     }
-    const connection = await response.json();
     // First, before anything below can throw: from here the server holds an
     // interviewer for this start, and only this token can let it go early.
     grantedStart = { roomName: connection.roomName, token: connection.token };
@@ -2435,12 +2424,12 @@ async function connect(preflight, presenting, liveKitSdkReady) {
       return false;
     }
     error = startupFailure || error;
-    const failure =
-      !strict && error?.name === "TimeoutError"
-        ? new Error(
-            "The interview connection timed out. Offline practice is ready.",
-          )
-        : error;
+    const practiceTimeout = !strict && error?.name === "TimeoutError";
+    const failure = practiceTimeout
+      ? new Error(
+          "The interview connection timed out. Offline practice is ready.",
+        )
+      : error;
     // Swallowed for the candidate, logged for everyone else. Offline practice
     // mode is a reasonable fallback but a terrible diagnosis: it looks the same
     // whether the server has no LiveKit credentials, the token was refused, or
@@ -2522,6 +2511,8 @@ async function connect(preflight, presenting, liveKitSdkReady) {
     const degraded = providerUiState("degraded", reason);
     if (error?.startup) {
       degraded.message = interviewerReconnectMessage(error.startup);
+    } else if (practiceTimeout) {
+      degraded.message = failure.message;
     }
     // Offline work is available as soon as setup closes, so the connection
     // wait counts against its timer too. Live timing still comes from readiness.

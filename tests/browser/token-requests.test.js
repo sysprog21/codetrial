@@ -19,6 +19,16 @@ before(async () => {
   if (browser)
     ({ server, base } = await startStaticServer({
       runtimeConfig: DEFAULT_RUNTIME_CONFIG,
+      // Leave the socket open so Chromium has to abort the fetch itself.
+      handle(request, response, url) {
+        if (url.pathname !== "/held-consent") return false;
+        request.resume();
+        if (url.search === "?body") {
+          response.writeHead(201, { "Content-Type": "application/json" });
+          response.write('{"interviewId":');
+        }
+        return true;
+      },
     }));
 });
 after(async () => {
@@ -314,6 +324,10 @@ async function recordedPage(
     const id = `recorded-${seen.consents.length + 1}`;
     seen.consents.push(id);
     seen.order.push(`consent:${id}`);
+    if (options.stallConsent)
+      return route.continue({
+        url: `${base}/held-consent?${options.stallConsent}`,
+      });
     if (!consentRefused) acceptedConsents.add(id);
     return consentRefused
       ? route.fulfill({
@@ -704,6 +718,107 @@ for (const selection of ["practice", "strict"]) {
 }
 
 for (const selection of ["practice", "strict"]) {
+  for (const stage of ["headers", "body"]) {
+    test(`${selection} recovers from a recording consent timeout at ${stage}`, async (t) => {
+      const ctx = await recordedPage(t, selection, "oauth", false, {
+        stallConsent: stage,
+      });
+      if (!ctx) return;
+      const { page, seen } = ctx;
+      await recordedReady(page);
+      // Keep the real fetch and body reader. Pick the deadline by its
+      // signal, since the SDK and token waits have the same duration.
+      await page.evaluate(() => {
+        const deadlines = new WeakMap();
+        const nativeFetch = window.fetch;
+        AbortSignal.timeout = (ms) => {
+          const controller = new AbortController();
+          deadlines.set(controller.signal, { controller, ms });
+          return controller.signal;
+        };
+        window.fetch = async (url, init) => {
+          if (url !== "/api/interviews") return nativeFetch(url, init);
+          const { signal } = init;
+          window.consentDeadline = deadlines.get(signal);
+          // A browser can report AbortError even when the signal timed out.
+          const browserAbort = (error) => {
+            if (signal.aborted)
+              throw new DOMException(
+                "The operation was aborted.",
+                "AbortError",
+              );
+            throw error;
+          };
+          const response = await nativeFetch(url, init).catch(browserAbort);
+          const json = response.json.bind(response);
+          response.json = () => json().catch(browserAbort);
+          return response;
+        };
+      });
+      const sent = page.waitForRequest("**/api/interviews");
+      await page.locator("#audio-check-join").click();
+      const consent = await within(sent, "consent request");
+      if (stage === "body") {
+        const response = await within(consent.response(), "consent headers");
+        assert.equal(response.status(), 201);
+      }
+      assert.equal(
+        await page.evaluate(() => window.consentDeadline?.ms),
+        20_000,
+      );
+      const aborted = page.waitForEvent(
+        "requestfailed",
+        (request) => request === consent,
+      );
+      await page.evaluate(
+        (stage) =>
+          window.consentDeadline.controller.abort(
+            new DOMException(
+              "Consent deadline",
+              stage === "headers" ? "AbortError" : "TimeoutError",
+            ),
+          ),
+        stage,
+      );
+      await within(aborted, "consent abort");
+      if (selection === "strict") {
+        await strictFailure(
+          page,
+          "Strict Interview connection timed out. Return to the lobby or retry media preflight.",
+        );
+        const retry = page.locator("#audio-check-join");
+        assert.equal(await retry.textContent(), "Retry media preflight");
+        assert.equal(await retry.isEnabled(), true);
+        assert.equal(await retry.isVisible(), true);
+      } else {
+        await page.waitForFunction(
+          () =>
+            document.querySelector("#agent-state").textContent === "Offline",
+        );
+        assert.equal(
+          await page.locator("#presence-banner").textContent(),
+          "The interview connection timed out. Offline practice is ready.",
+        );
+        assert.equal(await page.locator("#editor").isEnabled(), true);
+      }
+      assert.deepEqual(
+        await page.evaluate(() =>
+          window.acquiredTracks
+            .map((track) => [track.kind, track.readyState])
+            .sort(),
+        ),
+        [
+          ["audio", "ended"],
+          ["video", "ended"],
+        ],
+      );
+      assert.deepEqual(seen.order, ["consent:recorded-1"]);
+      assert.equal(seen.recordingRequests, 0);
+      assert.equal(await page.evaluate(() => window.roomJoins.length), 0);
+      assert.deepEqual(seen.unexpected, []);
+    });
+  }
+
   test(`recording-enabled ${selection} consent refusal never asks for a token`, async (t) => {
     const ctx = await recordedPage(t, selection, "oauth", true);
     if (!ctx) return;
