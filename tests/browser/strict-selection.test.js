@@ -1522,7 +1522,7 @@ for (const strict of [true, false]) {
         const controller = new AbortController();
         deadlines.set(controller.signal, milliseconds);
         window.expireToken = () =>
-          controller.abort(new DOMException("Token deadline", "TimeoutError"));
+          controller.abort(new DOMException("Token deadline", "AbortError"));
         return controller.signal;
       };
       window.fetch = (...args) => {
@@ -1581,9 +1581,9 @@ for (const strict of [true, false]) {
           .textContent.includes("Offline mode is ready"),
       );
       assert.equal(await page.locator("#agent-state").textContent(), "Offline");
-      assert.match(
+      assert.equal(
         await page.locator("#presence-banner").textContent(),
-        /You can still work the problem/,
+        "The interview connection timed out. Offline practice is ready.",
       );
       assert.equal(await page.locator("#editor").isEnabled(), true);
       assert.equal(await page.locator("#audio-check").isHidden(), true);
