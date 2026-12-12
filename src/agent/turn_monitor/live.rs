@@ -43,12 +43,14 @@ pub const EARLY_CLOSE_MINUTES: i64 = 5;
 /// candidate's timer shows whole minutes, and the turn takes a while to say.
 const MINUTES_TOLERANCE: i64 = 1;
 
-/// Phrases with which an interviewer ends the session. A turn that also asks
-/// something is not a goodbye: "good luck debugging, what would you try?".
+/// Phrases with which an interviewer ends the session, in a sentence that
+/// asks nothing: "good luck debugging, what would you try?" is no goodbye.
 ///
 /// Only phrases that end the session: "good luck" and "that's all" also open
 /// a problem ("take your time, and good luck") or answer one ("that's all
-/// correct"), and "let's wrap up" can mean a loop.
+/// correct"), and "let's wrap up" can mean a loop. The interviewer saying it
+/// has nothing more to ask ends one too, and the candidate being told they are
+/// set does not: "you're all set to start".
 const CLOSING_WORDS: &[&str] = &[
     "thanks for your time",
     "thank you for your time",
@@ -56,8 +58,17 @@ const CLOSING_WORDS: &[&str] = &[
     "that's all the time",
     "that's all for today",
     "that's all we need today",
-    "we'll wrap up here",
-    "we will wrap up here",
+    "wrap up here",
+    "we're all set",
+    "we are all set",
+    "i have no further questions",
+    "i have no more questions",
+    "i don't have any further questions",
+    "i don't have any more questions",
+    "i don't have further questions",
+    "i do not have any further questions",
+    "i do not have any more questions",
+    "i do not have further questions",
 ];
 
 /// A reference to the end can also describe a plan ("after the test") or an
@@ -75,9 +86,10 @@ const END_DECLARATIONS: &[&str] = &[
 ];
 
 /// Words that take back a closing phrase in their own sentence: "this isn't
-/// the end of the interview", "we don't need to end the interview yet". Read
-/// per sentence, so "you still have time to practice" in one sentence does not
-/// take back "thanks for your time" in the next.
+/// the end of the interview", "we don't need to end the interview yet", "I
+/// have no further questions about the approach". Read per sentence, so "you
+/// still have time to practice" in one sentence does not take back "thanks for
+/// your time" in the next.
 const NOT_CLOSING_WORDS: &[&str] = &[
     "isn't the end",
     "is not the end",
@@ -85,6 +97,32 @@ const NOT_CLOSING_WORDS: &[&str] = &[
     "do not need to end",
     "no need to end",
     "still have time",
+    "questions about",
+];
+
+/// Words of a question that asks only whether the candidate has more: "do you
+/// have any questions for me?", "is there anything else you'd like to
+/// discuss?". It asks nothing about the work, so it does not keep a closing
+/// turn open the way "what would you try?" does.
+const HAND_BACK_WORDS: &[&str] = &[
+    "questions for me",
+    "any questions",
+    "final questions",
+    "other questions",
+    "anything else",
+    "anything you'd like",
+    "anything you would like",
+];
+
+/// Words that make such a question a goodbye of its own: it names the end
+/// ("before we wrap up", "any final questions") or turns to the talk an
+/// interview ends on ("about the role or the team").
+const LAST_QUESTION_WORDS: &[&str] = &[
+    "wrap up",
+    "before we finish",
+    "final questions",
+    "about the role",
+    "about the team",
 ];
 
 /// Whether `text` uses any of `words` as a term.
@@ -114,6 +152,27 @@ fn declares_interview_end(sentence: &str) -> bool {
     END_DECLARATIONS
         .iter()
         .any(|phrase| words == spelled_words(phrase))
+}
+
+/// Whether a turn says goodbye. A sentence that closes the session does,
+/// and so does a question that hands the floor back before the end; a question
+/// about anything else means the work goes on, whatever the turn says beside
+/// it.
+fn says_goodbye(reply: &str) -> bool {
+    let (questions, statements): (Vec<_>, Vec<_>) = reply
+        .split_inclusive(['.', '!', '?'])
+        .partition(|sentence| sentence.ends_with('?'));
+    let closes = |sentence: &&str| {
+        (says_any(sentence, CLOSING_WORDS) || declares_interview_end(sentence))
+            && !says_any(sentence, NOT_CLOSING_WORDS)
+    };
+    questions
+        .iter()
+        .all(|question| says_any(question, HAND_BACK_WORDS))
+        && (statements.iter().any(closes)
+            || questions
+                .iter()
+                .any(|question| says_any(question, LAST_QUESTION_WORDS)))
 }
 
 /// Whether a goodbye now would close the session early: a coding-only
@@ -190,12 +249,7 @@ pub fn check_turn(state: &crate::agent::RuntimeState, line: usize) -> Vec<Monito
     if asks > 1 {
         flags.push(MonitorFlag::SeveralAsks);
     }
-    let goodbye = !reply.contains('?')
-        && reply.split_inclusive(['.', '!']).any(|sentence| {
-            (says_any(sentence, CLOSING_WORDS) || declares_interview_end(sentence))
-                && !says_any(sentence, NOT_CLOSING_WORDS)
-        });
-    if goodbye && closing_would_be_early(state) {
+    if says_goodbye(reply) && closing_would_be_early(state) {
         flags.push(MonitorFlag::EarlyClose);
     }
 
