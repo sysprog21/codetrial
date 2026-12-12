@@ -7,6 +7,7 @@ import {
   mountFinalCodeCopy,
 } from "../../web/render.js";
 import { launchChromium, startStaticServer } from "./source.js";
+import { mountCopyButton } from "../../web/copy.js";
 
 const session = (code) => ({
   report: { incomplete: true, summary: "Interview ended.", hintsUsed: 0 },
@@ -217,3 +218,72 @@ test("a pending copy ignores duplicate clicks", async (t) => {
   await copying;
   assert.equal(view.status.textContent, "Copied!");
 });
+
+for (const newFirst of [false, true]) {
+  for (const rejectOld of [false, true]) {
+    for (const rejectNew of [false, true]) {
+      test(`invalidating a pending ${rejectOld ? "failure" : "success"} preserves a newer ${rejectNew ? "failure" : "success"} when the ${newFirst ? "newer" : "older"} write finishes first`, async (t) => {
+        t.mock.timers.enable({ apis: ["setTimeout"] });
+        const view = controls();
+        const writes = [];
+        const completions = [];
+        let text = "old results";
+        const invalidate = mountCopyButton(
+          view.button,
+          view.status,
+          () => text,
+          "Copy failed.",
+          {
+            writeText: (value) => {
+              writes.push(value);
+              return new Promise((resolve, reject) => {
+                completions.push({ resolve, reject });
+              });
+            },
+          },
+        );
+        const oldCopy = view.button.click();
+        await view.button.click();
+        assert.deepEqual(writes, ["old results"]);
+        invalidate();
+        assert.equal(view.status.textContent, "");
+        assert.equal(view.attributes.has("aria-disabled"), false);
+        text = "new results";
+        const newCopy = view.button.click();
+        assert.deepEqual(writes, ["old results", "new results"]);
+        const finish = (index, rejected) => {
+          if (rejected) completions[index].reject(new Error("write denied"));
+          else completions[index].resolve();
+        };
+        const expected = rejectNew ? "Copy failed." : "Copied!";
+        if (newFirst) {
+          finish(1, rejectNew);
+          await newCopy;
+          assert.equal(view.status.textContent, expected);
+          assert.equal(view.attributes.has("aria-disabled"), false);
+          t.mock.timers.tick(1000);
+          finish(0, rejectOld);
+          await oldCopy;
+        } else {
+          finish(0, rejectOld);
+          await oldCopy;
+          assert.equal(view.status.textContent, "Copying...");
+          assert.equal(view.attributes.get("aria-disabled"), "true");
+          await view.button.click();
+          assert.deepEqual(writes, ["old results", "new results"]);
+          finish(1, rejectNew);
+          await newCopy;
+        }
+        assert.equal(view.status.textContent, expected);
+        assert.equal(view.attributes.has("aria-disabled"), false);
+        assert.deepEqual(writes, ["old results", "new results"]);
+        if (newFirst) {
+          t.mock.timers.tick(999);
+          assert.equal(view.status.textContent, expected);
+          t.mock.timers.tick(1);
+          assert.equal(view.status.textContent, rejectNew ? expected : "");
+        }
+      });
+    }
+  }
+}
