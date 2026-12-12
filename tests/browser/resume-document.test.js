@@ -1,8 +1,114 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { decomposeResume, monthNumber } from "../../web/resume-document.js";
-import { textItem as at } from "./resume-fixture.js";
+import { projectPair, textItem as at } from "./resume-fixture.js";
 
+for (const date of [
+  "2026",
+  "Spring 2026",
+  "Summer 2026",
+  "Fall 2026",
+  "Autumn 2026",
+  "Winter 2026",
+  "Fr\u00fchling 2026",
+  "Sommer 2026",
+  "Herbst 2026",
+  "Present",
+  "Jan 2026 - Mar 2026",
+  "Mar. 2026",
+  "Sept. 2025",
+  "03/2026",
+  "2026-03",
+]) {
+  for (const [layout, x] of [
+    ["adjacent", 225],
+    ["right-aligned", 430],
+  ]) {
+    for (const splitTitle of [false, true]) {
+      test(`projects stay separate with ${layout} ${date}, split title ${splitTitle}`, () => {
+        const { entries } = decomposeResume(projectPair(date, x, splitTitle))
+          .sections[0];
+        const range = date === "Jan 2026 - Mar 2026";
+        assert.deepEqual(
+          entries.map(({ title, date: parsedDate, items }) => [
+            title,
+            parsedDate,
+            items.map(({ text }) => text),
+          ]),
+          [
+            ["Alpha Service", "Oct 2025 - Nov 2025", ["Built a feature."]],
+            [
+              range ? "Beta Service" : `Beta Service ${date}`,
+              range ? date : "",
+              ["Reduced latency to 15 ms."],
+            ],
+          ],
+        );
+      });
+    }
+  }
+}
+
+for (const splitTitle of [false, true]) {
+  test(`a project without bullets does not consume the next header, split ${splitTitle}`, () => {
+    const { entries } = decomposeResume(
+      projectPair("2026", 430, splitTitle, false),
+    ).sections[0];
+    assert.deepEqual(
+      entries.map(({ title, organization, date, items }) => [
+        title,
+        organization,
+        date,
+        items.map(({ text }) => text),
+      ]),
+      [
+        ["Alpha Service", "", "Oct 2025 - Nov 2025", []],
+        ["Beta Service 2026", "", "", ["Reduced latency to 15 ms."]],
+      ],
+    );
+  });
+}
+
+for (const [alphaDate, betaDate] of [
+  ["2025", "2026"],
+  ["Present", "Spring 2026"],
+  ["Mar 2025", "Jan 2026"],
+]) {
+  for (const [splitTitle, dateX] of [
+    [false, 225],
+    [false, 430],
+    [true, 225],
+    [true, 430],
+  ]) {
+    for (const alphaBullet of [true, false]) {
+      test(`single labels ${alphaDate} and ${betaDate} establish their date column, split ${splitTitle}, date x ${dateX}, first bullet ${alphaBullet}`, () => {
+        const { entries } = decomposeResume(
+          projectPair(betaDate, dateX, splitTitle, alphaBullet, {
+            alphaDate,
+            compact: true,
+          }),
+        ).sections[0];
+        assert.deepEqual(
+          entries.map(({ title, organization, date, items }) => [
+            title,
+            organization,
+            date,
+            items.map(({ text }) => text),
+          ]),
+          [
+            [
+              `Alpha Service ${alphaDate}`,
+              "",
+              "",
+              alphaBullet ? ["Built a feature."] : [],
+            ],
+            [`Beta Service ${betaDate}`, "", "", ["Reduced latency to 15 ms."]],
+          ],
+        );
+      });
+    }
+  }
+}
 test("positioned sections are read by column with dates and wrapped bullets attached", () => {
   const document = decomposeResume([
     at("Alex Example", 42, 760, 20),
@@ -126,6 +232,223 @@ const outline = ({ sections }) =>
       ...items.map(({ text }) => text),
     ]),
   ]);
+
+for (const parts of [
+  ["Built service in", "2026"],
+  ["Reduced latency by", "40%."],
+  ["Reduced latency by 40%.", "Source"],
+  ["Reduced latency by", "40%.", "Source"],
+  ["Reduced latency by", "40%. Source"],
+  ["Implementation language", "Rust"],
+  ["Implementation language", "Shipped 2026"],
+  ["Runtime", "Version 2026"],
+  ["Status", "Released 2026"],
+  ["Reduced latency by", "40%.", "2026"],
+  ["Reduced latency by", "40%. Source", "2026"],
+]) {
+  test(`a split PDF detail ${parts.join(" | ")} stays in its project`, () => {
+    const document = decomposeResume([
+      at("Projects", 40, 750, 14),
+      at("Alpha Service", 40, 725),
+      at("Oct 2025 - Nov 2025", 430, 725),
+      at("- Built a feature.", 40, 708),
+      ...parts.map((part, index) =>
+        at(part, [40, 230, 430][index], 690, 10, 120),
+      ),
+      at("- Added a cache.", 40, 674),
+    ]);
+    assert.deepEqual(outline(document), [
+      [
+        "projects",
+        [
+          "# Alpha Service @ Oct 2025 - Nov 2025",
+          "Built a feature.",
+          parts.join(" "),
+          "Added a cache.",
+        ],
+      ],
+    ]);
+  });
+}
+
+for (const title of [
+  "Dr. Watson",
+  "St. Louis Transit",
+  "Acme Inc. Platform",
+  "U.S. Transit",
+  "Acme Inc.",
+  "U.S.",
+  "J. Smith Platform",
+  "A. B. Index",
+]) {
+  test(`project title ${title} uses the section date column`, () => {
+    const document = decomposeResume([
+      at("Projects", 40, 750, 14),
+      at("Alpha Service", 40, 725),
+      at("Oct 2025 - Nov 2025", 430, 725),
+      at("- Built a feature.", 40, 708),
+      at(title, 40, 690),
+      at("2026", 430, 690),
+      at("- Added a cache.", 40, 674),
+    ]);
+    assert.deepEqual(outline(document), [
+      [
+        "projects",
+        [
+          "# Alpha Service @ Oct 2025 - Nov 2025",
+          "Built a feature.",
+          `# ${title} 2026`,
+          "Added a cache.",
+        ],
+      ],
+    ]);
+  });
+}
+test("a wrapped bullet does not create a paragraph gap before a detail year", () => {
+  const document = decomposeResume([
+    at("Projects", 40, 750, 14),
+    at("Alpha Service", 40, 725),
+    at("Oct 2025 - Nov 2025", 430, 725),
+    at("- Built a feature that", 40, 708),
+    at("used a local cache.", 52, 696),
+    at("Built service in", 40, 680, 10, 120),
+    at("2026", 230, 680),
+    at("- Added a cache.", 40, 664),
+  ]);
+  assert.deepEqual(outline(document), [
+    [
+      "projects",
+      [
+        "# Alpha Service @ Oct 2025 - Nov 2025",
+        "Built a feature that used a local cache.",
+        "Built service in 2026",
+        "Added a cache.",
+      ],
+    ],
+  ]);
+});
+
+test("a split season label uses its complete right-aligned date column", () => {
+  const document = decomposeResume([
+    at("Projects", 40, 750, 14),
+    at("Alpha Service", 40, 725),
+    at("Oct 2025 - Nov 2025", 430, 725, 10, 130),
+    at("- Built a feature.", 40, 708),
+    at("Dr. Watson", 40, 690),
+    at("Spring", 480, 690, 10, 40),
+    at("2026", 540, 690, 10, 20),
+    at("- Added a cache.", 40, 674),
+  ]);
+  assert.deepEqual(outline(document), [
+    [
+      "projects",
+      [
+        "# Alpha Service @ Oct 2025 - Nov 2025",
+        "Built a feature.",
+        "# Dr. Watson Spring 2026",
+        "Added a cache.",
+      ],
+    ],
+  ]);
+});
+
+test("a multi-run detail with a distant year is not an adjacent project label", () => {
+  const document = decomposeResume([
+    at("Projects", 40, 750, 14),
+    at("Alpha Service", 40, 725),
+    at("Oct 2025 - Nov 2025", 430, 725),
+    at("- Built a feature.", 40, 707),
+    at("Built", 40, 689, 10, 35),
+    at("service in", 110, 689, 10, 50),
+    at("2026", 230, 689),
+    at("- Added a cache.", 40, 671),
+  ]);
+  assert.deepEqual(outline(document), [
+    [
+      "projects",
+      [
+        "# Alpha Service @ Oct 2025 - Nov 2025",
+        "Built a feature.",
+        "Built service in 2026",
+        "Added a cache.",
+      ],
+    ],
+  ]);
+});
+
+test("a split indented PDF row continues its project bullet", () => {
+  const document = decomposeResume([
+    at("Projects", 40, 750, 14),
+    at("Alpha Service", 40, 725),
+    at("Oct 2025 - Nov 2025", 430, 725),
+    at("- Built a caching layer for the", 40, 708, 10, 250),
+    at("search service", 52, 696, 10, 100),
+    at("(Redis)", 190, 696, 10, 60),
+    at("- Added a cache.", 40, 680, 10, 250),
+  ]);
+  assert.deepEqual(outline(document), [
+    [
+      "projects",
+      [
+        "# Alpha Service @ Oct 2025 - Nov 2025",
+        "Built a caching layer for the search service (Redis)",
+        "Added a cache.",
+      ],
+    ],
+  ]);
+});
+
+for (const [label, x] of [
+  ["Spring", 52],
+  ["spring of", 40],
+]) {
+  test(`a date row keeps later wraps in its bullet at x ${x}`, () => {
+    const document = decomposeResume([
+      at("Projects", 40, 750, 14),
+      at("Alpha Service", 40, 725),
+      at("Oct 2025 - Nov 2025", 430, 725),
+      at("- Built the service by", 40, 708, 10, 250),
+      at(label, x, 696, 10, 100),
+      at("2026", 190, 696, 10, 60),
+      at("and shipped it to users.", x, 684, 10, 150),
+      at("- Added a cache.", 40, 668, 10, 250),
+    ]);
+    assert.deepEqual(outline(document), [
+      [
+        "projects",
+        [
+          "# Alpha Service @ Oct 2025 - Nov 2025",
+          `Built the service by ${label} 2026 and shipped it to users.`,
+          "Added a cache.",
+        ],
+      ],
+    ]);
+  });
+}
+
+test("a new date-labelled detail keeps its following lowercase wrap", () => {
+  const document = decomposeResume([
+    at("Projects", 40, 750, 14),
+    at("Alpha Service", 40, 725),
+    at("Oct 2025 - Nov 2025", 430, 725),
+    at("- Built a feature.", 40, 708),
+    at("Built service in", 40, 690, 10, 120),
+    at("2026", 430, 690),
+    at("and shipped it to users.", 40, 678),
+    at("- Added a cache.", 40, 662),
+  ]);
+  assert.deepEqual(outline(document), [
+    [
+      "projects",
+      [
+        "# Alpha Service @ Oct 2025 - Nov 2025",
+        "Built a feature.",
+        "Built service in 2026 and shipped it to users.",
+        "Added a cache.",
+      ],
+    ],
+  ]);
+});
 
 test("a bullet glyph or hyphen exported as its own item still starts that bullet", () => {
   for (const marker of ["", "-"]) {

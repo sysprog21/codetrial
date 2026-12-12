@@ -13,6 +13,35 @@ export const textItem = (
   hasEOL: true,
 });
 
+export const projectPair = (
+  date,
+  dateX,
+  splitTitle = false,
+  alphaBullet = true,
+  { alphaDate = "Oct 2025 - Nov 2025", compact = false } = {},
+) => [
+  textItem("Projects", 40, 750, 14, 100),
+  textItem("Alpha Service", 40, 725, 10, 180),
+  textItem(alphaDate, 430, 725, 10, 130),
+  ...(alphaBullet
+    ? [textItem("\u2022 Built a feature.", 40, compact ? 707 : 708, 10, 250)]
+    : []),
+  ...(splitTitle
+    ? [
+        textItem("Beta", 40, compact ? 689 : 682, 10, 35),
+        textItem("Service", 110, compact ? 689 : 682, 10, 70),
+      ]
+    : [textItem("Beta Service", 40, compact ? 689 : 682, 10, 180)]),
+  textItem(date, dateX, compact ? 689 : 682, 10, 130),
+  textItem(
+    "\u2022 Reduced latency to 15 ms.",
+    40,
+    compact ? 671 : 665,
+    10,
+    300,
+  ),
+];
+
 export const goldenResume = `Alex Sample
 alex@example.invalid
 

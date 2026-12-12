@@ -73,6 +73,15 @@ const monthOnly = `(?:${monthSpellings.join("|")})[.]?`;
 const month = `(?:${monthOnly} |\\d{1,2}[/.])?`;
 const year = "(?:19|20)\\d{2}";
 const dateValue = `(?:${year}-\\d{1,2}|${month}${year})`;
+const season =
+  "spring|summer|fall|autumn|winter|fr\u00fchling|fruehling|sommer|herbst";
+// Header labels can identify an entry without supplying a calendar range.
+const dateLabel = new RegExp(
+  `^(?:(?:(?:${season})\\s+)?${year}|${ongoing}|${dateValue})$`,
+  "iu",
+);
+const titleAbbreviations =
+  /(?<!\S)(?:(?:Dr|Mr|Mrs|Ms|Prof|St|Inc|Corp|Ltd|Co|Jr|Sr)\.|(?:\p{L}\.)+)(?=\s|$)/giu;
 // "Jun - Aug 2024" names its year once, and a range may sit in parentheses.
 const date = new RegExp(
   `(?<![\\p{L}\\p{N}])\\(?(${dateValue}|${monthOnly})\\s*(?:[-\\u2013\\u2014]|to|bis)\\s*(${dateValue}|${ongoing})\\)?$`,
@@ -156,15 +165,31 @@ function runsAtBaseline(items) {
       const marker =
         run && !stripListMarker(`${run.text} `) && gap <= item.size * 4;
       if (!run || (gap > Math.max(14, item.size * 1.6) && !marker)) {
-        runs.push({ ...item });
+        runs.push({ ...item, parts: [{ ...item, start: 0 }] });
         continue;
       }
-      run.text += (gap > item.size * 0.16 ? " " : "") + item.text;
+      const separator = gap > item.size * 0.16 ? " " : "";
+      run.parts.push({ ...item, start: run.text.length + separator.length });
+      run.text += separator + item.text;
       run.right = Math.max(run.right, item.right);
       run.size = Math.max(run.size, item.size);
     }
     return runs
-      .map((run) => ({ ...run, text: normalizeSnippet(run.text) }))
+      .map(({ parts, ...run }) => {
+        const dateAt = parts.findIndex((part, offset) => {
+          if (offset === 0) return false;
+          const suffix = normalizeSnippet(run.text.slice(part.start));
+          return (
+            suffix && (dateLabel.test(suffix) || resumeDate(suffix) === suffix)
+          );
+        });
+        if (dateAt > 0)
+          run.dateColumn = {
+            x: parts[dateAt].x,
+            right: Math.max(...parts.slice(dateAt).map(({ right }) => right)),
+          };
+        return { ...run, text: normalizeSnippet(run.text) };
+      })
       .filter(({ text }) => text);
   });
 }
@@ -178,6 +203,7 @@ function joinDates(lines) {
     const previous = joined.at(-1);
     if (previous && Math.abs(previous.y - line.y) <= 3 && isDateRun(line)) {
       previous.text += ` | ${line.text}`;
+      previous.dateColumn = { x: line.x, right: line.right };
       continue;
     }
     joined.push({ ...line });
@@ -350,23 +376,99 @@ function entryFields(text, dateRange) {
   return { title, organization: organization.join(" | "), date: dateRange };
 }
 
+export function projectHeader(
+  lines,
+  index,
+  end,
+  { entry, entryX, previous, dateColumns = [], continues = false } = {},
+) {
+  const line = lines[index];
+  const parts = lines.slice(index, end).map(({ text: part }) => part);
+  const title = parts.join(" ");
+  const rowRange = resumeDate(title);
+  const labelAt = parts.findIndex(
+    (_, offset) => offset > 0 && dateLabel.test(parts.slice(offset).join(" ")),
+  );
+  const label =
+    labelAt > 0
+      ? {
+          x: lines[index + labelAt].x,
+          right: Math.max(
+            ...lines.slice(index + labelAt, end).map(({ right }) => right),
+          ),
+        }
+      : undefined;
+  const alignedDate =
+    label &&
+    dateColumns.some(
+      ({ x, right }) =>
+        Math.abs(label.x - x) <= 3 || Math.abs(label.right - right) <= 3,
+    );
+  const titleRuns = labelAt > 1 ? lines.slice(index, index + labelAt) : [];
+  const titleGaps = titleRuns
+    .slice(1)
+    .map((run, offset) => run.x - titleRuns[offset].right);
+  // An adjacent label can follow one title run or share the spacing
+  // between several; neither placement requires the fixed date column.
+  const adjacentDate =
+    label &&
+    Math.abs(line.x - entryX) <= 1 &&
+    titleGaps.every((gap) => gap > 0 && gap <= line.size * 4) &&
+    label.x - (titleRuns.at(-1) ?? line).right <=
+      (titleGaps.length
+        ? Math.max(...titleGaps) + Math.max(14, line.size * 1.6)
+        : line.size * 4);
+  // A larger gap after a bullet is a paragraph break, independent of
+  // whether a short adjacent date occupies the section's date column.
+  const preceding = lines[index - 1];
+  const separated =
+    isBulletLine(previous) &&
+    preceding &&
+    preceding.y - line.y > 2 * Math.max(preceding.size, line.size);
+  const headerTitle = rowRange
+    ? title.slice(0, -rowRange.length)
+    : parts.slice(0, labelAt).join(" ");
+  const opens = Boolean(
+    end > index + 1 &&
+    (rowRange ||
+      (labelAt > 0 &&
+        (alignedDate || adjacentDate || separated || line.large || !entry))) &&
+    !/[.!?](?:\s|$)/u.test(headerTitle.replace(titleAbbreviations, "")) &&
+    !continues &&
+    (isBulletLine(lines[end]) || !entry),
+  );
+  return {
+    title,
+    rowRange,
+    labelAt,
+    column: label ?? lines[end - 1].dateColumn,
+    opens,
+  };
+}
+
 export function decomposeResume(source) {
   const lines =
     typeof source === "string" ? textLines(source) : positionedLines(source);
   const sections = [];
   let section;
   let entry;
+  let entryX;
   let previous;
   let itemLine;
   let number = 0;
   let headerThrough = -1;
+  let dateColumns = [];
   const newSection = ({ kind, heading }) => {
     section = { id: ++number, kind, heading, entries: [] };
     sections.push(section);
+    dateColumns = [];
     entry = undefined;
+    entryX = undefined;
     previous = undefined;
   };
-  const newEntry = (fields = entryFields("", "")) => {
+  const newEntry = (fields = entryFields("", ""), x, column) => {
+    if (column) dateColumns.push(column);
+    entryX = x;
     entry = { id: ++number, ...fields, items: [] };
     section.entries.push(entry);
   };
@@ -380,6 +482,7 @@ export function decomposeResume(source) {
     // A column that does not open with a heading opens like the page does.
     if (line.columnStart) {
       section = undefined;
+      dateColumns = [];
       entry = undefined;
       previous = undefined;
     }
@@ -426,6 +529,36 @@ export function decomposeResume(source) {
       while (line.y !== undefined && Math.abs(lines[end]?.y - line.y) <= 3) {
         end += 1;
       }
+      const header =
+        section.kind === "projects"
+          ? projectHeader(lines, index, end, {
+              entry,
+              entryX,
+              previous,
+              dateColumns,
+              continues,
+            })
+          : undefined;
+      if (header?.opens) {
+        newEntry(
+          entryFields(header.title, header.rowRange),
+          line.x,
+          header.column,
+        );
+        headerThrough = end - 1;
+        previous = lines[end - 1];
+        continue;
+      }
+      if (header?.labelAt > 0) {
+        headerThrough = end - 1;
+        if (continues) {
+          item.text += ` ${header.title}`;
+        } else {
+          addItem(header.title, line);
+          previous = line;
+        }
+        continue;
+      }
       if (
         entry?.date &&
         !entry.organization &&
@@ -452,13 +585,13 @@ export function decomposeResume(source) {
         !sentence &&
         !continues
       ) {
-        newEntry({ ...fields, organization: text });
+        newEntry({ ...fields, organization: text }, next.x, next.dateColumn);
         headerThrough = index + 1;
         previous = next;
         continue;
       }
       if (nextRange && nextText === nextRange) {
-        newEntry(entryFields(text, ""));
+        newEntry(entryFields(text, ""), line.x, line.dateColumn);
         entry.date = nextRange;
         headerThrough = index + 1;
         previous = next;
@@ -471,7 +604,7 @@ export function decomposeResume(source) {
         !isBulletLine(next) &&
         !headingKind(nextText)
       ) {
-        newEntry({ title: text, organization: nextText, date: later });
+        newEntry({ title: text, organization: nextText, date: later }, line.x);
         headerThrough = index + 2;
         previous = following;
         continue;
@@ -479,7 +612,7 @@ export function decomposeResume(source) {
     }
     if (!["skills", "summary"].includes(section.kind) && range) {
       if (text === range && entry && !entry.date && !item) entry.date = range;
-      else newEntry(entryFields(text, range));
+      else newEntry(entryFields(text, range), line.x, line.dateColumn);
     } else if (bullet) {
       if (text) addItem(text, line);
     } else if (continues) {
@@ -490,7 +623,7 @@ export function decomposeResume(source) {
       !/[.!?]$/u.test(text) &&
       (line.large || (lines[index + 1] && isBulletLine(lines[index + 1])))
     ) {
-      newEntry(entryFields(text, ""));
+      newEntry(entryFields(text, ""), line.x, line.dateColumn);
     } else {
       addItem(text, line);
     }
