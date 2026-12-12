@@ -903,6 +903,9 @@ fn static_problem_bank_and_judges_cover_each_problem() {
             "snakes-and-ladders",
             "portal lands on a portal leading back",
         ),
+        ("snakes-and-ladders", "seventh square leads to the finish"),
+        ("snakes-and-ladders", "token rests on a portal"),
+        ("snakes-and-ladders", "third square leads to the finish"),
         ("minimum-genetic-mutation", "target not approved"),
         (
             "minimum-genetic-mutation",

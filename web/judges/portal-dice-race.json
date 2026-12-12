@@ -209,6 +209,93 @@
         ]
       ],
       "expected": 2
+    },
+    {
+      "label": "seventh square leads to the finish",
+      "input": [
+        [
+          [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          [
+            -1,
+            16,
+            -1,
+            -1
+          ],
+          [
+            -1,
+            -1,
+            -1,
+            -1
+          ]
+        ]
+      ],
+      "expected": 1
+    },
+    {
+      "label": "token rests on a portal",
+      "input": [
+        [
+          [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          [
+            16,
+            1,
+            1,
+            1
+          ],
+          [
+            -1,
+            8,
+            1,
+            1
+          ]
+        ]
+      ],
+      "expected": 3
+    },
+    {
+      "label": "third square leads to the finish",
+      "input": [
+        [
+          [
+            -1,
+            -1,
+            -1
+          ],
+          [
+            -1,
+            -1,
+            -1
+          ],
+          [
+            -1,
+            -1,
+            9
+          ]
+        ]
+      ],
+      "expected": 1
     }
   ],
   "paramNames": [
