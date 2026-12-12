@@ -67,6 +67,21 @@ function entryTime(raw) {
   return Number.isFinite(at) ? at : null;
 }
 
+function pendingProblemId(entry) {
+  return entry.pageMapChecked !== true &&
+    typeof entry.problemId === "string" &&
+    entry.problemId.trim() !== ""
+    ? entry.problemId
+    : null;
+}
+
+/// The problem id a page-map lookup could still resolve for a stored row, or
+/// null. Shared by the lookup trigger and `normalizeProgressEntry` so the two
+/// cannot drift apart without re-sanitizing every saved report.
+export function pendingPageMapProblemId(raw) {
+  return pendingProblemId(unwrapEntry(raw));
+}
+
 export function normalizeProgressEntry(raw) {
   const wrapper = raw && typeof raw === "object" ? raw : {};
   const entry = unwrapEntry(raw);
@@ -96,6 +111,8 @@ export function normalizeProgressEntry(raw) {
       typeof entry.problemId === "string"
         ? entry.problemId
         : String(wrapper.problemId ?? ""),
+    // Only a row that a page-map lookup could still resolve offers a reload.
+    pageMapPending: pendingProblemId(entry) !== null,
     // Keep the saved title separate from the history display placeholder.
     savedProblemTitle:
       typeof entry.problemTitle === "string" ? entry.problemTitle.trim() : "",

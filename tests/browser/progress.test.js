@@ -9,6 +9,7 @@ import {
   problemAttemptSummaries,
   normalizeProgressEntries,
   normalizeProgressEntry,
+  pendingPageMapProblemId,
   phaseChartData,
   pickerEntry,
   progressModelFrom,
@@ -1159,4 +1160,34 @@ test("an attempt carries its final code only as a string", () => {
       normalizeProgressEntry({ code: stored, report: {} }).code,
       null,
     );
+});
+
+test("an attempt marks pageMapPending only for unchecked non-blank string problem IDs", () => {
+  for (const raw of [
+    { problemId: "retired-problem", pageMapChecked: true, report: {} },
+    {
+      payload: {
+        problemId: "retired-problem",
+        pageMapChecked: true,
+        report: {},
+      },
+    },
+  ]) {
+    assert.equal(pendingPageMapProblemId(raw), null);
+    assert.equal(normalizeProgressEntry(raw).pageMapPending, false);
+  }
+  for (const stored of [undefined, false, "true", 1, null]) {
+    const raw = {
+      problemId: "retired-problem",
+      pageMapChecked: stored,
+      report: {},
+    };
+    assert.equal(pendingPageMapProblemId(raw), "retired-problem");
+    assert.equal(normalizeProgressEntry(raw).pageMapPending, true);
+  }
+  for (const problemId of [undefined, "", "  ", "\t\n", 42, null]) {
+    const raw = { problemId, report: {} };
+    assert.equal(pendingPageMapProblemId(raw), null);
+    assert.equal(normalizeProgressEntry(raw).pageMapPending, false);
+  }
 });
