@@ -1,8 +1,10 @@
 import { test } from "node:test";
+import assert from "node:assert/strict";
 import {
   assertRejects,
   assertRejectsSome,
   assertSolves,
+  rejectingLabels,
 } from "./compiler-explorer-fixture.js";
 
 const cell = (board, square, reversed = (row) => row % 2 === 1) => {
@@ -12,7 +14,10 @@ const cell = (board, square, reversed = (row) => row % 2 === 1) => {
   return board[n - 1 - row][reversed(row, n) ? n - 1 - col : col];
 };
 
-// Exact-turn sets avoid the reference's visited-state bookkeeping.
+// Exact-turn sets avoid the reference's visited-state bookkeeping. `marks`
+// adds a visited set that holds the "rolled" squares, the "destinations" or
+// "both", and a roll found in it is skipped: by the square it lands on with
+// `checkBeforePortal`, by its destination otherwise.
 const search = (
   board,
   hops,
@@ -22,9 +27,12 @@ const search = (
     highestRoll = 6,
     again = () => true,
     reversed,
+    marks,
+    checkBeforePortal,
   } = {},
 ) => {
   const finish = board.length ** 2;
+  const visited = marks && new Set([start]);
   let reachable = new Set([start]);
   // A shortest route cannot revisit a square, so it takes fewer than n*n turns.
   for (let turn = 1; turn < finish; turn += 1) {
@@ -38,32 +46,16 @@ const search = (
           if (portal === -1 || (hop > 0 && !again(destination, portal))) break;
           destination = portal;
         }
+        if (visited) {
+          if (visited.has(checkBeforePortal ? landing : destination)) continue;
+          if (marks !== "destinations") visited.add(landing);
+          if (marks !== "rolled") visited.add(destination);
+        }
         next.add(destination);
       }
     }
     if (next.has(finish)) return turn;
     reachable = next;
-  }
-  return -1;
-};
-
-const skipVisitedLanding = (board) => {
-  const finish = board.length ** 2;
-  const visited = new Set([1]);
-  const queue = [[1, 0]];
-  for (const [square, turns] of queue) {
-    for (
-      let landing = square + 1;
-      landing <= Math.min(square + 6, finish);
-      landing += 1
-    ) {
-      if (visited.has(landing)) continue;
-      const portal = cell(board, landing);
-      const destination = portal === -1 ? landing : portal;
-      if (destination === finish) return turns + 1;
-      if (!visited.has(destination)) queue.push([destination, turns + 1]);
-      visited.add(landing).add(destination);
-    }
   }
   return -1;
 };
@@ -75,17 +67,27 @@ test("snakes-and-ladders cases reject wrong starts, rolls, row order and portal 
   const seventh = "seventh square leads to the finish";
   const resting = "token rests on a portal";
   const third = "third square leads to the finish";
+  const beside = "second and fourth squares lead to the third";
+  const eleventh = "eleventh square leads to the tenth";
   assertSolves(
     problem,
     (board) => search(board, 1),
     (name) => `one portal per turn must solve "${name}"`,
   );
-  assertRejects(
-    problem,
-    forward,
-    skipVisitedLanding,
-    "a roll onto a square first reached by a portal must still take that square's portal",
-  );
+  for (const [bookkeeping, labels] of [
+    [{ marks: "rolled", checkBeforePortal: true }, []],
+    [{ marks: "destinations", checkBeforePortal: false }, []],
+    [{ marks: "both", checkBeforePortal: true }, [forward, beside]],
+    [{ marks: "destinations", checkBeforePortal: true }, [forward, beside]],
+    [{ marks: "rolled", checkBeforePortal: false }, [eleventh]],
+    [{ marks: "both", checkBeforePortal: false }, [eleventh]],
+  ]) {
+    assert.deepEqual(
+      rejectingLabels(problem, (board) => search(board, 1, bookkeeping)),
+      labels,
+      `a search with ${JSON.stringify(bookkeeping)}`,
+    );
+  }
   assertRejects(
     problem,
     backward,

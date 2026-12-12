@@ -848,7 +848,7 @@ pub const PROBLEM_RUBRICS: &[Problem] = &[
         difficulty: "Medium",
         summary: "Given a square board with boustrophedon numbering and shortcut jumps, return the fewest die rolls to reach the final square, or -1 if it cannot be reached.",
         optimal: "Convert square numbers to board coordinates using the alternating row direction, then BFS from square 1 over die rolls 1 through 6. Apply at most one snake or ladder per move and mark visited destinations. O(n^2) time and space.",
-        pitfalls: "Mapping rows from the top instead of bottom; applying chains of snakes/ladders in one move; marking pre-teleport squares instead of destinations; using DFS for a shortest path; off-by-one around square numbers.",
+        pitfalls: "Mapping rows from the top instead of bottom; applying chains of snakes/ladders in one move; skipping a square's snake or ladder because another one already led to that square; using DFS for a shortest path; off-by-one around square numbers.",
     },
     Problem {
         id: "minimum-genetic-mutation",
