@@ -310,6 +310,21 @@ expanded Example drawing, the stage turns compact: the avatar and Hide avatar
 are hidden, the card is smaller so it covers less of the code and the drawing,
 and the captions move to the bottom corner.
 
+An expanded drawing that leaves no strip beside it wide enough for a readable
+card, as below 1024px wide or at a large root font, docks the card instead in a
+row of its own under the editor, so it covers nothing of the drawing. The page
+then scrolls; the card is capped at `40dvh` and scrolls on its own, with the
+captions first so they stay in view, and the editor's height leaves room for
+that cap rather than for the card's live height, so captions streaming in do
+not move the drawing's controls. The card stays outside the editor, so the
+ending wait and the report still float it over themselves and make the rest
+inert. Shrinking the drawing restores the floating card.
+
+When the configured sidebar and the editor's 30rem minimum cannot fit in the
+viewport's content width, the expanded drawing stacks below the sidebar.
+Expansion and focus moved off the hidden divider bring the editor into view;
+ordinary resizing preserves the reader's scroll position.
+
 Move stage switches the full stage or the compact card to the opposite window
 edge at the same height. Its visible label is a short "Move" with an arrow, so
 it shares Hide avatar's row in a wide font and the full stage keeps its height;

@@ -11,6 +11,9 @@ import {
   boardPoint,
 } from "./whiteboard.js";
 
+// Between the label and its controls, as `.board-text-controls` sets it.
+const TEXT_CONTROLS_GAP_PX = 18;
+
 // The overlay is a draft, not a drawing operation. Both surfaces commit through
 // their existing recording and publishing paths only when Confirm succeeds.
 export function mountBoardText(
@@ -127,8 +130,46 @@ export function mountBoardText(
     // Keep fixed-size controls within the scrollable surface, even for a small
     // draft at its right edge. They are never scaled with the label.
     const toolbarWidth = Math.min(280, canvas.clientWidth);
-    controls.style.left = `${limit((draft.width * sx - toolbarWidth) / 2, -draft.x * sx, canvas.clientWidth - draft.x * sx - toolbarWidth)}px`;
+    const left = canvas.offsetLeft + canvas.clientLeft + draft.x * sx;
+    let controlsLeft = limit(
+      (draft.width * sx - toolbarWidth) / 2,
+      -draft.x * sx,
+      canvas.clientWidth - draft.x * sx - toolbarWidth,
+    );
     controls.style.width = `${toolbarWidth}px`;
+    // Below the label, the controls can fall past the end of a surface the
+    // canvas fills, where a pointer cannot reach them without scrolling the
+    // surface first. They open above it instead when only that side fits.
+    const top = canvas.offsetTop + canvas.clientTop + draft.y * sy;
+    const bounds = host.getBoundingClientRect();
+    const visibleTop = host.scrollTop + Math.max(0, -bounds.top);
+    const visibleBottom =
+      host.scrollTop + Math.min(host.clientHeight, innerHeight - bounds.top);
+    controls.style.maxHeight = "";
+    controls.style.overflowY = "";
+    const height = controls.offsetHeight;
+    let controlsTop = draft.height * sy + TEXT_CONTROLS_GAP_PX;
+    if (top + controlsTop + height > visibleBottom) {
+      if (top - TEXT_CONTROLS_GAP_PX - height >= visibleTop) {
+        controlsTop = -TEXT_CONTROLS_GAP_PX - height;
+      } else {
+        // A short surface may fit neither vertical slot. Use its side room
+        // when available, and keep the actions in a scrollable visible card.
+        const right = left + draft.width * sx + TEXT_CONTROLS_GAP_PX;
+        if (right + toolbarWidth <= host.scrollLeft + host.clientWidth)
+          controlsLeft = right - left;
+        else if (left - TEXT_CONTROLS_GAP_PX - toolbarWidth >= host.scrollLeft)
+          controlsLeft = -TEXT_CONTROLS_GAP_PX - toolbarWidth;
+        const available = Math.max(0, visibleBottom - visibleTop);
+        controls.style.maxHeight = `${available}px`;
+        controls.style.overflowY = "auto";
+        controlsTop =
+          limit(top, visibleTop, visibleBottom - Math.min(height, available)) -
+          top;
+      }
+    }
+    controls.style.left = `${controlsLeft}px`;
+    controls.style.top = `${controlsTop}px`;
   }
   function close(focus = true) {
     const previous = gesture;
@@ -455,5 +496,8 @@ export function mountBoardText(
   canvas.addEventListener("keydown", onDraftKeydown);
   const observer = new ResizeObserver(refresh);
   observer.observe(canvas);
+  host.addEventListener("scroll", refresh, { passive: true });
+  window.addEventListener("scroll", refresh, { passive: true });
+  window.addEventListener("resize", refresh);
   return { refresh, cancel: close, busy: () => gesture !== null };
 }
