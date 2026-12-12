@@ -779,7 +779,10 @@ candidate depended on; treat both as context, never as a numeric deduction.
 /// The follow-ups the interviewer was handed, numbered as `followUps` cites
 /// them, or the instruction to judge none. They are listed on the condition the
 /// live prompt hands them over, so the reviewer is never asked whether a
-/// follow-up the interviewer did not hold was raised.
+/// follow-up the interviewer did not hold was raised. The lead repeats the
+/// limit `released_follow_ups` gave: no cap in a coding-only interview, the
+/// only plan `BehavioralRound::of` reports as `NotConfigured`, and at most two
+/// where a behavioral round follows.
 fn report_follow_ups(input: &ReportPromptInput<'_>) -> String {
     let follow_ups = input
         .follow_up_release
@@ -791,6 +794,8 @@ fn report_follow_ups(input: &ReportPromptInput<'_>) -> String {
         "FOLLOW-UPS: {}\n{}\nReturn one `followUps` entry for each, with its number as `index`. Set `raised` to true only when an Interviewer line in the transcript poses that follow-up, in any wording; the candidate bringing up the same idea unprompted does not raise it. For a raised follow-up, `assessment` is one to three sentences written to the candidate as \"you\": what the answer covered and what a stronger answer would have added, citing what was said. Interviewer agreement does not show the answer was correct. Use null for `assessment` when `raised` is false.",
         if input.follow_up_release == crate::agent::FollowUpRelease::First {
             "A passing run released only the first follow-up to the interviewer:"
+        } else if input.behavioral_round == BehavioralRound::NotConfigured {
+            "By the time the coding round completed, the interviewer had been given these, to raise in order and one at a time:"
         } else {
             "By the time the coding round completed, the interviewer had been given these, to raise at most two of them in order:"
         },

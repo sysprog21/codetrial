@@ -92,7 +92,7 @@ pub fn language_choice(spoken: &str, context: LanguageChoiceContext) -> String {
 /// come sooner, alone, after an early pass; see `early_follow_up`.
 fn follow_ups_text(lead: &str, limit: &str, follow_ups: &[&str]) -> String {
     format!(
-        "{lead}, at most two of these, in order and one at a time, {AS_A_SCENARIO}{limit}:\n{}",
+        "{lead}, in order and one at a time, {AS_A_SCENARIO}{limit}:\n{}",
         numbered_list(follow_ups)
     )
 }
@@ -108,23 +108,28 @@ const NOT_AT_WRAP_UP_COST: &str = "and it is never raised at the cost of wrap-up
 /// The follow-ups the interviewer may now use, or none: the coding round is not
 /// complete, or the problem has none to give. One rule for the evidence reply
 /// that releases them and the cold restart that hands them over again.
+///
+/// A coding-only interview, whose time runs until the timer or the candidate
+/// ends it, may raise every one the wrap-up leaves time for; where a behavioral
+/// round follows, at most two.
 pub fn released_follow_ups(state: &RuntimeState) -> Option<String> {
     (coding_round_complete(state) && !state.follow_ups.is_empty()).then(|| {
-        let text = if state.interview_loop == InterviewLoop::CodingOnly {
-            follow_ups_text(
+        let (lead, limit, if_raised) = if state.interview_loop == InterviewLoop::CodingOnly {
+            (
                 "Follow-ups you may raise only after unresolved failures are addressed",
-                "",
-                state.follow_ups,
+                ", and never at the cost of wrap-up",
+                "do not raise it again",
             )
         } else {
-            follow_ups_text(
-                "The coding round is complete. Follow-ups you may now raise",
+            (
+                "The coding round is complete. Follow-ups you may now raise, at most two of these",
                 ", and never at the cost of the behavioral round or wrap-up",
-                state.follow_ups,
+                "it counts as one of the two",
             )
         };
+        let text = follow_ups_text(lead, limit, state.follow_ups);
         if state.early_follow_up {
-            format!("{text}\nThe first was offered earlier; if you raised it, it counts as one of the two.")
+            format!("{text}\nThe first was offered earlier; if you raised it, {if_raised}.")
         } else {
             text
         }

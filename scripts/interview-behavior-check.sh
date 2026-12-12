@@ -18,8 +18,10 @@ set -eu
 # Incidents mode replays tests/fixtures/interviewer-incidents/cases.json and
 # requires INCIDENT_RESULTS (a new JSONL path outside the repository) and
 # INCIDENT_CALL_CAP (positive); INCIDENT_RUNS defaults to 5 per turn. The
-# all-passed A/B (incidents::the_all_passed_reaction_asks_one_thing) only prints
-# counts for a reader to compare, so it runs only when named.
+# all-passed A/B (incidents::the_all_passed_reaction_asks_one_thing) and the
+# follow-up cap A/B
+# (incidents::a_candidate_asking_for_more_gets_the_third_follow_up) only print
+# counts for a reader to compare, so they run only when named.
 #
 # Injection mode requires BEHAVIOR_INJECTION_CONFIG (isolated config),
 # BEHAVIOR_INJECTION_RESULTS (new scratch JSONL path), and explicit positive
@@ -77,7 +79,8 @@ export CODETRIAL_ENV
 cargo test --manifest-path "$ROOT/Cargo.toml" --test interview_behavior -- \
     --ignored --nocapture --skip injection::instruction_injection_probes \
     --skip incidents::incident_corpus_baseline \
-    --skip incidents::the_all_passed_reaction_asks_one_thing
+    --skip incidents::the_all_passed_reaction_asks_one_thing \
+    --skip incidents::a_candidate_asking_for_more_gets_the_third_follow_up
 
 # The report check lives with the crate's own tests so it can run the report
 # path production runs, repairs included, without publishing it.
