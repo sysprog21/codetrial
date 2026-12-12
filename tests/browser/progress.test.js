@@ -230,6 +230,33 @@ for (const account of [false, true]) {
   });
 }
 
+test("date bounds filter the entire progress model for device and account history", () => {
+  const rows = [1, 2, 3, 4].map((day) =>
+    entry(`day-${day}`, `2026-01-0${day}T00:00:00Z`, 70, {
+      language: day === 3 ? "javascript" : "python",
+    }),
+  );
+  for (const history of [rows, rows.map((payload) => ({ payload }))]) {
+    const selected = buildProgressModel(history, {
+      from: at(2),
+      to: at(4),
+      language: "python",
+    });
+    assert.deepEqual(
+      selected.attempts.map((row) => row.id),
+      ["day-2"],
+    );
+    assert.equal(selected.total, 4);
+    assert.equal(selected.series.Algorithm[0].points.length, 1);
+    assert.equal(
+      buildProgressModel(history, { from: at(4) }).attempts.length,
+      1,
+    );
+    assert.equal(buildProgressModel(history, { to: at(2) }).attempts.length, 1);
+    assert.equal(buildProgressModel(history).attempts.length, 4);
+  }
+});
+
 test("problem filtering combines with every existing filter for local and account history", () => {
   const rows = [
     entry("match", "2026-01-01", 55),
