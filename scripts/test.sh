@@ -289,7 +289,14 @@ SLICE
             echo "browser shard $BROWSER_SHARD is empty" >&2
             return 1
         fi
+
         # The CI log is where the next record of run times comes from.
+        # BROWSER_TIMES names a file that gets the same lines, which is how a
+        # later step compares them with the record without reading the log.
+        if [ -n "${BROWSER_TIMES:-}" ]; then
+            set -- --test-reporter="$ROOT/scripts/browser-timing-reporter.mjs" \
+                --test-reporter-destination="$BROWSER_TIMES" "$@"
+        fi
         set -- --test-reporter="$ROOT/scripts/browser-timing-reporter.mjs" \
             --test-reporter-destination=stdout "$@"
     fi

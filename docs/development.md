@@ -107,7 +107,10 @@ hide the others. The browser lane runs as three jobs, each with a
 `tests/browser/durations.json`, modeling that node starts files in name order,
 two at a time. The record names only the slow suites, and any other counts as
 one second. A sharded run prints each suite's time, and
-`scripts/browser-durations.py` rebuilds the record from those CI logs. Clippy
+`scripts/refresh-browser-durations.sh` rebuilds the record from those CI logs.
+After the gates, the browser jobs warn when a suite took more than twice its
+recorded seconds, counting a suite the record leaves out as five; the warning
+never fails the job. Clippy
 and Rust tests share the Rust lane's build cache; the desktop app's clippy and
 tests run in the same lane against their own lockfile and cache. The Rust lane
 installs both crates' system packages in one apt transaction. Formatting,
