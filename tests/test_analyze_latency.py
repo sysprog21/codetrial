@@ -656,6 +656,73 @@ class ComparisonTests(unittest.TestCase):
         self.assertLess(low, 0)
         self.assertGreater(high, 0)
 
+    @staticmethod
+    def sessions(*centres, replies=31, room="r"):
+        """Tool replies, one session per centre, spread evenly over +-100 ms."""
+        return [
+            captured(
+                room=room,
+                session=session,
+                turn=turn,
+                tool_batches=1,
+                server_total_ms=3_000 + centre - 100 + 200 * turn // (replies - 1),
+            )
+            for session, centre in enumerate(centres, 1)
+            for turn in range(replies)
+        ]
+
+    def test_sessions_not_replies_are_the_unit_of_the_session_test(self):
+        # Each after session is 150 ms slower than the before session it
+        # follows but faster than the next one: pooled, the replies look
+        # shifted; as four sessions a side, six of sixteen pairs say before
+        # was slower, which is no evidence either way.
+        before = MODULE.analyze(self.sessions(1_000, 1_200, 1_400, 1_600))
+        after = MODULE.analyze(self.sessions(1_150, 1_350, 1_550, 1_750))
+        kind = MODULE.compare(before, after)["origins"]["last_voiced_pcm"]["kinds"][
+            "tool"
+        ]
+        low, high = kind["shift"]["ci95_ms"]
+        self.assertGreater(low, 0)
+        result = kind["session_shift"]
+        self.assertEqual(result["sessions"], {"before": 4, "after": 4})
+        self.assertEqual(result["medians_ms"]["before"], [1_000, 1_200, 1_400, 1_600])
+        self.assertEqual(result["after_faster"], 6 / 16)
+        self.assertGreater(result["p"], 0.05)
+        self.assertEqual(result["min_p"], 2 / 70)
+
+    def test_a_session_is_a_room_and_a_session_number(self):
+        before = MODULE.analyze(
+            self.sessions(1_000, replies=3) + self.sessions(1_200, replies=3, room="q")
+        )
+        after = MODULE.analyze(self.sessions(1_000, 1_100, replies=3))
+        kind = MODULE.compare(before, after)["origins"]["last_voiced_pcm"]["kinds"][
+            "tool"
+        ]
+        self.assertEqual(kind["session_shift"]["sessions"], {"before": 2, "after": 2})
+
+    def test_too_few_sessions_to_show_a_shift_are_flagged(self):
+        before = MODULE.analyze(self.sessions(1_000, 1_100, 1_200, replies=3))
+        after = MODULE.analyze(self.sessions(2_000, 2_100, 2_200, replies=3))
+        comparison = MODULE.compare(before, after)
+        result = comparison["origins"]["last_voiced_pcm"]["kinds"]["tool"][
+            "session_shift"
+        ]
+        self.assertEqual((result["p"], result["min_p"]), (0.1, 0.1))
+        self.assertEqual(result["after_faster"], 0.0)
+        text = MODULE.render_comparison(comparison)
+        self.assertIn("sessions 3 -> 3  p=0.1  after faster 0.00", text)
+        self.assertIn("p cannot fall below 0.1", text)
+        four = MODULE.analyze(self.sessions(1_000, 1_100, 1_200, 1_300, replies=3))
+        self.assertNotIn(
+            "cannot fall below", MODULE.render_comparison(MODULE.compare(four, four))
+        )
+        # A kind one side never saw has no sessions to compare.
+        self.assertIsNone(
+            MODULE.compare(self.report(), self.report((True, 1_000)))["origins"][
+                "last_voiced_pcm"
+            ]["kinds"]["tool"]["session_shift"]
+        )
+
     def test_stalls_are_compared_as_rates(self):
         before = self.report((True, 1_000), (True, 9_000))
         after = self.report((True, 1_000), (False, 200))
@@ -2231,6 +2298,35 @@ class ControlAdapterTests(unittest.TestCase):
         self.assertIn("owed_gap_s", " ".join(adapted["unobservable"]))
         with self.assertRaises(MODULE.AdapterRefused):
             MODULE.adapt_control(CONTROL_SHA, report, report)
+
+    def test_the_adapted_comparison_keeps_each_side_s_sessions(self):
+        # control_view must carry room and session, or the session-level
+        # test has nothing to group the legacy replies by.
+        legacy = [
+            captured(
+                origin="prompt",
+                session=session,
+                turn=turn,
+                server_total_ms=1_500 + 100 * session,
+            )
+            for session in (1, 2, 3)
+            for turn in (1, 2)
+        ]
+        candidate = []
+        for session in (1, 2, 3):
+            candidate += (
+                reply(1, 10_000, 20_000, session=session)
+                + reply(2, 30_000, 40_000, session=session)
+                + hour_clock(session=session)
+            )
+        adapted = MODULE.adapt_control(
+            CONTROL_SHA, MODULE.analyze(legacy), MODULE.analyze(candidate)
+        )
+        result = adapted["comparison"]["origins"]["prompt"]["kinds"]["no_tool"][
+            "session_shift"
+        ]
+        self.assertEqual(result["sessions"], {"before": 3, "after": 3})
+        self.assertEqual(len(set(result["medians_ms"]["before"])), 3)
 
 
 def arm_lines(sessions):
