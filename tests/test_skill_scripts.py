@@ -4585,18 +4585,6 @@ class ReviewBundleTests(unittest.TestCase):
         self.assertEqual(since["status"], "diverged")
         self.assertIn("whole diff", since["why"])
         self.assertNotIn("since.diff", written)
-        # The base merged in keeps the earlier head an ancestor, but the
-        # comparison then carries the base's own work too.
-        result, written = self.bundle(
-            "--since", "c0ffee1", env={"FAKE_COMPARE": "ahead 1"}
-        )
-        since = json.loads(result.stdout)["since"]
-        self.assertEqual(since["status"], "merged")
-        self.assertEqual(
-            since["why"],
-            "a merge since then brings in other work, so the whole diff is reviewed",
-        )
-        self.assertNotIn("since.diff", written)
 
     def rewritten_bundle(
         self,
@@ -5667,23 +5655,364 @@ class ReviewBundleTests(unittest.TestCase):
             self.assertIn("old head cannot be found", since["why"])
             self.assertFalse([name for name in written if name.startswith("since.")])
 
-    def test_a_failed_compare_for_a_plain_push_keeps_the_full_review(self):
-        with tempfile.TemporaryDirectory() as repo:
-            git, commit, at = self.history(repo)
+    def moved_on(self, repo, shape):
+        """The old head's branch moved on by shape, then gained a commit adding four.
+
+        push: no merge. base merge: main1 merged in. other merge: a branch off
+        main0 adding c.js merged in. base first: main1 checked out and the old
+        head merged into it, so the old head is off the first-parent chain.
+        evil merge: main1 merged in, the merge commit itself changing three.
+        resolved conflict: main2 merged in, its conflicting line resolved by
+        hand and the rest of the base kept. merge only: main1 merged in and
+        nothing after, as Update branch pushes it, so no commit adds four.
+        revert: a commit adding four and one taking it out again. stacked:
+        main1 merged in, then a branch off main0 adding c.js that the base
+        merges after, so main2 is moved to that merge and the head and the base
+        share two merge bases.
+        """
+        git, commit, at = self.history(repo)
+        git("checkout", "-q", "work")
+        two, three = "TWO", "three"
+        if shape in ("base merge", "merge only"):
+            git("merge", "-q", "--no-edit", at["main1"])
+            if shape == "merge only":
+                return at, git("rev-parse", "HEAD")
+        elif shape == "evil merge":
+            git("merge", "-q", "--no-commit", at["main1"])
+            three = "THREE"
+            Path(repo, "a.js").write_text(f"one\n{two}\n{three}\n")
+            git("commit", "-qam", "Merge main1 and change three")
+        elif shape == "resolved conflict":
+            git("merge", "-q", "--no-commit", "-s", "ours", at["main2"])
+            git("checkout", at["main2"], "--", "b.js")
+            two = "TWO-resolved"
+            Path(repo, "a.js").write_text(f"one\n{two}\n{three}\n")
+            git("commit", "-qam", "Merge main2 and resolve two")
+        elif shape == "other merge":
+            git("checkout", "-qb", "other", at["main0"])
+            commit("elsewhere\n", "Add a third file", path="c.js")
             git("checkout", "-q", "work")
-            head = commit("one\nTWO\nthree\nfour\n", "Add four", "c")
-            result, written = self.rewritten_bundle(
-                repo, at["old"], head, at["main0"], compare="fail"
+            git("merge", "-q", "--no-edit", "other")
+        elif shape == "revert":
+            commit(f"one\n{two}\n{three}\nfour\n", "Add four", "c")
+            return at, commit(f"one\n{two}\n{three}\n", "Drop four", "d")
+        elif shape == "stacked":
+            git("checkout", "-qb", "stack", at["main0"])
+            commit("stacked\n", "Add a stacked file", path="c.js")
+            git("checkout", "-q", "work")
+            git("merge", "-q", "--no-edit", at["main1"])
+            git("merge", "-q", "--no-edit", "stack")
+            git("checkout", "-q", "main")
+            git("merge", "-q", "--no-edit", "stack")
+            at["main2"] = git("rev-parse", "HEAD")
+            git("checkout", "-q", "work")
+        elif shape == "base first":
+            git("checkout", "-qb", "flipped", at["main1"])
+            git("merge", "-q", "--no-edit", "work")
+        head = commit(f"one\n{two}\n{three}\nfour\n", "Add four", "c")
+        return at, head
+
+    def test_each_compare_answer_and_failing_step_gives_its_own_result(self):
+        """One row per cell not covered elsewhere.
+
+        ahead with no merge: test_a_plain_push_gives_the_ahead_diff_from_github.
+        behind and diverged: test_a_rewrite_on_one_base_gives_the_tree_diff and
+        the rebase tests; their fetch, merge-base and range-diff failures:
+        test_a_fetch_that_fails_is_named_as_the_reason,
+        test_a_rewrite_without_shared_history_names_the_side_that_lacks_it and
+        test_a_comparison_that_fails_midway_leaves_no_pointer_file. unknown
+        over a rewrite: test_a_compare_that_fails_still_compares_the_commits_
+        the_clone_holds and test_a_range_diff_that_fails_under_an_unknown_
+        status_says_so. Here: GitHub's merged (ahead with a merge) and unknown
+        (the call failed) over each history shape, and each step failing where
+        it runs. The range-diff rows fail it where it does not run, so a merged
+        or ahead answer is shown not to need it; its own failure is the
+        midway test's. The base is main2 throughout, past the main1 a merge
+        brings in.
+        """
+        other = "a merge since then brings in other work"
+        resolved = {"status": "rewritten", "old_base": "main0", "new_base": "main2"}
+        fetched = "the commits to compare could not be fetched"
+        unrelated = "the head shares no history with the base in this clone"
+        replayed = "the old head could not be replayed on the base merged in"
+        listed = "the commits to compare could not be listed"
+        bases = "the head and the base share more than one merge base"
+        old_git = "git before 2.38 cannot replay the old head on the base merged in"
+        rewritten = {"status": "rewritten", "old_base": "main0", "new_base": "main1"}
+        ahead = {"status": "ahead"}
+        # Nothing of the author's changed, and the series gained a merge, so
+        # it is not unchanged; the base still touched the PR's directory.
+        merge_only = rewritten | {"unchanged": False, "base_touch": ["b.js"]}
+        # (compare answer, history shape, failing step) -> manifest since
+        # without from, with bases named by commit; or the reason.
+        rows = [
+            ("ahead 1", "base merge", None, rewritten),
+            ("ahead 1", "other merge", None, ("merged", other)),
+            ("ahead 1", "base first", None, ("merged", other)),
+            ("ahead 1", "evil merge", None, rewritten),
+            ("ahead 1", "resolved conflict", None, resolved),
+            ("ahead 1", "merge only", None, merge_only),
+            ("fail", "merge only", None, merge_only),
+            ("fail", "push", None, ahead),
+            ("fail", "revert", None, ahead),
+            ("fail", "base merge", None, rewritten),
+            ("fail", "other merge", None, ("merged", other)),
+            ("fail", "resolved conflict", None, resolved),
+            ("ahead 1", "stacked", None, ("merged", bases)),
+            ("fail", "stacked", None, ("merged", bases)),
+            ("ahead 1", "base merge", "fetch", ("merged", fetched)),
+            ("fail", "push", "fetch", ahead),
+            ("fail", "base merge", "fetch", ("merged", fetched)),
+            ("ahead 1", "base merge", "merge-base", ("merged", unrelated)),
+            ("fail", "base merge", "merge-base", ("merged", unrelated)),
+            ("ahead 1", "base merge", "range-diff", rewritten),
+            ("fail", "push", "range-diff", ahead),
+            ("fail", "base merge", "rev-list --merges", ("unknown", listed)),
+            ("ahead 1", "other merge", "rev-list --first-parent", ("merged", listed)),
+            ("ahead 1", "base merge", "merge-tree", ("merged", replayed)),
+            ("ahead 1", "base merge", "merge-tree before 2.38", ("merged", old_git)),
+            (
+                "ahead 1",
+                "resolved conflict",
+                "conflict list",
+                ("merged", "the old head replayed on the base could not be compared"),
+            ),
+            (
+                "ahead 1",
+                "resolved conflict",
+                "conflicted paths",
+                ("merged", "the old head replayed on the base could not be compared"),
+            ),
+            (
+                "ahead 1",
+                "base merge",
+                "diff",
+                ("merged", "the old head replayed on the base could not be compared"),
+            ),
+            (
+                "fail",
+                "push",
+                "diff",
+                ("ahead", "the commits since that head could not be diffed"),
+            ),
+        ]
+        real = shutil.which("git")
+        shows = {
+            "evil merge": ["-three", "+THREE"],
+            "resolved conflict": ["-=======", "-2", "+TWO-resolved"],
+        }
+        stubs = {
+            "merge-base": '"merge-base --is-ancestor") ;; "merge-base "*) exit 1 ;;',
+            "range-diff": '"range-diff "*) exit 1 ;;',
+            "merge-tree": '"merge-tree "*) exit 2 ;;',
+            # No --write-tree before git 2.38: usage, then 129.
+            "merge-tree before 2.38": '"merge-tree "*) exit 129 ;;',
+            "diff": '"diff "*) exit 1 ;;',
+            # The marker check cannot read the tree, so each path is compared.
+            "conflicted paths": (
+                '"cat-file -t") exit 1 ;; "--literal-pathspecs diff") exit 128 ;;'
+            ),
+            "rev-list --merges": '"rev-list --merges") exit 1 ;;',
+            "rev-list --first-parent": '"rev-list --first-parent") exit 1 ;;',
+        }
+        for compare, shape, failing, expected in rows:
+            with (
+                self.subTest(compare=compare, shape=shape, failing=failing),
+                tempfile.TemporaryDirectory() as repo,
+                tempfile.TemporaryDirectory() as wrapper,
+            ):
+                at, head = self.moved_on(repo, shape)
+                base, env, path = at["main2"], {}, None
+                if failing == "fetch":
+                    # A base the clone lacks has to be fetched, from nowhere.
+                    base = "cd" * 20
+                    env = {
+                        "GIT_CONFIG_COUNT": "1",
+                        "GIT_CONFIG_KEY_0": f"url.{repo}/nowhere.insteadOf",
+                        "GIT_CONFIG_VALUE_0": "https://github.com/sysprog21/codetrial.git",
+                    }
+                elif failing == "conflict list":
+                    # tail cuts the conflicted paths off the replay's output.
+                    stub = Path(wrapper, "tail")
+                    stub.write_text(
+                        f'#!/bin/sh\nexit 1\nexec {shutil.which("tail")} "$@"\n'
+                    )
+                    stub.chmod(0o755)
+                    path = wrapper
+                elif failing:
+                    stub = Path(wrapper, "git")
+                    stub.write_text(
+                        f'#!/bin/sh\ncase "$1 $2" in {stubs[failing]} esac\n'
+                        f'exec {real} "$@"\n'
+                    )
+                    stub.chmod(0o755)
+                    path = wrapper
+                result, written = self.rewritten_bundle(
+                    repo, at["old"], head, base, compare=compare, env=env, path=path
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                # A helper that died still leaves a manifest; its traceback is
+                # the sign.
+                self.assertNotIn("Traceback", result.stderr)
+                since = json.loads(result.stdout)["since"]
+                made = sorted(name for name in written if name.startswith("since."))
+                if isinstance(expected, tuple):
+                    status, why = expected
+                    self.assertEqual(
+                        since,
+                        {
+                            "from": at["old"],
+                            "status": status,
+                            "why": f"{why}, so the whole diff is reviewed",
+                        },
+                    )
+                    self.assertEqual(made, [])
+                    continue
+                named = {
+                    k: at.get(v, v) if isinstance(v, str) else v
+                    for k, v in expected.items()
+                }
+                if named["status"] != "ahead":
+                    named["old"] = at["old"]
+                self.assertEqual(since, {"from": at["old"]} | named)
+                self.assertEqual(made, ["since.diff", "since.txt"])
+                if shape in ("merge only", "revert"):
+                    self.assertEqual(written["since.diff"], "")
+                    continue
+                self.assertIn("\n+four\n", written["since.diff"])
+                # Only the author's line: neither the base's file nor its line.
+                self.assertNotIn("b.js", written["since.diff"])
+                self.assertNotIn("\n+TWO\n", written["since.diff"])
+                self.assertIn("+four", written["since.txt"])
+                # What the merge commit itself wrote, or how it resolved a
+                # conflict, is the author's work too.
+                for line in shows.get(shape, ()):
+                    self.assertIn(f"\n{line}\n", written["since.diff"])
+
+    def test_a_conflict_without_markers_counts_only_when_the_head_takes_the_base(
+        self,
+    ):
+        """The base deletes gone.txt and changes img.bin, which the old head edited.
+
+        Neither conflict leaves markers, so the replay holds the old head's side,
+        and a merge that keeps it would show nothing in since.diff, or only a
+        later edit of the kept file, which hides that the merge kept it.
+        """
+
+        def git(repo, *args):
+            return (
+                subprocess.run(
+                    ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                    cwd=repo,
+                    check=True,
+                    capture_output=True,
+                )
+                .stdout.decode()
+                .strip()
             )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            since = json.loads(result.stdout)["since"]
-            # The old head is below this one: a push, which is no rewrite.
-            self.assertEqual(since["status"], "unknown")
-            self.assertEqual(
-                since["why"],
-                "the comparison with that head failed, so the whole diff is reviewed",
-            )
-            self.assertFalse([name for name in written if name.startswith("since.")])
+
+        kept = "a conflict without markers was resolved to the old head's side"
+        unseen = (
+            "the base's side of a conflict without markers was already in the replay"
+        )
+        rows = [
+            ("gone.txt", "keep", ("merged", kept)),
+            ("img.bin", "keep", ("merged", kept)),
+            ("gone.txt", "keep, edit again", ("merged", kept)),
+            ("img.bin", "keep, edit again", ("merged", kept)),
+            ("gone.txt", "keep, literal marker", ("merged", kept)),
+            # The replay holds the base's rev.txt, so taking it shows nothing.
+            ("rev.txt", "take", ("merged", unseen)),
+            ("rev.txt", "keep", ("merged", kept)),
+            ("gone.txt", "take", "deleted file mode"),
+            ("img.bin", "take", "Binary files"),
+        ]
+        for path, side, expected in rows:
+            with (
+                self.subTest(path=path, side=side),
+                tempfile.TemporaryDirectory() as repo,
+            ):
+                git(repo, "init", "-q", "-b", "main")
+                Path(repo, "a.txt").write_text("a\n")
+                Path(repo, "gone.txt").write_text("keep\n")
+                Path(repo, "img.bin").write_bytes(b"\0\1start\n")
+                Path(repo, "rev.txt").write_text("rev\n")
+                git(repo, "add", ".")
+                git(repo, "commit", "-qm", "Start")
+                git(repo, "checkout", "-qb", "work")
+                # A doc about conflicts can hold a marker line of its own.
+                edited = "keep edited\n"
+                if side == "keep, literal marker":
+                    edited = "<<<<<<< ours\n" + edited
+                Path(repo, "gone.txt").write_text(edited)
+                Path(repo, "img.bin").write_bytes(b"\0\1author\n")
+                if path == "rev.txt":
+                    git(repo, "rm", "-q", "rev.txt")
+                git(repo, "commit", "-qam", "Edit both")
+                old = git(repo, "rev-parse", "HEAD")
+                git(repo, "checkout", "-q", "main")
+                git(repo, "rm", "-q", "gone.txt")
+                Path(repo, "img.bin").write_bytes(b"\0\1base\n")
+                if path == "rev.txt":
+                    Path(repo, "rev.txt").write_text("rev edited\n")
+                git(repo, "commit", "-qam", "Drop one, change the other")
+                base = git(repo, "rev-parse", "HEAD")
+                git(repo, "checkout", "-q", "work")
+                # The merge keeps the old head's side of every conflict, then
+                # takes the base's side of each file this row does not keep.
+                git(repo, "merge", "-q", "--no-commit", "-s", "ours", base)
+                for name in ("gone.txt", "img.bin", "rev.txt"):
+                    if name == path and side.startswith("keep"):
+                        continue
+                    if name == "rev.txt":
+                        if path == "rev.txt":
+                            git(repo, "checkout", base, "--", name)
+                    elif name == "gone.txt":
+                        git(repo, "rm", "-q", name)
+                    else:
+                        git(repo, "checkout", base, "--", name)
+                git(repo, "commit", "-qm", "Merge the base")
+                Path(repo, "a.txt").write_text("a\nb\n")
+                git(repo, "commit", "-qam", "Add b")
+                if side == "keep, edit again":
+                    Path(repo, path).write_bytes(b"\0\1edited again\n")
+                    git(repo, "commit", "-qam", "Edit the kept file again")
+                head = git(repo, "rev-parse", "HEAD")
+                result, written = self.rewritten_bundle(
+                    repo, old, head, base, compare="ahead 1"
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                since = json.loads(result.stdout)["since"]
+                made = sorted(n for n in written if n.startswith("since."))
+                if isinstance(expected, tuple):
+                    status, why = expected
+                    self.assertEqual(
+                        since,
+                        {
+                            "from": old,
+                            "status": status,
+                            "why": f"{why}, so the whole diff is reviewed",
+                        },
+                    )
+                    self.assertEqual(made, [])
+                    continue
+                self.assertEqual(since["status"], "rewritten")
+                self.assertIn(expected, written["since.diff"])
+                self.assertIn("\n+b\n", written["since.diff"])
+
+    def test_the_header_lists_exactly_the_reasons_a_comparison_gives(self):
+        # Both ways: a reason the script gives and the list lacks, and a line
+        # the script no longer gives, removed or reworded.
+        script = BUNDLE.read_text()
+        given = set(re.findall(r'(?:give_up|write_since "[^"]+") "([^"$]+)"', script))
+        self.assertGreater(len(given), 10, given)
+        block = re.search(r"^#   since\.why .+:\n((?:#     .+\n)+)", script, re.M)
+        self.assertIsNotNone(block, "the header has no list of reasons")
+        listed = set(re.findall(r"^#     (.+)$", block.group(1), re.M))
+        self.assertEqual(listed, given)
+        # The skill loads with every review, so it names the list, not its lines.
+        skill = (REVIEW / "SKILL.md").read_text()
+        self.assertFalse([r for r in given if r in skill], "SKILL.md repeats the list")
 
     def test_a_context_line_shaped_like_a_trailer_is_not_a_message_line(self):
         # Three spaces make the printed line match the message rule too, and a
