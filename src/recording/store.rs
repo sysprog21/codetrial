@@ -532,6 +532,7 @@ pub fn prune_webhook_events(accounts: &Accounts, before: i64) -> rusqlite::Resul
 pub(super) struct DeliveryHandles {
     pub(super) drive_file_id: Option<String>,
     pub(super) drive_permission_id: Option<String>,
+    pub(super) drive_permission_expires_at: Option<i64>,
     /// The file is reserved and still waits for its bytes.
     pub(super) upload_pending: bool,
 }
@@ -546,7 +547,8 @@ pub(super) fn delivery_handles(
         connection
             .query_row(
                 &format!(
-                    "SELECT drive_file_id, drive_permission_id, drive_upload_pending
+                    "SELECT drive_file_id, drive_permission_id, drive_permission_expires_at,
+                        drive_upload_pending
                  FROM recordings WHERE id = ?1 AND state = 'transferring' AND {CONSENT_PRESENT}"
                 ),
                 [recording_id],
@@ -554,7 +556,8 @@ pub(super) fn delivery_handles(
                     Ok(DeliveryHandles {
                         drive_file_id: row.get(0)?,
                         drive_permission_id: row.get(1)?,
-                        upload_pending: row.get(2)?,
+                        drive_permission_expires_at: row.get(2)?,
+                        upload_pending: row.get(3)?,
                     })
                 },
             )
@@ -603,7 +606,7 @@ impl Handle {
     fn clear_statement(self) -> &'static str {
         match self {
             Self::DrivePermission => {
-                "UPDATE recordings SET drive_permission_id = NULL WHERE id = ?1"
+                "UPDATE recordings SET drive_permission_id = NULL, drive_permission_expires_at = NULL WHERE id = ?1"
             }
             Self::DriveFile => {
                 concat!(

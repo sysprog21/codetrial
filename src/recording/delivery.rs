@@ -733,6 +733,40 @@ impl DeliveryProvider for GoogleDelivery {
         })
     }
 
+    fn extend_permission<'a>(
+        &'a self,
+        drive_file_id: &'a str,
+        permission_id: &'a str,
+        expires_at: i64,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let token = self.access_token().await?;
+            let response = self
+                .http
+                .patch(format!(
+                    "{}/drive/v3/files/{}/permissions/{}?supportsAllDrives=true",
+                    self.google_api,
+                    percent_encode_component(drive_file_id),
+                    percent_encode_component(permission_id),
+                ))
+                .bearer_auth(&token)
+                .json(&json!({
+                    "expirationTime": crate::rfc3339(expires_at),
+                }))
+                .send()
+                .await
+                .map_err(|error| format!("the permission extension failed: {error}"))?;
+            self.note_status(&response).await;
+            if !response.status().is_success() {
+                return Err(format!(
+                    "the permission extension was refused: {}",
+                    response.status()
+                ));
+            }
+            Ok(())
+        })
+    }
+
     fn revoke<'a>(
         &'a self,
         drive_file_id: &'a str,

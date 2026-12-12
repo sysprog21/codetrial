@@ -3,8 +3,8 @@
 
 use codetrial::recording::{
     Clock, DELIVERY_BACKOFF_SECONDS, Failure, RETENTION_SECONDS, RecordingState, delete_recording,
-    deliver_recording, due_for_deletion, enqueue_delivery, mark_stopped, record_egress_id,
-    recording_by_id, reopen_delivery, run_delivery_queue, sweep_recordings, unstopped_jobs,
+    due_for_deletion, enqueue_delivery, mark_stopped, record_egress_id, recording_by_id,
+    reopen_delivery, run_delivery_queue, sweep_recordings, unstopped_jobs,
 };
 
 use std::sync::Arc;
@@ -16,6 +16,8 @@ use codetrial::recording::{
 
 use crate::cleanup_script::CleanupScript;
 
+#[path = "grant_expiry.rs"]
+mod grant_expiry;
 #[path = "late_create.rs"]
 mod late_create;
 use crate::failure::{FakeDelivery, transferring};
@@ -64,15 +66,7 @@ async fn failure_drive_refuses_a_recording_that_already_ended() {
 
     let delivery = FakeDelivery::default();
     assert_eq!(
-        deliver_recording(
-            &accounts,
-            &recorder,
-            &delivery,
-            &recording,
-            "one@example.test",
-            86_400,
-        )
-        .await,
+        crate::failure::deliver(&accounts, &recorder, &delivery, &recording).await,
         Err(Failure::Drive)
     );
     assert_eq!(
@@ -956,6 +950,16 @@ impl DeliveryProvider for Scripted {
         self.inner.share(drive_file_id, recipient_email, expires_at)
     }
 
+    fn extend_permission<'a>(
+        &'a self,
+        drive_file_id: &'a str,
+        permission_id: &'a str,
+        expires_at: i64,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        self.inner
+            .extend_permission(drive_file_id, permission_id, expires_at)
+    }
+
     fn revoke<'a>(
         &'a self,
         drive_file_id: &'a str,
@@ -1053,15 +1057,7 @@ async fn attempt(setup: &str, make: impl FnOnce(std::path::PathBuf) -> Scripted)
     let recording = transferring(&accounts, &recorder).await;
     scratch.open().execute_batch(setup).unwrap();
     let delivery = make(scratch.path().to_path_buf());
-    let delivered = deliver_recording(
-        &accounts,
-        &recorder,
-        &delivery,
-        &recording,
-        "one@example.test",
-        RETENTION_SECONDS,
-    )
-    .await;
+    let delivered = crate::failure::deliver(&accounts, &recorder, &delivery, &recording).await;
     let after = recording_by_id(&accounts, "rec-1").unwrap().unwrap();
     let (gcs_object, drive_file_id, permission_id, upload_pending) = scratch
         .open()

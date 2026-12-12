@@ -449,6 +449,7 @@ fn tombstone(
             gcs_object = NULL,
             {FORGET_DRIVE_FILE},
             drive_permission_id = NULL,
+            drive_permission_expires_at = NULL,
             updated_at = ?2
         WHERE id = ?1 AND deleted_at IS NULL
         "

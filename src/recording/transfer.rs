@@ -17,6 +17,13 @@ use super::{
     gcs_object_path,
 };
 
+/// The earliest `drive_permission_expires_at` a retry may still reuse at `now`
+/// for `retention_seconds` without extending it for a fresh window: the
+/// retention window from `now`, less one claim window of retry slack.
+pub const fn min_grant_expiry(now: i64, retention_seconds: i64) -> i64 {
+    now + retention_seconds - DELIVERY_CLAIM_SECONDS
+}
+
 /// Keeps the upload inside the delivery queue's claim window: reading the
 /// handles, the duplicate lookup, the metadata creation, the media and the
 /// writes that record them. A claim that lapsed under a running upload would
@@ -33,6 +40,7 @@ pub async fn deliver_recording(
     recording: &Recording,
     recipient_email: &str,
     retention_seconds: i64,
+    claim: &str,
 ) -> Result<RecordingState, Failure> {
     let transfer = Transfer {
         accounts,
@@ -40,6 +48,7 @@ pub async fn deliver_recording(
         delivery,
         recording,
         gcs_object: gcs_object_path(&recorder.config.gcs_prefix, &recording.id),
+        claim,
     };
 
     let delivered = async {
@@ -48,16 +57,10 @@ pub async fn deliver_recording(
             Ok(uploaded) => uploaded?,
             Err(_) => return Err(transfer.stop("upload", "the upload outran its deadline")),
         };
-
-        // Read from the clock here rather than taken from the caller. The
-        // deadline is twenty-four hours of readable file, and an upload that
-        // took forty minutes would otherwise hand the candidate twenty-three
-        // hours and twenty minutes of it.
-        let expires_at = recorder.clock.now() + retention_seconds;
         let shared = transfer
-            .share_file(&uploaded, recipient_email, expires_at)
+            .share_file(&uploaded, recipient_email, retention_seconds)
             .await?;
-        transfer.finish(&uploaded, &shared, expires_at).await
+        transfer.finish(&uploaded, &shared).await
     };
     if let Err(stopped) = delivered.await {
         return Err(transfer.settle(stopped).await);
@@ -78,6 +81,7 @@ struct Transfer<'a> {
     delivery: &'a dyn DeliveryProvider,
     recording: &'a Recording,
     gcs_object: String,
+    claim: &'a str,
 }
 
 /// The file this delivery is working with, and whether this call is the one
@@ -89,11 +93,13 @@ struct Uploaded {
     drive_file_id: String,
     made_here: bool,
 
-    /// A permission an earlier attempt already granted. Carried out of the
-    /// upload step because it is read from the same row, and asking Drive to
-    /// grant the same person the same access twice is either a duplicate grant
-    /// or an error, and neither is what a retry wanted.
+    /// A permission an earlier attempt already granted, along with the deadline
+    /// stored beside it. Carried out of the upload step because both are read
+    /// from the same row, and asking Drive to grant the same person the same
+    /// access twice is either a duplicate grant or an error, and neither is
+    /// what a retry wanted.
     existing_permission: Option<String>,
+    existing_expires_at: Option<i64>,
 }
 
 /// The same, for the permission.
@@ -200,6 +206,7 @@ impl Transfer<'_> {
         let DeliveryHandles {
             drive_file_id: existing,
             drive_permission_id: existing_permission,
+            drive_permission_expires_at: existing_expires_at,
             upload_pending: pending,
         } = match handles {
             Ok(Some(handles)) => handles,
@@ -232,6 +239,7 @@ impl Transfer<'_> {
             drive_file_id,
             made_here,
             existing_permission,
+            existing_expires_at,
         };
         if made_here || pending {
             self.write_media(&uploaded).await?;
@@ -431,36 +439,63 @@ impl Transfer<'_> {
         Failure::Drive
     }
 
-    /// Grants the recipient time-limited access, or keeps the grant an earlier
-    /// attempt made, and writes the permission id down before returning.
+    /// Grants the recipient time-limited access, or keeps or extends the grant
+    /// an earlier attempt made, and writes the permission and deadline down
+    /// before returning.
     async fn share_file(
         &self,
         uploaded: &Uploaded,
         recipient_email: &str,
-        expires_at: i64,
+        retention_seconds: i64,
     ) -> Result<Shared, Stopped> {
         let drive_file_id = uploaded.drive_file_id.as_str();
-        let made_here = uploaded.existing_permission.is_none();
-        let permission_id = match uploaded.existing_permission.clone() {
-            Some(permission_id) => permission_id,
+        let now = self.recorder.clock.now();
+        let min_expires_at = min_grant_expiry(now, retention_seconds);
+
+        // Read from the clock here rather than before the upload. The deadline
+        // is twenty-four hours of readable file, and an upload that took
+        // minutes would otherwise hand the candidate less of it.
+        let expires_at = now + retention_seconds;
+        let (permission_id, made_here) = match uploaded.existing_permission.as_deref() {
+            Some(id)
+                if uploaded
+                    .existing_expires_at
+                    .is_some_and(|at| at > min_expires_at) =>
+            {
+                return Ok(Shared {
+                    permission_id: id.to_string(),
+                    made_here: false,
+                });
+            }
+            Some(id) => {
+                if let Err(error) = self
+                    .delivery
+                    .extend_permission(drive_file_id, id, expires_at)
+                    .await
+                {
+                    return Err(self.stop("share", &error));
+                }
+                (id.to_string(), false)
+            }
             None => match self
                 .delivery
                 .share(drive_file_id, recipient_email, expires_at)
                 .await
             {
-                Ok(id) => id,
+                Ok(id) => (id, true),
                 Err(error) => return Err(self.stop("share", &error)),
             },
         };
 
         // The permission id first, on its own, for the same reason the file id
         // was: a permission nothing names is one nothing can revoke.
-        let stored = if made_here {
+        let stored = {
             let permission_id = permission_id.clone();
-            self.on_row(move |accounts, id| set_drive_permission(accounts, id, &permission_id))
-                .await
-        } else {
-            Ok(true)
+            let claim = self.claim.to_string();
+            self.on_row(move |accounts, id| {
+                set_drive_permission(accounts, id, &permission_id, expires_at, &claim)
+            })
+            .await
         };
         match stored {
             Ok(true) => Ok(Shared {
@@ -488,21 +523,22 @@ impl Transfer<'_> {
     }
 
     /// Marks the recording delivered, which is the write that makes it `Ready`.
-    async fn finish(
-        &self,
-        uploaded: &Uploaded,
-        shared: &Shared,
-        expires_at: i64,
-    ) -> Result<(), Stopped> {
+    async fn finish(&self, uploaded: &Uploaded, shared: &Shared) -> Result<(), Stopped> {
         let finished = {
             let clock = Arc::clone(&self.recorder.clock);
+            let permission_id = shared.permission_id.clone();
+            let claim = self.claim.to_string();
             self.on_row(move |accounts, id| {
-                finish_delivery(accounts, clock.as_ref(), id, expires_at)
+                finish_delivery(accounts, clock.as_ref(), id, &permission_id, &claim)
             })
             .await
         };
         match finished {
-            Ok(true) => Ok(()),
+            Ok(Finished::Ready) => Ok(()),
+            Ok(Finished::GrantCleared) => Err(self.stop(
+                "finish",
+                "the Drive permission was cleared or replaced before the delivery finished",
+            )),
             Err(error) => {
                 Err(self.stop_on("finish", "the delivery could not be written down", &error))
             }
@@ -512,7 +548,7 @@ impl Transfer<'_> {
             // over it would overwrite a newer answer with an older complaint.
             // What this delivery made goes with it, because nothing is going to
             // come back for a file belonging to a recording that ended.
-            Ok(false) => {
+            Ok(Finished::Lost) => {
                 audit(
                     "recording_delivery_lost",
                     &self.recording.id,
@@ -721,7 +757,9 @@ fn forget_drive_file(
             &format!(
                 "
         UPDATE recordings
-        SET {FORGET_DRIVE_FILE}, drive_permission_id = NULL
+        SET {FORGET_DRIVE_FILE},
+            drive_permission_id = NULL,
+            drive_permission_expires_at = NULL
         WHERE id = ?1 AND drive_file_id = ?2 AND deleted_at IS NULL
         "
             ),
@@ -861,17 +899,23 @@ fn set_drive_permission(
     accounts: &Accounts,
     recording_id: &str,
     permission_id: &str,
+    expires_at: i64,
+    claim: &str,
 ) -> rusqlite::Result<bool> {
     accounts.with(|connection| {
         let changed = connection.execute(
             &format!(
                 "
-        UPDATE recordings SET drive_permission_id = ?2
-        WHERE id = ?1 AND state = 'transferring' AND drive_permission_id IS NULL
+        UPDATE recordings SET drive_permission_id = ?2, drive_permission_expires_at = ?3
+        WHERE id = ?1 AND state = 'transferring'
+          AND (drive_permission_id IS NULL OR drive_permission_id = ?2)
           AND {CONSENT_PRESENT}
+          AND EXISTS (
+              SELECT 1 FROM delivery_queue WHERE recording_id = ?1 AND claim = ?4
+          )
         "
             ),
-            (recording_id, permission_id),
+            (recording_id, permission_id, expires_at, claim),
         )?;
         Ok(changed > 0)
     })
@@ -896,33 +940,72 @@ fn set_gcs_object(
     })
 }
 
+/// What `finish_delivery` found when it tried to mark the row `ready`.
+enum Finished {
+    Ready,
+    /// Still `transferring` under this claim with `drive_permission_expires_at`
+    /// or `drive_permission_id` cleared or replaced before this attempt reached
+    /// `finish_delivery`.
+    GrantCleared,
+    /// No longer `transferring`, consent was withdrawn, or another worker took
+    /// the claim: somebody else moved the row.
+    Lost,
+}
+
 /// Consent can be withdrawn between recording the permission and marking the
 /// video ready.
 fn finish_delivery(
     accounts: &Accounts,
     clock: &dyn Clock,
     recording_id: &str,
-    expires_at: i64,
-) -> rusqlite::Result<bool> {
+    permission_id: &str,
+    claim: &str,
+) -> rusqlite::Result<Finished> {
     let now = clock.now();
-    accounts.with(|connection| {
+    accounts.transaction(|connection| {
         let changed = connection.execute(
             &format!(
                 "
         UPDATE recordings
-        SET expires_at = ?2,
+        SET expires_at = drive_permission_expires_at,
             state = 'ready',
             -- Cleared, or a delivery that failed once and then worked would be
             -- `ready` still carrying `drive_failed`, and the status route would
             -- tell a candidate their recording had not been delivered.
             error = NULL,
-            ready_at = ?3,
-            updated_at = ?3
-        WHERE id = ?1 AND state = 'transferring' AND {CONSENT_PRESENT}
+            ready_at = ?2,
+            updated_at = ?2
+        WHERE id = ?1 AND state = 'transferring' AND drive_permission_id = ?3
+          AND drive_permission_expires_at IS NOT NULL
+          AND {CONSENT_PRESENT}
+          AND EXISTS (
+              SELECT 1 FROM delivery_queue WHERE recording_id = ?1 AND claim = ?4
+          )
         "
             ),
-            (recording_id, expires_at, now),
+            (recording_id, now, permission_id, claim),
         )?;
-        Ok(changed > 0)
+        if changed != 0 {
+            return Ok(Finished::Ready);
+        }
+        let still_claimed = connection
+            .query_row(
+                &format!(
+                    "SELECT 1 FROM recordings
+                     WHERE id = ?1 AND state = 'transferring' AND {CONSENT_PRESENT}
+                       AND EXISTS (
+                           SELECT 1 FROM delivery_queue WHERE recording_id = ?1 AND claim = ?2
+                       )"
+                ),
+                (recording_id, claim),
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
+        Ok(if still_claimed {
+            Finished::GrantCleared
+        } else {
+            Finished::Lost
+        })
     })
 }

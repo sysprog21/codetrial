@@ -426,6 +426,13 @@ pub trait DeliveryProvider: Send + Sync + 'static {
         recipient_email: &'a str,
         expires_at: i64,
     ) -> BoxFuture<'a, Result<String, String>>;
+    /// Move the expiry on an existing grant.
+    fn extend_permission<'a>(
+        &'a self,
+        drive_file_id: &'a str,
+        permission_id: &'a str,
+        expires_at: i64,
+    ) -> BoxFuture<'a, Result<(), String>>;
     /// Take back one grant. The permission carries the file it is on, and that
     /// file is not necessarily one the caller may delete: a delivery that
     /// reused an earlier attempt's file and then created its own permission has

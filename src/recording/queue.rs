@@ -345,6 +345,7 @@ async fn deliver_claimed(
         &recording,
         &recipient,
         RETENTION_SECONDS,
+        claim,
     )
     .await;
     let Err(failure) = delivered else {
