@@ -80,6 +80,97 @@ test("a one-run title with a separate adjacent year keeps its result ownership",
   );
 });
 
+for (const label of ["2026", "Spring 2026", "Present"]) {
+  for (const title of [
+    "Beta Service v2",
+    "Beta Service (Rust)",
+    "Beta Node.js",
+  ]) {
+    test(`larger title ${title} with ${label} preserves its result ownership`, () => {
+      const document = decomposeResume([
+        at("Projects", 40, 750, 14),
+        at("Alpha Service v1", 40, 725, 12),
+        at("- Built a feature.", 40, 707),
+        at("- Maintained documentation.", 40, 689),
+        at(title, 40, 671, 12),
+        at(label, 500, 671),
+        at("- Reduced latency to 15 ms.", 40, 653),
+      ]);
+      const entries = document.sections[0].entries;
+      assert.deepEqual(
+        entries.map(({ title, items }) => [
+          title,
+          items.map(({ text }) => text),
+        ]),
+        [
+          [
+            "Alpha Service v1",
+            ["Built a feature.", "Maintained documentation."],
+          ],
+          [`${title} ${label}`, ["Reduced latency to 15 ms."]],
+        ],
+      );
+      assert.deepEqual(
+        assessResume(document, { today })
+          .findings.filter(({ reason }) => reason === "no_result")
+          .map(({ itemIds }) => itemIds),
+        [entries[0].items.map(({ id }) => id)],
+      );
+    });
+  }
+}
+
+for (const [alphaDate, betaDate, splitYear = false] of [
+  ["Oct 2025 - Nov 2025", "2026"],
+  ["2025", "2026"],
+  ["2025", "2026", true],
+  ["Present", "Spring 2026"],
+  ["Mar 2025", "Jan 2026"],
+]) {
+  test(`the first ${alphaDate}, split year ${splitYear}, retains its date column when joined to its title`, () => {
+    for (const width of [365, 385]) {
+      const title =
+        "Alpha Distributed Storage Monitoring and Observability Service";
+      const document = decomposeResume([
+        at("Projects", 40, 750, 14),
+        at(title, 40, 725, 10, width),
+        ...(alphaDate === "Mar 2025"
+          ? [at("Mar", 430, 725, 10, 15), at("2025", 450, 725, 10, 20)]
+          : splitYear
+            ? [at("20", 430, 725, 10, 10), at("25", 440, 725, 10, 10)]
+            : [at(alphaDate, 430, 725, 10, 130)]),
+        at("- Built a feature.", 40, 707),
+        at("Beta Service", 40, 689, 10, 140),
+        at(betaDate, 430, 689, 10, 60),
+        at("- Reduced latency to 15 ms.", 40, 671),
+      ]);
+      const entries = document.sections[0].entries;
+      const range = alphaDate.includes(" - ");
+      assert.deepEqual(
+        entries.map(({ title, date, items }) => [
+          title,
+          date,
+          items.map(({ text }) => text),
+        ]),
+        [
+          [
+            range ? title : `${title} ${alphaDate}`,
+            range ? alphaDate : "",
+            ["Built a feature."],
+          ],
+          [`Beta Service ${betaDate}`, "", ["Reduced latency to 15 ms."]],
+        ],
+      );
+      assert.deepEqual(
+        assessResume(document, { today })
+          .findings.filter(({ reason }) => reason === "no_result")
+          .map(({ itemIds }) => itemIds),
+        [[entries[0].items[0].id]],
+      );
+    }
+  });
+}
+
 // Full-time work entries in the order given, each with one quantified bullet.
 const work = (...dates) =>
   report(

@@ -278,6 +278,8 @@ for (const title of [
   "U.S. Transit",
   "Acme Inc.",
   "U.S.",
+  "J. Smith Platform",
+  "A. B. Index",
 ]) {
   test(`project title ${title} uses the section date column`, () => {
     const document = decomposeResume([
