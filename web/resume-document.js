@@ -364,6 +364,7 @@ export function decomposeResume(source) {
   const sections = [];
   let section;
   let entry;
+  let entryX;
   let previous;
   let itemLine;
   let number = 0;
@@ -374,9 +375,11 @@ export function decomposeResume(source) {
     sections.push(section);
     dateColumns = [];
     entry = undefined;
+    entryX = undefined;
     previous = undefined;
   };
-  const newEntry = (fields = entryFields("", "")) => {
+  const newEntry = (fields = entryFields("", ""), x) => {
+    entryX = x;
     entry = { id: ++number, ...fields, items: [] };
     section.entries.push(entry);
   };
@@ -460,6 +463,19 @@ export function decomposeResume(source) {
           ({ x, right }) =>
             Math.abs(label.x - x) <= 3 || Math.abs(label.right - right) <= 3,
         );
+      const titleRuns = labelAt > 1 ? lines.slice(index, index + labelAt) : [];
+      const titleGaps = titleRuns
+        .slice(1)
+        .map((run, offset) => run.x - titleRuns[offset].right);
+      // Comparable run spacing can place a label beside a split title,
+      // rather than in the section's fixed date column.
+      const adjacentDate =
+        label &&
+        Math.abs(line.x - entryX) <= 1 &&
+        titleGaps.length > 0 &&
+        titleGaps.every((gap) => gap > 0 && gap <= line.size * 4) &&
+        label.x - titleRuns.at(-1).right <=
+          Math.max(...titleGaps) + Math.max(14, line.size * 1.6);
       // A larger gap after a bullet is a paragraph break, independent of
       // whether a short adjacent date occupies the section's date column.
       const preceding = lines[index - 1];
@@ -473,14 +489,16 @@ export function decomposeResume(source) {
       if (
         section.kind === "projects" &&
         end > index + 1 &&
-        (rowRange || (labelAt > 0 && (alignedDate || separated || !entry))) &&
+        (rowRange ||
+          (labelAt > 0 &&
+            (alignedDate || adjacentDate || separated || !entry))) &&
         !/[.!?](?:\s|$)/u.test(
           headerTitle.replace(/^(?:Dr|Mr|Mrs|Ms|Prof)\.\s+/iu, ""),
         ) &&
         !continues &&
         (isBulletLine(lines[end]) || !entry)
       ) {
-        newEntry(entryFields(title, rowRange));
+        newEntry(entryFields(title, rowRange), line.x);
         const column = label ?? lines[end - 1].dateColumn;
         if (column) dateColumns.push(column);
         headerThrough = end - 1;
@@ -520,13 +538,13 @@ export function decomposeResume(source) {
         !sentence &&
         !continues
       ) {
-        newEntry({ ...fields, organization: text });
+        newEntry({ ...fields, organization: text }, next.x);
         headerThrough = index + 1;
         previous = next;
         continue;
       }
       if (nextRange && nextText === nextRange) {
-        newEntry(entryFields(text, ""));
+        newEntry(entryFields(text, ""), line.x);
         entry.date = nextRange;
         headerThrough = index + 1;
         previous = next;
@@ -539,7 +557,7 @@ export function decomposeResume(source) {
         !isBulletLine(next) &&
         !headingKind(nextText)
       ) {
-        newEntry({ title: text, organization: nextText, date: later });
+        newEntry({ title: text, organization: nextText, date: later }, line.x);
         headerThrough = index + 2;
         previous = following;
         continue;
@@ -547,7 +565,7 @@ export function decomposeResume(source) {
     }
     if (!["skills", "summary"].includes(section.kind) && range) {
       if (text === range && entry && !entry.date && !item) entry.date = range;
-      else newEntry(entryFields(text, range));
+      else newEntry(entryFields(text, range), line.x);
     } else if (bullet) {
       if (text) addItem(text, line);
     } else if (continues) {
@@ -558,7 +576,7 @@ export function decomposeResume(source) {
       !/[.!?]$/u.test(text) &&
       (line.large || (lines[index + 1] && isBulletLine(lines[index + 1])))
     ) {
-      newEntry(entryFields(text, ""));
+      newEntry(entryFields(text, ""), line.x);
     } else {
       addItem(text, line);
     }

@@ -74,11 +74,16 @@ for (const [alphaDate, betaDate] of [
   ["Present", "Spring 2026"],
   ["Mar 2025", "Jan 2026"],
 ]) {
-  for (const splitTitle of [false, true]) {
+  for (const [splitTitle, dateX] of [
+    [false, 225],
+    [false, 430],
+    [true, 225],
+    [true, 430],
+  ]) {
     for (const alphaBullet of [true, false]) {
-      test(`single labels ${alphaDate} and ${betaDate} establish their date column, split ${splitTitle}, first bullet ${alphaBullet}`, () => {
+      test(`single labels ${alphaDate} and ${betaDate} establish their date column, split ${splitTitle}, date x ${dateX}, first bullet ${alphaBullet}`, () => {
         const { entries } = decomposeResume(
-          projectPair(betaDate, 430, splitTitle, alphaBullet, {
+          projectPair(betaDate, dateX, splitTitle, alphaBullet, {
             alphaDate,
             compact: true,
           }),
@@ -331,6 +336,30 @@ test("a split season label uses its complete right-aligned date column", () => {
         "# Alpha Service @ Oct 2025 - Nov 2025",
         "Built a feature.",
         "# Dr. Watson Spring 2026",
+        "Added a cache.",
+      ],
+    ],
+  ]);
+});
+
+test("a multi-run detail with a distant year is not an adjacent project label", () => {
+  const document = decomposeResume([
+    at("Projects", 40, 750, 14),
+    at("Alpha Service", 40, 725),
+    at("Oct 2025 - Nov 2025", 430, 725),
+    at("- Built a feature.", 40, 707),
+    at("Built", 40, 689, 10, 35),
+    at("service in", 110, 689, 10, 50),
+    at("2026", 230, 689),
+    at("- Added a cache.", 40, 671),
+  ]);
+  assert.deepEqual(outline(document), [
+    [
+      "projects",
+      [
+        "# Alpha Service @ Oct 2025 - Nov 2025",
+        "Built a feature.",
+        "Built service in 2026",
         "Added a cache.",
       ],
     ],

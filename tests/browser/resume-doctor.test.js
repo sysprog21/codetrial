@@ -22,10 +22,15 @@ for (const [alphaDate, betaDate] of [
   ["Present", "Spring 2026"],
   ["Mar 2025", "Jan 2026"],
 ]) {
-  for (const splitTitle of [false, true]) {
-    test(`a result in the next project does not hide a missing result, ${alphaDate}, split title ${splitTitle}`, () => {
+  for (const [splitTitle, dateX] of [
+    [false, 225],
+    [false, 430],
+    [true, 225],
+    [true, 430],
+  ]) {
+    test(`a result in the next project does not hide a missing result, ${alphaDate}, date x ${dateX}, split title ${splitTitle}`, () => {
       const document = decomposeResume(
-        projectPair(betaDate, 430, splitTitle, true, {
+        projectPair(betaDate, dateX, splitTitle, true, {
           alphaDate,
           compact: alphaDate !== "Oct 2025 - Nov 2025",
         }),
