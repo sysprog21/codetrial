@@ -15,13 +15,18 @@ export function caseLabel(row, index, requiredCases) {
 /// came back, or the error, so the learner has something to debug from.
 export function caseLine(row, index, requiredCases) {
   const label = caseLabel(row, index, requiredCases);
-  if (row.pass) return `OK: ${label}`;
+  // Quoted, so a newline the answer printed cannot read as the next case.
+  const printed =
+    row.output &&
+    `printed ${JSON.stringify(row.output)}${row.outputCut ? "..." : ""}`;
+  if (row.pass) return `OK: ${label}${printed ? ` (${printed})` : ""}`;
   const detail = [
     row.input !== undefined && `input ${row.input}`,
     row.expected !== undefined && `expected ${row.expected}`,
     row.error
       ? `error ${row.error}`
       : row.got !== undefined && `got ${row.got}`,
+    printed,
   ].filter(Boolean);
   return `FAIL: ${label}${detail.length ? ` (${detail.join("; ")})` : ""}`;
 }

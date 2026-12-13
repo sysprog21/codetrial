@@ -470,6 +470,11 @@ export function endInterviewPayload(reason, code, language) {
 /// held to its own copy rather than inheriting the sanitizer's.
 export const CANDIDATE_CASE_LIMIT = 5;
 
+/// How many characters of what an answer printed during one case the Tests
+/// panel shows, as Exercism's test runners cut it, so one chatty case cannot
+/// bury the others.
+export const PRINTED_OUTPUT_LIMIT = 500;
+
 /// Every diagnostic a runner attaches, one per category it can name. The
 /// category is a word the agent checks against a closed list
 /// (`DiagnosticCategory::from_wire` in src/agent/evidence.rs), so each is spelled

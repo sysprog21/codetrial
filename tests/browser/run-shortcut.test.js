@@ -180,6 +180,30 @@ test("disabled execution blocks button and shortcut runs across language switche
   }
 });
 
+test("a rerun from a printed toggle keeps the keyboard in Test results", async (t) => {
+  const ctx = await interviewPage(t);
+  if (!ctx) return;
+  const { page, errors } = ctx;
+  try {
+    await page.locator("#editor").fill(`function matchDisputedCharge(a, t) {
+  console.log(t);
+  for (let i = 0; i < a.length; i++)
+    for (let j = i + 1; j < a.length; j++) if (a[i] + a[j] === t) return [i, j];
+}`);
+    await page.keyboard.press("Control+Enter");
+    await page.locator(".printed-output summary").first().focus();
+    await page.keyboard.press("Control+Enter");
+    await page.waitForFunction(() => globalThis.runs === 2);
+    assert.equal(
+      await page.evaluate(() => document.activeElement.id),
+      "results-toggle",
+    );
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});
+
 test("disabled execution keeps C unavailable for class problems", async (t) => {
   const ctx = await interviewPage(t, {
     params: { problem: "bounded-event-queue", editorExecution: "0" },

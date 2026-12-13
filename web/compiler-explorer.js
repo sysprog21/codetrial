@@ -7,6 +7,30 @@ export const MAX_QUAD_TREE_NODES = (4 * 64 ** 2 - 1) / 3;
 
 const ANSI_PATTERN = /\x1b\[[0-?]*[ -/]*[@-~]/g;
 
+// A compiled harness writes this to stdout before the first case and after
+// every case, so the text ahead of the results JSON splits into what each case
+// printed; what a constructor printed before main is left ahead of the first.
+// Unit separators, which an answer has no reason to print.
+const CASE_END = "\x1fCT\x1f";
+// The same bytes as a C, C++ and Java literal: an octal escape stops at three
+// digits, where a hex one would run on into the C after it.
+const CASE_END_LITERAL = '"\\037CT\\037"';
+// Java encodes System.out in the runner's locale, and an ASCII one turns every
+// non-ASCII character an answer prints or returns into "?". The stream is
+// buffered as the JVM's own is, with autoflush so that every print is written
+// through. java.lang is spelled out so that an answer's own System needs no setOut.
+// The encoding goes by name, since the Charset overload needs JDK 10 and the
+// harness compiles on 8; the exception is caught here so main declares none.
+const JAVA_UTF8_STDOUT =
+  'try { java.lang.System.setOut(new java.io.PrintStream(new java.io.BufferedOutputStream(new java.io.FileOutputStream(java.io.FileDescriptor.out)), true, "UTF-8")); } catch (java.io.UnsupportedEncodingException e) { throw new java.lang.AssertionError(e); }';
+
+/// The case statements with `marker` ahead of the first and after each one,
+/// the layout parseCompilerResults splits on.
+const markedCases = (statements, marker) =>
+  [marker, ...statements.flatMap((statement) => [statement, marker])].join(
+    "\n",
+  );
+
 const CPP_TYPES = {
   boolean: "bool",
   character: "char",
@@ -212,7 +236,15 @@ export function parseCompilerResults(stdout) {
   ) {
     try {
       const parsed = JSON.parse(text.slice(index).trim());
-      if (Array.isArray(parsed.results)) return parsed;
+      if (Array.isArray(parsed.results)) {
+        // The first piece was printed before any case ran: no case's.
+        const printed = text.slice(0, index).split(CASE_END).slice(1);
+        parsed.results.forEach((result, caseIndex) => {
+          if (printed[caseIndex] && result && typeof result === "object")
+            result.output = printed[caseIndex];
+        });
+        return parsed;
+      }
     } catch {
       // Keep scanning earlier braces; candidate debug output may contain JSON.
     }
@@ -465,20 +497,23 @@ int main(void) {
   size_t harnessResultsSize = 0;
   FILE* harnessOut = open_memstream(&harnessResults, &harnessResultsSize);
   if (!harnessOut) exit(EXIT_FAILURE);
-  fputs("{\\"results\\":[", harnessOut);
-${spec.cases.map((testCase, index) => cCase(spec, testCase, index)).join("\n")}
-  fputs("]}", harnessOut);
-  if (fclose(harnessOut)) exit(EXIT_FAILURE);
-  /* An answer that called wprintf left stdout wide-oriented, where byte
-     output is dropped, so the JSON goes through a new stream on the stdout
-     descriptor. Closing it closes descriptor 1, and reopening stdout on
-     /dev/null takes the descriptor back: what an atexit handler prints is
-     dropped rather than trailing the JSON, and a file the answer opens gets
-     its own descriptor. A failed reopen is not an error: the results are
-     already out, and a failing exit status would discard them. */
-  fflush(stdout);
+  /* An answer that calls wprintf leaves stdout wide-oriented, where byte
+     output is dropped, so the case markers and the JSON go through a stream
+     of the harness's own on the stdout descriptor. */
   FILE* harnessStdout = fdopen(1, "w");
   if (!harnessStdout) exit(EXIT_FAILURE);
+  fputs("{\\"results\\":[", harnessOut);
+${markedCases(
+  spec.cases.map((testCase, index) => cCase(spec, testCase, index)),
+  `  fflush(stdout); fputs(${CASE_END_LITERAL}, harnessStdout); fflush(harnessStdout);`,
+)}
+  fputs("]}", harnessOut);
+  if (fclose(harnessOut)) exit(EXIT_FAILURE);
+  /* Closing the stream closes descriptor 1, and reopening stdout on /dev/null
+     takes the descriptor back: what an atexit handler prints is dropped
+     rather than trailing the JSON, and a file the answer opens gets its own
+     descriptor. A failed reopen is not an error: the results are already out,
+     and a failing exit status would discard them. */
   if (fwrite(harnessResults, 1, harnessResultsSize, harnessStdout) != harnessResultsSize || fclose(harnessStdout)) exit(EXIT_FAILURE);
   if (!freopen("/dev/null", "w", stdout)) {}
   free(harnessResults);
@@ -622,7 +657,10 @@ function cppHarness(spec, candidateCode) {
 ${candidateCode}
 int main() {
   vector<string> results;
-${spec.cases.map((testCase, index) => cppCase(spec, testCase, index)).join("\n")}
+${markedCases(
+  spec.cases.map((testCase, index) => cppCase(spec, testCase, index)),
+  "  codetrial_harness::endCase();",
+)}
   return codetrial_harness::writeHarnessResults(results);
 }`;
 }
@@ -634,6 +672,7 @@ function cppPrelude() {
 #include <climits>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <deque>
 #include <functional>
 #include <iomanip>
@@ -687,14 +726,17 @@ namespace codetrial_harness {
 extern "C" FILE* fdopen(int, const char*);
 string jsonFragments(const vector<string>& values) { string out = "["; for (size_t i = 0; i < values.size(); ++i) { if (i) out += ","; out += values[i]; } return out + "]"; }
 // An answer that printed wide text left stdout wide-oriented, where the bytes
-// cout writes are dropped, so the JSON goes through a new stream on the stdout
-// descriptor, after whatever the answer's streams still hold. No dup: an answer's
-// global named dup takes that C symbol. Closing it closes descriptor 1, and
-// reopening stdout on /dev/null takes the descriptor back: what an atexit
-// handler or a static destructor prints is dropped rather than trailing the
-// JSON, and a file the answer opens gets its own descriptor. A failed reopen is
-// not an error: the results are already out.
-int writeHarnessResults(const vector<string>& results) { cout.flush(); wcout.flush(); fflush(stdout); string json = "{\\"results\\":" + jsonFragments(results) + "}"; FILE* out = fdopen(1, "w"); if (!out) return 1; bool written = fwrite(json.data(), 1, json.size(), out) == json.size(); bool closed = fclose(out) == 0; if (!freopen("/dev/null", "w", stdout)) {} return closed && written ? 0 : 1; }
+// cout writes are dropped, so the case markers and the JSON go through a stream
+// of the harness's own on the stdout descriptor. No dup: an answer's global named
+// dup takes that C symbol.
+FILE* harnessOut() { static FILE* out = fdopen(1, "w"); if (!out) exit(EXIT_FAILURE); return out; }
+// The marker follows whatever the answer's streams still hold.
+void endCase() { cout.flush(); wcout.flush(); fflush(stdout); fputs(${CASE_END_LITERAL}, harnessOut()); fflush(harnessOut()); }
+// Closing the stream closes descriptor 1, and reopening stdout on /dev/null takes
+// the descriptor back: what an atexit handler or a static destructor prints is
+// dropped rather than trailing the JSON, and a file the answer opens gets its own
+// descriptor. A failed reopen is not an error: the results are already out.
+int writeHarnessResults(const vector<string>& results) { string json = "{\\"results\\":" + jsonFragments(results) + "}"; FILE* out = harnessOut(); bool written = fwrite(json.data(), 1, json.size(), out) == json.size(); bool closed = fclose(out) == 0; if (!freopen("/dev/null", "w", stdout)) {} return closed && written ? 0 : 1; }
 }`;
 }
 
@@ -703,7 +745,10 @@ function cppClassHarness(spec, candidateCode) {
 ${candidateCode}
 int main() {
   vector<string> results;
-${spec.cases.map((testCase) => cppClassCase(spec, testCase)).join("\n")}
+${markedCases(
+  spec.cases.map((testCase) => cppClassCase(spec, testCase)),
+  "  codetrial_harness::endCase();",
+)}
   return codetrial_harness::writeHarnessResults(results);
 }`;
 }
@@ -892,8 +937,12 @@ class Main {
   static String quadTreeJson(Node root) { ArrayList<String> rows = new ArrayList<>(); quadTreeVisit(root, rows, Collections.newSetFromMap(new IdentityHashMap<>())); return "[" + String.join(",", rows) + "]"; }
   static void quadTreeVisit(Node node, ArrayList<String> rows, Set<Node> ancestors) { if (node == null) return; if (!ancestors.add(node)) throw new HarnessCheck("Returned tree must not contain a cycle."); if (rows.size() >= ${MAX_QUAD_TREE_NODES}) throw new HarnessCheck("Returned quad tree must not expand to more than ${MAX_QUAD_TREE_NODES} nodes."); rows.add("[" + (node.isLeaf ? 1 : 0) + "," + (node.isLeaf ? (node.val == 0 ? 0 : 1) : 1) + "]"); if (!node.isLeaf) { quadTreeVisit(node.topLeft, rows, ancestors); quadTreeVisit(node.topRight, rows, ancestors); quadTreeVisit(node.bottomLeft, rows, ancestors); quadTreeVisit(node.bottomRight, rows, ancestors); } ancestors.remove(node); }
   public static void main(String[] args) {
+    ${JAVA_UTF8_STDOUT}
     ArrayList<String> results = new ArrayList<>();
-${spec.cases.map((testCase) => javaCase(spec, testCase)).join("\n")}
+${markedCases(
+  spec.cases.map((testCase) => javaCase(spec, testCase)),
+  `    System.out.print(${CASE_END_LITERAL});`,
+)}
     System.out.print("{\\"results\\":[" + String.join(",", results) + "]}");
   }
 }`;
@@ -916,8 +965,12 @@ class Main {
   static String jsonAny(Object value) { if (value == null) return "null"; if (value instanceof String) return json((String) value); if (value instanceof Integer) return json((Integer) value); if (value instanceof Double) return json((Double) value); if (value instanceof Boolean) return json((Boolean) value); return json(String.valueOf(value)); }
   static TreeNode treeNode(Integer[] values) { if (values.length == 0 || values[0] == null) return null; TreeNode root = new TreeNode(values[0]); ArrayDeque<TreeNode> q = new ArrayDeque<>(); q.add(root); int i = 1; while (!q.isEmpty() && i < values.length) { TreeNode node = q.remove(); if (i < values.length && values[i] != null) { node.left = new TreeNode(values[i]); q.add(node.left); } i++; if (i < values.length && values[i] != null) { node.right = new TreeNode(values[i]); q.add(node.right); } i++; } return root; }
   public static void main(String[] args) {
+    ${JAVA_UTF8_STDOUT}
     ArrayList<String> results = new ArrayList<>();
-${spec.cases.map((testCase) => javaClassCase(spec, testCase)).join("\n")}
+${markedCases(
+  spec.cases.map((testCase) => javaClassCase(spec, testCase)),
+  `    System.out.print(${CASE_END_LITERAL});`,
+)}
     System.out.print("{\\"results\\":[" + String.join(",", results) + "]}");
   }
 }`;

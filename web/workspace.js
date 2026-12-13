@@ -587,6 +587,9 @@ export function setWorkspaceResultsOpen(nodes, open) {
 export function renderWorkspaceStatus(nodes, status) {
   if (nodes.resultsLabel) nodes.resultsLabel.textContent = "Test results";
   if (nodes.resultsFilter) nodes.resultsFilter.hidden = true;
+  // A printed toggle may hold the focus, and the run is about to remove it.
+  if (nodes.resultsContent.contains?.(document.activeElement))
+    nodes.resultsToggle?.focus();
   nodes.resultsContent.innerHTML = runnerStatusMarkup(status);
 }
 

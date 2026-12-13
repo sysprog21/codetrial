@@ -860,7 +860,8 @@ test("typing, Ctrl+/ and the other Alt chords are untouched", async (t) => {
 
 test("Run tests runs the formatted buffer", async (t) => {
   const ctx = await interviewPage(t, {
-    // The runner builds its Worker from a Blob whose first part is the code.
+    // The runner builds its Worker from a Blob whose first part is the code,
+    // after the console capture when the code opens with no directive.
     prepare: (page) =>
       page.addInitScript(() => {
         const NativeBlob = Blob;
@@ -882,12 +883,12 @@ test("Run tests runs the formatted buffer", async (t) => {
     assert.equal(await buffer(page), tidy);
     await page.click("#run-tests");
     await page.waitForFunction(
-      (tidy) => globalThis.__workerSources.includes(tidy),
+      (tidy) => globalThis.__workerSources.some((s) => s.endsWith(tidy)),
       tidy,
     );
     assert.equal(
       await page.evaluate(
-        (messy) => globalThis.__workerSources.includes(messy),
+        (messy) => globalThis.__workerSources.some((s) => s.endsWith(messy)),
         MESSY,
       ),
       false,

@@ -4,6 +4,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { PRINTED_OUTPUT_LIMIT } from "../../web/lib.js";
 import { ERROR_LENGTH, ERROR_NAME_WIDTH } from "../../web/runners.js";
 import {
   assertVoidTable,
@@ -167,6 +168,315 @@ test("a case that exits the interpreter fails alone", { skip }, () => {
     { error: "SystemExit: 3 (line 7, in count)" },
     { actual: 3 },
   ]);
+});
+
+test("each case keeps what it printed", { skip }, () => {
+  const reply = runDriver(
+    candidateSource("python-driver/prints-per-case.py"),
+    countToThree,
+  );
+  assert.equal(reply.setupError, undefined);
+  assert.deepEqual(
+    reply.results.map((result) => ({
+      ...outcome(result),
+      output: result.output,
+    })),
+    [
+      { actual: 1, output: "value = 1\n" },
+      { error: "ValueError: two (line 13, in count)", output: "half" },
+      { actual: 3, output: undefined },
+    ],
+  );
+});
+
+test("an answer can use stdout as the file it is", { skip }, () => {
+  const reply = runDriver(
+    candidateSource("python-driver/prints-through-stdout-file.py"),
+    {
+      ...countToThree,
+      cases: [1, 2, 3, 4, 5, 6, 7].map((n) => ({ input: [n] })),
+    },
+  );
+  assert.equal(reply.setupError, undefined);
+  assert.deepEqual(
+    reply.results.map((result) => ({
+      ...outcome(result),
+      output: result.output,
+    })),
+    [
+      { actual: 1, output: "text\nbytes\n" },
+      { actual: 2, output: "closed\n" },
+      { actual: 3, output: "\\ud800\r\n" },
+      { actual: 4, output: "detached\n" },
+      { actual: 5, output: "<stdout>\n" },
+      { actual: 6, output: "wrapped\n" },
+      { actual: 7, output: "last\n" },
+    ],
+  );
+});
+
+test("an answer that set its own stdout still reads it", { skip }, () => {
+  const reply = runDriver(
+    `import io, sys
+sys.stdout = out = io.StringIO()
+def count(value):
+    print(value)
+    return int(out.getvalue().split()[-1])
+`,
+    countToThree,
+  );
+  assert.deepEqual(
+    reply.results.map(({ actual, output }) => [actual, output]),
+    [1, 2, 3].map((n) => [n, undefined]),
+  );
+});
+
+test("top-level output a wrapper still holds is no case's", { skip }, () => {
+  const reply = runDriver(
+    `import io, sys
+sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", newline="")
+print("top level")
+def count(value):
+    print(value)
+    return value
+`,
+    countToThree,
+  );
+  assert.deepEqual(
+    reply.results.map(({ output }) => output),
+    ["1\n", "2\n", "3\n"],
+  );
+});
+
+test("output through a reference to stdout is the case's", { skip }, () => {
+  // Twice, since the second run sets up its handler again.
+  const answer = `import logging, sys
+write = sys.stdout.write
+logging.basicConfig(stream=sys.stdout, format="%(message)s")
+def count(value):
+    write("write\\n")
+    logging.warning("log %d", value)
+    return value
+`;
+  for (const reply of runPythonDriverRuns([answer, answer], countToThree))
+    assert.deepEqual(
+      reply.results.map(({ actual, output }) => [actual, output]),
+      [1, 2, 3].map((n) => [n, `write\nlog ${n}\n`]),
+    );
+});
+
+test("a logging handler from an earlier run adds no output", { skip }, () => {
+  // A dotted name leaves its parent a placeholder, which has no handlers.
+  // Neither that nor handlers that are no list may keep the loggers after them
+  // from being cleared. The count shows a handler left behind even when it
+  // writes where no case reads.
+  const answer = `import logging, sys
+logging.getLogger("other.part").handlers = 5
+log = logging.getLogger("answer.part")
+log.addHandler(logging.StreamHandler(sys.stdout))
+log.setLevel(logging.INFO)
+def count(value):
+    log.info("log %d of %d", value, len(log.handlers))
+    return value
+`;
+  for (const reply of runPythonDriverRuns(
+    [answer, answer, answer],
+    countToThree,
+  ))
+    assert.deepEqual(
+      reply.results.map(({ output }) => output),
+      [1, 2, 3].map((n) => `log ${n} of 1\n`),
+    );
+});
+
+test("basicConfig takes effect when the answer changes it", { skip }, () => {
+  // The first run logs to stderr, which no case shows; the edit moves it to stdout.
+  const answer = (stream) => `import logging, sys
+logging.basicConfig(level=logging.DEBUG, format="%(message)s"${stream})
+def count(value):
+    logging.debug("log %d", value)
+    return value
+`;
+  const replies = runPythonDriverRuns(
+    [answer(""), answer(", stream=sys.stdout")],
+    countToThree,
+  );
+  assert.deepEqual(
+    replies.map((reply) => reply.results.map(({ output }) => output)),
+    [[undefined, undefined, undefined], [1, 2, 3].map((n) => `log ${n}\n`)],
+  );
+});
+
+test(
+  "what an answer rebinds in logging, io or builtins stops no later run",
+  { skip },
+  () => {
+    const correct = "def count(value):\n    print(value)\n    return value\n";
+    for (const leftover of [
+      'import logging\nlogging.getLogger("a").handlers = None\n',
+      "import logging\nlogging.root = None\n",
+      "import sys\nsys.modules['logging'] = 5\n",
+      "import io\nio.TextIOWrapper = io.BytesIO = None\n",
+      "import builtins\nbuiltins.getattr = builtins.max = builtins.memoryview = builtins.super = builtins.bytes = None\n",
+    ])
+      for (const reply of runPythonDriverRuns(
+        [leftover + correct, correct],
+        countToThree,
+      ))
+        assert.deepEqual(
+          reply.results?.map(({ actual, output }) => [actual, output]),
+          [1, 2, 3].map((n) => [n, `${n}\n`]),
+          leftover,
+        );
+  },
+);
+
+test("the driver returns only the output the page can show", { skip }, () => {
+  const reply = runDriver(
+    "def count(value):\n    print('x' * 10**6)\n    return value\n",
+    countToThree,
+  );
+  // Four bytes is the longest a code point gets, and one more than the limit
+  // holds a line break of up to two bytes and a byte past it, which is how the
+  // page knows the output was cut.
+  assert.deepEqual(
+    reply.results.map(({ output }) => output.length),
+    [1, 2, 3].map(() => 4 * (PRINTED_OUTPUT_LIMIT + 1)),
+  );
+  // Written a piece at a time, the last few bytes before the bound are kept.
+  const full = "\u{1F600}".repeat(PRINTED_OUTPUT_LIMIT);
+  const pieces = runDriver(
+    `def count(value):\n    print("\\U0001F600" * ${PRINTED_OUTPUT_LIMIT})\n    print("x")\n    return value\n`,
+    countToThree,
+  );
+  assert.deepEqual(
+    pieces.results.map(({ output }) => output),
+    [1, 2, 3].map(() => `${full}\nx\n`),
+  );
+});
+
+test(
+  "printing in a loop keeps no more than the page can show",
+  { skip },
+  () => {
+    // Returns how much the case's stdout holds, and what a write reports.
+    const reply = runDriver(
+      `import sys
+def count(value):
+    for _ in range(100):
+        print("x" * 10**5)
+    written = sys.stdout.buffer.write(memoryview(b"yy"))
+    sys.stdout.buffer.writelines([b"z"] * 10)
+    return [len(sys.stdout.buffer.getvalue()), written, sys.stdout.buffer.write(b"yyy")]
+`,
+      countToThree,
+    );
+    assert.deepEqual(
+      reply.results.map(({ actual }) => actual),
+      [1, 2, 3].map(() => [4 * (PRINTED_OUTPUT_LIMIT + 1), 2, 3]),
+    );
+  },
+);
+
+test("an answer that removes sys.__stdout__ harms no run", { skip }, () => {
+  const answer = "def count(value):\n    print(value)\n    return value\n";
+  for (const reply of runPythonDriverRuns(
+    [`import sys\nsys.__stdout__ = None\n${answer}`, answer],
+    countToThree,
+  ))
+    assert.deepEqual(
+      reply.results?.map(({ actual, output }) => [actual, output]),
+      [1, 2, 3].map((n) => [n, `${n}\n`]),
+    );
+});
+
+test("an answer that deletes sys.stdout still runs its cases", { skip }, () => {
+  // Its cases print nowhere; the next run prints as usual.
+  const answer = "def count(value):\n    print(value)\n    return value\n";
+  assert.deepEqual(
+    runPythonDriverRuns(
+      [`import sys\ndel sys.stdout\n${answer}`, answer],
+      countToThree,
+    ).map((reply) =>
+      reply.results?.map(({ actual, output }) => [actual, output]),
+    ),
+    [[1, 2, 3].map((n) => [n, undefined]), [1, 2, 3].map((n) => [n, `${n}\n`])],
+  );
+});
+
+test("a view of stdout a case keeps does not stop the next", { skip }, () => {
+  const reply = runDriver(
+    "import sys\nkept = []\ndef count(value):\n    print(value)\n    kept.append(sys.stdout.buffer.getbuffer())\n    return value\n",
+    countToThree,
+  );
+  assert.deepEqual(
+    reply.results?.map(({ actual, output }) => [actual, output]),
+    [1, 2, 3].map((n) => [n, `${n}\n`]),
+  );
+});
+
+test("a fast I/O template that wraps stdout still runs", { skip }, () => {
+  // Such templates read the mode of the stream they wrap, at the top level.
+  const reply = runDriver(
+    `import sys
+class Fast:
+    def __init__(self, file):
+        self.fd = file.fileno()
+        self.writable = "x" in file.mode or "r" not in file.mode
+        self.buffer = file.buffer
+        self.flush = file.flush
+        self.write = file.write
+sys.stdout = Fast(sys.stdout)
+def count(value):
+    print(value, sys.stdout.writable, sys.stdout.buffer.mode)
+    sys.stdout.buffer.raw.write(b"raw\\n")
+    return value
+`,
+    countToThree,
+  );
+  assert.deepEqual(
+    reply.results?.map(({ actual, output }) => [actual, output]),
+    [1, 2, 3].map((n) => [n, `${n} True wb\nraw\n`]),
+  );
+});
+
+test(
+  "an exception the driver passes on still restores stdout",
+  { skip },
+  () => {
+    // The test host reports a driver that left sys.stdout replaced in place of
+    // the KeyboardInterrupt itself.
+    assert.throws(
+      () =>
+        runDriver(
+          "print('top level')\nprint('x' * 5000)\ndef count(value):\n    print('half')\n    raise KeyboardInterrupt\n",
+          countToThree,
+        ),
+      (error) =>
+        /KeyboardInterrupt/.test(error.message) &&
+        // No case printed it, so it goes to the real stdout, cut as a case's is.
+        /^top level$/m.test(error.message) &&
+        /x{1000}/.test(error.message) &&
+        !/x{2001}/.test(error.message) &&
+        !/left sys\.stdout replaced/.test(error.message),
+    );
+  },
+);
+
+test("a run does not print what the run before it did", { skip }, () => {
+  // Only a failed host shows what went to the real stdout.
+  assert.throws(
+    () =>
+      runPythonDriverRuns(
+        [
+          "def count(value):\n    print('earlier')\n    return value\n",
+          "def count(value):\n    raise KeyboardInterrupt\n",
+        ],
+        countToThree,
+      ),
+    (error) =>
+      /KeyboardInterrupt/.test(error.message) && !/earlier/.test(error.message),
+  );
 });
 
 test("exiting at the top level is a setup error", { skip }, () => {

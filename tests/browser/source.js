@@ -39,6 +39,7 @@ import {
   errorText,
   pythonDriver,
   runnerSpec,
+  withOutputCapture,
 } from "../../web/runners.js";
 
 export { runnerSpec };
@@ -71,7 +72,10 @@ export function candidateSource(name) {
   return read(`tests/fixtures/candidates/${name}`);
 }
 
-export function jsWorkerSource() {
+/// The worker runWorker builds around `code`: the console capture, the code,
+/// then the runner. Unlike runWorker it binds no entry, so `code` sets
+/// `self.__codetrialEntry` itself, or a test with no code sets it on `self`.
+export function jsWorkerSource(code = "") {
   const runners = read("web/runners.js");
   const start = runners.indexOf("const JS_RUNNER_SOURCE = `");
   assert.notEqual(start, -1, "JS_RUNNER_SOURCE is gone from web/runners.js");
@@ -100,13 +104,17 @@ export function jsWorkerSource() {
     /\$\{/,
     "an interpolation here would read from a scope it no longer has",
   );
-  return runInNewContext(source + "\nJS_RUNNER_SOURCE;", spliced);
+  return (
+    withOutputCapture(code).code +
+    "\n" +
+    runInNewContext(source + "\nJS_RUNNER_SOURCE;", spliced)
+  );
 }
 
 export function runJsWorker(code, spec) {
   let response;
   const self = { postMessage: (message) => (response = message) };
-  runInNewContext(code + "\n" + jsWorkerSource(), { self, performance });
+  runInNewContext(jsWorkerSource(code), { self, performance });
   self.onmessage({ data: { spec: runnerSpec(spec), name: spec.entry } });
   return JSON.parse(JSON.stringify(response)).results;
 }
@@ -159,7 +167,7 @@ export async function runCompiledOutput(
   language,
   spec,
   code,
-  { flags = [], transformHarness = (source) => source } = {},
+  { flags = [], transformHarness = (source) => source, env = {} } = {},
 ) {
   for (const probe of compiledProbes(language)) {
     assert.equal(probe.skip, false, probe.skip);
@@ -185,15 +193,15 @@ export async function runCompiledOutput(
       { timeout: 60000 },
     );
     // The harness never frees what a case built, so the leak report
-    // AddressSanitizer prints at exit would fail every sanitized run; other
-    // runs keep the caller's environment.
+    // AddressSanitizer prints at exit would fail every sanitized run. Every
+    // run keeps the caller's environment, with any variable a test sets.
     const options = {
       encoding: "utf8",
       timeout: 10000,
       maxBuffer: 1 << 24,
       env: flags.some((flag) => flag.startsWith("-fsanitize"))
-        ? { ...process.env, ASAN_OPTIONS: "detect_leaks=0" }
-        : process.env,
+        ? { ...process.env, ...env, ASAN_OPTIONS: "detect_leaks=0" }
+        : { ...process.env, ...env },
     };
     const { stdout } = await runProcess(
       language === "java" ? "java" : binary,
@@ -223,7 +231,14 @@ last = module.body.pop()
 scope = {"_CODETRIAL_CODE": request["code"], "_CODETRIAL_SPEC": request["spec"]}
 with contextlib.redirect_stdout(sys.stderr):
     exec(compile(module, "<driver>", "exec"), scope)
-    reply = eval(compile(ast.Expression(last.value), "<driver>", "eval"), scope)
+    try:
+        reply = eval(compile(ast.Expression(last.value), "<driver>", "eval"), scope)
+    finally:
+        # Pyodide keeps one interpreter for every run, so a stdout the driver
+        # left replaced, even by an exception it passed on, would take what
+        # the next run prints outside a case.
+        if sys.stdout is not sys.stderr:
+            raise SystemExit("the driver left sys.stdout replaced")
 print(reply)
 `;
 

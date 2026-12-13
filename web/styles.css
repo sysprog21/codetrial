@@ -2042,6 +2042,15 @@ html {
   padding: 0.5rem;
 }
 
+/* Tall enough for the 24px target WCAG 2.2 asks of a control (2.5.8), which
+   the small text alone is not. */
+.printed-output > summary {
+  width: fit-content;
+  min-height: 1.5rem;
+  line-height: 1.5rem;
+  cursor: pointer;
+}
+
 /* Following, the transcript moves by its own rule (web/render.js), and a
    browser anchor moving it when rows rewrap would read as the candidate
    scrolling. Paused, that anchor is what keeps the reread line in place. */

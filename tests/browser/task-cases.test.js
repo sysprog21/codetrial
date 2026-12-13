@@ -39,6 +39,27 @@ test("a failure says what went in, what was expected and what came back", () => 
   assert.equal(caseLine(row, 0, []), "FAIL: A (input 3; expected 5; got 4)");
 });
 
+test("what the answer printed follows the rest, quoted onto the case's line", () => {
+  assert.equal(
+    caseLine({ label: "A", pass: true, output: "n=2\n" }, 0, []),
+    'OK: A (printed "n=2\\n")',
+  );
+  assert.equal(
+    caseLine(
+      {
+        label: "A",
+        input: "3",
+        error: "boom",
+        output: "a\nb",
+        outputCut: true,
+      },
+      0,
+      [],
+    ),
+    'FAIL: A (input 3; error boom; printed "a\\nb"...)',
+  );
+});
+
 test("an error replaces what came back", () => {
   const row = {
     label: "A",
