@@ -797,7 +797,7 @@ for (const selection of ["practice", "strict"]) {
         );
         assert.equal(
           await page.locator("#presence-banner").textContent(),
-          "The interview connection timed out. Offline practice is ready.",
+          "The interview connection timed out. Offline practice is ready. You can still work the problem, but it will not create a personalized evaluation.",
         );
         assert.equal(await page.locator("#editor").isEnabled(), true);
       }

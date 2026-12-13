@@ -1939,7 +1939,7 @@ export function startupSyncPayload() {
   return { type: "startup_sync" };
 }
 
-export function providerUiState(kind, detail = "") {
+export function providerUiState(kind, detail = "", timeoutReason) {
   const detailText = String(detail).toLowerCase();
   const reason = /429|rate limit|too many|busy|capacity/.test(detailText)
     ? "The live interview service is busy or rate limited."
@@ -1980,7 +1980,7 @@ export function providerUiState(kind, detail = "") {
     },
     degraded: {
       label: "Offline",
-      message: `${reason} You can still work the problem, but it will not create a personalized evaluation.`,
+      message: `${timeoutReason ?? reason} You can still work the problem, but it will not create a personalized evaluation.`,
       personalized: false,
       retry: true,
     },

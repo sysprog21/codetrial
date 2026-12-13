@@ -2508,11 +2508,13 @@ async function connect(preflight, presenting, liveKitSdkReady) {
         });
       return false;
     }
-    const degraded = providerUiState("degraded", reason);
+    const degraded = providerUiState(
+      "degraded",
+      reason,
+      practiceTimeout ? failure.message : undefined,
+    );
     if (error?.startup) {
       degraded.message = interviewerReconnectMessage(error.startup);
-    } else if (practiceTimeout) {
-      degraded.message = failure.message;
     }
     // Offline work is available as soon as setup closes, so the connection
     // wait counts against its timer too. Live timing still comes from readiness.

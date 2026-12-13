@@ -1583,7 +1583,7 @@ for (const strict of [true, false]) {
       assert.equal(await page.locator("#agent-state").textContent(), "Offline");
       assert.equal(
         await page.locator("#presence-banner").textContent(),
-        "The interview connection timed out. Offline practice is ready.",
+        "The interview connection timed out. Offline practice is ready. You can still work the problem, but it will not create a personalized evaluation.",
       );
       assert.equal(await page.locator("#editor").isEnabled(), true);
       assert.equal(await page.locator("#audio-check").isHidden(), true);
