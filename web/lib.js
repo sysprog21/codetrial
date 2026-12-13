@@ -295,6 +295,20 @@ export function checkAnswer(spec, testCase, actual) {
   return deepEqual(normalize(actual), normalize(testCase.expected));
 }
 
+/// Cuts text at end, one unit short when end would split a surrogate pair. A
+/// lone surrogate makes the agent drop the whole test-results packet, so one
+/// already in the text becomes U+FFFD first and the cut never makes another.
+/// The JavaScript and Pyodide workers get this same function as source, so its
+/// body may use only its parameters and builtins, nothing else from this module.
+export const cutText = (text, end) => {
+  const whole = text.toWellFormed();
+  const unit = whole.charCodeAt(end - 1);
+  return whole.slice(0, unit >= 0xd800 && unit <= 0xdbff ? end - 1 : end);
+};
+
+/// A value as the Tests panel shows it and the test-results packet carries it,
+/// so it is always well formed: cut, it ends in an ellipsis after at most 117
+/// units.
 export function renderValue(value) {
   let text;
   try {
@@ -305,7 +319,7 @@ export function renderValue(value) {
   } catch {
     text = String(value);
   }
-  return text.length > 120 ? `${text.slice(0, 117)}…` : text;
+  return text.length > 120 ? `${cutText(text, 117)}…` : text.toWellFormed();
 }
 
 /// LiveKit data-channel topics. Must match the TOPIC_* constants in

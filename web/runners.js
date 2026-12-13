@@ -15,7 +15,7 @@ import {
   ORIGINAL_TREE_NODE_ERROR,
   requiresOriginalTreeNode,
 } from "./compiler-explorer.js";
-import { DIAGNOSTIC, checkAnswer, renderValue } from "./lib.js";
+import { DIAGNOSTIC, checkAnswer, cutText, renderValue } from "./lib.js";
 
 /// How long candidate code may run locally, in either Worker. This bounds
 /// execution, so it is the one number an infinite loop is measured against.
@@ -32,15 +32,6 @@ export const ERROR_NAME_WIDTH = 60;
 /// What an error with no text at all reads as, in the worker and at the top
 /// level alike, so a failure always says why.
 export const EMPTY_ERROR = "The code threw an empty value.";
-/// Cuts text at end, one unit short when end would split a surrogate pair. A
-/// lone surrogate makes the agent drop the whole test-results packet, so one
-/// already in the text becomes U+FFFD first and the cut never makes another.
-/// The JavaScript and Pyodide workers get this same function as source.
-export const cutText = (text, end) => {
-  const whole = text.toWellFormed();
-  const unit = whole.charCodeAt(end - 1);
-  return whole.slice(0, unit >= 0xd800 && unit <= 0xdbff ? end - 1 : end);
-};
 /// The text of an error the runner itself reports, within ERROR_LENGTH. The
 /// Pyodide worker gets this as source too.
 export const errorText = (error) =>

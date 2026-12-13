@@ -30,12 +30,12 @@ import {
   parseCompilerResults,
   MAX_QUAD_TREE_NODES,
 } from "../../web/compiler-explorer.js";
+import { cutText } from "../../web/lib.js";
 import {
   EMPTY_ERROR,
   ERROR_LENGTH,
   ERROR_NAME_WIDTH,
   clipName,
-  cutText,
   errorText,
   pythonDriver,
   runnerSpec,

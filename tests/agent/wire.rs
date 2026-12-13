@@ -686,6 +686,11 @@ fn browser_test_result_packets_are_classified_correctly_by_the_agent() {
         ("some failed", false, "choose one failing case"),
         ("setup error", false, "first setup error"),
         ("runner unavailable", false, "trace their code by hand"),
+        (
+            "values cut beside a character outside the basic plane",
+            false,
+            "choose one failing case",
+        ),
     ];
     for (name, passed, expected_reaction) in expected_reactions {
         let payload = wire_case(&cases, name);
