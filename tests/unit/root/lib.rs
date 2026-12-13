@@ -83,8 +83,7 @@ fn install_crypto_provider_child() {
         .iter()
         .map(|suite| suite.suite())
         .collect::<Vec<_>>();
-    let ring = rustls::crypto::ring::default_provider()
-        .cipher_suites
+    let ring = rustls::crypto::ring::DEFAULT_CIPHER_SUITES
         .iter()
         .map(|suite| suite.suite())
         .collect::<Vec<_>>();
