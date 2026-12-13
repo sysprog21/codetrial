@@ -21,6 +21,7 @@ import {
 import { createEditorHistory, editorSnapshot } from "./editor-history.js";
 import { createReportRecovery } from "./report-recovery.js";
 import { createAudioPlayback } from "./audio-playback.js";
+import { createAudioResponseTiming } from "./audio-response-timing.js";
 import {
   createDrawingTurn,
   mountExampleBoard,
@@ -813,6 +814,7 @@ let jimAudio = null;
 // The track attached to `jimAudio`, so a reconnect can take the element off it
 // before handing the element to the new track.
 let jimTrack = null;
+const audioTiming = openAudioTiming();
 const jimVolume = createJimVolume({
   element: () => jimAudio,
   onChange: renderJimVolume,
@@ -3310,10 +3312,30 @@ function playRemoteAudio(track, participant) {
     });
   }
   attachAvatarAnalyser(track, participant);
+  audioTiming?.attach(track);
+}
+
+/// The developer diagnostic behind `?audioTiming=1`, or null. It reports to the
+/// console alone; docs/latency-observability.md says how to read the lines.
+function openAudioTiming() {
+  if (params.get("audioTiming") !== "1") return null;
+  return createAudioResponseTiming({
+    live: microphoneLive,
+    // LiveKit resumes a lost signaling link without `Reconnecting`, so
+    // `state.connected` stays true while agent states are held back.
+    connected: () => state.connected && state.room?.state === "connected",
+    report: (gapMs, frameMs) =>
+      console.warn(
+        `codetrial audio_timing gap_ms=${Math.round(gapMs)} frame_ms=${Math.round(frameMs)}`,
+      ),
+    diagnose: (reason) =>
+      console.warn(`codetrial audio_timing unmeasured="${reason}"`),
+  });
 }
 
 function dropRemoteAudio(track) {
   if (track.kind !== "audio") return;
+  audioTiming?.detach(track);
   // Cleared only if the element that went away was Jim's. Any other remote
   // audio track unsubscribing -- a second participant leaving -- would
   // otherwise drop the handle while the element is still playing, and
@@ -5794,6 +5816,8 @@ function updateAgentState() {
   const participants = roomParticipants();
   const agent = roomInterviewer(participants, state.agentIdentity);
   state.interviewerPresent = Boolean(agent);
+  const published = agent?.attributes?.["lk.agent.state"];
+  audioTiming?.speakingChanged(published === "speaking");
   if (!agent && state.phase === "report_recovery") {
     if (!deliveryGrace) {
       deliveryGrace = setTimeout(() => {
@@ -5885,7 +5909,6 @@ function updateAgentState() {
   // The published attribute and the label are two different questions. The pill
   // has to say something even when the attribute is missing, so it falls back;
   // the mouth must not, because a missing attribute is not a claim of silence.
-  const published = agent?.attributes?.["lk.agent.state"];
   const value = published || "listening";
   state.agentSpeaking = value === "speaking";
   state.agentThinking = value === "thinking";

@@ -718,7 +718,35 @@ Native capture also does not prove the candidate heard anything: LiveKit
 transport, browser jitter buffering, autoplay and the audio device on the way
 out, and input transport before the agent on the way in, are outside this
 record. A browser-perceived figure needs a matched audio measurement in the
-browser.
+browser. The section below compares the `speaking` state with the audio there,
+which is not that figure.
+
+## Speaking state against audio in the browser
+
+The server's records end at native capture. To see whether the candidate's
+browser receives Jim's `speaking` state and his audio together, add
+`audioTiming=1` to the interview page's query string and read the console; the
+page itself shows nothing. Each turn writes one line:
+
+| Line | Meaning |
+| --- | --- |
+| `codetrial audio_timing gap_ms=83 frame_ms=17` | The first audible frame came 83 ms after the state. A negative gap means the audio came first. |
+| `codetrial audio_timing unmeasured="..."` | The turn has no gap, and why. |
+
+The state arrives over signaling and the audio over RTP, so either can win.
+Count the unmeasured turns beside the measured ones: dropping them without
+saying so would select for the turns that were easy to time.
+
+The level is read once per animation frame, so an onset is seen up to
+`frame_ms` late, and a difference between two runs smaller than that is noise.
+The gap includes the browser's own jitter buffer and audio graph. An onset
+counts only after half a second of silence, so a turn that begins sooner after
+earlier audio, or after a turn that ended unheard, is unmeasured, as is one
+that began while the tab was hidden, the audio context was suspended or the
+room was reconnecting. A greeting that starts before the page has finished
+joining is unmeasured too. The threshold for sound is the one the microphone
+check uses for silence. This is when the browser had the audio, not when a
+speaker played it, and not end-to-end latency.
 
 ## Browser audio smoke evidence
 
