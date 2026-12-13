@@ -147,6 +147,7 @@ export function createAudioResponseTiming({
     unplug("interview over");
     void context.close().catch(() => {});
     context = lastFrameAt = speaking = null;
+    due = false;
   }
 
   return {

@@ -392,6 +392,21 @@ test("the frame after the interview ends releases the audio graph", () => {
   assert.deepEqual(f.log, [[FRAME, FRAME]]);
 });
 
+test("a turn cut off by the end of one interview does not cost the next its first", () => {
+  const f = fixture().ready();
+  f.timing.speakingChanged(true);
+  f.live = false;
+  f.run(FRAME, 0);
+  f.live = true;
+  f.log.length = 0;
+  f.timing.attach(remoteTrack());
+  f.run(600, 0);
+  f.timing.speakingChanged(false);
+  f.timing.speakingChanged(true);
+  f.run(FRAME, 0.4);
+  assert.deepEqual(f.log, [[FRAME, FRAME]]);
+});
+
 test("a monitor that cannot be built says so, and the track can be retried", () => {
   const f = fixture().ready();
   f.timing.speakingChanged(true);
