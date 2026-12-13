@@ -9573,7 +9573,10 @@ async function holdRoute(page, pattern, response) {
     await held;
     await route.fulfill(response);
   });
-  return { requested: page.waitForRequest(pattern), release };
+  const requested = page.waitForRequest(pattern);
+  // Teardown can close the page before the caller reaches its await.
+  requested.catch(() => {});
+  return { requested, release };
 }
 
 lobbyTest(
