@@ -9566,6 +9566,36 @@ async function expireStalledRequest(page) {
 }
 
 // Chromium can retain focus on a disabled button until it blurs.
+async function holdRoute(page, pattern, response) {
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  await page.route(pattern, async (route) => {
+    await held;
+    await route.fulfill(response);
+  });
+  return { requested: page.waitForRequest(pattern), release };
+}
+
+lobbyTest(
+  "confirmed sign-out leaves Start available if the next session check fails",
+  async (page) => {
+    await lobby(page);
+    await awaitReady(page);
+    await page.route("**/api/logout", (route) => {
+      failing.add("/api/session");
+      return route.fulfill({ status: 200 });
+    });
+    const reloaded = page.waitForEvent("domcontentloaded");
+    await page.click("#logout");
+    await reloaded;
+    await page
+      .locator("#account-status")
+      .getByText("Signed out", { exact: true })
+      .waitFor();
+    await awaitReady(page);
+  },
+);
+
 async function signOutByKeyboard(page, { blur = false } = {}) {
   const logout = page.locator("#logout");
   await logout.focus();
@@ -9807,16 +9837,10 @@ lobbyTest(
     assert.equal(await page.locator("#start").isDisabled(), true);
     assert.equal(await page.locator("#delete-reports").isDisabled(), true);
 
-    let releaseLogout;
-    const held = new Promise((resolve) => (releaseLogout = resolve));
-    await page.route("**/api/logout", async (route) => {
-      await held;
-      await route.fulfill({ status: 503 });
-    });
+    const retry = await holdRoute(page, "**/api/logout", { status: 503 });
     try {
-      const retry = page.waitForRequest("**/api/logout");
       await logout.click();
-      await retry;
+      await retry.requested;
       const sessionReads = () =>
         page.evaluate(
           () =>
@@ -9830,7 +9854,7 @@ lobbyTest(
       assert.equal(await status.textContent(), "Signing out...");
       assert.equal(await logout.isDisabled(), true);
     } finally {
-      releaseLogout();
+      retry.release();
     }
     await status.getByText(retryMessage, { exact: true }).waitFor();
     assert.equal(await page.locator("#start").isDisabled(), true);
@@ -9987,15 +10011,7 @@ lobbyTest(
   "failed sign-out focuses account retry while sign-in reports are pending",
   async (page) => {
     session = { signedIn: false, loginRequired: true };
-    let releaseReports;
-    const held = new Promise((resolve) => (releaseReports = resolve));
-    let reportsRequested;
-    const requested = new Promise((resolve) => (reportsRequested = resolve));
-    await page.route("**/api/reports", async (route) => {
-      reportsRequested();
-      await held;
-      await route.fallback();
-    });
+    const releaseReports = holdHistory();
     await page.route("**/api/logout", (route) => {
       failing.add("/api/session");
       return route.fulfill({ status: 503 });
@@ -10003,6 +10019,7 @@ lobbyTest(
 
     await lobby(page);
     await page.fill("#github-login", "candidate");
+    const requested = page.waitForRequest("**/api/reports");
     await page.click("#login-link");
     try {
       await requested;
@@ -10038,13 +10055,8 @@ for (const { freshSessionFails, storageBlocked } of [
       const peer = page.locator("#peer-practice");
       assert.equal(await peer.isVisible(), true);
 
-      let releaseLogout;
-      const logoutResponse = new Promise(
-        (resolve) => (releaseLogout = resolve),
-      );
-      await page.route("**/api/logout", async (route) => {
-        await logoutResponse;
-        await route.fulfill({ status: 503 });
+      const heldLogout = await holdRoute(page, "**/api/logout", {
+        status: 503,
       });
       const signedOut = {
         signedIn: false,
@@ -10066,6 +10078,7 @@ for (const { freshSessionFails, storageBlocked } of [
       await page.waitForFunction(() => window.stalledRequest !== undefined);
       try {
         await signOutByKeyboard(page, { blur: true });
+        await heldLogout.requested;
         if (freshSessionFails) await expireStalledRequest(page);
         else
           await page.evaluate((session) => {
@@ -10085,7 +10098,7 @@ for (const { freshSessionFails, storageBlocked } of [
           /saved on this device/,
         );
         const freshRead = page.waitForRequest("**/api/session");
-        releaseLogout();
+        heldLogout.release();
         await freshRead;
         assert.equal(await page.locator("#start").isDisabled(), true);
         assert.equal(await page.locator("#logout").isDisabled(), true);
@@ -10094,7 +10107,7 @@ for (const { freshSessionFails, storageBlocked } of [
           "Signing out...",
         );
       } finally {
-        releaseLogout();
+        heldLogout.release();
         releaseSession();
       }
 

@@ -1609,6 +1609,7 @@ nodes.logout.addEventListener("click", async () => {
       signal: AbortSignal.timeout(requestTimeoutMs),
     });
     if (response.ok) {
+      writeStored(LOGOUT_UNCONFIRMED_KEY, "", tabStorage);
       window.location.reload();
       return;
     }
