@@ -9565,7 +9565,7 @@ async function expireStalledRequest(page) {
   );
 }
 
-// Chromium can retain focus on a disabled button until it blurs.
+// Wait for the matching request and hold its response until release().
 async function holdRoute(page, pattern, response) {
   let release;
   const held = new Promise((resolve) => (release = resolve));
@@ -9604,6 +9604,7 @@ async function signOutByKeyboard(page, { blur = false } = {}) {
   await logout.focus();
   await page.keyboard.press("Enter");
   if (blur) {
+    // Chromium can retain focus on a disabled button until it blurs.
     await logout.blur();
     assert.equal(
       await page.evaluate(() => document.activeElement === document.body),
