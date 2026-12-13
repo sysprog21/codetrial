@@ -627,6 +627,7 @@ fn static_problem_bank_and_judges_cover_each_problem() {
         ("trapping-rain-water", "right boundary"),
         ("roman-to-integer", "compound subtractive"),
         ("roman-to-integer", "fours in three places"),
+        ("roman-to-integer", "subtractive hundreds after thousands"),
         ("integer-to-roman", "compound subtractive"),
         ("integer-to-roman", "fours in three places"),
         ("length-of-last-word", "trailing spaces"),
