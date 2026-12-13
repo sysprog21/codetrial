@@ -168,6 +168,43 @@ test("audio arriving after its turn ended is not the next turn's start", () => {
   ]);
 });
 
+test("late audio of a turn that could not be timed is not the next turn's start", () => {
+  const f = fixture().ready();
+  f.timing.speakingChanged(true);
+  f.run(FRAME, 0.4);
+  f.timing.speakingChanged(false);
+  // The track changes, and most of the silence passes before the turn begins.
+  f.timing.attach(remoteTrack());
+  f.run(460, 0);
+  f.timing.speakingChanged(true);
+  f.run(80, 0);
+  f.timing.speakingChanged(false);
+  f.run(60, 0.4);
+  f.run(60, 0);
+  f.timing.speakingChanged(true);
+  f.run(200, 0.4);
+  assert.deepEqual(f.log, [
+    [FRAME, FRAME],
+    "audio track changed",
+    "earlier turn's audio still due",
+  ]);
+});
+
+test("an onset before an untimed first state is not the next turn's start", () => {
+  const f = fixture();
+  f.timing.attach(remoteTrack());
+  f.run(600, 0);
+  f.run(FRAME, 0.4);
+  f.timing.speakingChanged(true);
+  f.run(60);
+  f.timing.speakingChanged(false);
+  f.timing.speakingChanged(true);
+  assert.deepEqual(f.log, [
+    "speaking began before the room was up",
+    "earlier turn's audio still due",
+  ]);
+});
+
 test("a later turn is measured after its own silence", () => {
   const f = fixture().ready();
   for (const wait of [40, 120]) {

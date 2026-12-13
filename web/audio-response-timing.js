@@ -53,6 +53,8 @@ export function createAudioResponseTiming({
   /// Null until a state is seen with the room up: that one was not timed.
   let speaking = null;
   let startedAt = null;
+  /// Whether the latest turn's own audio has yet to be heard, timed or not.
+  let due = false;
 
   function drop(reason) {
     if (startedAt !== null) diagnose(reason);
@@ -99,6 +101,7 @@ export function createAudioResponseTiming({
     quietSince = null;
     if (blind || sounding) return;
     sounding = true;
+    if (speaking) due = false;
     if (startedAt === null) {
       // Sound after a long pause inside a turn belongs to that turn, not the next.
       onset = speaking ? null : { at, frameMs };
@@ -177,23 +180,25 @@ export function createAudioResponseTiming({
       const at = now();
       checkSampling(at);
       if (!next) {
-        if (startedAt === null) return;
         drop("speaking ended before any audio");
         // That audio can still be on its way, so only a fresh silence proves
         // that the next onset is not it.
-        loseSight("earlier turn's audio still due");
+        if (due) loseSight("earlier turn's audio still due");
         return;
       }
+      const lead = onset;
+      onset = null;
+      due = true;
       if (!known) return diagnose("speaking began before the room was up");
       if (blind) return diagnose(blind);
       if (!sounding) {
         startedAt = at;
         return;
       }
-      if (onset && at - onset.at <= MAX_LEAD_MS)
-        report(onset.at - at, onset.frameMs);
-      else diagnose("audio already playing");
-      onset = null;
+      if (!lead || at - lead.at > MAX_LEAD_MS)
+        return diagnose("audio already playing");
+      due = false;
+      report(lead.at - at, lead.frameMs);
     },
   };
 }
