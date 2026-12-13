@@ -28,7 +28,7 @@ tauri-build = { version = "=2.7.6", features = [] }
 
 [dependencies]
 # Already in the tree through tauri; the Change keys code is read from it.
-getrandom = "=0.4.3"
+getrandom = "=0.4.4"
 open = { version = "=5.4.5", features = ["shellexecute-on-windows"] }
 tauri = { version = "=2.12.7", features = [] }
 tauri-plugin-dialog = "=2.8.4"
