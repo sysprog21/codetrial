@@ -1237,6 +1237,13 @@ jobs:
         with:
           name: codetrial-${{ matrix.target }}
           path: codetrial-${{ matrix.target }}.${{ matrix.archive }}
+      # The only tests run off Linux. Every gates lane runs on Ubuntu, where
+      # an assertion that fails only on macOS, as #1009's did, passes.
+      # Last, so a failing test still leaves the binary built and uploaded;
+      # the release waits on this leg either way.
+      - name: Run the library tests on macOS
+        if: runner.os == 'macOS'
+        run: cargo test --locked --lib -p codetrial
 
   # One rolling release for the current main build. GitHub releases require a
   # tag; `latest` avoids exposing an implementation SHA as a release name.

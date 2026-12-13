@@ -154,10 +154,11 @@ fn bwrap_works() -> bool {
             .status()
             .is_ok_and(|status| status.success());
 
-    // CI installs bubblewrap and lets it start, so a skip there would hide
-    // every sandbox test; only a local host without it may skip.
+    // CI's Linux lanes install bubblewrap and let it start, so a skip there
+    // would hide every sandbox test. bubblewrap is Linux-only, so a local host
+    // without it and CI's macOS leg skip.
     assert!(
-        works || std::env::var_os("CI").is_none(),
+        works || !cfg!(target_os = "linux") || std::env::var_os("CI").is_none(),
         "no working bwrap on CI"
     );
     if !works {
