@@ -15,7 +15,13 @@ import {
   ORIGINAL_TREE_NODE_ERROR,
   requiresOriginalTreeNode,
 } from "./compiler-explorer.js";
-import { DIAGNOSTIC, checkAnswer, cutText, renderValue } from "./lib.js";
+import {
+  DIAGNOSTIC,
+  PRINTED_OUTPUT_LIMIT,
+  checkAnswer,
+  cutText,
+  renderValue,
+} from "./lib.js";
 
 /// How long candidate code may run locally, in either Worker. This bounds
 /// execution, so it is the one number an infinite loop is measured against.
@@ -44,6 +50,11 @@ export const clipName = (name, width) =>
 /// bare CR, but code can reach the runner with them, and every count of the
 /// code's lines uses this one rule.
 const LINE_BREAK = /\r\n|[\n\r\u2028\u2029]/;
+/// How much printed text, in UTF-16 units, settles what the page shows: twice
+/// PRINTED_OUTPUT_LIMIT, a line break of up to two units and one unit past it,
+/// which tells a text that ends at the limit from one that goes on. The page
+/// and the JavaScript capture both stop here.
+const PRINTED_OUTPUT_UNITS = 2 * PRINTED_OUTPUT_LIMIT + 3;
 /// A remote compile is not a local execution and needs its own, much larger
 /// number: Compiler Explorer takes about six seconds to compile a harness it has
 /// not seen (a few hundred milliseconds once it caches it), so sharing the 5s
@@ -512,6 +523,7 @@ export async function runBrowserTests(
           expected: observed ? undefined : renderValue(testCase.expected),
           input: renderValue(testCase.input),
           error: result?.error || "No result produced.",
+          ...printedOutput(result?.output),
           timeMs: Math.round(result?.timeMs || 0),
           candidate,
         };
@@ -535,6 +547,7 @@ export async function runBrowserTests(
           ? { input: renderValue(testCase.input) }
           : {}),
         ...(error ? { error } : {}),
+        ...printedOutput(result.output),
         timeMs: Math.round(result.timeMs),
         candidate,
       };
@@ -555,6 +568,22 @@ export async function runBrowserTests(
       diagnostic: error?.name === "TimeoutError" ? DIAGNOSTIC.timeout : null,
     };
   }
+}
+
+/// What the answer printed during one case, cut at PRINTED_OUTPUT_LIMIT code
+/// points so the cut never splits a surrogate pair. That many code points fit
+/// in twice as many UTF-16 units, so a long text is not walked in full. A lone
+/// surrogate becomes U+FFFD, since a peer interview's server refuses a snapshot
+/// that holds one.
+function printedOutput(text) {
+  // A compiled answer can print a results line of its own, output and all.
+  if (typeof text !== "string" || !text) return {};
+  const head = Array.from(text.slice(0, PRINTED_OUTPUT_UNITS).toWellFormed());
+  // The line break that ends the last line, as resultsMarkup reads one, is no
+  // more text to show.
+  return /^(?:\r\n?|\n)?$/.test(head.slice(PRINTED_OUTPUT_LIMIT).join(""))
+    ? { output: head.join("") }
+    : { output: head.slice(0, PRINTED_OUTPUT_LIMIT).join(""), outputCut: true };
 }
 
 async function runCompilerExplorer(
@@ -669,16 +698,245 @@ async function runCompilerExplorer(
   }
 }
 
+// What the answer logs is kept for the case it ran in, which the Tests panel
+// shows, rather than sent to a console the candidate never opens. This runs
+// ahead of the answer's own statements, so a console method its top level
+// keeps a reference to is already this one; an answer that assigns its own
+// method or declares its own console replaces or shadows it. A block, so that
+// none of its names meets one of the answer's, and console, self and the
+// built-ins it uses are read from the script's this, since an answer's own
+// top-level console, Map or even globalThis is not yet initialized, and this
+// cannot be declared. A function the answer declares at its top level replaces
+// the built-in of its name before anything runs; if that stops the capture,
+// the answer's output is not shown, as before there was a capture. String,
+// which every logged primitive goes through, comes from a string instead, so
+// an answer's own String never runs while it logs.
+//
+// JSON drops undefined or shows it as null, refuses a BigInt and a cycle,
+// which every doubly linked list has, and shows NaN, Infinity and a symbol as
+// null, a Map, Set, Error or RegExp as {} and a typed array as an object. One
+// log of a dense graph, whose nodes are written once per path, of an array with
+// one huge index or of an object with a huge number of keys could outlast the
+// time limit. So no more than the limit's worth of objects is opened in one
+// value, and of each array, Map, Set or object no more than one element or
+// key past the limit is read, an inherited key counted as one.
+//
+// Logging must not change what the answer computes, so no method or accessor
+// of the answer's is called. The value is copied into plain data before JSON
+// sees it, a function left out as JSON leaves it out, so no toJSON runs; a
+// getter or setter is named as Node's console names it. An Error is shown by
+// its name and message read as data, a RegExp and a function by the built-in
+// methods, taken before the answer runs, and so are a boxed primitive, a Date,
+// a Map, a Set and a typed array. A boxed primitive, Date or typed array those
+// methods refuse, made with Object.create, is shown as a plain object; such a
+// Map, Set or RegExp as [object]. A copy has no prototype, so a key
+// named __proto__ stays a key. What still throws, a Proxy's trap, shows the
+// value as [object]. A Proxy's traps and a built-in the answer patched are the
+// answer's own doing and do run.
+// Each string, a key included, counts against what one logged value may
+// write and is copied only as far as was left before it, and past that
+// nothing more is written, so one long string an array holds many times is
+// written out once, not each time, and never whole. A key cut to one already
+// kept is left out rather than overwrite it. Any other value counts as one
+// unit, the least it writes, and once nothing is left no more elements of an
+// array, Map or Set are read, so a large table of numbers is not copied whole
+// either; an object's keys past that are read but not kept.
+// Past PRINTED_OUTPUT_UNITS the page cuts the text whatever follows, so an
+// answer that logs in a hot loop stops paying for it. A line is made one
+// argument at a time, each cut before it is added, until it is full, and added
+// only once made, since converting a value may log as well.
+//
+// Written with no comment and every semicolon, since it is joined into one
+// line: it shares a line of the answer's code (see withOutputCapture), so an
+// error line is still the editor's.
+const JS_CAPTURE_SOURCE = `{
+  let printed = "";
+  try {
+    const { Array, ArrayBuffer, Boolean, DataView, Date, Error, Function, Int8Array,
+      JSON, Map, Number, Object, RegExp, Set, console, self } = this;
+    const String = "".constructor;
+    Object.defineProperty(self, "__codetrialPrinted", {
+      value: () => {
+        const text = printed;
+        printed = "";
+        return text;
+      },
+    });
+    const functionSource = Function.prototype.toString;
+    const regExpSource = Object.getOwnPropertyDescriptor(RegExp.prototype, "source").get;
+    const regExpFlags = Object.getOwnPropertyDescriptor(RegExp.prototype, "flags").get;
+    const shown = (value) => {
+      const path = [];
+      let opened = 0;
+      let room = ${PRINTED_OUTPUT_UNITS};
+      const read = (item, key) => {
+        const own = Object.getOwnPropertyDescriptor(item, key);
+        if (!own || "value" in own) return own && own.value;
+        return own.get ? (own.set ? "[Getter/Setter]" : "[Getter]") : "[Setter]";
+      };
+      const inherited = (item, key) => {
+        for (let at = item; at !== null; at = Object.getPrototypeOf(at)) {
+          const own = Object.getOwnPropertyDescriptor(at, key);
+          if (own) return typeof own.value === "string" ? own.value : undefined;
+        }
+      };
+      const named = (item) => {
+        if (typeof item === "function") return functionSource.call(item);
+        if (item instanceof RegExp) return "/" + regExpSource.call(item) + "/" + regExpFlags.call(item);
+        if (item instanceof Error) {
+          const name = inherited(item, "name") ?? "Error";
+          const message = inherited(item, "message") ?? "";
+          return name && message ? name + ": " + message : name || message;
+        }
+        return String(item);
+      };
+      const copy = (item) => {
+        if (room <= 0) return undefined;
+        const boxed = item instanceof String ? String.prototype.valueOf
+          : item instanceof Number ? Number.prototype.valueOf
+          : item instanceof Boolean ? Boolean.prototype.valueOf
+          : item instanceof Date ? Date.prototype.getTime : null;
+        if (boxed) {
+          try {
+            const inner = boxed.call(item);
+            item = !(item instanceof Date) ? inner : Number.isNaN(inner) ? null : Date.prototype.toISOString.call(item);
+          } catch {}
+        }
+        if (item === undefined || typeof item === "bigint" || typeof item === "symbol"
+          || item instanceof Error || item instanceof RegExp
+          || (typeof item === "number" && !Number.isFinite(item))) item = named(item);
+        if (typeof item === "string") {
+          const fits = item.slice(0, room);
+          room -= item.length;
+          return fits;
+        }
+        if (typeof item === "function") return undefined;
+        if (typeof item !== "object" || item === null) {
+          room -= 1;
+          return item;
+        }
+        if (path.includes(item)) return "[Circular]";
+        if (++opened > ${PRINTED_OUTPUT_LIMIT}) return undefined;
+        path.push(item);
+        let kept;
+        if (Array.isArray(item)) {
+          kept = [];
+          for (let index = 0; index < item.length && kept.length <= ${PRINTED_OUTPUT_LIMIT} && room > 0; index++)
+            kept.push(copy(read(item, index)));
+        } else if (item instanceof Map || item instanceof Set
+          || (ArrayBuffer.isView(item) && !(item instanceof DataView))) {
+          const elements = item instanceof Map ? Map.prototype.entries
+            : item instanceof Set ? Set.prototype.values
+            : Object.getPrototypeOf(Int8Array.prototype).values;
+          kept = [];
+          for (const element of elements.call(item)) if (room <= 0 || kept.push(copy(element)) > ${PRINTED_OUTPUT_LIMIT}) break;
+        } else {
+          kept = Object.create(null);
+          let keys = 0;
+          for (const key in item) {
+            if (Object.hasOwn(item, key)) {
+              const name = key.slice(0, room);
+              const shownItem = copy(read(item, key));
+              if (shownItem !== undefined && !(name in kept)) {
+                kept[name] = shownItem;
+                room -= key.length;
+              }
+            }
+            if (++keys > ${PRINTED_OUTPUT_LIMIT}) break;
+          }
+        }
+        path.pop();
+        return kept;
+      };
+      try {
+        if (typeof value !== "object" || value === null || value instanceof Error || value instanceof RegExp) return named(value);
+        return JSON.stringify(copy(value));
+      } catch {
+        return "[object]";
+      }
+    };
+    if (console)
+      for (const level of ["debug", "error", "info", "log", "warn"])
+        console[level] = (...args) => {
+          const limit = ${PRINTED_OUTPUT_UNITS};
+          if (printed.length >= limit) return;
+          let line = "";
+          for (let index = 0; index < args.length && printed.length + line.length < limit; index++)
+            line += (index ? " " : "") + shown(args[index]).slice(0, limit);
+          printed = (printed + line + "\\n").slice(0, limit);
+        };
+  } catch {}
+}`.replace(/\n\s*/g, " ");
+
+const TRIVIA = /(?:\s|\/\/.*|<!--.*|\/\*[\s\S]*?\*\/)*/y;
+const STRING = /(["'])(?:\\(?:\r\n|[\s\S])|(?!\1)[^\\\r\n])*\1/y;
+// What can follow a string on the next line and still be part of its
+// expression, so that no semicolon is inserted there; ++ and -- cannot.
+const CONTINUES =
+  /(?!\+\+|--)(?:!=|[([.`,?:+\-*/%<>=&|^]|(?:in|instanceof)(?![\w$]))/y;
+const LINE_BREAKS = /\r\n|[\n\r\u2028\u2029]/g;
+
+/// The answer's code with the console capture spliced in after its directive
+/// prologue, on the line it ends on, so a "use strict" keeps its effect and
+/// every line keeps its number. A directive is a string that is a statement of
+/// its own: one a semicolon ends, or a line break where the next token cannot
+/// go on with it. A hashbang has to open the script, so the capture follows it.
+/// Also returns where the capture sits, line and first and last column, so a
+/// frame inside it is not taken for one of the answer's.
+// shortcut: an answer opening with an HTML comment close (-->), at its very
+// first character or right after a hashbang line, no longer parses; nothing
+// an answer needs starts that way.
+export function withOutputCapture(code) {
+  const skip = (from) => {
+    TRIVIA.lastIndex = from;
+    return from + TRIVIA.exec(code)[0].length;
+  };
+  let splice = 0;
+  if (code.startsWith("#!")) {
+    const end = code.search(/[\r\n\u2028\u2029]/);
+    if (end === -1)
+      return { code: `${code}\n;${JS_CAPTURE_SOURCE}`, capture: null };
+    splice = end + (code.startsWith("\r\n", end) ? 2 : 1);
+  }
+  for (let at = splice; ;) {
+    at = skip(at);
+    STRING.lastIndex = at;
+    const string = STRING.exec(code);
+    if (!string) break;
+    const after = at + string[0].length;
+    const next = skip(after);
+    if (code[next] === ";") {
+      splice = at = next + 1;
+      continue;
+    }
+    CONTINUES.lastIndex = next;
+    const ends =
+      next === code.length ||
+      (/[\r\n\u2028\u2029]/.test(code.slice(after, next)) &&
+        !CONTINUES.test(code));
+    if (!ends) break;
+    splice = after;
+    at = next;
+  }
+  const before = code.slice(0, splice).split(LINE_BREAKS);
+  const from = before[before.length - 1].length + 1;
+  const inserted = `;${JS_CAPTURE_SOURCE}`;
+  return {
+    code: code.slice(0, splice) + inserted + code.slice(splice),
+    capture: [before.length, from, from + inserted.length - 1],
+  };
+}
+
 // The JavaScript runner's worker, as source rather than a file: it becomes a
 // blob URL below, which `script-src 'self' blob:` allows and which keeps the
-// runner from being fetchable on its own. Hoisted to module scope; its only
-// interpolation is the shared module-level expansion limit, so no value from
-// runWorker is needed to keep the budget enforced.
+// runner from being fetchable on its own. Hoisted to module scope; it
+// interpolates only module-level limits and helpers, so no value from runWorker
+// is needed to keep the budget enforced.
 const JS_RUNNER_SOURCE = `
     self.onmessage = (event) => {
       // \`name\` is the one \`runWorker\` checked and bound in the prelude, sent
       // rather than re-derived so the message names what was looked up.
-      const { spec, name, lines, showLine } = event.data;
+      const { spec, name, lines, showLine, capture } = event.data;
       // The candidate's code opens this worker's script, so a frame in it at or
       // above the code's last line is the candidate's, and an editor line
       // unless showLine says the code holds a break the editor does not draw.
@@ -737,10 +995,14 @@ const JS_RUNNER_SOURCE = `
         };
         try {
           const here = self.location.href;
+          // The console capture shares a line with the code, so a frame in its
+          // columns, a log that ran out of stack say, is not the candidate's.
+          const at = (line, column) =>
+            capture && line === capture[0] && column >= capture[1] && column <= capture[2] ? NaN : line;
           const stack = stackOf();
           let frames;
           if (Array.isArray(stack)) {
-            frames = stack.map((site) => (site.getFileName() === here ? site.getLineNumber() : NaN));
+            frames = stack.map((site) => (site.getFileName() === here ? at(site.getLineNumber(), site.getColumnNumber()) : NaN));
           } else {
             // V8's text opens with String(error), and the message in it can hold
             // lines that read as frames (another error's stack, say), so only
@@ -749,8 +1011,9 @@ const JS_RUNNER_SOURCE = `
             const text = String(stack);
             const head = String(error);
             frames = (text.startsWith(head) ? text.slice(head.length) : text).split("\\n").map((frame) => {
-              const at = frame.indexOf(here + ":");
-              return at === -1 ? NaN : Number.parseInt(frame.slice(at + here.length + 1), 10);
+              const found = frame.indexOf(here + ":");
+              const place = found === -1 ? null : /^(\\d+)(?::(\\d+))?/.exec(frame.slice(found + here.length + 1));
+              return place ? at(Number(place[1]), Number(place[2])) : NaN;
             });
           }
           for (const line of frames) {
@@ -1015,8 +1278,12 @@ const JS_RUNNER_SOURCE = `
         self.postMessage({ setupError: "Could not find " + name + " in your code - keep the starter signature." });
         return;
       }
+      // What the capture ahead of the answer's code kept; see JS_CAPTURE_SOURCE.
+      // None, if a built-in the answer's function declaration replaced stopped it.
+      const takePrinted = self.__codetrialPrinted ?? (() => "");
       const results = [];
       for (const testCase of spec.cases) {
+        takePrinted();
         let started = performance.now();
         let elapsed;
         try {
@@ -1078,6 +1345,8 @@ const JS_RUNNER_SOURCE = `
         } catch (error) {
           results.push({ error: candidateError(error), timeMs: elapsed ?? performance.now() - started });
         }
+        const printed = takePrinted();
+        if (printed) results[results.length - 1].output = printed;
       }
       self.postMessage({ results });
     };
@@ -1110,8 +1379,9 @@ function runWorker(code, spec) {
       );
       return;
     }
+    const { code: captured, capture } = withOutputCapture(code);
     const prelude = [
-      code,
+      captured,
       "\n;self.__codetrialEntry = (typeof ",
       name,
       " !== 'undefined' ? ",
@@ -1188,14 +1458,14 @@ function runWorker(code, spec) {
       error.runnerUnavailable = false;
       reject(error);
     };
-    worker.postMessage({ spec, name, lines, showLine });
+    worker.postMessage({ spec, name, lines, showLine, capture });
   });
 }
 
 /// Exported so tests/browser/python-driver.test.js can run it on CPython,
 /// which needs no Pyodide download.
 export const pythonDriver = `
-import json, math, time
+import io, json, math, sys, time
 from typing import List, Optional
 
 class _HarnessCheck(Exception):
@@ -1479,6 +1749,8 @@ def _prepare_args(case, spec, arg_types=None):
 if "_str" not in globals():
     _str, _type, _len, _int, _issubclass = str, type, len, int, issubclass
     _SyntaxError, _BaseException = SyntaxError, BaseException
+    _BytesIO, _TextIOWrapper = io.BytesIO, io.TextIOWrapper
+    _bytes, _max, _memoryview, _getattr = bytes, max, memoryview, getattr
 
 def _clip(text, width=${ERROR_NAME_WIDTH}):
     return text if _len(text) <= width else text[: width - 3] + "..."
@@ -1515,7 +1787,68 @@ def _codetrial_error(exc, lines, limit=${ERROR_LENGTH}):
     # Done by comparison alone, since a codec lookup reads the builtins the code may have rebound.
     return "".join("\\ufffd" if "\\ud800" <= c <= "\\udfff" else c for c in text[: limit - _len(suffix)] + suffix)
 
-def _codetrial_run(user_code, spec_json):
+# What an answer prints, as the bytes under the sys.stdout it gets, so
+# sys.stdout.buffer works as it does on a real one. Closing it does nothing,
+# since the code may close it, or a file it wrapped around it, and keeps what
+# the case printed. What is written to the descriptor itself is not captured.
+class _Printed(_BytesIO):
+    name = "<stdout>"
+
+    def fileno(self):
+        return 1
+
+    def close(self):
+        pass
+
+    # 500 code points of up to four bytes, a line break of up to two and one
+    # byte past it fit in 4 * (limit + 1), so the page still sees the cut. The
+    # rest is dropped as it is written, so a print loop holds no more, and once
+    # full, the bytes print writes are dropped before any copy is made.
+    def write(self, data):
+        room = 4 * (${PRINTED_OUTPUT_LIMIT} + 1) - self.tell()
+        if room <= 0 and _type(data) is _bytes:
+            return _len(data)
+        data = _memoryview(data).cast("B")
+        _BytesIO.write(self, data[: _max(0, room)])
+        return data.nbytes
+
+    def writelines(self, lines):
+        for line in lines:
+            self.write(line)
+
+    def as_stdout(self):
+        return _TextIOWrapper(self, "utf-8", "backslashreplace", newline="", write_through=True)
+
+def _flush_stdout():
+    try:
+        sys.stdout.flush()
+    except (Exception, SystemExit):
+        pass  # The answer's own stdout may be detached or have no flush.
+
+# In place before the code runs, so that a reference to sys.stdout the code
+# takes at its top level writes here too.
+def _codetrial_main(user_code, spec_json):
+    # A handler the last run added would log each line once more, and keep
+    # basicConfig from taking the answer's changed arguments. Handlers the
+    # answer set to something else are left as they are, and so is a logging
+    # it rebound so far that they cannot be reached.
+    logging = sys.modules.get("logging")
+    try:
+        if logging:
+            for logger in [logging.root, *logging.root.manager.loggerDict.values()]:
+                handlers = getattr(logger, "handlers", None)
+                if _type(handlers) is list:
+                    handlers.clear()
+    except _BaseException:
+        pass
+    real_stdout, printed = sys.stdout, _Printed()
+    sys.stdout = own_stdout = printed.as_stdout()
+    try:
+        return _codetrial_run(user_code, spec_json, real_stdout, own_stdout, printed)
+    finally:
+        sys.stdout = real_stdout
+
+def _codetrial_run(user_code, spec_json, real_stdout, own_stdout, printed):
     spec = json.loads(spec_json)
     node_class = QuadNode if spec.get("outputType") == "quadTree" else (GraphNode if "graphNode" in (spec.get("argTypes") or []) or spec.get("outputType") == "graphNode" else (NextNode if "nextTree" in (spec.get("argTypes") or []) or spec.get("outputType") == "nextTree" else Node))
     ns = {"ListNode": ListNode, "TreeNode": TreeNode, "Node": node_class, "List": List, "Optional": Optional}
@@ -1527,6 +1860,12 @@ def _codetrial_run(user_code, spec_json):
         exec(compile(user_code, "<candidate>", "exec"), ns)
     except (Exception, SystemExit) as exc:
         return json.dumps({"setupError": _codetrial_error(exc, lines)})
+    finally:
+        # What the top level prints belongs to no case; it goes to the real
+        # stdout, cut as a case's is.
+        _flush_stdout()
+        if printed.tell():
+            real_stdout.write(printed.getvalue().decode("utf-8", "replace"))
 
     try:
         if spec["kind"] == "class":
@@ -1551,7 +1890,15 @@ def _codetrial_run(user_code, spec_json):
 
     results = []
     void_methods = {name for name, kind in (spec.get("methodReturnTypes") or {}).items() if kind == "void"}
+    # The answer may have deleted sys.stdout; its cases then print nowhere.
+    top_stdout = _getattr(sys, "stdout", None)
     for case in spec["cases"]:
+        # What the answer prints is kept for the case it ran in, which the Tests
+        # panel shows. A stdout the code set at the top level stays, since the
+        # answer may read it back; one a case left behind, or detached, does not.
+        sys.stdout = printed.as_stdout() if top_stdout is own_stdout else top_stdout
+        printed.seek(0)
+        printed.truncate()
         t0 = time.perf_counter()
         elapsed = None
         try:
@@ -1616,9 +1963,13 @@ def _codetrial_run(user_code, spec_json):
             results.append({"actual": actual, "timeMs": elapsed if elapsed is not None else (time.perf_counter() - t0) * 1000})
         except (Exception, SystemExit) as exc:
             results.append({"error": _codetrial_error(exc, lines), "timeMs": elapsed if elapsed is not None else (time.perf_counter() - t0) * 1000})
+        _flush_stdout()
+        output = printed.getvalue()
+        if output:
+            results[-1]["output"] = output.decode("utf-8", "replace")
     return json.dumps({"results": results})
 
-_codetrial_run(_CODETRIAL_CODE, _CODETRIAL_SPEC)
+_codetrial_main(_CODETRIAL_CODE, _CODETRIAL_SPEC)
 `;
 
 /// Python runs in a Worker for the same reason JavaScript does: `while True:

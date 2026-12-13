@@ -128,6 +128,35 @@ test("the checkbox hides only passes without running tests or losing focus", asy
   assert.match(await content.textContent(), /Run the test cases any time/);
 });
 
+test("each case shows what the answer logged, a passing one behind a 24px toggle", async (t) => {
+  const page = await openInterview(t);
+  if (!page) return;
+  await run(
+    page,
+    partial.replace("{", '{ console.log("target", target, [nums.length]);'),
+  );
+  const content = page.locator("#results-content");
+  const pass = content.locator("li", { hasText: "OK" }).first();
+  const toggle = pass.locator("details.printed-output > summary");
+  assert.match(await toggle.textContent(), /^.+: printed, 1 line$/);
+  // WCAG 2.2 2.5.8: a target of at least 24 by 24 CSS pixels.
+  const box = await toggle.boundingBox();
+  assert.ok(box.height >= 24 && box.width >= 24, JSON.stringify(box));
+  assert.equal(await pass.locator("pre").isVisible(), false);
+  await toggle.focus();
+  await page.keyboard.press("Enter");
+  assert.equal(await pass.locator("pre").isVisible(), true);
+  assert.match(await pass.locator("pre").textContent(), /^target \d+ \[\d+\]$/);
+  assert.match(
+    await content
+      .locator("li", { hasText: "FAIL" })
+      .first()
+      .locator("pre")
+      .textContent(),
+    /\ngot \S+\nprinted\n {2}target \d+ \[\d+\]$/,
+  );
+});
+
 test("both run shortcuts work after toggling the filter with the keyboard", async (t) => {
   const page = await openInterview(t, { clock: true });
   if (!page) return;

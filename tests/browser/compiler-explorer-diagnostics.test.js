@@ -14,6 +14,7 @@ import { judges } from "./compiler-explorer-fixture.js";
 
 test("compiler output helpers parse results and map failures to setupError", () => {
   assert.equal(stripAnsi("\u001b[31merror\u001b[0m"), "error");
+  // What comes before the first marker, a constructor's output, is no case's.
   assert.deepEqual(
     parseCompilerResults([
       { text: "noise " },
@@ -22,6 +23,35 @@ test("compiler output helpers parse results and map failures to setupError", () 
     {
       results: [{ actual: [0, 1], timeMs: 1.2 }],
     },
+  );
+  // Compiler Explorer hands stdout back a line at a time. Each piece goes to
+  // the case it ends, a case that printed nothing gets none, and the text
+  // after the last marker is the results JSON's own.
+  assert.deepEqual(
+    parseCompilerResults([
+      { text: "before main" },
+      { text: "\u001fCT\u001fdebug n=2" },
+      { text: "\u001fCT\u001f\u001fCT\u001fno newline\u001fCT\u001f{x}" },
+      {
+        text: '\u001fCT\u001f{"results":[{"actual":1},{"actual":2},{"actual":3},{"error":"boom"}]}',
+      },
+    ]),
+    {
+      results: [
+        { actual: 1, output: "debug n=2\n" },
+        { actual: 2 },
+        { actual: 3, output: "no newline" },
+        { error: "boom", output: "{x}\n" },
+      ],
+    },
+  );
+  // An answer may print a results object of its own. Entries that are not
+  // objects cannot carry output, and are returned unchanged.
+  assert.deepEqual(
+    parseCompilerResults(
+      '\u001fCT\u001fn=1\u001fCT\u001fn=2\u001fCT\u001f{"results":[null,1]}',
+    ),
+    { results: [null, 1] },
   );
   assert.deepEqual(parseCompilerResults('debug {"foo":1}\n{"results":[]}'), {
     results: [],
