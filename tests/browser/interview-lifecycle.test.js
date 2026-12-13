@@ -285,7 +285,8 @@ test("the actual connection preserves refusal reasons and gates the init deadlin
       setTimeout,
       clearTimeout,
       LIVEKIT_SDK_LOAD_TIMEOUT_MS: SDK_WAIT_MS,
-      TOKEN_REQUEST_TIMEOUT_MS: 30_000,
+      START_REQUEST_TIMEOUT_MS: 20_000,
+      DOMException,
       fetch: async () => {
         if (outcome === "offline")
           throw new Error("Live session not configured");
@@ -377,7 +378,7 @@ test("the actual connection preserves refusal reasons and gates the init deadlin
       console: { warn: (_message, error) => warnings.push(error?.message) },
     };
     const running = runInNewContext(
-      `${functionBody(page, "abandonStart")}\n}\n${functionBody(page, "connect")}\n}\n(async () => {${tail}\n})()`,
+      `${functionBody(read("web/replay-feed.js"), "postStartJson").replace("export ", "")}\n}\n${functionBody(page, "abandonStart")}\n}\n${functionBody(page, "connect")}\n}\n(async () => {${tail}\n})()`,
       context,
     );
     await new Promise((resolve) => setImmediate(resolve));
