@@ -2376,6 +2376,10 @@ export function drawingTurnPayload() {
 /// The agent attribute carrying Gemini's silence window, in milliseconds;
 /// `TURN_WINDOW_ATTRIBUTE` in `src/livekit/session.rs` publishes it.
 export const TURN_WINDOW_ATTRIBUTE = "codetrial.silence_ms";
+/// Text-stream attribute on interviewer segments the agent queues once its
+/// farewell begins (`mark_closing`), not on everything after `interview_ending`.
+/// `CLOSING_CAPTION_ATTRIBUTE` in `src/livekit/turn/transcripts.rs` publishes it.
+export const CLOSING_CAPTION_ATTRIBUTE = "codetrial.closing";
 
 /// A microphone peak at or above this is the candidate speaking. Well above
 /// `MIC_SILENT_PEAK`, which only proves a live device, so room noise does not

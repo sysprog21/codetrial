@@ -10,6 +10,8 @@ use super::packets::{
 use super::{turn::speakers::closing_order, *};
 #[path = "livekit/handoff.rs"]
 mod handoff;
+#[path = "livekit/wrap_up.rs"]
+mod wrap_up;
 use crate::agent::ThinkingHold;
 use ::livekit::webrtc::audio_source::AudioSourceOptions;
 use ::livekit::webrtc::audio_source::native::NativeAudioSource;
@@ -1522,9 +1524,15 @@ fn the_browser_escape_hatch_outlasts_the_report_deadline() {
     let close = crate::gemini::CLOSE_TIMEOUT;
     let delivery = report::DELIVERY_WAIT * report::DELIVERY_ATTEMPTS as u32;
     assert!(
-        wait > REPORT_TIMEOUT + WRAP_UP_WAIT + close + delivery,
-        "a report bounded at {REPORT_TIMEOUT:?} after a {WRAP_UP_WAIT:?} wrap-up and a \
-         {close:?} Gemini close cannot land with up to {delivery:?} delivery time before \
+        wait > RECONNECT_NOTICE_LIMIT
+            + TRANSCRIPT_FLUSH_LIMIT
+            + REPORT_TIMEOUT
+            + WRAP_UP_WAIT
+            + close
+            + delivery,
+        "a report bounded at {REPORT_TIMEOUT:?} after a {RECONNECT_NOTICE_LIMIT:?} reconnect \
+         notice wait, a {TRANSCRIPT_FLUSH_LIMIT:?} transcript flush, a {WRAP_UP_WAIT:?} wrap-up, \
+         and a {close:?} Gemini close cannot land with up to {delivery:?} delivery time before \
          the page offers to leave at {wait:?}"
     );
 }
@@ -5208,40 +5216,6 @@ fn a_reply_left_partway_is_owed_everywhere_it_is_read() {
         reply_watch(&state, &activity, shown, false),
         ReplyWatch::Settled
     );
-}
-
-/// The wrap-up goes out behind a close acknowledgement that stalled and was
-/// released. That turn's late `TurnComplete` settles the floor, and the wait
-/// has to go on until the goodbye itself is said and played.
-#[test]
-fn a_late_acknowledgement_ending_does_not_cut_the_goodbye() {
-    let start = Instant::now();
-    let mut activity = RuntimeActivity::new(start);
-    activity.note_tool_response(start);
-    activity.note_output(start);
-    activity.settle_stalls(start + PROMPT_STALL, false);
-    assert!(
-        !activity.socket.tool_response_outstanding,
-        "the stalled ack is released"
-    );
-
-    let wrap_up_at = start + PROMPT_STALL;
-    activity.mark_prompted(wrap_up_at, Some("goodbye"), false);
-    assert!(activity.prompt_behind_turn);
-    assert!(activity.accept_event(&GeminiEvent::TurnComplete, false, wrap_up_at));
-    activity.settle_completed_turn(false);
-    assert!(
-        !session::goodbye_heard(&activity, false),
-        "the goodbye is still owed"
-    );
-
-    let chunk = audio_chunk();
-    assert!(activity.accept_event(&chunk, false, wrap_up_at));
-    activity.note_reply_audible();
-    assert!(activity.accept_event(&GeminiEvent::TurnComplete, false, wrap_up_at));
-    activity.settle_completed_turn(true);
-    assert!(!session::goodbye_heard(&activity, true), "still playing");
-    assert!(session::goodbye_heard(&activity, false));
 }
 
 /// The candidate keeping the floor to think is the silence they asked for:

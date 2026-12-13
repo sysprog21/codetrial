@@ -16,6 +16,7 @@ let nodes = null;
 
 export function initCaptions(deps) {
   ({ nodes } = deps);
+  closingOnly = false;
   nodes.captionUnclear?.addEventListener("click", toggleUnclear);
   nodes.captionsBar?.addEventListener?.("scroll", trackCandidateScroll);
 }
@@ -43,26 +44,36 @@ const freshInterviewerCaption = (id) => ({
   pendingDismissal: false,
   following: true,
 });
+
+function newCandidateCaption(id = null) {
+  return { id, text: "", replaced: false };
+}
+
 let interviewerCaption = freshInterviewerCaption(null);
+// Once the interview ends, ignore untagged pre-end streams (whether still open,
+// flushed before `interview_ending`, or buffered across `SignalReconnecting`)
+// and show only closing lines tagged by the agent after `interview_ending`.
+let closingOnly = false;
 
 // Each publish opens a separate stream, so replaced turns can arrive late.
 const retiredInterviewerIds = new Set();
 const retiredCandidateIds = new Set();
 // Marks are the candidate's study notes: kept here, never sent to Jim.
 const unclearIds = new Set();
-let candidateCaption = { id: null, text: "", replaced: false };
+let candidateCaption = newCandidateCaption();
 
 export function updateCaptions(
   speaker,
   text,
   id = null,
-  { final = false, finalStream = final } = {},
+  { final = false, finalStream = final, closing = false } = {},
 ) {
   if (!nodes.captionsText) return;
   if (speaker === "interviewer") {
-    if (retiredInterviewerIds.has(id)) return;
     // A turn that turns out to read a stage direction aloud is withdrawn from
-    // the bar, and its later chunks never show.
+    // the bar, and its later chunks never show. Checked before the retired-id
+    // return so a partial turn marked Unclear before End still drops its mark
+    // if a later chunk leaks a stage direction.
     if (isStageDirectionLeak(text)) {
       if (interviewerCaption.id === id) withdrawInterviewerCaption();
       retiredInterviewerIds.add(id);
@@ -71,6 +82,8 @@ export function updateCaptions(
       unclearIds.delete(id);
       return;
     }
+    if (closingOnly && !closing) return;
+    if (retiredInterviewerIds.has(id)) return;
     if (candidateCaption.id != null) candidateCaption.replaced = true;
     if (interviewerCaption.id !== id) {
       retireInterviewerCaption();
@@ -95,11 +108,13 @@ export function updateCaptions(
     return;
   }
 
+  // Candidate segments never carry the closing tag, so none show after End.
+  if (closingOnly) return;
   if (retiredCandidateIds.has(id)) return;
   const newCandidateSegment = candidateCaption.id !== id;
   if (newCandidateSegment) {
     retireCandidateCaption();
-    candidateCaption = { id, text: "", replaced: false };
+    candidateCaption = newCandidateCaption(id);
   }
 
   // A closing copy is not a new response to the interviewer.
@@ -210,10 +225,21 @@ export function dismissCaptions() {
   }
 
   retireInterviewerCaption();
-  clearTimeout(captionIdleTimer);
-  captionIdleTimer = null;
-  releaseUnclearFocus();
-  if (nodes.captionsBar) nodes.captionsBar.hidden = true;
+  hideBar();
+}
+
+/// Drop whatever turn is on the bar when the interview ends and block untagged
+/// pre-end streams, while still allowing Jim's closing lines tagged after
+/// `interview_ending` during the evaluation wait.
+export function clearCaptions() {
+  closingOnly = true;
+  if (!nodes) return;
+  retireInterviewerCaption();
+  interviewerCaption = freshInterviewerCaption(null);
+  retireCandidateCaption();
+  candidateCaption = newCandidateCaption();
+  showUnclearButton(false);
+  hideBar();
 }
 
 /// Takes Jim's caption off the bar at once, mid-reveal, rather than after its
@@ -224,13 +250,17 @@ function withdrawInterviewerCaption() {
   // The idle timer and focus are the bar's, and the bar may be showing the
   // candidate: only Jim's caption is withdrawn.
   if (jimOnBar) {
-    clearTimeout(captionIdleTimer);
-    captionIdleTimer = null;
-    releaseUnclearFocus();
-    jimOnBar = false;
-    nodes.captionsText.textContent = "";
-    if (nodes.captionsBar) nodes.captionsBar.hidden = true;
+    hideBar();
   }
+}
+
+function hideBar() {
+  clearTimeout(captionIdleTimer);
+  captionIdleTimer = null;
+  releaseUnclearFocus();
+  jimOnBar = false;
+  if (nodes.captionsText) nodes.captionsText.textContent = "";
+  if (nodes.captionsBar) nodes.captionsBar.hidden = true;
 }
 
 function retireInterviewerCaption() {

@@ -1,7 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { functionBody, read } from "./source.js";
-import { MAX_UNCLEAR_LINES } from "../../web/lib.js";
+import {
+  endInterviewScope,
+  functionBody,
+  loadInterview,
+  read,
+} from "./source.js";
+import { CLOSING_CAPTION_ATTRIBUTE, MAX_UNCLEAR_LINES } from "../../web/lib.js";
 
 let captionCopies = 0;
 
@@ -747,6 +752,7 @@ for (const { name, final, broken } of [
     const { captions, nodes } = await setupCaptions(t);
     const updates = [];
     const consume = loadInterviewFunction("consumeTranscript", {
+      CLOSING_CAPTION_ATTRIBUTE,
       isCurrentAgent: () => true,
       responseWindowIndex: () => 0,
       updateTranscriptSegment: () => {},
@@ -869,6 +875,7 @@ test("a candidate final replay does not dismiss Jim", async (t) => {
   const interimJimText = nodes.captionsText.textContent;
 
   const consume = loadInterviewFunction("consumeTranscript", {
+    CLOSING_CAPTION_ATTRIBUTE,
     isCurrentAgent: () => true,
     responseWindowIndex: () => 0,
     updateTranscriptSegment: () => {},
@@ -1303,4 +1310,359 @@ test("Space or Enter on Unclear keeps focus on the button", async (t) => {
   button.click({ detail: 0 });
   assert.equal(button.attributes["aria-pressed"], "true");
   assert.equal(document.activeElement, button);
+});
+test("clearCaptions stops an active reveal, suppresses late chunks, and allows closing lines", async (t) => {
+  const { captions, nodes } = await setupCaptions(t);
+  const opening = "Hi, I'm Jim. Your task is to build a shortlist of fares.";
+  captions.updateCaptions("interviewer", opening, "turn-1");
+  t.mock.timers.tick(300);
+  assert.equal(nodes.captionsBar.hidden, false);
+  assert.notEqual(nodes.captionsText.textContent, `[Jim]: ${opening}`);
+
+  captions.clearCaptions();
+  assert.equal(nodes.captionsBar.hidden, true);
+  assert.equal(nodes.captionsText.textContent, "");
+
+  // Advancing timers or receiving late chunks for the retired turn must not
+  // re-show the pre-end caption.
+  t.mock.timers.tick(3000);
+  captions.updateCaptions("interviewer", `${opening} Ask anything.`, "turn-1", {
+    final: true,
+  });
+  t.mock.timers.tick(300);
+  assert.equal(nodes.captionsBar.hidden, true);
+  assert.equal(nodes.captionsText.textContent, "");
+
+  // Untagged new turns after End (flushed before the notice or buffered across
+  // SignalReconnecting) stay suppressed on the ending overlay.
+  captions.updateCaptions(
+    "interviewer",
+    "One more pre-end prompt.",
+    "turn-pre-end-late",
+    { final: true },
+  );
+  t.mock.timers.tick(300);
+  assert.equal(nodes.captionsBar.hidden, true);
+  assert.equal(nodes.captionsText.textContent, "");
+
+  // Closing lines carry the closing flag and display normally.
+  const closing = "Thanks for walking through your solution today.";
+  captions.updateCaptions("interviewer", closing, "turn-closing", {
+    final: true,
+    closing: true,
+  });
+  finishJim(t, nodes, closing);
+  assert.equal(nodes.captionsBar.hidden, false);
+});
+
+test("clearCaptions hides a persistent turn while preserving unclear line marks", async (t) => {
+  const { captions, button, nodes } = await setupUnclear(t);
+
+  const line = "Feel free to review the code or ask any last questions.";
+  captions.updateCaptions("interviewer", line, "turn-final", { final: true });
+  finishJim(t, nodes, line);
+  button.click({ detail: 0 });
+  assert.deepEqual(captions.unclearLineIds(), ["turn-final"]);
+
+  // Without editing code, the turn stays persistent until cleared on end.
+  t.mock.timers.tick(15000);
+  assert.equal(nodes.captionsBar.hidden, false);
+
+  captions.clearCaptions();
+  assert.equal(nodes.captionsBar.hidden, true);
+  assert.equal(nodes.captionsText.textContent, "");
+  assert.equal(button.hidden, true);
+  assert.deepEqual(captions.unclearLineIds(), ["turn-final"]);
+});
+
+test("stage-direction leak after clearCaptions still drops its unclear mark", async (t) => {
+  const { captions, button } = await setupUnclear(t);
+
+  captions.updateCaptions("interviewer", "Checking your solution", "turn-leak");
+  t.mock.timers.tick(300);
+  button.click({ detail: 0 });
+  assert.deepEqual(captions.unclearLineIds(), ["turn-leak"]);
+
+  captions.clearCaptions();
+  assert.deepEqual(captions.unclearLineIds(), ["turn-leak"]);
+
+  // A late chunk of the retired turn reveals a stage-direction leak; the mark
+  // must be dropped so the hidden line is not saved as unclear in the report.
+  captions.updateCaptions(
+    "interviewer",
+    "[SYSTEM EVENT] candidate paused",
+    "turn-leak",
+    { final: true },
+  );
+  assert.deepEqual(captions.unclearLineIds(), []);
+});
+
+test("clearCaptions suppresses a stream opened before End whose first chunk lands after", async (t) => {
+  const { captions, nodes } = await setupCaptions(t);
+  const consume = loadInterviewFunction("consumeTranscript", {
+    CLOSING_CAPTION_ATTRIBUTE,
+    isCurrentAgent: () => true,
+    responseWindowIndex: () => 0,
+    updateTranscriptSegment: () => {},
+    recordReplay: () => {},
+    updateCaptions: captions.updateCaptions,
+  });
+  const room = { localParticipant: { identity: "candidate" } };
+  const agent = { identity: "agent" };
+
+  let releaseStale;
+  const staleGate = new Promise((resolve) => {
+    releaseStale = resolve;
+  });
+  async function* staleChunks() {
+    await staleGate;
+    yield "Before you go, consider the space trade-off.";
+  }
+  const staleReader = staleChunks();
+  staleReader.info = {
+    attributes: {
+      "lk.segment_id": "pre-end-1",
+      "lk.transcription_final": "true",
+    },
+  };
+
+  // Start consuming before End while the first chunk is still held.
+  const staleDone = consume(room, staleReader, agent);
+  captions.clearCaptions();
+
+  // First chunk of the pre-end reader arrives after End.
+  releaseStale();
+  await staleDone;
+  t.mock.timers.tick(15000);
+  assert.equal(nodes.captionsBar.hidden, true);
+  assert.equal(nodes.captionsText.textContent, "");
+
+  // A pre-end stream that opens AFTER local End (e.g., flushed before the
+  // notice or buffered during SignalReconnecting) without the closing attribute
+  // stays suppressed on the ending overlay.
+  async function* postEndUnmarkedChunks() {
+    yield "Still flushing the previous question.";
+  }
+  const postEndUnmarkedReader = postEndUnmarkedChunks();
+  postEndUnmarkedReader.info = {
+    attributes: {
+      "lk.segment_id": "pre-end-2",
+      "lk.transcription_final": "true",
+    },
+  };
+  await consume(room, postEndUnmarkedReader, agent);
+  t.mock.timers.tick(15000);
+  assert.equal(nodes.captionsBar.hidden, true);
+  assert.equal(nodes.captionsText.textContent, "");
+
+  // A closing-line stream tagged after `interview_ending` still shows on the
+  // lifted stage.
+  async function* closingChunks() {
+    yield "Thanks for your time today.";
+  }
+  const closingReader = closingChunks();
+  closingReader.info = {
+    attributes: {
+      "lk.segment_id": "closing-1",
+      "lk.transcription_final": "true",
+      [CLOSING_CAPTION_ATTRIBUTE]: "true",
+    },
+  };
+  await consume(room, closingReader, agent);
+  finishJim(t, nodes, "Thanks for your time today.");
+  assert.equal(nodes.captionsBar.hidden, false);
+});
+
+test("clearCaptions retires an active candidate caption", async (t) => {
+  const { captions, nodes } = await setupCaptions(t);
+  captions.updateCaptions(
+    "you",
+    "Let me trace the edge cases first.",
+    "cand-1",
+  );
+  assert.equal(nodes.captionsBar.hidden, false);
+
+  captions.clearCaptions();
+  assert.equal(nodes.captionsBar.hidden, true);
+  assert.equal(nodes.captionsText.textContent, "");
+
+  captions.updateCaptions(
+    "you",
+    "Let me trace the edge cases first, actually.",
+    "cand-1",
+    { finalStream: true },
+  );
+  assert.equal(nodes.captionsBar.hidden, true);
+  assert.equal(nodes.captionsText.textContent, "");
+});
+
+test("endInterview clears a focused live caption and opens the ending overlay", async (t) => {
+  const { captions, button, nodes } = await setupUnclear(t);
+  const document = focusOn(button, nodes);
+  let endingHidden = true;
+  let barHiddenWhenEndingOpened = null;
+  const { endInterview, published } = loadEnding(captions, nodes, {
+    id: "ending-overlay",
+    get hidden() {
+      return endingHidden;
+    },
+    set hidden(value) {
+      if (value === false) {
+        barHiddenWhenEndingOpened = nodes.captionsBar.hidden;
+      }
+      endingHidden = value;
+    },
+  });
+  captions.updateCaptions("interviewer", "Use a hash map.", "jim-1", {
+    final: true,
+  });
+  t.mock.timers.tick(300);
+  assert.equal(button.hidden, false);
+  button.click({ detail: 0 });
+  assert.equal(document.activeElement, button);
+
+  endInterview("candidate_ended");
+  for (let i = 0; i < 20; i += 1) await Promise.resolve();
+
+  assert.equal(nodes.captionsBar.hidden, true);
+  assert.equal(nodes.captionsText.textContent, "");
+  assert.equal(button.hidden, true);
+  assert.equal(document.activeElement, nodes.editor);
+  assert.equal(nodes.ending.id, "ending-overlay");
+  assert.equal(nodes.ending.hidden, false);
+  assert.equal(nodes.skipReport.hidden, false);
+  assert.equal(barHiddenWhenEndingOpened, true);
+  assert.equal(published.length, 1);
+  assert.equal(published[0].topic, "control");
+  assert.equal(published[0].payload.type, "end_interview");
+  assert.equal(published[0].payload.reason, "candidate_ended");
+
+  // The interrupted reveal timer must not bring the caption back while the
+  // ending overlay is open.
+  t.mock.timers.tick(15000);
+  assert.equal(nodes.captionsBar.hidden, true);
+  assert.equal(nodes.captionsText.textContent, "");
+  assert.equal(nodes.ending.hidden, false);
+});
+
+function loadEnding(
+  captions,
+  nodes,
+  ending = { id: "ending-overlay", hidden: true },
+) {
+  Object.assign(nodes, {
+    mutedSpeechReminder: { hidden: false },
+    frameworkHint: { hidden: false },
+    ending,
+    end: { disabled: false },
+    forceReport: { hidden: true },
+    skipReport: { hidden: true },
+    endingDetail: { textContent: "" },
+    endingElapsed: { textContent: "" },
+  });
+  const published = [];
+  const { endInterview } = loadInterview(
+    ["startupPending", "endInterview"],
+    endInterviewScope({
+      exampleBoard: { finish: () => undefined },
+      nodes,
+      clearCaptions: captions.clearCaptions,
+      roomInterviewer: () => ({ identity: "agent" }),
+      publish: (topic, payload) => {
+        published.push({ topic, payload });
+        return true;
+      },
+      endInterviewPayload: (reason, code, language) => ({
+        type: "end_interview",
+        reason,
+        code,
+        language,
+      }),
+      providerUiState: (id) => ({ message: id }),
+      setTimeout,
+    }),
+  );
+  return { endInterview, published };
+}
+
+test("endInterview with sendEnd false clears live captions without publishing end_interview", async (t) => {
+  const { captions, nodes } = await setupCaptions(t);
+  const { endInterview, published } = loadEnding(captions, nodes);
+  captions.updateCaptions("interviewer", "Let us wrap up.", "jim-1", {
+    final: true,
+  });
+  t.mock.timers.tick(300);
+  assert.equal(nodes.captionsBar.hidden, false);
+  endInterview("interview_complete", { sendEnd: false });
+  for (let i = 0; i < 20; i += 1) await Promise.resolve();
+
+  assert.equal(nodes.captionsBar.hidden, true);
+  assert.equal(nodes.captionsText.textContent, "");
+  assert.equal(nodes.ending.hidden, false);
+  assert.equal(nodes.skipReport.hidden, false);
+  assert.deepEqual(published, []);
+
+  t.mock.timers.tick(15000);
+  assert.deepEqual(published, []);
+});
+
+test("reportRenderFailed while live clears the caption before opening the ending overlay", async (t) => {
+  const { captions, nodes } = await setupCaptions(t);
+  let endingHidden = true;
+  let barHiddenWhenEndingOpened = null;
+  Object.assign(nodes, {
+    report: { hidden: false },
+    ending: {
+      get hidden() {
+        return endingHidden;
+      },
+      set hidden(value) {
+        if (value === false) {
+          barHiddenWhenEndingOpened = nodes.captionsBar.hidden;
+        }
+        endingHidden = value;
+      },
+    },
+    endingDetail: { textContent: "" },
+    leaveRoom: { hidden: true },
+    forceReport: { hidden: true },
+    skipReport: { hidden: false },
+  });
+
+  captions.updateCaptions(
+    "interviewer",
+    "Walk through your complexity.",
+    "jim-1",
+    {
+      final: true,
+    },
+  );
+  t.mock.timers.tick(300);
+  assert.equal(nodes.captionsBar.hidden, false);
+
+  const state = {
+    phase: "live",
+    reportUnreadable: false,
+    reportReceiving: true,
+  };
+  const reportRenderFailed = loadInterviewFunction("reportRenderFailed", {
+    console: { warn: () => {} },
+    state,
+    stopEndingClock: () => {},
+    stopEndingEscape: () => {},
+    clearCaptions: captions.clearCaptions,
+    nodes,
+    providerUiState: () => ({ message: "Could not display report." }),
+  });
+
+  reportRenderFailed(new Error("boom"), { offlineSummary: true });
+
+  assert.equal(nodes.ending.hidden, false);
+  assert.equal(barHiddenWhenEndingOpened, true);
+  assert.equal(nodes.captionsBar.hidden, true);
+  assert.equal(nodes.captionsText.textContent, "");
+
+  t.mock.timers.tick(15000);
+  assert.equal(nodes.captionsBar.hidden, true);
+  assert.equal(nodes.captionsText.textContent, "");
 });

@@ -594,12 +594,22 @@ async function holdTrackPublishes(page) {
   });
 }
 
+async function deliverEndingNotice(page, reason = "interview_complete") {
+  await page.evaluate((noticeReason) => {
+    const payload = new TextEncoder().encode(
+      JSON.stringify({ type: "interview_ending", reason: noticeReason }),
+    );
+    for (const handler of window.roomEvents.DataReceived)
+      void handler(payload, { kind: "AGENT" }, null, "control");
+  }, reason);
+}
+
 // A report that arrives during the join is using its room, for a receipt or
 // a retry, so the join keeps it: a report being received leaves it itself,
 // and recovery is handed it for the retry. The interview behind that report
 // is over, and the join starts nothing for it: the tracks end, and no
 // integrity event, which goes out only from a claimed stream, is published.
-async function reportDuringJoin(t, report) {
+async function reportDuringJoin(t, report, { endingNotice = false } = {}) {
   // Paused, so neither the receipt's bound nor the recovery's timers move
   // the page on while it is checked.
   const context = await browser.newContext();
@@ -619,6 +629,9 @@ async function reportDuringJoin(t, report) {
   });
   await preflight(page, { pause: true });
   await page.waitForFunction(() => window.roomJoins.length === 1);
+  if (endingNotice) {
+    await deliverEndingNotice(page);
+  }
   await deliverReport(page, report);
   // The receipt is on its way and held.
   await page.waitForFunction(() => window.roomPublishes?.includes("control"));
@@ -805,6 +818,24 @@ it("a report arriving while the join publishes integrity events starts no monito
     await integrity(),
     expected,
     "no later startup event or heartbeat behind the report",
+  );
+});
+
+it("an interview_ending notice before the report while the join publishes tracks keeps the room for the report", async (t) => {
+  const page = await reportDuringJoin(
+    t,
+    { summary: "Ended before tracks finished publishing." },
+    { endingNotice: true },
+  );
+  if (!page) return;
+  await page.evaluate(() => window.releasePublishes());
+  await page.waitForFunction(
+    () =>
+      document
+        .querySelector("#report-modal")
+        ?.textContent?.includes("Ended before tracks finished publishing."),
+    null,
+    { timeout: 5_000 },
   );
 });
 

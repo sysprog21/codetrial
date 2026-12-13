@@ -154,3 +154,129 @@ fn transcript_stream_options_can_preserve_candidate_identity() {
         Some("candidate-fixed".to_string())
     );
 }
+
+#[tokio::test]
+async fn a_control_notice_is_ordered_between_earlier_and_later_segments() {
+    let (room, recorder) = crate::livekit::room_link::RoomLink::recording("room");
+    let mut writer = TranscriptWriter::default();
+    writer.publish(&room, segment("pre-1", "Before ending.", true));
+    let packet = crate::livekit::browser_packet(
+        crate::runtime::TOPIC_CONTROL,
+        &serde_json::json!({
+            "type": "interview_ending",
+            "reason": "interview_complete",
+        }),
+    );
+    writer
+        .publish_control(&room, packet, "interview_ending")
+        .await;
+    writer.publish(
+        &room,
+        segment("leftover-1", "Still finishing old turn.", true),
+    );
+    writer.mark_closing(&room);
+    writer.publish(
+        &room,
+        Segment {
+            identity: Some("candidate-1".into()),
+            ..segment("cand-late-1", "One last thought.", true)
+        },
+    );
+    writer.publish(&room, segment("farewell-1", "Thanks for joining.", true));
+    writer.flush(Duration::from_secs(5)).await;
+
+    let mut events = Vec::new();
+    for sent in recorder.take() {
+        match sent {
+            crate::livekit::room_link::Sent::Text {
+                text, attributes, ..
+            } if text == "Before ending." => {
+                assert_eq!(attributes.get(CLOSING_CAPTION_ATTRIBUTE), None);
+                events.push("pre");
+            }
+            crate::livekit::room_link::Sent::Data { message, .. }
+                if message["type"] == "interview_ending" =>
+            {
+                events.push("control");
+            }
+            crate::livekit::room_link::Sent::Text {
+                text, attributes, ..
+            } if text == "Still finishing old turn." => {
+                assert_eq!(attributes.get(CLOSING_CAPTION_ATTRIBUTE), None);
+                events.push("leftover");
+            }
+            crate::livekit::room_link::Sent::Text {
+                text, attributes, ..
+            } if text == "One last thought." => {
+                assert_eq!(attributes.get(CLOSING_CAPTION_ATTRIBUTE), None);
+                events.push("candidate");
+            }
+            crate::livekit::room_link::Sent::Text {
+                text, attributes, ..
+            } if text == "Thanks for joining." => {
+                assert_eq!(
+                    attributes
+                        .get(CLOSING_CAPTION_ATTRIBUTE)
+                        .map(String::as_str),
+                    Some("true")
+                );
+                events.push("farewell");
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(
+        events,
+        ["pre", "control", "leftover", "candidate", "farewell"]
+    );
+}
+
+#[test]
+fn pending_pop_skips_control_barriers_without_hiding_later_segments() {
+    let mut pending = Pending::default();
+    pending.push(segment("pre-1", "Before.", false));
+    let (done, _rx) = oneshot::channel();
+    let packet = crate::livekit::browser_packet(
+        crate::runtime::TOPIC_CONTROL,
+        &serde_json::json!({ "type": "interview_ending" }),
+    );
+    pending.push_item(Queued::Control(Control {
+        packet,
+        what: "interview_ending",
+        done,
+    }));
+    pending.push(segment("pre-1", "After barrier.", true));
+
+    let mut ids = Vec::new();
+    while let Some(seg) = pending.pop() {
+        ids.push((seg.id, seg.text));
+    }
+    assert!(pending.is_empty());
+    assert_eq!(
+        ids,
+        [
+            ("pre-1".to_string(), "Before.".to_string()),
+            ("pre-1".to_string(), "After barrier.".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn browser_lib_matches_closing_caption_attribute() {
+    let lib = std::fs::read_to_string("web/lib.js").unwrap();
+    let entry = format!("CLOSING_CAPTION_ATTRIBUTE = {CLOSING_CAPTION_ATTRIBUTE:?}");
+    assert!(lib.contains(&entry), "web/lib.js must define {entry}");
+}
+
+#[test]
+fn late_transcript_ends_at_adds_grace_to_completion_time() {
+    let mut activity = crate::livekit::turn::RuntimeActivity::new(std::time::Instant::now());
+    assert_eq!(activity.late_transcript_ends_at(), None);
+
+    let completed_at = std::time::Instant::now();
+    activity.turn_completed_at = Some(completed_at);
+    assert_eq!(
+        activity.late_transcript_ends_at(),
+        Some(completed_at + crate::livekit::turn::LATE_TRANSCRIPT_GRACE),
+    );
+}

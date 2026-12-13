@@ -370,6 +370,64 @@ export function loadInterview(names, scope, { stubMissing = false } = {}) {
   )(new Proxy(scope, { has, get }));
 }
 
+/// Shared default scope for loading `endInterview` out of `web/interview.js`.
+/// Callers spread only the bindings their test observes.
+export function endInterviewScope(overrides = {}) {
+  const scope = {
+    state: {
+      phase: "live",
+      reportReceiving: false,
+      endsAt: 1,
+      language: "javascript",
+      agentIdentity: "agent",
+      runningTests: false,
+    },
+    endPublished: false,
+    exampleBoard: null,
+    strict: false,
+    nodes: {
+      mutedSpeechReminder: { hidden: false },
+      ending: { hidden: true },
+      frameworkHint: { hidden: false },
+      end: { disabled: false },
+      forceReport: { hidden: true },
+      skipReport: { hidden: true },
+      endingDetail: { textContent: "" },
+      endingElapsed: { textContent: "" },
+      leaveRoom: { hidden: true },
+    },
+    mutedSpeech: { stop() {} },
+    clearCaptions() {},
+    localRecording: { finish() {} },
+    frameworkHintTimer: null,
+    resultsWaiting: false,
+    codePublishTimer: null,
+    pendingLanguagePublish: null,
+    flushPendingCodePublish() {},
+    recordReplay() {},
+    currentCode: () => "",
+    whiteboard: false,
+    flushReplay: () => Promise.resolve(),
+    clearCandidateCases() {},
+    roomInterviewer: () => null,
+    roomParticipants: () => [],
+    startEndingClock() {},
+    REPORT_ESCAPE_WAIT_MS: 60_000,
+    endingEscape: [],
+    publish: () => true,
+    topics: { control: "control" },
+    endInterviewPayload: () => ({}),
+    activeRun: Promise.resolve(),
+    resultsSent: Promise.resolve(),
+    RESULTS_BEFORE_END_MS: 2000,
+    boardUploadsSettled: () => Promise.resolve(),
+    setTimeout: () => 0,
+    showReport() {},
+    ...overrides,
+  };
+  return scope;
+}
+
 /// The modules `interview.js` initialises, read back out of the source rather
 /// than listed a second time. A cluster split out of the page script announces
 /// itself with an `init*` export and an `init*(...)` call, so this finds the

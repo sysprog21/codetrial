@@ -490,7 +490,17 @@ in full, without `CAPTION_MAX_CHARS` truncation or an idle timeout. It stays
 until the candidate's next transcribed speech or an edit that changes the code
 text. Speech replaces it with the candidate's caption; a code text change hides
 the bar. Clicking or focusing the editor and switching languages preserve Jim's
-caption. A new Jim turn replaces the previous one.
+caption. A new Jim turn replaces the previous one. Ending the interview
+(whether the candidate clicks End, the timer expires, or the agent sends
+an `interview_ending` control notice before its wrap-up) retires the
+active interviewer or candidate turn and any caption stream already opened
+before the end, stops reveal and idle timers, and hides the bar and
+Unclear button while preserving recorded Unclear marks. Jim's closing
+lines still show as a new turn on the lifted stage during the evaluation
+wait. Because the ending overlay opens before the wrap-up turn on an
+agent-initiated end as well, the Skip button is available during Jim's
+goodbye and pressing it cuts the goodbye short along with report
+generation.
 
 While a Jim turn reveals, the bar follows its newest words. Only the
 candidate's scrolling changes that: scrolling up to reread stops the follow,
@@ -571,6 +581,15 @@ the bar hides without another edit. While revealing, Jim captions keep the
 keep their 160-character window and 12 s timeout. The "Listening..."
 placeholder also keeps its 12 s timeout.
 
+When the agent ends the interview it sends an `interview_ending` control packet
+on the `control` topic (`{"type": "interview_ending", "reason": "<reason>"}`)
+before its wrap-up turn. Once the interview is ending (whether from End, timer
+expiry, or `interview_ending`), the browser drops untagged interviewer text
+streams, shows no candidate captions, and shows only interviewer segments
+carrying the `codetrial.closing` stream attribute set to `"true"`. The agent's
+transcript writer sets `codetrial.closing` to `"true"` only on interviewer (Jim)
+segments queued once the farewell prompt is about to go out; candidate segments
+never carry it.
 A stream with `lk.transcription_final` set to `"true"` must be read
 successfully to its end before its turn can be retained. Once the reveal
 reaches the end, the full turn stays without an idle timeout. A broken text

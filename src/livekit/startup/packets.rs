@@ -540,7 +540,12 @@ pub(in crate::livekit) async fn apply_data_packet(
     finish_interview(room, context, interview, reason).await
 }
 
-async fn finish_interview(
+/// `web/interview.js` is the consumer, and both sides test this exact shape.
+pub(super) fn interview_ending_message(reason: &str) -> serde_json::Value {
+    serde_json::json!({"type": "interview_ending", "reason": reason})
+}
+
+pub(super) async fn finish_interview(
     room: &RoomLink,
     context: &mut GeminiEventContext<'_>,
     interview: InterviewContext<'_>,
@@ -565,6 +570,23 @@ async fn finish_interview(
     // the one failing says nothing about the other, and a final segment the
     // panel never saw is cosmetic where a missing report is not.
     let assessment = finish_assessment(room, context, interview).await;
+
+    // Queue the ending notice on the transcript writer behind every pre-end
+    // segment and before the wrap-up turn starts, so even if
+    // `finish_assessment`'s flush timed out it cannot overtake queued pre-end
+    // segments and still precedes Jim's farewell. On an end the page already
+    // started (`candidate_ended`, its own `time_up`, `face_missing_severe`) the
+    // page is past `live` and ignores this notice; `send_wrap_up_and_wait`
+    // marks the writer closing once the farewell turn can begin, so only Jim's
+    // farewell segments carry `CLOSING_CAPTION_ATTRIBUTE` past `closingOnly`.
+    let packet = crate::livekit::browser_packet(
+        crate::runtime::TOPIC_CONTROL,
+        &interview_ending_message(&reason),
+    );
+    context
+        .transcripts
+        .publish_control(room, packet, "interview_ending")
+        .await;
     let report_boards = assessment.report_boards();
     let mut recovery_events = interview.events.lock().await;
     let api_key = &**interview.keys;

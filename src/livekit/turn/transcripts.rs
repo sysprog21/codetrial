@@ -19,11 +19,19 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
+use ::livekit::DataPacket;
 use ::livekit::data_stream::api::SendTextOptions;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::livekit::room_link::{ParticipantLink, RoomLink};
 use crate::runtime::TOPIC_TRANSCRIPTION;
+
+/// Text-stream attribute marking interviewer segments queued once the closing
+/// farewell turn can begin. Once the page ends the interview it shows only
+/// segments carrying this flag, so pre-end segments that arrive late (flushed
+/// after a local End, buffered across `SignalReconnecting`, or trailing from a
+/// pre-end generation) cannot repaint on the ending overlay.
+pub(in crate::livekit) const CLOSING_CAPTION_ATTRIBUTE: &str = "codetrial.closing";
 
 /// `lk.segment_id` is what lets the browser patch one row per turn instead of
 /// reassembling sentences from timestamps, and `lk.transcription_final` says
@@ -56,30 +64,66 @@ pub(in crate::livekit) struct Segment {
     pub(in crate::livekit) identity: Option<String>,
 }
 
-/// The segments waiting to be sent, newest view of each.
-#[derive(Debug, Default)]
+struct Control {
+    packet: DataPacket,
+    what: &'static str,
+    done: oneshot::Sender<()>,
+}
+
+enum Queued {
+    Segment(Segment),
+    Control(Control),
+    Closing,
+}
+
+/// The segments and ordered control notices waiting to be sent.
+#[derive(Default)]
 pub(in crate::livekit) struct Pending {
-    queue: VecDeque<Segment>,
+    queue: VecDeque<Queued>,
 }
 
 impl Pending {
     /// Queues `segment`, replacing an update of the same segment still waiting
-    /// rather than sending both. A final is never replaced: it is the last word
-    /// on its segment, and nothing is queued under that id after it.
+    /// after the last control barrier rather than sending both. A final is
+    /// never replaced: it is the last word on its segment, and nothing is
+    /// queued under that id after it.
     pub(in crate::livekit) fn push(&mut self, segment: Segment) {
         if let Some(waiting) = self
             .queue
             .iter_mut()
+            .rev()
+            .map_while(|item| match item {
+                Queued::Segment(waiting) => Some(waiting),
+                Queued::Control(_) | Queued::Closing => None,
+            })
             .find(|waiting| waiting.id == segment.id && !waiting.final_segment)
         {
             *waiting = segment;
         } else {
-            self.queue.push_back(segment);
+            self.queue.push_back(Queued::Segment(segment));
         }
     }
 
-    pub(in crate::livekit) fn pop(&mut self) -> Option<Segment> {
+    fn push_item(&mut self, item: Queued) {
+        match item {
+            Queued::Segment(segment) => self.push(segment),
+            Queued::Control(control) => self.queue.push_back(Queued::Control(control)),
+            Queued::Closing => self.queue.push_back(Queued::Closing),
+        }
+    }
+
+    fn pop_item(&mut self) -> Option<Queued> {
         self.queue.pop_front()
+    }
+
+    #[cfg(test)]
+    pub(in crate::livekit) fn pop(&mut self) -> Option<Segment> {
+        loop {
+            match self.queue.pop_front()? {
+                Queued::Segment(segment) => return Some(segment),
+                Queued::Control(_) | Queued::Closing => {}
+            }
+        }
     }
 
     #[cfg(test)]
@@ -90,39 +134,52 @@ impl Pending {
 
 /// What the loop hands the writer task.
 enum Message {
-    Segment(Segment),
+    Item(Queued),
     /// Answered once everything queued before it has been sent.
     Flush(oneshot::Sender<()>),
 }
 
-/// The interview's transcript writer. Started on the first segment, and its
-/// task ends once this is dropped and the queue has been sent.
+/// The room loop's handle to the transcript writer task.
+///
+/// The task starts on the first publish, so a room that never writes a segment
+/// spawns nothing. Dropping the writer closes the channel; the task finishes
+/// whatever is already queued and exits.
 #[derive(Default)]
-pub(crate) struct TranscriptWriter {
+pub(in crate::livekit) struct TranscriptWriter {
     task: Option<mpsc::UnboundedSender<Message>>,
 }
 
 impl TranscriptWriter {
-    /// Queues a segment for the page without waiting on the room. A failed
-    /// send is logged by the task: the transcript is already recorded, and the
-    /// report is written from that record, so a segment the page misses is
-    /// cosmetic.
-    pub(in crate::livekit) fn publish(&mut self, room: &RoomLink, segment: Segment) {
-        let task = self.task.get_or_insert_with(|| {
+    fn sender(&mut self, room: &RoomLink) -> &mpsc::UnboundedSender<Message> {
+        self.task.get_or_insert_with(|| {
             let (task, messages) = mpsc::unbounded_channel();
             tokio::spawn(send_segments(room.participant(), messages));
             task
-        });
-        // The task only ends once this sender is dropped, so this cannot fail.
-        let _ = task.send(Message::Segment(segment));
+        })
     }
 
-    /// Waits, at most `limit`, for everything queued to have been sent. The
-    /// ending calls this before the report goes out, so the page has the last
-    /// turns before it is handed the report, as it did when each publish was
-    /// awaited in place.
+    /// Hands `segment` to the writer task without waiting on the room.
+    pub(in crate::livekit) fn publish(&mut self, room: &RoomLink, segment: Segment) {
+        let _ = self
+            .sender(room)
+            .send(Message::Item(Queued::Segment(segment)));
+    }
+
+    /// Marks the point where the interviewer's closing farewell turn can begin.
+    /// Every agent segment queued after this barrier carries
+    /// `CLOSING_CAPTION_ATTRIBUTE`, while leftover pre-end turns queued ahead
+    /// of it stay untagged.
+    pub(in crate::livekit) fn mark_closing(&mut self, room: &RoomLink) {
+        let _ = self.sender(room).send(Message::Item(Queued::Closing));
+    }
+
+    /// Waits up to `limit` for every segment already queued to go out. Used
+    /// before grading or leaving the room so the last turn reaches the browser,
+    /// while a broken data channel still cannot stall shutdown forever.
     pub(in crate::livekit) async fn flush(&self, limit: Duration) {
-        let Some(task) = &self.task else { return };
+        let Some(task) = &self.task else {
+            return;
+        };
         let (done, sent) = oneshot::channel();
         if task.send(Message::Flush(done)).is_err() {
             return;
@@ -134,6 +191,44 @@ impl TranscriptWriter {
             );
         }
     }
+
+    /// Queues a control notice behind every segment already queued and waits up
+    /// to `RECONNECT_NOTICE_LIMIT` for it to go out. Segments queued after a
+    /// later `mark_closing` carry `CLOSING_CAPTION_ATTRIBUTE`, so the browser
+    /// shows only post-end closing lines on the ending overlay.
+    pub(in crate::livekit) async fn publish_control(
+        &mut self,
+        room: &RoomLink,
+        packet: DataPacket,
+        what: &'static str,
+    ) {
+        let (done, sent) = oneshot::channel();
+        if self
+            .sender(room)
+            .send(Message::Item(Queued::Control(Control {
+                packet,
+                what,
+                done,
+            })))
+            .is_err()
+        {
+            eprintln!("{what} not sent: the transcript writer has stopped");
+            return;
+        }
+        let limit = crate::livekit::RECONNECT_NOTICE_LIMIT;
+        match tokio::time::timeout(limit, sent).await {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) => {
+                eprintln!("{what} not sent: the transcript writer stopped before sending it");
+            }
+            Err(_) => {
+                eprintln!(
+                    "{what} still unsent after {:.1}s; continuing the interview",
+                    limit.as_secs_f64()
+                );
+            }
+        }
+    }
 }
 
 async fn send_segments(
@@ -143,8 +238,10 @@ async fn send_segments(
     let mut pending = Pending::default();
     let mut flushes: Vec<oneshot::Sender<()>> = Vec::new();
     let mut open = true;
+    let mut closing = false;
+
     loop {
-        let Some(segment) = pending.pop() else {
+        let Some(item) = pending.pop_item() else {
             // Answered before waiting again: a flush queued behind segments is
             // owed its answer once they are out, not on the next message.
             for flush in flushes.drain(..) {
@@ -159,12 +256,37 @@ async fn send_segments(
             }
             continue;
         };
-        let options = transcript_stream_options(
-            segment.id,
-            segment.final_segment,
-            segment.identity.as_deref(),
-        );
-        let send = participant.send_text(&segment.text, options);
+        if matches!(item, Queued::Closing) {
+            closing = true;
+            continue;
+        }
+        let participant = &participant;
+        let send = async move {
+            match item {
+                Queued::Segment(segment) => {
+                    let mut options = transcript_stream_options(
+                        segment.id,
+                        segment.final_segment,
+                        segment.identity.as_deref(),
+                    );
+                    if closing && segment.identity.is_none() {
+                        options = options.with_attribute(CLOSING_CAPTION_ATTRIBUTE, "true");
+                    }
+                    if let Err(error) = participant.send_text(&segment.text, options).await {
+                        eprintln!(
+                            "publishing a transcript segment failed ({error}); continuing the interview"
+                        );
+                    }
+                }
+                Queued::Control(Control { packet, what, done }) => {
+                    if let Err(error) = participant.publish_data_within_notice_limit(packet).await {
+                        eprintln!("publishing {what} failed ({error}); continuing the interview");
+                    }
+                    let _ = done.send(());
+                }
+                Queued::Closing => {}
+            }
+        };
         tokio::pin!(send);
 
         // Taken in while the send is under way, not after it, so a send the
@@ -172,14 +294,7 @@ async fn send_segments(
         // rather than every fragment said meanwhile.
         loop {
             tokio::select! {
-                sent = &mut send => {
-                    if let Err(error) = sent {
-                        eprintln!(
-                            "publishing a transcript segment failed ({error}); continuing the interview"
-                        );
-                    }
-                    break;
-                }
+                () = &mut send => break,
                 message = messages.recv(), if open => match message {
                     Some(message) => take(message, &mut pending, &mut flushes),
                     None => open = false,
@@ -191,7 +306,7 @@ async fn send_segments(
 
 fn take(message: Message, pending: &mut Pending, flushes: &mut Vec<oneshot::Sender<()>>) {
     match message {
-        Message::Segment(segment) => pending.push(segment),
+        Message::Item(item) => pending.push_item(item),
         Message::Flush(done) => flushes.push(done),
     }
 }
