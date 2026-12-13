@@ -17,7 +17,11 @@ fn refusal(connection: &mut rusqlite::Connection) -> String {
     let rusqlite::Error::SqliteFailure(code, _) = &error else {
         panic!("not a SqliteFailure: {error:?}");
     };
-    assert_eq!(code.extended_code, rusqlite::ffi::SQLITE_ERROR, "{error:?}");
+    assert_eq!(
+        code.extended_code.get(),
+        rusqlite::ffi::SQLITE_ERROR,
+        "{error:?}"
+    );
     error.to_string()
 }
 

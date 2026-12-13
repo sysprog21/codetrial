@@ -261,15 +261,13 @@ pub(crate) fn tls_config() -> &'static std::sync::Arc<rustls::ClientConfig> {
         std::sync::OnceLock::new();
     CONFIG.get_or_init(|| {
         std::sync::Arc::new(
-            rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
-                rustls::crypto::ring::default_provider(),
-            ))
-            .with_safe_default_protocol_versions()
-            .expect("default TLS versions should be supported")
-            .with_root_certificates(rustls::RootCertStore {
-                roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
-            })
-            .with_no_client_auth(),
+            rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(ring_provider()))
+                .with_safe_default_protocol_versions()
+                .expect("default TLS versions should be supported")
+                .with_root_certificates(rustls::RootCertStore {
+                    roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+                })
+                .with_no_client_auth(),
         )
     })
 }
@@ -288,7 +286,20 @@ pub fn bundled_roots_client_builder() -> reqwest::ClientBuilder {
 /// startup, and again where a room is joined for hosts that skip `main`.
 pub fn install_crypto_provider() {
     // An error only means a provider is already installed.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = ring_provider().install_default();
+}
+
+/// The one place the ring provider is named. rustls 0.23.48 deprecates it for
+/// lacking post-quantum key exchange; ring offers none, and aws-lc would link a
+/// second crypto stack beside the ring the LiveKit transport already uses, so
+/// the deprecation is waived here instead of at each caller. The manifest
+/// floor is 0.23.48 because an older rustls leaves this expectation unmet.
+#[expect(
+    deprecated,
+    reason = "ring has no post-quantum support; the replacement provider is aws-lc"
+)]
+pub(crate) fn ring_provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
 }
 
 #[cfg(test)]
