@@ -34,22 +34,43 @@ let jimOnBar = false;
 // Where the bar was last seen resting, by a tick or by the scroll listener,
 // so a move since then that its geometry cannot explain is the candidate's.
 let seenTop = 0;
-let interviewerCaption = {
-  id: null,
-  text: "",
-  shown: 0,
-  timer: null,
-  final: false,
-  pendingDismissal: false,
-  following: true,
-};
+/// A turn with nothing shown yet, following the reveal from its first tick.
+function newInterviewerCaption(id = null) {
+  return {
+    id,
+    text: "",
+    shown: 0,
+    timer: null,
+    final: false,
+    pendingDismissal: false,
+    following: true,
+  };
+}
+
+function newCandidateCaption(id = null) {
+  return { id, text: "", replaced: false };
+}
+
+let interviewerCaption = newInterviewerCaption();
+const openCaptionStreams = new Set();
+
+/// Track an open transcription stream so clearCaptions() can also retire a
+/// reader opened before End whose first chunk lands after End.
+export function trackCaptionStream(speaker, id) {
+  if (id == null) return () => {};
+  const entry = { speaker, id };
+  openCaptionStreams.add(entry);
+  return () => {
+    openCaptionStreams.delete(entry);
+  };
+}
 
 // Each publish opens a separate stream, so replaced turns can arrive late.
 const retiredInterviewerIds = new Set();
 const retiredCandidateIds = new Set();
 // Marks are the candidate's study notes: kept here, never sent to Jim.
 const unclearIds = new Set();
-let candidateCaption = { id: null, text: "", replaced: false };
+let candidateCaption = newCandidateCaption();
 
 export function updateCaptions(
   speaker,
@@ -59,9 +80,10 @@ export function updateCaptions(
 ) {
   if (!nodes.captionsText) return;
   if (speaker === "interviewer") {
-    if (retiredInterviewerIds.has(id)) return;
     // A turn that turns out to read a stage direction aloud is withdrawn from
-    // the bar, and its later chunks never show.
+    // the bar, and its later chunks never show. Checked before the retired-id
+    // return so a partial turn marked Unclear before End still drops its mark
+    // if a later chunk leaks a stage direction.
     if (isStageDirectionLeak(text)) {
       if (interviewerCaption.id === id) withdrawInterviewerCaption();
       retiredInterviewerIds.add(id);
@@ -70,6 +92,7 @@ export function updateCaptions(
       unclearIds.delete(id);
       return;
     }
+    if (retiredInterviewerIds.has(id)) return;
     if (candidateCaption.id != null) candidateCaption.replaced = true;
     if (interviewerCaption.id !== id) {
       retireInterviewerCaption();
@@ -78,15 +101,7 @@ export function updateCaptions(
       // scroll of the last turn still queued must not decide this one's
       // follow, so its first tick skips the check for a candidate's move.
       jimOnBar = false;
-      interviewerCaption = {
-        id,
-        text: "",
-        shown: 0,
-        timer: null,
-        final: false,
-        pendingDismissal: false,
-        following: true,
-      };
+      interviewerCaption = newInterviewerCaption(id);
     }
     // The longest, not the latest. Every interim publish carries the whole turn
     // so far on a stream of its own, so one that lands out of order is a
@@ -106,7 +121,7 @@ export function updateCaptions(
   const newCandidateSegment = candidateCaption.id !== id;
   if (newCandidateSegment) {
     retireCandidateCaption();
-    candidateCaption = { id, text: "", replaced: false };
+    candidateCaption = newCandidateCaption(id);
   }
 
   // A closing copy is not a new response to the interviewer.
@@ -217,10 +232,23 @@ export function dismissCaptions() {
   }
 
   retireInterviewerCaption();
-  clearTimeout(captionIdleTimer);
-  captionIdleTimer = null;
-  releaseUnclearFocus();
-  if (nodes.captionsBar) nodes.captionsBar.hidden = true;
+  hideBar();
+}
+
+/// Drop whatever turn is on the bar when the interview ends, without blocking
+/// a new turn for Jim's closing lines during the evaluation wait.
+export function clearCaptions() {
+  if (!nodes) return;
+  retireInterviewerCaption();
+  interviewerCaption = newInterviewerCaption();
+  retireCandidateCaption();
+  candidateCaption = newCandidateCaption();
+  for (const stream of openCaptionStreams) {
+    if (stream.speaker === "interviewer") retiredInterviewerIds.add(stream.id);
+    else retiredCandidateIds.add(stream.id);
+  }
+  showUnclearButton(false);
+  hideBar();
 }
 
 /// Takes Jim's caption off the bar at once, mid-reveal, rather than after its
@@ -231,13 +259,17 @@ function withdrawInterviewerCaption() {
   // The idle timer and focus are the bar's, and the bar may be showing the
   // candidate: only Jim's caption is withdrawn.
   if (jimOnBar) {
-    clearTimeout(captionIdleTimer);
-    captionIdleTimer = null;
-    releaseUnclearFocus();
-    jimOnBar = false;
-    nodes.captionsText.textContent = "";
-    if (nodes.captionsBar) nodes.captionsBar.hidden = true;
+    hideBar();
   }
+}
+
+function hideBar() {
+  clearTimeout(captionIdleTimer);
+  captionIdleTimer = null;
+  releaseUnclearFocus();
+  jimOnBar = false;
+  if (nodes.captionsText) nodes.captionsText.textContent = "";
+  if (nodes.captionsBar) nodes.captionsBar.hidden = true;
 }
 
 function retireInterviewerCaption() {

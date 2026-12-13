@@ -140,6 +140,7 @@ import {
   turnWindowMs,
   unclearLinesOf,
   uncapturedBoardPhases,
+  endReason,
 } from "./lib.js";
 import {
   attachAvatarAnalyser,
@@ -184,6 +185,8 @@ import {
   stopIntegrityWorker,
 } from "./integrity.js";
 import {
+  clearCaptions,
+  trackCaptionStream,
   dismissCaptions,
   initCaptions,
   showCaptions,
@@ -3362,6 +3365,7 @@ async function consumeTranscript(room, reader, participant) {
   const final = attrs["lk.transcription_final"] === "true";
   let text = "";
   let completed = false;
+  const untrackCaptionStream = trackCaptionStream(speaker, id);
   try {
     for await (const chunk of reader) {
       text += chunk;
@@ -3375,6 +3379,8 @@ async function consumeTranscript(room, reader, participant) {
     completed = true;
   } catch {
     // Keep whatever arrived before the stream broke.
+  } finally {
+    untrackCaptionStream();
   }
   if (text.trim()) {
     updateTranscriptSegment(id, speaker, text, final);
@@ -3898,6 +3904,18 @@ function receiveControl(bytes, participant, room) {
         renderFrameworkProgress();
         showFrameworkHint();
       }
+    } else if (message.type === "interview_ending") {
+      if (state.room !== room || !isCurrentAgent(participant)) return;
+      // An end the page started cleared only the streams open at that moment.
+      // Segments the agent flushed afterward open under new ids; this notice
+      // follows them and precedes any farewell, so clear again.
+      if (state.phase === "ending") {
+        clearCaptions();
+        return;
+      }
+      if (state.phase !== "live") return;
+      const reason = endReason(message.reason) ?? "interview_complete";
+      endInterview(reason, { sendEnd: false });
     }
   } catch {
     // Untrusted data packets that are not valid controls are ignored.
@@ -5000,8 +5018,9 @@ function stopEndingEscape() {
   deliveryGrace = 0;
 }
 
-function endInterview(reason) {
+function endInterview(reason, { sendEnd = true } = {}) {
   if (state.phase !== "live" || state.reportReceiving) return;
+  if (!sendEnd) endPublished = true;
   // A fast notice can settle readiness while tracks are still publishing. The
   // browser has not started an interview until init installs its deadline.
   const startupPending = Boolean(state.interviewerReadiness) && !state.endsAt;
@@ -5023,6 +5042,9 @@ function endInterview(reason) {
   mutedSpeech.stop();
   // The reminder is about being heard in the interview, which is over.
   nodes.mutedSpeechReminder.hidden = true;
+  // Drop the live turn so an interrupted reveal or stale prompt does not linger
+  // on the wait overlay; Jim's closing lines arrive as a new turn if he speaks.
+  clearCaptions();
   localRecording.finish(nodes.ending);
   // The hint outranks the ending overlay in the stacking order, so a candidate
   // who ends while it is still up would read the report status through it.
@@ -5033,9 +5055,12 @@ function endInterview(reason) {
   // "ended" nobody sent leaves a replay that just stops. Inside a Retry-After
   // window the flush sends nothing and the event still waits on that timer,
   // so a tab closed before the window passes loses it.
-  // Waiting results are judged before the end payload arrives. Otherwise
-  // only the replay needs the last edit ahead of its "ended" event.
-  if (resultsWaiting || state.runningTests) {
+  // Waiting results are judged before the end payload arrives. On an agent
+  // end (`!sendEnd`), grading already stopped at the notice, so nobody reads
+  // this flush as a graded send; it still records any pending edit in the
+  // replay ahead of its "ended" event. Otherwise only the replay needs the
+  // last edit ahead of its "ended" event.
+  if (resultsWaiting || state.runningTests || !sendEnd) {
     flushPendingCodePublish();
   } else if (codePublishTimer && !pendingLanguagePublish) {
     recordReplay("editor", { code: currentCode(), language: state.language });
@@ -5064,8 +5089,9 @@ function endInterview(reason) {
   }
   recordReplay("lifecycle", { state: "ended", reason });
   void flushReplay();
-  // The end_interview payload carries the final buffer, so drop any debounced
-  // code_update still in flight rather than racing it.
+  // On a candidate end the end_interview payload carries the final buffer; on
+  // an agent end grading already stopped at the notice. Drop any debounced
+  // code_update still in flight rather than racing or sending it afterward.
   clearTimeout(codePublishTimer);
   codePublishTimer = null;
   pendingLanguagePublish = null;
@@ -5128,7 +5154,7 @@ function endInterview(reason) {
   // work without asking the agent to grade an interview that never started.
   // Results still waiting on an edit go first: sent after the end, they would
   // reach a report already frozen.
-  if (!startupPending) {
+  if (!startupPending && sendEnd) {
     const results = Promise.race([
       activeRun.catch(() => {}).then(() => resultsSent),
       new Promise((done) => setTimeout(done, RESULTS_BEFORE_END_MS)),
