@@ -7,6 +7,7 @@ import sys
 import tempfile
 from pathlib import Path
 import unittest
+from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/analyze-latency.py"
 SPEC = importlib.util.spec_from_file_location("analyze_latency", SCRIPT)
@@ -671,19 +672,24 @@ class ComparisonTests(unittest.TestCase):
             for turn in range(replies)
         ]
 
+    def session_result(self, before, after):
+        """The tool replies' session result for two lists of rows, and the
+        rendered comparison."""
+        comparison = MODULE.compare(MODULE.analyze(before), MODULE.analyze(after))
+        result = comparison["origins"]["last_voiced_pcm"]["kinds"]["tool"]
+        return result["session_shift"], MODULE.render_comparison(comparison)
+
     def test_sessions_not_replies_are_the_unit_of_the_session_test(self):
         # Each after session is 150 ms slower than the before session it
         # follows but faster than the next one: pooled, the replies look
         # shifted; as four sessions a side, six of sixteen pairs say before
         # was slower, which is no evidence either way.
-        before = MODULE.analyze(self.sessions(1_000, 1_200, 1_400, 1_600))
-        after = MODULE.analyze(self.sessions(1_150, 1_350, 1_550, 1_750))
-        kind = MODULE.compare(before, after)["origins"]["last_voiced_pcm"]["kinds"][
-            "tool"
-        ]
-        low, high = kind["shift"]["ci95_ms"]
+        result, text = self.session_result(
+            self.sessions(1_000, 1_200, 1_400, 1_600),
+            self.sessions(1_150, 1_350, 1_550, 1_750),
+        )
+        low = float(re.search(r"  shift \S+ \[(\S+), ", text)[1])
         self.assertGreater(low, 0)
-        result = kind["session_shift"]
         self.assertEqual(result["sessions"], {"before": 4, "after": 4})
         self.assertEqual(result["medians_ms"]["before"], [1_000, 1_200, 1_400, 1_600])
         self.assertEqual(result["after_faster"], 6 / 16)
@@ -691,31 +697,70 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual(result["min_p"], 2 / 70)
 
     def test_a_session_is_a_room_and_a_session_number(self):
-        before = MODULE.analyze(
-            self.sessions(1_000, replies=3) + self.sessions(1_200, replies=3, room="q")
+        result, _ = self.session_result(
+            self.sessions(1_000, replies=3) + self.sessions(1_200, replies=3, room="q"),
+            self.sessions(1_000, 1_100, replies=3),
         )
-        after = MODULE.analyze(self.sessions(1_000, 1_100, replies=3))
-        kind = MODULE.compare(before, after)["origins"]["last_voiced_pcm"]["kinds"][
-            "tool"
-        ]
-        self.assertEqual(kind["session_shift"]["sessions"], {"before": 2, "after": 2})
+        self.assertEqual(result["sessions"], {"before": 2, "after": 2})
 
-    def test_too_few_sessions_to_show_a_shift_are_flagged(self):
-        before = MODULE.analyze(self.sessions(1_000, 1_100, 1_200, replies=3))
-        after = MODULE.analyze(self.sessions(2_000, 2_100, 2_200, replies=3))
-        comparison = MODULE.compare(before, after)
-        result = comparison["origins"]["last_voiced_pcm"]["kinds"]["tool"][
-            "session_shift"
+    def test_a_sampled_p_is_marked_on_its_line(self):
+        # Neither the centre nor an extreme, so a forced sample really samples.
+        before = self.sessions(1_000, 1_200, replies=3)
+        after = self.sessions(1_100, 1_300, replies=3)
+        _, exact = self.session_result(before, after)
+        self.assertNotIn(" sampled", exact)
+        with mock.patch.object(MODULE.evalstats, "MAX_RANK_WORK", 0):
+            _, text = self.session_result(before, after)
+        self.assertRegex(text, r"sessions 2 -> 2  p=\S+ sampled  after faster")
+
+    def test_the_note_says_when_these_sessions_cannot_reach_the_level(self):
+        # A note only when min_p, the true bound, is above 0.05; it blames the
+        # count when the untied floor 2 / C(m + n, m) is above 0.05 too, and
+        # the tied medians otherwise. p <= 0.05 is significant, so a bound of
+        # exactly 0.05 gets no note.
+        level = "these medians cannot give p below"
+        three, slower = (1_000, 1_100, 1_200), (2_000, 2_100, 2_200, 2_300)
+        rows = [
+            # (before, after, p, after_faster, min_p, note)
+            (three, slower[:3], 0.1, 0.0, 0.1, "p cannot fall below 0.1"),
+            # Three against four: the untied floor is 2/35, still above.
+            (three, slower, 2 / 35, 0.0, 2 / 35, "p cannot fall below 0.0571"),
+            # Four a side untied can reach 2/70: no note.
+            (three + (1_300,), three + (1_300,), 1, 0.5, 2 / 70, None),
+            # Four a side could reach 2/70; all equal, these values cannot go
+            # below 1, which is the ties, not the count.
+            ((1_000,) * 4, (1_000,) * 4, 1, 0.5, 1, f"{level} 1"),
+            # Untied, two against five cannot go below 2/21; with each side's
+            # medians tied the observed split is the one extreme, 1/21.
+            ((1_000,) * 2, (2_000,) * 5, 1 / 21, 0.0, 1 / 21, None),
+            # Three a side untied could reach 0.1; all six tied cannot go
+            # below 1, and the note gives that bound, not the untied 0.1.
+            ((1_000,) * 3, (1_000,) * 3, 1, 0.5, 1, "p cannot fall below 1"),
+            # One against 39: the count floor is 2/40 = 0.05 exactly.
+            ((1_000,), tuple(range(2_000, 2_390, 10)), 0.05, 0.0, 0.05, None),
+            # Tied, the same counts cannot go below 1; the floor is not above
+            # 0.05, so the note blames the medians, not the count.
+            ((1_000,), (1_000,) * 39, 1, 0.5, 1, f"{level} 1"),
         ]
-        self.assertEqual((result["p"], result["min_p"]), (0.1, 0.1))
-        self.assertEqual(result["after_faster"], 0.0)
-        text = MODULE.render_comparison(comparison)
-        self.assertIn("sessions 3 -> 3  p=0.1  after faster 0.00", text)
-        self.assertIn("p cannot fall below 0.1", text)
-        four = MODULE.analyze(self.sessions(1_000, 1_100, 1_200, 1_300, replies=3))
-        self.assertNotIn(
-            "cannot fall below", MODULE.render_comparison(MODULE.compare(four, four))
-        )
+        for before, after, p, faster, min_p, note in rows:
+            m, n = len(before), len(after)
+            with self.subTest(sessions=(m, n), min_p=min_p):
+                result, text = self.session_result(
+                    self.sessions(*before, replies=3), self.sessions(*after, replies=3)
+                )
+                self.assertEqual(result["sessions"], {"before": m, "after": n})
+                self.assertEqual(result["p"], p)
+                self.assertEqual(result["after_faster"], faster)
+                self.assertEqual(result["min_p"], min_p)
+                expected = (
+                    f"sessions {m} -> {n}  p={MODULE.p_text(p)}"
+                    f"  after faster {faster:.2f}  replies per session 3 -> 3"
+                ) + (f"  ({note})" if note else "")
+                (line,) = [s.strip() for s in text.splitlines() if "sessions " in s]
+                self.assertEqual(line, expected)
+                self.assertEqual(text.count("cannot"), 0 if note is None else 1)
+        # As the two against five line prints it.
+        self.assertEqual(MODULE.p_text(1 / 21), "0.0476")
         # A kind one side never saw has no sessions to compare.
         self.assertIsNone(
             MODULE.compare(self.report(), self.report((True, 1_000)))["origins"][
@@ -730,87 +775,24 @@ class ComparisonTests(unittest.TestCase):
             for pid, ms in ((7, 1_000), (8, 1_400))
             for turn in (1, 2, 3)
         ]
-        before = MODULE.analyze(restarted)
-        after = MODULE.analyze(self.sessions(1_000, 1_100, replies=3))
-        result = MODULE.compare(before, after)["origins"]["last_voiced_pcm"]["kinds"][
-            "tool"
-        ]["session_shift"]
+        result, _ = self.session_result(
+            restarted, self.sessions(1_000, 1_100, replies=3)
+        )
         self.assertEqual(result["sessions"], {"before": 2, "after": 2})
         self.assertEqual(result["medians_ms"]["before"], [1_000, 1_400])
 
-    def test_tied_medians_are_not_flagged_as_too_few_sessions(self):
-        # Four sessions a side could reach 2/70; with every median equal these
-        # values cannot go below 1, which is the ties, not the count.
-        same = MODULE.analyze(self.sessions(1_000, 1_000, 1_000, 1_000, replies=3))
-        comparison = MODULE.compare(same, same)
-        result = comparison["origins"]["last_voiced_pcm"]["kinds"]["tool"][
-            "session_shift"
-        ]
-        self.assertEqual((result["p"], result["min_p"]), (1, 1))
-        text = MODULE.render_comparison(comparison)
-        self.assertIn("(these medians cannot give p below 1)", text)
-        self.assertNotIn("p cannot fall below", text)
-
-    def test_ties_that_reach_the_level_with_few_sessions_are_not_flagged(self):
-        # Untied, two sessions against five cannot go below 2/21; with each
-        # side's medians tied the observed split is the one extreme, 1/21.
-        before = MODULE.analyze(self.sessions(1_000, 1_000, replies=3))
-        after = MODULE.analyze(self.sessions(*[2_000] * 5, replies=3))
-        comparison = MODULE.compare(before, after)
-        result = comparison["origins"]["last_voiced_pcm"]["kinds"]["tool"][
-            "session_shift"
-        ]
-        self.assertAlmostEqual(result["p"], 1 / 21)
-        self.assertAlmostEqual(result["min_p"], 1 / 21)
-        text = MODULE.render_comparison(comparison)
-        self.assertIn("sessions 2 -> 5  p=0.0476", text)
-        self.assertNotIn("cannot", text)
-
-    def test_ties_above_the_level_with_few_sessions_bound_by_the_medians(self):
-        # Three a side untied could reach 0.1; all six tied cannot go below 1,
-        # and the note must give that bound, not the untied 0.1.
-        same = MODULE.analyze(self.sessions(1_000, 1_000, 1_000, replies=3))
-        text = MODULE.render_comparison(MODULE.compare(same, same))
-        self.assertIn("(p cannot fall below 1)", text)
-        self.assertNotIn("0.1)", text)
-
-    def test_a_smallest_p_of_exactly_the_level_is_not_flagged(self):
-        # One session against 39: the count floor is 2/40 = 0.05, and p <= 0.05
-        # is significant, so untied medians that can reach it get no note.
-        before = MODULE.analyze(self.sessions(1_000, replies=3))
-        after = MODULE.analyze(self.sessions(*range(2_000, 2_390, 10), replies=3))
-        comparison = MODULE.compare(before, after)
-        result = comparison["origins"]["last_voiced_pcm"]["kinds"]["tool"][
-            "session_shift"
-        ]
-        self.assertEqual(result["sessions"], {"before": 1, "after": 39})
-        self.assertEqual(result["min_p"], 0.05)
-        self.assertNotIn("cannot", MODULE.render_comparison(comparison))
-        # Tied, the same counts cannot go below 1; the floor is not above 0.05,
-        # so the note blames the medians, not the count.
-        same = MODULE.analyze(self.sessions(*[1_000] * 39, replies=3))
-        text = MODULE.render_comparison(MODULE.compare(before, same))
-        self.assertIn("(these medians cannot give p below 1)", text)
-
     def test_a_p_just_above_the_level_is_not_printed_as_the_level(self):
         # Nine before against twelve after, ties included: p = 387/7735.
-        before = MODULE.analyze(
+        result, text = self.session_result(
             self.sessions(
                 *[1_000 + 100 * v for v in (1, 4, 5, 9, 10, 11, 11, 12, 13)], replies=3
-            )
-        )
-        after = MODULE.analyze(
+            ),
             self.sessions(
                 *[1_000 + 100 * v for v in (1, 1, 2, 3, 3, 3, 4, 7, 8, 9, 10, 11)],
                 replies=3,
-            )
+            ),
         )
-        comparison = MODULE.compare(before, after)
-        result = comparison["origins"]["last_voiced_pcm"]["kinds"]["tool"][
-            "session_shift"
-        ]
         self.assertAlmostEqual(result["p"], 387 / 7735, 15)
-        text = MODULE.render_comparison(comparison)
         self.assertIn("sessions 9 -> 12  p=0.05003  after faster 0.75", text)
         self.assertIn("uncorrected", text)
         self.assertEqual(MODULE.p_text(387 / 7735), "0.05003")
@@ -820,19 +802,13 @@ class ComparisonTests(unittest.TestCase):
 
     def test_each_session_s_reply_count_is_reported(self):
         # Stall exclusion and the split by kind leave sessions unequal.
-        before = MODULE.analyze(
-            self.sessions(1_000, replies=5) + self.sessions(1_200, replies=3, room="q")
+        result, text = self.session_result(
+            self.sessions(1_000, replies=5) + self.sessions(1_200, replies=3, room="q"),
+            self.sessions(1_000, 1_100, replies=3),
         )
-        after = MODULE.analyze(self.sessions(1_000, 1_100, replies=3))
-        comparison = MODULE.compare(before, after)
-        result = comparison["origins"]["last_voiced_pcm"]["kinds"]["tool"][
-            "session_shift"
-        ]
         self.assertEqual(result["medians_ms"]["before"], [1_000, 1_200])
         self.assertEqual(result["replies"], {"before": [5, 3], "after": [3, 3]})
-        self.assertIn(
-            "replies per session 3-5 -> 3", MODULE.render_comparison(comparison)
-        )
+        self.assertIn("replies per session 3-5 -> 3", text)
 
     def test_stalls_are_compared_as_rates(self):
         before = self.report((True, 1_000), (True, 9_000))

@@ -11,6 +11,7 @@ import random
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
@@ -257,15 +258,30 @@ class MannWhitneyTests(unittest.TestCase):
     def test_large_samples_are_sampled_with_a_fixed_seed(self):
         # 200 a side would fill a table of tens of millions of big integers
         # once per value; past the bound the relabellings are sampled.
+        # Swapping 199 and 200 puts the split one step in from an extreme, which
+        # is answered without sampling.
+        x = [float(i) for i in range(199)] + [200.0]
+        y = [199.0] + [float(i) for i in range(201, 400)]
+        result = E.mann_whitney(x, y)
+        self.assertTrue(result["method"].startswith("sampled"), result["method"])
+        # Only 4 of C(400, 200) splits lie this far, so no sampled split does;
+        # the observed one is counted.
+        self.assertEqual(result["p"], 1 / 100_001)
+        self.assertEqual(E.mann_whitney(x, y)["p"], result["p"])
+        self.assertEqual(result["min_p"], 2 / math.comb(400, 200))
+        self.assertEqual(result["x_larger"], 1 / 40_000)
+        self.assertTrue(E.mann_whitney([1, 2], [3, 4])["method"].startswith("exact"))
+
+    def test_an_extreme_split_past_the_bound_is_min_p_without_sampling(self):
+        # Only the extremes lie this far, so p is min_p; 200 a side is past
+        # MAX_RANK_WORK, so without the shortcut this would sample.
         x = [float(i) for i in range(200)]
         y = [float(i) for i in range(200, 400)]
         result = E.mann_whitney(x, y)
-        self.assertTrue(result["method"].startswith("sampled"), result["method"])
-        # No sampled split reaches the observed extreme, which is counted.
-        self.assertEqual(result["p"], 1 / 100_001)
-        self.assertEqual(result["min_p"], 2 / math.comb(400, 200))
+        self.assertTrue(result["method"].startswith("exact"), result["method"])
+        self.assertEqual(result["p"], 2 / math.comb(400, 200))
+        self.assertEqual(result["p"], result["min_p"])
         self.assertEqual(result["x_larger"], 0.0)
-        self.assertTrue(E.mann_whitney([1, 2], [3, 4])["method"].startswith("exact"))
 
     def test_the_table_is_built_over_the_smaller_sample(self):
         # Over the 1000 values the table would pass the bound; over the one
@@ -274,6 +290,46 @@ class MannWhitneyTests(unittest.TestCase):
         self.assertTrue(result["method"].startswith("exact"), result["method"])
         # 0.5 ranks second of 1001; ranks 1, 2, 1000 and 1001 are as extreme.
         self.assertAlmostEqual(result["p"], 4 / 1001, 15)
+
+    def test_a_sampled_p_does_not_fall_below_min_p(self):
+        # The tied 0s and 3s are the extremes, so min_p is 60/1000; the lone 1
+        # sits one value in, exact p 61/1000. Sampled, the estimate lands
+        # either side of it, under 0.06 at seed 3.
+        x, y = [1.0], [0.0] * 30 + [2.0] * 939 + [3.0] * 30
+        self.assertAlmostEqual(E.mann_whitney(x, y)["p"], 0.061, 15)
+        with mock.patch.object(E, "MAX_RANK_WORK", 0):
+            for seed in range(5):
+                result = E.mann_whitney(x, y, seed=seed)
+                self.assertTrue(result["method"].startswith("sampled"))
+                self.assertAlmostEqual(result["min_p"], 0.06, 15)
+                self.assertGreaterEqual(result["p"], result["min_p"], seed)
+
+    def test_a_split_on_the_centre_is_p_1_without_sampling(self):
+        # Every relabelling lies at least as far as the centre. 100 a side is
+        # past MAX_RANK_WORK, so without the shortcut this would sample.
+        values = [1.0] * 100 + [2.0] * 100
+        result = E.mann_whitney(values, values)
+        self.assertEqual(result["p"], 1.0)
+        self.assertTrue(result["method"].startswith("exact"), result["method"])
+
+    def test_a_sampled_p_agrees_with_the_exact_p_and_repeats_with_its_seed(self):
+        # Eight a side with ties and an exact p near 0.07, where a one-sided
+        # or wrongly centred count would land far from it.
+        x, y = [4, 2, 5, 2, 5, 5, 5, 4], [1, 4, 2, 6, 1, 2, 1, 3]
+        exact = E.mann_whitney(x, y)
+        self.assertTrue(exact["method"].startswith("exact"), exact["method"])
+        with mock.patch.object(E, "MAX_RANK_WORK", 0):
+            sampled = E.mann_whitney(x, y)
+            again = E.mann_whitney(x, y)
+            other = E.mann_whitney(x, y, seed=1)
+        self.assertTrue(sampled["method"].startswith("sampled"), sampled["method"])
+        # Five standard errors of a share near 0.07 over 100000 draws, about
+        # 0.004: the seed is fixed, so this only has to hold for it.
+        p = exact["p"]
+        tolerance = 5 * math.sqrt(p * (1 - p) / 100_000)
+        self.assertLess(abs(sampled["p"] - p), tolerance, (sampled["p"], p))
+        self.assertEqual(sampled["p"], again["p"])
+        self.assertNotEqual(sampled["p"], other["p"])
 
 
 class PairedTests(unittest.TestCase):

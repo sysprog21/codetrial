@@ -276,9 +276,11 @@ def mann_whitney(x: list[float], y: list[float], seed: int = 0) -> dict:
     random y, ties counting half. The p is the share of relabellings of the
     observed values whose U lies at least as far from m * n / 2 as the
     observed one, so ties are handled exactly rather than read from a no-ties
-    table. It counts relabellings by the sum of mid-ranks, never listing
-    them, and past `MAX_RANK_WORK` samples 100000 of them with a fixed seed,
-    counting the observed one so the p is never zero; `method` says which.
+    table. A U on the centre has p = 1 and one at an extreme has p = `min_p`,
+    both without counting or sampling. Otherwise it counts relabellings by
+    the sum of mid-ranks, never listing them, and past `MAX_RANK_WORK`
+    samples 100000 of them with a fixed seed, counting the observed one so
+    the p is never zero, and never below `min_p`; `method` says which.
     `min_p` is the smallest p any relabelling of these values could give:
     2 / C(m + n, m) without ties; with ties it depends on the observed values
     and can be larger or smaller. Above the level these values cannot show a
@@ -312,8 +314,12 @@ def mann_whitney(x: list[float], y: list[float], seed: int = 0) -> dict:
     widest = max(ends)
     min_p = 1.0 if ranks[0] == ranks[-1] else ends[widest] / total
     top = 2 * (m + n) * k
+    if observed in (0, widest):
+        # Every relabelling lies at least this far, or only the extremes do.
+        p = 1.0 if observed == 0 else min_p
+        method = "exact, relabelling the observed values"
     # Each value updates the whole table once, so that is the cost bounded.
-    if (m + n) * (k + 1) * (top + 1) <= MAX_RANK_WORK:
+    elif (m + n) * (k + 1) * (top + 1) <= MAX_RANK_WORK:
         # ways[j][s]: subsets of j values whose doubled rank sum is s.
         ways = [[0] * (top + 1) for _ in range(k + 1)]
         ways[0][0] = 1
@@ -327,7 +333,8 @@ def mann_whitney(x: list[float], y: list[float], seed: int = 0) -> dict:
         hits = sum(
             abs(sum(rng.sample(ranks, k)) - centre) >= observed for _ in range(100_000)
         )
-        p = (hits + 1) / 100_001
+        # The exact p is never below min_p, so sampling error must not be either.
+        p = max(min_p, (hits + 1) / 100_001)
         method = "sampled, 100000 relabellings of the observed values"
     return {
         "u": u,
