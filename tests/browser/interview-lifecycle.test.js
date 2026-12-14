@@ -647,14 +647,37 @@ test("the Leave button releases the warning before tearing down the session", as
   target.location = location;
 
   const beforeUnloadGuard = {
+    setEnabled: guard.setEnabled,
     dispose() {
       calls.push("guard-off");
       guard.dispose();
     },
   };
+  let rejectDisconnect = false;
+  const state = {
+    phase: "ending",
+    workStarted: true,
+    reportReceiving: false,
+    room: {
+      disconnect() {
+        calls.push("disconnect");
+        return rejectDisconnect
+          ? Promise.reject(new Error("disconnect failed"))
+          : Promise.resolve();
+      },
+    },
+  };
   const body = functionBody(source, "leaveRoom");
+  const restore = functionBody(source, "restoreRoomDeparture");
+  const updateGuard = functionBody(source, "updateBeforeUnloadGuard");
+  const lobby = functionBody(source, "lobbyPath");
+  let rejectStop = true;
+  const endingDetail = { textContent: "" };
+  const runtime = {};
   const leaveRoom = new Function(
+    "globalThis",
     "state",
+    "nodes",
     "reportRecovery",
     "beforeUnloadGuard",
     "window",
@@ -662,27 +685,39 @@ test("the Leave button releases the warning before tearing down the session", as
     "stopAvatar",
     "stopLocalMedia",
     "localRecording",
-    `${body}\n}\nreturn leaveRoom;`,
+    "shouldWarnBeforeUnload",
+    `${body}\n}\n${restore}\n}\n${updateGuard}\n}\n${lobby}\n}\nreturn leaveRoom;`,
   )(
-    {
-      phase: "ending",
-      reportReceiving: false,
-      room: {
-        disconnect() {
-          calls.push("disconnect");
-          return Promise.resolve();
-        },
-      },
-    },
+    runtime,
+    state,
+    { endingDetail },
     { finish: () => calls.push("finish") },
     beforeUnloadGuard,
     target,
     () => calls.push("stop-clock"),
     () => calls.push("stop-avatar"),
     () => calls.push("stop-media"),
-    { stop: async () => {} },
+    {
+      stop: async () => {
+        if (rejectStop) throw new Error("stop failed");
+      },
+    },
+    shouldWarnBeforeUnload,
   );
 
+  await leaveRoom();
+  assert.equal(
+    endingDetail.textContent,
+    "Could not return to the lobby. Try again.",
+  );
+  assert.equal(state.leavingRoom, false);
+  assert.ok(calls.every((call) => !call.startsWith("navigate:")));
+  assert.equal(beforeUnloadEvent(target).defaultPrevented, true);
+  state.reportPersisted = true;
+  rejectStop = false;
+  rejectDisconnect = true;
+  calls.length = 0;
+  runtime.CODETRIAL_LOBBY_PATH = "/index.html";
   await leaveRoom();
 
   assert.deepEqual(calls, [
@@ -691,9 +726,52 @@ test("the Leave button releases the warning before tearing down the session", as
     "disconnect",
     "stop-avatar",
     "stop-media",
-    "navigate:/",
+    "navigate:/index.html",
   ]);
-  assert.equal(target.removed, 1);
+  assert.equal(target.removed, 2);
+
+  const completed = calls.length;
+  await leaveRoom();
+  assert.equal(calls.length, completed);
+  const { downloadReport } = loadInterview(["downloadReport"], {
+    state,
+    nodes: { report: { querySelector: () => ({}) } },
+  });
+  await downloadReport();
+  assert.ok(!state.downloadingReport);
+});
+
+test("restoring an interview after departure reinstates its unload policy", () => {
+  const source = read("web/interview.js");
+  const listener = source.match(
+    /window\.addEventListener\("pageshow", \(event\) => \{[\s\S]+?\n\}\);/,
+  )[0];
+  const restoreDeparture = functionBody(source, "restoreRoomDeparture");
+  const updateGuard = functionBody(source, "updateBeforeUnloadGuard");
+  for (const reportPersisted of [false, true]) {
+    const target = new CountingTarget();
+    const state = { leavingRoom: true, workStarted: true, reportPersisted };
+    new Function(
+      "window",
+      "state",
+      "strict",
+      "beforeUnloadGuard",
+      "shouldWarnBeforeUnload",
+      `${listener}\n${restoreDeparture}\n}\n${updateGuard}\n}`,
+    )(
+      target,
+      state,
+      false,
+      createBeforeUnloadGuard(target),
+      shouldWarnBeforeUnload,
+    );
+
+    const restore = new Event("pageshow");
+    Object.defineProperty(restore, "persisted", { value: true });
+    target.dispatchEvent(restore);
+    assert.equal(state.leavingRoom, false);
+    assert.equal(beforeUnloadEvent(target).defaultPrevented, !reportPersisted);
+  }
 });
 
 test("Practice this enables after saving and handles report clicks", () => {
@@ -780,7 +858,9 @@ test("Practice this enables after saving and handles report clicks", () => {
 });
 
 test("Practice this stores the selected item and stays on failure", async () => {
-  const body = functionBody(read("web/interview.js"), "leaveRoom");
+  const source = read("web/interview.js");
+  const body = functionBody(source, "leaveRoom");
+  const lobby = functionBody(source, "lobbyPath");
   const item = {
     phase: "Test",
     weakness: "Test boundaries",
@@ -819,7 +899,7 @@ test("Practice this stores the selected item and stays on failure", async () => 
       "storeReportPracticeFocus",
       "tabStorage",
       "problem",
-      `${body}\n}\nreturn leaveRoom;`,
+      `${body}\n}\n${lobby}\n}\nreturn leaveRoom;`,
     )(
       {
         phase: "report",

@@ -1109,6 +1109,7 @@ test("leaving waits for the recording to finish before navigating", async (t) =>
   const page = await setup(t, { pendingStop: true });
   if (!page) return;
   await record(page);
+  const source = read("web/interview.js");
   await page.evaluate(
     (source) => {
       window.navigations = [];
@@ -1132,7 +1133,7 @@ test("leaving waits for the recording to finish before navigating", async (t) =>
       });
       window.leaveResult = leave();
     },
-    functionBody(read("web/interview.js"), "leaveRoom"),
+    `${functionBody(source, "lobbyPath")}\n}\n${functionBody(source, "leaveRoom")}`,
   );
   await page.waitForFunction(() => window.completeStop);
   assert.deepEqual(await page.evaluate(() => window.navigations), []);

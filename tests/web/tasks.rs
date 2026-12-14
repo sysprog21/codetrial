@@ -291,6 +291,15 @@ async fn task_mode_opens_the_default_task_at_the_home_address_for_a_guest() {
     // Home is the default task; `/index.html` is still the lobby.
     let home = client.get(format!("{url}/")).send().await.unwrap();
     assert_eq!(home.status(), 307);
+    let runtime = client
+        .get(format!("{url}/runtime-config.js"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(runtime.contains("globalThis.CODETRIAL_LOBBY_PATH = \"/index.html\";"));
     let target = home.headers()["location"].to_str().unwrap().to_owned();
     assert_eq!(
         target,
