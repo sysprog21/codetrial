@@ -267,6 +267,14 @@ class MannWhitneyTests(unittest.TestCase):
         self.assertEqual(result["x_larger"], 0.0)
         self.assertTrue(E.mann_whitney([1, 2], [3, 4])["method"].startswith("exact"))
 
+    def test_the_table_is_built_over_the_smaller_sample(self):
+        # Over the 1000 values the table would pass the bound; over the one
+        # value it is small, so a lone session against many stays exact.
+        result = E.mann_whitney([float(i) for i in range(1000)], [0.5])
+        self.assertTrue(result["method"].startswith("exact"), result["method"])
+        # 0.5 ranks second of 1001; ranks 1, 2, 1000 and 1001 are as extreme.
+        self.assertAlmostEqual(result["p"], 4 / 1001, 15)
+
 
 class PairedTests(unittest.TestCase):
     def test_mcnemar_on_the_agresti_presidential_approval_table(self):

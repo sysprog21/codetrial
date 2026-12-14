@@ -774,6 +774,24 @@ class ComparisonTests(unittest.TestCase):
         self.assertIn("(p cannot fall below 1)", text)
         self.assertNotIn("0.1)", text)
 
+    def test_a_smallest_p_of_exactly_the_level_is_not_flagged(self):
+        # One session against 39: the count floor is 2/40 = 0.05, and p <= 0.05
+        # is significant, so untied medians that can reach it get no note.
+        before = MODULE.analyze(self.sessions(1_000, replies=3))
+        after = MODULE.analyze(self.sessions(*range(2_000, 2_390, 10), replies=3))
+        comparison = MODULE.compare(before, after)
+        result = comparison["origins"]["last_voiced_pcm"]["kinds"]["tool"][
+            "session_shift"
+        ]
+        self.assertEqual(result["sessions"], {"before": 1, "after": 39})
+        self.assertEqual(result["min_p"], 0.05)
+        self.assertNotIn("cannot", MODULE.render_comparison(comparison))
+        # Tied, the same counts cannot go below 1; the floor is not above 0.05,
+        # so the note blames the medians, not the count.
+        same = MODULE.analyze(self.sessions(*[1_000] * 39, replies=3))
+        text = MODULE.render_comparison(MODULE.compare(before, same))
+        self.assertIn("(these medians cannot give p below 1)", text)
+
     def test_a_p_just_above_the_level_is_not_printed_as_the_level(self):
         # Nine before against twelve after, ties included: p = 387/7735.
         before = MODULE.analyze(
