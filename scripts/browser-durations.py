@@ -21,7 +21,7 @@ With --check, one log is compared with the record and each difference is
 printed as a `::warning::` line for GitHub Actions: a suite that took more than
 DRIFT times its recorded seconds, where a suite the record leaves out counts as
 FLOOR seconds. A run a little over FLOOR is noise, so it takes twice that to
-call a left-out suite slow. It always exits 0 for a readable log, so a stale
+call a left-out suite slow. It exits 0 for any log with timings, so a stale
 record is reported and never fails a job.
 """
 

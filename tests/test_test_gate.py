@@ -6,9 +6,11 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from collections import Counter
 from pathlib import Path
@@ -947,6 +949,74 @@ printf 'python:%s\\n' "$*" >> "$CALLS"
                 sorted(path.name for path in tree.iterdir()),
                 sorted(path.name for path in (tree / "tests/browser").iterdir()),
             )
+
+    def refresh_durations_interrupted(self, hold, sig):
+        """Stop the refresh script with a signal while it holds at `hold`."""
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            tree, scratch, bin_dir = base / "tree", base / "tmp", base / "bin"
+            for folder in (tree / "scripts", tree / "tests/browser", scratch, bin_dir):
+                folder.mkdir(parents=True)
+            shutil.copy(
+                ROOT / "scripts/refresh-browser-durations.sh",
+                tree / "scripts/refresh-browser-durations.sh",
+            )
+            (tree / "tests/browser/lobby.test.js").touch()
+            record = tree / "tests/browser/durations.json"
+            record.write_text('{"old": 1.0}')
+            reached = base / "reached"
+            hang = f"touch {shlex.quote(str(reached))}; sleep 30"
+            line = "job step stamp browser-time 20.00 lobby.test.js"
+            support.write_executable(
+                bin_dir / "gh",
+                "#!/bin/sh\n"
+                'case $2 in list) printf "%s\\n" 101 ;; '
+                f'view) {hang if hold == "fetch" else ":"}; echo "{line}" ;; esac\n',
+            )
+            # The rebuild step: stands in for scripts/browser-durations.py.
+            (tree / "scripts/browser-durations.py").write_text(
+                "import pathlib, time\n"
+                f"pathlib.Path({str(reached)!r}).touch()\n"
+                "time.sleep(30)\n"
+            )
+            process = subprocess.Popen(
+                ["sh", str(tree / "scripts/refresh-browser-durations.sh")],
+                cwd=tree,
+                env={
+                    **os.environ,
+                    "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+                    "TMPDIR": str(scratch),
+                },
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            deadline = time.monotonic() + 20
+            while not reached.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertTrue(reached.exists(), "the script never reached " + hold)
+            os.killpg(process.pid, sig)
+            process.wait(timeout=20)
+            return (
+                process.returncode,
+                json.loads(record.read_text()),
+                sorted(path.name for path in scratch.iterdir()),
+                sorted(path.name for path in (tree / "tests/browser").iterdir()),
+            )
+
+    def test_refresh_browser_durations_cleans_up_when_interrupted(self):
+        # dash, which is /bin/sh on Debian and Ubuntu, runs no EXIT trap for a
+        # signal, so each signal has to be named.
+        for hold in ("fetch", "rebuild"):
+            for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+                with self.subTest(hold=hold, sig=sig.name):
+                    status, record, scratch, browser = (
+                        self.refresh_durations_interrupted(hold, sig)
+                    )
+                    self.assertNotEqual(status, 0)
+                    self.assertEqual(record, {"old": 1.0})
+                    self.assertEqual(scratch, [])
+                    self.assertEqual(browser, ["durations.json", "lobby.test.js"])
 
     def test_refresh_browser_durations_replaces_the_record(self):
         result, record, scratch, tree, browser = self.refresh_durations()

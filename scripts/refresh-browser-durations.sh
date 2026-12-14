@@ -8,9 +8,9 @@
 # Each log goes to a file first, so a run whose log cannot be fetched stops the
 # refresh instead of leaving a median over fewer runs. The logs go in a
 # temporary directory and the new record in a file beside the old one, both
-# removed on exit. The record is replaced by a rename inside its own directory,
-# which cannot leave half a file, and only once the new one is complete, so a
-# failed step leaves the tree as it was.
+# removed on exit or on a signal. The record is replaced by a rename inside its
+# own directory, which cannot leave half a file, and only once the new one is
+# complete, so a failed step leaves the tree as it was.
 set -eu
 
 runs=${1:-5}
@@ -25,7 +25,7 @@ esac
 record=tests/browser/durations.json
 work=$(mktemp -d)
 new=
-trap 'rm -rf "$work"; [ -z "$new" ] || rm -f "$new"' EXIT
+trap 'rm -rf "$work"; [ -z "$new" ] || rm -f "$new"' EXIT HUP INT TERM
 
 ids=$(gh run list --workflow check.yml --branch main --event push \
     --status success --limit "$runs" --json databaseId -q '.[].databaseId')
