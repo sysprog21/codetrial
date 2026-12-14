@@ -51,6 +51,8 @@ browserSuite({
       let body = "";
       for await (const chunk of request) body += chunk;
       submissions.push(JSON.parse(body));
+      // A save leaves the running server with a restart pending, as the server does.
+      if (saved && running) running = { ...running, restartPending: true };
       response.statusCode = saved ? 200 : 400;
       response.setHeader("content-type", "application/json");
       response.end(
@@ -539,4 +541,54 @@ it("a refused save keeps its reason in view when the restart notice appears late
   await held.POST.fulfill({ status: 403, json: { error: "Enter the code." } });
   await page.locator("#status.error").waitFor();
   assert.equal(await inView(page, "#status"), true, "the reason is off screen");
+});
+
+it("change keys in the desktop app says the app restarts on the new keys", async (t) => {
+  submissions = [];
+  running = {
+    configured: true,
+    livekitEndpoint: "wss://example.livekit.cloud",
+    googleApiKey: true,
+    restartPending: false,
+    appRestarts: true,
+  };
+  t.after(() => {
+    running = null;
+    saved = null;
+  });
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  await page.goto(`${base}/setup`);
+  await page.getByRole("heading", { name: "Change keys" }).waitFor();
+
+  saved = { saved: true, appRestarts: true };
+  await page.locator("#code").fill("printed-code");
+  await page.locator("#googleApiKey").fill("new-google");
+  await page.locator("#submit").click();
+  await page.locator("#restart-notice").waitFor();
+  assert.equal(await inView(page, "#restart-notice"), true);
+  const appRestarts =
+    /^The app starts the server again on the new keys once no interview is running\./;
+  assert.match(await page.locator("#restart-notice").innerText(), appRestarts);
+  assert.match(
+    await page.locator("#restart-notice").innerText(),
+    /An interview still running 100 minutes after the save is ended without its report\./,
+  );
+  assert.match(
+    await page.locator("#restart-notice").innerText(),
+    /Reciprocal practice sessions are not waited for: .* recording .* transcript .* neither it nor one still preparing its AI suggestions gets them\.$/,
+  );
+
+  // A reload while the app waits for a running interview says the same.
+  await page.reload();
+  await page.locator("#restart-notice").waitFor();
+  assert.match(await page.locator("#restart-notice").innerText(), appRestarts);
+  assert.equal(await page.locator("#submit").isEnabled(), false);
+
+  // The restarted server has no restart pending: the page goes to the lobby
+  // rather than leaving the person on a notice that no longer holds.
+  await page.waitForTimeout(2500);
+  assert.equal(new URL(page.url()).pathname, "/setup", "still waiting");
+  running = { ...running, restartPending: false };
+  await page.waitForURL(`${base}/`, { timeout: 5000 });
 });
