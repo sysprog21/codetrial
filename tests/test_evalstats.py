@@ -196,6 +196,77 @@ class MannWhitneyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             E.mann_whitney([], [1])
 
+    def test_ties_can_lower_the_smallest_p_when_samples_are_unequal(self):
+        # One value against four: untied, the extreme split is one of two of
+        # five, 0.4. With the 1s tied, a lone 2 on one side is the only split
+        # that far from the centre: one of five, 0.2.
+        x, y = [1], [1, 1, 1, 2]
+        pooled = x + y
+        listed = min(
+            mann_whitney_by_listing(
+                [pooled[i] for i in chosen],
+                [pooled[i] for i in range(5) if i not in chosen],
+            )
+            for chosen in itertools.combinations(range(5), 1)
+        )
+        result = E.mann_whitney(x, y)
+        self.assertAlmostEqual(result["min_p"], listed)
+        self.assertAlmostEqual(result["min_p"], 0.2)
+        self.assertAlmostEqual(result["p"], mann_whitney_by_listing(x, y))
+        self.assertAlmostEqual(E.mann_whitney([1], [2, 3, 4, 5])["min_p"], 0.4)
+
+    def test_either_sample_first_gives_the_same_p(self):
+        rng = random.Random(11)
+        x = [rng.randrange(5) for _ in range(9)]
+        y = [rng.randrange(5) for _ in range(4)]
+        forward, backward = E.mann_whitney(x, y), E.mann_whitney(y, x)
+        self.assertAlmostEqual(forward["p"], backward["p"], 12)
+        self.assertAlmostEqual(forward["min_p"], backward["min_p"], 12)
+        self.assertEqual(forward["u"] + backward["u"], 36)
+        self.assertAlmostEqual(forward["p"], mann_whitney_by_listing(x, y), 12)
+
+    def test_random_tied_samples_match_listing_every_relabelling(self):
+        # Few distinct values put tied groups at both ends, where the closed
+        # form for min_p could go wrong; sizes run both ways round.
+        rng = random.Random(97)
+        for m, n in [(1, 4), (4, 1), (2, 5), (5, 2), (3, 6), (6, 3), (4, 4)]:
+            for _ in range(15):
+                x = [rng.randrange(3) for _ in range(m)]
+                y = [rng.randrange(3) for _ in range(n)]
+                pooled = x + y
+                spreads = [
+                    abs(
+                        sum(
+                            (pooled[i] > pooled[j]) + (pooled[i] == pooled[j]) / 2
+                            for i in chosen
+                            for j in range(m + n)
+                            if j not in chosen
+                        )
+                        - m * n / 2
+                    )
+                    for chosen in itertools.combinations(range(m + n), m)
+                ]
+                widest = max(spreads)
+                listed_min_p = sum(s >= widest for s in spreads) / len(spreads)
+                result = E.mann_whitney(x, y)
+                self.assertAlmostEqual(
+                    result["p"], mann_whitney_by_listing(x, y), 12, (x, y)
+                )
+                self.assertAlmostEqual(result["min_p"], listed_min_p, 12, (x, y))
+
+    def test_large_samples_are_sampled_with_a_fixed_seed(self):
+        # 200 a side would fill a table of tens of millions of big integers
+        # once per value; past the bound the relabellings are sampled.
+        x = [float(i) for i in range(200)]
+        y = [float(i) for i in range(200, 400)]
+        result = E.mann_whitney(x, y)
+        self.assertTrue(result["method"].startswith("sampled"), result["method"])
+        # No sampled split reaches the observed extreme, which is counted.
+        self.assertEqual(result["p"], 1 / 100_001)
+        self.assertEqual(result["min_p"], 2 / math.comb(400, 200))
+        self.assertEqual(result["x_larger"], 0.0)
+        self.assertTrue(E.mann_whitney([1, 2], [3, 4])["method"].startswith("exact"))
+
 
 class PairedTests(unittest.TestCase):
     def test_mcnemar_on_the_agresti_presidential_approval_table(self):

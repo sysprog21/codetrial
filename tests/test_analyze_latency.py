@@ -723,6 +723,99 @@ class ComparisonTests(unittest.TestCase):
             ]["kinds"]["tool"]["session_shift"]
         )
 
+    def test_a_session_number_counts_within_one_process(self):
+        # A server restart reuses room r and session 1: two sessions, not one.
+        restarted = [
+            captured(pid=pid, turn=turn, tool_batches=1, server_total_ms=3_000 + ms)
+            for pid, ms in ((7, 1_000), (8, 1_400))
+            for turn in (1, 2, 3)
+        ]
+        before = MODULE.analyze(restarted)
+        after = MODULE.analyze(self.sessions(1_000, 1_100, replies=3))
+        result = MODULE.compare(before, after)["origins"]["last_voiced_pcm"]["kinds"][
+            "tool"
+        ]["session_shift"]
+        self.assertEqual(result["sessions"], {"before": 2, "after": 2})
+        self.assertEqual(result["medians_ms"]["before"], [1_000, 1_400])
+
+    def test_tied_medians_are_not_flagged_as_too_few_sessions(self):
+        # Four sessions a side could reach 2/70; with every median equal these
+        # values cannot go below 1, which is the ties, not the count.
+        same = MODULE.analyze(self.sessions(1_000, 1_000, 1_000, 1_000, replies=3))
+        comparison = MODULE.compare(same, same)
+        result = comparison["origins"]["last_voiced_pcm"]["kinds"]["tool"][
+            "session_shift"
+        ]
+        self.assertEqual((result["p"], result["min_p"]), (1, 1))
+        text = MODULE.render_comparison(comparison)
+        self.assertIn("(these medians cannot give p below 1)", text)
+        self.assertNotIn("p cannot fall below", text)
+
+    def test_ties_that_reach_the_level_with_few_sessions_are_not_flagged(self):
+        # Untied, two sessions against five cannot go below 2/21; with each
+        # side's medians tied the observed split is the one extreme, 1/21.
+        before = MODULE.analyze(self.sessions(1_000, 1_000, replies=3))
+        after = MODULE.analyze(self.sessions(*[2_000] * 5, replies=3))
+        comparison = MODULE.compare(before, after)
+        result = comparison["origins"]["last_voiced_pcm"]["kinds"]["tool"][
+            "session_shift"
+        ]
+        self.assertAlmostEqual(result["p"], 1 / 21)
+        self.assertAlmostEqual(result["min_p"], 1 / 21)
+        text = MODULE.render_comparison(comparison)
+        self.assertIn("sessions 2 -> 5  p=0.0476", text)
+        self.assertNotIn("cannot", text)
+
+    def test_ties_above_the_level_with_few_sessions_bound_by_the_medians(self):
+        # Three a side untied could reach 0.1; all six tied cannot go below 1,
+        # and the note must give that bound, not the untied 0.1.
+        same = MODULE.analyze(self.sessions(1_000, 1_000, 1_000, replies=3))
+        text = MODULE.render_comparison(MODULE.compare(same, same))
+        self.assertIn("(p cannot fall below 1)", text)
+        self.assertNotIn("0.1)", text)
+
+    def test_a_p_just_above_the_level_is_not_printed_as_the_level(self):
+        # Nine before against twelve after, ties included: p = 387/7735.
+        before = MODULE.analyze(
+            self.sessions(
+                *[1_000 + 100 * v for v in (1, 4, 5, 9, 10, 11, 11, 12, 13)], replies=3
+            )
+        )
+        after = MODULE.analyze(
+            self.sessions(
+                *[1_000 + 100 * v for v in (1, 1, 2, 3, 3, 3, 4, 7, 8, 9, 10, 11)],
+                replies=3,
+            )
+        )
+        comparison = MODULE.compare(before, after)
+        result = comparison["origins"]["last_voiced_pcm"]["kinds"]["tool"][
+            "session_shift"
+        ]
+        self.assertAlmostEqual(result["p"], 387 / 7735, 15)
+        text = MODULE.render_comparison(comparison)
+        self.assertIn("sessions 9 -> 12  p=0.05003  after faster 0.75", text)
+        self.assertIn("uncorrected", text)
+        self.assertEqual(MODULE.p_text(387 / 7735), "0.05003")
+        self.assertEqual(MODULE.p_text(0.0499996), "0.0499996")
+        self.assertEqual(MODULE.p_text(0.05), "0.05")
+        self.assertEqual(MODULE.p_text(0.1234), "0.123")
+
+    def test_each_session_s_reply_count_is_reported(self):
+        # Stall exclusion and the split by kind leave sessions unequal.
+        before = MODULE.analyze(
+            self.sessions(1_000, replies=5) + self.sessions(1_200, replies=3, room="q")
+        )
+        after = MODULE.analyze(self.sessions(1_000, 1_100, replies=3))
+        comparison = MODULE.compare(before, after)
+        result = comparison["origins"]["last_voiced_pcm"]["kinds"]["tool"][
+            "session_shift"
+        ]
+        self.assertEqual(result["medians_ms"]["before"], [1_000, 1_200])
+        self.assertEqual(result["replies"], {"before": [5, 3], "after": [3, 3]})
+        self.assertIn(
+            "replies per session 3-5 -> 3", MODULE.render_comparison(comparison)
+        )
+
     def test_stalls_are_compared_as_rates(self):
         before = self.report((True, 1_000), (True, 9_000))
         after = self.report((True, 1_000), (False, 200))
@@ -2327,6 +2420,28 @@ class ControlAdapterTests(unittest.TestCase):
         ]
         self.assertEqual(result["sessions"], {"before": 3, "after": 3})
         self.assertEqual(len(set(result["medians_ms"]["before"])), 3)
+
+    def test_the_adapted_comparison_keeps_each_side_s_processes(self):
+        # control_view must carry pid too: a restart reuses room r, session 1.
+        legacy = [
+            captured(origin="prompt", pid=pid, turn=turn, server_total_ms=1_500 + ms)
+            for pid, ms in ((7, 100), (8, 300))
+            for turn in (1, 2)
+        ]
+        candidate = []
+        for session in (1, 2):
+            candidate += (
+                reply(1, 10_000, 20_000, session=session)
+                + reply(2, 30_000, 40_000, session=session)
+                + hour_clock(session=session)
+            )
+        adapted = MODULE.adapt_control(
+            CONTROL_SHA, MODULE.analyze(legacy), MODULE.analyze(candidate)
+        )
+        result = adapted["comparison"]["origins"]["prompt"]["kinds"]["no_tool"][
+            "session_shift"
+        ]
+        self.assertEqual(result["sessions"], {"before": 2, "after": 2})
 
 
 def arm_lines(sessions):
