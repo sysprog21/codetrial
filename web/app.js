@@ -1541,17 +1541,16 @@ function syncLobbyControls() {
   nodes.siblingSuggestionPick.disabled = nodes.sequelSuggestionPick.disabled;
   syncPresetControls();
   nodes.logout.disabled = starting || logoutPending || deletingReports;
-  if (nodes.peerPractice) {
-    const peerBlocked = logoutPending || logoutUnconfirmed;
-    if (peerBlocked) moveFocusOut(nodes.sessionHeading, nodes.peerPractice);
-    nodes.peerPractice.inert = peerBlocked;
-  }
-  if (nodes.recordingHistory) {
-    const recordingBlocked = deletingReports || logoutPending;
-    if (recordingBlocked)
-      moveFocusOut(nodes.sessionHeading, nodes.recordingHistory);
-    nodes.recordingHistory.inert = recordingBlocked;
-  }
+  setAccountLinkOff(
+    nodes.peerPractice,
+    "inert",
+    logoutPending || logoutUnconfirmed,
+  );
+  setAccountLinkOff(
+    nodes.recordingHistory,
+    "inert",
+    deletingReports || logoutPending,
+  );
   const deleteBlocked = reportDeletesBlocked();
   nodes.deleteReports.disabled = deleteBlocked;
   for (const remove of nodes.attemptHistory.querySelectorAll(
@@ -1721,16 +1720,15 @@ function settle() {
   if (focusedCard?.button.hidden) focusProblemPicker();
 }
 
-function setPeerPracticeAvailable(available) {
-  if (!nodes.peerPractice) return;
-  if (!available) moveFocusOut(nodes.sessionHeading, nodes.peerPractice);
-  nodes.peerPractice.hidden = !available;
+function setAccountLinkOff(node, property, off) {
+  if (!node) return;
+  if (off) moveFocusOut(nodes.sessionHeading, node);
+  node[property] = off;
 }
 
 function setRecordingHistoryAvailable(available) {
   if (!nodes.recordingHistory) return;
-  if (!available) moveFocusOut(nodes.sessionHeading, nodes.recordingHistory);
-  nodes.recordingHistory.hidden = !available;
+  setAccountLinkOff(nodes.recordingHistory, "hidden", !available);
   nodes.historyHeader.hidden = !available && nodes.deleteReports.hidden;
 }
 
@@ -1775,10 +1773,14 @@ async function loadAccount(
       Number.isFinite(session.maxDurationMin) &&
       session.maxDurationMin !== durationCeiling;
     if (operatorDuration) defaultDuration = session.defaultDurationMin;
-    setPeerPracticeAvailable(
-      session.peerEnabled &&
+    setAccountLinkOff(
+      nodes.peerPractice,
+      "hidden",
+      !(
+        session.peerEnabled &&
         session.signedIn &&
-        (session.identityVerified ?? session.user?.identityVerified),
+        (session.identityVerified ?? session.user?.identityVerified)
+      ),
     );
     applyDurationCeiling(session.maxDurationMin);
     // Not under a start already on its way: it took the length on screen, and
@@ -1853,7 +1855,7 @@ async function loadAccount(
     // stays enabled, and an interview started now may still be.
     if (generation === historyLoad) {
       setRecordingHistoryAvailable(false);
-      setPeerPracticeAvailable(false);
+      setAccountLinkOff(nodes.peerPractice, "hidden", true);
       candidateVideo = null;
       applyCostNote();
     }
