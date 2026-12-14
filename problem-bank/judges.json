@@ -14535,6 +14535,17 @@
           1
         ],
         "expected": -1
+      },
+      {
+        "label": "larger token used only once",
+        "input": [
+          [
+            3,
+            5
+          ],
+          11
+        ],
+        "expected": 3
       }
     ],
     "paramNames": [
