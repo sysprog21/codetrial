@@ -1492,6 +1492,8 @@ nodes.loginLink.addEventListener("click", async () => {
       if (!(await recordGitHubLogin())) return;
       loginResult = "recorded";
     }
+    // The refresh holds the controls until it can restore focus to Retry.
+    if (pendingLogin === login) pendingLogin = null;
     await refreshHistory();
   } finally {
     if (pendingLogin === login) {

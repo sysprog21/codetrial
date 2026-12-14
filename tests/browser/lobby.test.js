@@ -9894,6 +9894,40 @@ lobbyTest(
   },
 );
 
+lobbyTest(
+  "account retry restores focus after a sign-out recheck fails",
+  async (page) => {
+    await page.addInitScript(() =>
+      sessionStorage.setItem("codetrial:logoutUnconfirmed", "1"),
+    );
+    let sessionReads = 0;
+    await page.route("**/api/session", (route) => {
+      sessionReads += 1;
+      return route.fulfill(
+        sessionReads === 2 ? { json: session } : { status: 503 },
+      );
+    });
+    await lobby(page);
+    const retry = page.getByRole("button", { name: "Retry account check" });
+    const reports = await holdRoute(page, "**/api/reports", { status: 401 });
+    try {
+      await retry.click();
+      await reports.requested;
+      const logout = page.locator("#logout");
+      await logout.focus();
+      assert.equal(await isFocused(logout), true);
+    } finally {
+      reports.release();
+    }
+    await retry.waitFor();
+    await page.waitForFunction(
+      () => !document.querySelector("#login-link").disabled,
+    );
+    assert.equal(sessionReads, 3);
+    assert.equal(await isFocused(retry), true);
+  },
+);
+
 for (const outcome of ["signed out", "still signed in", "read failed"]) {
   const staysSignedIn = outcome === "still signed in";
   lobbyTest(
