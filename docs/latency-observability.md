@@ -167,10 +167,10 @@ of its replies, and a two-sided Mann-Whitney test on those medians
 (`evalstats.mann_whitney`, the p counted over relabellings of the observed
 values, so tied medians are exact; past a fixed table size, about 60 sessions a
 side when the two sides are equal, it samples 100000 relabellings with a fixed
-seed and the line says `sampled`; observed medians at the centre, p = 1, or at
-either extreme, p = `min_p`, are answered exactly at any size), reported as p
-and as the chance that a
-session after is faster than one before, ties counting half. On few sessions a p
+seed and the line says `sampled`; a rank sum at its expected value, p = 1,
+or as far from it as any relabelling allows, p = `min_p`, is answered
+exactly at any size), reported as p and as the chance that a session
+after is faster than one before, ties counting half. On few sessions a p
 above 0.05 is not evidence of no change: in the simulated model the session line
 was evaluated on (lognormal replies, 15 per session, ICC 0.1), a median 1.5
 times higher gave p <= 0.05 in about 0.32 of comparisons at four sessions a
