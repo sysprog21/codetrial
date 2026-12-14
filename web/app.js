@@ -1589,6 +1589,11 @@ function setStartGate(blocked) {
   start.textContent = blocked ? "Use GitHub to start" : "Start interview";
 }
 
+function setLogoutUnconfirmed(value) {
+  logoutUnconfirmed = value;
+  writeStored(LOGOUT_UNCONFIRMED_KEY, value ? "1" : "", tabStorage);
+}
+
 nodes.logout.addEventListener("click", async () => {
   if (nodes.logout.hidden || nodes.logout.disabled) return;
   // Neither a session read nor a report read started before sign-out is current.
@@ -1599,8 +1604,7 @@ nodes.logout.addEventListener("click", async () => {
   logoutPending = true;
   const previousLogoutUnconfirmed = logoutUnconfirmed;
   // A reload can happen while the server is still processing the POST.
-  logoutUnconfirmed = true;
-  writeStored(LOGOUT_UNCONFIRMED_KEY, "1", tabStorage);
+  setLogoutUnconfirmed(true);
   nodes.accountStatus.textContent = "Signing out...";
   syncLobbyControls();
   try {
@@ -1609,15 +1613,13 @@ nodes.logout.addEventListener("click", async () => {
       signal: AbortSignal.timeout(requestTimeoutMs),
     });
     if (response.ok) {
-      writeStored(LOGOUT_UNCONFIRMED_KEY, "", tabStorage);
+      setLogoutUnconfirmed(false);
       window.location.reload();
       return;
     }
     // Gateway failures can arrive while the upstream logout is still running.
     if (![502, 503, 504].includes(response.status)) {
-      logoutUnconfirmed = previousLogoutUnconfirmed;
-      if (!logoutUnconfirmed)
-        writeStored(LOGOUT_UNCONFIRMED_KEY, "", tabStorage);
+      setLogoutUnconfirmed(previousLogoutUnconfirmed);
     }
   } catch {
     // Recover below when the browser receives no response.
@@ -1733,7 +1735,7 @@ function setRecordingHistoryAvailable(available) {
 async function loadAccount(
   generation,
   afterLogout,
-  recheckReports401 = afterLogout,
+  recheckReports401 = afterLogout || logoutUnconfirmed,
 ) {
   accountHistory = null;
   let signedOutMessage = "Signed out";
@@ -1799,8 +1801,7 @@ async function loadAccount(
       session.signedIn && session.recordingAvailable === true,
     );
     if (!session.signedIn && logoutUnconfirmed) {
-      logoutUnconfirmed = false;
-      writeStored(LOGOUT_UNCONFIRMED_KEY, "", tabStorage);
+      setLogoutUnconfirmed(false);
     }
     if (session.signedIn) {
       loginResult = null;

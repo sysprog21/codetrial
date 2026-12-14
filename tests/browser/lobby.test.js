@@ -9865,6 +9865,35 @@ lobbyTest(
   },
 );
 
+lobbyTest(
+  "a persisted sign-out rechecks the session after unauthorized reports",
+  async (page) => {
+    const key = "codetrial:logoutUnconfirmed";
+    await page.addInitScript((key) => sessionStorage.setItem(key, "1"), key);
+    let sessionReads = 0;
+    await page.route("**/api/session", (route) => {
+      sessionReads += 1;
+      return route.fulfill({
+        json:
+          sessionReads === 1
+            ? session
+            : { signedIn: false, loginRequired: true },
+      });
+    });
+    await page.route("**/api/reports", (route) =>
+      route.fulfill({ status: 401 }),
+    );
+    await lobby(page);
+    await page.getByText("Enter your GitHub username to start.").waitFor();
+    assert.equal(sessionReads, 2);
+    assert.equal(await page.locator("#logout").isHidden(), true);
+    assert.equal(
+      await page.evaluate((key) => sessionStorage.getItem(key), key),
+      null,
+    );
+  },
+);
+
 for (const outcome of ["signed out", "still signed in", "read failed"]) {
   const staysSignedIn = outcome === "still signed in";
   lobbyTest(
