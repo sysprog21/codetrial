@@ -223,6 +223,7 @@ const nodes = {
     "#practice-focus-share-input",
   ),
   progressSummary: document.querySelector("#progress-summary"),
+  pastAttemptsLink: document.querySelector("#past-attempts-link"),
   attemptHistoryTitle: document.querySelector("#attempt-history-title"),
   attemptPageAnnouncement: document.querySelector("#attempt-page-announcement"),
   attemptPagination: document.querySelector("#attempt-pagination"),
@@ -1081,6 +1082,7 @@ let progressNormalized = [];
 let historyPageMapLookupFailed = false;
 let progressSuffix = "saved";
 let progressLogin = null;
+let initialHistoryHash = window.location.hash ?? "";
 /// From learning that the history belongs to another login until its rows land.
 /// The old list stays visible meanwhile; lock pagination, selection, and
 /// "Download selected" until the new account's list is drawn, which clears
@@ -2602,7 +2604,14 @@ function title(card) {
   return card.button.querySelector(".problem-title").textContent;
 }
 
+function setPastAttemptsAvailable(available) {
+  if (!available) moveFocusOut(nodes.practiceTitle, nodes.pastAttemptsLink);
+  nodes.pastAttemptsLink.hidden = !available;
+}
+
 function showProgressError(message) {
+  initialHistoryHash = "";
+  setPastAttemptsAvailable(false);
   if (paginationSourcePending) {
     unselectedAttempts.clear();
     // A failed replacement must not retain the previous account's page.
@@ -2655,6 +2664,7 @@ function showProgress(entries, suffix, pageMapLookupFailed = false) {
   // these rows, so a dropdown change has nothing to re-sanitize.
   progressNormalized = normalizeProgressEntries(entries);
   historyPageMapLookupFailed = pageMapLookupFailed;
+  setPastAttemptsAvailable(progressNormalized.length > 0);
   renderProblemAttempts(progressNormalized);
   // A different store or login replaces the list. Even when the new rows use
   // the same ids, selection and page position belong to the previous source.
@@ -2696,7 +2706,17 @@ function showProgress(entries, suffix, pageMapLookupFailed = false) {
     })),
     "All workspaces",
   );
+  // Only the first load owns the incoming fragment. Back, later refreshes,
+  // filters and report deletions retain their own scroll and focus behavior.
+  const destination =
+    initialHistoryHash === window.location.hash ? initialHistoryHash : "";
+  initialHistoryHash = "";
   renderProgress();
+  if (!nodes.history.hidden && destination === "#attempt-history-title") {
+    const focus = nodes.attemptHistoryTitle;
+    focus.focus({ preventScroll: true });
+    focus.scrollIntoView({ block: "center" });
+  }
 }
 
 function focusProblemPicker() {
