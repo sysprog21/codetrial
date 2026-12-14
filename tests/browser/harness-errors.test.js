@@ -22,7 +22,37 @@ const fixtures = {
   },
 };
 const message = "Returned graph must be a deep copy.";
-it("harness refusal literals agree across JavaScript, Python, Java and C++", () => {
+function cRefusalMessages(compiled) {
+  const harness = compiled.match(
+    /^function cHarness\([\s\S]*?(?=^function cppHarness\()/m,
+  );
+  assert.ok(harness, "C harness source not found");
+
+  // C writes errors to JSON, stores them for later, or returns them from a helper.
+  const literals =
+    /\b(?:json_string\(\s*(?:out|harnessOut)\s*,|error\s*=|return\s+)\s*"([^"\n]*)"/g;
+  const messages = new Set(
+    Array.from(harness[0].matchAll(literals), ([, text]) => text),
+  );
+
+  // cDeclaration writes the missing-node error directly into the result JSON.
+  const formattedErrors =
+    /\bfprintf\(harnessOut,\s*"[^\n]*?\\+"error\\+":\\+"([^"\\\n]*)\\+"/g;
+  for (const [, text] of compiled.matchAll(formattedErrors))
+    messages.add(text.replace("%d", "{value}"));
+
+  // These refusals enforce limits specific to the C harness.
+  for (const text of [
+    "Out of memory while checking next pointers.",
+    "Returned graph node IDs must be between 1 and 1023.",
+    "Returned list must not have more nodes than the input.",
+    "Returned tree must not have more than 100000 nodes.",
+  ])
+    messages.delete(text);
+  return messages;
+}
+
+it("harness refusal literals agree across all five languages", () => {
   const runners = readFileSync(webFile("runners.js"), "utf8");
   const compiled = readFileSync(webFile("compiler-explorer.js"), "utf8");
   const templates = [
@@ -52,6 +82,7 @@ it("harness refusal literals agree across JavaScript, Python, Java and C++", () 
     assert.ok(texts.size, `No refusal literals found for ${language}`);
     return [language, texts];
   });
+  messages.push(["C", cRefusalMessages(compiled)]);
   const [[reference, expected], ...others] = messages;
   for (const [language, actual] of others) {
     assert.deepEqual(
