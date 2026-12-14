@@ -29,9 +29,13 @@ pub struct DispatchState {
     /// so a page that gives up its start can end the wait it began and nobody
     /// else's.
     starts: HashMap<String, Start>,
-    /// Set once by `close_admission`: no new room is admitted after it, under
-    /// the same lock that decides every admission and `is_idle`.
+    /// Set by `close_admission` and `close_admission_for_restart`, and never
+    /// cleared: no new room is admitted after either, under the same lock that
+    /// decides every admission and `is_idle`.
     closed: bool,
+    /// Set with `closed` by `close_admission_for_restart`, so a refused start
+    /// says the server is coming back rather than that it is shutting down.
+    restarting: bool,
 }
 
 impl DispatchState {
@@ -148,11 +152,18 @@ impl RoomDispatcher for LocalDispatcher {
         true
     }
 
+    /// Also after a close for a restart: a quit that follows one is a shutdown,
+    /// and the last close decides what a refused start is told.
     fn close_admission(&self) {
-        self.state
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .closed = true;
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        state.closed = true;
+        state.restarting = false;
+    }
+
+    fn close_admission_for_restart(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        state.closed = true;
+        state.restarting = true;
     }
 
     fn candidate_video(&self) -> Option<bool> {
@@ -254,7 +265,7 @@ impl LocalDispatcher {
             }
             Reservation::Closed => {
                 eprintln!("codetrial dispatch_refused room={room_name} reason=closed");
-                return Err(DispatchRefusal::Stopping);
+                return Err(self.closed_refusal());
             }
             Reservation::New(slot) => slot,
         };
@@ -388,6 +399,18 @@ enum Reservation {
 }
 
 impl LocalDispatcher {
+    /// What a start refused after `close_admission` is told: that the server is
+    /// coming back on new keys when a restart closed it, and that it is
+    /// stopping otherwise.
+    fn closed_refusal(&self) -> DispatchRefusal {
+        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        if state.restarting {
+            DispatchRefusal::Restarting
+        } else {
+            DispatchRefusal::Stopping
+        }
+    }
+
     /// `Existing` records nothing about `candidate`: the start already running
     /// in that room belongs to whoever began it, and a second token for the
     /// same room must not be able to end it.
