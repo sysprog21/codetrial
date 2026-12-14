@@ -258,8 +258,8 @@ class MannWhitneyTests(unittest.TestCase):
     def test_large_samples_are_sampled_with_a_fixed_seed(self):
         # 200 a side would fill a table of tens of millions of big integers
         # once per value; past the bound the relabellings are sampled.
-        # Swapping 199 and 200 puts the split one step in from an extreme, which
-        # is answered without sampling.
+        # Swapping 199 and 200 puts the split one step in from an extreme, so
+        # the shortcut does not apply and the relabellings are sampled.
         x = [float(i) for i in range(199)] + [200.0]
         y = [199.0] + [float(i) for i in range(201, 400)]
         result = E.mann_whitney(x, y)
