@@ -15714,6 +15714,14 @@
           "split"
         ],
         "expected": 3
+      },
+      {
+        "label": "empty target",
+        "input": [
+          "aaa",
+          ""
+        ],
+        "expected": 3
       }
     ],
     "paramNames": [
