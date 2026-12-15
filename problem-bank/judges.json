@@ -14049,7 +14049,7 @@
         "expected": true
       },
       {
-        "label": "matching endpoints with unequal inner digits",
+        "label": "four digits, not a palindrome",
         "input": [
           1231
         ],

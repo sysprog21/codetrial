@@ -4,7 +4,7 @@ import { assertSolves, rejectingLabels } from "./compiler-explorer-fixture.js";
 
 test("palindrome-number rejects incomplete digit comparisons", () => {
   const problem = "palindrome-number";
-  const label = "matching endpoints with unequal inner digits";
+  const label = "four digits, not a palindrome";
 
   const endpointOnly = (x) => {
     if (x < 0) return false;
