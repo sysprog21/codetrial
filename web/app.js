@@ -1467,6 +1467,9 @@ window.addEventListener("pageshow", (event) => {
   // `starting` with it: the page came back, so whatever start was on its way
   // out did not happen, and a latch left set here disables the button for good.
   starting = false;
+  // Another lobby in this tab may have changed the marker while this page was cached.
+  if (!logoutPending && tabStorage)
+    logoutUnconfirmed = readStored(LOGOUT_UNCONFIRMED_KEY, tabStorage) === "1";
   refreshHistory();
   // Coming back to the lobby this way is the same moment as loading it.
   void updateNotice.refresh();
@@ -1495,6 +1498,7 @@ nodes.loginLink.addEventListener("click", async () => {
     // The refresh holds the controls until it can restore focus to Retry.
     if (pendingLogin === login) pendingLogin = null;
     await refreshHistory();
+    restoreLogoutFocus();
   } finally {
     if (pendingLogin === login) {
       pendingLogin = null;
@@ -1923,6 +1927,8 @@ async function recordGitHubLogin() {
     }
     return true;
   } catch {
+    // Sign-out owns the session recheck once it supersedes a pending login.
+    if (logoutPending) return false;
     // A timeout or dropped connection does not undo a server-side write.
     // Invalidate reads sent before this outcome, then offer a GET-only retry.
     loginResult = "unknown";

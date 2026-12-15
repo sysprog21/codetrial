@@ -9928,6 +9928,88 @@ lobbyTest(
   },
 );
 
+lobbyTest(
+  "a late login timeout leaves sign-out recovery in control",
+  async (page) => {
+    const signedIn = session;
+    session = { signedIn: false, loginRequired: true };
+    await stallTimedRequest(page, { url: "/api/login" });
+    await lobby(page);
+    await page.fill("#github-login", "candidate");
+    await page.click("#login-link");
+    await page.waitForFunction(() => window.stalledRequest !== undefined);
+    session = signedIn;
+    await restore(page);
+    await page.locator("#logout").waitFor();
+    await page.route("**/api/logout", (route) =>
+      route.fulfill({ status: 503 }),
+    );
+    const recovery = await holdRoute(page, "**/api/session", {
+      json: signedIn,
+    });
+    try {
+      await page.click("#logout");
+      await recovery.requested;
+      await expireStalledRequest(page);
+      assert.equal(
+        await page.locator("#account-status").textContent(),
+        "Signing out...",
+      );
+    } finally {
+      recovery.release();
+    }
+    await page.getByText(/Sign out again to continue/).waitFor();
+    assert.equal(await page.locator("#logout").isEnabled(), true);
+  },
+);
+
+lobbyTest(
+  "restoring a cached lobby reads the tab's current sign-out marker",
+  async (page) => {
+    Object.assign(session, { peerEnabled: true, identityVerified: true });
+    reports = [savedAttempt(EASY[0])];
+    await lobby(page);
+    await awaitReady(page);
+    await page.evaluate(() =>
+      sessionStorage.setItem("codetrial:logoutUnconfirmed", "1"),
+    );
+    await restore(page);
+    await page.getByText(/Sign out again to continue/).waitFor();
+    for (const selector of ["#start", "#delete-reports"])
+      assert.equal(await page.locator(selector).isDisabled(), true);
+    assert.equal(
+      await page.locator("#peer-practice").evaluate((link) => link.inert),
+      true,
+    );
+    await page.evaluate(() =>
+      sessionStorage.removeItem("codetrial:logoutUnconfirmed"),
+    );
+    await restore(page);
+    await awaitReady(page);
+    assert.equal(await page.locator("#delete-reports").isEnabled(), true);
+    assert.equal(
+      await page.locator("#peer-practice").evaluate((link) => link.inert),
+      false,
+    );
+  },
+);
+
+lobbyTest("a successful account retry focuses Sign out", async (page) => {
+  await page.addInitScript(() =>
+    sessionStorage.setItem("codetrial:logoutUnconfirmed", "1"),
+  );
+  failing.add("/api/session");
+  await lobby(page);
+  const retry = page.getByRole("button", { name: "Retry account check" });
+  await retry.focus();
+  failing.delete("/api/session");
+  await retry.press("Enter");
+  await page.getByText(/Sign out again to continue/).waitFor();
+  await page.waitForFunction(
+    () => document.activeElement === document.querySelector("#logout"),
+  );
+});
+
 for (const outcome of ["signed out", "still signed in", "read failed"]) {
   const staysSignedIn = outcome === "still signed in";
   lobbyTest(
