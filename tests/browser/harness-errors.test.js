@@ -23,23 +23,59 @@ const fixtures = {
 };
 const message = "Returned graph must be a deep copy.";
 function cRefusalMessages(compiled) {
-  const harness = compiled.match(
-    /^function cHarness\([\s\S]*?(?=^function cppHarness\()/m,
-  );
-  assert.ok(harness, "C harness source not found");
+  const [harness] =
+    compiled.match(/^function cHarness\([\s\S]*?(?=^function cppHarness\()/m) ??
+    [];
+  const [declarations] =
+    compiled.match(
+      /^function cDeclaration\([\s\S]*?(?=^function callParamNames\()/m,
+    ) ?? [];
+  assert.ok(harness && declarations, "C harness source not found");
 
-  // C writes errors to JSON, stores them for later, or returns them from a helper.
-  const literals =
-    /\b(?:json_string\(\s*(?:out|harnessOut)\s*,|error\s*=|return\s+)\s*"([^"\n]*)"/g;
-  const messages = new Set(
-    Array.from(harness[0].matchAll(literals), ([, text]) => text),
+  const unreadable = "C has a refusal the literal pattern cannot read";
+  const errorField = /\berror\\+"\s*:/g;
+  const directErrors =
+    /\berror\\+":",\s*(\w+)\);\s*json_string\(\s*\1\s*,\s*(?:"([^"\n]*)"|error|\$\{JSON\.stringify\(spec\.originalTreeNodeError\)\})\s*\)/g;
+  const direct = Array.from(harness.matchAll(directErrors));
+  assert.equal(
+    direct.length,
+    Array.from(harness.matchAll(errorField)).length,
+    unreadable,
   );
+  const messages = new Set(
+    direct.map(([, , text]) => text).filter((text) => text !== undefined),
+  );
+
+  // Some JSON error sites write a message stored in the error variable.
+  assert.doesNotMatch(
+    harness,
+    /\berror\s*=(?!=)(?!\s*(?:NULL\s*;|"[^"\n]*"\s*;|quad_tree_error\())/,
+    unreadable,
+  );
+  for (const [, text] of harness.matchAll(/\berror\s*=\s*"([^"\n]*)"\s*;/g))
+    messages.add(text);
+
+  const [quadTreeError] =
+    harness.match(/^static const char\* quad_tree_error\([^\r\n]*\}$/m) ?? [];
+  assert.ok(quadTreeError, "C quad-tree refusal helper not found");
+  assert.doesNotMatch(
+    quadTreeError,
+    /\breturn\b(?!\s+(?:NULL|error|"[^"\n]*")\s*;)/,
+    unreadable,
+  );
+  for (const [, text] of quadTreeError.matchAll(/\breturn\s+"([^"\n]*)"\s*;/g))
+    messages.add(text);
 
   // cDeclaration writes the missing-node error directly into the result JSON.
   const formattedErrors =
-    /\bfprintf\(harnessOut,\s*"[^\n]*?\\+"error\\+":\\+"([^"\\\n]*)\\+"/g;
-  for (const [, text] of compiled.matchAll(formattedErrors))
-    messages.add(text.replace("%d", "{value}"));
+    /\bfprintf\(\s*harnessOut\s*,\s*"\{\\+"actual\\+":null,\\+"error\\+":\\+"([^"\\\n]*)\\+"/g;
+  const formatted = Array.from(declarations.matchAll(formattedErrors));
+  assert.equal(
+    formatted.length,
+    Array.from(declarations.matchAll(errorField)).length,
+    unreadable,
+  );
+  for (const [, text] of formatted) messages.add(text.replace("%d", "{value}"));
 
   // These refusals enforce limits specific to the C harness.
   for (const text of [
@@ -48,41 +84,55 @@ function cRefusalMessages(compiled) {
     "Returned list must not have more nodes than the input.",
     "Returned tree must not have more than 100000 nodes.",
   ])
-    messages.delete(text);
+    assert.ok(messages.delete(text), `C no longer reports: ${text}`);
   return messages;
+}
+
+function literalRefusals(language, source, refusal) {
+  // The shared original-node message is passed through the spec, not a literal.
+  const literal =
+    /\(\s*f?"([^"\n]*)"(?:\s*\+\s*(?:value|std::to_string\(value\))\s*\+\s*"([^"\n]*)")?\s*\)/;
+  const matches = Array.from(
+    source.matchAll(new RegExp(refusal.source + literal.source, "g")),
+  );
+  const sites = Array.from(source.matchAll(refusal)).length;
+  assert.equal(
+    matches.length,
+    sites - 1,
+    `${language} has a refusal the literal pattern cannot read`,
+  );
+  return new Set(
+    matches.map(([, first, last]) =>
+      last === undefined ? first : first + "{value}" + last,
+    ),
+  );
 }
 
 it("harness refusal literals agree across all five languages", () => {
   const runners = readFileSync(webFile("runners.js"), "utf8");
   const compiled = readFileSync(webFile("compiler-explorer.js"), "utf8");
   const templates = [
-    ["JavaScript", runners, /\bthrow\s+new\s+TypeError/g],
-    ["Python", runners, /\braise\s+_HarnessCheck/g],
-    ["Java", compiled, /\bthrow\s+new\s+HarnessCheck/g],
-    ["C++", compiled, /\bthrow\s+runtime_error/g],
+    [
+      "JavaScript",
+      () =>
+        literalRefusals("JavaScript", runners, /\bthrow\s+new\s+TypeError/g),
+    ],
+    [
+      "Python",
+      () => literalRefusals("Python", runners, /\braise\s+_HarnessCheck/g),
+    ],
+    [
+      "Java",
+      () => literalRefusals("Java", compiled, /\bthrow\s+new\s+HarnessCheck/g),
+    ],
+    ["C++", () => literalRefusals("C++", compiled, /\bthrow\s+runtime_error/g)],
+    ["C", () => cRefusalMessages(compiled)],
   ];
-  const messages = templates.map(([language, source, refusal]) => {
-    // The shared original-node message is passed through the spec, not a literal.
-    const literal =
-      /\(\s*f?"([^"\n]*)"(?:\s*\+\s*(?:value|std::to_string\(value\))\s*\+\s*"([^"\n]*)")?\s*\)/;
-    const matches = Array.from(
-      source.matchAll(new RegExp(refusal.source + literal.source, "g")),
-    );
-    const sites = Array.from(source.matchAll(refusal)).length;
-    assert.equal(
-      matches.length,
-      sites - 1,
-      `${language} has a refusal the literal pattern cannot read`,
-    );
-    const texts = new Set(
-      Array.from(matches, ([, first, last]) =>
-        last === undefined ? first : first + "{value}" + last,
-      ),
-    );
+  const messages = templates.map(([language, extract]) => {
+    const texts = extract();
     assert.ok(texts.size, `No refusal literals found for ${language}`);
     return [language, texts];
   });
-  messages.push(["C", cRefusalMessages(compiled)]);
   const [[reference, expected], ...others] = messages;
   for (const [language, actual] of others) {
     assert.deepEqual(
