@@ -154,8 +154,9 @@ const pockets = (order) => (board) => {
   const seen = new Set();
   const escapes = (r, c, pocket) => {
     if (r < 0 || c < 0 || r >= rows || c >= cols) return true;
-    if (board[r][c] !== "O" || seen.has(r * cols + c)) return false;
-    seen.add(r * cols + c);
+    const key = cellKey(r, c, rows, cols);
+    if (board[r][c] !== "O" || seen.has(key)) return false;
+    seen.add(key);
     pocket.push([r, c]);
     return order.some(([dr, dc]) => escapes(r + dr, c + dc, pocket));
   };
@@ -176,7 +177,11 @@ const edgePocket = "sealed and edge pockets";
 const sealedPocket = "sealed pocket fills";
 const oneRow = "one row with air stays";
 const oneColumn = "one column with air stays";
-// [what the solution does, the solution, a case that rejects it]
+// [what the solution does, the solution, a case that rejects it, and `true`
+// if that case is an added one and the only case that rejects it]. A row
+// marked `true` holds a solution the judge would accept again if the case were
+// dropped. A later case that also rejects the solution takes the mark away,
+// so the column stays the account of what each added case is needed for.
 const wrong = [
   ["keeping only air on the edge", search(sides, onEdge, 0), edgePocket],
   ["keeping air one step from the edge", search(sides, onEdge, 1), corridor],
@@ -209,26 +214,13 @@ const wrong = [
   ["a forward then a backward sweep", sweeps(2), corridor],
   ["filling where rock lies in all four directions", rays, corridor],
   ["filling only where four neighbours are rock", boxed, sealedPocket],
-  [
-    "starting from every edge but the top row",
-    search(sides, edges(0)),
-    loneAir,
-  ],
-  [
-    "starting from every edge but the bottom row",
-    search(sides, edges(1)),
-    loneAir,
-  ],
-  [
-    "starting from every edge but the left column",
-    search(sides, edges(2)),
-    loneAir,
-  ],
-  [
-    "starting from every edge but the right column",
-    search(sides, edges(3)),
-    loneAir,
-  ],
+  ...["top row", "bottom row", "left column", "right column"].map(
+    (side, skipped) => [
+      `starting from every edge but the ${side}`,
+      search(sides, edges(skipped)),
+      loneAir,
+    ],
+  ),
   [
     "starting from every edge cell but the corners",
     search(
@@ -237,6 +229,7 @@ const wrong = [
         onEdge(r, c, rows, cols) && !corner(r, c, rows, cols),
     ),
     loneAir,
+    true,
   ],
   [
     "a search whose step right moves two cells",
@@ -253,26 +246,17 @@ const wrong = [
     ),
     loneAir,
   ],
-  [
-    "an edge walk that misses the top left corner",
-    search(sides, missing(0, 0)),
+  ...[
+    ["top left", 0, 0],
+    ["top right", 0, 1],
+    ["bottom left", 1, 0],
+    ["bottom right", 1, 1],
+  ].map(([at, row, col]) => [
+    `an edge walk that misses the ${at} corner`,
+    search(sides, missing(row, col)),
     loneAir,
-  ],
-  [
-    "an edge walk that misses the top right corner",
-    search(sides, missing(0, 1)),
-    loneAir,
-  ],
-  [
-    "an edge walk that misses the bottom left corner",
-    search(sides, missing(1, 0)),
-    loneAir,
-  ],
-  [
-    "an edge walk that misses the bottom right corner",
-    search(sides, missing(1, 1)),
-    loneAir,
-  ],
+    true,
+  ]),
   [
     "an edge walk whose top and bottom loop runs to the row count",
     search(
@@ -295,66 +279,63 @@ const wrong = [
     "a visited key of the row times the row count plus the column",
     search(sides, onEdge, Infinity, (r, c, rows) => r * rows + c),
     wide,
+    true,
   ],
   [
     "a pocket check that stops at the first way out, trying down first",
     pockets([down, up, right, left]),
     wide,
+    true,
   ],
   [
     "a pocket check that stops at the first way out, trying right first",
     pockets([right, down, up, left]),
     tall,
+    true,
   ],
-  ["keeping air two steps from the edge", search(sides, onEdge, 2), corridor],
+  [
+    "keeping air two steps from the edge",
+    search(sides, onEdge, 2),
+    corridor,
+    true,
+  ],
   [
     "filling all air on a board one row high or one column wide",
     flattens((rows, cols) => oneHigh(rows) || oneWide(rows, cols)),
     oneRow,
   ],
-  ["filling all air on a board one row high", flattens(oneHigh), oneRow],
-  ["filling all air on a board one column wide", flattens(oneWide), oneColumn],
+  ["filling all air on a board one row high", flattens(oneHigh), oneRow, true],
+  [
+    "filling all air on a board one column wide",
+    flattens(oneWide),
+    oneColumn,
+    true,
+  ],
   [
     "keeping only the first air cell on a board one row high",
     keepsFirst(oneHigh),
     oneRow,
+    true,
   ],
   [
     "keeping only the first air cell on a board one column wide",
     keepsFirst(oneWide),
     oneColumn,
+    true,
   ],
 ];
 
-// The solutions each new case alone rejects: what the judge would accept again
-// if that case were dropped. A later case that also rejects one of them moves
-// it out of this table, so the table stays the account of what each case is
-// needed for.
-const soleRejections = {
-  [corridor]: ["keeping air two steps from the edge"],
-  [loneAir]: [
-    "starting from every edge cell but the corners",
-    "an edge walk that misses the top left corner",
-    "an edge walk that misses the top right corner",
-    "an edge walk that misses the bottom left corner",
-    "an edge walk that misses the bottom right corner",
-  ],
-  [wide]: [
-    "a visited key of the row times the row count plus the column",
-    "a pocket check that stops at the first way out, trying down first",
-  ],
-  [tall]: [
-    "a pocket check that stops at the first way out, trying right first",
-  ],
-  [oneRow]: [
-    "filling all air on a board one row high",
-    "keeping only the first air cell on a board one row high",
-  ],
-  [oneColumn]: [
-    "filling all air on a board one column wide",
-    "keeping only the first air cell on a board one column wide",
-  ],
+// How many rows each added case alone rejects, so that deleting one of
+// several rows pinned to the same case fails too.
+const soleCount = {
+  [corridor]: 1,
+  [loneAir]: 5,
+  [wide]: 2,
+  [tall]: 1,
+  [oneRow]: 2,
+  [oneColumn]: 2,
 };
+const added = Object.keys(soleCount);
 
 test("surrounded-regions cases reject each wrong search by name", () => {
   assertSolves(
@@ -367,16 +348,32 @@ test("surrounded-regions cases reject each wrong search by name", () => {
   }
 });
 
+// The solver of the `wrong` row with this name, so a test of what a row does
+// reads the row itself.
+const solverNamed = (name) => wrong.find(([row]) => row === name)[1];
+
 test("each added case is the only one rejecting the solutions it covers", () => {
-  const rejecting = new Map(
-    wrong.map(([name, solve]) => [name, rejectingLabels(problem, solve)]),
+  assert.equal(
+    new Set(wrong.map(([name]) => name)).size,
+    wrong.length,
+    "each wrong solution named once",
   );
-  for (const [label, names] of Object.entries(soleRejections)) {
-    const sole = wrong
-      .map(([name]) => name)
-      .filter((name) => rejecting.get(name).join() === label);
-    assert.deepEqual(sole, names, `solutions only "${label}" rejects`);
+  const counted = Object.fromEntries(added.map((label) => [label, 0]));
+  for (const [name, solve, label, sole] of wrong) {
+    const labels = rejectingLabels(problem, solve);
+    const only = labels.length === 1 && added.includes(labels[0]) ? labels : [];
+    assert.deepEqual(
+      only,
+      sole ? [label] : [],
+      `the added case that alone rejects ${name}`,
+    );
+    if (sole) counted[label] += 1;
   }
+  assert.deepEqual(
+    counted,
+    soleCount,
+    "how many solutions each added case alone rejects",
+  );
 });
 
 test("both thin boards reject filling every board one cell thick", () => {
@@ -386,11 +383,29 @@ test("both thin boards reject filling every board one cell thick", () => {
   assert.deepEqual(rejectingLabels(problem, solve), [oneRow, oneColumn]);
 });
 
+test("the row-count key keeps interior air it aliases to an edge cell", () => {
+  // On three rows of five, r * rows + c gives 4 for both (0, 4) and (1, 1), so
+  // reaching the edge air at (0, 4) marks the sealed air at (1, 1) as seen.
+  const solve = solverNamed(
+    "a visited key of the row times the row count plus the column",
+  );
+  const board = () => [
+    ["X", "X", "X", "X", "O"],
+    ["X", "O", "X", "X", "X"],
+    ["X", "X", "X", "X", "X"],
+  ];
+  assert.deepEqual(solve(board()), board());
+});
+
 test("the keep-first rows keep only the first air cell", () => {
-  assert.deepEqual(keepsFirst(oneHigh)([["X", "O", "O", "X"]]), [
-    ["X", "O", "X", "X"],
-  ]);
-  assert.deepEqual(keepsFirst(oneWide)([["X"], ["O"], ["O"], ["X"]]), [
+  const row = solverNamed(
+    "keeping only the first air cell on a board one row high",
+  );
+  const column = solverNamed(
+    "keeping only the first air cell on a board one column wide",
+  );
+  assert.deepEqual(row([["X", "O", "O", "X"]]), [["X", "O", "X", "X"]]);
+  assert.deepEqual(column([["X"], ["O"], ["O"], ["X"]]), [
     ["X"],
     ["O"],
     ["X"],
