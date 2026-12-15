@@ -24,8 +24,7 @@ import {
 import {
   BOARD_HEIGHT,
   BOARD_WIDTH,
-  applyOp,
-  createBoard,
+  createReplayPages,
   drawBoard,
 } from "/whiteboard.js";
 import { storeReportPracticeFocus } from "/problem-picker.js";
@@ -422,20 +421,14 @@ function showMoment(moments, index) {
   // the operations include undo, redo and clear, so the board at a moment is
   // the whole journal up to it replayed, and nothing shorter answers what was
   // on the board when the interviewer asked their question.
-  const board = createBoard();
+  const board = createReplayPages();
   for (const moment of moments.slice(0, index + 1)) {
     if (moment.kind === "editor") {
       code = moment.payload?.code || "";
       language = moment.payload?.language || "";
     }
     if (moment.kind === "tests") tests = moment.payload;
-    if (moment.kind === "board") {
-      for (const op of Array.isArray(moment.payload?.ops)
-        ? moment.payload.ops
-        : []) {
-        applyOp(board, op);
-      }
-    }
+    if (moment.kind === "board") board.apply(moment.payload);
   }
   latest = { code, language };
   nodes.codeLabel.textContent = language ? `Code · ${language}` : "Code";
@@ -450,7 +443,7 @@ function showMoment(moments, index) {
         : "Whiteboard";
     drawBoard(
       nodes.board.getContext("2d"),
-      board.strokes(),
+      board.shown().strokes(),
       BOARD_WIDTH,
       BOARD_HEIGHT,
     );

@@ -70,7 +70,7 @@ const CLUE: &str = "Interviewer: Think on it.\nCandidate: Two pointers move inwa
 
 /// What releases the next rung and what does not, as `act` performs them.
 const RELEASING: &str = "an edit; an executed run; a turn after the clue; a changed board; \
-    an optimization said after the algorithm";
+    a blank page beside a changed board; an optimization said after the algorithm";
 const NOT_RELEASING: &str = "nothing; a setup error; no cases run; a tab switch; \
     switching back to a tested tab; an inferred step; a cleared board; the late request";
 
@@ -144,6 +144,13 @@ fn act(state: &mut RuntimeState, scenario: &str) {
         }
         "an inferred step" => drop(record_framework_evidence(state, &inferred).unwrap()),
         "a changed board" => drawn(state, 4),
+
+        // The work answered the clue on its page, and the candidate then moved
+        // to a new one: the ink is still on the board.
+        "a blank page beside a changed board" => {
+            drawn(state, 0);
+            state.board_other_strokes = 4;
+        }
         "a cleared board" => drawn(state, 0),
         _ => unreachable!("{scenario}"),
     }

@@ -39,6 +39,20 @@
       }
     },
     {
+      "name": "a blank page beside drawn pages",
+      "options": {
+        "topic": "board_image",
+        "name": "board-19.jpg",
+        "mimeType": "image/jpeg",
+        "totalSize": 4096,
+        "attributes": {
+          "strokes": "0",
+          "other_strokes": "37",
+          "page": "1"
+        }
+      }
+    },
+    {
       "name": "an example checkpoint ahead of a held repeat",
       "options": {
         "topic": "board_image",

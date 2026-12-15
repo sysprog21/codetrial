@@ -18,7 +18,7 @@ use crate::livekit::timing::CHECKPOINT_VOICE_QUIET;
 
 use crate::agent::{
     PhaseJudgeDue, RuntimeState, TEST_REACTION_COOLDOWN_S, TimingInput, ViewFor,
-    behavioral_silence_nudge, board_silence_nudge, candidate_lines, changed_excerpt,
+    behavioral_silence_nudge, board_ink, board_silence_nudge, candidate_lines, changed_excerpt,
     proactive_review, silence_nudge, timing_decision, unreviewed_from, with_timer,
 };
 
@@ -1908,7 +1908,7 @@ impl RuntimeActivity {
             // they can carry rather than only in wording; see
             // `board_silence_nudge`.
             let nudge = if state.interview_mode.is_whiteboard() {
-                board_silence_nudge(&evidence, state.board_strokes, state.candidate_led_enabled)
+                board_silence_nudge(&evidence, board_ink(state), state.candidate_led_enabled)
             } else {
                 silence_nudge(state, &evidence, excerpt.as_deref())
             };

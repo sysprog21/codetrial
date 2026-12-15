@@ -55,10 +55,16 @@ fn editor_and_test_report(state: &RuntimeState) -> String {
     if state.interview_mode.is_whiteboard() {
         let board = if state.board_snapshots == 0 {
             "(the candidate has not drawn anything yet)".to_string()
-        } else {
+        } else if state.board_other_strokes == 0 {
             format!(
                 "(the board holds {} strokes, as in the latest image of it you have been sent)",
                 state.board_strokes
+            )
+        } else {
+            format!(
+                "(the page on screen holds {} strokes, as in the latest image of it you have been sent; {})",
+                state.board_strokes,
+                crate::agent::board::other_pages_clause(state.board_other_strokes)
             )
         };
         return untrusted_block("BOARD", "", &board);

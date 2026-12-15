@@ -6,6 +6,32 @@
 
 use super::*;
 
+/// Golden samples of a blank whiteboard page on screen while the candidate's
+/// other pages hold the work, which no single-page board can show.
+pub(super) fn other_page_samples(evidence: &str) -> [(&'static str, String); 4] {
+    let cold = RuntimeState {
+        interview_mode: InterviewMode::Whiteboard,
+        board_snapshots: 5,
+        board_other_strokes: 37,
+        ..RuntimeState::default()
+    };
+    [
+        (
+            "boardSilenceBlankPage",
+            board_silence_nudge(evidence, (0, 37), false),
+        ),
+        (
+            "boardSilenceOtherPages",
+            board_silence_nudge(evidence, (17, 37), false),
+        ),
+        ("boardColdRestartOtherPages", cold_restart(&cold)),
+        (
+            "readBoardOtherPages",
+            read_board_text((0, 37), 5, Some(9), 31),
+        ),
+    ]
+}
+
 /// The whiteboard prompt must not send the interviewer looking for a surface
 /// the session does not have; coding examples accompany the editor.
 ///
@@ -214,7 +240,7 @@ fn a_board_reports_its_own_age_and_an_empty_one_says_so() {
 #[test]
 fn read_board_states_the_stroke_count_the_whiteboard_judge_matches() {
     for strokes in [4, 20, 68] {
-        let text = read_board_text(strokes, 3, Some(12), 30);
+        let text = read_board_text((strokes, 0), 3, Some(12), 30);
         assert!(
             text.contains(&format!(
                 "image: {strokes} strokes, as the candidate last left it"
@@ -223,8 +249,17 @@ fn read_board_states_the_stroke_count_the_whiteboard_judge_matches() {
         );
     }
     // An undrawn board says there is nothing to count, and so cannot match one.
-    let empty = read_board_text(0, 0, None, 30);
+    let empty = read_board_text((0, 0), 0, None, 30);
     assert!(!empty.contains("strokes"), "{empty}");
+
+    // A blank page on screen keeps the phrase the judge matches, and says the
+    // other pages hold work the image does not show.
+    let blank = read_board_text((0, 37), 5, Some(12), 30);
+    assert!(
+        blank.contains("image: 0 strokes, as the candidate last left it")
+            && blank.contains("other whiteboard pages hold 37 more strokes"),
+        "{blank}"
+    );
 }
 
 /// The reviewer of a whiteboard interview is pointed at the board and at

@@ -1191,7 +1191,11 @@ whiteboard session 8 to 10 boards were held, 480 to 600 tokens on every later
 generation until the sliding window trims them. Across a session that was 2.9
 to 4.2% of the prompt tokens. The page publishes a board a second after the
 last stroke, or at the end of a stroke once one has waited four seconds, and
-the server forwards at most one a second.
+the server forwards at most one a second. A whiteboard page left before its
+newest board went out still has that board forwarded, ahead of the page on
+screen, so a page switch adds at most one board; a `read_board` answered while
+such a board waits sends the page on screen once more after it, so the page on
+screen is still the last board in the context.
 
 `countTokens` prices the same JPEG as an inline image at 1,093 tokens, so it
 does not predict what a board costs on the Live socket. It does price the report

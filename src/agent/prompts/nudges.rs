@@ -188,11 +188,26 @@ wait for them to state it; outside those two steps, ask as above."
 /// quoted, and the image the interviewer already has is the one it would have
 /// sent. What is left to say is how much is on it, which is what decides
 /// whether the question should be about the drawing or about the problem.
-pub fn board_silence_nudge(evidence: &str, strokes: u32, candidate_led_enabled: bool) -> String {
-    let board = if strokes == 0 {
-        "The board is still empty.".to_string()
-    } else {
-        format!("The board holds {strokes} strokes, and you have the latest image of it.")
+/// A blank page with work on the candidate's other pages is not an empty
+/// board: asking them to explain from scratch what a page they moved off
+/// already holds would be wrong.
+pub fn board_silence_nudge(
+    evidence: &str,
+    (strokes, other_strokes): (u32, u32),
+    candidate_led_enabled: bool,
+) -> String {
+    let board = match (strokes, other_strokes) {
+        (0, 0) => "The board is still empty.".to_string(),
+        (0, other) => format!(
+            "The page on screen is blank, but the candidate's other whiteboard pages hold {other} strokes, so the board is not empty and the empty-board question below does not apply; the latest image you have shows only the blank page. Ask what the new page is for, or ask them to narrate their earlier pages."
+        ),
+        (strokes, 0) => {
+            format!("The board holds {strokes} strokes, and you have the latest image of it.")
+        }
+        (strokes, other) => format!(
+            "The page on screen holds {strokes} strokes, and you have the latest image of it; {}.",
+            crate::agent::board::other_pages_clause(other)
+        ),
     };
     format!(
         "[SYSTEM EVENT] Silent and not drawing for over {SILENCE_THRESHOLD_S:.0} seconds.{}{board}\nFlow 2: ONE short question about their current decision. If the board is empty, ask for whichever of their understanding, example, or planned algorithm they have not explained; if there is a drawing, ask them to narrate or trace it, and refer to a part of it only after looking at the image. Do not restart them, restate the problem, supply an example, suggest an approach or reveal a bug.{BEHAVIORAL_BAN}{}",
