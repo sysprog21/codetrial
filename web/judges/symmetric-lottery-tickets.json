@@ -37,6 +37,13 @@
         1221
       ],
       "expected": true
+    },
+    {
+      "label": "matching endpoints with unequal inner digits",
+      "input": [
+        1231
+      ],
+      "expected": false
     }
   ],
   "paramNames": [
