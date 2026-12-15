@@ -1960,9 +1960,7 @@ def session_shift(rows):
     for name, side in rows.items():
         sessions = {}
         for r in side:
-            sessions.setdefault((r["pid"], r["room"], r["session"]), []).append(
-                r["beyond_window_ms"]
-            )
+            sessions.setdefault(scope_of(r), []).append(r["beyond_window_ms"])
         pairs = sorted((median(v), len(v)) for v in sessions.values())
         medians[name] = [value for value, _ in pairs]
         replies[name] = [count for _, count in pairs]

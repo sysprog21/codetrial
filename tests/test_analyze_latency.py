@@ -696,13 +696,6 @@ class ComparisonTests(unittest.TestCase):
         self.assertGreater(result["p"], 0.05)
         self.assertEqual(result["min_p"], 2 / 70)
 
-    def test_a_session_is_a_room_and_a_session_number(self):
-        result, _ = self.session_result(
-            self.sessions(1_000, replies=3) + self.sessions(1_200, replies=3, room="q"),
-            self.sessions(1_000, 1_100, replies=3),
-        )
-        self.assertEqual(result["sessions"], {"before": 2, "after": 2})
-
     def test_a_sampled_p_is_marked_on_its_line(self):
         # Neither the centre nor an extreme, so a forced sample really samples.
         before = self.sessions(1_000, 1_200, replies=3)
@@ -768,18 +761,23 @@ class ComparisonTests(unittest.TestCase):
             ]["kinds"]["tool"]["session_shift"]
         )
 
-    def test_a_session_number_counts_within_one_process(self):
-        # A server restart reuses room r and session 1: two sessions, not one.
-        restarted = [
-            captured(pid=pid, turn=turn, tool_batches=1, server_total_ms=3_000 + ms)
-            for pid, ms in ((7, 1_000), (8, 1_400))
+    def test_a_session_is_a_process_a_room_and_a_session_number(self):
+        # Session 1 three times: room r under pids 7 and 8 (a restart reuses
+        # both), and room q. Three sessions, not one.
+        before = [
+            captured(
+                pid=pid,
+                room=room,
+                turn=turn,
+                tool_batches=1,
+                server_total_ms=3_000 + ms,
+            )
+            for pid, room, ms in ((7, "r", 1_000), (8, "r", 1_400), (7, "q", 1_200))
             for turn in (1, 2, 3)
         ]
-        result, _ = self.session_result(
-            restarted, self.sessions(1_000, 1_100, replies=3)
-        )
-        self.assertEqual(result["sessions"], {"before": 2, "after": 2})
-        self.assertEqual(result["medians_ms"]["before"], [1_000, 1_400])
+        result, _ = self.session_result(before, self.sessions(1_000, 1_100, replies=3))
+        self.assertEqual(result["sessions"], {"before": 3, "after": 2})
+        self.assertEqual(result["medians_ms"]["before"], [1_000, 1_200, 1_400])
 
     def test_a_p_just_above_the_level_is_not_printed_as_the_level(self):
         # Nine before against twelve after, ties included: p = 387/7735.
@@ -2387,16 +2385,18 @@ class ControlAdapterTests(unittest.TestCase):
             MODULE.adapt_control(CONTROL_SHA, report, report)
 
     def test_the_adapted_comparison_keeps_each_side_s_sessions(self):
-        # control_view must carry room and session, or the session-level
-        # test has nothing to group the legacy replies by.
+        # control_view must carry pid, room and session, or the session-level
+        # test cannot tell the legacy sessions apart: without pid the two
+        # session 1s merge, without session pid 7 holds one.
         legacy = [
             captured(
                 origin="prompt",
+                pid=pid,
                 session=session,
                 turn=turn,
-                server_total_ms=1_500 + 100 * session,
+                server_total_ms=1_500 + ms,
             )
-            for session in (1, 2, 3)
+            for pid, session, ms in ((7, 1, 100), (7, 2, 200), (8, 1, 300))
             for turn in (1, 2)
         ]
         candidate = []
@@ -2414,28 +2414,6 @@ class ControlAdapterTests(unittest.TestCase):
         ]
         self.assertEqual(result["sessions"], {"before": 3, "after": 3})
         self.assertEqual(len(set(result["medians_ms"]["before"])), 3)
-
-    def test_the_adapted_comparison_keeps_each_side_s_processes(self):
-        # control_view must carry pid too: a restart reuses room r, session 1.
-        legacy = [
-            captured(origin="prompt", pid=pid, turn=turn, server_total_ms=1_500 + ms)
-            for pid, ms in ((7, 100), (8, 300))
-            for turn in (1, 2)
-        ]
-        candidate = []
-        for session in (1, 2):
-            candidate += (
-                reply(1, 10_000, 20_000, session=session)
-                + reply(2, 30_000, 40_000, session=session)
-                + hour_clock(session=session)
-            )
-        adapted = MODULE.adapt_control(
-            CONTROL_SHA, MODULE.analyze(legacy), MODULE.analyze(candidate)
-        )
-        result = adapted["comparison"]["origins"]["prompt"]["kinds"]["no_tool"][
-            "session_shift"
-        ]
-        self.assertEqual(result["sessions"], {"before": 2, "after": 2})
 
 
 def arm_lines(sessions):
