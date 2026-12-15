@@ -1337,7 +1337,12 @@ start.addEventListener("click", async () => {
   syncLobbyControls();
   if (signInFirst) {
     start.textContent = "Recording GitHub...";
-    if (!(await recordGitHubLogin())) {
+    const attempt = Symbol();
+    pendingLogin = attempt;
+    const recorded = await recordGitHubLogin(attempt);
+    if (pendingLogin !== attempt) return;
+    pendingLogin = null;
+    if (!recorded) {
       starting = false;
       // The same round trip can leave nothing selected, so readiness must be
       // recomputed instead of unconditionally enabling Start.
@@ -1466,6 +1471,7 @@ window.addEventListener("pageshow", (event) => {
   // stays down and a difficulty change waits, exactly as on a first load.
   // `starting` with it: the page came back, so whatever start was on its way
   // out did not happen, and a latch left set here disables the button for good.
+  if (starting) pendingLogin = null;
   starting = false;
   // Another lobby in this tab may have changed the marker while this page was cached.
   if (!logoutPending && tabStorage)
@@ -1492,7 +1498,7 @@ nodes.loginLink.addEventListener("click", async () => {
   try {
     // Retrying an account check must not create another recorded session.
     if (!loginResult) {
-      if (!(await recordGitHubLogin())) return;
+      if (!(await recordGitHubLogin(login)) || pendingLogin !== login) return;
       loginResult = "recorded";
     }
     // The refresh holds the controls until it can restore focus to Retry.
@@ -1644,6 +1650,10 @@ function restoreLogoutFocus() {
     document.activeElement === document.body ||
     (nodes.logout.hidden && document.activeElement === nodes.logout)
   ) {
+    if (loginResult && !nodes.loginLink.hidden) {
+      nodes.loginLink.focus();
+      return;
+    }
     const retry = !nodes.logout.hidden
       ? nodes.logout
       : !nodes.githubLogin.hidden
@@ -1903,7 +1913,7 @@ function showAccountCheckError() {
   );
 }
 
-async function recordGitHubLogin() {
+async function recordGitHubLogin(attempt) {
   const login = nodes.githubLogin.value.trim().replace(/^@+/, "");
   if (!/^[a-z\d](?:[a-z\d-]{0,37}[a-z\d])?$/i.test(login)) {
     nodes.accountStatus.textContent = "Enter a valid GitHub username.";
@@ -1921,14 +1931,15 @@ async function recordGitHubLogin() {
       // The server already said what is wrong (bad handle, rate limited, not
       // configured); replacing that with a generic line throws it away.
       const body = await response.json().catch(() => null);
+      if (pendingLogin !== attempt) return false;
       nodes.accountStatus.textContent =
         body?.error || "Could not record GitHub username.";
       return false;
     }
     return true;
   } catch {
-    // Sign-out owns the session recheck once it supersedes a pending login.
-    if (logoutPending) return false;
+    // A superseded login must leave the newer account refresh in control.
+    if (pendingLogin !== attempt) return false;
     // A timeout or dropped connection does not undo a server-side write.
     // Invalidate reads sent before this outcome, then offer a GET-only retry.
     loginResult = "unknown";

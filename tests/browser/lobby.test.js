@@ -9536,7 +9536,7 @@ async function stallTimedRequest(
         }
         return new Promise((resolve, reject) => {
           window.stalledRequest.respond = (data) =>
-            resolve(Response.json(data));
+            resolve(Response.json(data, { status }));
           onAbort(reject);
         });
       };
@@ -9929,39 +9929,100 @@ lobbyTest(
 );
 
 lobbyTest(
-  "a late login timeout leaves sign-out recovery in control",
+  "a failed recorded account retry keeps keyboard focus on Retry",
   async (page) => {
-    const signedIn = session;
     session = { signedIn: false, loginRequired: true };
-    await stallTimedRequest(page, { url: "/api/login" });
     await lobby(page);
-    await page.fill("#github-login", "candidate");
+    await page.locator("#github-login").fill("candidate");
+    failing.add("/api/session");
     await page.click("#login-link");
-    await page.waitForFunction(() => window.stalledRequest !== undefined);
-    session = signedIn;
-    await restore(page);
-    await page.locator("#logout").waitFor();
-    await page.route("**/api/logout", (route) =>
-      route.fulfill({ status: 503 }),
-    );
-    const recovery = await holdRoute(page, "**/api/session", {
-      json: signedIn,
-    });
+    const retry = page.getByRole("button", { name: "Retry account check" });
+    await retry.waitFor();
+    const read = await holdRoute(page, "**/api/session", { status: 503 });
     try {
-      await page.click("#logout");
-      await recovery.requested;
-      await expireStalledRequest(page);
-      assert.equal(
-        await page.locator("#account-status").textContent(),
-        "Signing out...",
-      );
+      await retry.press("Enter");
+      await read.requested;
     } finally {
-      recovery.release();
+      read.release();
     }
-    await page.getByText(/Sign out again to continue/).waitFor();
-    assert.equal(await page.locator("#logout").isEnabled(), true);
+    await page.waitForFunction(
+      () => !document.querySelector("#login-link").disabled,
+    );
+    assert.equal(await page.locator("#logout").isVisible(), true);
+    assert.equal(await isFocused(retry), true);
   },
 );
+
+for (const outcome of [
+  "timeout during session read",
+  "success",
+  "timeout during reports",
+  "HTTP refusal",
+]) {
+  lobbyTest(
+    `superseded login leaves sign-out recovery in control (${outcome})`,
+    async (page) => {
+      const signedIn = session;
+      session = { signedIn: false, loginRequired: true };
+      await stallTimedRequest(page, {
+        url: "/api/login",
+        status: outcome === "HTTP refusal" ? 403 : 200,
+      });
+      await lobby(page);
+      await page.fill("#github-login", "candidate");
+      await page.click("#login-link");
+      await page.waitForFunction(() => window.stalledRequest !== undefined);
+      session = signedIn;
+      await restore(page);
+      await page.locator("#logout").waitFor();
+      await page.route("**/api/logout", (route) =>
+        route.fulfill({ status: 503 }),
+      );
+      const duringReports =
+        outcome === "timeout during reports" || outcome === "HTTP refusal";
+      const recovery = await holdRoute(
+        page,
+        duringReports ? "**/api/reports" : "**/api/session",
+        duringReports
+          ? { json: { reports: [] } }
+          : outcome === "success"
+            ? { status: 503 }
+            : { json: signedIn },
+      );
+      try {
+        await page.click("#logout");
+        await recovery.requested;
+        if (outcome.startsWith("timeout")) await expireStalledRequest(page);
+        else
+          await page.evaluate(() =>
+            window.stalledRequest.respond({ error: "old login refused" }),
+          );
+        if (duringReports) {
+          assert.match(
+            await page.locator("#account-status").textContent(),
+            /Sign out again to continue/,
+          );
+        } else {
+          assert.equal(
+            await page.locator("#account-status").textContent(),
+            "Signing out...",
+          );
+        }
+      } finally {
+        recovery.release();
+      }
+      if (outcome === "success") {
+        await page
+          .getByRole("button", { name: "Retry account check" })
+          .waitFor();
+        assert.equal(await page.locator("#logout").isHidden(), true);
+      } else {
+        await page.getByText(/Sign out again to continue/).waitFor();
+        assert.equal(await page.locator("#logout").isEnabled(), true);
+      }
+    },
+  );
+}
 
 lobbyTest(
   "restoring a cached lobby reads the tab's current sign-out marker",
