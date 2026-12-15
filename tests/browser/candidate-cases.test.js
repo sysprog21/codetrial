@@ -475,9 +475,9 @@ async function runCandidate(language, code) {
     return await page.evaluate(
       async ({ language, code }) => {
         const { runBrowserTests } = await import("/runners.js");
-        return runBrowserTests("chargeback-pair-match", code, language, null, [
-          { input: [[2, 7, 11, 15], 9] },
-        ]);
+        return runBrowserTests("chargeback-pair-match", code, language, {
+          candidateCases: [{ input: [[2, 7, 11, 15], 9] }],
+        });
       },
       { language, code },
     );
@@ -2174,6 +2174,8 @@ test("saving edits preserves Practice storage and Strict non-persistence", async
       testHistory: history,
     };
     const writes = [];
+    const recovered = [];
+    const problem = { page: "conveyor-grid-routing" };
     const storage = {
       setItem(key, value) {
         writes.push({ key, value });
@@ -2195,6 +2197,7 @@ test("saving edits preserves Practice storage and Strict non-persistence", async
       [
         "candidateCaseFromForm",
         "invalidateCandidateCaseResults",
+        "loadCurrentJudge",
         "saveCandidateCaseEdit",
         "clearCandidateCaseUndo",
       ],
@@ -2206,8 +2209,10 @@ test("saving edits preserves Practice storage and Strict non-persistence", async
         strict,
         tabStorage: storage,
         candidateCaseStorageKey: "synthetic-cases",
-        problem: { page: "conveyor-grid-routing" },
+        problem,
         loadJudge: async () => spec,
+        judgeRecovered: (judge, forProblem) =>
+          recovered.push([judge, forProblem]),
         parseCandidateCase,
         codingClosed: () => false,
         writeStored,
@@ -2217,6 +2222,7 @@ test("saving edits preserves Practice storage and Strict non-persistence", async
       },
     );
     await saveCandidateCaseEdit();
+    assert.deepEqual(recovered, [[spec, problem]]);
     assert.deepEqual(state.candidateCases, [{ input: [[[7]]], expected: 8 }]);
     assert.equal(state.latestSummary, null);
     assert.equal(state.removedCandidateCase, null);

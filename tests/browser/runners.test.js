@@ -51,14 +51,9 @@ test("browser execution stamps the original-node contract before posting to a wo
   const ancestor = JSON.parse(read("web/judges/shared-approver-lookup.json"));
   const allocated = { ...ancestor, argTypes: ["binaryTree"] };
   for (const spec of [ancestor, allocated]) {
-    await runBrowserTests(
-      "contract",
-      "candidate",
-      "javascript",
-      null,
-      [],
-      spec,
-    );
+    await runBrowserTests("contract", "candidate", "javascript", {
+      taskJudge: spec,
+    });
   }
   assert.equal(posted[0].originalTreeNodeError, ORIGINAL_TREE_NODE_ERROR);
   assert.equal(posted[1].originalTreeNodeError, null);
@@ -631,16 +626,18 @@ test("runBrowserTests keeps inputs on every non-passing case", async () => {
     );
   });
   try {
-    const summary = await runBrowserTests("failed-inputs", "", "cpp", null, [
-      {
-        label: "candidate mismatch",
-        input: [[5, 5], 10],
-        expected: [0, 1],
-      },
-      { label: "candidate exception", input: [[1], 1] },
-      { label: "candidate output one", input: [[9, 8], 17] },
-      { label: "candidate output two", input: [[4], 4] },
-    ]);
+    const summary = await runBrowserTests("failed-inputs", "", "cpp", {
+      candidateCases: [
+        {
+          label: "candidate mismatch",
+          input: [[5, 5], 10],
+          expected: [0, 1],
+        },
+        { label: "candidate exception", input: [[1], 1] },
+        { label: "candidate output one", input: [[9, 8], 17] },
+        { label: "candidate output two", input: [[4], 4] },
+      ],
+    });
     assert.equal(summary.passed, 1);
     assert.equal(summary.total, 5);
     assert.equal(
@@ -1297,9 +1294,7 @@ test("task-mode JavaScript candidate errors are distinct from worker infrastruct
           `worker-${scenario}`,
           "candidate code",
           "javascript",
-          null,
-          [],
-          spec,
+          { taskJudge: spec },
         );
         assert.equal(
           Boolean(summary.runnerUnavailable),

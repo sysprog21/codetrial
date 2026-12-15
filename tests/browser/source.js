@@ -9,6 +9,7 @@
 // declares fifteen `async function`s, so that was one edit away from happening.
 
 import assert from "node:assert/strict";
+import { REQUEST_TIMEOUT_MS } from "../../web/request-json.js";
 import { createServer } from "node:http";
 import {
   existsSync,
@@ -462,6 +463,23 @@ export async function withFetch(handler, body) {
   } finally {
     restore();
   }
+}
+
+export function deadline(t, expected = REQUEST_TIMEOUT_MS) {
+  let controller;
+  const timeout = t.mock.method(AbortSignal, "timeout", (ms) => {
+    assert.equal(ms, expected);
+    controller = new AbortController();
+    return controller.signal;
+  });
+  return {
+    timeout,
+    expire(signal) {
+      assert.equal(signal, controller.signal);
+      controller.abort(new DOMException("Deadline reached", "TimeoutError"));
+      signal.throwIfAborted();
+    },
+  };
 }
 
 /// What a stubbed fetch answers: a response that is `ok` or not and whose

@@ -42,11 +42,9 @@ after(async () => {
 /// Joins through the preflight and answers the token request's body. The
 /// token is refused unless `granted`, which answers it with an empty grant:
 /// enough for the page to count the interview as started, not to join a room.
-/// `within` bounds only the wait from the Start press to the token request;
-/// the preflight before it keeps the page's own timeout.
 async function joinAndCaptureToken(
   page,
-  { granted = false, within, pauseJudge = false } = {},
+  { granted = false, pauseJudge = false } = {},
 ) {
   await page.route("**/api/token", (route) =>
     route.fulfill(
@@ -67,9 +65,8 @@ async function joinAndCaptureToken(
     () => !document.querySelector("#audio-check-join").disabled,
   );
   if (pauseJudge) await pauseClock(page);
-  const sent = page.waitForRequest(
-    (request) => request.url().endsWith("/api/token"),
-    { timeout: within },
+  const sent = page.waitForRequest((request) =>
+    request.url().endsWith("/api/token"),
   );
   // The judge may be held; the token, rather than page load, marks completion.
   const [request] = await Promise.all([
@@ -88,27 +85,47 @@ const interviewReady = (page) =>
     () => document.querySelector("#candidate-case-input").placeholder !== "",
   );
 
-test("the token names a requested C whose judge loads after Start", async (t) => {
+function waitForC(page) {
+  return page.waitForFunction(() =>
+    ["#language-select", "#preflight-language"].every(
+      (menu) =>
+        document.querySelector(`${menu} option[value="c"]`)?.disabled === false,
+    ),
+  );
+}
+
+for (const lookup of ["initial load", "retry on focus", "retry on Start"]) {
+  test(`the token names C after a delayed ${lookup}`, (t) =>
+    checkDelayedJudge(t, lookup));
+}
+
+async function checkDelayedJudge(t, lookup) {
   if (!browser) return t.skip("playwright chromium unavailable");
   const page = await browser.newPage();
   await page.clock.install();
-  let releaseJudge = () => {};
+  const releaseJudge = await holdJudges(page);
   try {
-    const held = new Promise((resolve) => {
-      releaseJudge = resolve;
-    });
-    await page.route("**/judges/*.json", async (route) => {
-      await held;
-      await route.continue();
+    if (lookup !== "initial load") await timeOutJudgeAttempts(page, 2);
+    let requests = 0;
+    let tokenSent = false;
+    page.on("request", (request) => {
+      if (request.url().includes("/judges/")) requests++;
+      if (request.url().endsWith("/api/token")) tokenSent = true;
     });
     await page.goto(
       `${base}/interview.html?problem=chargeback-pair-match&language=c`,
       { waitUntil: "domcontentloaded" },
     );
-    let tokenSent = false;
-    page.on("request", (request) => {
-      if (request.url().endsWith("/api/token")) tokenSent = true;
-    });
+    // The markup is visible before initialization binds the focus handler.
+    if (lookup !== "initial load")
+      await page
+        .locator('#preflight-language option[value="c"]:disabled')
+        .waitFor({ state: "attached" });
+    if (lookup === "retry on focus") {
+      const retry = page.waitForRequest("**/judges/*.json");
+      await page.locator("#preflight-language").focus();
+      await retry;
+    }
     // The held judge must not race the real-time fallback on a loaded runner.
     const request = joinAndCaptureToken(page, { pauseJudge: true });
     await page.waitForFunction(
@@ -117,6 +134,7 @@ test("the token names a requested C whose judge loads after Start", async (t) =>
     assert.equal(tokenSent, false, "the token waits for the judge");
     releaseJudge();
     assert.equal((await request).postDataJSON().language, "c");
+    assert.equal(requests, 1, "only one judge request reaches the server");
     await page.clock.resume();
     // The token was refused, so no interview started in C.
     await page.waitForFunction(() =>
@@ -132,11 +150,27 @@ test("the token names a requested C whose judge loads after Start", async (t) =>
     releaseJudge();
     await page.close();
   }
-});
+}
 
 /// Holds every judge request until the returned function is called, so a
 /// test can act while the page is still waiting for one.
 async function holdJudges(page) {
+  await page.addInitScript(() => {
+    const fetch = window.fetch.bind(window);
+    window.fetch = (input, options) => {
+      const url = new URL(
+        input instanceof Request ? input.url : input,
+        document.baseURI,
+      );
+      // Only held judge requests should outlive their native deadlines.
+      if (
+        url.origin === location.origin &&
+        /^\/judges\/[^/]+\.json$/.test(url.pathname)
+      )
+        return fetch(input, { ...options, signal: null });
+      return fetch(input, options);
+    };
+  });
   let release = () => {};
   const held = new Promise((resolve) => {
     release = resolve;
@@ -224,6 +258,7 @@ for (const [query, expected] of [
   test(`a ${expected} start neither waits for nor depends on a pending judge`, async (t) => {
     if (!browser) return t.skip("playwright chromium unavailable");
     const page = await browser.newPage();
+    await page.clock.install();
     const releaseJudge = await holdJudges(page);
     try {
       await page.goto(
@@ -239,11 +274,9 @@ for (const [query, expected] of [
         await page.locator("#language-select").inputValue(),
         expected,
       );
-      // Under the 5 s a requested C waits, so a start that waited cannot
-      // pass. Only the press is bounded: a slow runner stalling the preflight
-      // clicks says nothing about the judge.
+      // Keep the language wait pending while checking for the token.
       const body = (
-        await joinAndCaptureToken(page, { within: 4_000 })
+        await joinAndCaptureToken(page, { pauseJudge: true })
       ).postDataJSON();
       assert.equal(body.language, expected);
     } finally {
@@ -256,15 +289,8 @@ for (const [query, expected] of [
 test("a judge slower than the wait does not hold the start", async (t) => {
   if (!browser) return t.skip("playwright chromium unavailable");
   const page = await browser.newPage();
-  let releaseJudge = () => {};
+  const releaseJudge = await holdJudges(page);
   try {
-    const held = new Promise((resolve) => {
-      releaseJudge = resolve;
-    });
-    await page.route("**/judges/*.json", async (route) => {
-      await held;
-      await route.continue();
-    });
     await page.goto(
       `${base}/interview.html?problem=chargeback-pair-match&language=c`,
       { waitUntil: "domcontentloaded" },
@@ -273,17 +299,109 @@ test("a judge slower than the wait does not hold the start", async (t) => {
     const body = (await joinAndCaptureToken(page)).postDataJSON();
     assert.equal(body.language, "python");
     releaseJudge();
-    await page.waitForFunction(() =>
-      [
-        ...document.querySelectorAll('#language-select option[value="c"]'),
-      ].every((option) => !option.disabled),
-    );
+    await waitForC(page);
     assert.equal(await page.locator("#language-select").inputValue(), "python");
   } finally {
     releaseJudge();
     await page.close();
   }
 });
+
+function timeOutJudgeAttempts(page, count) {
+  return page.addInitScript((limit) => {
+    const fetch = window.fetch.bind(window);
+    let attempts = 0;
+    window.fetch = async (url, options) => {
+      if (
+        typeof url === "string" &&
+        url.startsWith("/judges/") &&
+        ++attempts <= limit
+      )
+        throw new DOMException("Judge timed out", "TimeoutError");
+      return fetch(url, options);
+    };
+  }, count);
+}
+
+for (const menu of ["#preflight-language", "#language-select"]) {
+  test(`focus on ${menu} recovers C with execution disabled`, async (t) => {
+    if (!browser) return t.skip("playwright chromium unavailable");
+    const page = await browser.newPage();
+    try {
+      const preflight = menu === "#preflight-language";
+      // To reach the editor with no judge, Start's lookup must fail too.
+      await timeOutJudgeAttempts(page, preflight ? 2 : 4);
+      await page.goto(
+        `${base}/interview.html?problem=chargeback-pair-match&editorExecution=0&language=c`,
+      );
+      if (!preflight) await joinAndCaptureToken(page);
+      const select = page.locator(menu);
+      await select.waitFor();
+      assert.equal(await page.locator("#run-tests").isVisible(), false);
+      assert.equal(
+        await select.locator('option[value="c"]').isDisabled(),
+        true,
+      );
+      assert.equal(await select.inputValue(), "python");
+      await select.focus();
+      await waitForC(page);
+      assert.equal(await select.inputValue(), preflight ? "c" : "python");
+      if (preflight) {
+        const token = await joinAndCaptureToken(page);
+        assert.equal(token.postDataJSON().language, "c");
+      }
+    } finally {
+      await page.close();
+    }
+  });
+}
+
+for (const [scenario, draft] of [
+  ["an empty input", ""],
+  ["a typed draft", "[[4,8],12]"],
+]) {
+  test(`a recovered judge refreshes C and the case hint with ${scenario}`, async (t) => {
+    if (!browser) return t.skip("playwright chromium unavailable");
+    const page = await browser.newPage();
+    const releaseJudge = await holdJudges(page);
+    try {
+      await timeOutJudgeAttempts(page, 4);
+      await page.goto(
+        `${base}/interview.html?problem=chargeback-pair-match&language=c`,
+        { waitUntil: "domcontentloaded" },
+      );
+      await joinAndCaptureToken(page);
+      const language = page.locator("#language-select");
+      await language.selectOption("javascript");
+      const editor = page.locator("#editor");
+      await editor.fill("function matchDisputedCharge() { return []; }");
+      const code = await editor.inputValue();
+      const caseInput = page.locator("#candidate-case-input");
+      assert.equal(await caseInput.getAttribute("placeholder"), "");
+      assert.equal(
+        await language.locator('option[value="c"]').isDisabled(),
+        true,
+      );
+      await page.locator("#run-tests").click();
+      if (draft) {
+        await page.locator("#candidate-case > summary").click();
+        await caseInput.fill(draft);
+      }
+      releaseJudge();
+      await waitForC(page);
+      assert.equal(await language.inputValue(), "javascript");
+      assert.equal(await editor.inputValue(), code);
+      assert.equal(
+        await caseInput.getAttribute("placeholder"),
+        "[[2,7,11,15],9]",
+      );
+      assert.equal(await caseInput.inputValue(), draft);
+    } finally {
+      releaseJudge();
+      await page.close();
+    }
+  });
+}
 
 test("a started interview remembers its language", async (t) => {
   if (!browser) return t.skip("playwright chromium unavailable");

@@ -441,9 +441,12 @@ export async function runBrowserTests(
   problemId,
   code,
   language,
-  onStatus = null,
-  candidateCases = [],
-  taskJudge = null,
+  {
+    onStatus = null,
+    candidateCases = [],
+    taskJudge = null,
+    onJudgeLoaded = null,
+  } = {},
 ) {
   // `code` is what this run executed. The agent credits Test to it rather than
   // to the editor when the results land, which may have moved on since.
@@ -477,6 +480,7 @@ export async function runBrowserTests(
       ...empty,
       ...outage("No test cases are defined for this problem."),
     };
+  onJudgeLoaded?.(spec);
   const runnable = runnerSpec(spec, candidateCases);
   const base = { ...empty, total: spec.cases.length };
   // Task mode alone reads a harness gap or a runner that threw as an outage.
