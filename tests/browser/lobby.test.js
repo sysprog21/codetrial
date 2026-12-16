@@ -6934,11 +6934,46 @@ lobbyTest(
   { acceptDownloads: true },
 );
 
+const malformedAttempts = (date) =>
+  [
+    ["missing-id", "Missing ID"],
+    ["numeric-id", "Numeric ID", 42],
+    ["blank-id", "Blank ID", "  "],
+  ].map(([id, problemTitle, problemId]) => ({
+    id,
+    date,
+    problemTitle,
+    problemId,
+    report: {},
+  }));
+
+const checkedRetiredAttempt = (date) => ({
+  ...savedAttempt("retired-problem").payload,
+  id: "retired-checked",
+  date,
+  pageMapChecked: true,
+  problemTitle: "Checked retired attempt",
+  report: { decision: "HIRE", summary: "Checked retired report" },
+});
+
+const pageMapRoute = "**/problem-pages.json";
+const retryName = { name: "Try again", exact: true };
+
+async function failPageMap(page) {
+  let requests = 0;
+  await page.route(pageMapRoute, (route) => {
+    requests += 1;
+    return route.fulfill({ status: 503, body: "unavailable" });
+  });
+  return () => requests;
+}
+
 lobbyTest(
   "past attempts recover retry after the legacy problem lookup fails",
   async (page) => {
     session = { signedIn: false, guestModeAvailable: true };
     const date = new Date().toISOString();
+    const malformed = malformedAttempts(date);
     await page.addInitScript(
       (attempts) => {
         if (!localStorage.getItem("codetrial_history")) {
@@ -6946,50 +6981,104 @@ lobbyTest(
         }
       },
       [
+        checkedRetiredAttempt(date),
         {
           ...savedAttempt("retired-problem").payload,
+          id: "retired-unchecked",
           date,
-          pageMapChecked: true,
-          problemTitle: "Checked attempt",
+          problemTitle: "Unverified retired attempt",
+          report: { decision: "NO_HIRE", summary: "Unverified retired report" },
         },
         {
           ...savedAttempt("two-sum").payload,
+          id: "legacy-available",
           date,
           problemTitle: "Legacy attempt",
         },
+        ...malformed,
       ],
     );
-    const pageMap = "**/problem-pages.json";
-    await page.route(pageMap, (route) =>
-      route.fulfill({ status: 503, body: "unavailable" }),
-    );
+    const pageMapRequests = await failPageMap(page);
     await lobby(page);
 
     const rows = page.locator("#attempt-history > li");
     const row = rows.filter({ hasText: "Legacy attempt" });
-    const checked = rows.filter({ hasText: "Checked attempt" });
+    const checked = rows.filter({ hasText: "Checked retired attempt" });
+    const unchecked = rows.filter({ hasText: "Unverified retired attempt" });
     const availability = row.locator(".attempt-unavailable");
     const checkedAvailability = checked.locator(".attempt-unavailable");
-    const retry = row.getByRole("button", { name: "Try again", exact: true });
-    await availability.waitFor();
-    assert.match(
-      await availability.textContent(),
-      /^Could not check problem availability\./,
-    );
-    assert.equal(await retry.count(), 0);
+    const retry = row.getByRole("button", retryName);
+    const reloadPrompt =
+      "Could not check problem availability. Reload the lobby to try again.";
+    for (const entry of [row, unchecked]) {
+      const message = entry.locator(".attempt-unavailable");
+      await message.waitFor();
+      assert.equal(await message.textContent(), reloadPrompt);
+      assert.equal(await entry.getByRole("button", retryName).count(), 0);
+    }
+    // One shared lookup per history load, with fetchJson's single 503 retry.
+    assert.equal(pageMapRequests(), 2);
     assert.equal(await checkedAvailability.isVisible(), true);
     assert.equal(
       await checkedAvailability.textContent(),
       "Problem no longer available",
     );
+    assert.equal(await checked.getByRole("button", retryName).count(), 0);
+    for (const { problemTitle } of malformed) {
+      const entry = rows.filter({ hasText: problemTitle });
+      assert.equal(
+        await entry.locator(".attempt-unavailable").textContent(),
+        "Problem no longer available",
+      );
+      assert.equal(await entry.getByRole("button", retryName).count(), 0);
+    }
 
-    await page.unroute(pageMap);
+    for (const [entry, text] of [
+      [checked, "Checked retired report"],
+      [unchecked, "Unverified retired report"],
+    ]) {
+      await entry
+        .getByRole("button", { name: "Open report", exact: true })
+        .click();
+      assert.equal(await entry.getByText(text).isVisible(), true);
+    }
+
+    await page.unroute(pageMapRoute);
     await lobby(page);
     await retry.waitFor();
+    for (const entry of [checked, unchecked]) {
+      assert.equal(
+        await entry.locator(".attempt-unavailable").textContent(),
+        "Problem no longer available",
+      );
+      assert.equal(await entry.getByRole("button", retryName).count(), 0);
+    }
     assert.notEqual((await snapshot(page)).card, EASY[0]);
     await retry.click();
     assert.equal(await availability.count(), 0);
     assert.equal((await snapshot(page)).card, EASY[0]);
+  },
+);
+
+lobbyTest(
+  "past attempts skip the page map for checked or malformed problem IDs",
+  async (page) => {
+    session = { signedIn: false, guestModeAvailable: true };
+    const pageMapRequests = await failPageMap(page);
+    const date = new Date().toISOString();
+    const attempts = [...malformedAttempts(date), checkedRetiredAttempt(date)];
+    await page.addInitScript(
+      (rows) => localStorage.setItem("codetrial_history", JSON.stringify(rows)),
+      attempts,
+    );
+    await lobby(page);
+    const history = page.locator("#attempt-history");
+    assert.deepEqual(
+      await history.locator(".attempt-unavailable").allTextContents(),
+      Array(attempts.length).fill("Problem no longer available"),
+    );
+    assert.equal(await history.getByRole("button", retryName).count(), 0);
+    assert.equal(pageMapRequests(), 0);
   },
 );
 
