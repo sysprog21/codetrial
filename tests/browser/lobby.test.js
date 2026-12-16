@@ -6939,6 +6939,8 @@ const malformedAttempts = (date) =>
     ["missing-id", "Missing ID"],
     ["numeric-id", "Numeric ID", 42],
     ["blank-id", "Blank ID", "  "],
+    ["array-id", "Array ID", [EASY[0]]],
+    ["object-id", "Object ID", { toString: 0 }],
   ].map(([id, problemTitle, problemId]) => ({
     id,
     date,
@@ -7008,6 +7010,13 @@ lobbyTest(
     const availability = row.locator(".attempt-unavailable");
     const checkedAvailability = checked.locator(".attempt-unavailable");
     const retry = row.getByRole("button", retryName);
+    const assertRetired = async (entry) => {
+      assert.equal(
+        await entry.locator(".attempt-unavailable").textContent(),
+        "Problem no longer available",
+      );
+      assert.equal(await entry.getByRole("button", retryName).count(), 0);
+    };
     const reloadPrompt =
       "Could not check problem availability. Reload the lobby to try again.";
     for (const entry of [row, unchecked]) {
@@ -7019,19 +7028,9 @@ lobbyTest(
     // One shared lookup per history load, with fetchJson's single 503 retry.
     assert.equal(pageMapRequests(), 2);
     assert.equal(await checkedAvailability.isVisible(), true);
-    assert.equal(
-      await checkedAvailability.textContent(),
-      "Problem no longer available",
-    );
-    assert.equal(await checked.getByRole("button", retryName).count(), 0);
-    for (const { problemTitle } of malformed) {
-      const entry = rows.filter({ hasText: problemTitle });
-      assert.equal(
-        await entry.locator(".attempt-unavailable").textContent(),
-        "Problem no longer available",
-      );
-      assert.equal(await entry.getByRole("button", retryName).count(), 0);
-    }
+    await assertRetired(checked);
+    for (const { problemTitle } of malformed)
+      await assertRetired(rows.filter({ hasText: problemTitle }));
 
     for (const [entry, text] of [
       [checked, "Checked retired report"],
@@ -7046,13 +7045,7 @@ lobbyTest(
     await page.unroute(pageMapRoute);
     await lobby(page);
     await retry.waitFor();
-    for (const entry of [checked, unchecked]) {
-      assert.equal(
-        await entry.locator(".attempt-unavailable").textContent(),
-        "Problem no longer available",
-      );
-      assert.equal(await entry.getByRole("button", retryName).count(), 0);
-    }
+    for (const entry of [checked, unchecked]) await assertRetired(entry);
     assert.notEqual((await snapshot(page)).card, EASY[0]);
     await retry.click();
     assert.equal(await availability.count(), 0);

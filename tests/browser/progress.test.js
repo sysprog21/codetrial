@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   buildProgressModel,
+  needsPageMap,
   problemAttemptSummaries,
   normalizeProgressEntries,
   normalizeProgressEntry,
@@ -1164,9 +1165,13 @@ test("an attempt carries its final code only as a string", () => {
 
 test("an attempt marks pageMapPending only for unchecked non-blank string problem IDs", () => {
   const retired = { problemId: "retired-problem", report: {} };
-  for (const [raw, expected] of [
-    [{ ...retired, pageMapChecked: true }, null],
-    [{ payload: { ...retired, pageMapChecked: true } }, null],
+  for (const [raw, expected, expectedId] of [
+    [{ ...retired, pageMapChecked: true }, null, "retired-problem"],
+    [
+      { payload: { ...retired, pageMapChecked: true } },
+      null,
+      "retired-problem",
+    ],
     [
       {
         problemId: "retired-problem",
@@ -1174,17 +1179,91 @@ test("an attempt marks pageMapPending only for unchecked non-blank string proble
         payload: { report: {} },
       },
       null,
+      "retired-problem",
     ],
     ...[undefined, false, "true", 1, null].map((stored) => [
       { ...retired, pageMapChecked: stored },
       "retired-problem",
+      "retired-problem",
     ]),
-    ...[undefined, "", "  ", "\t\n", 42, null].map((problemId) => [
+    ...["", "  ", "\t\n"].map((problemId) => [
       { problemId, report: {} },
       null,
+      problemId,
     ]),
+    ...[undefined, 42, null, ["chargeback-pair-match"], { toString: 0 }].map(
+      (problemId) => [{ problemId, report: {} }, null, ""],
+    ),
+    [
+      { problemId: ["chargeback-pair-match"], payload: { report: {} } },
+      null,
+      "",
+    ],
+    [{ problemId: { toString: 0 }, payload: { report: {} } }, null, ""],
+    ...[undefined, null, ["chargeback-pair-match"], { toString: 0 }].map(
+      (payloadProblemId) => [
+        {
+          problemId: "retired-problem",
+          payload: { problemId: payloadProblemId, report: {} },
+        },
+        "retired-problem",
+        "retired-problem",
+      ],
+    ),
+    [
+      {
+        problemId: "retired-problem",
+        payload: { problemId: "", report: {} },
+      },
+      null,
+      "",
+    ],
   ]) {
     assert.equal(pendingPageMapProblemId(raw), expected);
-    assert.equal(normalizeProgressEntry(raw).pageMapPending, expected !== null);
+    const normalized = normalizeProgressEntry(raw);
+    assert.equal(normalized.pageMapPending, expected !== null);
+    assert.equal(normalized.problemId, expectedId);
   }
+  for (const [payloadProblemId, expectedId] of [
+    [undefined, "retired-problem"],
+    [null, "retired-problem"],
+    [["chargeback-pair-match"], "retired-problem"],
+    [{ toString: 0 }, "retired-problem"],
+    ["", ""],
+  ]) {
+    assert.equal(
+      pickerEntry({
+        problemId: "retired-problem",
+        payload: { problemId: payloadProblemId, report: {} },
+      }).problemId,
+      expectedId,
+    );
+  }
+  const known = (id) => id === "known-problem";
+  assert.equal(
+    needsPageMap(
+      [
+        { problemId: "known-problem" },
+        { problemId: "retired-problem", pageMapChecked: true },
+        { problemId: "  " },
+        { problemId: ["unknown-problem"] },
+        { problemId: { toString: 0 } },
+      ],
+      known,
+    ),
+    false,
+  );
+  assert.equal(needsPageMap([{ problemId: "unknown-problem" }], known), true);
+  assert.equal(
+    needsPageMap(
+      [
+        {
+          problemId: "unknown-problem",
+          payload: { problemId: ["known-problem"], report: {} },
+        },
+      ],
+      known,
+    ),
+    true,
+  );
 });
