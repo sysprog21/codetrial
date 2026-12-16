@@ -22,6 +22,8 @@ const problem = "word-search";
 // the opposite one, and `wrapOnly` wraps it only past the "far" edge, as
 // `(i + di) % rows` does without `+ rows`, or only past the "near" one;
 // `starts` names the count, "rows" or "cols", that bounds both start loops;
+// `guard` refuses an "up" move into row 0 or a "left" move into column 0,
+// as `i - 1 > 0` does, or an up move from column 0 ("upFromLeft");
 // `precheck` refuses a word needing more of a letter than the board holds.
 const tracer =
   ({
@@ -40,6 +42,7 @@ const tracer =
     torus = false,
     wrapOnly = false,
     starts = false,
+    guard = false,
     precheck = false,
   } = {}) =>
   (board, word) => {
@@ -53,6 +56,12 @@ const tracer =
     const cols = board[0].length;
     const shared = new Set();
     const next = (i, j, [di, dj]) => {
+      if (
+        (guard === "up" && di < 0 && i + di <= 0) ||
+        (guard === "left" && dj < 0 && j + dj <= 0) ||
+        (guard === "upFromLeft" && di < 0 && j === 0)
+      )
+        return [-1, -1];
       // A negative remainder keeps its sign, so `at % size` falls off the
       // near edge.
       const wrap = (at, size) =>
@@ -106,23 +115,14 @@ test("each new word-search case is the only one that rejects its trace", () => {
   // so dropping that case lets it pass, with and without the precheck, which
   // a case must hold every letter of its word to get past.
   for (const [name, options, label] of [
-    // Every single corner, all four at once, a direction table with a typo,
-    // and a neighbour loop that skips di === dj to drop [0, 0].
+    // Every single corner, all four at once, and a neighbour loop that skips
+    // di === dj to drop [0, 0].
     ...[
       ...corners.map((corner) => [
         `also steps to ${JSON.stringify(corner)}`,
         [...sides, corner],
       ]),
       ["also steps diagonally", [...sides, ...corners]],
-      [
-        "types up as [-1, 1]",
-        [
-          [1, 0],
-          [-1, 1],
-          [0, 1],
-          [0, -1],
-        ],
-      ],
       [
         "loops over every offset but skips di === dj",
         [-1, 0, 1]
@@ -134,11 +134,14 @@ test("each new word-search case is the only one that rejects its trace", () => {
       { steps },
       "diagonal cell is not adjacent",
     ]),
-    [
-      "never steps up",
-      { steps: sides.filter(([di]) => di !== -1) },
-      "dead end frees its cells",
-    ],
+    ...[
+      ["guards the up move with i - 1 > 0", "up"],
+      ["never steps up from column 0", "upFromLeft"],
+    ].map(([name, guard]) => [
+      name,
+      { guard },
+      "word starts below the first row",
+    ]),
     // Only a trace that keeps its marks can depend on the move order.
     ...orders(sides).flatMap((steps) =>
       [false, true].map((fresh) => [
@@ -211,6 +214,39 @@ test("each new word-search case is the only one that rejects its trace", () => {
       );
     }
   }
+  // A search that cannot step straight up also fails the case whose word
+  // steps up into row 0, and a left guard that is off by one fails two
+  // earlier cases, so these pin every case that rejects them.
+  for (const [name, options, labels] of [
+    [
+      "types up as [-1, 1]",
+      {
+        steps: [
+          [1, 0],
+          [-1, 1],
+          [0, 1],
+          [0, -1],
+        ],
+      },
+      ["diagonal cell is not adjacent", "word starts below the first row"],
+    ],
+    [
+      "never steps up",
+      { steps: sides.filter(([di]) => di !== -1) },
+      ["dead end frees its cells", "word starts below the first row"],
+    ],
+    [
+      "guards the left move with j - 1 > 0",
+      { guard: "left" },
+      ["dead end frees its cells", "wide board keys every tile apart"],
+    ],
+  ])
+    for (const precheck of [false, true])
+      assert.deepEqual(
+        rejectingLabels(problem, tracer({ ...options, precheck })),
+        labels,
+        `the cases that reject a trace that ${name}${precheck ? ", after a letter-count precheck" : ""}`,
+      );
   // Bounding both start loops by the row count misses columns on a wide
   // board, which three earlier cases already have, so no case is added.
   for (const precheck of [false, true])
