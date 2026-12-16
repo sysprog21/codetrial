@@ -1991,6 +1991,37 @@ test("expanding with a text box at the bottom shows the canvas from its top", as
   assert.ok(canvas.y >= top - 1, `the canvas starts ${top - canvas.y}px above`);
 });
 
+test("a rejected label near the bottom keeps its error above the text", async (t) => {
+  if (!browser) return t.skip("playwright chromium unavailable");
+  const page = await openExpandableBoard({ width: 1920, height: 630 });
+  t.after(() => page.close());
+  await page.getByRole("button", { name: "Expand drawing" }).click();
+  await page.getByRole("button", { name: "Text", exact: true }).click();
+  const canvas = await page.locator("canvas").boundingBox();
+  await page.mouse.click(
+    canvas.x + canvas.width / 2,
+    canvas.y + canvas.height - 20,
+  );
+  const input = page.getByRole("textbox", { name: "Label text" });
+  await input.fill("W".repeat(150));
+  const controls = page.locator(".board-text-controls");
+  const before = await controls.boundingBox();
+  assert.ok(before.y + before.height <= (await input.boundingBox()).y);
+  await controls.getByRole("button", { name: "Confirm" }).click();
+  assert.match(
+    await controls.getByRole("status").textContent(),
+    /Text exceeds/,
+  );
+  const after = await controls.boundingBox();
+  const label = await input.boundingBox();
+  assert.ok(after.height > before.height);
+  assert.ok(
+    after.y + after.height <= label.y,
+    `controls end at ${after.y + after.height}, label starts at ${label.y}`,
+  );
+  assert.ok(await input.evaluate((node) => node === document.activeElement));
+});
+
 test("shrinking puts the docked drawing back where it was scrolled", async (t) => {
   if (!browser) return t.skip("playwright chromium unavailable");
   const page = await openExpandableBoard({ width: 1280, height: 800 });

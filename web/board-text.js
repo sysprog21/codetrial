@@ -461,6 +461,7 @@ export function mountBoardText(
         "The board cannot accept more text. Cancel, then Undo or Clear to make room.";
     }
     input.setAttribute("aria-invalid", "true");
+    layout();
     input.focus();
   });
   cancel.addEventListener("click", () => close());
