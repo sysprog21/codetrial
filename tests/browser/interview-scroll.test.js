@@ -160,8 +160,8 @@ test("a shorter caption after page scrolling leaves Jim below the toolbar", asyn
     await page.mouse.wheel(0, 50);
     await page.waitForFunction(() => scrollY > 0);
     await page.evaluate(() => {
-      document.querySelector("#captions-text").textContent =
-        "A shorter caption. ".repeat(3);
+      // Keep the short caption on one line across system fonts.
+      document.querySelector("#captions-text").textContent = "Listening...";
     });
     await page.waitForFunction(
       () =>
