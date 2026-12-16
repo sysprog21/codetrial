@@ -13394,6 +13394,92 @@
           "GOAT"
         ],
         "expected": true
+      },
+      {
+        "label": "diagonal cell is not adjacent",
+        "input": [
+          [
+            [
+              "D",
+              "X",
+              "D"
+            ],
+            [
+              "X",
+              "A",
+              "X"
+            ],
+            [
+              "D",
+              "X",
+              "D"
+            ]
+          ],
+          "AD"
+        ],
+        "expected": false
+      },
+      {
+        "label": "dead end frees its cells",
+        "input": [
+          [
+            [
+              "B",
+              "A",
+              "A"
+            ],
+            [
+              "A",
+              "A",
+              "A"
+            ],
+            [
+              "A",
+              "B",
+              "B"
+            ]
+          ],
+          "BAAAABBA"
+        ],
+        "expected": true
+      },
+      {
+        "label": "letter case must match",
+        "input": [
+          [
+            [
+              "a",
+              "B",
+              "X",
+              "A"
+            ]
+          ],
+          "AB"
+        ],
+        "expected": false
+      },
+      {
+        "label": "loop back to the first tile",
+        "input": [
+          [
+            [
+              "A",
+              "D",
+              "X",
+              "A",
+              "B"
+            ],
+            [
+              "B",
+              "C",
+              "X",
+              "D",
+              "C"
+            ]
+          ],
+          "ABCDA"
+        ],
+        "expected": false
       }
     ],
     "paramNames": [

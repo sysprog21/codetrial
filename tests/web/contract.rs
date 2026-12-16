@@ -1081,6 +1081,10 @@ fn static_problem_bank_and_judges_cover_each_problem() {
             "interleaving-string",
             "second source repeats the first letter",
         ),
+        ("word-search", "diagonal cell is not adjacent"),
+        ("word-search", "dead end frees its cells"),
+        ("word-search", "letter case must match"),
+        ("word-search", "loop back to the first tile"),
     ] {
         let labels = judges[id]["cases"]
             .as_array()
