@@ -1091,6 +1091,7 @@ fn static_problem_bank_and_judges_cover_each_problem() {
         ("word-search", "top row does not touch the bottom row"),
         ("word-search", "word starts below the first row"),
         ("word-search", "word steps back onto a used tile"),
+        ("word-search", "bottom-right tile does not wrap around"),
     ] {
         let labels = judges[id]["cases"]
             .as_array()

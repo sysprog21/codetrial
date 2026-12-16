@@ -312,6 +312,30 @@
         "ABCB"
       ],
       "expected": false
+    },
+    {
+      "label": "bottom-right tile does not wrap around",
+      "input": [
+        [
+          [
+            "X",
+            "X",
+            "D"
+          ],
+          [
+            "X",
+            "X",
+            "X"
+          ],
+          [
+            "D",
+            "X",
+            "A"
+          ]
+        ],
+        "AD"
+      ],
+      "expected": false
     }
   ],
   "paramNames": [

@@ -18,7 +18,9 @@ const problem = "word-search";
 // `same` compares a tile with a letter; `boundsFirst` checks bounds before the
 // end of the word; `key` names a used tile; `flat` walks the row-major index
 // with no row check on a "left" move, a "right" move or both (true); `torus`
-// wraps a neighbour off the "rows" or the "cols" edges to the opposite one;
+// wraps a neighbour off the "rows" or the "cols" edges, or both (true), to
+// the opposite one, and `wrapOnly` wraps it only past the "far" edge, as
+// `(i + di) % rows` does without `+ rows`, or only past the "near" one;
 // `starts` names the count, "rows" or "cols", that bounds both start loops;
 // `precheck` refuses a word needing more of a letter than the board holds.
 const tracer =
@@ -36,6 +38,7 @@ const tracer =
     key = (i, j, rows, cols) => i * cols + j,
     flat = false,
     torus = false,
+    wrapOnly = false,
     starts = false,
     precheck = false,
   } = {}) =>
@@ -50,10 +53,18 @@ const tracer =
     const cols = board[0].length;
     const shared = new Set();
     const next = (i, j, [di, dj]) => {
+      // A negative remainder keeps its sign, so `at % size` falls off the
+      // near edge.
+      const wrap = (at, size) =>
+        wrapOnly === "far"
+          ? at % size
+          : wrapOnly === "near" && at >= 0
+            ? at
+            : (at + size) % size;
       if (torus)
         return [
-          torus === "cols" ? i + di : (i + di + rows) % rows,
-          torus === "rows" ? j + dj : (j + dj + cols) % cols,
+          torus === "cols" ? i + di : wrap(i + di, rows),
+          torus === "rows" ? j + dj : wrap(j + dj, cols),
         ];
       const wraps = flat === true || flat === (dj < 0 ? "left" : "right");
       if (dj === 0 || !wraps) return [i + di, j + dj];
@@ -157,15 +168,20 @@ test("each new word-search case is the only one that rejects its trace", () => {
       "wide board keys every tile apart",
     ],
     [
-      "wraps a column off one edge to the opposite edge",
-      { torus: "cols" },
+      "wraps a column off the near edge only",
+      { torus: "cols", wrapOnly: "near" },
       "loop back to the first tile",
     ],
     [
-      "wraps a row off one edge to the opposite edge",
-      { torus: "rows" },
+      "wraps a row off the near edge only",
+      { torus: "rows", wrapOnly: "near" },
       "top row does not touch the bottom row",
     ],
+    ...["rows", "cols", true].map((torus) => [
+      `wraps ${torus === true ? "rows and columns" : torus} off the far edge only`,
+      { torus, wrapOnly: "far" },
+      "bottom-right tile does not wrap around",
+    ]),
     [
       "bounds both start loops by the column count",
       { starts: "cols" },
@@ -230,6 +246,17 @@ test("each new word-search case is the only one that rejects its trace", () => {
       ],
       `a trace that marks only the starting tile${precheck ? ", after a letter-count precheck" : ""}`,
     );
+  // A full wrap crosses both edges, so the far-edge case rejects it too.
+  for (const [torus, label] of [
+    ["cols", "loop back to the first tile"],
+    ["rows", "top row does not touch the bottom row"],
+  ])
+    for (const precheck of [false, true])
+      assert.deepEqual(
+        rejectingLabels(problem, tracer({ torus, precheck })),
+        [label, "bottom-right tile does not wrap around"],
+        `a trace that wraps ${torus} off both edges${precheck ? ", after a letter-count precheck" : ""}`,
+      );
   // Freeing a tile inside the move loop lets later moves reuse it. Unless
   // right is first, "word steps back onto a used tile" also rejects it, and
   // so does "cannot reuse cell" without the precheck.
