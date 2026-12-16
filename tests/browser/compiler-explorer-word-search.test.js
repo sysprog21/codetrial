@@ -1,0 +1,199 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  assertSolves,
+  corners,
+  orders,
+  rejectingLabels,
+  sides,
+} from "./compiler-explorer-fixture.js";
+
+const problem = "word-search";
+
+// A depth-first trace of `word` from every cell, with one option per defect:
+// `steps` are its moves; `release` frees a used cell when its branch fails;
+// `fresh` clears the used cells at each start; `markStart` marks the starting
+// tile; `reuse` marks no tile; `unmarkInLoop` frees a tile after each failed
+// move; `grid` false keeps no used cells and only refuses the previous tile;
+// `same` compares a tile with a letter; `boundsFirst` checks bounds before the
+// end of the word; `key` names a used tile; `flat` walks the row-major index
+// with no row check on a "left" move, a "right" move or both (true);
+// `precheck` refuses a word needing more of a letter than the board holds.
+const tracer =
+  ({
+    steps = sides,
+    release = true,
+    fresh = false,
+    markStart = true,
+    reuse = false,
+    unmarkInLoop = false,
+    grid = true,
+    same = (tile, letter) => tile === letter,
+    boundsFirst = false,
+    key = (i, j, rows, cols) => i * cols + j,
+    flat = false,
+    precheck = false,
+  } = {}) =>
+  (board, word) => {
+    if (precheck) {
+      const held = board.flat().join("");
+      const count = (text, letter) => text.split(letter).length - 1;
+      if ([...word].some((letter) => count(word, letter) > count(held, letter)))
+        return false;
+    }
+    const rows = board.length;
+    const cols = board[0].length;
+    const shared = new Set();
+    const next = (i, j, [di, dj]) => {
+      const wraps = flat === true || flat === (dj < 0 ? "left" : "right");
+      if (dj === 0 || !wraps) return [i + di, j + dj];
+      const at = (i + di) * cols + j + dj;
+      return at < 0 || at >= rows * cols
+        ? [-1, -1]
+        : [Math.floor(at / cols), at % cols];
+    };
+    // `before` is the tile the trace came from, `last` the one before that:
+    // without a grid, the only tile it refuses is `last`.
+    const trace = (used, i, j, k, before, last) => {
+      const onBoard = board[i]?.[j] !== undefined;
+      if (boundsFirst && !onBoard) return false;
+      if (k === word.length) return true;
+      if (!onBoard || used.has(key(i, j, rows, cols))) return false;
+      if (!grid && last?.[0] === i && last?.[1] === j) return false;
+      if (!same(board[i][j], word[k])) return false;
+      const mark = !reuse && grid && (markStart || k > 0);
+      if (mark) used.add(key(i, j, rows, cols));
+      const found = steps.some((step) => {
+        const hit = trace(used, ...next(i, j, step), k + 1, [i, j], before);
+        if (!hit && mark && unmarkInLoop) used.delete(key(i, j, rows, cols));
+        return hit;
+      });
+      if (mark && release) used.delete(key(i, j, rows, cols));
+      return found;
+    };
+    return board.some((row, i) =>
+      row.some((_, j) =>
+        trace(fresh ? new Set() : shared, i, j, 0, null, null),
+      ),
+    );
+  };
+
+test("each new word-search case is the only one that rejects its trace", () => {
+  // Each defective trace must be rejected by its own case and by no other,
+  // so dropping that case lets it pass, with and without the precheck, which
+  // a case must hold every letter of its word to get past.
+  for (const [name, options, label] of [
+    // Every single corner, all four at once, a direction table with a typo,
+    // and a neighbour loop that skips di === dj to drop [0, 0].
+    ...[
+      ...corners.map((corner) => [
+        `also steps to ${JSON.stringify(corner)}`,
+        [...sides, corner],
+      ]),
+      ["also steps diagonally", [...sides, ...corners]],
+      [
+        "types up as [-1, 1]",
+        [
+          [1, 0],
+          [-1, 1],
+          [0, 1],
+          [0, -1],
+        ],
+      ],
+      [
+        "loops over every offset but skips di === dj",
+        [-1, 0, 1]
+          .flatMap((di) => [-1, 0, 1].map((dj) => [di, dj]))
+          .filter(([di, dj]) => di !== dj),
+      ],
+    ].map(([name, steps]) => [
+      name,
+      { steps },
+      "diagonal cell is not adjacent",
+    ]),
+    [
+      "never steps up",
+      { steps: sides.filter(([di]) => di !== -1) },
+      "dead end frees its cells",
+    ],
+    // Only a trace that keeps its marks can depend on the move order.
+    ...orders(sides).flatMap((steps) =>
+      [false, true].map((fresh) => [
+        `keeps the cells of a dead end in ${fresh ? "a grid cleared at each start" : "one grid for every start"}, trying ${JSON.stringify(steps)}`,
+        { release: false, fresh, steps },
+        "dead end frees its cells",
+      ]),
+    ),
+    [
+      "never marks the starting tile",
+      { markStart: false },
+      "loop back to the first tile",
+    ],
+    [
+      "keeps no used grid and only refuses to step straight back",
+      { grid: false },
+      "loop back to the first tile",
+    ],
+    [
+      "checks the bounds before the end of the word",
+      { boundsFirst: true },
+      "word fills a one-tile board",
+    ],
+    [
+      "keys used tiles by row * rows + column",
+      { key: (i, j, rows) => i * rows + j },
+      "wide board keys every tile apart",
+    ],
+    ...[true, "left", "right"].map((flat) => [
+      `walks the row-major index with no row check${flat === true ? "" : ` on a ${flat} move`}`,
+      { flat },
+      "row end does not touch the next row",
+    ]),
+    [
+      "compares letters without regard to case",
+      { same: (tile, letter) => tile.toLowerCase() === letter.toLowerCase() },
+      "letter case must match",
+    ],
+  ]) {
+    for (const precheck of [false, true]) {
+      assert.deepEqual(
+        rejectingLabels(problem, tracer({ ...options, precheck })),
+        [label],
+        `only "${label}" must reject a trace that ${name}${precheck ? ", after a letter-count precheck" : ""}`,
+      );
+    }
+  }
+  // The "cannot reuse cell" board lacks a second "B", so a trace that marks
+  // no tile shows that the precheck prunes before the search.
+  assert.deepEqual(rejectingLabels(problem, tracer({ reuse: true })), [
+    "cannot reuse cell",
+    "loop back to the first tile",
+  ]);
+  assert.deepEqual(
+    rejectingLabels(problem, tracer({ reuse: true, precheck: true })),
+    ["loop back to the first tile"],
+  );
+  // Freeing a tile inside the move loop lets later moves reuse it. Without
+  // the precheck, "cannot reuse cell" also rejects it unless right is first.
+  for (const steps of orders(sides))
+    for (const precheck of [false, true]) {
+      const rightFirst = steps[0][0] === 0 && steps[0][1] === 1;
+      assert.deepEqual(
+        rejectingLabels(
+          problem,
+          tracer({ unmarkInLoop: true, steps, precheck }),
+        ),
+        precheck || rightFirst
+          ? ["loop back to the first tile"]
+          : ["cannot reuse cell", "loop back to the first tile"],
+        `a trace that frees a tile inside its move loop, trying ${JSON.stringify(steps)}`,
+      );
+    }
+  for (const precheck of [false, true]) {
+    assertSolves(
+      problem,
+      tracer({ precheck }),
+      (label) => `the four-direction trace must pass "${label}"`,
+    );
+  }
+});
