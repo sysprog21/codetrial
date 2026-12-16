@@ -316,8 +316,8 @@ row of its own under the editor, so it covers nothing of the drawing. The page
 then scrolls; the card is capped at `40dvh` and scrolls on its own, with the
 captions first so they stay in view, and the editor's height leaves room for
 that cap rather than for the card's live height, so captions streaming in do
-not move the drawing's controls. The card stays outside the editor, so the
-ending wait and the report still float it over themselves and make the rest
+not move the drawing's controls. The card floats above the ending wait so
+the closing captions stay readable. The report covers the card and makes it
 inert. Shrinking the drawing restores the floating card.
 
 When the configured sidebar and the editor's 30rem minimum cannot fit in the
