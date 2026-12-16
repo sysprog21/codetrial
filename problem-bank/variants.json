@@ -1700,7 +1700,7 @@
       },
       {
         "question": "How long can the string be?",
-        "answer": "From 0 to 5 * 10^4 characters of letters, digits, symbols and spaces."
+        "answer": "From 0 to 5 * 10^4 characters, all printable ASCII."
       }
     ],
     "limitClarifications": [
@@ -2215,7 +2215,7 @@
       },
       {
         "question": "How long are the strings, and what characters can they contain?",
-        "answer": "Between 1 and 5 * 10^4 characters, any ASCII."
+        "answer": "Between 1 and 5 * 10^4 characters, any ASCII character except NUL."
       }
     ],
     "limitClarifications": [
