@@ -6179,12 +6179,13 @@ function compactJimStageBesideNarrowPanel(panel, place) {
     const sidebar =
       Number.parseFloat(shell.style.getPropertyValue("--sidebar-width")) ||
       22.5 * rem;
+    // Overlays float the card before the panel has necessarily resized.
+    const drawingVisible =
+      expanded && nodes.ending.hidden && nodes.report.hidden;
     // The viewport budget is stable when stacking changes the panel's width.
     // clientWidth excludes the space a classic scrollbar takes from the grid.
     const stacked =
-      expanded &&
-      nodes.ending.hidden &&
-      nodes.report.hidden &&
+      drawingVisible &&
       desktopDrawing.matches &&
       document.documentElement.clientWidth <
         sidebar + (SIDEBAR_NEIGHBOUR_MIN_REM + 3) * rem;
@@ -6197,13 +6198,10 @@ function compactJimStageBesideNarrowPanel(panel, place) {
     shell.classList.toggle("drawing-stack", stacked);
     const strip = cardWidth >= JIM_SELF_VIEW_WIDTH_PX + 1.25 * rem + 2;
     const below =
-      expanded &&
-      nodes.ending.hidden &&
-      nodes.report.hidden &&
-      (stacked || !(desktopDrawing.matches && strip));
+      drawingVisible && (stacked || !(desktopDrawing.matches && strip));
     shell.classList.toggle("drawing-captions-below", below);
     nodes.jimStage.style.maxWidth =
-      expanded && !below && desktopDrawing.matches && strip
+      drawingVisible && !below && desktopDrawing.matches && strip
         ? `${cardWidth}px`
         : "";
     // Docked, the captions lead the card so they stay in view when the card
