@@ -804,6 +804,7 @@ for (const card of cards) {
     syncLobbyControls();
   });
   card.button.addEventListener("click", () => {
+    if (logoutPending || logoutUnconfirmed) return;
     if (manualProblem && problem === card) {
       const hadFocus = document.activeElement === card.button;
       manualProblem = false;
@@ -1527,6 +1528,12 @@ function syncLobbyControls() {
     accountBusy ||
     sessionUnknownWithoutStorage() ||
     deletingReports;
+  const signOutBlocksPick = logoutPending || logoutUnconfirmed;
+  for (const card of cards) card.button.disabled = signOutBlocksPick;
+  for (const retry of nodes.attemptHistory.querySelectorAll(
+    "[data-retry-attempt]",
+  ))
+    retry.disabled = signOutBlocksPick;
   selection.disabled = starting;
   nodes.loginLink.disabled =
     starting ||
@@ -2974,6 +2981,8 @@ function renderAttemptHistory(attempts, preserveDownloadNote = false) {
     if (retry) {
       retry.type = "button";
       retry.textContent = "Try again";
+      retry.dataset.retryAttempt = "";
+      retry.disabled = logoutPending || logoutUnconfirmed;
     }
     const report = document.createElement("div");
     report.innerHTML = reportMarkup({
@@ -3022,7 +3031,7 @@ function renderAttemptHistory(attempts, preserveDownloadNote = false) {
       void loadOriginalProblem(report, attempt.problemId);
     });
     retry?.addEventListener("click", () => {
-      if (starting) return;
+      if (starting || logoutPending || logoutUnconfirmed) return;
       selection.value = "practice";
       syncSelectionMode();
       manualProblem = true;

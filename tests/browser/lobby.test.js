@@ -9580,6 +9580,41 @@ async function holdRoute(page, pattern, response) {
 }
 
 lobbyTest(
+  "starting an interview blocks sign-out until the lobby is restored",
+  async (page) => {
+    await lobby(page);
+    await awaitReady(page);
+    let logoutPosts = 0;
+    page.on("request", (request) => {
+      if (
+        new URL(request.url()).pathname === "/api/logout" &&
+        request.method() === "POST"
+      )
+        logoutPosts++;
+    });
+    const navigation = await holdRoute(page, "**/interview?**", {
+      status: 204,
+    });
+    try {
+      const disabled = await page.evaluate(() => {
+        document.querySelector("#start").click();
+        const logout = document.querySelector("#logout");
+        logout.click();
+        return logout.disabled;
+      });
+      await navigation.requested;
+      assert.equal(disabled, true);
+    } finally {
+      navigation.release();
+    }
+    await restore(page);
+    await awaitReady(page);
+    assert.equal(await page.locator("#logout").isEnabled(), true);
+    assert.equal(logoutPosts, 0);
+  },
+);
+
+lobbyTest(
   "confirmed sign-out leaves Start available if the next session check fails",
   async (page) => {
     await lobby(page);
@@ -9697,6 +9732,18 @@ for (const failure of ["timeout", 502, 503, 504, "connection loss"]) {
         .waitFor();
       for (const selector of ["#start", "#delete-reports"])
         assert.equal(await page.locator(selector).isDisabled(), true, selector);
+      const picks = [
+        page.locator(`[data-problem="${EASY[0]}"]`),
+        page
+          .getByRole("button", { name: "Try again", includeHidden: true })
+          .first(),
+      ];
+      const selected = (await snapshot(page)).card;
+      for (const pick of picks) {
+        assert.equal(await pick.isDisabled(), true);
+        await pick.dispatchEvent("click");
+        assert.equal((await snapshot(page)).card, selected);
+      }
       if (stalled) {
         assert.equal(await recordings.isVisible(), true);
         assert.equal(await recordings.evaluate((link) => link.inert), false);
