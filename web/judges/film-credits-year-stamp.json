@@ -51,6 +51,13 @@
         444
       ],
       "expected": "CDXLIV"
+    },
+    {
+      "label": "standalone tens",
+      "input": [
+        2024
+      ],
+      "expected": "MMXXIV"
     }
   ],
   "paramNames": [

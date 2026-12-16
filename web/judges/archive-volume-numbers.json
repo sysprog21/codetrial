@@ -58,6 +58,27 @@
         "MCD"
       ],
       "expected": 1400
+    },
+    {
+      "label": "standalone tens",
+      "input": [
+        "XXX"
+      ],
+      "expected": 30
+    },
+    {
+      "label": "standalone hundreds",
+      "input": [
+        "CCC"
+      ],
+      "expected": 300
+    },
+    {
+      "label": "standalone five hundred",
+      "input": [
+        "DCLX"
+      ],
+      "expected": 660
     }
   ],
   "paramNames": [
