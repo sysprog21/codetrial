@@ -278,6 +278,24 @@
         "AD"
       ],
       "expected": false
+    },
+    {
+      "label": "word starts below the first row",
+      "input": [
+        [
+          [
+            "X"
+          ],
+          [
+            "A"
+          ],
+          [
+            "B"
+          ]
+        ],
+        "AB"
+      ],
+      "expected": true
     }
   ],
   "paramNames": [

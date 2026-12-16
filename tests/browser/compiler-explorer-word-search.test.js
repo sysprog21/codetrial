@@ -19,6 +19,7 @@ const problem = "word-search";
 // end of the word; `key` names a used tile; `flat` walks the row-major index
 // with no row check on a "left" move, a "right" move or both (true); `torus`
 // wraps a neighbour off the "rows" or the "cols" edges to the opposite one;
+// `starts` names the count, "rows" or "cols", that bounds both start loops;
 // `precheck` refuses a word needing more of a letter than the board holds.
 const tracer =
   ({
@@ -34,6 +35,7 @@ const tracer =
     key = (i, j, rows, cols) => i * cols + j,
     flat = false,
     torus = false,
+    starts = false,
     precheck = false,
   } = {}) =>
   (board, word) => {
@@ -78,8 +80,10 @@ const tracer =
       if (mark && release) used.delete(key(i, j, rows, cols));
       return found;
     };
-    return board.some((row, i) =>
-      row.some((_, j) =>
+    const bound = { rows, cols }[starts];
+    const span = (n) => [...Array(bound ?? n).keys()];
+    return span(rows).some((i) =>
+      span(cols).some((j) =>
         trace(fresh ? new Set() : shared, i, j, 0, null, null),
       ),
     );
@@ -162,6 +166,11 @@ test("each new word-search case is the only one that rejects its trace", () => {
       "top row does not touch the bottom row",
     ],
     [
+      "bounds both start loops by the column count",
+      { starts: "cols" },
+      "word starts below the first row",
+    ],
+    [
       "uppercases the word but not the tiles",
       { same: (tile, letter) => tile === letter.toUpperCase() },
       "word fills a one-tile board",
@@ -185,6 +194,18 @@ test("each new word-search case is the only one that rejects its trace", () => {
       );
     }
   }
+  // Bounding both start loops by the row count misses columns on a wide
+  // board, which three earlier cases already have, so no case is added.
+  for (const precheck of [false, true])
+    assert.deepEqual(
+      rejectingLabels(problem, tracer({ starts: "rows", precheck })),
+      [
+        "horizontal and vertical path",
+        "path bends twice",
+        "wide board keys every tile apart",
+      ],
+      "the earlier wide boards must reject a trace that bounds both start loops by the row count",
+    );
   // The "cannot reuse cell" board lacks a second "B", so a trace that marks
   // no tile shows that the precheck prunes before the search.
   assert.deepEqual(rejectingLabels(problem, tracer({ reuse: true })), [
