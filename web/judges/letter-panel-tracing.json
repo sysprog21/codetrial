@@ -200,6 +200,84 @@
         "ABCDA"
       ],
       "expected": false
+    },
+    {
+      "label": "word fills a one-tile board",
+      "input": [
+        [
+          [
+            "a"
+          ]
+        ],
+        "a"
+      ],
+      "expected": true
+    },
+    {
+      "label": "wide board keys every tile apart",
+      "input": [
+        [
+          [
+            "C",
+            "B",
+            "A"
+          ],
+          [
+            "D",
+            "E",
+            "F"
+          ]
+        ],
+        "ABCD"
+      ],
+      "expected": true
+    },
+    {
+      "label": "row end does not touch the next row",
+      "input": [
+        [
+          [
+            "X",
+            "X",
+            "A"
+          ],
+          [
+            "D",
+            "X",
+            "X"
+          ],
+          [
+            "X",
+            "X",
+            "D"
+          ],
+          [
+            "A",
+            "X",
+            "X"
+          ]
+        ],
+        "AD"
+      ],
+      "expected": false
+    },
+    {
+      "label": "top row does not touch the bottom row",
+      "input": [
+        [
+          [
+            "A"
+          ],
+          [
+            "X"
+          ],
+          [
+            "D"
+          ]
+        ],
+        "AD"
+      ],
+      "expected": false
     }
   ],
   "paramNames": [

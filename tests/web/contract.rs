@@ -1085,6 +1085,10 @@ fn static_problem_bank_and_judges_cover_each_problem() {
         ("word-search", "dead end frees its cells"),
         ("word-search", "letter case must match"),
         ("word-search", "loop back to the first tile"),
+        ("word-search", "word fills a one-tile board"),
+        ("word-search", "wide board keys every tile apart"),
+        ("word-search", "row end does not touch the next row"),
+        ("word-search", "top row does not touch the bottom row"),
     ] {
         let labels = judges[id]["cases"]
             .as_array()
