@@ -17,7 +17,8 @@ const problem = "word-search";
 // move; `grid` false keeps no used cells and only refuses the previous tile;
 // `same` compares a tile with a letter; `boundsFirst` checks bounds before the
 // end of the word; `key` names a used tile; `flat` walks the row-major index
-// with no row check on a "left" move, a "right" move or both (true);
+// with no row check on a "left" move, a "right" move or both (true); `torus`
+// wraps a neighbour off the "rows" or the "cols" edges to the opposite one;
 // `precheck` refuses a word needing more of a letter than the board holds.
 const tracer =
   ({
@@ -32,6 +33,7 @@ const tracer =
     boundsFirst = false,
     key = (i, j, rows, cols) => i * cols + j,
     flat = false,
+    torus = false,
     precheck = false,
   } = {}) =>
   (board, word) => {
@@ -45,6 +47,11 @@ const tracer =
     const cols = board[0].length;
     const shared = new Set();
     const next = (i, j, [di, dj]) => {
+      if (torus)
+        return [
+          torus === "cols" ? i + di : (i + di + rows) % rows,
+          torus === "rows" ? j + dj : (j + dj + cols) % cols,
+        ];
       const wraps = flat === true || flat === (dj < 0 ? "left" : "right");
       if (dj === 0 || !wraps) return [i + di, j + dj];
       const at = (i + di) * cols + j + dj;
@@ -143,6 +150,21 @@ test("each new word-search case is the only one that rejects its trace", () => {
       "keys used tiles by row * rows + column",
       { key: (i, j, rows) => i * rows + j },
       "wide board keys every tile apart",
+    ],
+    [
+      "wraps a column off one edge to the opposite edge",
+      { torus: "cols" },
+      "loop back to the first tile",
+    ],
+    [
+      "wraps a row off one edge to the opposite edge",
+      { torus: "rows" },
+      "top row does not touch the bottom row",
+    ],
+    [
+      "uppercases the word but not the tiles",
+      { same: (tile, letter) => tile === letter.toUpperCase() },
+      "word fills a one-tile board",
     ],
     ...[true, "left", "right"].map((flat) => [
       `walks the row-major index with no row check${flat === true ? "" : ` on a ${flat} move`}`,
