@@ -2290,6 +2290,13 @@
           "MCD"
         ],
         "expected": 1400
+      },
+      {
+        "label": "repeated standalone symbols",
+        "input": [
+          "MMMDCCLXXX"
+        ],
+        "expected": 3780
       }
     ],
     "paramNames": [
@@ -2353,6 +2360,13 @@
           444
         ],
         "expected": "CDXLIV"
+      },
+      {
+        "label": "triple repeats",
+        "input": [
+          3888
+        ],
+        "expected": "MMMDCCCLXXXVIII"
       }
     ],
     "paramNames": [

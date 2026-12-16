@@ -51,6 +51,13 @@
         444
       ],
       "expected": "CDXLIV"
+    },
+    {
+      "label": "triple repeats",
+      "input": [
+        3888
+      ],
+      "expected": "MMMDCCCLXXXVIII"
     }
   ],
   "paramNames": [
