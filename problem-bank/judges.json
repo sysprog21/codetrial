@@ -4923,6 +4923,62 @@
           "b"
         ],
         "expected": true
+      },
+      {
+        "label": "repeated positions differ",
+        "input": [
+          "aab",
+          "abb"
+        ],
+        "expected": false
+      },
+      {
+        "label": "mixed character pairs",
+        "input": [
+          "A1!",
+          "b2?"
+        ],
+        "expected": true
+      },
+      {
+        "label": "different earlier occurrences",
+        "input": [
+          "abca",
+          "xyzy"
+        ],
+        "expected": false
+      },
+      {
+        "label": "partially unchanged string",
+        "input": [
+          "abcc",
+          "bacc"
+        ],
+        "expected": true
+      },
+      {
+        "label": "third occurrence changes",
+        "input": [
+          "aaa",
+          "xxy"
+        ],
+        "expected": false
+      },
+      {
+        "label": "swapped second appearances",
+        "input": [
+          "abba",
+          "abab"
+        ],
+        "expected": false
+      },
+      {
+        "label": "joined indices collide past ten",
+        "input": [
+          "abcdefghijkbk",
+          "abcdefghijkla"
+        ],
+        "expected": false
       }
     ],
     "paramNames": [
