@@ -78,3 +78,30 @@ export const assertSolves = (problem, solve, message) => {
     );
   }
 };
+
+/// The four moves to a neighbouring tile of a grid, as [row, column] offsets,
+/// and the four diagonal ones, for the grid judges' searches.
+export const sides = [
+  [1, 0],
+  [-1, 0],
+  [0, 1],
+  [0, -1],
+];
+export const corners = [
+  [1, 1],
+  [1, -1],
+  [-1, 1],
+  [-1, -1],
+];
+
+/// Every order of `steps`, for a wrong search whose result depends on which
+/// move it tries first: a case meant to reject it must do so in each order.
+export const orders = (steps) =>
+  steps.length < 2
+    ? [steps]
+    : steps.flatMap((step, at) =>
+        orders(steps.filter((_, other) => other !== at)).map((rest) => [
+          step,
+          ...rest,
+        ]),
+      );

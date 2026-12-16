@@ -3,22 +3,13 @@ import assert from "node:assert/strict";
 import {
   assertRejects,
   assertSolves,
+  corners,
+  orders,
   rejectingLabels,
+  sides,
 } from "./compiler-explorer-fixture.js";
 
 const problem = "surrounded-regions";
-const sides = [
-  [1, 0],
-  [-1, 0],
-  [0, 1],
-  [0, -1],
-];
-const corners = [
-  [1, 1],
-  [1, -1],
-  [-1, 1],
-  [-1, -1],
-];
 const onEdge = (r, c, rows, cols) =>
   r === 0 || c === 0 || r === rows - 1 || c === cols - 1;
 const fill = (board, safe) => {
@@ -161,15 +152,6 @@ const pockets = (order) => (board) => {
     }
   return board;
 };
-const orders = (steps) =>
-  steps.length < 2
-    ? [steps]
-    : steps.flatMap((step, at) =>
-        orders(steps.filter((_, other) => other !== at)).map((rest) => [
-          step,
-          ...rest,
-        ]),
-      );
 const [down, up, right, left] = sides;
 const corridor = "corridor with four turns stays";
 const loneAir = "lone air on every side stays";
