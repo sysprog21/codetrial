@@ -1790,6 +1790,7 @@ class ReferenceTests(unittest.TestCase):
             "gas-station",
             "happy-number",
             "house-robber",
+            "is-subsequence",
             "merge-sorted-array",
             "minimum-genetic-mutation",
             "minimum-number-of-arrows-to-burst-balloons",

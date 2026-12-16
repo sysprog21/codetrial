@@ -42,6 +42,86 @@
         "abcde"
       ],
       "expected": true
+    },
+    {
+      "label": "reversed character order",
+      "input": [
+        "ab",
+        "ba"
+      ],
+      "expected": false
+    },
+    {
+      "label": "same repeated letter in both",
+      "input": [
+        "aa",
+        "aa"
+      ],
+      "expected": true
+    },
+    {
+      "label": "second copy comes too late",
+      "input": [
+        "aab",
+        "abax"
+      ],
+      "expected": false
+    },
+    {
+      "label": "letters present but out of order",
+      "input": [
+        "ab",
+        "xba"
+      ],
+      "expected": false
+    },
+    {
+      "label": "both empty",
+      "input": [
+        "",
+        ""
+      ],
+      "expected": true
+    },
+    {
+      "label": "empty t",
+      "input": [
+        "a",
+        ""
+      ],
+      "expected": false
+    },
+    {
+      "label": "single letter absent",
+      "input": [
+        "c",
+        "ab"
+      ],
+      "expected": false
+    },
+    {
+      "label": "single letter later in t",
+      "input": [
+        "a",
+        "ba"
+      ],
+      "expected": true
+    },
+    {
+      "label": "match away from both ends",
+      "input": [
+        "bac",
+        "xaabacby"
+      ],
+      "expected": true
+    },
+    {
+      "label": "repeat after a gap",
+      "input": [
+        "aa",
+        "aba"
+      ],
+      "expected": true
     }
   ],
   "paramNames": [
