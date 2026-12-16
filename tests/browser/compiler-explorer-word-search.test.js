@@ -13,7 +13,7 @@ const problem = "word-search";
 // A depth-first trace of `word` from every cell, with one option per defect:
 // `steps` are its moves; `release` frees a used cell when its branch fails;
 // `fresh` clears the used cells at each start; `markStart` marks the starting
-// tile; `reuse` marks no tile; `unmarkInLoop` frees a tile after each failed
+// tile; `onlyStart` marks the starting tile alone; `reuse` marks no tile; `unmarkInLoop` frees a tile after each failed
 // move; `grid` false keeps no used cells and only refuses the previous tile;
 // `same` compares a tile with a letter; `boundsFirst` checks bounds before the
 // end of the word; `key` names a used tile; `flat` walks the row-major index
@@ -27,6 +27,7 @@ const tracer =
     release = true,
     fresh = false,
     markStart = true,
+    onlyStart = false,
     reuse = false,
     unmarkInLoop = false,
     grid = true,
@@ -70,7 +71,7 @@ const tracer =
       if (!onBoard || used.has(key(i, j, rows, cols))) return false;
       if (!grid && last?.[0] === i && last?.[1] === j) return false;
       if (!same(board[i][j], word[k])) return false;
-      const mark = !reuse && grid && (markStart || k > 0);
+      const mark = !reuse && grid && (onlyStart ? k === 0 : markStart || k > 0);
       if (mark) used.add(key(i, j, rows, cols));
       const found = steps.some((step) => {
         const hit = trace(used, ...next(i, j, step), k + 1, [i, j], before);
@@ -211,13 +212,27 @@ test("each new word-search case is the only one that rejects its trace", () => {
   assert.deepEqual(rejectingLabels(problem, tracer({ reuse: true })), [
     "cannot reuse cell",
     "loop back to the first tile",
+    "word steps back onto a used tile",
   ]);
   assert.deepEqual(
     rejectingLabels(problem, tracer({ reuse: true, precheck: true })),
-    ["loop back to the first tile"],
+    ["loop back to the first tile", "word steps back onto a used tile"],
   );
-  // Freeing a tile inside the move loop lets later moves reuse it. Without
-  // the precheck, "cannot reuse cell" also rejects it unless right is first.
+  // Marking only the starting tile lets the search step back onto any other
+  // tile. Without the precheck, "cannot reuse cell" also rejects it; behind
+  // it, only a board that holds every letter of its word does.
+  for (const precheck of [false, true])
+    assert.deepEqual(
+      rejectingLabels(problem, tracer({ onlyStart: true, precheck })),
+      [
+        ...(precheck ? [] : ["cannot reuse cell"]),
+        "word steps back onto a used tile",
+      ],
+      `a trace that marks only the starting tile${precheck ? ", after a letter-count precheck" : ""}`,
+    );
+  // Freeing a tile inside the move loop lets later moves reuse it. Unless
+  // right is first, "word steps back onto a used tile" also rejects it, and
+  // so does "cannot reuse cell" without the precheck.
   for (const steps of orders(sides))
     for (const precheck of [false, true]) {
       const rightFirst = steps[0][0] === 0 && steps[0][1] === 1;
@@ -226,9 +241,13 @@ test("each new word-search case is the only one that rejects its trace", () => {
           problem,
           tracer({ unmarkInLoop: true, steps, precheck }),
         ),
-        precheck || rightFirst
+        rightFirst
           ? ["loop back to the first tile"]
-          : ["cannot reuse cell", "loop back to the first tile"],
+          : [
+              ...(precheck ? [] : ["cannot reuse cell"]),
+              "loop back to the first tile",
+              "word steps back onto a used tile",
+            ],
         `a trace that frees a tile inside its move loop, trying ${JSON.stringify(steps)}`,
       );
     }

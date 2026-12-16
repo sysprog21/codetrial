@@ -13576,6 +13576,22 @@
           "AB"
         ],
         "expected": true
+      },
+      {
+        "label": "word steps back onto a used tile",
+        "input": [
+          [
+            [
+              "A",
+              "B",
+              "C",
+              "X",
+              "B"
+            ]
+          ],
+          "ABCB"
+        ],
+        "expected": false
       }
     ],
     "paramNames": [
