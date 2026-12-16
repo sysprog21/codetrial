@@ -109,6 +109,21 @@ const boxed = (board) => {
   return fill(board, (r, c) => !sealed[r][c]);
 };
 
+// On a board one cell thick every cell is on the edge, so all air stays. These
+// solutions handle the boards `thin` picks wrongly and search the rest: one
+// fills all of their air, the other keeps only the first air cell.
+const flattens = (thin) => (board) =>
+  thin(board.length, board[0].length)
+    ? fill(board, () => false)
+    : search(sides)(board);
+const keepsFirst = (thin) => (board) => {
+  if (!thin(board.length, board[0].length)) return search(sides)(board);
+  let kept = false;
+  return fill(board, () => !kept && (kept = true));
+};
+const oneHigh = (rows) => rows === 1;
+const oneWide = (rows, cols) => cols === 1;
+
 const without = (dr, dc) => sides.filter(([r, c]) => r !== dr || c !== dc);
 const corner = (r, c, rows, cols) =>
   (r === 0 || r === rows - 1) && (c === 0 || c === cols - 1);
@@ -177,6 +192,8 @@ const wide = "wide board with open air stays";
 const tall = "tall board with open air stays";
 const edgePocket = "sealed and edge pockets";
 const sealedPocket = "sealed pocket fills";
+const oneRow = "one row with air stays";
+const oneColumn = "one column with air stays";
 // [what the solution does, the solution, a case that rejects it]
 const wrong = [
   ["keeping only air on the edge", search(sides, onEdge, 0), edgePocket],
@@ -308,6 +325,23 @@ const wrong = [
     tall,
   ],
   ["keeping air two steps from the edge", search(sides, onEdge, 2), corridor],
+  [
+    "filling all air on a board one row high or one column wide",
+    flattens((rows, cols) => oneHigh(rows) || oneWide(rows, cols)),
+    oneRow,
+  ],
+  ["filling all air on a board one row high", flattens(oneHigh), oneRow],
+  ["filling all air on a board one column wide", flattens(oneWide), oneColumn],
+  [
+    "keeping only the first air cell on a board one row high",
+    keepsFirst(oneHigh),
+    oneRow,
+  ],
+  [
+    "keeping only the first air cell on a board one column wide",
+    keepsFirst(oneWide),
+    oneColumn,
+  ],
 ];
 
 // The solutions each new case alone rejects: what the judge would accept again
@@ -324,13 +358,19 @@ const soleRejections = {
     "an edge walk that misses the bottom right corner",
   ],
   [wide]: [
-    "an edge walk whose top and bottom loop runs to the row count",
     "a visited key of the row times the row count plus the column",
     "a pocket check that stops at the first way out, trying down first",
   ],
   [tall]: [
-    "an edge walk whose left and right loop runs to the column count",
     "a pocket check that stops at the first way out, trying right first",
+  ],
+  [oneRow]: [
+    "filling all air on a board one row high",
+    "keeping only the first air cell on a board one row high",
+  ],
+  [oneColumn]: [
+    "filling all air on a board one column wide",
+    "keeping only the first air cell on a board one column wide",
   ],
 };
 
@@ -355,6 +395,25 @@ test("each added case is the only one rejecting the solutions it covers", () => 
       .filter((name) => rejecting.get(name).join() === label);
     assert.deepEqual(sole, names, `solutions only "${label}" rejects`);
   }
+});
+
+test("both thin boards reject filling every board one cell thick", () => {
+  const [, solve] = wrong.find(([name]) =>
+    name.startsWith("filling all air on a board one row high or"),
+  );
+  assert.deepEqual(rejectingLabels(problem, solve), [oneRow, oneColumn]);
+});
+
+test("the keep-first rows keep only the first air cell", () => {
+  assert.deepEqual(keepsFirst(oneHigh)([["X", "O", "O", "X"]]), [
+    ["X", "O", "X", "X"],
+  ]);
+  assert.deepEqual(keepsFirst(oneWide)([["X"], ["O"], ["O"], ["X"]]), [
+    ["X"],
+    ["O"],
+    ["X"],
+    ["X"],
+  ]);
 });
 
 test("the wide and tall boards reject the early pocket check in every order", () => {

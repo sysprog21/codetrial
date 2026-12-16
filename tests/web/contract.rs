@@ -896,6 +896,8 @@ fn static_problem_bank_and_judges_cover_each_problem() {
         ("surrounded-regions", "lone air on every side stays"),
         ("surrounded-regions", "wide board with open air stays"),
         ("surrounded-regions", "tall board with open air stays"),
+        ("surrounded-regions", "one row with air stays"),
+        ("surrounded-regions", "one column with air stays"),
         ("clone-graph", "chain graph deep copy"),
         ("evaluate-division", "disconnected components"),
         ("course-schedule", "long loop"),

@@ -536,6 +536,60 @@
           "X"
         ]
       ]
+    },
+    {
+      "label": "one row with air stays",
+      "input": [
+        [
+          [
+            "X",
+            "O",
+            "O",
+            "X"
+          ]
+        ]
+      ],
+      "expected": [
+        [
+          "X",
+          "O",
+          "O",
+          "X"
+        ]
+      ]
+    },
+    {
+      "label": "one column with air stays",
+      "input": [
+        [
+          [
+            "X"
+          ],
+          [
+            "O"
+          ],
+          [
+            "O"
+          ],
+          [
+            "X"
+          ]
+        ]
+      ],
+      "expected": [
+        [
+          "X"
+        ],
+        [
+          "O"
+        ],
+        [
+          "O"
+        ],
+        [
+          "X"
+        ]
+      ]
     }
   ],
   "paramNames": [
