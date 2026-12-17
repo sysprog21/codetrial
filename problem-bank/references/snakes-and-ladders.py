@@ -2,6 +2,12 @@ from collections import deque
 
 
 def snakesAndLadders(board):
+    if any(
+        type(x) is not int or not -(2**31) <= x < 2**31 for row in board for x in row
+    ):
+        raise ValueError(
+            f"board holds a value that is not a 32-bit whole number: {board}"
+        )
     n = len(board)
     if n < 2 or any(len(row) != n for row in board):
         raise ValueError(f"board is not a square of side 2 or more: {board}")
