@@ -898,6 +898,40 @@
           3,
           1
         ]
+      },
+      {
+        "label": "shift three elements right by six",
+        "input": [
+          [
+            1,
+            2,
+            3
+          ],
+          6
+        ],
+        "expected": [
+          1,
+          2,
+          3
+        ]
+      },
+      {
+        "label": "shift repeated values right by one",
+        "input": [
+          [
+            1,
+            2,
+            1,
+            3
+          ],
+          1
+        ],
+        "expected": [
+          3,
+          1,
+          2,
+          1
+        ]
       }
     ],
     "paramNames": [

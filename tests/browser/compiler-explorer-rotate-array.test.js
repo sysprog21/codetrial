@@ -12,7 +12,7 @@ const inPlace = (rotate) => (nums, k) => {
   return nums;
 };
 
-test("rotate-array shifts three elements right by seven and by five", () => {
+test("rotate-array handles multiple turns and repeated values", () => {
   const problem = "rotate-array";
   assert.equal(judges[problem].outputParam, 0);
 
@@ -24,6 +24,26 @@ test("rotate-array shifts three elements right by seven and by five", () => {
   };
   const subtractOneTurn = rotateWith((k, length) => k - length);
   const fixedOne = rotateWith(() => 1);
+  const stepAtLeastOnce = (nums, k) => {
+    if (!k) return;
+    k %= nums.length;
+    do nums.unshift(nums.pop());
+    while (--k > 0);
+  };
+  const stopAtSameValue = (nums, k) => {
+    const n = nums.length;
+    for (let start = 0, moved = 0; moved < n; start++) {
+      const first = nums[start];
+      let at = start;
+      let carried = first;
+      do {
+        const next = (at + k) % n;
+        [nums[next], carried] = [carried, nums[next]];
+        at = next;
+        moved++;
+      } while (carried !== first);
+    }
+  };
   const byIndex = (nums, k) => {
     const original = nums.slice();
     for (let i = 0; i < nums.length; i++) {
@@ -55,8 +75,18 @@ test("rotate-array shifts three elements right by seven and by five", () => {
   );
   assert.deepEqual(
     rejectingLabels(problem, inPlace(fixedOne)),
-    ["shift three elements right by five"],
-    "fixing the shift at one after wraparound must fail only on five steps",
+    ["shift three elements right by five", "shift three elements right by six"],
+    "fixing the shift at one after wraparound must fail on five and six steps",
+  );
+  assert.deepEqual(
+    rejectingLabels(problem, inPlace(stepAtLeastOnce)),
+    ["shift three elements right by six"],
+    "a positive whole number of turns must leave the array unchanged",
+  );
+  assert.deepEqual(
+    rejectingLabels(problem, inPlace(stopAtSameValue)),
+    ["shift repeated values right by one"],
+    "equal values at different indices must not end a cycle early",
   );
   for (const [name, rotate] of [
     ["modular indices", byIndex],
