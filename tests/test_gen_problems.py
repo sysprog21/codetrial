@@ -1,6 +1,8 @@
+import contextlib
 import importlib.util
 import io
 import json
+import signal
 import tempfile
 import unittest
 from pathlib import Path
@@ -1760,6 +1762,83 @@ class ReferenceTests(unittest.TestCase):
                 {"sum": self.judge([[[[1]], 1]])},
                 {"sum": "def other(nums):\n    return 1\n"},
             )
+
+    def test_integer_references_refuse_values_outside_32_bit_whole_numbers(self):
+        # The page hands an integer parameter a 32-bit whole number, so a
+        # reference must not answer for a boolean, a fraction or a value past
+        # either end of that range. Each value in each case is swapped for one
+        # such value at a time, and the reference has to raise ValueError.
+        source = GEN.read_json(GEN.JUDGE_SOURCE)
+        directory = GEN.ROOT / "problem-bank" / "references"
+        integer_judges = sorted(
+            path.stem
+            for path in directory.glob("*.py")
+            if any(
+                "integer" in param_type
+                for param_type in source[path.stem].get("paramTypes", [])
+            )
+        )
+        self.assertTrue(integer_judges)
+
+        @contextlib.contextmanager
+        def time_limit(seconds):
+            # A reference that accepts 2**31 may loop that many times (as
+            # climbing-stairs did), so a missing guard has to fail the case,
+            # through check_references, rather than hang the run.
+            if not hasattr(signal, "setitimer"):
+                yield
+                return
+
+            def expire(signum, frame):
+                raise TimeoutError(f"still running after {seconds} s")
+
+            previous = signal.signal(signal.SIGALRM, expire)
+            signal.setitimer(signal.ITIMER_REAL, seconds)
+            try:
+                yield
+            finally:
+                signal.setitimer(signal.ITIMER_REAL, 0)
+                signal.signal(signal.SIGALRM, previous)
+
+        def variants(value):
+            if type(value) is int:
+                yield (), "boolean", bool(value)
+                yield (), "fractional", value + 0.5
+                yield (), "above 32 bits", 2**31
+                yield (), "below 32 bits", -(2**31) - 1
+            elif type(value) is list:
+                for index, item in enumerate(value):
+                    for position, kind, replacement in variants(item):
+                        mutated = value.copy()
+                        mutated[index] = replacement
+                        yield (index, *position), kind, mutated
+
+        for judge_id in integer_judges:
+            with tempfile.TemporaryDirectory() as temporary:
+                only = Path(temporary)
+                (only / f"{judge_id}.py").write_text(
+                    (directory / f"{judge_id}.py").read_text()
+                )
+                judge = source[judge_id]
+                for number, case in enumerate(judge["cases"], start=1):
+                    for position, kind, args in variants(case["input"]):
+                        with self.subTest(
+                            judge_id=judge_id,
+                            case=number,
+                            position=position,
+                            variant=kind,
+                        ):
+                            judges = {
+                                judge_id: {
+                                    **judge,
+                                    "cases": [{"input": args, "expected": None}],
+                                }
+                            }
+                            with self.assertRaisesRegex(
+                                RuntimeError, f"^{judge_id}: case 1 raises ValueError"
+                            ):
+                                with time_limit(5):
+                                    GEN.check_references(judges, only)
 
     def test_every_reference_in_the_bank_passes(self):
         # check_references visits only the files it finds, so a reference
