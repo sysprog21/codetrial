@@ -13549,6 +13549,228 @@
           "GOAT"
         ],
         "expected": true
+      },
+      {
+        "label": "diagonal cell is not adjacent",
+        "input": [
+          [
+            [
+              "D",
+              "X",
+              "D"
+            ],
+            [
+              "X",
+              "A",
+              "X"
+            ],
+            [
+              "D",
+              "X",
+              "D"
+            ]
+          ],
+          "AD"
+        ],
+        "expected": false
+      },
+      {
+        "label": "dead end frees its cells",
+        "input": [
+          [
+            [
+              "B",
+              "A",
+              "A"
+            ],
+            [
+              "A",
+              "A",
+              "A"
+            ],
+            [
+              "A",
+              "B",
+              "B"
+            ]
+          ],
+          "BAAAABBA"
+        ],
+        "expected": true
+      },
+      {
+        "label": "letter case must match",
+        "input": [
+          [
+            [
+              "a",
+              "B",
+              "X",
+              "A"
+            ]
+          ],
+          "AB"
+        ],
+        "expected": false
+      },
+      {
+        "label": "loop back to the first tile",
+        "input": [
+          [
+            [
+              "A",
+              "D",
+              "X",
+              "A",
+              "B"
+            ],
+            [
+              "B",
+              "C",
+              "X",
+              "D",
+              "C"
+            ]
+          ],
+          "ABCDA"
+        ],
+        "expected": false
+      },
+      {
+        "label": "word fills a one-tile board",
+        "input": [
+          [
+            [
+              "a"
+            ]
+          ],
+          "a"
+        ],
+        "expected": true
+      },
+      {
+        "label": "wide board keys every tile apart",
+        "input": [
+          [
+            [
+              "C",
+              "B",
+              "A"
+            ],
+            [
+              "D",
+              "E",
+              "F"
+            ]
+          ],
+          "ABCD"
+        ],
+        "expected": true
+      },
+      {
+        "label": "row end does not touch the next row",
+        "input": [
+          [
+            [
+              "X",
+              "X",
+              "A"
+            ],
+            [
+              "D",
+              "X",
+              "X"
+            ],
+            [
+              "X",
+              "X",
+              "D"
+            ],
+            [
+              "A",
+              "X",
+              "X"
+            ]
+          ],
+          "AD"
+        ],
+        "expected": false
+      },
+      {
+        "label": "top row does not touch the bottom row",
+        "input": [
+          [
+            [
+              "A"
+            ],
+            [
+              "X"
+            ],
+            [
+              "D"
+            ]
+          ],
+          "AD"
+        ],
+        "expected": false
+      },
+      {
+        "label": "word starts below the first row",
+        "input": [
+          [
+            [
+              "B"
+            ],
+            [
+              "A"
+            ],
+            [
+              "X"
+            ]
+          ],
+          "AB"
+        ],
+        "expected": true
+      },
+      {
+        "label": "word steps back onto a used tile",
+        "input": [
+          [
+            [
+              "A",
+              "B",
+              "C",
+              "X",
+              "B"
+            ]
+          ],
+          "ABCB"
+        ],
+        "expected": false
+      },
+      {
+        "label": "bottom-right tile does not wrap around",
+        "input": [
+          [
+            [
+              "X",
+              "X",
+              "D"
+            ],
+            [
+              "X",
+              "X",
+              "X"
+            ],
+            [
+              "D",
+              "X",
+              "A"
+            ]
+          ],
+          "AD"
+        ],
+        "expected": false
       }
     ],
     "paramNames": [
