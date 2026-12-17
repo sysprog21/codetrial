@@ -570,6 +570,88 @@ test("renderValue serializes and truncates long output", () => {
   );
 });
 
+// A character outside the basic plane is two UTF-16 units, and the cut counts
+// units, so it can end between them. JSON.stringify writes the lone first half
+// that leaves as an escape the agent's parser refuses, and the agent then drops
+// the whole test-results packet, not only this value. The emoji is a fixture
+// for its width, not for its meaning.
+const WIDE = "\u{1F600}";
+
+test("renderValue keeps the longest well-formed prefix of a long value", () => {
+  // Shifting the characters by one letter at a time moves the cut through
+  // both halves of a pair. Their first halves are 0xD800, 0xD83D and 0xDBFF:
+  // both ends of the range a cut backs up on, and one inside it. The quote
+  // JSON.stringify opens with is unit 0, so `letters` letters put the first
+  // half at unit letters + 1, and the cut keeps units 0-116; the three
+  // placements around that bound are also spelled out.
+  const examples = {
+    114: `"${"a".repeat(114)}${WIDE}…`, // the pair ends at the cut
+    115: `"${"a".repeat(115)}…`, // the cut falls inside the pair
+    116: `"${"a".repeat(116)}…`, // the pair starts after the cut
+  };
+  for (const wide of ["\u{10000}", WIDE, "\u{10FFFD}"]) {
+    for (let letters = 0; letters <= 200; letters += 1) {
+      const value = "a".repeat(letters) + wide.repeat(80);
+      const whole = JSON.stringify(value);
+      const shown = renderValue(value);
+      const kept = shown.slice(0, -1);
+      const label = `${letters} letters before U+${wide.codePointAt(0).toString(16)}`;
+      if (wide === WIDE && letters in examples) {
+        assert.equal(shown, examples[letters], label);
+      }
+      assert.ok(shown.isWellFormed(), label);
+      assert.ok(shown.endsWith("…"), label);
+      assert.ok(whole.startsWith(kept), label);
+      assert.equal(
+        kept.length,
+        whole.slice(0, 117).isWellFormed() ? 117 : 116,
+        label,
+      );
+    }
+  }
+});
+
+test("renderValue cuts text only past 120 units", () => {
+  // JSON.stringify adds two quotes, so these serialize to 120, 121 and 121
+  // units: the longest text shown whole, the shortest one cut, and the
+  // shortest one cut with a pair straddling the cut.
+  const longest = "a".repeat(118);
+  assert.equal(renderValue(longest), `"${longest}"`);
+  assert.equal(renderValue("a".repeat(119)), `"${"a".repeat(116)}…`);
+  assert.equal(
+    renderValue(`${"a".repeat(115)}${WIDE}aa`),
+    `"${"a".repeat(115)}…`,
+  );
+});
+
+test("renderValue output is well formed whichever path made its text", () => {
+  // A whole pair in a value shown in full is kept as it is.
+  assert.equal(renderValue(`a${WIDE}b`), `"a${WIDE}b"`);
+  // JSON.stringify escapes a lone surrogate inside a string, but a value it
+  // cannot write falls back to String, which keeps one as it is: a value
+  // JSON.stringify skips, and one whose toJSON throws. Either half can be the
+  // one left alone, so each is tried at both ends of its range.
+  for (const half of ["\ud800", "\udbff", "\udc00", "\udfff"]) {
+    const label = `U+${half.charCodeAt(0).toString(16)}`;
+    assert.equal(renderValue(Symbol(half)), "Symbol(\ufffd)", label);
+    assert.equal(
+      renderValue({
+        toJSON() {
+          throw new Error("not JSON");
+        },
+        toString: () => half,
+      }),
+      "\ufffd",
+      label,
+    );
+    assert.equal(
+      renderValue(Symbol(`${half}${"a".repeat(200)}`)),
+      `Symbol(\ufffd${"a".repeat(109)}…`,
+      label,
+    );
+  }
+});
+
 test("testPayload keeps the agent wire contract and caps failures at four", () => {
   const summary = {
     passed: 1,

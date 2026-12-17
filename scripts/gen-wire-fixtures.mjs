@@ -206,6 +206,40 @@ function testResultsCases() {
         }),
       },
       {
+        // Each value is the producer's own renderValue output, cut where a
+        // character outside the basic plane straddles its bound, in both lists
+        // that carry values: a failure and a case the candidate added. A lone
+        // half left there reaches the agent as an escape its parser refuses,
+        // and it drops the whole packet rather than the one field.
+        name: "values cut beside a character outside the basic plane",
+        payload: lib.testPayload({
+          passed: 0,
+          total: 1,
+          language: "python",
+          code: EDITED,
+          setupError: null,
+          cases: [
+            {
+              label: "example 1",
+              pass: false,
+              input: lib.renderValue(["\u{1F600}".repeat(80)]),
+              expected: lib.renderValue(`a${"\u{1F600}".repeat(80)}`),
+              got: lib.renderValue(`b${"\u{1F600}".repeat(80)}`),
+              timeMs: 1,
+            },
+            {
+              label: "Your case 1",
+              candidate: true,
+              pass: false,
+              input: lib.renderValue(["\u{10000}".repeat(80)]),
+              expected: lib.renderValue(`a${"\u{10FFFD}".repeat(80)}`),
+              got: lib.renderValue(`b${"\u{10000}".repeat(80)}`),
+              timeMs: 1,
+            },
+          ],
+        }),
+      },
+      {
         name: "setup error",
         payload: lib.testPayload({
           passed: 0,

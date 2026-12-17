@@ -72,6 +72,11 @@ failure naming what the two sides now disagree about.
 - A test run that passed, one that failed, and one that could not start. The
   agent picks its reaction from `passed`, `total`, and `setupError`; a renamed
   field congratulates a candidate whose tests failed.
+- A test run whose values were cut beside a character outside the Basic
+  Multilingual Plane, in a failure and in a case the candidate added, the two
+  lists that carry values. `renderValue` cuts at 117 UTF-16 units, and a cut
+  between the two halves of a pair leaves a lone surrogate, which the agent's
+  parser refuses along with the whole packet.
 
 ## Other fixtures here
 
