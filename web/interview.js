@@ -190,6 +190,7 @@ import {
   unclearLineIds,
   updateCaptions,
 } from "./captions.js";
+import { atScrollEnd } from "./scroll-follow.js";
 import { initLocalRecording } from "./local-recorder.js";
 import {
   consentGiven,
@@ -6195,10 +6196,15 @@ function compactJimStageBesideNarrowPanel(panel, place) {
       example
         .querySelector('[data-action="expand"]')
         .focus({ preventScroll: true });
-    shell.classList.toggle("drawing-stack", stacked);
     const strip = cardWidth >= JIM_SELF_VIEW_WIDTH_PX + 1.25 * rem + 2;
     const below =
       drawingVisible && (stacked || !(desktopDrawing.matches && strip));
+    // Measure before docking shortens the bar. A finished line has no
+    // further reveal tick to bring its last words back into view.
+    const moving = below !== (nodes.jimStage.firstElementChild === captions);
+    const followEnd = moving && atScrollEnd(captions);
+    const scrollTop = moving ? captions.scrollTop : 0;
+    shell.classList.toggle("drawing-stack", stacked);
     shell.classList.toggle("drawing-captions-below", below);
     nodes.jimStage.style.maxWidth =
       drawingVisible && !below && desktopDrawing.matches && strip
@@ -6207,12 +6213,10 @@ function compactJimStageBesideNarrowPanel(panel, place) {
     // Docked, the captions lead the card so they stay in view when the card
     // scrolls; moving them keeps Tab in the order they are seen. Moving a
     // node drops its focus and resets its scroll, so both are put back.
-    if (below !== (nodes.jimStage.firstElementChild === captions)) {
+    if (moving) {
       const focused = document.activeElement;
-      const { scrollTop } = captions;
       if (below) nodes.jimStage.prepend(captions);
       else turnRow.after(captions);
-      captions.scrollTop = scrollTop;
       if (captions.contains(focused)) focused.focus({ preventScroll: true });
     }
     const compact =
@@ -6232,6 +6236,8 @@ function compactJimStageBesideNarrowPanel(panel, place) {
     )
       nodes.jimStage.focus({ preventScroll: true });
     place();
+    if (moving)
+      captions.scrollTop = followEnd ? captions.scrollHeight : scrollTop;
     if (stacked && (justExpanded || movedFocus))
       panel.scrollIntoView({ block: "start" });
   };

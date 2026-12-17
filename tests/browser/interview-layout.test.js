@@ -684,6 +684,47 @@ test("resizing across the dock keeps focus on Unclear and the captions' scroll",
   }
 });
 
+test("a finished caption stays at its end when the drawing docks it", async (t) => {
+  if (!browser) return t.skip("playwright chromium unavailable");
+  const page = await openInterview(900, 800, "&exampleDrawing=1");
+  t.after(() => page.close());
+  await closeSetupCheck(page);
+  await page.evaluate(() => {
+    document.querySelector("#example-board").open = true;
+    document.querySelector("#self-view").hidden = false;
+    document.querySelector("#captions-bar").hidden = false;
+    document.querySelector("#caption-unclear").hidden = false;
+    document.querySelector("#captions-text").textContent = "Jim: ".repeat(400);
+  });
+  await settled(page);
+  const bar = page.locator("#captions-bar");
+  await bar.evaluate((node) => (node.scrollTop = node.scrollHeight));
+  const measure = () =>
+    bar.evaluate((node) => ({
+      height: node.clientHeight,
+      top: node.scrollTop,
+      end: node.scrollHeight - node.clientHeight,
+    }));
+  const atEnd = async () => {
+    await settled(page);
+    const { height, top, end } = await measure();
+    assert.ok(
+      top > 0 && Math.abs(top - end) <= 2,
+      `caption at ${top} of ${end}`,
+    );
+    return height;
+  };
+  const before = await atEnd();
+  await page.getByRole("button", { name: "Expand drawing" }).click();
+  assert.ok((await atEnd()) < before);
+  for (const width of [1440, 900]) {
+    await page.setViewportSize({ width, height: 800 });
+    await atEnd();
+  }
+  await page.getByRole("button", { name: "Shrink drawing" }).click();
+  await atEnd();
+});
+
 test("expanding with focus on Hide avatar moves it to Jim's stage", async (t) => {
   if (!browser) return t.skip("playwright chromium unavailable");
   const page = await openInterview(1440, 900, "&exampleDrawing=1");
