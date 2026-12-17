@@ -1229,6 +1229,17 @@ test("local recording controls preserve the original problem reading space", asy
   }
 });
 
+function actionCenter(page, action) {
+  return page
+    .getByRole("button", { name: action, exact: true })
+    .evaluate((button) => {
+      const box = button.getBoundingClientRect();
+      const x = box.x + box.width / 2;
+      const y = box.y + box.height / 2;
+      return button.contains(document.elementFromPoint(x, y)) ? { x, y } : null;
+    });
+}
+
 test("a wide label in a short drawing loses as little text as possible to the controls", async (t) => {
   if (!browser) return t.skip("playwright chromium unavailable");
   const page = await openInterview(900, 500, "&exampleDrawing=1", true);
@@ -1250,6 +1261,9 @@ test("a wide label in a short drawing loses as little text as possible to the co
     [40, 56],
     [36, 24],
     [25, 38],
+    // The top or bottom drag edge crosses the buttons.
+    [24, 20],
+    [10, 27],
   ]) {
     await page.mouse.move(box.x + 12, surface.y + above);
     await page.mouse.down();
@@ -1275,6 +1289,11 @@ test("a wide label in a short drawing loses as little text as possible to the co
       overlap <= Math.max(0, card.height - space) + 1,
       `with ${above}px above and ${below}px below, controls cover ${overlap}px`,
     );
+    for (const action of ["Confirm", "Cancel"])
+      assert.ok(
+        await actionCenter(page, action),
+        `${action} with ${above}px above and ${below}px below`,
+      );
     await input.press("Escape");
   }
 });
@@ -1438,16 +1457,7 @@ test("expanded drawing text controls stay reachable beside long captions and sel
             .fill("boundary label");
           // Pressed where it is drawn, as a pointer would: a locator click
           // scrolls the surface first and reaches a control it clips.
-          const reachable = await page
-            .getByRole("button", { name: action, exact: true })
-            .evaluate((button) => {
-              const box = button.getBoundingClientRect();
-              const x = box.x + box.width / 2;
-              const y = box.y + box.height / 2;
-              if (!button.contains(document.elementFromPoint(x, y)))
-                return null;
-              return { x, y };
-            });
+          const reachable = await actionCenter(page, action);
           assert.ok(reachable, `${width}x${height} at ${x},${y}: ${action}`);
           await page.mouse.click(reachable.x, reachable.y);
           await page.locator(".board-text-draft").waitFor({ state: "hidden" });
@@ -1614,15 +1624,8 @@ test("a text draft refits when a shorter window leaves the canvas size unchanged
     await settled(page);
     const after = await canvas.boundingBox();
     assert.equal(after.height, before.height);
-    const target = await page
-      .getByRole("button", { name: "Confirm", exact: true })
-      .evaluate((node) => {
-        const box = node.getBoundingClientRect();
-        const x = box.x + box.width / 2,
-          y = box.y + box.height / 2;
-        return { x, y, hit: node.contains(document.elementFromPoint(x, y)) };
-      });
-    assert.ok(target.hit);
+    const target = await actionCenter(page, "Confirm");
+    assert.ok(target);
     await page.mouse.click(target.x, target.y);
     await page.locator(".board-text-draft").waitFor({ state: "hidden" });
   } finally {
