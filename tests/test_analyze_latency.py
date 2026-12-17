@@ -711,13 +711,23 @@ class ComparisonTests(unittest.TestCase):
         # count when the untied floor 2 / C(m + n, m) is above 0.05 too, and
         # the tied medians otherwise. p <= 0.05 is significant, so a bound of
         # exactly 0.05 gets no note.
-        level = "these medians cannot give p below"
+        level = "smallest possible p with these medians"
         three, slower = (1_000, 1_100, 1_200), (2_000, 2_100, 2_200, 2_300)
         rows = [
             # (before, after, p, after_faster, min_p, note)
-            (three, slower[:3], 0.1, 0.0, 0.1, "p cannot fall below 0.1"),
+            (three, slower[:3], 0.1, 0.0, 0.1, "smallest possible p 0.1"),
             # Three against four: the untied floor is 2/35, still above.
-            (three, slower, 2 / 35, 0.0, 2 / 35, "p cannot fall below 0.0571"),
+            (three, slower, 2 / 35, 0.0, 2 / 35, "smallest possible p 0.0571"),
+            # One against 29: p is at its bound, 2/30, which prints rounded up,
+            # so the note must not say that p cannot be below what it prints.
+            (
+                (1_000,),
+                tuple(range(2_000, 2_290, 10)),
+                2 / 30,
+                0.0,
+                2 / 30,
+                "smallest possible p 0.0667",
+            ),
             # Four a side untied can reach 2/70: no note.
             (three + (1_300,), three + (1_300,), 1, 0.5, 2 / 70, None),
             # Four a side could reach 2/70; all equal, these values cannot go
@@ -728,7 +738,7 @@ class ComparisonTests(unittest.TestCase):
             ((1_000,) * 2, (2_000,) * 5, 1 / 21, 0.0, 1 / 21, None),
             # Three a side untied could reach 0.1; all six tied cannot go
             # below 1, and the note gives that bound, not the untied 0.1.
-            ((1_000,) * 3, (1_000,) * 3, 1, 0.5, 1, "p cannot fall below 1"),
+            ((1_000,) * 3, (1_000,) * 3, 1, 0.5, 1, "smallest possible p 1"),
             # One against 39: the count floor is 2/40 = 0.05 exactly.
             ((1_000,), tuple(range(2_000, 2_390, 10)), 0.05, 0.0, 0.05, None),
             # Tied, the same counts cannot go below 1; the floor is not above
@@ -751,7 +761,9 @@ class ComparisonTests(unittest.TestCase):
                 ) + (f"  ({note})" if note else "")
                 (line,) = [s.strip() for s in text.splitlines() if "sessions " in s]
                 self.assertEqual(line, expected)
-                self.assertEqual(text.count("cannot"), 0 if note is None else 1)
+                self.assertEqual(
+                    text.count("smallest possible p"), 0 if note is None else 1
+                )
         # As the two against five line prints it.
         self.assertEqual(MODULE.p_text(1 / 21), "0.0476")
         # A kind one side never saw has no sessions to compare.

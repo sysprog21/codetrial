@@ -114,7 +114,9 @@ class TwoArmTests(unittest.TestCase):
 
 
 def mann_whitney_by_listing(x, y):
-    """The two-sided p over every relabelling, listed one by one."""
+    """The two-sided p and the smallest p any relabelling could give: the
+    shares of relabellings at least as far from the centre as the observed
+    split and as the farthest one, from a single listing of them all."""
     pooled, m, n = x + y, len(x), len(y)
 
     def u(chosen):
@@ -123,9 +125,12 @@ def mann_whitney_by_listing(x, y):
             (a > b) + (a == b) / 2 for a in (pooled[i] for i in chosen) for b in rest
         )
 
-    us = [u(c) for c in itertools.combinations(range(m + n), m)]
-    observed = abs(u(range(m)) - m * n / 2)
-    return sum(abs(v - m * n / 2) >= observed for v in us) / len(us)
+    spreads = [abs(u(c) - m * n / 2) for c in itertools.combinations(range(m + n), m)]
+    # The first combination listed is x itself, the observed split.
+    return tuple(
+        sum(s >= reach for s in spreads) / len(spreads)
+        for reach in (spreads[0], max(spreads))
+    )
 
 
 def mann_whitney_by_no_ties_table(x, y):
@@ -156,9 +161,8 @@ class MannWhitneyTests(unittest.TestCase):
                 x = [draw() for _ in range(m)]
                 y = [draw() for _ in range(n)]
                 with self.subTest(m=m, n=n, data=name):
-                    self.assertAlmostEqual(
-                        E.mann_whitney(x, y)["p"], mann_whitney_by_listing(x, y), 12
-                    )
+                    listed_p, _ = mann_whitney_by_listing(x, y)
+                    self.assertAlmostEqual(E.mann_whitney(x, y)["p"], listed_p, 12)
 
     def test_ties_are_not_read_from_a_no_ties_table(self):
         # Pooled 5 6 7 7 7 7 8 9: the observed split is the most extreme,
@@ -202,18 +206,11 @@ class MannWhitneyTests(unittest.TestCase):
         # five, 0.4. With the 1s tied, a lone 2 on one side is the only split
         # that far from the centre: one of five, 0.2.
         x, y = [1], [1, 1, 1, 2]
-        pooled = x + y
-        listed = min(
-            mann_whitney_by_listing(
-                [pooled[i] for i in chosen],
-                [pooled[i] for i in range(5) if i not in chosen],
-            )
-            for chosen in itertools.combinations(range(5), 1)
-        )
+        listed_p, listed_min_p = mann_whitney_by_listing(x, y)
         result = E.mann_whitney(x, y)
-        self.assertAlmostEqual(result["min_p"], listed)
+        self.assertAlmostEqual(result["min_p"], listed_min_p)
         self.assertAlmostEqual(result["min_p"], 0.2)
-        self.assertAlmostEqual(result["p"], mann_whitney_by_listing(x, y))
+        self.assertAlmostEqual(result["p"], listed_p)
         self.assertAlmostEqual(E.mann_whitney([1], [2, 3, 4, 5])["min_p"], 0.4)
 
     def test_either_sample_first_gives_the_same_p(self):
@@ -224,7 +221,8 @@ class MannWhitneyTests(unittest.TestCase):
         self.assertAlmostEqual(forward["p"], backward["p"], 12)
         self.assertAlmostEqual(forward["min_p"], backward["min_p"], 12)
         self.assertEqual(forward["u"] + backward["u"], 36)
-        self.assertAlmostEqual(forward["p"], mann_whitney_by_listing(x, y), 12)
+        listed_p, _ = mann_whitney_by_listing(x, y)
+        self.assertAlmostEqual(forward["p"], listed_p, 12)
 
     def test_random_tied_samples_match_listing_every_relabelling(self):
         # Few distinct values put tied groups at both ends, where the closed
@@ -234,25 +232,9 @@ class MannWhitneyTests(unittest.TestCase):
             for _ in range(15):
                 x = [rng.randrange(3) for _ in range(m)]
                 y = [rng.randrange(3) for _ in range(n)]
-                pooled = x + y
-                spreads = [
-                    abs(
-                        sum(
-                            (pooled[i] > pooled[j]) + (pooled[i] == pooled[j]) / 2
-                            for i in chosen
-                            for j in range(m + n)
-                            if j not in chosen
-                        )
-                        - m * n / 2
-                    )
-                    for chosen in itertools.combinations(range(m + n), m)
-                ]
-                widest = max(spreads)
-                listed_min_p = sum(s >= widest for s in spreads) / len(spreads)
+                listed_p, listed_min_p = mann_whitney_by_listing(x, y)
                 result = E.mann_whitney(x, y)
-                self.assertAlmostEqual(
-                    result["p"], mann_whitney_by_listing(x, y), 12, (x, y)
-                )
+                self.assertAlmostEqual(result["p"], listed_p, 12, (x, y))
                 self.assertAlmostEqual(result["min_p"], listed_min_p, 12, (x, y))
 
     def test_large_samples_are_sampled_with_a_fixed_seed(self):

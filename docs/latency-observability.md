@@ -195,11 +195,11 @@ observed medians can give is `min_p` in the JSON; without ties it is 2 / C(m +
 n, m) for m and n sessions (three sessions a side: 0.1), and tied medians move
 it up or down, so that two sessions against five can still reach p = 1/21 when
 ties lower it. The line notes the smallest p only when it is above 0.05, so that
-no p these medians could give would show a shift. It says `p cannot fall below`
+no p these medians could give would show a shift. It says `smallest possible p`
 when 2 / C(m + n, m) is above 0.05 too, so more sessions are what is missing,
-and `these medians cannot give p below` when there are sessions enough and the
-ties are what keeps it up. Interleave the two arms' sessions so that provider
-drift falls on both alike.
+and `smallest possible p with these medians` when there are sessions enough and
+the ties are what keeps it up. Interleave the two arms' sessions so that
+provider drift falls on both alike.
 
 For a pre-change soak baseline, build and run a checkout pinned to its recorded
 revision. Use an isolated copy of the selected provider config when comparing

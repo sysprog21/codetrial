@@ -2132,9 +2132,9 @@ def render_comparison(comparison):
                 floor = 2 / math.comb(count["before"] + count["after"], count["before"])
                 if sessions["min_p"] > 0.05:
                     note = (
-                        "p cannot fall below"
+                        "smallest possible p"
                         if floor > 0.05
-                        else "these medians cannot give p below"
+                        else "smallest possible p with these medians"
                     )
                     line += f"  ({note} {p_text(sessions['min_p'])})"
                 lines.append(line)
