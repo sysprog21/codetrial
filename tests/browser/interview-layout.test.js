@@ -15,6 +15,7 @@ import {
   closeSetupCheck,
   DEFAULT_RUNTIME_CONFIG,
   launchChromium,
+  pauseClock,
   read,
   startStaticServer,
 } from "./source.js";
@@ -80,12 +81,11 @@ const interviewReady = (page) =>
 
 // Two frames: the drawer repaints from observers a frame or two after a
 // change, and a wheel scrolls on a later frame.
-const settled = (page) =>
+const settled = (page, frame) =>
   page.evaluate(
-    () =>
-      new Promise((done) =>
-        requestAnimationFrame(() => requestAnimationFrame(done)),
-      ),
+    (next = requestAnimationFrame) =>
+      new Promise((done) => next(() => next(done))),
+    frame,
   );
 
 /// What holdWorkspaceBehindDialogs in web/interview.js makes inert.
@@ -688,7 +688,12 @@ async function longCaption(t, height, final) {
   const page = await openInterview(900, height, "&exampleDrawing=1");
   t.after(() => page.close());
   await closeSetupCheck(page);
+  // Let the browser paint while the caption's idle timer stands still.
+  const frame = await page.evaluateHandle(() =>
+    requestAnimationFrame.bind(window),
+  );
   await page.clock.install();
+  await pauseClock(page);
   let shown = 0;
   const reveal = async (words, done) => {
     await page.evaluate(
@@ -711,7 +716,7 @@ async function longCaption(t, height, final) {
   await reveal(400, final);
   const bar = page.locator("#captions-bar");
   const measure = async () => {
-    await settled(page);
+    await settled(page, frame);
     return bar.evaluate((node) => ({
       height: node.clientHeight,
       top: node.scrollTop,
@@ -751,7 +756,8 @@ test("docking again keeps a paused caption paused after a clamp", async (t) => {
   const { page, bar, measure, reveal } = await longCaption(t, 800, false);
   const expand = page.getByRole("button", { name: "Expand drawing" });
   await expand.click();
-  await settled(page);
+  const docked = await measure();
+  assert.ok(docked.top > 100);
   await bar.evaluate((node) => (node.scrollTop -= 100));
   const paused = await measure();
   assert.ok(paused.top < paused.end);
