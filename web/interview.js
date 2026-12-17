@@ -186,11 +186,11 @@ import {
 import {
   dismissCaptions,
   initCaptions,
+  preserveCaptionScroll,
   showCaptions,
   unclearLineIds,
   updateCaptions,
 } from "./captions.js";
-import { atScrollEnd } from "./scroll-follow.js";
 import { initLocalRecording } from "./local-recorder.js";
 import {
   consentGiven,
@@ -6199,11 +6199,8 @@ function compactJimStageBesideNarrowPanel(panel, place) {
     const strip = cardWidth >= JIM_SELF_VIEW_WIDTH_PX + 1.25 * rem + 2;
     const below =
       drawingVisible && (stacked || !(desktopDrawing.matches && strip));
-    // Measure before docking shortens the bar. A finished line has no
-    // further reveal tick to bring its last words back into view.
     const moving = below !== (nodes.jimStage.firstElementChild === captions);
-    const followEnd = moving && atScrollEnd(captions);
-    const scrollTop = moving ? captions.scrollTop : 0;
+    const restoreScroll = moving ? preserveCaptionScroll() : null;
     shell.classList.toggle("drawing-stack", stacked);
     shell.classList.toggle("drawing-captions-below", below);
     nodes.jimStage.style.maxWidth =
@@ -6236,8 +6233,7 @@ function compactJimStageBesideNarrowPanel(panel, place) {
     )
       nodes.jimStage.focus({ preventScroll: true });
     place();
-    if (moving)
-      captions.scrollTop = followEnd ? captions.scrollHeight : scrollTop;
+    restoreScroll?.();
     if (stacked && (justExpanded || movedFocus))
       panel.scrollIntoView({ block: "start" });
   };

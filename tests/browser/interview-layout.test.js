@@ -684,29 +684,47 @@ test("resizing across the dock keeps focus on Unclear and the captions' scroll",
   }
 });
 
-test("a finished caption stays at its end when the drawing docks it", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
-  const page = await openInterview(900, 800, "&exampleDrawing=1");
+async function longCaption(t, height, final) {
+  const page = await openInterview(900, height, "&exampleDrawing=1");
   t.after(() => page.close());
   await closeSetupCheck(page);
+  await page.clock.install();
+  let shown = 0;
+  const reveal = async (words, done) => {
+    await page.evaluate(
+      async ({ words, done }) => {
+        const { updateCaptions } = await import("./captions.js");
+        updateCaptions("interviewer", "Jim: ".repeat(words), "turn", {
+          final: done,
+        });
+      },
+      { words, done },
+    );
+    // Eight characters per 300ms tick. Stop before the interim idle timeout.
+    await page.clock.runFor(Math.ceil(((words - shown) * 5) / 8) * 300);
+    shown = words;
+  };
   await page.evaluate(() => {
     document.querySelector("#example-board").open = true;
     document.querySelector("#self-view").hidden = false;
-    document.querySelector("#captions-bar").hidden = false;
-    document.querySelector("#caption-unclear").hidden = false;
-    document.querySelector("#captions-text").textContent = "Jim: ".repeat(400);
   });
-  await settled(page);
+  await reveal(400, final);
   const bar = page.locator("#captions-bar");
-  await bar.evaluate((node) => (node.scrollTop = node.scrollHeight));
-  const measure = () =>
-    bar.evaluate((node) => ({
+  const measure = async () => {
+    await settled(page);
+    return bar.evaluate((node) => ({
       height: node.clientHeight,
       top: node.scrollTop,
       end: node.scrollHeight - node.clientHeight,
     }));
+  };
+  return { page, bar, measure, reveal };
+}
+
+test("a finished caption stays at its end when the drawing docks it", async (t) => {
+  if (!browser) return t.skip("playwright chromium unavailable");
+  const { page, measure } = await longCaption(t, 1100, true);
   const atEnd = async () => {
-    await settled(page);
     const { height, top, end } = await measure();
     assert.ok(
       top > 0 && Math.abs(top - end) <= 2,
@@ -716,13 +734,38 @@ test("a finished caption stays at its end when the drawing docks it", async (t) 
   };
   const before = await atEnd();
   await page.getByRole("button", { name: "Expand drawing" }).click();
-  assert.ok((await atEnd()) < before);
+  const docked = await atEnd();
+  assert.ok(docked < before);
+  await page.setViewportSize({ width: 900, height: 800 });
+  assert.ok((await atEnd()) < docked);
   for (const width of [1440, 900]) {
     await page.setViewportSize({ width, height: 800 });
     await atEnd();
   }
   await page.getByRole("button", { name: "Shrink drawing" }).click();
   await atEnd();
+});
+
+test("docking again keeps a paused caption paused after a clamp", async (t) => {
+  if (!browser) return t.skip("playwright chromium unavailable");
+  const { page, bar, measure, reveal } = await longCaption(t, 800, false);
+  const expand = page.getByRole("button", { name: "Expand drawing" });
+  await expand.click();
+  await settled(page);
+  await bar.evaluate((node) => (node.scrollTop -= 100));
+  const paused = await measure();
+  assert.ok(paused.top < paused.end);
+  await page.getByRole("button", { name: "Shrink drawing" }).click();
+  const clamped = await measure();
+  assert.ok(clamped.top < paused.top);
+  assert.equal(clamped.top, clamped.end);
+  await expand.click();
+  const again = await measure();
+  assert.equal(again.top, clamped.top);
+  await reveal(448, true);
+  const final = await measure();
+  assert.ok(final.end > again.end);
+  assert.equal(final.top, clamped.top);
 });
 
 test("expanding with focus on Hide avatar moves it to Jim's stage", async (t) => {

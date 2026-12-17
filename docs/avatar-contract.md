@@ -385,7 +385,11 @@ candidate's scrolling changes that: scrolling up to reread stops the follow,
 and scrolling back to the end resumes it, with or without a tick in between.
 The bar's own size does not: a bar that shrinks under the reveal, as it does
 when the ending wait opens, grows taller under a candidate who stopped the
-follow, or hides after idling out keeps the follow it had.
+follow, or hides after idling out keeps the follow it had. Docking or
+floating the card preserves that choice too. A completed line that was
+following stays at its end as the bar changes size, even though no reveal
+tick remains. A reader who scrolled up keeps their offset as far as the new
+range allows.
 
 The bar's last resting position is recorded by each tick and by the scroll
 listener. A later position counts as the candidate's scroll unless the
