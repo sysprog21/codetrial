@@ -4,7 +4,7 @@ export function mountInterviewDrawer(panel) {
   const example = panel.querySelector("#example-board");
   const surface = panel.querySelector(".example-surface");
   const results = panel.querySelector("#results-body");
-  let height = null;
+  let requestedHeight = null;
   let drag = null;
 
   function expanded() {
@@ -31,12 +31,16 @@ export function mountInterviewDrawer(panel) {
   function paint() {
     const { min, max } = limits();
     const open = expanded();
-    const sized = open && (example.open || height !== null);
+    const sized = open && (example.open || requestedHeight !== null);
+    let height;
     if (sized) {
+      // Docked captions temporarily shorten the panel. A resize observation
+      // must not replace the height chosen with the divider.
       height = Math.max(
         min,
-        Math.min(max, height ?? panel.clientHeight * 0.45),
+        Math.min(max, requestedHeight ?? panel.clientHeight * 0.45),
       );
+      requestedHeight ??= height;
       drawer.style.height = `${height}px`;
     } else drawer.style.height = "auto";
     handle.setAttribute("aria-valuemin", String(sized ? Math.round(min) : 0));
@@ -67,7 +71,8 @@ export function mountInterviewDrawer(panel) {
 
   function resize(next) {
     if (!expanded()) example.open = true;
-    height = next;
+    const { min, max } = limits();
+    requestedHeight = Math.max(min, Math.min(max, next));
     paint();
   }
 

@@ -1279,6 +1279,27 @@ test("a wide label in a short drawing loses as little text as possible to the co
   }
 });
 
+test("shrinking a drawing restores the drawer height chosen before captions docked", async (t) => {
+  if (!browser) return t.skip("playwright chromium unavailable");
+  const page = await openInterview(900, 800, "&exampleDrawing=1");
+  t.after(() => page.close());
+  await closeSetupCheck(page);
+  await page.locator("#example-board").evaluate((node) => (node.open = true));
+  const handle = page.locator(".drawer-resizer");
+  await handle.press("End");
+  await settled(page);
+  const height = () =>
+    page.locator(".test-drawer").evaluate((node) => node.offsetHeight);
+  const before = await height();
+  await page.getByRole("button", { name: "Expand drawing" }).click();
+  await settled(page);
+  assert.ok((await height()) < before);
+  await page.getByRole("button", { name: "Shrink drawing" }).click();
+  await settled(page);
+  assert.equal(await height(), before);
+  assert.equal(await handle.getAttribute("aria-valuenow"), String(before));
+});
+
 // Room admission is outside this layout check; the real page and drawing
 // handlers run with an editable board, without joining a provider.
 test("expanded drawing text controls stay reachable beside long captions and self-view", async (t) => {
