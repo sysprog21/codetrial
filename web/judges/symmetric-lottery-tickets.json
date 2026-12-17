@@ -44,6 +44,13 @@
         1231
       ],
       "expected": false
+    },
+    {
+      "label": "seven digits, not a palindrome",
+      "input": [
+        1100111
+      ],
+      "expected": false
     }
   ],
   "paramNames": [
