@@ -259,7 +259,7 @@ cannot make those missing or stale observations pass.
 Run the replay and the long-interview report checks without credentials:
 
 ```sh
-python3 scripts/run-python-tests.py tests/test_analyze_latency.py
+python3 scripts/run-python-tests.py --processes tests/test_analyze_latency.py
 node --test tests/browser/soak-judge.test.js tests/browser/long-interview-driver.test.js \
   tests/browser/long-interview-evidence.test.js
 ```
