@@ -475,6 +475,13 @@ for (const separator of [" ", "\n"]) {
   test(`typing across ${JSON.stringify(separator)} splits undo groups`, async (t) => {
     const ctx = await editorPage(t);
     if (!ctx) return;
+    // Grouping is a 750 ms idle window on Date.now(); a slow runner can stall
+    // between two keystrokes of one word and split it. Freeze the clock so
+    // the test asserts the separator rule alone.
+    await ctx.page.evaluate(() => {
+      const frozen = Date.now();
+      Date.now = () => frozen;
+    });
     await ctx.append("\n");
     const before = await ctx.value();
     await ctx.page.keyboard.type(`alpha${separator}beta`);
