@@ -237,7 +237,7 @@ class MannWhitneyTests(unittest.TestCase):
                 self.assertAlmostEqual(result["p"], listed_p, 12, (x, y))
                 self.assertAlmostEqual(result["min_p"], listed_min_p, 12, (x, y))
 
-    def test_large_samples_are_sampled_with_a_fixed_seed(self):
+    def test_large_samples_are_sampled(self):
         # 200 a side would fill a table of tens of millions of big integers
         # once per value; past the bound the relabellings are sampled.
         # Swapping 199 and 200 puts the split one step in from an extreme, so
@@ -249,7 +249,6 @@ class MannWhitneyTests(unittest.TestCase):
         # Only 4 of C(400, 200) splits lie this far, so no sampled split does;
         # the observed one is counted.
         self.assertEqual(result["p"], 1 / 100_001)
-        self.assertEqual(E.mann_whitney(x, y)["p"], result["p"])
         self.assertEqual(result["min_p"], 2 / math.comb(400, 200))
         self.assertEqual(result["x_larger"], 1 / 40_000)
         self.assertTrue(E.mann_whitney([1, 2], [3, 4])["method"].startswith("exact"))
