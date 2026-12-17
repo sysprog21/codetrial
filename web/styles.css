@@ -1966,6 +1966,13 @@ html {
   justify-self: start;
 }
 
+@media (max-width: 480px) {
+  .drawing-captions-below .jim-stage.compact {
+    width: auto;
+    justify-self: stretch;
+  }
+}
+
 .drawing-captions-below .jim-stage > :not(.captions-bar) {
   flex-shrink: 0;
 }

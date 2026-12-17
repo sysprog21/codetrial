@@ -1300,6 +1300,32 @@ test("shrinking a drawing restores the drawer height chosen before captions dock
   assert.equal(await handle.getAttribute("aria-valuenow"), String(before));
 });
 
+test("a phone's docked card fills its row on either stage side", async (t) => {
+  if (!browser) return t.skip("playwright chromium unavailable");
+  for (const left of [false, true]) {
+    const page = await openInterview(900, 844, "&exampleDrawing=1");
+    t.after(() => page.close());
+    await closeSetupCheck(page);
+    const move = page.getByRole("button", { name: "Move stage" });
+    if (left) await move.click();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await settled(page);
+    await page.locator("#example-board").evaluate((node) => (node.open = true));
+    await page.getByRole("button", { name: "Expand drawing" }).click();
+    await settled(page);
+    const stage = page.locator(".drawing-captions-below #jim-stage");
+    assert.equal(
+      await stage.evaluate((node) => node.classList.contains("on-left")),
+      left,
+    );
+    const card = await stage.boundingBox();
+    const panel = await page.locator(".editor-panel").boundingBox();
+    assert.equal(await move.isVisible(), false);
+    assert.equal(card.width, panel.width);
+    assert.equal(card.x, panel.x);
+  }
+});
+
 // Room admission is outside this layout check; the real page and drawing
 // handlers run with an editable board, without joining a provider.
 test("expanded drawing text controls stay reachable beside long captions and self-view", async (t) => {
