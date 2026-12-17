@@ -55,6 +55,7 @@ FAKE_GH_FAILS = "#!/bin/sh\nexit 1\n"
 # The viewer and the one account with push access. The sweeps ask `gh` for
 # both before the GraphQL page; the runs listing is empty, so no PR is held.
 FAKE_GH = support.stub("skill-scripts/gh.sh")
+FAKE_GH_PAGE_SIZE = support.stub("skill-scripts/gh-page-size.sh")
 
 # Enough prose and a pasted --version line that no lint fires unless a case
 # asks for it.
@@ -275,6 +276,25 @@ class IssueSweepTests(SweepCase):
     def gaps(self, body):
         lint = self.run_issues(issue(1, body))["lint"]
         return lint[0]["gaps"] if lint else []
+
+    def test_the_sweep_asks_for_pages_github_answers(self):
+        page = {
+            "repository": {
+                "issues": {
+                    "pageInfo": {"hasNextPage": False},
+                    "nodes": [issue(1, "Body" + FILLER)],
+                }
+            }
+        }
+        result = run_fake(
+            ISSUE_SWEEP,
+            ["sysprog21/codetrial"],
+            FAKE_GH_PAGE_SIZE,
+            {"FAKE_PAGE": json.dumps({"data": page})},
+            env={"FAKE_MAX_PAGE": "4"},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["maintainers_known"], True)
 
     def test_heading_followed_by_a_higher_level_one_is_an_empty_section(self):
         self.assertIn(
