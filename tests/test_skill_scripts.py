@@ -8605,6 +8605,42 @@ class ApplyPrActionsTests(unittest.TestCase):
         self.assertNotIn("pulls/2/reviews", log)
         self.assertNotIn("pulls/3/reviews", log)
 
+    FLAKY_HYGIENE = (
+        'case "$1" in\n'
+        "  1)\n"
+        '    if [ -e "$FAKE_LOG.tried" ]; then\n'
+        '      echo \'{"pr":1,"head":"h1","items":[{"key":"indent"}],"body":"fix"}\'\n'
+        "    else\n"
+        '      : > "$FAKE_LOG.tried"\n'
+        '      echo "HTTP 502: Bad Gateway" >&2\n'
+        "      exit 1\n"
+        "    fi ;;\n"
+        '  *) echo "first read" >&2; echo "HTTP 502: Bad Gateway" >&2; exit 1 ;;\n'
+        "esac\n"
+    )
+
+    def test_a_hygiene_read_that_fails_once_is_read_again(self):
+        _, got, log = self.run_actions(
+            self.sweep(**self.QUIET),
+            hygiene=self.FLAKY_HYGIENE,
+            RETRY_DELAY="0",
+        )
+        self.assertEqual(got[("hygiene", 1)], "applied")
+        self.assertIn("pulls/1/reviews -f commit_id=h1", log)
+
+    def test_a_hygiene_read_that_keeps_failing_says_what_it_printed(self):
+        result, got, _ = self.run_actions(
+            self.sweep(**self.QUIET),
+            hygiene=self.FLAKY_HYGIENE,
+            RETRY_DELAY="0",
+        )
+        self.assertEqual(got[("hygiene", 4)], "failed")
+        receipts = [json.loads(line) for line in result.stdout.splitlines()]
+        why = [r["why"] for r in receipts if (r["action"], r["pr"]) == ("hygiene", 4)]
+        self.assertEqual(len(why), 1)
+        self.assertIn("HTTP 502: Bad Gateway", why[0])
+        self.assertNotIn("first read", why[0])
+
     def test_hygiene_hides_the_replaced_copies_after_the_new_review_is_up(self):
         old = '"hide":[{"id":"PRR_old","key":"indent","why":"stale"}]'
         hygiene = (
