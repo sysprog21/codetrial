@@ -506,8 +506,8 @@ test("an expanded Example drawing stays under the setup check, the ending wait a
 // On the real page, wide and narrow: expanding makes Jim's stage the compact
 // card a narrow window already has, so the captions stay reachable while the
 // avatar and Hide avatar go, docked under the drawing in the narrow window and
-// floating again over the ending wait and the report; shrinking gives the wide
-// window its full stage back.
+// floating above the ending wait but behind the report. Shrinking gives the
+// wide window its full stage back.
 test("an expanded Example drawing turns Jim's stage into the compact card", async (t) => {
   if (!browser) return t.skip("playwright chromium unavailable");
   for (const [width, height, docked] of [

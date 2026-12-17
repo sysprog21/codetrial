@@ -6150,14 +6150,14 @@ function testDrawerBounds() {
 /// the captions. The window's width alone stopped being enough to tell once
 /// the sidebar could be widened: at 1280px the editor can be 592px with the
 /// avatar still over it. An expanded Example drawing takes the panel's room
-/// the same way, so Jim's captions stay over a corner of the board. One class
+/// the same way, so Jim's stage switches to the compact card. One class
 /// for all three, so the stylesheet says what compact looks like once, and
 /// the avatar's own width observer pauses and resumes its drawing from the
 /// result. On desktop, an expanded drawing also caps the card to the strip
 /// beside the reserved drawing. Where that strip cannot hold a readable card,
 /// or below the desktop width, the card docks in a row of its own under the
-/// drawing instead of covering it. Overlays take the floating card back, since
-/// it is what stays reachable over them.
+/// drawing instead of covering it. The card floats above the ending wait,
+/// but the report covers it and makes it inert.
 function compactJimStageBesideNarrowPanel(panel, place) {
   const narrowWindow = matchMedia(JIM_STAGE_NARROW_WINDOW);
   const desktopDrawing = matchMedia(JIM_DRAWING_DESKTOP_WINDOW);
