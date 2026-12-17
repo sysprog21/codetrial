@@ -147,7 +147,7 @@ export function mountBoardText(
       host.scrollTop + Math.min(host.clientHeight, innerHeight - bounds.top);
     controls.style.maxHeight = "";
     controls.style.overflowY = "";
-    const height = controls.offsetHeight;
+    const height = controls.getBoundingClientRect().height;
     let controlsTop = draft.height * sy + TEXT_CONTROLS_GAP_PX;
     if (top + controlsTop + height > visibleBottom) {
       if (top - TEXT_CONTROLS_GAP_PX - height >= visibleTop) {
@@ -156,16 +156,23 @@ export function mountBoardText(
         // A short surface may fit neither vertical slot. Use its side room
         // when available, and keep the actions in a scrollable visible card.
         const right = left + draft.width * sx + TEXT_CONTROLS_GAP_PX;
+        const lastTop = Math.max(visibleTop, visibleBottom - height);
+        let anchor = limit(top, visibleTop, lastTop);
         if (right + toolbarWidth <= host.scrollLeft + host.clientWidth)
           controlsLeft = right - left;
         else if (left - TEXT_CONTROLS_GAP_PX - toolbarWidth >= host.scrollLeft)
           controlsLeft = -TEXT_CONTROLS_GAP_PX - toolbarWidth;
+        else {
+          // Give up the gap before covering text. The roomier edge also
+          // hides the least text when the card cannot fit on either side.
+          const above = top - visibleTop;
+          const below = visibleBottom - top - draft.height * sy;
+          anchor = above >= below ? visibleTop : lastTop;
+        }
         const available = Math.max(0, visibleBottom - visibleTop);
         controls.style.maxHeight = `${available}px`;
         controls.style.overflowY = "auto";
-        controlsTop =
-          limit(top, visibleTop, visibleBottom - Math.min(height, available)) -
-          top;
+        controlsTop = anchor - top;
       }
     }
     controls.style.left = `${controlsLeft}px`;

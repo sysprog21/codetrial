@@ -1229,6 +1229,56 @@ test("local recording controls preserve the original problem reading space", asy
   }
 });
 
+test("a wide label in a short drawing loses as little text as possible to the controls", async (t) => {
+  if (!browser) return t.skip("playwright chromium unavailable");
+  const page = await openInterview(900, 500, "&exampleDrawing=1", true);
+  t.after(() => page.close());
+  await closeSetupCheck(page);
+  await page.locator("#example-board").evaluate((node) => (node.open = true));
+  await page.getByRole("button", { name: "Expand drawing" }).click();
+  await settled(page);
+  await page.getByRole("button", { name: "Text", exact: true }).click();
+  const canvas = page.locator("#example-board canvas");
+  await canvas.evaluate((node) => node.scrollIntoView({ block: "center" }));
+  const box = await canvas.boundingBox();
+  const surface = await page.locator(".example-surface").boundingBox();
+  const input = page.getByRole("textbox", { name: "Label text" });
+  // Leave room for the controls but not the usual gap, then too little
+  // even without the gap. Neither side has room for the card.
+  for (const [above, below] of [
+    [59, 58],
+    [40, 56],
+    [36, 24],
+    [25, 38],
+  ]) {
+    await page.mouse.move(box.x + 12, surface.y + above);
+    await page.mouse.down();
+    await page.mouse.move(
+      box.x + box.width - 12,
+      surface.y + surface.height - below,
+    );
+    await page.mouse.up();
+    const label = await input.boundingBox();
+    const card = await page
+      .locator(".example-surface .board-text-controls")
+      .boundingBox();
+    const bottom = surface.y + surface.height;
+    const space = Math.max(
+      label.y - surface.y,
+      bottom - label.y - label.height,
+    );
+    const overlap =
+      Math.min(card.y + card.height, label.y + label.height) -
+      Math.max(card.y, label.y);
+    assert.ok(card.y >= surface.y - 1 && card.y + card.height <= bottom + 1);
+    assert.ok(
+      overlap <= Math.max(0, card.height - space) + 1,
+      `with ${above}px above and ${below}px below, controls cover ${overlap}px`,
+    );
+    await input.press("Escape");
+  }
+});
+
 // Room admission is outside this layout check; the real page and drawing
 // handlers run with an editable board, without joining a provider.
 test("expanded drawing text controls stay reachable beside long captions and self-view", async (t) => {
