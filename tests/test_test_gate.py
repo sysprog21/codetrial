@@ -1359,6 +1359,30 @@ printf 'python:%s\\n' "$*" >> "$CALLS"
                 result, _ = self.run_lane("portable", replace=[ready, setup], env=env)
                 self.assertEqual("setup:task-tools" in result.stderr, expected)
 
+    def test_rust_uses_windows_task_tools_python(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tools = Path(directory) / "task tools"
+            python = tools / "Scripts/python.exe"
+            python.parent.mkdir(parents=True)
+            support.write_executable(
+                python,
+                """#!/bin/sh
+case "$2" in
+    *sys.version_info*) exit 0 ;;
+    "import cryptography") exit 0 ;;
+    *) exit 1 ;;
+esac
+""",
+            )
+            # No system Python can rescue a missed task-tools interpreter.
+            result, gates = self.run_lane(
+                "rust",
+                env={"PYTHON": "", "CODETRIAL_TASK_TOOLS": tools.as_posix()},
+                replace=[('if python_ok "$candidate"; then', "if false; then")],
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("workspace-lints", gates)
+
     def test_each_lane_installs_what_its_gates_need(self):
         gates, matrix = gates_job(), lanes()
         self.assertEqual(condition(gates, "Install system packages"), "matrix.packages")
