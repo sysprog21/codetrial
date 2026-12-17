@@ -14,12 +14,13 @@ import {
   readReviewHistory,
   renameLocalHistory,
   reportIsPersisted,
+  resolveHistoryProblemIds,
   reviewHistoryKey,
   saveReportHistory,
   withLocalCode,
 } from "../../web/history.js";
 import { compareCategoryAttempt } from "../../web/practice-insights.js";
-import { normalizeProgressEntries } from "../../web/progress.js";
+import { needsPageMap, normalizeProgressEntries } from "../../web/progress.js";
 import { categoryComparisonMarkup, reportMarkdown } from "../../web/render.js";
 import {
   assertIncludesCompact,
@@ -1772,6 +1773,8 @@ test("updateCategoryComparison renders category progress and degrades cleanly wh
     },
     readDeviceHistory: () => deviceEntries,
     normalizeProgressEntries,
+    needsPageMap,
+    resolveHistoryProblemIds,
     loadCategoryMap: async () => {
       if (!categoryMapResult) throw new Error("network down");
       return categoryMapResult;
@@ -1871,6 +1874,23 @@ test("updateCategoryComparison renders category progress and degrades cleanly wh
     scope.state.categoryComparison.previous.problemTitle,
     "Legacy Step Ways",
   );
+
+  // Blank, non-string, and already-checked device ids skip loadPageMap().
+  deviceEntries = [
+    { ...localPrior, id: "blank-id", problemId: "  " },
+    { ...localPrior, id: "array-id", problemId: ["climbing-stairs"] },
+    {
+      ...localPrior,
+      id: "checked-retired",
+      problemId: "retired-problem",
+      pageMapChecked: true,
+    },
+  ];
+  scope.state.categoryComparison = null;
+  await runner.updateCategoryComparison(currentReport);
+  assert.equal(pageMapLoads, 1);
+  assert.equal(scope.state.categoryComparison, null);
+  deviceEntries = [localPrior];
 
   // Unscored reports (recordedDecision: null) are never compared.
   scope.state.recordedDecision = null;

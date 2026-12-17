@@ -42,7 +42,7 @@ import {
   consumeSharedFocus,
   storeReportPracticeFocus,
 } from "./problem-picker.js";
-import { normalizeProgressEntries } from "./progress.js";
+import { needsPageMap, normalizeProgressEntries } from "./progress.js";
 import { compareCategoryAttempt } from "./practice-insights.js";
 import {
   deviceErrorKind,
@@ -203,6 +203,7 @@ import {
   assignedId as randomId,
   readDeviceHistory,
   reportIsPersisted,
+  resolveHistoryProblemIds,
   saveReportHistory,
 } from "./history.js";
 import {
@@ -5457,21 +5458,11 @@ async function loadReportHistory(categories) {
   let entries = readDeviceHistory();
   if (
     categories &&
-    entries.some(
-      (entry) =>
-        typeof entry?.problemId === "string" &&
-        !Object.hasOwn(categories, entry.problemId) &&
-        entry.pageMapChecked !== true,
-    )
+    needsPageMap(entries, (id) => Object.hasOwn(categories, id))
   ) {
     const pages = await loadPageMap().catch(() => null);
     if (pages) {
-      entries = entries.map((entry) =>
-        typeof entry?.problemId === "string" &&
-        Object.hasOwn(pages, entry.problemId)
-          ? { ...entry, problemId: pages[entry.problemId].page }
-          : entry,
-      );
+      entries = resolveHistoryProblemIds(entries, pages);
     }
   }
   return normalizeProgressEntries(entries);

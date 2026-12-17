@@ -35,8 +35,8 @@ import {
   suggestDifficulty,
 } from "./problem-picker.js";
 import {
+  needsPageMap,
   normalizeProgressEntries,
-  pendingPageMapProblemId,
   problemAttemptSummaries,
   phaseChartData,
   pickerEntry,
@@ -1914,12 +1914,7 @@ async function renderLocalHistory(generation = historyLoad) {
     // a published id the history no longer shows.
     let entries = readDeviceHistory();
     let pageMapLookupFailed = false;
-    if (
-      entries.some((entry) => {
-        const problemId = pendingPageMapProblemId(entry);
-        return problemId !== null && !cardById.has(problemId);
-      })
-    ) {
+    if (needsPageMap(entries, (id) => cardById.has(id))) {
       const pages = await loadPageMapWithin(requestTimeoutMs);
       if (generation !== historyLoad) return;
       if (pages) {

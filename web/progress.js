@@ -42,9 +42,9 @@ function unwrapEntry(raw) {
   // into it. Only the row is guaranteed to carry the problem id, so it is the
   // fallback: without it the picker saw every account report as unattributed
   // and recommended problems the candidate had already passed.
-  return entry.problemId === undefined
-    ? { ...entry, problemId: wrapper.problemId }
-    : entry;
+  return typeof entry.problemId === "string"
+    ? entry
+    : { ...entry, problemId: wrapper.problemId };
 }
 
 /// What the lobby's picker reads: the entry as it was saved, with only the
@@ -67,9 +67,9 @@ function entryTime(raw) {
   return Number.isFinite(at) ? at : null;
 }
 
-/// The problem id a page-map lookup could still resolve for a stored row, or
-/// null. Shared by the lobby lookup trigger and `normalizeProgressEntry` so
-/// the two cannot drift apart.
+/// The non-blank string problem id of an unchecked stored row, or null.
+/// Shared by `needsPageMap` and `normalizeProgressEntry` so they cannot
+/// drift apart.
 export function pendingPageMapProblemId(raw) {
   const entry = unwrapEntry(raw);
   return raw?.pageMapChecked !== true &&
@@ -78,6 +78,15 @@ export function pendingPageMapProblemId(raw) {
     entry.problemId.trim() !== ""
     ? entry.problemId
     : null;
+}
+
+/// Whether any entry in a history list still needs a page-map lookup because
+/// it carries an unchecked non-blank string problem id outside `known`.
+export function needsPageMap(entries, known) {
+  return entries.some((entry) => {
+    const id = pendingPageMapProblemId(entry);
+    return id !== null && !known(id);
+  });
 }
 
 export function normalizeProgressEntry(raw) {
@@ -105,11 +114,8 @@ export function normalizeProgressEntry(raw) {
   return {
     id: String(entry.id ?? wrapper.id ?? ""),
     at: entryTime(raw),
-    problemId:
-      typeof entry.problemId === "string"
-        ? entry.problemId
-        : String(wrapper.problemId ?? ""),
-    // Only a row that a page-map lookup could still resolve offers a reload.
+    problemId: typeof entry.problemId === "string" ? entry.problemId : "",
+    // Only an unchecked row with a non-blank string problem id offers a reload.
     pageMapPending: pendingPageMapProblemId(raw) !== null,
     // Keep the saved title separate from the history display placeholder.
     savedProblemTitle:
