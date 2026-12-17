@@ -1319,6 +1319,67 @@ test("shrinking a drawing restores the drawer height chosen before captions dock
   assert.equal(await handle.getAttribute("aria-valuenow"), String(before));
 });
 
+test("the drawer tracks the panel until the divider is moved", async (t) => {
+  if (!browser) return t.skip("playwright chromium unavailable");
+  const page = await openInterview(900, 800, "&exampleDrawing=1");
+  t.after(() => page.close());
+  await closeSetupCheck(page);
+  await page.locator("#example-board").evaluate((node) => (node.open = true));
+  const handle = page.locator(".drawer-resizer");
+  const drawer = page.locator(".test-drawer");
+  const height = () => drawer.evaluate((node) => node.offsetHeight);
+  const auto = () =>
+    page
+      .locator(".editor-panel")
+      .evaluate((node) => Math.round(node.clientHeight * 0.45));
+  await settled(page);
+  assert.equal(await height(), await auto());
+  await page.setViewportSize({ width: 900, height: 1000 });
+  await settled(page);
+  assert.equal(await height(), await auto());
+  // A click without movement is not a choice of height.
+  await handle.click();
+  await page.setViewportSize({ width: 900, height: 800 });
+  await settled(page);
+  assert.equal(await height(), await auto());
+  await handle.press("ArrowDown");
+  const chosen = await height();
+  assert.equal(chosen, (await auto()) - 24);
+  await page.setViewportSize({ width: 900, height: 1000 });
+  await settled(page);
+  assert.equal(await height(), chosen);
+});
+
+test("expanding by keyboard ends a divider drag before the drawer is hidden", async (t) => {
+  if (!browser) return t.skip("playwright chromium unavailable");
+  const page = await openInterview(900, 800, "&exampleDrawing=1");
+  t.after(() => page.close());
+  await closeSetupCheck(page);
+  await page.locator("#example-board").evaluate((node) => (node.open = true));
+  const handle = page.locator(".drawer-resizer");
+  const height = () =>
+    page.locator(".test-drawer").evaluate((node) => node.offsetHeight);
+  await handle.press("End");
+  await settled(page);
+  const before = await height();
+  await page.getByRole("button", { name: "Expand drawing" }).focus();
+  const box = await handle.boundingBox();
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.keyboard.press("Enter");
+  await settled(page);
+  assert.equal(await handle.isVisible(), false);
+  assert.ok((await height()) < before);
+  await page.mouse.move(x, y + 20);
+  await page.mouse.up();
+  await page.getByRole("button", { name: "Shrink drawing" }).click();
+  await settled(page);
+  assert.equal(await height(), before);
+  assert.equal(await handle.getAttribute("aria-valuenow"), String(before));
+});
+
 test("a phone's docked card fills its row on either stage side", async (t) => {
   if (!browser) return t.skip("playwright chromium unavailable");
   for (const left of [false, true]) {
