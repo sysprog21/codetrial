@@ -61,7 +61,8 @@ export function storedSize(key, storage) {
 /// length means and what applies while there is none. `bounds()` answers
 /// `{ min, max }` in pixels for the window as it is now. Elements in
 /// `resizeTargets` can change that room without resizing the window, so they
-/// trigger the same reclamping when their boxes change.
+/// trigger the same reclamping when their boxes change. Call the returned
+/// function when a layout switch brings the divider back into view.
 ///
 /// The candidate's choice and the size on show are kept apart. A window that
 /// shrinks clamps what is shown and leaves the choice alone, so widening it
@@ -185,4 +186,5 @@ export function attachSplitter({
     });
     for (const element of resizeTargets) observer.observe(element);
   }
+  return () => show();
 }

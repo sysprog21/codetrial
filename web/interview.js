@@ -1021,8 +1021,10 @@ async function init() {
           turnActivity: () => drawingTurn.activity(),
           cancelTurn: () => drawingTurn.reset(),
           onExpandedChange: () => {
-            paintDrawer();
+            // Shrink restores scroll as soon as this returns. Measure the
+            // drawer with the panel back at its full height.
             fitJimStage();
+            paintDrawer();
           },
           activity: () => {
             if (state.room && state.connected)
@@ -1053,8 +1055,7 @@ async function init() {
   const placeJimStage = placeJimStageBelowToolbar(
     whiteboard ? nodes.boardToolbar : nodes.editorToolbar,
   );
-  // After initWhiteboard, so the bounds measure the panel that stayed.
-  attachSplitter({
+  const refreshSidebar = attachSplitter({
     handle: nodes.sidebarResizer,
     pane: nodes.sidebar,
     axis: "x",
@@ -1083,6 +1084,7 @@ async function init() {
   const fitJimStage = compactJimStageBesideNarrowPanel(
     whiteboard ? nodes.boardPanel : nodes.editorPanel,
     placeJimStage,
+    refreshSidebar,
   );
   // No enumeration here. Before the preflight grant the browser reports only a
   // blank placeholder, so the list is discarded and repainted a few lines down;
@@ -6097,11 +6099,17 @@ function applyEditorTheme(stored) {
 function applyEditorWrap(stored) {
   applyWorkspaceWrap(nodes, stored);
 }
+/// The shell has a rem of padding on each side and a one-rem divider.
+/// Count the window once even when both panels span it in separate rows.
+function roomForSidebar(rem) {
+  return (
+    document.documentElement.clientWidth - (SIDEBAR_NEIGHBOUR_MIN_REM + 3) * rem
+  );
+}
+
 /// How wide the sidebar may be, in pixels, for the window as it is now: no
 /// narrower than it was before it could be resized, no wider than half the
-/// window, and never so wide that the panel beside it loses its minimum. The
-/// two panels' widths are summed rather than derived from the shell, because
-/// that sum is what the divider shares out and it does not change as it moves.
+/// window, and never so wide that the panel beside it loses its minimum.
 /// Both bounds grow with the root font and the window does not, so `max` is
 /// floored at `min`: the layout already lets the minimum win, and a range
 /// announced upside down would have End save a width below it.
@@ -6109,15 +6117,11 @@ function sidebarBounds() {
   const rem = Number.parseFloat(
     getComputedStyle(document.documentElement).fontSize,
   );
-  const neighbour = whiteboard ? nodes.boardPanel : nodes.editorPanel;
-  const room =
-    nodes.sidebar.getBoundingClientRect().width +
-    neighbour.getBoundingClientRect().width;
   return {
     min: SIDEBAR_MIN_REM * rem,
     max: Math.max(
       SIDEBAR_MIN_REM * rem,
-      Math.min(window.innerWidth / 2, room - SIDEBAR_NEIGHBOUR_MIN_REM * rem),
+      Math.min(window.innerWidth / 2, roomForSidebar(rem)),
     ),
   };
 }
@@ -6159,7 +6163,7 @@ function testDrawerBounds() {
 /// or below the desktop width, the card docks in a row of its own under the
 /// drawing instead of covering it. The card floats above the ending wait,
 /// but the report covers it and makes it inert.
-function compactJimStageBesideNarrowPanel(panel, place) {
+function compactJimStageBesideNarrowPanel(panel, place, refreshSidebar) {
   const narrowWindow = matchMedia(JIM_STAGE_NARROW_WINDOW);
   const desktopDrawing = matchMedia(JIM_DRAWING_DESKTOP_WINDOW);
   const phoneWindow = matchMedia(JIM_STAGE_PHONE_WINDOW);
@@ -6186,10 +6190,7 @@ function compactJimStageBesideNarrowPanel(panel, place) {
     // The viewport budget is stable when stacking changes the panel's width.
     // clientWidth excludes the space a classic scrollbar takes from the grid.
     const stacked =
-      drawingVisible &&
-      desktopDrawing.matches &&
-      document.documentElement.clientWidth <
-        sidebar + (SIDEBAR_NEIGHBOUR_MIN_REM + 3) * rem;
+      drawingVisible && desktopDrawing.matches && sidebar > roomForSidebar(rem);
     const movedFocus =
       stacked && document.activeElement === nodes.sidebarResizer;
     if (movedFocus)
@@ -6201,8 +6202,12 @@ function compactJimStageBesideNarrowPanel(panel, place) {
       drawingVisible && (stacked || !(desktopDrawing.matches && strip));
     const moving = below !== (nodes.jimStage.firstElementChild === captions);
     const restoreScroll = moving ? preserveCaptionScroll() : null;
+    const wasStacked = shell.classList.contains("drawing-stack");
     shell.classList.toggle("drawing-stack", stacked);
     shell.classList.toggle("drawing-captions-below", below);
+    // A resize while stacked measured a whole row. Report the sidebar's
+    // actual width as soon as the divider returns.
+    if (wasStacked && !stacked) refreshSidebar();
     nodes.jimStage.style.maxWidth =
       drawingVisible && !below && desktopDrawing.matches && strip
         ? `${cardWidth}px`

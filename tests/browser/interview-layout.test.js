@@ -1654,6 +1654,79 @@ test("a stacked expanded drawing keeps the panel's available width", async (t) =
   }
 });
 
+test("shrinking a docked drawing restores the editor scroll at a large font", async (t) => {
+  if (!browser) return t.skip("playwright chromium unavailable");
+  const page = await openInterview(1024, 800, "&exampleDrawing=1");
+  t.after(() => page.close());
+  await closeSetupCheck(page);
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = "32px";
+    document.querySelector("#example-board").open = true;
+  });
+  await settled(page);
+  const panel = page.locator(".editor-panel");
+  const saved = await panel.evaluate((node) => {
+    node.scrollTop = node.scrollHeight;
+    return node.scrollTop;
+  });
+  assert.ok(saved > 0);
+  await page.getByRole("button", { name: "Expand drawing" }).click();
+  await settled(page);
+  assert.equal(await panel.evaluate((node) => node.scrollTop), 0);
+  const restored = await page
+    .getByRole("button", { name: "Shrink drawing" })
+    .evaluate((button) => {
+      button.click();
+      return document.querySelector(".editor-panel").scrollTop;
+    });
+  assert.equal(restored, saved);
+  await settled(page);
+  assert.equal(await panel.evaluate((node) => node.scrollTop), saved);
+});
+
+test("a stacked drawing gives the editor its minimum when two columns fit again", async (t) => {
+  if (!browser) return t.skip("playwright chromium unavailable");
+  const page = await openInterview(2200, 800, "&exampleDrawing=1");
+  t.after(() => page.close());
+  await closeSetupCheck(page);
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = "32px";
+    document.querySelector("#example-board").open = true;
+  });
+  await settled(page);
+  const divider = page.locator("#sidebar-resizer");
+  await divider.press("End");
+  const shell = page.locator(".interview-shell");
+  const stacked = () =>
+    shell.evaluate((node) => node.classList.contains("drawing-stack"));
+  const columns = async (sidebar, editor) => {
+    await settled(page);
+    assert.equal(await stacked(), false);
+    assert.equal(
+      (await page.locator("#interview-sidebar").boundingBox()).width,
+      sidebar,
+    );
+    assert.equal(
+      (await page.locator(".editor-panel").boundingBox()).width,
+      editor,
+    );
+    assert.equal(await divider.getAttribute("aria-valuenow"), String(sidebar));
+  };
+  await columns(1100, 1004);
+  await page.getByRole("button", { name: "Expand drawing" }).click();
+  await page.setViewportSize({ width: 1550, height: 800 });
+  await settled(page);
+  assert.equal(await stacked(), true);
+  // Two columns fit again. Their 1700px include 96px of padding and divider.
+  await page.setViewportSize({ width: 1700, height: 800 });
+  await columns(644, 960);
+  await page.getByRole("button", { name: "Shrink drawing" }).click();
+  await columns(644, 960);
+  // The temporary limit must not replace the width chosen with End.
+  await page.setViewportSize({ width: 2200, height: 800 });
+  await columns(1100, 1004);
+});
+
 test("an expanded drawing docks the card under it at a larger root font", async (t) => {
   if (!browser) return t.skip("playwright chromium unavailable");
   for (const width of [1024, 1640]) {
