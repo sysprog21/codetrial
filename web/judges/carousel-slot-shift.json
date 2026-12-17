@@ -161,6 +161,22 @@
         2,
         1
       ]
+    },
+    {
+      "label": "shift three elements right by three",
+      "input": [
+        [
+          1,
+          2,
+          3
+        ],
+        3
+      ],
+      "expected": [
+        1,
+        2,
+        3
+      ]
     }
   ],
   "paramNames": [

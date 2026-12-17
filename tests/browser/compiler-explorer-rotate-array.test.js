@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   assertSolves,
   judges,
+  pinnedCase,
   rejectingLabels,
 } from "./compiler-explorer-fixture.js";
 
@@ -12,8 +13,10 @@ const inPlace = (rotate) => (nums, k) => {
   return nums;
 };
 
+const problem = "rotate-array";
+const oneTurn = "shift three elements right by three";
+
 test("rotate-array handles multiple turns and repeated values", () => {
-  const problem = "rotate-array";
   assert.equal(judges[problem].outputParam, 0);
 
   const rotateWith = (reduce) => (nums, k) => {
@@ -75,12 +78,16 @@ test("rotate-array handles multiple turns and repeated values", () => {
   );
   assert.deepEqual(
     rejectingLabels(problem, inPlace(fixedOne)),
-    ["shift three elements right by five", "shift three elements right by six"],
-    "fixing the shift at one after wraparound must fail on five and six steps",
+    [
+      "shift three elements right by five",
+      "shift three elements right by six",
+      oneTurn,
+    ],
+    "fixing the shift at one after wraparound must fail on shifts of three, five and six",
   );
   assert.deepEqual(
     rejectingLabels(problem, inPlace(stepAtLeastOnce)),
-    ["shift three elements right by six"],
+    ["shift three elements right by six", oneTurn],
     "a positive whole number of turns must leave the array unchanged",
   );
   assert.deepEqual(
@@ -98,5 +105,49 @@ test("rotate-array handles multiple turns and repeated values", () => {
       inPlace(rotate),
       (label) => `rotation by ${name} must pass "${label}"`,
     );
+  }
+});
+
+test("rotate-array exposes a stalled block swap when k equals the length", () => {
+  const stalled = pinnedCase(problem, oneTurn);
+  const blockSwap = (nums, k) => {
+    const n = nums.length;
+    if (k > n) k %= n;
+    if (k === 0) return;
+
+    const swap = (a, b, size) => {
+      for (let offset = 0; offset < size; offset++) {
+        [nums[a + offset], nums[b + offset]] = [
+          nums[b + offset],
+          nums[a + offset],
+        ];
+      }
+    };
+    const d = n - k;
+    let i = d;
+    let j = n - d;
+    // Each nonempty swap decreases i + j, initially n.
+    let steps = 0;
+    while (i !== j) {
+      if (++steps > n) throw new Error("block swap did not converge");
+      if (i > j) {
+        swap(d - i, d, j);
+        i -= j;
+      } else {
+        swap(d - i, d + j - i, i);
+        j -= i;
+      }
+    }
+    swap(d - i, d, i);
+  };
+
+  for (const row of judges[problem].cases) {
+    const [nums, k] = structuredClone(row.input);
+    if (row === stalled) {
+      assert.throws(() => blockSwap(nums, k), /block swap did not converge/);
+    } else {
+      blockSwap(nums, k);
+      assert.deepEqual(nums, row.expected, row.label);
+    }
   }
 });
