@@ -6121,7 +6121,7 @@ function sidebarBounds() {
     min: SIDEBAR_MIN_REM * rem,
     max: Math.max(
       SIDEBAR_MIN_REM * rem,
-      Math.min(window.innerWidth / 2, roomForSidebar(rem)),
+      Math.min(window.innerWidth / 2, Math.floor(roomForSidebar(rem))),
     ),
   };
 }

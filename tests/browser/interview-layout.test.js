@@ -1713,18 +1713,27 @@ test("a stacked drawing gives the editor its minimum when two columns fit again"
     assert.equal(await divider.getAttribute("aria-valuenow"), String(sidebar));
   };
   await columns(1100, 1004);
-  await page.getByRole("button", { name: "Expand drawing" }).click();
-  await page.setViewportSize({ width: 1550, height: 800 });
-  await settled(page);
-  assert.equal(await stacked(), true);
-  // Two columns fit again. Their 1700px include 96px of padding and divider.
-  await page.setViewportSize({ width: 1700, height: 800 });
-  await columns(644, 960);
-  await page.getByRole("button", { name: "Shrink drawing" }).click();
-  await columns(644, 960);
-  // The temporary limit must not replace the width chosen with End.
-  await page.setViewportSize({ width: 2200, height: 800 });
-  await columns(1100, 1004);
+  // A 32px root leaves 644px beside the editor at 1700px. With a 31.5px
+  // root, rounding the available 660.5px up would stack the columns again.
+  for (const [font, sidebar, editor] of [
+    [32, 644, 960],
+    [31.5, 660, 945.5],
+  ]) {
+    await page.evaluate((size) => {
+      document.documentElement.style.fontSize = `${size}px`;
+    }, font);
+    await page.getByRole("button", { name: "Expand drawing" }).click();
+    await page.setViewportSize({ width: 1550, height: 800 });
+    await settled(page);
+    assert.equal(await stacked(), true);
+    await page.setViewportSize({ width: 1700, height: 800 });
+    await columns(sidebar, editor);
+    await page.getByRole("button", { name: "Shrink drawing" }).click();
+    await columns(sidebar, editor);
+    // The temporary limit must not replace the width chosen with End.
+    await page.setViewportSize({ width: 2200, height: 800 });
+    await columns(1100, 2200 - 1100 - 3 * font);
+  }
 });
 
 test("an expanded drawing docks the card under it at a larger root font", async (t) => {
