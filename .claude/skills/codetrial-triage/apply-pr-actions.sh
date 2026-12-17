@@ -374,6 +374,20 @@ jq -r '.refine_stale[] | [.pr, .id, (.why // "settled")] | @tsv' "$sweep" | whil
     fi
 done > "$work/refine-stale.out"
 
+# A read can fail for a passing reason, so it is made once more; the last error
+# text goes to the receipt.
+hygiene_read()
+{
+    run_hygiene()
+    {
+        sh "${APPLY_HYGIENE:-$here/hygiene.sh}" "$1" "$repo" > "$work/hygiene-$1.json" 2> "$work/hygiene-$1.err"
+    }
+    run_hygiene "$1" || {
+        sleep "${RETRY_DELAY:-2}"
+        run_hygiene "$1"
+    } || rm -f "$work/hygiene-$1.json"
+}
+
 # Contributor hygiene, one review per PR at the head the script read. The reads
 # run at once, as hygiene.sh is meant to; the posts follow one at a time.
 hygiene_reviews()
@@ -382,8 +396,7 @@ hygiene_reviews()
     started=0
     for pr in $prs; do
         {
-            sh "${APPLY_HYGIENE:-$here/hygiene.sh}" "$pr" "$repo" > "$work/hygiene-$pr.json" 2> /dev/null \
-                || rm -f "$work/hygiene-$pr.json"
+            hygiene_read "$pr"
         } &
 
         # Eight at a time: each read makes several gh calls, and a repository
@@ -395,7 +408,7 @@ hygiene_reviews()
     for pr in $prs; do
         file=$work/hygiene-$pr.json
         if [ ! -f "$file" ]; then
-            receipt hygiene "$pr" failed "hygiene.sh failed, so the PR is unchecked"
+            receipt hygiene "$pr" failed "hygiene.sh failed, so the PR is unchecked: $(grep -v "^[[:space:]]*$" "$work/hygiene-$pr.err" 2> /dev/null | tail -n 1 | cut -c1-300)"
             continue
         fi
         author=$(jq -r --argjson n "$pr" \

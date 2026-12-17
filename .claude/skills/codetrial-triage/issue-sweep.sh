@@ -49,10 +49,12 @@ set -eu
 repo=${1:-sysprog21/codetrial}
 days=${2:-7}
 
+# GitHub fails this query, for unknown reasons, on some pages of 5 or more
+# issues; every page of 4 answered when measured.
 # shellcheck disable=SC2016
 query='query($owner: String!, $name: String!, $endCursor: String) {
   repository(owner: $owner, name: $name) {
-    issues(states: OPEN, first: 50, after: $endCursor) {
+    issues(states: OPEN, first: 4, after: $endCursor) {
       pageInfo { hasNextPage endCursor }
       nodes {
         number title body createdAt authorAssociation
