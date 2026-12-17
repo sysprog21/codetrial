@@ -1383,6 +1383,29 @@ esac
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("workspace-lints", gates)
 
+    def test_portable_uses_the_windows_python_setup_creates(self):
+        # The environment does not exist until setup runs, so the path looked
+        # up before setup is the wrong one.
+        with tempfile.TemporaryDirectory() as directory:
+            tools = Path(directory) / "task tools"
+            stub = Path(directory) / "python.exe"
+            support.write_executable(stub, "#!/bin/sh\nexit 0\n")
+            setup = (
+                '{ mkdir -p "$CODETRIAL_TASK_TOOLS/Scripts" && '
+                f"cp {shlex.quote(stub.as_posix())} "
+                '"$CODETRIAL_TASK_TOOLS/Scripts/"; }'
+            )
+            result, gates = self.run_lane(
+                "portable",
+                env={"PYTHON": "", "CODETRIAL_TASK_TOOLS": tools.as_posix()},
+                replace=[
+                    ('if python_ok "$candidate"; then', "if true; then"),
+                    ('"$PYTHON" "$ROOT/scripts/problem_bank/runtime.py"', setup),
+                ],
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(gates)
+
     def test_each_lane_installs_what_its_gates_need(self):
         gates, matrix = gates_job(), lanes()
         self.assertEqual(condition(gates, "Install system packages"), "matrix.packages")
