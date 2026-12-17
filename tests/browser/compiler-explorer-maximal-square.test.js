@@ -41,6 +41,14 @@ test("maximal-square cases need every neighbour of a square's corner", () => {
       `a DP that skips the ${skip} neighbour must not pass`,
     );
   }
+  // A half turn makes the same DP skip the original lower-right neighbour.
+  const skipDiagonal = largestPanelArea("diagonal");
+  assertRejects(
+    "maximal-square",
+    "blocked diagonal corner",
+    (grid) => skipDiagonal(grid.map((row) => [...row].reverse()).reverse()),
+    "a reverse DP that skips the lower-right neighbour must not pass",
+  );
   assertSolves(
     "maximal-square",
     largestPanelArea(),
