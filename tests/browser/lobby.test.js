@@ -230,6 +230,30 @@ const hired = assessed("HIRE");
 const missed = assessed("NO_HIRE");
 const isFocused = (locator) =>
   locator.evaluate((node) => node === document.activeElement);
+
+async function tabPastDate(page, input) {
+  // Native date segments can take several Tabs before focus leaves the field.
+  await input.focus();
+  for (let stop = 0; stop < 6 && (await isFocused(input)); stop += 1)
+    await page.keyboard.press("Tab");
+  assert.equal(await isFocused(input), false);
+}
+
+// These keyboard tests use en-US native date segment order.
+const dateSegments = ["month", "day", "year"];
+
+async function firstDateSegment(input) {
+  await input.focus();
+  for (let segment = 0; segment < dateSegments.length; segment += 1)
+    await input.press("ArrowLeft");
+}
+
+async function focusDateSegment(input, segment) {
+  await firstDateSegment(input);
+  for (let step = 0; step < dateSegments.indexOf(segment); step += 1)
+    await input.press("ArrowRight");
+}
+
 const savedAttempt = (problemId) => ({
   problemId,
   payload: {
@@ -358,6 +382,635 @@ async function seedHistory(page, storage, entries) {
     localStorage.setItem("codetrial_review_history", JSON.stringify(saved));
   }, entries);
 }
+
+// Restore values without events, as browser form restoration does.
+for (const source of ["device", "account"]) {
+  for (const restoration of [
+    { name: "before initialization", initial: true },
+    { name: "before normal pageshow", persisted: false },
+    { name: "after normal pageshow", persisted: false, after: true },
+    { name: "before cached pageshow", persisted: true },
+    { name: "after cached pageshow", persisted: true, after: true },
+  ]) {
+    lobbyTest(
+      `date filters restored ${restoration.name} apply to ${source} history`,
+      async (page) => {
+        const errors = [];
+        page.on("pageerror", (error) => errors.push(error.message));
+        await page.addInitScript(() => {
+          window.dateChanges = 0;
+          document.addEventListener("change", (event) => {
+            if (["progress-from", "progress-to"].includes(event.target.id))
+              window.dateChanges++;
+          });
+        });
+        await seedHistory(
+          page,
+          source,
+          pagedEntries("restored", 24, () => ({
+            report: { decision: "HIRE" },
+          })),
+        );
+        if (restoration.initial) {
+          await page.route("**/app.js", (route) =>
+            route.fulfill({
+              contentType: "text/javascript",
+              body: `
+document.querySelector("#progress-from").value = "2026-01-10";
+document.querySelector("#progress-to").value = "2026-01-12";
+${read("web/app.js")}
+window.initialDateFilters = readProgressDates();
+`,
+            }),
+          );
+        }
+        await lobby(page);
+        if (restoration.initial) {
+          // Read before pageshow can hide missing initialization or a callback
+          // that tried to render before the caller's reader was assigned.
+          assert.deepEqual(
+            await page.evaluate(() => window.initialDateFilters),
+            {
+              from: Date.parse("2026-01-09T16:00:00Z"),
+              to: Date.parse("2026-01-12T16:00:00Z"),
+            },
+          );
+        } else {
+          await page.waitForFunction(() =>
+            document
+              .querySelector("#progress-summary")
+              .textContent.startsWith("24 of 24"),
+          );
+          const controls = paginationControls(page);
+          await controls.next.click();
+          assert.equal(await controls.status.textContent(), "Page 2 of 3");
+          await page.evaluate(({ persisted, after }) => {
+            const restore = () => {
+              document.querySelector("#progress-from").value = "2026-01-10";
+              document.querySelector("#progress-to").value = "2026-01-12";
+            };
+            if (!after) restore();
+            window.dispatchEvent(
+              new PageTransitionEvent("pageshow", { persisted }),
+            );
+            if (after) restore();
+          }, restoration);
+        }
+        await page.waitForFunction(() =>
+          document
+            .querySelector("#progress-summary")
+            .textContent.startsWith("3 of 24"),
+        );
+        const from = page.getByLabel("From", { exact: true });
+        const to = page.getByLabel("To", { exact: true });
+        const rows = page.locator("#attempt-history > li");
+        const controls = paginationControls(page);
+        assert.equal(await from.inputValue(), "2026-01-10");
+        assert.equal(await to.inputValue(), "2026-01-12");
+        assert.equal(await from.getAttribute("max"), "2026-01-12");
+        assert.equal(await to.getAttribute("min"), "2026-01-10");
+        assert.equal(await rows.count(), 3);
+        assert.match(await rows.first().textContent(), /Restored attempt 11/);
+        assert.match(await rows.last().textContent(), /Restored attempt 9/);
+        assert.equal(await controls.status.textContent(), "Page 1 of 1");
+        assert.match(
+          await page.locator("#attempt-download-selected").textContent(),
+          /3/,
+        );
+        assert.equal(await page.evaluate(() => window.dateChanges), 0);
+        assert.deepEqual(errors, []);
+      },
+      { timezoneId: "Asia/Taipei", locale: "en-US" },
+    );
+  }
+}
+
+for (const change of ["manual edit", "pageshow"]) {
+  lobbyTest(
+    `date filters preserve account history errors after ${change}`,
+    async (page) => {
+      await seedHistory(
+        page,
+        "account",
+        pagedEntries("recovered", 24, () => ({ report: { decision: "HIRE" } })),
+      );
+      failing.add("/api/reports");
+      await lobby(page);
+      const history = page.locator("#history");
+      const summary = page.locator("#progress-summary");
+      const from = page.getByLabel("From", { exact: true });
+      const to = page.getByLabel("To", { exact: true });
+      await page
+        .getByText("Could not load saved account progress.", { exact: true })
+        .waitFor();
+      if (change === "manual edit") {
+        await from.fill("2026-01-10");
+        assert.equal(await history.isVisible(), true);
+        assert.equal(
+          await summary.textContent(),
+          "Could not load saved account progress.",
+        );
+        await to.fill("2026-01-12");
+      } else {
+        await page.evaluate(
+          () =>
+            new Promise((resolve) => {
+              window.dispatchEvent(new PageTransitionEvent("pageshow"));
+              document.querySelector("#progress-from").value = "2026-01-10";
+              document.querySelector("#progress-to").value = "2026-01-12";
+              setTimeout(resolve, 0);
+            }),
+        );
+      }
+      assert.equal(await from.getAttribute("max"), "2026-01-12");
+      assert.equal(await to.getAttribute("min"), "2026-01-10");
+      assert.equal(await history.isVisible(), true);
+      assert.equal(
+        await summary.textContent(),
+        "Could not load saved account progress.",
+      );
+      assert.equal(await page.locator("#attempt-history > li").count(), 0);
+
+      failing.delete("/api/reports");
+      await page.evaluate(() =>
+        window.dispatchEvent(
+          new PageTransitionEvent("pageshow", { persisted: true }),
+        ),
+      );
+      await page.waitForFunction(() =>
+        document
+          .querySelector("#progress-summary")
+          .textContent.startsWith("3 of 24"),
+      );
+      assert.equal(await from.inputValue(), "2026-01-10");
+      assert.equal(await to.inputValue(), "2026-01-12");
+      const rows = page.locator("#attempt-history > li");
+      assert.equal(await rows.count(), 3);
+      assert.match(await rows.first().textContent(), /Recovered attempt 11/);
+      assert.match(await rows.last().textContent(), /Recovered attempt 9/);
+      assert.equal(
+        await paginationControls(page).status.textContent(),
+        "Page 1 of 1",
+      );
+    },
+    { timezoneId: "Asia/Taipei", locale: "en-US" },
+  );
+}
+
+lobbyTest(
+  "date errors retain their text node across unchanged blur and pageshow",
+  async (page) => {
+    await seedHistory(
+      page,
+      "device",
+      pagedEntries("announcements", 24, () => ({
+        report: { decision: "HIRE" },
+      })),
+    );
+    await lobby(page);
+    const from = page.getByLabel("From", { exact: true });
+    const to = page.getByLabel("To", { exact: true });
+    const error = page.locator("#progress-date-error");
+    await from.fill("2026-01-10");
+    await to.fill("2026-01-09");
+    assert.match(await error.textContent(), /To must be on or after From/);
+    const message = await error.evaluateHandle((node) => node.firstChild);
+    for (const input of [from, to, from, to]) {
+      await tabPastDate(page, input);
+      assert.equal(
+        await message.evaluate(
+          (node) =>
+            node === document.querySelector("#progress-date-error").firstChild,
+        ),
+        true,
+        "unchanged errors must not replace the live-region text node",
+      );
+    }
+    await normalPageshow(page);
+    assert.equal(
+      await message.evaluate(
+        (node) =>
+          node === document.querySelector("#progress-date-error").firstChild,
+      ),
+      true,
+    );
+    await from.fill("2026-01-11");
+    assert.match(await error.textContent(), /From must be on or before To/);
+    await to.fill("2026-01-12");
+    assert.equal(await error.textContent(), "");
+    assert.equal(await from.getAttribute("aria-invalid"), "false");
+    assert.equal(await to.getAttribute("aria-invalid"), "false");
+  },
+  { timezoneId: "Asia/Taipei", locale: "en-US" },
+);
+
+lobbyTest(
+  "date pickers constrain each other and release bounds when cleared",
+  async (page) => {
+    await seedHistory(
+      page,
+      "device",
+      pagedEntries("bounds", 24, () => ({ report: { decision: "HIRE" } })),
+    );
+    await lobby(page);
+    const from = page.getByLabel("From", { exact: true });
+    const to = page.getByLabel("To", { exact: true });
+    const error = page.locator("#progress-date-error");
+    assert.equal(await from.getAttribute("max"), null);
+    assert.equal(await to.getAttribute("min"), null);
+    assert.equal(await from.getAttribute("aria-describedby"), null);
+    assert.equal(await to.getAttribute("aria-describedby"), null);
+    await from.fill("2026-01-10");
+    assert.equal(await to.getAttribute("min"), "2026-01-10");
+    await to.fill("2026-01-12");
+    assert.equal(await from.getAttribute("max"), "2026-01-12");
+    const before = await page
+      .locator("#attempt-history > li")
+      .allTextContents();
+    await from.fill("2026-01-13");
+    assert.equal(
+      await from.evaluate((node) => node.validity.rangeOverflow),
+      true,
+    );
+    assert.equal(await from.getAttribute("aria-invalid"), "true");
+    assert.match(await error.textContent(), /From must be on or before To/);
+    await tabPastDate(page, to);
+    assert.equal(await from.getAttribute("aria-invalid"), "true");
+    assert.equal(await to.getAttribute("aria-invalid"), "false");
+    assert.equal(
+      await from.getAttribute("aria-describedby"),
+      "progress-date-error",
+    );
+    assert.equal(await to.getAttribute("aria-describedby"), null);
+    assert.match(await error.textContent(), /From must be on or before To/);
+    assert.equal(await to.inputValue(), "2026-01-12");
+    assert.deepEqual(
+      await page.locator("#attempt-history > li").allTextContents(),
+      before,
+    );
+    await from.fill("2026-01-12");
+    assert.equal(await from.evaluate((node) => node.validity.valid), true);
+    assert.equal(await to.evaluate((node) => node.validity.valid), true);
+    assert.equal(await error.textContent(), "");
+    assert.equal(await page.locator("#attempt-history > li").count(), 1);
+    await to.fill("");
+    assert.equal(await from.getAttribute("max"), null);
+    assert.equal(await to.getAttribute("min"), "2026-01-12");
+    await from.fill("");
+    assert.equal(await to.getAttribute("min"), null);
+    await to.fill("2026-01-10");
+    assert.equal(await from.getAttribute("max"), "2026-01-10");
+    await to.fill("");
+    assert.equal(await from.getAttribute("max"), null);
+    assert.equal(await to.getAttribute("min"), null);
+  },
+  { timezoneId: "Asia/Taipei" },
+);
+
+for (const source of ["device", "account"]) {
+  lobbyTest(
+    `date filters keep ${source} history, summaries and downloads in sync`,
+    async (page) => {
+      const entries = pagedEntries("dated", 24, (index) => ({
+        date: new Date(Date.UTC(2026, 10, index + 1, 4)).toISOString(),
+        language: index % 2 ? "python" : "javascript",
+        difficulty: "Easy",
+        durationMin: 45,
+        report: { decision: "HIRE", topics: ["arrays"] },
+      }));
+      await seedHistory(page, source, entries);
+      await lobby(page);
+      const from = page.getByLabel("From", { exact: true });
+      const to = page.getByLabel("To", { exact: true });
+      const rows = page.locator("#attempt-history > li");
+      const summary = page.locator("#progress-summary");
+      const error = page.locator("#progress-date-error");
+      const controls = paginationControls(page);
+      await page.waitForFunction(() =>
+        document
+          .querySelector("#progress-summary")
+          .textContent.startsWith("24 of 24"),
+      );
+      await controls.next.click();
+      assert.equal(await controls.status.textContent(), "Page 2 of 3");
+      await to.fill("2026-10-31");
+      await from.fill("2026-11-01");
+      assert.match(await error.textContent(), /From must be on or before To/);
+      await to.fill("");
+      await controls.next.click();
+      assert.equal(await controls.status.textContent(), "Page 2 of 3");
+      await to.fill("2026-10-31");
+      assert.equal(await controls.status.textContent(), "Page 2 of 3");
+      await to.fill("");
+      assert.equal(await controls.status.textContent(), "Page 2 of 3");
+      // Two remaining pages keep clamping from hiding a missing filter reset.
+      await from.fill("2026-11-10");
+      assert.match(await summary.textContent(), /^15 of 24/);
+      assert.equal(await controls.status.textContent(), "Page 1 of 2");
+      assert.equal(await rows.count(), 10);
+      assert.match(await rows.first().textContent(), /Dated attempt 23/);
+      await controls.next.click();
+      assert.equal(await controls.status.textContent(), "Page 2 of 2");
+      await to.fill("2026-11-23");
+      assert.match(await summary.textContent(), /^14 of 24/);
+      assert.equal(await controls.status.textContent(), "Page 1 of 2");
+      assert.equal(await rows.count(), 10);
+      assert.match(await rows.first().textContent(), /Dated attempt 22/);
+      await to.fill("2026-11-12");
+      await page.waitForFunction(() =>
+        document
+          .querySelector("#progress-summary")
+          .textContent.startsWith("3 of 24"),
+      );
+      assert.equal(await rows.count(), 3);
+      assert.match(await rows.first().textContent(), /Dated attempt 11/);
+      assert.match(await rows.last().textContent(), /Dated attempt 9/);
+      assert.match(await page.locator("#progress-topics").textContent(), /3/);
+      assert.match(
+        await page.locator("#attempt-download-selected").textContent(),
+        /3/,
+      );
+      assert.equal(await controls.status.textContent(), "Page 1 of 1");
+
+      const before = await rows.allTextContents();
+      await to.fill("2026-11-09");
+      assert.match(await error.textContent(), /To must be on or after From/);
+      assert.match(await error.textContent(), /last valid date range/);
+      await tabPastDate(page, from);
+      assert.equal(await from.getAttribute("aria-invalid"), "false");
+      assert.equal(await from.getAttribute("aria-describedby"), null);
+      assert.match(await error.textContent(), /To must be on or after From/);
+      assert.equal(await to.getAttribute("aria-invalid"), "true");
+      assert.match(
+        await to.getAttribute("aria-describedby"),
+        /progress-date-error/,
+      );
+      assert.deepEqual(await rows.allTextContents(), before);
+      assert.match(await summary.textContent(), /^3 of 24/);
+
+      await to.fill("2026-11-12");
+      assert.equal(await error.textContent(), "");
+      assert.equal(await to.getAttribute("aria-invalid"), "false");
+      assert.equal(await to.getAttribute("aria-describedby"), null);
+      await page.selectOption("#progress-language", "python");
+      assert.equal(await rows.count(), 2);
+      assert.match(await summary.textContent(), /^2 of 24/);
+      assert.match(
+        await page.locator("#attempt-download-selected").textContent(),
+        /2/,
+      );
+      await from.fill("");
+      await to.fill("");
+      assert.match(await summary.textContent(), /^12 of 24/);
+      assert.equal(
+        await page.locator("#progress-language").inputValue(),
+        "python",
+      );
+
+      await from.fill("2026-11-10");
+      await to.fill("2026-11-10");
+      assert.equal(await rows.count(), 1);
+      await page.selectOption("#progress-language", "javascript");
+      assert.equal(await rows.count(), 0);
+      assert.match(await summary.textContent(), /^No saved attempts match/);
+      assert.equal(await error.textContent(), "");
+      await from.fill("");
+      assert.equal(await rows.count(), 5);
+      await to.fill("");
+      assert.match(await summary.textContent(), /^12 of 24/);
+    },
+    { timezoneId: "Asia/Taipei", locale: "en-US" },
+  );
+}
+
+lobbyTest(
+  "date fields mark both incomplete inputs and retain the applied range",
+  async (page) => {
+    await seedHistory(
+      page,
+      "device",
+      pagedEntries("partial", 24, () => ({ report: { decision: "HIRE" } })),
+    );
+    await lobby(page);
+    const from = page.getByLabel("From", { exact: true });
+    const to = page.getByLabel("To", { exact: true });
+    const error = page.locator("#progress-date-error");
+    await from.fill("2026-01-01");
+    await to.fill("2026-01-24");
+    const controls = paginationControls(page);
+    await controls.next.click();
+    assert.equal(await controls.status.textContent(), "Page 2 of 3");
+    const rows = page.locator("#attempt-history > li");
+    const before = await rows.allTextContents();
+    for (const input of [from, to]) {
+      const id = await input.getAttribute("id");
+      // Native bounds can make month/day segments uneditable.
+      await focusDateSegment(input, "year");
+      await input.press("Backspace");
+      assert.deepEqual(
+        await input.evaluate((node) => ({
+          value: node.value,
+          badInput: node.validity.badInput,
+        })),
+        { value: "", badInput: true },
+        `${id}: clearing the year must create an incomplete native date`,
+      );
+      await tabPastDate(page, input);
+      assert.deepEqual(
+        await input.evaluate((node) => ({
+          value: node.value,
+          badInput: node.validity.badInput,
+        })),
+        { value: "", badInput: true },
+        `${id}: leaving the field must retain the incomplete native date`,
+      );
+      assert.equal(await from.getAttribute("max"), "2026-01-24");
+      assert.equal(await to.getAttribute("min"), "2026-01-01");
+      assert.equal(await input.getAttribute("aria-invalid"), "true");
+      assert.equal(
+        await input.getAttribute("aria-describedby"),
+        "progress-date-error",
+      );
+    }
+    for (const input of [from, to]) {
+      assert.equal(await input.getAttribute("aria-invalid"), "true");
+      assert.equal(
+        await input.getAttribute("aria-describedby"),
+        "progress-date-error",
+      );
+    }
+    assert.match(await error.textContent(), /Enter a complete date/);
+    assert.match(await error.textContent(), /last valid date range/);
+    assert.equal(await controls.status.textContent(), "Page 2 of 3");
+    assert.deepEqual(await rows.allTextContents(), before);
+    await from.fill("2026-01-01");
+    assert.equal(await from.getAttribute("aria-invalid"), "false");
+    assert.equal(await from.getAttribute("aria-describedby"), null);
+    assert.equal(await to.getAttribute("aria-invalid"), "true");
+    assert.equal(
+      await to.getAttribute("aria-describedby"),
+      "progress-date-error",
+    );
+    await to.fill("2026-01-24");
+    assert.equal(await to.getAttribute("aria-invalid"), "false");
+    assert.equal(await to.getAttribute("aria-describedby"), null);
+    assert.equal(await error.textContent(), "");
+    assert.equal(await controls.status.textContent(), "Page 2 of 3");
+    assert.deepEqual(await rows.allTextContents(), before);
+  },
+  { timezoneId: "Asia/Taipei", locale: "en-US" },
+);
+
+lobbyTest(
+  "empty date errors leave no grid gap and retain their live region",
+  async (page) => {
+    await seedHistory(
+      page,
+      "device",
+      pagedEntries("spacing", 2, () => ({ report: { decision: "HIRE" } })),
+    );
+    await lobby(page);
+    const from = page.getByLabel("From", { exact: true });
+    const to = page.getByLabel("To", { exact: true });
+    const error = page.locator("#progress-date-error");
+    const liveRegion = await error.elementHandle();
+    const checkEmpty = async () => {
+      const layout = await error.evaluate((node) => {
+        const grid = node.closest(".progress-filters");
+        const height = grid.getBoundingClientRect().height;
+        const position = node.style.position;
+        node.style.position = "absolute";
+        const withoutEmptyRow = grid.getBoundingClientRect().height;
+        node.style.position = position;
+        const style = getComputedStyle(node);
+        return {
+          height,
+          withoutEmptyRow,
+          text: node.textContent,
+          live: node.getAttribute("aria-live"),
+          display: style.display,
+          visibility: style.visibility,
+          hidden: node.hidden || node.getAttribute("aria-hidden") === "true",
+        };
+      });
+      assert.ok(Math.abs(layout.height - layout.withoutEmptyRow) < 1);
+      assert.equal(layout.text, "");
+      assert.equal(layout.live, "polite");
+      assert.notEqual(layout.display, "none");
+      assert.equal(layout.visibility, "visible");
+      assert.equal(layout.hidden, false);
+    };
+    await checkEmpty();
+    await from.fill("2026-01-02");
+    await to.fill("2026-01-01");
+    assert.equal(await error.isVisible(), true);
+    assert.match(await error.textContent(), /To must be on or after From/);
+    assert.equal(await to.getAttribute("aria-invalid"), "true");
+    assert.equal(
+      await to.getAttribute("aria-describedby"),
+      "progress-date-error",
+    );
+    assert.notEqual(
+      await error.evaluate((node) => getComputedStyle(node).position),
+      "absolute",
+    );
+    await to.fill("");
+    await from.fill("");
+    await checkEmpty();
+    assert.equal(
+      await liveRegion.evaluate(
+        (node) => node === document.querySelector("#progress-date-error"),
+      ),
+      true,
+    );
+  },
+  {
+    viewport: { width: 320, height: 800 },
+    timezoneId: "Asia/Taipei",
+    locale: "en-US",
+  },
+);
+
+lobbyTest(
+  "date fields preserve focus and fit a narrow lobby",
+  async (page) => {
+    await seedHistory(
+      page,
+      "device",
+      pagedEntries("keyboard", 4, () => ({ report: { decision: "HIRE" } })),
+    );
+    await lobby(page);
+    const from = page.getByLabel("From", { exact: true });
+    const to = page.getByLabel("To", { exact: true });
+    await from.focus();
+    assert.equal(await isFocused(from), true);
+    await tabPastDate(page, from);
+    assert.equal(
+      await page.evaluate(
+        () => document.activeElement?.closest("#history") !== null,
+      ),
+      true,
+    );
+    await to.focus();
+    assert.equal(await isFocused(to), true);
+    const rows = page.locator("#attempt-history > li");
+    const laterReport = rows.filter({ hasText: "Keyboard attempt 3" });
+    await to.fill("2026-01-02");
+    assert.equal(await rows.count(), 2);
+    assert.equal(await laterReport.count(), 0);
+    await focusDateSegment(to, "day");
+    await to.press("ArrowUp");
+    await tabPastDate(page, to);
+    assert.equal(await to.inputValue(), "2026-01-03");
+    assert.equal(await rows.count(), 3);
+    assert.equal(await laterReport.count(), 0);
+    await to.focus();
+    await to.press("Backspace");
+    await tabPastDate(page, to);
+    assert.match(
+      await page.locator("#progress-date-error").textContent(),
+      /complete date/,
+    );
+    await firstDateSegment(to);
+    for (let segment = 0; segment < dateSegments.length; segment += 1) {
+      await to.press("Delete");
+      if (segment < dateSegments.length - 1) await to.press("ArrowRight");
+    }
+    assert.equal(await to.evaluate((node) => node.validity.badInput), false);
+    await tabPastDate(page, to);
+    assert.equal(await to.inputValue(), "");
+    assert.equal(await page.locator("#progress-date-error").textContent(), "");
+    assert.match(
+      await page.locator("#progress-summary").textContent(),
+      /^4 of 4/,
+    );
+    assert.equal(await rows.count(), 4);
+    assert.equal(await laterReport.count(), 1);
+    const layout = await page.evaluate(() => {
+      const fields = [
+        ...document.querySelectorAll('.progress-filters input[type="date"]'),
+      ];
+      return fields.map((field) => {
+        const box = field.getBoundingClientRect();
+        return {
+          labeled: field.labels.length === 1,
+          fits: box.left >= 0 && box.right <= innerWidth,
+          height: box.height,
+        };
+      });
+    });
+    for (const field of layout) {
+      assert.equal(field.labeled, true);
+      assert.equal(field.fits, true);
+      assert.ok(field.height >= 44);
+    }
+  },
+  {
+    viewport: { width: 320, height: 800 },
+    timezoneId: "Asia/Taipei",
+    locale: "en-US",
+  },
+);
 
 // Wait for the synchronization task, not a guessed network delay.
 const normalPageshow = (page) =>

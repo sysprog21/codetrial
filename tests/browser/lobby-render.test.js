@@ -28,6 +28,13 @@ import { installDocument } from "./dom.js";
 
 const markup = read("web/index.html");
 const dom = installDocument(markup);
+// The stub has no native constraint validation. These optional date fields
+// start empty, without incomplete segments or an upper bound to exceed.
+for (const id of ["progress-from", "progress-to"]) {
+  const input = dom.node(id);
+  input.value = "";
+  input.validity = { badInput: false, rangeOverflow: false };
+}
 dom.node("attempt-page-size").options = ["5", "10", "20"].map((value) => ({
   value,
 }));
@@ -90,6 +97,16 @@ test("the lobby page loads outside a browser and says what it was given", () => 
   for (const [id, expected] of Object.entries(UNIDENTIFIED)) {
     assert.deepEqual(dom.node(id).spoken(), [expected], `#${id}`);
   }
+});
+
+test("empty optional date filters start without a validation error", () => {
+  for (const id of ["progress-from", "progress-to"]) {
+    const input = dom.node(id);
+    assert.equal(input.value, "");
+    assert.equal(input.getAttribute("aria-invalid"), "false", `#${id}`);
+    assert.equal(input.getAttribute("aria-describedby"), null, `#${id}`);
+  }
+  assert.equal(dom.node("progress-date-error").textContent, "");
 });
 
 test("no other panel of the lobby speaks before anything has loaded", () => {

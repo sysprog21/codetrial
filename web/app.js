@@ -1,4 +1,5 @@
 import { mountAttemptPagination } from "./attempt-pagination.js";
+import { mountProgressDates } from "./progress-dates.js";
 import { mountProblemGrid, setProblemPickerOpener } from "./problem-grid.js";
 import { resetAssignments } from "./selection.js";
 import {
@@ -1109,6 +1110,19 @@ const selectedProgressPhases = new Map();
 /// browser that knows there is nothing on the server.
 let accountHistory = null;
 
+function applyProgressFilters() {
+  if (progressNormalized.length === 0) return;
+  attemptPagination.reset();
+  renderProgress();
+}
+
+const readProgressDates = mountProgressDates({
+  from: document.querySelector("#progress-from"),
+  to: document.querySelector("#progress-to"),
+  status: document.querySelector("#progress-date-error"),
+  onChange: applyProgressFilters,
+});
+
 for (const filter of [
   nodes.progressProblem,
   nodes.progressDifficulty,
@@ -1116,10 +1130,7 @@ for (const filter of [
   nodes.progressDuration,
   nodes.progressMode,
 ]) {
-  filter.addEventListener("change", () => {
-    attemptPagination.reset();
-    renderProgress();
-  });
+  filter.addEventListener("change", applyProgressFilters);
 }
 nodes.deleteReports.addEventListener("click", deleteSavedReports);
 nodes.attemptSelectAll.addEventListener("click", () => {
@@ -3441,6 +3452,7 @@ function renderProgress() {
     language: nodes.progressLanguage.value,
     durationMin: nodes.progressDuration.value,
     interviewMode: nodes.progressMode.value,
+    ...readProgressDates(),
   };
   const model = progressModelFrom(progressNormalized, filters);
   nodes.progressTrends.replaceChildren();
