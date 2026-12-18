@@ -696,16 +696,16 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual(result["min_p"], 2 / 70)
 
     def test_a_sampled_p_is_marked_on_its_line(self):
-        # The line reads `method`, so a real comparison marked as sampled
-        # shows the marker without drawing 100000 relabellings.
+        # The line reads `method`: a real comparison given the method that a
+        # sampled mann_whitney reports must show the marker.
         before = self.sessions(1_000, 1_200, replies=3)
         after = self.sessions(1_100, 1_300, replies=3)
         comparison = MODULE.compare(MODULE.analyze(before), MODULE.analyze(after))
         self.assertNotIn(" sampled", MODULE.render_comparison(comparison))
         result = comparison["origins"]["last_voiced_pcm"]["kinds"]["tool"]
-        result["session_shift"]["method"] = (
-            "sampled, 100000 relabellings of the observed values"
-        )
+        result["session_shift"]["method"] = MODULE.evalstats.mann_whitney(
+            [1, 3], [2, 4], max_work=0
+        )["method"]
         text = MODULE.render_comparison(comparison)
         self.assertRegex(text, r"sessions 2 -> 2  p=\S+ sampled  after faster")
 
