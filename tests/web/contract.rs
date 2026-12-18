@@ -916,6 +916,8 @@ fn static_problem_bank_and_judges_cover_each_problem() {
         ("clone-graph", "chain graph deep copy"),
         ("evaluate-division", "disconnected components"),
         ("course-schedule", "long loop"),
+        ("course-schedule", "cycle in a separate group of modules"),
+        ("course-schedule", "paths converge without a cycle"),
         ("course-schedule-ii", "branching dependencies"),
         ("snakes-and-ladders", "unreachable trap"),
         ("snakes-and-ladders", "portal lands on another portal"),

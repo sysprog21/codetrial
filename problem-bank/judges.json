@@ -11846,6 +11846,64 @@
           []
         ],
         "expected": true
+      },
+      {
+        "label": "cycle in a separate group of modules",
+        "input": [
+          6,
+          [
+            [
+              1,
+              0
+            ],
+            [
+              4,
+              2
+            ],
+            [
+              3,
+              2
+            ],
+            [
+              2,
+              3
+            ],
+            [
+              4,
+              3
+            ],
+            [
+              2,
+              5
+            ]
+          ]
+        ],
+        "expected": false
+      },
+      {
+        "label": "paths converge without a cycle",
+        "input": [
+          4,
+          [
+            [
+              1,
+              0
+            ],
+            [
+              3,
+              0
+            ],
+            [
+              2,
+              1
+            ],
+            [
+              2,
+              3
+            ]
+          ]
+        ],
+        "expected": true
       }
     ],
     "paramNames": [
