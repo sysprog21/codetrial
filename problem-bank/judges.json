@@ -17685,6 +17685,82 @@
           ]
         ],
         "expected": 3
+      },
+      {
+        "label": "horizontal line out of order",
+        "input": [
+          [
+            [
+              2,
+              0
+            ],
+            [
+              1,
+              0
+            ],
+            [
+              3,
+              0
+            ]
+          ]
+        ],
+        "expected": 3
+      },
+      {
+        "label": "vertical line out of order",
+        "input": [
+          [
+            [
+              0,
+              2
+            ],
+            [
+              0,
+              1
+            ],
+            [
+              0,
+              3
+            ]
+          ]
+        ],
+        "expected": 3
+      },
+      {
+        "label": "mirrored and near slopes",
+        "input": [
+          [
+            [
+              0,
+              0
+            ],
+            [
+              1,
+              1
+            ],
+            [
+              1,
+              -1
+            ],
+            [
+              -9999,
+              -1
+            ],
+            [
+              10000,
+              1
+            ],
+            [
+              10000,
+              9999
+            ],
+            [
+              9999,
+              9998
+            ]
+          ]
+        ],
+        "expected": 2
       }
     ],
     "paramNames": [
