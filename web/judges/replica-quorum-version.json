@@ -61,6 +61,138 @@
         ]
       ],
       "expected": 4
+    },
+    {
+      "label": "majority hidden from the ends and the middle",
+      "input": [
+        [
+          1,
+          1,
+          4,
+          4,
+          2,
+          4,
+          4,
+          4,
+          1
+        ]
+      ],
+      "expected": 4
+    },
+    {
+      "label": "even length, majority inside",
+      "input": [
+        [
+          1,
+          1,
+          1,
+          1,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          1,
+          1,
+          1,
+          1
+        ]
+      ],
+      "expected": 2
+    },
+    {
+      "label": "majority between wide extremes",
+      "input": [
+        [
+          0,
+          0,
+          65537,
+          65537,
+          65537,
+          65537,
+          1000000000
+        ]
+      ],
+      "expected": 65537
+    },
+    {
+      "label": "majority with votes to spare",
+      "input": [
+        [
+          1,
+          2,
+          2,
+          2,
+          2
+        ]
+      ],
+      "expected": 2
+    },
+    {
+      "label": "zero majority split by ones",
+      "input": [
+        [
+          1,
+          0,
+          0,
+          1,
+          0,
+          0,
+          1
+        ]
+      ],
+      "expected": 0
+    },
+    {
+      "label": "majority overtakes a lead of four",
+      "input": [
+        [
+          5,
+          5,
+          5,
+          5,
+          16777217,
+          16777217,
+          16777217,
+          16777217,
+          16777217
+        ]
+      ],
+      "expected": 16777217
+    },
+    {
+      "label": "larger minority one vote behind",
+      "input": [
+        [
+          2,
+          2,
+          2,
+          9,
+          9
+        ]
+      ],
+      "expected": 2
     }
   ],
   "paramNames": [
