@@ -61,6 +61,186 @@
         ]
       ],
       "expected": 4
+    },
+    {
+      "label": "majority hidden from the ends and the middle",
+      "input": [
+        [
+          1,
+          1,
+          4,
+          4,
+          2,
+          4,
+          4,
+          4,
+          1
+        ]
+      ],
+      "expected": 4
+    },
+    {
+      "label": "even length, majority inside",
+      "input": [
+        [
+          1,
+          1,
+          1,
+          1,
+          2,
+          2,
+          1,
+          2,
+          2,
+          2,
+          2,
+          2,
+          1,
+          2,
+          2,
+          2,
+          2,
+          2,
+          1,
+          2,
+          0,
+          0,
+          1,
+          1
+        ]
+      ],
+      "expected": 2
+    },
+    {
+      "label": "majority between wide extremes",
+      "input": [
+        [
+          0,
+          0,
+          65537,
+          65537,
+          65537,
+          65537,
+          1000000000
+        ]
+      ],
+      "expected": 65537
+    },
+    {
+      "label": "majority with votes to spare",
+      "input": [
+        [
+          1,
+          2,
+          2,
+          2,
+          2
+        ]
+      ],
+      "expected": 2
+    },
+    {
+      "label": "zero majority split by ones",
+      "input": [
+        [
+          1,
+          0,
+          0,
+          1,
+          0,
+          0,
+          1
+        ]
+      ],
+      "expected": 0
+    },
+    {
+      "label": "majority overtakes a lead of four",
+      "input": [
+        [
+          5,
+          5,
+          5,
+          5,
+          -536870913,
+          -536870913,
+          -536870913,
+          -536870913,
+          -536870913
+        ]
+      ],
+      "expected": -536870913
+    },
+    {
+      "label": "larger minority one vote behind",
+      "input": [
+        [
+          2,
+          2,
+          2,
+          9,
+          9
+        ]
+      ],
+      "expected": 2
+    },
+    {
+      "label": "short even length, minority last",
+      "input": [
+        [
+          -1,
+          -1,
+          -1,
+          9
+        ]
+      ],
+      "expected": -1
+    },
+    {
+      "label": "majority missing from the ends and thirds",
+      "input": [
+        [
+          1,
+          2,
+          2,
+          1,
+          2,
+          2,
+          1,
+          2,
+          1
+        ]
+      ],
+      "expected": 2
+    },
+    {
+      "label": "one negative minority",
+      "input": [
+        [
+          -1,
+          2,
+          2
+        ]
+      ],
+      "expected": 2
+    },
+    {
+      "label": "majority dropped by both halves",
+      "input": [
+        [
+          2,
+          2,
+          1,
+          1,
+          2,
+          2,
+          2,
+          1,
+          1,
+          2
+        ]
+      ],
+      "expected": 2
     }
   ],
   "paramNames": [
