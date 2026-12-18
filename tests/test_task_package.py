@@ -513,6 +513,19 @@ class TaskPackageTests(unittest.TestCase):
         self.assertNotEqual(one[:12], two[:12])
         self.assertNotEqual(first["salt"], second["salt"])
 
+    def test_a_built_set_with_a_case_below_a_stated_bound_still_opens(self):
+        # A built version is never overwritten, so one built before the bound
+        # check stays openable; its bank is refused when loaded to build again.
+        value = package()
+        value["problems"][1]["constraints"][0] = "5 <= nums.length <= 10^4"
+        data, manifest = encrypt(value, PIN)
+        self.assertEqual(decrypt(data, manifest, PIN), value)
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            bank_files(directory, value)
+            with self.assertRaisesRegex(RuntimeError, "is below '5 <= nums.length"):
+                load_bank(directory, "classroom", 7)
+
     def test_the_package_the_server_tests_open_is_what_this_side_builds(self):
         # The Rust suite opens this file with PIN 123456; decrypting it here
         # holds the key derivation and the associated data on both sides to

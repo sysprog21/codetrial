@@ -12,7 +12,7 @@ import shutil
 from pathlib import Path
 
 from .bank import ROOT, read_json, validated_problem_data, write_json
-from .rules import task_variant, validated_variant
+from .rules import check_judge_case_bounds, task_variant, validated_variant
 from .task_structure import structural
 from .tasks import (
     DEFAULTS,
@@ -395,6 +395,10 @@ def load_bank(directory, set_id, version):
         else {},
     }
     validate_package(package)
+    # Only a bank being built is refused for a case below a stated bound; see
+    # `validated_variants`.
+    for problem in package["problems"]:
+        check_judge_case_bounds(problem, package["judges"][problem["id"]])
     return package
 
 
