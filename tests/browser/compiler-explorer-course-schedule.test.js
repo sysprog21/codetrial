@@ -28,6 +28,13 @@ const solve =
     }
 
     if (options.onlyZero) return visit(0, new Set());
+    if (options.rootsOnly) {
+      const dependent = new Set(requirements.map(([course]) => course));
+      const roots = after
+        .map((_, course) => course)
+        .filter((c) => !dependent.has(c));
+      return roots.length > 0 && roots.every((root) => visit(root, new Set()));
+    }
     return after.every((_, course) => visit(course, new Set()));
   };
 
@@ -35,11 +42,17 @@ test("course-schedule accepts DFS from every module with a path set", () => {
   assert.deepEqual(rejectingLabels("course-schedule", solve()), []);
 });
 
-for (const [name, options, label] of [
+for (const [name, options, ...labels] of [
   [
     "DFS from module 0 alone",
     { onlyZero: true },
     "cycle in a separate group of modules",
+    "cycle unreachable from any root",
+  ],
+  [
+    "DFS from roots only",
+    { rootsOnly: true },
+    "cycle unreachable from any root",
   ],
   [
     "DFS that keeps finished modules on the path",
@@ -63,9 +76,10 @@ for (const [name, options, label] of [
   ],
 ]) {
   test(`course-schedule rejects ${name}`, () => {
-    assert.deepEqual(rejectingLabels("course-schedule", solve(options)), [
-      label,
-    ]);
+    assert.deepEqual(
+      rejectingLabels("course-schedule", solve(options)),
+      labels,
+    );
   });
 }
 

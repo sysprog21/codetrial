@@ -144,6 +144,27 @@
         ]
       ],
       "expected": true
+    },
+    {
+      "label": "cycle unreachable from any root",
+      "input": [
+        4,
+        [
+          [
+            1,
+            0
+          ],
+          [
+            3,
+            2
+          ],
+          [
+            2,
+            3
+          ]
+        ]
+      ],
+      "expected": false
     }
   ],
   "paramNames": [
