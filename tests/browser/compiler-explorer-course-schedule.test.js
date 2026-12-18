@@ -42,51 +42,48 @@ test("course-schedule accepts DFS from every module with a path set", () => {
   assert.deepEqual(rejectingLabels("course-schedule", solve()), []);
 });
 
-for (const [name, options, ...labels] of [
+const inOrder = (_, requirements) =>
+  requirements.every(([course, prerequisite]) => course > prerequisite);
+
+for (const [name, solver, ...labels] of [
   [
     "DFS from module 0 alone",
-    { onlyZero: true },
+    solve({ onlyZero: true }),
     "cycle in a separate group of modules",
     "cycle unreachable from any root",
   ],
   [
     "DFS from roots only",
-    { rootsOnly: true },
+    solve({ rootsOnly: true }),
     "cycle unreachable from any root",
   ],
   [
     "DFS that keeps finished modules on the path",
-    { keepFinished: true },
+    solve({ keepFinished: true }),
     "paths converge without a cycle",
   ],
   [
     "DFS that follows only the first outgoing edge",
-    { firstOutgoingOnly: true },
+    solve({ firstOutgoingOnly: true }),
     "cycle in a separate group of modules",
   ],
   [
     "DFS that keeps only the last outgoing edge",
-    { lastOutgoingOnly: true },
+    solve({ lastOutgoingOnly: true }),
     "cycle in a separate group of modules",
   ],
   [
     "DFS that keeps only the last prerequisite",
-    { lastPrerequisiteOnly: true },
+    solve({ lastPrerequisiteOnly: true }),
     "cycle in a separate group of modules",
+  ],
+  [
+    "assuming module numbers give a valid order",
+    inOrder,
+    "paths converge without a cycle",
   ],
 ]) {
   test(`course-schedule rejects ${name}`, () => {
-    assert.deepEqual(
-      rejectingLabels("course-schedule", solve(options)),
-      labels,
-    );
+    assert.deepEqual(rejectingLabels("course-schedule", solver), labels);
   });
 }
-
-test("course-schedule rejects assuming module numbers give a valid order", () => {
-  const inOrder = (_, requirements) =>
-    requirements.every(([course, prerequisite]) => course > prerequisite);
-  assert.deepEqual(rejectingLabels("course-schedule", inOrder), [
-    "paths converge without a cycle",
-  ]);
-});
