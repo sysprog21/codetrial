@@ -15755,6 +15755,23 @@
           ]
         ],
         "expected": 4
+      },
+      {
+        "label": "single column blocked path",
+        "input": [
+          [
+            [
+              0
+            ],
+            [
+              1
+            ],
+            [
+              0
+            ]
+          ]
+        ],
+        "expected": 0
       }
     ],
     "paramNames": [

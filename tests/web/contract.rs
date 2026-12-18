@@ -1019,6 +1019,8 @@ fn static_problem_bank_and_judges_cover_each_problem() {
         ),
         ("maximal-square", "blocked diagonal corner"),
         ("maximal-square", "blocked left neighbour"),
+        ("unique-paths-ii", "single row blocked path"),
+        ("unique-paths-ii", "single column blocked path"),
         ("word-pattern", "fewer words than letters"),
         ("word-pattern", "extra word repeats an earlier one"),
         ("word-pattern", "alternating words for a mirrored template"),
