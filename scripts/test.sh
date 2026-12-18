@@ -109,6 +109,8 @@ has_cryptography()
     "$1" -c 'import cryptography' > /dev/null 2>&1
 }
 
+# Keep these paths in sync with _python in scripts/problem_bank/runtime.py.
+# Setup uses os.name. The gate prefers Scripts/python.exe when both exist.
 task_tools_python()
 {
     tools=${CODETRIAL_TASK_TOOLS:-$ROOT/target/task-tools}
