@@ -14578,6 +14578,20 @@
           1221
         ],
         "expected": true
+      },
+      {
+        "label": "four digits, not a palindrome",
+        "input": [
+          1231
+        ],
+        "expected": false
+      },
+      {
+        "label": "seven digits, not a palindrome",
+        "input": [
+          1100111
+        ],
+        "expected": false
       }
     ],
     "paramNames": [
