@@ -209,19 +209,18 @@ class MannWhitneyTests(unittest.TestCase):
         self.assertAlmostEqual(forward["p"], listed_p, 12)
 
     def test_large_samples_are_sampled(self):
-        # 200 a side would fill a table of tens of millions of big integers
-        # once per value; past the bound the relabellings are sampled.
-        # Swapping 199 and 200 puts the split one step in from an extreme, so
-        # the shortcut does not apply and the relabellings are sampled.
-        x = [float(i) for i in range(199)] + [200.0]
-        y = [199.0] + [float(i) for i in range(201, 400)]
+        # 60 a side is the smallest equal split past MAX_RANK_WORK, so the
+        # default bound samples it. Swapping 59 and 60 puts the split one step
+        # in from an extreme, so the shortcut does not apply.
+        x = [float(i) for i in range(59)] + [60.0]
+        y = [59.0] + [float(i) for i in range(61, 120)]
         result = E.mann_whitney(x, y)
         self.assertTrue(result["method"].startswith("sampled"), result["method"])
-        # Only 4 of C(400, 200) splits lie this far, so no sampled split does;
+        # Only 4 of C(120, 60) splits lie this far, so no sampled split does;
         # the observed one is counted.
         self.assertEqual(result["p"], 1 / 100_001)
-        self.assertEqual(result["min_p"], 2 / math.comb(400, 200))
-        self.assertEqual(result["x_larger"], 1 / 40_000)
+        self.assertEqual(result["min_p"], 2 / math.comb(120, 60))
+        self.assertEqual(result["x_larger"], 1 / 3600)
         self.assertTrue(E.mann_whitney([1, 2], [3, 4])["method"].startswith("exact"))
 
     def test_an_extreme_split_past_the_bound_is_min_p_without_sampling(self):
