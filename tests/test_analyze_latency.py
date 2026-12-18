@@ -7,7 +7,6 @@ import sys
 import tempfile
 from pathlib import Path
 import unittest
-from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/analyze-latency.py"
 SPEC = importlib.util.spec_from_file_location("analyze_latency", SCRIPT)
@@ -697,13 +696,17 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual(result["min_p"], 2 / 70)
 
     def test_a_sampled_p_is_marked_on_its_line(self):
-        # Neither the centre nor an extreme, so a forced sample really samples.
+        # The line reads `method`, so a real comparison marked as sampled
+        # shows the marker without drawing 100000 relabellings.
         before = self.sessions(1_000, 1_200, replies=3)
         after = self.sessions(1_100, 1_300, replies=3)
-        _, exact = self.session_result(before, after)
-        self.assertNotIn(" sampled", exact)
-        with mock.patch.object(MODULE.evalstats, "MAX_RANK_WORK", 0):
-            _, text = self.session_result(before, after)
+        comparison = MODULE.compare(MODULE.analyze(before), MODULE.analyze(after))
+        self.assertNotIn(" sampled", MODULE.render_comparison(comparison))
+        result = comparison["origins"]["last_voiced_pcm"]["kinds"]["tool"]
+        result["session_shift"]["method"] = (
+            "sampled, 100000 relabellings of the observed values"
+        )
+        text = MODULE.render_comparison(comparison)
         self.assertRegex(text, r"sessions 2 -> 2  p=\S+ sampled  after faster")
 
     def test_the_note_says_when_these_sessions_cannot_reach_the_level(self):

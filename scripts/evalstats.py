@@ -269,7 +269,9 @@ def permutation_sessions(
     return {"difference": observed, "p": p, "method": method}
 
 
-def mann_whitney(x: list[float], y: list[float], seed: int = 0) -> dict:
+def mann_whitney(
+    x: list[float], y: list[float], seed: int = 0, max_work: int = MAX_RANK_WORK
+) -> dict:
     """Two-sided Mann-Whitney test on two independent samples, such as
     per-session medians. `u` counts the pairs where x is larger, a tie as
     half, and `x_larger` is u / (m * n): the chance that a random x exceeds a
@@ -278,9 +280,10 @@ def mann_whitney(x: list[float], y: list[float], seed: int = 0) -> dict:
     observed one, so ties are handled exactly rather than read from a no-ties
     table. A U on the centre has p = 1 and one at an extreme has p = `min_p`,
     both without counting or sampling. Otherwise it counts relabellings by
-    the sum of mid-ranks, never listing them, and past `MAX_RANK_WORK`
-    samples 100000 of them with a fixed seed, counting the observed one so
-    the p is never zero, and never below `min_p`; `method` says which.
+    the sum of mid-ranks, never listing them, and past `max_work` table
+    updates (`MAX_RANK_WORK` by default) samples 100000 of them with a fixed
+    seed, counting the observed one so the p is never zero, and never below
+    `min_p`; `method` says which.
     `min_p` is the smallest p any relabelling of these values could give:
     2 / C(m + n, m) without ties; with ties it depends on the observed values
     and can be larger or smaller. Above the level these values cannot show a
@@ -319,7 +322,7 @@ def mann_whitney(x: list[float], y: list[float], seed: int = 0) -> dict:
         p = 1.0 if observed == 0 else min_p
         method = "exact, relabelling the observed values"
     # Each value updates the whole table once, so that is the cost bounded.
-    elif (m + n) * (k + 1) * (top + 1) <= MAX_RANK_WORK:
+    elif (m + n) * (k + 1) * (top + 1) <= max_work:
         # ways[j][s]: subsets of j values whose doubled rank sum is s.
         ways = [[0] * (top + 1) for _ in range(k + 1)]
         ways[0][0] = 1

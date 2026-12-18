@@ -11,7 +11,6 @@ import random
 import sys
 import unittest
 from pathlib import Path
-from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
@@ -133,36 +132,27 @@ def mann_whitney_by_listing(x, y):
     )
 
 
-def mann_whitney_by_no_ties_table(x, y):
-    """The p read from the no-ties null distribution of U, as a pilot did."""
-    m, n = len(x), len(y)
-    table = {(0, j): [1] for j in range(n + 1)} | {(i, 0): [1] for i in range(m + 1)}
-    for i in range(1, m + 1):
-        for j in range(1, n + 1):
-            out = [0] * (i * j + 1)
-            for k, c in enumerate(table[i - 1, j]):
-                out[k + j] += c
-            for k, c in enumerate(table[i, j - 1]):
-                out[k] += c
-            table[i, j] = out
-    counts = table[m, n]
-    k = round(sum((a > b) + (a == b) / 2 for a in x for b in y))
-    return min(1.0, 2 * min(sum(counts[: k + 1]), sum(counts[k:])) / sum(counts))
-
-
 class MannWhitneyTests(unittest.TestCase):
-    def test_the_p_equals_listing_every_relabelling(self):
-        rng = random.Random(5)
-        for m, n in ((3, 4), (4, 4), (5, 3), (6, 6)):
+    def test_random_samples_match_listing_every_relabelling(self):
+        # The tied draw has few distinct values, which put tied groups at both
+        # ends, where the closed form for min_p could go wrong; sizes run both
+        # ways round.
+        rng = random.Random(97)
+        sizes = [(1, 4), (4, 1), (2, 5), (5, 2), (3, 4), (4, 4), (5, 3)]
+        sizes += [(3, 6), (6, 3), (6, 6)]
+        for m, n in sizes:
             for name, draw in (
                 ("no ties", lambda: rng.random()),
-                ("ties", lambda: rng.randrange(4)),
+                ("ties", lambda: rng.randrange(3)),
             ):
-                x = [draw() for _ in range(m)]
-                y = [draw() for _ in range(n)]
-                with self.subTest(m=m, n=n, data=name):
-                    listed_p, _ = mann_whitney_by_listing(x, y)
-                    self.assertAlmostEqual(E.mann_whitney(x, y)["p"], listed_p, 12)
+                for _ in range(15):
+                    x = [draw() for _ in range(m)]
+                    y = [draw() for _ in range(n)]
+                    with self.subTest(m=m, n=n, data=name, x=x, y=y):
+                        listed_p, listed_min_p = mann_whitney_by_listing(x, y)
+                        result = E.mann_whitney(x, y)
+                        self.assertAlmostEqual(result["p"], listed_p, 12)
+                        self.assertAlmostEqual(result["min_p"], listed_min_p, 12)
 
     def test_ties_are_not_read_from_a_no_ties_table(self):
         # Pooled 5 6 7 7 7 7 8 9: the observed split is the most extreme,
@@ -174,12 +164,6 @@ class MannWhitneyTests(unittest.TestCase):
         self.assertAlmostEqual(result["min_p"], 12 / 70)
         self.assertEqual(result["u"], 14)
         self.assertEqual(result["x_larger"], 14 / 16)
-        self.assertAlmostEqual(mann_whitney_by_no_ties_table(x, y), 8 / 70)
-        # Without ties the table is right, so only the tied case tells them apart.
-        x, y = [7, 7.5, 8, 9], [5, 6, 6.5, 7.25]
-        self.assertAlmostEqual(
-            E.mann_whitney(x, y)["p"], mann_whitney_by_no_ties_table(x, y)
-        )
 
     def test_the_smallest_p_depends_on_the_sessions(self):
         # Three a side: 2 / C(6, 3) = 0.1, so no data can reach 0.05.
@@ -224,19 +208,6 @@ class MannWhitneyTests(unittest.TestCase):
         listed_p, _ = mann_whitney_by_listing(x, y)
         self.assertAlmostEqual(forward["p"], listed_p, 12)
 
-    def test_random_tied_samples_match_listing_every_relabelling(self):
-        # Few distinct values put tied groups at both ends, where the closed
-        # form for min_p could go wrong; sizes run both ways round.
-        rng = random.Random(97)
-        for m, n in [(1, 4), (4, 1), (2, 5), (5, 2), (3, 6), (6, 3), (4, 4)]:
-            for _ in range(15):
-                x = [rng.randrange(3) for _ in range(m)]
-                y = [rng.randrange(3) for _ in range(n)]
-                listed_p, listed_min_p = mann_whitney_by_listing(x, y)
-                result = E.mann_whitney(x, y)
-                self.assertAlmostEqual(result["p"], listed_p, 12, (x, y))
-                self.assertAlmostEqual(result["min_p"], listed_min_p, 12, (x, y))
-
     def test_large_samples_are_sampled(self):
         # 200 a side would fill a table of tens of millions of big integers
         # once per value; past the bound the relabellings are sampled.
@@ -278,12 +249,11 @@ class MannWhitneyTests(unittest.TestCase):
         # either side of it, under 0.06 at seed 3.
         x, y = [1.0], [0.0] * 30 + [2.0] * 939 + [3.0] * 30
         self.assertAlmostEqual(E.mann_whitney(x, y)["p"], 0.061, 15)
-        with mock.patch.object(E, "MAX_RANK_WORK", 0):
-            for seed in range(5):
-                result = E.mann_whitney(x, y, seed=seed)
-                self.assertTrue(result["method"].startswith("sampled"))
-                self.assertAlmostEqual(result["min_p"], 0.06, 15)
-                self.assertGreaterEqual(result["p"], result["min_p"], seed)
+        for seed in range(5):
+            result = E.mann_whitney(x, y, seed=seed, max_work=0)
+            self.assertTrue(result["method"].startswith("sampled"))
+            self.assertAlmostEqual(result["min_p"], 0.06, 15)
+            self.assertGreaterEqual(result["p"], result["min_p"], seed)
 
     def test_a_split_on_the_centre_is_p_1_without_sampling(self):
         # Every relabelling lies at least as far as the centre. 100 a side is
@@ -299,10 +269,9 @@ class MannWhitneyTests(unittest.TestCase):
         x, y = [4, 2, 5, 2, 5, 5, 5, 4], [1, 4, 2, 6, 1, 2, 1, 3]
         exact = E.mann_whitney(x, y)
         self.assertTrue(exact["method"].startswith("exact"), exact["method"])
-        with mock.patch.object(E, "MAX_RANK_WORK", 0):
-            sampled = E.mann_whitney(x, y)
-            again = E.mann_whitney(x, y)
-            other = E.mann_whitney(x, y, seed=1)
+        sampled = E.mann_whitney(x, y, max_work=0)
+        again = E.mann_whitney(x, y, max_work=0)
+        other = E.mann_whitney(x, y, seed=1, max_work=0)
         self.assertTrue(sampled["method"].startswith("sampled"), sampled["method"])
         # Five standard errors of a share near 0.07 over 100000 draws, about
         # 0.004: the seed is fixed, so this only has to hold for it.
