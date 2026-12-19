@@ -1372,14 +1372,7 @@ class RuleStepTests(unittest.TestCase):
 
     def test_check_method_return_types_reads_the_declaration_in_the_cpp_starter(self):
         def check(cpp, kind):
-            starter = {"cpp": cpp} if cpp else {"python": "class BidLedger:\n"}
-            types = {"top": kind}
-            graded = {
-                "kind": "class",
-                "className": "BidLedger",
-                "methodReturnTypes": types,
-            }
-            GEN.check_method_return_types("min-stack", {"starterCode": starter}, graded)
+            self.check_kind(kind, cpp=cpp)
 
         ledger = "class BidLedger {{\n{}\n}};\n".format
         int_top = ledger("    int top() { return 0; }")
@@ -1439,6 +1432,98 @@ class RuleStepTests(unittest.TestCase):
         ):
             with self.subTest(cpp=cpp), self.assertRaisesRegex(RuntimeError, error):
                 check(cpp, kind)
+
+    def check_kind(self, kind, **starters):
+        graded = {
+            "kind": "class",
+            "className": "BidLedger",
+            "methodReturnTypes": {"top": kind},
+        }
+        GEN.check_method_return_types("min-stack", {"starterCode": starters}, graded)
+
+    def test_check_method_return_types_reads_python_annotations(self):
+        ledger = "class BidLedger:\n{}\n".format
+        # A starter ships its method bodies empty.
+        int_def = "    def top(self) -> int:\n        "
+        int_top = ledger(int_def)
+        none_top = ledger("    def top(self) -> None:\n        ")
+        self.check_kind("value", python=int_top)
+        self.check_kind("void", python=none_top)
+        # No annotation keeps either kind; a quoted None gives void.
+        bare = ledger("    def top(self):\n        pass")
+        self.check_kind("void", python=bare)
+        self.check_kind("value", python=bare)
+        self.check_kind(
+            "void", python=ledger("    def top(self) -> 'None':\n        pass")
+        )
+        self.check_kind(
+            "void", python=ledger("    def top(self) -> ' None':\n        pass")
+        )
+        for python, kind, error in (
+            (int_top, "void", "make top void, but the python starter returns int"),
+            (none_top, "value", "make top value, but the python starter returns None"),
+            # Only the last class's own last def counts: not another class, a
+            # nested def, a def inside a docstring or one later replaced.
+            ("class StackView:\n    def top(self) -> None:\n" + int_top, "void", "int"),
+            (ledger(int_def + "def top() -> None:\n"), "void", "returns int"),
+            (int_top + "class Other:\n    def top(self) -> None:\n", "void", "int"),
+            (
+                ledger(int_def + '"""\n    def top(self) -> None:\n    """'),
+                "void",
+                "returns int",
+            ),
+            (
+                ledger("    def top(self) -> None:\n        pass\n" + int_def),
+                "void",
+                "returns int",
+            ),
+            (none_top + int_top, "void", "returns int"),
+            # A signature or class header spans lines, with a `)` at column zero.
+            (
+                ledger("    def top(\n        self, at: int = (0)\n) -> int:"),
+                "void",
+                "returns int",
+            ),
+            ("class BidLedger(\n    object\n):\n" + int_def, "void", "returns int"),
+            (ledger('    def top(self, end: str = ")") -> int:'), "void", "int"),
+            # CRLF or CR line ends and a quoted annotation read alike; async is refused.
+            (int_top.replace("\n", "\r\n"), "void", "returns int"),
+            (("class Node:\n" + int_top).replace("\n", "\r"), "void", "returns int"),
+            (ledger("    def top(self) -> 'int':\n        pass"), "void", "int"),
+            (ledger('    def top(self) -> "None":\n        pass'), "value", "None"),
+            (ledger("    async def top(self) -> int:\n        "), "void", "top async"),
+            ('"""Overview\u2028Details"""\n' + int_top, "void", "returns int"),
+            # A class or an operation the starter lacks cannot skip the check.
+            (ledger("    def push(self) -> None:\n        "), "value", "declare top"),
+            ("class Ledger:\n" + int_def, "void", "python starter does not define"),
+            # Nor can a namesake nested in another class, which the judge
+            # cannot instantiate by name.
+            (
+                "class Outer:\n    class BidLedger:\n        def top(self) -> int:\n",
+                "void",
+                "python starter does not define",
+            ),
+            # Only an empty def or class body is filled in; any other missing
+            # block is a syntax error, not a valid starter.
+            (ledger(int_def) + "if flag:\n" + int_top, "void", "does not parse"),
+            (ledger(int_def) + "    async for x in y:\n", "void", "does not parse"),
+            (ledger("    def top(self) -> None: x:\n"), "void", "does not parse"),
+            (ledger("    def top(self) -> 'no type!':\n        "), "void", "returns"),
+            # A parenthesized None is still None.
+            (ledger("    def top(self) -> (None):\n        pass"), "value", "None"),
+            # A signature left open hides every def after it, so it must fail.
+            (ledger("    def push(self, x=(\n" + int_def), "void", "does not parse"),
+        ):
+            with (
+                self.subTest(python=python),
+                self.assertRaisesRegex(RuntimeError, error),
+            ):
+                self.check_kind(kind, python=python)
+        # A python starter is held to the cases beside a cpp one too.
+        cpp = "class BidLedger {\npublic:\n    int top() {}\n};\n"
+        self.check_kind("value", python=int_top, cpp=cpp)
+        with self.assertRaisesRegex(RuntimeError, "python starter returns None"):
+            self.check_kind("value", python=none_top, cpp=cpp)
 
     def test_published_cases_finds_the_published_case_and_what_prose_may_not_quote(
         self,
