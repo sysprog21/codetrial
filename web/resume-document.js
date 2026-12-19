@@ -526,10 +526,10 @@ export function decomposeResume(source) {
       if (!bullet) continue;
       newSection({ kind: "unknown", heading: "" });
     }
-    const range = bullet ? "" : resumeDate(text);
+    const inEducationEntry = section.kind === "education" && entry;
+    const labeledDetail = inEducationEntry && educationLabel.test(text);
+    const range = bullet || labeledDetail ? "" : resumeDate(text);
     const item = entry?.items.at(-1);
-    const labeledDetail =
-      section.kind === "education" && entry && educationLabel.test(text);
     // An indented line, or a flush one going on in lower case from an
     // unfinished bullet, continues the last item.
     const continues =
@@ -551,7 +551,10 @@ export function decomposeResume(source) {
     ) {
       const [next, following] = lines.slice(index + 1, index + 3);
       const nextText = next?.text ?? "";
-      const nextRange = resumeDate(nextText);
+      const nextRange =
+        inEducationEntry && educationLabel.test(nextText)
+          ? ""
+          : resumeDate(nextText);
       const later = following?.text ?? "";
       const sentence = /[.!?]$/u.test(text);
       // The last item wrapping flush left in lower case, as below.

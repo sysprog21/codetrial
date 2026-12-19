@@ -665,6 +665,7 @@ test("labeled details stay with their school with or without a final period", ()
     for (const [detail, contact] of [
       ["Thesis: Model evaluation", false],
       ["Thesis: Model evaluation.", false],
+      ["Thesis: Market trends 2010 - 2020", false],
       ["Advisor: Prof. Lin", false],
       ["GPA: 3.9/4.0", false],
       ["Home Address: 10 Example Street", true],
