@@ -1408,11 +1408,19 @@ esac
                     ),
                     ('if python_ok "$candidate"; then', "if true; then"),
                     ('"$PYTHON" "$ROOT/scripts/problem_bank/runtime.py"', setup),
+                    (
+                        "PYTHON=${PYTHON:-}\n",
+                        'PYTHON=${PYTHON:-}\necho "selected:$PYTHON"\n',
+                    ),
                 ],
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertTrue(gates)
             self.assertTrue((tools / "Scripts/python.exe.log").is_file())
+            self.assertIn(
+                f"selected:{(tools / 'Scripts/python.exe').as_posix()}",
+                result.stdout.splitlines(),
+            )
 
     def test_rust_task_tools_with_both_layouts(self):
         for platform, status, expected in (
