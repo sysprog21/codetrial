@@ -56,14 +56,18 @@ const singlePass = (moduleCount, requirements) => {
   return indegree.every((count) => count === 0);
 };
 
-const allowsOneUnfinished = (moduleCount, requirements) => {
+const kahn = (options) => (moduleCount, requirements) => {
   const indegree = Array(moduleCount).fill(0);
   const after = Array.from({ length: moduleCount }, () => []);
   for (const [course, prerequisite] of requirements) {
     indegree[course]++;
     after[prerequisite].push(course);
   }
-  const ready = [...indegree.keys()].filter((c) => indegree[c] === 0);
+  const ready = [...indegree.keys()].filter((c) =>
+    options.seedZero
+      ? c === 0 || (indegree[c] === 0 && after[c].length === 0)
+      : indegree[c] === 0,
+  );
   let completed = 0;
   while (ready.length) {
     const course = ready.pop();
@@ -73,7 +77,9 @@ const allowsOneUnfinished = (moduleCount, requirements) => {
       if (indegree[next] === 0) ready.push(next);
     }
   }
-  return completed >= moduleCount - 1;
+  return options.allowOneUnfinished
+    ? completed >= moduleCount - 1
+    : completed === moduleCount;
 };
 
 for (const [name, solver, ...labels] of [
@@ -81,12 +87,12 @@ for (const [name, solver, ...labels] of [
     "DFS from module 0 alone",
     solve({ onlyZero: true }),
     "cycle in a separate group of modules",
-    "cycle unreachable from any root",
+    "chain beside a two-module cycle",
   ],
   [
     "DFS from roots only",
     solve({ rootsOnly: true }),
-    "cycle unreachable from any root",
+    "chain beside a two-module cycle",
   ],
   [
     "DFS that keeps finished modules on the path",
@@ -112,6 +118,7 @@ for (const [name, solver, ...labels] of [
     "assuming module numbers give a valid order",
     inOrder,
     "paths converge without a cycle",
+    "module 0 follows module 1",
   ],
   [
     "Kahn traversal that scans requirements only once",
@@ -120,8 +127,13 @@ for (const [name, solver, ...labels] of [
   ],
   [
     "Kahn traversal that allows one unfinished module",
-    allowsOneUnfinished,
+    kahn({ allowOneUnfinished: true }),
     "module requires itself",
+  ],
+  [
+    "Kahn traversal seeded with module 0 and isolated modules",
+    kahn({ seedZero: true }),
+    "module 0 follows module 1",
   ],
 ]) {
   test(`course-schedule rejects ${name}`, () => {

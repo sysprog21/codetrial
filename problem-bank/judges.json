@@ -11906,7 +11906,7 @@
         "expected": true
       },
       {
-        "label": "cycle unreachable from any root",
+        "label": "chain beside a two-module cycle",
         "input": [
           4,
           [
@@ -11938,6 +11938,19 @@
           ]
         ],
         "expected": false
+      },
+      {
+        "label": "module 0 follows module 1",
+        "input": [
+          2,
+          [
+            [
+              0,
+              1
+            ]
+          ]
+        ],
+        "expected": true
       }
     ],
     "paramNames": [
