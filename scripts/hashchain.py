@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -37,6 +38,37 @@ def git(*args, data=None, check=True):
         check=check,
         env=git_env(),
     ).stdout
+
+
+def partial_clone_note():
+    """How to make a partial clone whole, or "" in a full clone."""
+    remote = git("config", "--get", "extensions.partialclone", check=False)
+    remote = remote.strip().decode()
+    if not remote:
+        # Each value on its own: --type=bool over the whole regexp exits with
+        # nothing printed when any one of them is not a boolean.
+        promisor = r"^remote\..*\.promisor$"
+        keys = git("config", "--name-only", "--get-regexp", promisor, check=False)
+        for key in keys.decode().splitlines():
+            value = git("config", "--type=bool", "--get", key, check=False)
+            if value.strip() == b"true":
+                remote = key.removeprefix("remote.").removesuffix(".promisor")
+                break
+    if not remote:
+        return ""
+    # One command to a line, quoted, and the remote after --, so each can be
+    # copied and run as printed whatever the remote is called.
+    commands = [f"git fetch --refetch -- {shlex.quote(remote)}"]
+    key = f"remote.{remote}.partialclonefilter"
+    # Unsetting a filter that is not set exits 5 and prints nothing, which
+    # reads as a failure and stops a chain of the two before the fetch.
+    if git("config", "--get", key, check=False).strip():
+        commands.insert(0, f"git config --unset {shlex.quote(key)}")
+    count = "these two commands" if len(commands) == 2 else "this command"
+    return (
+        "; this is a partial clone, so clone again without --filter, "
+        f"or run {count}:\n  " + "\n  ".join(commands)
+    )
 
 
 def resolve(ref):
@@ -279,6 +311,18 @@ class MergeCheck:
             stderr=subprocess.PIPE,
             env=env,
         )
+        if result.returncode not in (0, 1):
+            # Only 0 and 1 are verdicts. Anything else, a signal's negative
+            # status included, means Git could not finish. A partial clone gets
+            # here when a merge needs a file it left out, since this check never
+            # fetches.
+            said = result.stderr.decode(errors="replace").strip().splitlines()
+            reason = "; ".join(said) or f"git merge-tree exited {result.returncode}"
+            # A signal's negative status means Git never said what it could not
+            # read, so a refetch is no answer to it.
+            if result.returncode > 0:
+                reason += partial_clone_note()
+            raise ValueError(f"Could not recompute an integration commit: {reason}")
         if result.returncode or result.stdout.splitlines()[:1] != [tree.encode()]:
             raise ValueError(
                 "Integration commits must be clean two-parent Git merges without extra edits "
