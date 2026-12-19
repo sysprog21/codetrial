@@ -2108,6 +2108,27 @@
           "MCD"
         ],
         "expected": 1400
+      },
+      {
+        "label": "standalone tens",
+        "input": [
+          "XXX"
+        ],
+        "expected": 30
+      },
+      {
+        "label": "standalone hundreds",
+        "input": [
+          "CCC"
+        ],
+        "expected": 300
+      },
+      {
+        "label": "standalone five hundred",
+        "input": [
+          "DCLX"
+        ],
+        "expected": 660
       }
     ],
     "paramNames": [
@@ -2171,6 +2192,13 @@
           444
         ],
         "expected": "CDXLIV"
+      },
+      {
+        "label": "standalone tens",
+        "input": [
+          2024
+        ],
+        "expected": "MMXXIV"
       }
     ],
     "paramNames": [

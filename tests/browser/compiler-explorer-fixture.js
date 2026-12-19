@@ -57,6 +57,15 @@ export const assertRejectsSome = (problem, run, message) => {
   );
 };
 
+/// Uses a named case when the omission is pinned, otherwise any rejecting case.
+export const assertRejectsPinned = (problem, pinned, key, run, message) => {
+  if (key in pinned) {
+    assertRejects(problem, pinned[key], run, message);
+  } else {
+    assertRejectsSome(problem, run, message);
+  }
+};
+
 /// The labels of every built-in case of `problem` that rejects `solve`, in
 /// case order, for a test that asks which cases a wrong solution depends on:
 /// a solution only one case rejects is what the judge accepts again without

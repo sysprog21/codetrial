@@ -1,7 +1,6 @@
 import { test } from "node:test";
 import {
-  assertRejects,
-  assertRejectsSome,
+  assertRejectsPinned,
   assertSolves,
 } from "./compiler-explorer-fixture.js";
 
@@ -35,24 +34,20 @@ const toRoman = (table) => (num) => {
 const without = (missing) =>
   toRoman(SYMBOLS.filter(([, symbol]) => symbol !== missing));
 
-test("integer-to-roman cases need every subtractive pair", () => {
-  // A table missing any one pair must fail some built-in case, so an edit to
-  // the cases that drops the only use of a pair fails here, whichever it is.
-  for (const [, pair] of SYMBOLS.filter(([, symbol]) => symbol.length === 2)) {
-    assertRejectsSome(
-      "integer-to-roman",
-      without(pair),
-      `a table without ${pair} must fail a built-in case`,
-    );
+test("integer-to-roman cases need every table entry", () => {
+  // A table missing any one entry must fail some built-in case, so an edit to
+  // the cases that drops the only use of a symbol or pair fails here.
+  const pinned = {
+    // Until it gained 444, no case had 4 in the hundreds place, so a table
+    // without CD wrote CCCC for 400 and still passed them all.
+    CD: "fours in three places",
+    X: "standalone tens",
+  };
+  for (const [, symbol] of SYMBOLS) {
+    const run = without(symbol);
+    const message = `a table without ${symbol} must fail`;
+    assertRejectsPinned("integer-to-roman", pinned, symbol, run, message);
   }
-  // Until it gained 444, no case had 4 in the hundreds place, so a table
-  // without CD wrote CCCC for 400 and still passed them all.
-  assertRejects(
-    "integer-to-roman",
-    "fours in three places",
-    without("CD"),
-    "a table without CD must not pass",
-  );
   assertSolves(
     "integer-to-roman",
     toRoman(SYMBOLS),
