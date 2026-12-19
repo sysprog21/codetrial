@@ -22,33 +22,114 @@ const fixtures = {
   },
 };
 const message = "Returned graph must be a deep copy.";
-it("harness refusal literals agree across JavaScript, Python, Java and C++", () => {
+function cRefusalMessages(compiled) {
+  const [harness] =
+    compiled.match(/^function cHarness\([\s\S]*?(?=^function cppHarness\()/m) ??
+    [];
+  const [declarations] =
+    compiled.match(
+      /^function cDeclaration\([\s\S]*?(?=^function callParamNames\()/m,
+    ) ?? [];
+  assert.ok(harness && declarations, "C harness source not found");
+
+  const unreadable = "C has a refusal the literal pattern cannot read";
+  const errorField = /\berror\\+"\s*:/g;
+  const directErrors =
+    /\berror\\+":",\s*(\w+)\);\s*json_string\(\s*\1\s*,\s*(?:"([^"\n]*)"|error|\$\{JSON\.stringify\(spec\.originalTreeNodeError\)\})\s*\)/g;
+  const direct = Array.from(harness.matchAll(directErrors));
+  assert.equal(
+    direct.length,
+    Array.from(harness.matchAll(errorField)).length,
+    unreadable,
+  );
+  const messages = new Set(
+    direct.map(([, , text]) => text).filter((text) => text !== undefined),
+  );
+
+  // Some JSON error sites write a message stored in the error variable.
+  assert.doesNotMatch(
+    harness,
+    /\berror\s*=(?!=)(?!\s*(?:NULL\s*;|"[^"\n]*"\s*;|quad_tree_error\())/,
+    unreadable,
+  );
+  for (const [, text] of harness.matchAll(/\berror\s*=\s*"([^"\n]*)"\s*;/g))
+    messages.add(text);
+
+  const [quadTreeError] =
+    harness.match(/^static const char\* quad_tree_error\([^\r\n]*\}$/m) ?? [];
+  assert.ok(quadTreeError, "C quad-tree refusal helper not found");
+  assert.doesNotMatch(
+    quadTreeError,
+    /\breturn\b(?!\s+(?:NULL|error|"[^"\n]*")\s*;)/,
+    unreadable,
+  );
+  for (const [, text] of quadTreeError.matchAll(/\breturn\s+"([^"\n]*)"\s*;/g))
+    messages.add(text);
+
+  // cDeclaration writes the missing-node error directly into the result JSON.
+  const formattedErrors =
+    /\bfprintf\(\s*harnessOut\s*,\s*"\{\\+"actual\\+":null,\\+"error\\+":\\+"([^"\\\n]*)\\+"/g;
+  const formatted = Array.from(declarations.matchAll(formattedErrors));
+  assert.equal(
+    formatted.length,
+    Array.from(declarations.matchAll(errorField)).length,
+    unreadable,
+  );
+  for (const [, text] of formatted) messages.add(text.replace("%d", "{value}"));
+
+  // These refusals enforce limits specific to the C harness.
+  for (const text of [
+    "Out of memory while checking next pointers.",
+    "Returned graph node IDs must be between 1 and 1023.",
+    "Returned list must not have more nodes than the input.",
+    "Returned tree must not have more than 100000 nodes.",
+  ])
+    assert.ok(messages.delete(text), `C no longer reports: ${text}`);
+  return messages;
+}
+
+function literalRefusals(language, source, refusal) {
+  // The shared original-node message is passed through the spec, not a literal.
+  const literal =
+    /\(\s*f?"([^"\n]*)"(?:\s*\+\s*(?:value|std::to_string\(value\))\s*\+\s*"([^"\n]*)")?\s*\)/;
+  const matches = Array.from(
+    source.matchAll(new RegExp(refusal.source + literal.source, "g")),
+  );
+  const sites = Array.from(source.matchAll(refusal)).length;
+  assert.equal(
+    matches.length,
+    sites - 1,
+    `${language} has a refusal the literal pattern cannot read`,
+  );
+  return new Set(
+    matches.map(([, first, last]) =>
+      last === undefined ? first : first + "{value}" + last,
+    ),
+  );
+}
+
+it("harness refusal literals agree across all five languages", () => {
   const runners = readFileSync(webFile("runners.js"), "utf8");
   const compiled = readFileSync(webFile("compiler-explorer.js"), "utf8");
   const templates = [
-    ["JavaScript", runners, /\bthrow\s+new\s+TypeError/g],
-    ["Python", runners, /\braise\s+_HarnessCheck/g],
-    ["Java", compiled, /\bthrow\s+new\s+HarnessCheck/g],
-    ["C++", compiled, /\bthrow\s+runtime_error/g],
+    [
+      "JavaScript",
+      () =>
+        literalRefusals("JavaScript", runners, /\bthrow\s+new\s+TypeError/g),
+    ],
+    [
+      "Python",
+      () => literalRefusals("Python", runners, /\braise\s+_HarnessCheck/g),
+    ],
+    [
+      "Java",
+      () => literalRefusals("Java", compiled, /\bthrow\s+new\s+HarnessCheck/g),
+    ],
+    ["C++", () => literalRefusals("C++", compiled, /\bthrow\s+runtime_error/g)],
+    ["C", () => cRefusalMessages(compiled)],
   ];
-  const messages = templates.map(([language, source, refusal]) => {
-    // The shared original-node message is passed through the spec, not a literal.
-    const literal =
-      /\(\s*f?"([^"\n]*)"(?:\s*\+\s*(?:value|std::to_string\(value\))\s*\+\s*"([^"\n]*)")?\s*\)/;
-    const matches = Array.from(
-      source.matchAll(new RegExp(refusal.source + literal.source, "g")),
-    );
-    const sites = Array.from(source.matchAll(refusal)).length;
-    assert.equal(
-      matches.length,
-      sites - 1,
-      `${language} has a refusal the literal pattern cannot read`,
-    );
-    const texts = new Set(
-      Array.from(matches, ([, first, last]) =>
-        last === undefined ? first : first + "{value}" + last,
-      ),
-    );
+  const messages = templates.map(([language, extract]) => {
+    const texts = extract();
     assert.ok(texts.size, `No refusal literals found for ${language}`);
     return [language, texts];
   });
@@ -61,6 +142,56 @@ it("harness refusal literals agree across JavaScript, Python, Java and C++", () 
     );
   }
 });
+
+const cRefusalMutations = [
+  [
+    "json_string literal",
+    'json_string(out, "Returned graph must start at node 1.")',
+    "Returned graph must start at node 1.",
+    "Returned graph must begin at node 1.",
+  ],
+  [
+    "error assignment",
+    'error = "Returned list must be a deep copy."',
+    "Returned list must be a deep copy.",
+    "Returned list must be a fresh copy.",
+  ],
+  [
+    "quad_tree_error return",
+    'return "Returned tree must not contain a cycle."',
+    "Returned tree must not contain a cycle.",
+    "Returned tree must not include a cycle.",
+  ],
+  [
+    "cDeclaration fprintf",
+    "Could not find tree node value %d.",
+    "Could not find tree node value %d.",
+    "Could not locate tree node value %d.",
+  ],
+];
+
+for (const [path, target, original, changed] of cRefusalMutations) {
+  it(`C refusal extraction detects a changed ${path}`, () => {
+    const runners = readFileSync(webFile("runners.js"), "utf8");
+    const compiled = readFileSync(webFile("compiler-explorer.js"), "utf8");
+    assert.equal(
+      compiled.split(target).length,
+      2,
+      "Expected one C mutation site",
+    );
+
+    const expected = literalRefusals(
+      "JavaScript",
+      runners,
+      /\bthrow\s+new\s+TypeError/g,
+    );
+    assert.ok(expected.delete(original.replace("%d", "{value}")));
+    expected.add(changed.replace("%d", "{value}"));
+
+    const mutated = compiled.replace(target, target.replace(original, changed));
+    assert.deepEqual(cRefusalMessages(mutated), expected);
+  });
+}
 
 it("Java and Python harness templates raise no generic exception type", () => {
   assert.doesNotMatch(
