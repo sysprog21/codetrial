@@ -660,21 +660,31 @@ test("a two-line entry header is one entry with its organization", () => {
   }
 });
 
-test("a thesis stays with its school with or without a final period", () => {
+test("labeled details stay with their school with or without a final period", () => {
   for (const separator of [" ", "\n"]) {
-    for (const end of ["", "."]) {
-      const thesis = "Thesis: Model evaluation" + end;
+    for (const [detail, contact] of [
+      ["Thesis: Model evaluation", false],
+      ["Thesis: Model evaluation.", false],
+      ["Advisor: Prof. Lin", false],
+      ["GPA: 3.9/4.0", false],
+      ["Home Address: 10 Example Street", true],
+      ["Mailing Address: 10 Example Street", true],
+      ["Postal Address: 10 Example Street", true],
+      ["phone: 555-1234", true],
+      ["adresse: Hauptstrasse 22", true],
+    ]) {
       const [first, second] = decomposeResume(
         [
           "Education",
           "Example University Sep 2025 – Present",
           "M.S. in Computer Science",
-          thesis,
+          detail,
           `Example College${separator}Sep 2021 – Jun 2025`,
           "B.S. in Computer Science",
         ].join("\n"),
       ).sections[0].entries;
-      assert.equal(first.items.at(-1).text, thesis);
+      assert.equal(first.items.at(-1).text, detail);
+      assert.equal(first.items.at(-1).contact, contact);
       assert.equal(second.title, "Example College");
       assert.equal(second.organization, "");
       assert.equal(second.date, "Sep 2021 – Jun 2025");

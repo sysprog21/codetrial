@@ -463,6 +463,17 @@ export function projectHeader(
   };
 }
 
+const educationLabel = /^\p{L}[\p{L} ]{0,30}:/u;
+
+// A qualifier can precede a contact label, as in "Home Address:".
+function hasContactSuffix(text) {
+  const label = text.match(educationLabel)?.[0] ?? "";
+  for (const { index } of label.matchAll(/ /gu)) {
+    if (contactText(label.slice(index + 1))) return true;
+  }
+  return false;
+}
+
 export function decomposeResume(source) {
   const lines =
     typeof source === "string" ? textLines(source) : positionedLines(source);
@@ -517,10 +528,13 @@ export function decomposeResume(source) {
     }
     const range = bullet ? "" : resumeDate(text);
     const item = entry?.items.at(-1);
+    const labeledDetail =
+      section.kind === "education" && entry && educationLabel.test(text);
     // An indented line, or a flush one going on in lower case from an
     // unfinished bullet, continues the last item.
     const continues =
       !bullet &&
+      !labeledDetail &&
       item &&
       previous &&
       !line.blankBefore &&
@@ -532,8 +546,8 @@ export function decomposeResume(source) {
     if (
       !bullet &&
       !range &&
-      ["work", "projects", "education"].includes(section.kind) &&
-      !(section.kind === "education" && entry && /^thesis\s*:/iu.test(text))
+      !labeledDetail &&
+      ["work", "projects", "education"].includes(section.kind)
     ) {
       const [next, following] = lines.slice(index + 1, index + 3);
       const nextText = next?.text ?? "";
@@ -652,9 +666,13 @@ export function decomposeResume(source) {
   // Continuation lines are appended above, so an item is judged as contact
   // detail once its text is whole. No model, interview snippet or achievement
   // and wording rule reads one.
-  for (const { entries } of sections) {
+  for (const { kind, entries } of sections) {
     for (const { items } of entries) {
-      for (const item of items) item.contact = contactText(item.text);
+      for (const item of items) {
+        item.contact =
+          contactText(item.text) ||
+          (kind === "education" && hasContactSuffix(item.text));
+      }
     }
   }
   // An unrecognized section is part of the page header, kept from the model
