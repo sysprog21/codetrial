@@ -1473,9 +1473,9 @@ fn the_browser_escape_hatch_outlasts_the_report_deadline() {
     let delivery = report::DELIVERY_WAIT * report::DELIVERY_ATTEMPTS as u32;
     assert!(
         wait > REPORT_TIMEOUT + WRAP_UP_WAIT + close + delivery,
-        "a report bounded at {REPORT_TIMEOUT:?} after a {WRAP_UP_WAIT:?} wrap-up and a \
-         {close:?} Gemini close cannot land with up to {delivery:?} delivery time before \
-         the page offers to leave at {wait:?}"
+        "a report bounded at {REPORT_TIMEOUT:?} after a {WRAP_UP_WAIT:?} wrap-up and a {close:?} \
+         Gemini close cannot land with up to {delivery:?} delivery time before the page offers to \
+         leave at {wait:?}"
     );
 }
 
