@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { rejectingLabels } from "./compiler-explorer-fixture.js";
+import { assertSolves, rejectingLabels } from "./compiler-explorer-fixture.js";
 
 // Follow each prerequisite to the modules it unlocks. Each shortcut
 // changes one rule of the same DFS.
@@ -30,16 +30,18 @@ const solve =
     if (options.onlyZero) return visit(0, new Set());
     if (options.rootsOnly) {
       const dependent = new Set(requirements.map(([course]) => course));
-      const roots = after
-        .map((_, course) => course)
-        .filter((c) => !dependent.has(c));
+      const roots = [...after.keys()].filter((c) => !dependent.has(c));
       return roots.length > 0 && roots.every((root) => visit(root, new Set()));
     }
     return after.every((_, course) => visit(course, new Set()));
   };
 
 test("course-schedule accepts DFS from every module with a path set", () => {
-  assert.deepEqual(rejectingLabels("course-schedule", solve()), []);
+  assertSolves(
+    "course-schedule",
+    solve(),
+    (label) => `a DFS from every module must pass "${label}"`,
+  );
 });
 
 const inOrder = (_, requirements) =>
