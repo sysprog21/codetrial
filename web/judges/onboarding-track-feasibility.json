@@ -165,6 +165,19 @@
         ]
       ],
       "expected": false
+    },
+    {
+      "label": "module requires itself",
+      "input": [
+        1,
+        [
+          [
+            0,
+            0
+          ]
+        ]
+      ],
+      "expected": false
     }
   ],
   "paramNames": [

@@ -56,6 +56,26 @@ const singlePass = (moduleCount, requirements) => {
   return indegree.every((count) => count === 0);
 };
 
+const allowsOneUnfinished = (moduleCount, requirements) => {
+  const indegree = Array(moduleCount).fill(0);
+  const after = Array.from({ length: moduleCount }, () => []);
+  for (const [course, prerequisite] of requirements) {
+    indegree[course]++;
+    after[prerequisite].push(course);
+  }
+  const ready = [...indegree.keys()].filter((c) => indegree[c] === 0);
+  let completed = 0;
+  while (ready.length) {
+    const course = ready.pop();
+    completed++;
+    for (const next of after[course]) {
+      indegree[next]--;
+      if (indegree[next] === 0) ready.push(next);
+    }
+  }
+  return completed >= moduleCount - 1;
+};
+
 for (const [name, solver, ...labels] of [
   [
     "DFS from module 0 alone",
@@ -97,6 +117,11 @@ for (const [name, solver, ...labels] of [
     "Kahn traversal that scans requirements only once",
     singlePass,
     "paths converge without a cycle",
+  ],
+  [
+    "Kahn traversal that allows one unfinished module",
+    allowsOneUnfinished,
+    "module requires itself",
   ],
 ]) {
   test(`course-schedule rejects ${name}`, () => {
