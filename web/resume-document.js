@@ -532,7 +532,8 @@ export function decomposeResume(source) {
     if (
       !bullet &&
       !range &&
-      ["work", "projects", "education"].includes(section.kind)
+      ["work", "projects", "education"].includes(section.kind) &&
+      !(section.kind === "education" && entry && /^thesis\s*:/iu.test(text))
     ) {
       const [next, following] = lines.slice(index + 1, index + 3);
       const nextText = next?.text ?? "";
@@ -599,8 +600,7 @@ export function decomposeResume(source) {
         !fields.organization &&
         !isBulletLine(next) &&
         !sentence &&
-        !continues &&
-        !(section.kind === "education" && entry && /^thesis\s*:/iu.test(text))
+        !continues
       ) {
         newEntry({ ...fields, organization: text }, next);
         headerThrough = index + 1;
