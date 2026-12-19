@@ -109,16 +109,24 @@ has_cryptography()
     "$1" -c 'import cryptography' > /dev/null 2>&1
 }
 
-# Keep these paths in sync with _python in scripts/problem_bank/runtime.py.
-# Setup uses os.name. The gate prefers Scripts/python.exe when both exist.
+# Keep these paths in sync with _python in scripts/problem_bank/runtime.py. WSL
+# can run Windows executables, so only Windows shells probe Scripts.
 task_tools_python()
 {
     tools=${CODETRIAL_TASK_TOOLS:-$ROOT/target/task-tools}
-    if [ -f "$tools/Scripts/python.exe" ]; then
-        printf '%s\n' "$tools/Scripts/python.exe"
-    else
-        printf '%s\n' "$tools/bin/python"
-    fi
+    set -- "$tools/bin/python"
+    case $(uname -s) in
+        MINGW* | MSYS* | CYGWIN* | Windows_NT)
+            set -- "$tools/Scripts/python.exe" "$@"
+            ;;
+    esac
+    for python; do
+        if python_ok "$python" && has_cryptography "$python"; then
+            printf '%s\n' "$python"
+            return 0
+        fi
+    done
+    return 1
 }
 
 # The instructor tool's own environment comes first when it holds the
@@ -138,9 +146,7 @@ lane_runs_python=true
 if [ "$lane" = browser ]; then
     lane_runs_python=false
 fi
-TASK_PYTHON=$(task_tools_python)
-if [ -z "${PYTHON:-}" ] && python_ok "$TASK_PYTHON" \
-    && has_cryptography "$TASK_PYTHON"; then
+if [ -z "${PYTHON:-}" ] && TASK_PYTHON=$(task_tools_python); then
     PYTHON=$TASK_PYTHON
 fi
 if [ -z "${PYTHON:-}" ]; then
