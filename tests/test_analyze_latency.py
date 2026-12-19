@@ -656,6 +656,173 @@ class ComparisonTests(unittest.TestCase):
         self.assertLess(low, 0)
         self.assertGreater(high, 0)
 
+    @staticmethod
+    def sessions(*centres, replies=31, room="r"):
+        """Tool replies, one session per centre, spread evenly over +-100 ms."""
+        return [
+            captured(
+                room=room,
+                session=session,
+                turn=turn,
+                tool_batches=1,
+                server_total_ms=3_000 + centre - 100 + 200 * turn // (replies - 1),
+            )
+            for session, centre in enumerate(centres, 1)
+            for turn in range(replies)
+        ]
+
+    def session_result(self, before, after):
+        """The tool replies' session result for two lists of rows, and the
+        rendered comparison."""
+        comparison = MODULE.compare(MODULE.analyze(before), MODULE.analyze(after))
+        result = comparison["origins"]["last_voiced_pcm"]["kinds"]["tool"]
+        return result["session_shift"], MODULE.render_comparison(comparison)
+
+    def test_sessions_not_replies_are_the_unit_of_the_session_test(self):
+        # Each after session is 150 ms slower than the before session it
+        # follows but faster than the next one: pooled, the replies look
+        # shifted; as four sessions a side, six of sixteen pairs say before
+        # was slower, which is no evidence either way.
+        result, text = self.session_result(
+            self.sessions(1_000, 1_200, 1_400, 1_600),
+            self.sessions(1_150, 1_350, 1_550, 1_750),
+        )
+        low = float(re.search(r"  shift \S+ \[(\S+), ", text)[1])
+        self.assertGreater(low, 0)
+        self.assertEqual(result["sessions"], {"before": 4, "after": 4})
+        self.assertEqual(result["medians_ms"]["before"], [1_000, 1_200, 1_400, 1_600])
+        self.assertEqual(result["after_faster"], 6 / 16)
+        self.assertGreater(result["p"], 0.05)
+        self.assertEqual(result["min_p"], 2 / 70)
+
+    def test_a_sampled_p_is_marked_on_its_line(self):
+        # The line reads `method`: a real comparison given the method that a
+        # sampled mann_whitney reports must show the marker.
+        before = self.sessions(1_000, 1_200, replies=3)
+        after = self.sessions(1_100, 1_300, replies=3)
+        comparison = MODULE.compare(MODULE.analyze(before), MODULE.analyze(after))
+        self.assertNotIn(" sampled", MODULE.render_comparison(comparison))
+        result = comparison["origins"]["last_voiced_pcm"]["kinds"]["tool"]
+        result["session_shift"]["method"] = MODULE.evalstats.mann_whitney(
+            [1, 3], [2, 4], max_work=0
+        )["method"]
+        text = MODULE.render_comparison(comparison)
+        self.assertRegex(text, r"sessions 2 -> 2  p=\S+ sampled  after faster")
+
+    def test_the_note_says_when_these_sessions_cannot_reach_the_level(self):
+        # A note only when min_p, the true bound, is above 0.05; it blames the
+        # count when the untied floor 2 / C(m + n, m) is above 0.05 too, and
+        # the tied medians otherwise. p <= 0.05 is significant, so a bound of
+        # exactly 0.05 gets no note.
+        level = "smallest possible p with these medians"
+        three, slower = (1_000, 1_100, 1_200), (2_000, 2_100, 2_200, 2_300)
+        rows = [
+            # (before, after, p, after_faster, min_p, note)
+            (three, slower[:3], 0.1, 0.0, 0.1, "smallest possible p 0.1"),
+            # Three against four: the untied floor is 2/35, still above.
+            (three, slower, 2 / 35, 0.0, 2 / 35, "smallest possible p 0.0571"),
+            # One against 29: p is at its bound, 2/30, which prints rounded up,
+            # so the note must not say that p cannot be below what it prints.
+            (
+                (1_000,),
+                tuple(range(2_000, 2_290, 10)),
+                2 / 30,
+                0.0,
+                2 / 30,
+                "smallest possible p 0.0667",
+            ),
+            # Four a side untied can reach 2/70: no note.
+            (three + (1_300,), three + (1_300,), 1, 0.5, 2 / 70, None),
+            # Four a side could reach 2/70; all equal, these values cannot go
+            # below 1, which is the ties, not the count.
+            ((1_000,) * 4, (1_000,) * 4, 1, 0.5, 1, f"{level} 1"),
+            # Untied, two against five cannot go below 2/21; with each side's
+            # medians tied the observed split is the one extreme, 1/21.
+            ((1_000,) * 2, (2_000,) * 5, 1 / 21, 0.0, 1 / 21, None),
+            # Three a side untied could reach 0.1; all six tied cannot go
+            # below 1, and the note gives that bound, not the untied 0.1.
+            ((1_000,) * 3, (1_000,) * 3, 1, 0.5, 1, "smallest possible p 1"),
+            # One against 39: the count floor is 2/40 = 0.05 exactly.
+            ((1_000,), tuple(range(2_000, 2_390, 10)), 0.05, 0.0, 0.05, None),
+            # Tied, the same counts cannot go below 1; the floor is not above
+            # 0.05, so the note blames the medians, not the count.
+            ((1_000,), (1_000,) * 39, 1, 0.5, 1, f"{level} 1"),
+        ]
+        for before, after, p, faster, min_p, note in rows:
+            m, n = len(before), len(after)
+            with self.subTest(sessions=(m, n), min_p=min_p):
+                result, text = self.session_result(
+                    self.sessions(*before, replies=3), self.sessions(*after, replies=3)
+                )
+                self.assertEqual(result["sessions"], {"before": m, "after": n})
+                self.assertEqual(result["p"], p)
+                self.assertEqual(result["after_faster"], faster)
+                self.assertEqual(result["min_p"], min_p)
+                expected = (
+                    f"sessions {m} -> {n}  p={MODULE.p_text(p)}"
+                    f"  after faster {faster:.2f}  replies per session 3 -> 3"
+                ) + (f"  ({note})" if note else "")
+                (line,) = [s.strip() for s in text.splitlines() if "sessions " in s]
+                self.assertEqual(line, expected)
+                self.assertEqual(
+                    text.count("smallest possible p"), 0 if note is None else 1
+                )
+        # As the two against five line prints it.
+        self.assertEqual(MODULE.p_text(1 / 21), "0.0476")
+        # A kind one side never saw has no sessions to compare.
+        self.assertIsNone(
+            MODULE.compare(self.report(), self.report((True, 1_000)))["origins"][
+                "last_voiced_pcm"
+            ]["kinds"]["tool"]["session_shift"]
+        )
+
+    def test_a_session_is_a_process_a_room_and_a_session_number(self):
+        # Session 1 three times: room r under pids 7 and 8 (a restart reuses
+        # both), and room q. Three sessions, not one.
+        before = [
+            captured(
+                pid=pid,
+                room=room,
+                turn=turn,
+                tool_batches=1,
+                server_total_ms=3_000 + ms,
+            )
+            for pid, room, ms in ((7, "r", 1_000), (8, "r", 1_400), (7, "q", 1_200))
+            for turn in (1, 2, 3)
+        ]
+        result, _ = self.session_result(before, self.sessions(1_000, 1_100, replies=3))
+        self.assertEqual(result["sessions"], {"before": 3, "after": 2})
+        self.assertEqual(result["medians_ms"]["before"], [1_000, 1_200, 1_400])
+
+    def test_a_p_just_above_the_level_is_not_printed_as_the_level(self):
+        # Nine before against twelve after, ties included: p = 387/7735.
+        result, text = self.session_result(
+            self.sessions(
+                *[1_000 + 100 * v for v in (1, 4, 5, 9, 10, 11, 11, 12, 13)], replies=3
+            ),
+            self.sessions(
+                *[1_000 + 100 * v for v in (1, 1, 2, 3, 3, 3, 4, 7, 8, 9, 10, 11)],
+                replies=3,
+            ),
+        )
+        self.assertAlmostEqual(result["p"], 387 / 7735, 15)
+        self.assertIn("sessions 9 -> 12  p=0.05003  after faster 0.75", text)
+        self.assertIn("uncorrected", text)
+        self.assertEqual(MODULE.p_text(387 / 7735), "0.05003")
+        self.assertEqual(MODULE.p_text(0.0499996), "0.0499996")
+        self.assertEqual(MODULE.p_text(0.05), "0.05")
+        self.assertEqual(MODULE.p_text(0.1234), "0.123")
+
+    def test_each_session_s_reply_count_is_reported(self):
+        # Stall exclusion and the split by kind leave sessions unequal.
+        result, text = self.session_result(
+            self.sessions(1_000, replies=5) + self.sessions(1_200, replies=3, room="q"),
+            self.sessions(1_000, 1_100, replies=3),
+        )
+        self.assertEqual(result["medians_ms"]["before"], [1_000, 1_200])
+        self.assertEqual(result["replies"], {"before": [5, 3], "after": [3, 3]})
+        self.assertIn("replies per session 3-5 -> 3", text)
+
     def test_stalls_are_compared_as_rates(self):
         before = self.report((True, 1_000), (True, 9_000))
         after = self.report((True, 1_000), (False, 200))
@@ -2231,6 +2398,37 @@ class ControlAdapterTests(unittest.TestCase):
         self.assertIn("owed_gap_s", " ".join(adapted["unobservable"]))
         with self.assertRaises(MODULE.AdapterRefused):
             MODULE.adapt_control(CONTROL_SHA, report, report)
+
+    def test_the_adapted_comparison_keeps_each_side_s_sessions(self):
+        # control_view must carry pid, room and session, or the session-level
+        # test cannot tell the legacy sessions apart: without pid the two
+        # session 1s merge, without session pid 7 holds one.
+        legacy = [
+            captured(
+                origin="prompt",
+                pid=pid,
+                session=session,
+                turn=turn,
+                server_total_ms=1_500 + ms,
+            )
+            for pid, session, ms in ((7, 1, 100), (7, 2, 200), (8, 1, 300))
+            for turn in (1, 2)
+        ]
+        candidate = []
+        for session in (1, 2, 3):
+            candidate += (
+                reply(1, 10_000, 20_000, session=session)
+                + reply(2, 30_000, 40_000, session=session)
+                + hour_clock(session=session)
+            )
+        adapted = MODULE.adapt_control(
+            CONTROL_SHA, MODULE.analyze(legacy), MODULE.analyze(candidate)
+        )
+        result = adapted["comparison"]["origins"]["prompt"]["kinds"]["no_tool"][
+            "session_shift"
+        ]
+        self.assertEqual(result["sessions"], {"before": 3, "after": 3})
+        self.assertEqual(len(set(result["medians_ms"]["before"])), 3)
 
 
 def arm_lines(sessions):

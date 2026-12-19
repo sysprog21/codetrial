@@ -15,7 +15,10 @@ with only the standard library so the gate can run it:
 - two independent arms of sessions: Fisher, one-sided (exact and mid-p) and
   two-sided, and the Newcombe hybrid-score interval for the risk difference
   (Newcombe 1998); a permutation test for per-session rates that are not
-  0/1, since on 0/1 sessions it is Fisher;
+  0/1, since on 0/1 sessions it is Fisher; and the exact two-sided
+  Mann-Whitney test on per-session values such as medians, ties included,
+  which samples relabellings with a fixed seed past a fixed table size
+  (about 60 values a side when the samples are equal);
 - paired cases (the same replay case before and after a change): McNemar
   exact, mid-p and asymptotic, the Newcombe paired interval (method 10), and
   for repeated generations a case-level sign-flip test (exact with equal
@@ -44,6 +47,7 @@ import collections
 import itertools
 import json
 import math
+import operator
 import random
 import statistics
 import sys
@@ -51,6 +55,9 @@ from statistics import NormalDist
 
 # Exact enumeration up to this many arrangements; Monte Carlo beyond.
 MAX_ENUMERATION = 1_000_000
+# Mann-Whitney: exact rank-sum counts up to this many table updates (about
+# 1 s, near 59 values a side; 50 took 0.6 s); sampled relabellings beyond.
+MAX_RANK_WORK = 100_000_000
 
 
 def _z(level: float) -> float:
@@ -260,6 +267,85 @@ def permutation_sessions(
         hits = sum(sum(rng.sample(pooled, nb)) >= threshold for _ in range(100_000))
         p, method = (hits + 1) / 100_001, "monte carlo, 100000 relabellings"
     return {"difference": observed, "p": p, "method": method}
+
+
+def mann_whitney(
+    x: list[float], y: list[float], seed: int = 0, max_work: int = MAX_RANK_WORK
+) -> dict:
+    """Two-sided Mann-Whitney test on two independent samples, such as
+    per-session medians. `u` counts the pairs where x is larger, a tie as
+    half, and `x_larger` is u / (m * n): the chance that a random x exceeds a
+    random y, ties counting half. The p is the share of relabellings of the
+    observed values whose U lies at least as far from m * n / 2 as the
+    observed one, so ties are handled exactly rather than read from a no-ties
+    table. A U on the centre has p = 1 and one at an extreme has p = `min_p`,
+    both without counting or sampling. Otherwise it counts relabellings by
+    the sum of mid-ranks, never listing them, and past `max_work` table
+    updates (`MAX_RANK_WORK` by default) samples 100000 of them with a fixed
+    seed, counting the observed one so the p is never zero, and never below
+    `min_p`; `method` says which.
+    `min_p` is the smallest p any relabelling of these values could give:
+    2 / C(m + n, m) without ties; with ties it depends on the observed values
+    and can be larger or smaller. Above the level these values cannot show a
+    difference, however they are split."""
+    m, n = len(x), len(y)
+    if not m or not n:
+        raise ValueError("need at least one value in each sample")
+    pooled = sorted(x + y)
+    # Twice the mid-rank keeps every rank sum an integer.
+    rank2 = {}
+    for i, value in enumerate(pooled):
+        rank2.setdefault(value, []).append(2 * i + 2)
+    rank2 = {value: sum(r) // len(r) for value, r in rank2.items()}
+    ranks = [rank2[v] for v in pooled]
+    total = math.comb(m + n, m)
+    # The two-sided p is the same read from either sample, so count subsets of
+    # the smaller one: its doubled rank sum's distance from its centre.
+    k = min(m, n)
+    centre = k * (m + n + 1)
+    rank_sum_x = sum(rank2[v] for v in x)
+    rank_sum = rank_sum_x if k == m else (m + n) * (m + n + 1) - rank_sum_x
+    observed = abs(rank_sum - centre)
+    u = (rank_sum_x - m * (m + 1)) / 2
+    # The extreme sums take the k lowest or highest ranks; a tied group at the
+    # boundary can fill its share of the k in C(group, share) ways.
+    ends = {}
+    for chosen, boundary in ((ranks[:k], ranks[k - 1]), (ranks[-k:], ranks[-k])):
+        d = abs(sum(chosen) - centre)
+        ways_here = math.comb(ranks.count(boundary), chosen.count(boundary))
+        ends[d] = ends.get(d, 0) + ways_here
+    widest = max(ends)
+    min_p = 1.0 if ranks[0] == ranks[-1] else ends[widest] / total
+    top = 2 * (m + n) * k
+    if observed in (0, widest):
+        # Every relabelling lies at least this far, or only the extremes do.
+        p = 1.0 if observed == 0 else min_p
+        method = "exact, relabelling the observed values"
+    # Each value updates the whole table once, so that is the cost bounded.
+    elif (m + n) * (k + 1) * (top + 1) <= max_work:
+        # ways[j][s]: subsets of j values whose doubled rank sum is s.
+        ways = [[0] * (top + 1) for _ in range(k + 1)]
+        ways[0][0] = 1
+        for w in ranks:
+            for j in range(k, 0, -1):
+                ways[j][w:] = map(operator.add, ways[j][w:], ways[j - 1])
+        hits = sum(c for s, c in enumerate(ways[k]) if abs(s - centre) >= observed)
+        p, method = hits / total, "exact, relabelling the observed values"
+    else:
+        rng = random.Random(seed)
+        hits = sum(
+            abs(sum(rng.sample(ranks, k)) - centre) >= observed for _ in range(100_000)
+        )
+        # The exact p is never below min_p, so sampling error must not be either.
+        p = max(min_p, (hits + 1) / 100_001)
+        method = "sampled, 100000 relabellings of the observed values"
+    return {
+        "u": u,
+        "x_larger": u / (m * n),
+        "p": p,
+        "min_p": min_p,
+        "method": method,
+    }
 
 
 def newcombe_difference(
