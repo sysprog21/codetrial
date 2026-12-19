@@ -51,6 +51,13 @@
         "CDXLIV"
       ],
       "expected": 444
+    },
+    {
+      "label": "subtractive hundreds after thousands",
+      "input": [
+        "MCD"
+      ],
+      "expected": 1400
     }
   ],
   "paramNames": [
