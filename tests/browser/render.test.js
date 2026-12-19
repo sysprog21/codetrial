@@ -807,6 +807,112 @@ test("results markup reports counts and marks each case", () => {
   );
 });
 
+test("each case shows what the answer printed while it ran", () => {
+  const { body } = resultsMarkup({
+    passed: 4,
+    total: 6,
+    cases: [
+      { label: "quiet pass", pass: true, timeMs: 1 },
+      { label: "blank pass", pass: true, output: "\n", timeMs: 1 },
+      {
+        label: "cut pass",
+        pass: true,
+        output: "n\n".repeat(250),
+        outputCut: true,
+        timeMs: 1,
+      },
+      {
+        label: "chatty pass",
+        pass: true,
+        output: "n=2\n<b>\n",
+        timeMs: 1,
+      },
+      {
+        label: "chatty fail",
+        pass: false,
+        input: "[2]",
+        expected: "4",
+        got: "5",
+        output: "n=2\nhalf",
+        timeMs: 1,
+      },
+      {
+        label: "return fail",
+        pass: false,
+        input: "[2]",
+        expected: "4",
+        got: "5",
+        output: "10%\r20%\r\n",
+        timeMs: 1,
+      },
+      {
+        label: "return pass",
+        pass: true,
+        output: "10%\r20%\r\n",
+        timeMs: 1,
+      },
+      {
+        label: "chatty observation",
+        pass: null,
+        candidate: true,
+        input: "[3]",
+        got: "9",
+        output: "x".repeat(500),
+        outputCut: true,
+        timeMs: 1,
+      },
+      { label: "quiet fail", pass: false, error: "boom", timeMs: 1 },
+    ],
+  });
+  const row = (label) =>
+    body.split("<li>").find((item) => item.includes(label));
+  // A passing row adds only the toggle until opened. Its text is escaped and
+  // loses only the newline that ended it; the newline in front is the one
+  // HTML drops right after <pre>. The toggle names its case for a screen
+  // reader, which reaches it without the row around it.
+  assert.match(
+    row("chatty pass"),
+    /<details class="printed-output"><summary class="muted small"><span class="visually-hidden">chatty pass: <\/span>printed, 2 lines<\/summary><pre>\nn=2\n&lt;b&gt;<\/pre><\/details>/,
+  );
+  assert.match(
+    row("chatty fail"),
+    /<pre>input \[2\]\nexpected 4\ngot 5\nprinted\n {2}n=2\n {2}half<\/pre>/,
+    "a failure shows the output open, after what it got",
+  );
+  assert.match(
+    row("chatty observation"),
+    /got 9\nprinted\n {2}x{500}\n {2}\(cut at 500 characters\)<\/pre>/,
+  );
+  // A carriage return breaks the line where the page shows it, so it is
+  // counted and indented as one.
+  assert.match(row("return fail"), /got 5\nprinted\n {2}10%\n {2}20%<\/pre>/);
+  assert.match(
+    row("return pass"),
+    />printed, 2 lines<\/summary><pre>\n10%\n20%<\/pre>/,
+  );
+  // print() alone is output too: the case reached it.
+  assert.match(row("blank pass"), />printed, 1 line<\/summary><pre>\n<\/pre>/);
+  assert.match(
+    row("cut pass"),
+    />printed, first 250 lines<\/summary><pre>\nn\n[^]*\nn\n\(cut at 500 characters\)<\/pre>/,
+  );
+  for (const label of ["quiet pass", "quiet fail"])
+    assert.doesNotMatch(row(label), /printed/, label);
+  assert.doesNotMatch(
+    resultsMarkup(
+      {
+        passed: 1,
+        total: 1,
+        cases: [{ label: "p", pass: true, output: "debug\n", timeMs: 1 }],
+      },
+      "done",
+      true,
+    ).body,
+    /printed|debug/,
+    "Hide passed hides a passing case's output with it",
+  );
+});
+
 test("compiler diagnostics link only valid remapped candidate locations", () => {
   const diagnostic = [
     "<source>:2:17: error: first <name>",

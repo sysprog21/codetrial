@@ -28,6 +28,7 @@ import {
   parseCandidateCase,
   refusedSavedCharacter,
   runBrowserTests,
+  withOutputCapture,
 } from "../../web/runners.js";
 import { ORIGINAL_TREE_NODE_ERROR } from "../../web/compiler-explorer.js";
 
@@ -744,6 +745,149 @@ test("runBrowserTests keeps inputs on every non-passing case", async () => {
   }
 });
 
+test("each case carries what it printed, cut at 500 code points", async () => {
+  const mark = "\u001fCT\u001f";
+  // The third case is an error, which takes the other branch of the mapping.
+  // The 500th code point is a surrogate pair, so a cut counted in UTF-16 units
+  // would split it or keep the 501st; 500 emoji are 1000 units and no cut,
+  // and one more is a cut. The newline that ends a line is no more text.
+  const long = `${"a".repeat(499)}\u{1F600}b`;
+  const full = "\u{1F600}".repeat(500);
+  const restoreFetch = failFetchWith(async (url) => {
+    if (String(url).startsWith("/judges/"))
+      return new Response(
+        JSON.stringify({
+          kind: "function",
+          entry: "same",
+          paramNames: ["n"],
+          paramTypes: ["integer"],
+          returnType: "integer",
+          checker: "exact",
+          cases: [1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => ({
+            label: `case ${n}`,
+            input: [n],
+            expected: n,
+          })),
+        }),
+      );
+    return new Response(
+      JSON.stringify({
+        stdout: [
+          { text: `before main${mark}n=1\ud83d` },
+          {
+            text: `${mark}${mark}${long}${mark}${full}${mark}${full}\u{1F600}${mark}${full}\n${mark}${full}\r\n${mark}${full}\r${mark}${full}\n\n${mark}${JSON.stringify(
+              {
+                results: [1, 2, { error: "boom" }, 4, 5, 6, 7, 8, 9].map(
+                  (actual) =>
+                    actual.error
+                      ? { ...actual, timeMs: 1 }
+                      : { actual, timeMs: 1 },
+                ),
+              },
+            )}`,
+          },
+        ],
+      }),
+    );
+  });
+  try {
+    const summary = await runBrowserTests("printed-output", "", "cpp");
+    assert.deepEqual(
+      summary.cases.map(({ label, pass, output, outputCut }) => ({
+        label,
+        pass,
+        output,
+        outputCut,
+      })),
+      [
+        {
+          label: "case 1",
+          pass: true,
+          output: "n=1\ufffd\n",
+          outputCut: undefined,
+        },
+        {
+          label: "case 2",
+          pass: true,
+          output: undefined,
+          outputCut: undefined,
+        },
+        {
+          label: "case 3",
+          pass: false,
+          output: `${"a".repeat(499)}\u{1F600}`,
+          outputCut: true,
+        },
+        { label: "case 4", pass: true, output: full, outputCut: undefined },
+        { label: "case 5", pass: true, output: full, outputCut: true },
+        {
+          label: "case 6",
+          pass: true,
+          output: `${full}\n`,
+          outputCut: undefined,
+        },
+        // A CRLF or a lone CR ends a line as a newline does; a blank line
+        // after it is more text.
+        {
+          label: "case 7",
+          pass: true,
+          output: `${full}\r\n`,
+          outputCut: undefined,
+        },
+        {
+          label: "case 8",
+          pass: true,
+          output: `${full}\r`,
+          outputCut: undefined,
+        },
+        { label: "case 9", pass: true, output: full, outputCut: true },
+      ],
+    );
+  } finally {
+    restoreFetch();
+  }
+});
+
+test("a results line an answer printed with its own output fails no run", async () => {
+  // A compiled answer can print a results line and exit before the harness's.
+  const restoreFetch = failFetchWith(async (url) => {
+    if (String(url).startsWith("/judges/"))
+      return new Response(
+        JSON.stringify({
+          kind: "function",
+          entry: "same",
+          paramNames: ["n"],
+          paramTypes: ["integer"],
+          returnType: "integer",
+          checker: "exact",
+          cases: [{ label: "case 1", input: [1], expected: 1 }],
+        }),
+      );
+    return new Response(
+      JSON.stringify({
+        stdout: [
+          {
+            text: JSON.stringify({
+              results: [{ actual: 1, timeMs: 1, output: 5 }],
+            }),
+          },
+        ],
+      }),
+    );
+  });
+  try {
+    // Its own name: the judge an earlier test loaded is cached by name.
+    const summary = await runBrowserTests("printed-own-results", "", "cpp");
+    assert.equal(summary.setupError, undefined);
+    assert.deepEqual(
+      summary.cases.map(({ pass, output }) => [pass, output]),
+      [[true, undefined]],
+    );
+  } finally {
+    restoreFetch();
+  }
+});
+
 test("each worker is built from its own source", () => {
   const blobs = [...runners.matchAll(/new Blob\(\[[^\]]*?(\w+)\]/g)].map(
     (match) => match[1],
@@ -842,7 +986,8 @@ test("the runner evaluates no string, so the page needs no unsafe-eval", () => {
 });
 
 // Module-level constants are safe here; values local to runWorker are not.
-test("the hoisted runner source only interpolates the module expansion limit", () => {
+// jsWorkerSource refuses an interpolation it does not supply.
+test("the hoisted runner source is still a worker", () => {
   assert.match(
     jsWorkerSource(),
     /self\.onmessage/,
@@ -1417,6 +1562,655 @@ test("JavaScript reports what a final void call throws", () => {
   }
   const [result] = runJavaScriptClass(finalVoidJudge, Counter);
   assert.match(result.error, /final void ran/);
+});
+
+test("JavaScript keeps what each case logged with that case", () => {
+  let response;
+  const self = { postMessage: (message) => (response = message) };
+  // Bound in the worker's own global, as runWorker's prelude binds it, so the
+  // answer's console is the one the runner replaced.
+  runInNewContext(
+    jsWorkerSource(`function count(n) {
+      if (n === 1) console.log("n =", n, { n }, [n], undefined);
+      if (n === 2) { console.info("half"); console.error("err"); throw new Error("two"); }
+      if (n === 4) {
+        const head = { val: 1 };
+        head.next = { val: 2, prev: head };
+        console.log(head);
+        const twice = [1];
+        console.log({ a: twice, b: twice });
+        // Logging runs none of the answer's code: no getter, setter or toJSON.
+        console.log({ get x() { throw 1; }, toString: null });
+        console.log({ toJSON() { console.log("inner"); return "outer"; } });
+        let calls = 0;
+        console.log({ get a() { return ++calls; }, set b(v) { calls = v; }, get c() { return ++calls; }, set c(v) { calls = v; } }, [{ get d() { return ++calls; } }]);
+        console.log(Object.defineProperty([1], 0, { get: () => ++calls }));
+        const own = { [Symbol.iterator]() { calls++; return [][Symbol.iterator](); } };
+        console.log(new (class extends Map { *[Symbol.iterator]() { calls++; } })([[1, 2]]), Object.assign(new Set([3]), own), Object.assign(new Int8Array(1), own));
+        // What the built-in methods refuse is shown as a plain object, or as
+        // [object] for a Map, Set or RegExp.
+        console.log({ a: Object.create(Number.prototype), b: Object.create(Date.prototype), c: 1, d: Object.create(Int8Array.prototype) });
+        console.log(Object.create(Map.prototype), Object.create(Set.prototype), Object.create(RegExp.prototype));
+        // An Error, a RegExp and a function are shown without their own methods.
+        const counted = { toString() { calls++; return "own"; } };
+        const error = Object.assign(new RangeError("m"), counted);
+        Object.defineProperty(error, Symbol.toStringTag, { get() { calls++; } });
+        const named = Object.defineProperty(new Error("e"), "name", { get() { calls++; } });
+        console.log(error, named, [Object.assign(/r/y, counted)], Object.assign(function f() {}, counted));
+        if (calls) throw new Error("logging ran " + calls + " of the answer's methods");
+        // What still throws, a Proxy's trap, shows the value as [object].
+        console.log(new Proxy({}, { ownKeys() { throw 1; } }));
+      }
+      if (n === 3) {
+        console.debug(1n);
+        console.warn("w", NaN, [-Infinity], new Map([[1, 2]]), new Set([3]), new Error("bad"));
+        console.log({ a: undefined, b: 2n, c: new Error("in") });
+        console.log(/a+/, [/b/g, Symbol("wall")], new Int32Array(2), [new DataView(new ArrayBuffer(1))]);
+        console.log(Object.assign(new Error(), { toString() { throw 1; } }));
+        console.log(new Date(0), [new Date(NaN)], new Number(NaN), new Boolean(false));
+      }
+      return n;
+    }
+    self.__codetrialEntry = count;`),
+    { self, performance },
+  );
+  self.onmessage({
+    data: {
+      name: "count",
+      spec: {
+        kind: "function",
+        entry: "count",
+        cases: [1, 2, 3, 4, 5].map((n) => ({ input: [n] })),
+      },
+    },
+  });
+  assert.deepEqual(
+    [...response.results].map(({ actual, error, output }) => ({
+      actual,
+      error,
+      output,
+    })),
+    [
+      { actual: 1, error: undefined, output: 'n = 1 {"n":1} [1] undefined\n' },
+      { actual: undefined, error: "two", output: "half\nerr\n" },
+      {
+        actual: 3,
+        error: undefined,
+        output:
+          '1\nw NaN ["-Infinity"] [[1,2]] [3] Error: bad\n{"a":"undefined","b":"2","c":"Error: in"}\n/a+/ ["/b/g","Symbol(wall)"] [0,0] [{}]\nError\n"1970-01-01T00:00:00.000Z" [null] "NaN" false\n',
+      },
+      {
+        actual: 4,
+        error: undefined,
+        output:
+          '{"val":1,"next":{"val":2,"prev":"[Circular]"}}\n{"a":[1],"b":[1]}\n{"x":"[Getter]","toString":null}\n{}\n{"a":"[Getter]","b":"[Setter]","c":"[Getter/Setter]"} [{"d":"[Getter]"}]\n["[Getter]"]\n[[1,2]] [3] [0]\n{"a":{},"b":{},"c":1,"d":{}}\n[object] [object] [object]\nRangeError: m Error: e ["/r/y"] function f() {}\n[object]\n',
+      },
+      { actual: 5, error: undefined, output: undefined },
+    ],
+  );
+});
+
+test("JavaScript stops opening objects once the panel would cut the text", () => {
+  let response;
+  const self = { postMessage: (message) => (response = message) };
+  // Written out in full, 16 nodes that all link to each other have more paths
+  // than any run could follow.
+  runInNewContext(
+    jsWorkerSource(`function count(n) {
+      const nodes = Array.from({ length: 16 }, (_, val) => ({ val }));
+      for (const node of nodes) node.neighbors = nodes.filter((other) => other !== node);
+      let list = null;
+      for (let val = 20000; val > 0; val--) list = { val, next: list };
+      const seen = [];
+      seen[2 ** 31] = true;
+      const around = Array(600).fill(0);
+      around[0] = new Map([[1, around]]);
+      if (n === 6) {
+        const wide = { __proto__: null, ["__proto__"]: 0, boxed: new Number(7) };
+        for (let key = 0; key < 300000; key++) wide["k" + key] = key;
+        console.log(wide);
+      } else if (n === 10) {
+        // Counts how many of its keys are read.
+        const counted = {};
+        self.reads = 0;
+        for (let key = 0; key < 2000; key++)
+          Object.defineProperty(counted, key, { enumerable: true, get: () => ++self.reads });
+        console.log(counted);
+      } else if (n === 11) {
+        // Notes each key it is asked about: past 501 none should be.
+        self.asked = new Set();
+        const listed = new Proxy(Object.fromEntries(Array.from({ length: 2000 }, (_, key) => ["k" + key, 0])), {
+          getOwnPropertyDescriptor: (target, key) => (self.asked.add(key), Reflect.getOwnPropertyDescriptor(target, key)),
+        });
+        console.log(listed);
+      } else if (n === 12) {
+        // An inherited key counts too: past 501 keys none is asked about.
+        self.inherited = 0;
+        const shared = Object.fromEntries(Array.from({ length: 2000 }, (_, key) => ["k" + key, 0]));
+        console.log(new Proxy(Object.create(shared), {
+          getOwnPropertyDescriptor: (target, key) => (self.inherited++, Reflect.getOwnPropertyDescriptor(target, key)),
+        }));
+      } else if (n === 13) {
+        // The line is full before the second argument, which is not converted.
+        self.late = 0;
+        console.log("x".repeat(2000), new Proxy({}, { ownKeys: (target) => (self.late++, Reflect.ownKeys(target)) }));
+      } else if (n === 14) {
+        // Notes each element of a Set that is read: past 501 none should be.
+        self.touched = new Set();
+        const elements = Array.from({ length: 2000 }, () => {
+          const element = new Proxy({}, { getPrototypeOf: (target) => (self.touched.add(element), Reflect.getPrototypeOf(target)) });
+          return element;
+        });
+        console.log(new Set(elements));
+      } else if (n === 15) {
+        // Arrays alone, with no key or string to fill the text, so only the
+        // count of objects opened stops it.
+        const linked = Array.from({ length: 16 }, () => []);
+        for (const node of linked) node.push(...linked.filter((other) => other !== node));
+        console.log(linked[0]);
+      } else if (n === 9)
+        console.log(Object.assign(Object.create({ inherited: 1 }), { own: 2 }));
+      else if (n === 7) console.log("x".repeat(5e6));
+      else if (n === 8) console.log(...Array(100000).fill(""));
+      else console.log([nodes[0], list, Array(500).fill([]), seen, around][n - 1]);
+      return n;
+    }
+    self.__codetrialEntry = count;`),
+    { self, performance },
+  );
+  // The logging runs here, so this is what the time limit has to bound.
+  runInNewContext(
+    "self.onmessage(message)",
+    {
+      self,
+      message: {
+        data: {
+          name: "count",
+          spec: {
+            kind: "function",
+            entry: "count",
+            cases: Array.from({ length: 15 }, (_, n) => ({ input: [n + 1] })),
+          },
+        },
+      },
+    },
+    { timeout: 20000 },
+  );
+  assert.equal(response.results[14].actual, 15);
+  const [graph, list, flat, sparse, around, wide, long, many, inherited] =
+    response.results.map(({ output }) => output);
+  // Only the object's own keys are shown, and a getter is named, not called.
+  assert.equal(self.reads, 0);
+  assert.equal(self.asked.size, 501);
+  // for-in and the own-key check each ask once about every key reached, 4000
+  // if all 2000 were.
+  assert.equal(self.inherited, 2 * 501);
+  assert.equal(self.late, 0);
+  // A Set, Map or typed array is read one element past the limit, 2000 if all were.
+  assert.equal(self.touched.size, 501);
+  assert.equal(inherited, '{"own":2}\n');
+  assert.ok(
+    graph.startsWith(
+      '{"val":0,"neighbors":[{"val":1,"neighbors":["[Circular]",{"val":2,',
+    ),
+    graph.slice(0, 80),
+  );
+  assert.ok(graph.length > 1000 && graph.length < 100000, `${graph.length}`);
+  assert.ok(
+    list.startsWith('{"val":1,"next":{"val":2,"next":{"val":3,'),
+    list.slice(0, 80),
+  );
+  // What the panel keeps, its first 500 characters, is as it was printed.
+  assert.equal(flat.slice(0, 501), `[${"[],".repeat(167)}`.slice(0, 501));
+  assert.equal(
+    sparse.slice(0, 501),
+    `[${'"undefined",'.repeat(42)}`.slice(0, 501),
+  );
+  assert.ok(sparse.length < 10000, `${sparse.length}`);
+  assert.equal(
+    around.slice(0, 501),
+    `[[[1,"[Circular]"]],${"0,".repeat(300)}`.slice(0, 501),
+  );
+  // A key named __proto__ stays a key, and a boxed number is still a number.
+  assert.ok(
+    wide.startsWith('{"__proto__":0,"boxed":7,"k0":0,"k1":1,'),
+    wide.slice(0, 80),
+  );
+  // Past 1003 UTF-16 units the rest of the text is dropped as it is made, and
+  // the arguments after that are not converted.
+  for (const output of [graph, wide, long, many])
+    assert.equal(output.length, 1003);
+  assert.equal(many, " ".repeat(1003));
+});
+
+test("JavaScript leaves a console the answer changed as it is", () => {
+  const plain = "(n) => n";
+  for (const [setup, entry] of [
+    ["globalThis.console = null;", plain],
+    ["delete globalThis.console;", plain],
+    ["Object.freeze(console);", plain],
+    // These read back what they logged, so taking the method over would turn a
+    // right answer into a wrong one.
+    [
+      "const lines = []; const console = { log: (line) => lines.push(line) };",
+      "(n) => (console.log(n), lines.pop())",
+    ],
+    [
+      "const lines = []; console.log = function log(line) { lines.push(line); };",
+      "(n) => (console.log(n), lines.pop())",
+    ],
+    [
+      "const lines = []; console.log = lines.push.bind(lines);",
+      "(n) => (console.log(n), lines.pop())",
+    ],
+  ]) {
+    let response;
+    const self = { postMessage: (message) => (response = message) };
+    runInNewContext(
+      jsWorkerSource(`"use strict";
+      ${setup}
+      self.__codetrialEntry = ${entry};`),
+      { self, performance },
+    );
+    self.onmessage({
+      data: {
+        name: "count",
+        spec: { kind: "function", entry: "count", cases: [{ input: [1] }] },
+      },
+    });
+    assert.deepEqual(
+      [...response.results].map(({ actual, output }) => [actual, output]),
+      [[1, undefined]],
+      setup,
+    );
+  }
+});
+
+test("JavaScript writes no more of a log than the page can show", () => {
+  // Written out 300 times, 2 ** 21 characters pass the longest string the
+  // engine makes, so JSON would throw and the log would show no element; as
+  // 300 arguments, joining the line would throw and fail the case.
+  for (const [setup, logged, output] of [
+    [
+      'const s = "x".repeat(2 ** 21);',
+      "Array(300).fill(s)",
+      `["${"x".repeat(1001)}`,
+    ],
+    [
+      'const s = new String("x".repeat(2 ** 21));',
+      "Array(300).fill(s)",
+      `["${"x".repeat(1001)}`,
+    ],
+    [
+      'const s = "x".repeat(2 ** 21);',
+      "...Array(300).fill(s)",
+      "x".repeat(1003),
+    ],
+    // A key counts as a string does.
+    [
+      'const o = { ["x".repeat(2 ** 21)]: 1 };',
+      "Array(300).fill(o)",
+      `[{"${"x".repeat(1000)}`,
+    ],
+    // A key cut to one already kept does not replace it.
+    [
+      'const o = { ab: "x".repeat(999), abc: "y" };',
+      "o",
+      `{"ab":"${"x".repeat(996)}`,
+    ],
+    // 500 code points in 1000 units, a two-unit line break and what follows
+    // it are all kept, so the page sees the output goes on.
+    [
+      'const s = "\\u{1F600}".repeat(500) + "\\r\\nX";',
+      "s",
+      `${"\u{1F600}".repeat(500)}\r\nX`,
+    ],
+  ]) {
+    let response;
+    const self = { postMessage: (message) => (response = message) };
+    runInNewContext(
+      jsWorkerSource(
+        `${setup}\nself.__codetrialEntry = (n) => (console.log(${logged}), n);`,
+      ),
+      { self, performance },
+    );
+    self.onmessage({
+      data: {
+        name: "count",
+        spec: { kind: "function", entry: "count", cases: [{ input: [1] }] },
+      },
+    });
+    assert.deepEqual(
+      [response.results[0].actual, response.results[0].output],
+      [1, output],
+      logged,
+    );
+  }
+});
+
+test("JavaScript hands JSON no string longer than the page can show", () => {
+  // The answer wraps the JSON the capture uses and measures what it is given.
+  let response;
+  const self = { postMessage: (message) => (response = message) };
+  runInNewContext(
+    jsWorkerSource(`const stringify = JSON.stringify;
+    let longest = 0;
+    JSON.stringify = (value) => {
+      const text = stringify(value);
+      longest = Math.max(longest, text.length);
+      return text;
+    };
+    self.__codetrialEntry = (n) => {
+      longest = 0;
+      console.log([
+        ["x".repeat(1e6)],
+        { ["y".repeat(1e6)]: 1 },
+        Array(501).fill(Array(501).fill(1)),
+        new Set(Array.from({ length: 500 }, () => Array(500).fill(1))),
+      ][n - 1]);
+      return longest;
+    };`),
+    { self, performance },
+  );
+  self.onmessage({
+    data: {
+      name: "count",
+      spec: {
+        kind: "function",
+        entry: "count",
+        cases: [1, 2, 3, 4].map((n) => ({ input: [n] })),
+      },
+    },
+  });
+  // 1003 units of the string or the key, and the JSON around them; a number
+  // counts as one, so a table stops after 1003 of them.
+  assert.deepEqual(
+    [...response.results].map(({ actual }) => actual),
+    [1007, 1009, 2013, 2013],
+  );
+});
+
+test("JavaScript logs when the answer declares a built-in's name", () => {
+  // The capture runs ahead of these declarations, so a bare built-in name in
+  // it would still be uninitialized and stop the worker, or later be the
+  // answer's own. The entry reaches the real ones through the script's this.
+  const logged =
+    "{ n }, new this.Map([[n, /a/g]]), new this.Set([n]), new this.Number(n), new this.String('s'), new this.Boolean(true), new this.Date(0), new this.Int8Array([n]), new this.DataView(new this.ArrayBuffer(1))";
+  const all =
+    '{"n":1} [[1,"/a/g"]] [1] 1 "s" true "1970-01-01T00:00:00.000Z" [1] {}\n';
+  for (const [setup, output] of [
+    ["const Function = null;", all],
+    ["const Object = null;", all],
+    ["class Map {}", all],
+    ["class Set extends globalThis.Set {}", all],
+    ["class Number extends globalThis.Number {}", all],
+    [
+      "let RegExp, Error, Array, ArrayBuffer, Boolean, DataView, Date, Int8Array, String;",
+      all,
+    ],
+    ["const globalThis = {};", all],
+    // A function declaration replaces the built-in before the capture runs;
+    // the case still runs, with nothing shown.
+    ["function Object() {}", undefined],
+    ["function RegExp() {}", undefined],
+  ]) {
+    let response;
+    const self = { postMessage: (message) => (response = message) };
+    runInNewContext(
+      jsWorkerSource(
+        `${setup}\nself.__codetrialEntry = (n) => (console.log(${logged}), n);`,
+      ),
+      { self, performance },
+    );
+    self.onmessage({
+      data: {
+        name: "count",
+        spec: { kind: "function", entry: "count", cases: [{ input: [1] }] },
+      },
+    });
+    assert.deepEqual(
+      [response?.results[0].actual, response?.results[0].output],
+      [1, output],
+      setup,
+    );
+  }
+  // Logging converts each primitive and the copied value without calling the
+  // answer's own String or JSON.
+  let response;
+  const runner = { postMessage: (message) => (response = message) };
+  runInNewContext(
+    jsWorkerSource(`let calls = 0;
+    function String() { calls++; return 7; }
+    const JSON = { parse: globalThis.JSON.parse, stringify: (...args) => (calls++, globalThis.JSON.stringify(...args)) };
+    self.__codetrialEntry = (n) => { const before = calls; console.log(n, "x", { n }); return n + calls - before; };`),
+    { self: runner, performance },
+  );
+  runner.onmessage({
+    data: {
+      name: "count",
+      spec: { kind: "function", entry: "count", cases: [{ input: [1] }] },
+    },
+  });
+  assert.deepEqual(
+    [response.results[0].actual, response.results[0].output],
+    [1, '1 x {"n":1}\n'],
+  );
+  // An answer's own self would leave the runner nothing to answer on, but the
+  // capture still does not stop the script before it.
+  const self = {};
+  runInNewContext(withOutputCapture("let self = 1;").code, { self });
+  assert.equal(typeof self.__codetrialPrinted, "function");
+});
+
+test("JavaScript keeps what a console reference taken at the top level logs", () => {
+  for (const setup of [
+    "const log = console.log;",
+    "const { log } = console;",
+    "const log = console.log.bind(console);",
+    // The capture reads console from the script's this, so the answer's own
+    // console, not yet initialized when it runs, does not stop it.
+    "const log = globalThis.console.log; const console = null;",
+  ]) {
+    let response;
+    const self = { postMessage: (message) => (response = message) };
+    // What the top level logs belongs to no case.
+    runInNewContext(
+      jsWorkerSource(
+        `globalThis.console.log("top");\n${setup}\nself.__codetrialEntry = (n) => (log(n), n);`,
+      ),
+      { self, performance },
+    );
+    self.onmessage({
+      data: {
+        name: "count",
+        spec: {
+          kind: "function",
+          entry: "count",
+          cases: [{ input: [1] }, { input: [2] }],
+        },
+      },
+    });
+    assert.deepEqual(
+      [...response.results].map(({ actual, output }) => [actual, output]),
+      [
+        [1, "1\n"],
+        [2, "2\n"],
+      ],
+      setup,
+    );
+  }
+});
+
+test("the console capture keeps the answer's directives and lines", () => {
+  const body =
+    "\nself.strict = (function () { return this; })() === undefined;";
+  const lines = /\r\n|[\n\r\u2028\u2029]/;
+  for (const [code, strict] of [
+    ['"use strict";', true],
+    ["'use strict'\n", true],
+    ['// note\n/* more\n */ "other"; "use strict"\n', true],
+    ['"use strict" // on\n', true],
+    ['"use strict" /* on */;', true],
+    ['"use strict"\n++x;', true],
+    ['"use strict"\n<!-- note\n', true],
+    ['"use strict";\n--> note\n', true],
+    ['#!/usr/bin/env node\n"use strict";', true],
+    // A string continued over a CRLF line break.
+    ['"a\\\r\nb"; "use strict";', true],
+    ['"use strict" + 1;', false],
+    ['"use strict"\n+ 1;', false],
+    ['"use strict"\n.length;', false],
+    ['x = "use strict";', false],
+    ['// "use strict"\n', false],
+    ["#!/usr/bin/env node\n", false],
+    ["#!/usr/bin/env node\r\n", false],
+  ]) {
+    const { code: source, capture } = withOutputCapture(code + body);
+    const self = {};
+    runInNewContext(source, { self, x: 0 });
+    assert.equal(self.strict, strict, code);
+    assert.equal(typeof self.__codetrialPrinted, "function", code);
+    assert.equal(
+      source.split(lines).length,
+      (code + body).split(lines).length,
+      code,
+    );
+    // The columns it reports hold the capture and nothing else.
+    const [line, from, to] = capture;
+    const held = source.split(lines)[line - 1].slice(from - 1, to);
+    assert.ok(held.startsWith(";{") && held.endsWith("}"), code);
+    assert.equal(
+      source.replace(held, ""),
+      code + body,
+      `${code}: only the capture is added`,
+    );
+  }
+  // A string that runs into another token on its line is no directive, and the
+  // code stays the syntax error it was.
+  assert.throws(
+    () => runInNewContext(withOutputCapture('"use strict" x = 1;').code, {}),
+    // Thrown from the context, so it is not this realm's SyntaxError.
+    (error) => error.name === "SyntaxError",
+  );
+  // Neither a comment the code ends on nor a hashbang it is made of takes the
+  // capture with it.
+  for (const code of ["// note", "#!/usr/bin/env node"]) {
+    const self = {};
+    runInNewContext(withOutputCapture(code).code, { self });
+    assert.equal(typeof self.__codetrialPrinted, "function", code);
+  }
+});
+
+test("a frame inside the console capture names no line of the answer", () => {
+  // The log that runs out of stack is the capture's, on the answer's first line.
+  // An answer that sets its own prepareStackTrace gives call sites, not text.
+  const body = `function count(n) {
+  console.log(n);
+  return count(n + 1);
+}
+self.__codetrialEntry = count;`;
+  for (const [code, lines] of [
+    [body, /[23]/],
+    [`Error.prepareStackTrace = (_, frames) => frames;\n${body}`, /[34]/],
+  ]) {
+    let response;
+    const self = {
+      location: { href: "blob:worker" },
+      postMessage: (message) => (response = message),
+    };
+    runInNewContext(
+      jsWorkerSource(code),
+      { self, performance },
+      {
+        filename: "blob:worker",
+      },
+    );
+    self.onmessage({
+      data: {
+        name: "count",
+        spec: { kind: "function", entry: "count", cases: [{ input: [1] }] },
+        lines: code.split("\n").length,
+        showLine: true,
+        capture: withOutputCapture(code).capture,
+      },
+    });
+    assert.match(
+      response.results[0].error,
+      new RegExp(`^RangeError: .* \\(line ${lines.source}\\)$`),
+      code,
+    );
+  }
+});
+
+test("JavaScript stops converting what a case logs past the cut", () => {
+  let response;
+  let conversions = 0;
+  const self = { postMessage: (message) => (response = message) };
+  // Listing its keys is the start of converting it.
+  const value = new Proxy(
+    {},
+    {
+      ownKeys: () => (conversions++, ["x"]),
+      getOwnPropertyDescriptor: () => ({
+        value: "x".repeat(93),
+        enumerable: true,
+        configurable: true,
+      }),
+    },
+  );
+  const console = {};
+  self.__codetrialEntry = (n) => {
+    for (let i = 0; i < 1000; i++) console.log(value);
+    return n;
+  };
+  runInNewContext(jsWorkerSource(), { self, performance, console });
+  self.onmessage({
+    data: {
+      name: "count",
+      spec: {
+        kind: "function",
+        entry: "count",
+        cases: [{ input: [1] }, { input: [2] }],
+      },
+    },
+  });
+  // 102 characters a line, the object with its newline: the tenth passes the
+  // 1003 UTF-16 units where the capture stops, so the page still sees that the
+  // output was cut.
+  assert.deepEqual(
+    [...response.results].map(({ actual, output }) => [actual, output.length]),
+    [
+      [1, 1003],
+      [2, 1003],
+    ],
+  );
+  assert.equal(conversions, 20);
+});
+
+test("JavaScript builds no line once the output is full", () => {
+  // The answer's own slice counts the strings logging cuts; once the page has
+  // all it shows, a log costs no copy of what was kept.
+  let response;
+  const self = { postMessage: (message) => (response = message) };
+  runInNewContext(
+    jsWorkerSource(`const slice = String.prototype.slice;
+    let slices = 0;
+    String.prototype.slice = function (...args) { slices++; return slice.apply(this, args); };
+    self.__codetrialEntry = (n) => {
+      console.log("x".repeat(2000));
+      const before = slices;
+      for (let i = 0; i < 1000; i++) console.log(i);
+      return slices - before;
+    };`),
+    { self, performance },
+  );
+  self.onmessage({
+    data: {
+      name: "count",
+      spec: { kind: "function", entry: "count", cases: [{ input: [1] }] },
+    },
+  });
+  assert.equal(response.results[0].actual, 0);
 });
 
 test("direct runner hosts share the browser's runnable spec builder", async () => {

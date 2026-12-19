@@ -666,6 +666,8 @@ test("testPayload keeps the agent wire contract and caps failures at four", () =
         pass: null,
         input: "[10]",
         got: "[20]",
+        // What a case printed is the candidate's alone.
+        output: "debug",
       },
       {
         label: "mine-1",
@@ -709,6 +711,7 @@ test("testPayload keeps the agent wire contract and caps failures at four", () =
         expected: "1",
         got: "2",
         error: "",
+        output: "debug",
       },
       {
         label: "bad-1",

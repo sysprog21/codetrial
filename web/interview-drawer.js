@@ -7,10 +7,11 @@ export function mountInterviewDrawer(panel) {
   let height = null;
   let drag = null;
 
+  // The drawer's own sections only: a result's toggle stays open inside
+  // collapsed results.
   function expanded() {
     return (
-      [...drawer.querySelectorAll("details")].some((node) => node.open) ||
-      !results.hidden
+      drawer.querySelector(":scope > details[open]") !== null || !results.hidden
     );
   }
 
