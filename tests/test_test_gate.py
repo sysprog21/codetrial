@@ -6,9 +6,11 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from collections import Counter
 from pathlib import Path
@@ -794,6 +796,253 @@ printf 'python:%s\\n' "$*" >> "$CALLS"
                     self.assertEqual(
                         "browser-timing-reporter.mjs" in result.stderr, expected
                     )
+
+    def test_a_sharded_run_can_copy_suite_times_to_a_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            support.write_executable(
+                Path(directory) / "node",
+                '#!/bin/sh\nprintf "%s\\n" "$@" >&2\n',
+            )
+            times = Path(directory) / "browser-times.log"
+            for given, expected in ((str(times), True), ("", False)):
+                with self.subTest(given=given):
+                    result = self.run_browser_tests(
+                        ROOT,
+                        "static",
+                        path=directory,
+                        env={"BROWSER_SHARD": "1/3", "BROWSER_TIMES": given},
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(
+                        f"--test-reporter-destination={times}" in result.stderr,
+                        expected,
+                    )
+                    # The log keeps its lines either way.
+                    self.assertIn("--test-reporter-destination=stdout", result.stderr)
+
+    def check_durations(self, log, suites, record=None):
+        """Run --check on this log in a tree holding only these suites."""
+        with tempfile.TemporaryDirectory() as directory:
+            tree = Path(directory)
+            (tree / "scripts").mkdir()
+            (tree / "tests/browser").mkdir(parents=True)
+            script = tree / "scripts/browser-durations.py"
+            shutil.copy(ROOT / "scripts/browser-durations.py", script)
+            for name in suites:
+                (tree / "tests/browser" / name).touch()
+            if record is not None:
+                (tree / "tests/browser/durations.json").write_text(json.dumps(record))
+            (tree / "times.log").write_text(log)
+            return subprocess.run(
+                [sys.executable, str(script), "--check", str(tree / "times.log")],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+    def test_browser_durations_warn_about_a_stale_record(self):
+        result = self.check_durations(
+            "browser-time 12.50 new.test.js\n"
+            "browser-time 10.00 borderline.test.js\n"
+            "browser-time 4.99 quick.test.js\n"
+            "browser-time 10.01 slower.test.js\n"
+            "browser-time 10.00 steady.test.js\n"
+            "browser-time 1.00 faster.test.js\n"
+            "browser-time 30.00 removed.test.js\n",
+            suites=(
+                "new.test.js",
+                "borderline.test.js",
+                "quick.test.js",
+                "slower.test.js",
+                "steady.test.js",
+                "faster.test.js",
+            ),
+            record={
+                "slower.test.js": 5.0,
+                "steady.test.js": 5.0,
+                "faster.test.js": 9.0,
+            },
+        )
+        # A warning is a report: the job it runs in stays green.
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            result.stdout.splitlines(),
+            [
+                "::warning::new.test.js took 12.5s but "
+                "tests/browser/durations.json does not name it",
+                "::warning::slower.test.js took 10.0s but "
+                "tests/browser/durations.json records 5.0s",
+            ],
+        )
+
+    def test_browser_durations_check_the_median_of_a_log(self):
+        result = self.check_durations(
+            "browser-time 6.0 lobby.test.js\n"
+            "browser-time 7.0 lobby.test.js\n"
+            "browser-time 90.0 lobby.test.js\n",
+            suites=("lobby.test.js",),
+            record={"lobby.test.js": 5.0},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "")
+
+    def test_browser_durations_check_names_a_log_that_is_missing(self):
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / "scripts/browser-durations.py"),
+                "--check",
+                "gone.log",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr, "gone.log does not exist; the gates write it\n")
+
+    def test_browser_durations_check_refuses_a_log_without_timings(self):
+        result = self.check_durations(
+            "nothing to see\n", suites=("lobby.test.js",), record={}
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "")
+
+    def refresh_durations(self, *, failing=None, line=None):
+        """Run the refresh script against a stand-in `gh`; return what it left."""
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            tree, scratch, bin_dir = base / "tree", base / "tmp", base / "bin"
+            for folder in (tree / "scripts", tree / "tests/browser", scratch, bin_dir):
+                folder.mkdir(parents=True)
+            for name in ("browser-durations.py", "refresh-browser-durations.sh"):
+                shutil.copy(ROOT / "scripts" / name, tree / "scripts" / name)
+            (tree / "tests/browser/lobby.test.js").touch()
+            record = tree / "tests/browser/durations.json"
+            record.write_text('{"old": 1.0}')
+            support.write_executable(
+                bin_dir / "gh",
+                "#!/bin/sh\n"
+                'case $2 in list) printf "%s\\n" 101 102 ;; '
+                'view) [ "$3" = "$FAILING" ] && exit 1; '
+                'echo "$LOGLINE" ;; esac\n',
+            )
+            result = subprocess.run(
+                ["sh", str(tree / "scripts/refresh-browser-durations.sh")],
+                cwd=tree,
+                env={
+                    **os.environ,
+                    "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+                    "TMPDIR": str(scratch),
+                    "FAILING": failing or "",
+                    "LOGLINE": line
+                    or "job step stamp browser-time 20.00 lobby.test.js",
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            return (
+                result,
+                record.read_text(),
+                sorted(path.name for path in scratch.iterdir()),
+                sorted(path.name for path in tree.iterdir()),
+                sorted(path.name for path in (tree / "tests/browser").iterdir()),
+            )
+
+    def refresh_durations_interrupted(self, hold, sig):
+        """Stop the refresh script with a signal while it holds at `hold`."""
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            tree, scratch, bin_dir = base / "tree", base / "tmp", base / "bin"
+            for folder in (tree / "scripts", tree / "tests/browser", scratch, bin_dir):
+                folder.mkdir(parents=True)
+            shutil.copy(
+                ROOT / "scripts/refresh-browser-durations.sh",
+                tree / "scripts/refresh-browser-durations.sh",
+            )
+            (tree / "tests/browser/lobby.test.js").touch()
+            record = tree / "tests/browser/durations.json"
+            record.write_text('{"old": 1.0}')
+            reached = base / "reached"
+            hang = f"touch {shlex.quote(str(reached))}; sleep 30"
+            line = "job step stamp browser-time 20.00 lobby.test.js"
+            support.write_executable(
+                bin_dir / "gh",
+                "#!/bin/sh\n"
+                'case $2 in list) printf "%s\\n" 101 ;; '
+                f'view) {hang if hold == "fetch" else ":"}; echo "{line}" ;; esac\n',
+            )
+            # The rebuild step: stands in for scripts/browser-durations.py.
+            (tree / "scripts/browser-durations.py").write_text(
+                "import pathlib, time\n"
+                f"pathlib.Path({str(reached)!r}).touch()\n"
+                "time.sleep(30)\n"
+            )
+            process = subprocess.Popen(
+                ["sh", str(tree / "scripts/refresh-browser-durations.sh")],
+                cwd=tree,
+                env={
+                    **os.environ,
+                    "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+                    "TMPDIR": str(scratch),
+                },
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            deadline = time.monotonic() + 20
+            while not reached.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertTrue(reached.exists(), "the script never reached " + hold)
+            os.killpg(process.pid, sig)
+            process.wait(timeout=20)
+            return (
+                process.returncode,
+                json.loads(record.read_text()),
+                sorted(path.name for path in scratch.iterdir()),
+                sorted(path.name for path in (tree / "tests/browser").iterdir()),
+            )
+
+    def test_refresh_browser_durations_cleans_up_when_interrupted(self):
+        # dash, which is /bin/sh on Debian and Ubuntu, runs no EXIT trap for a
+        # signal, so each signal has to be named.
+        for hold in ("fetch", "rebuild"):
+            for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+                with self.subTest(hold=hold, sig=sig.name):
+                    status, record, scratch, browser = (
+                        self.refresh_durations_interrupted(hold, sig)
+                    )
+                    self.assertNotEqual(status, 0)
+                    self.assertEqual(record, {"old": 1.0})
+                    self.assertEqual(scratch, [])
+                    self.assertEqual(browser, ["durations.json", "lobby.test.js"])
+
+    def test_refresh_browser_durations_replaces_the_record(self):
+        result, record, scratch, tree, browser = self.refresh_durations()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(record), {"lobby.test.js": 20.0})
+        self.assertEqual((scratch, tree), ([], ["scripts", "tests"]))
+        # No staged copy of the record is left beside it either.
+        self.assertEqual(browser, ["durations.json", "lobby.test.js"])
+
+    def test_refresh_browser_durations_cleans_up_a_rebuild_that_fails(self):
+        # The logs are fetched, so the new record has been started when it fails.
+        result, record, scratch, tree, browser = self.refresh_durations(
+            line="nothing to see"
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(json.loads(record), {"old": 1.0})
+        self.assertEqual((scratch, tree), ([], ["scripts", "tests"]))
+        self.assertEqual(browser, ["durations.json", "lobby.test.js"])
+
+    def test_refresh_browser_durations_leaves_nothing_after_a_failure(self):
+        result, record, scratch, tree, browser = self.refresh_durations(failing="102")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(json.loads(record), {"old": 1.0})
+        self.assertEqual((scratch, tree), ([], ["scripts", "tests"]))
+        # No staged copy of the record is left beside it either.
+        self.assertEqual(browser, ["durations.json", "lobby.test.js"])
 
     def test_browser_shards_assume_the_concurrency_node_is_given(self):
         script = (ROOT / "scripts/browser-shards.py").read_text()
