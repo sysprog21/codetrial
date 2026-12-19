@@ -15,6 +15,7 @@ import {
   closeSetupCheck,
   DEFAULT_RUNTIME_CONFIG,
   launchChromium,
+  pauseClock,
   read,
   startStaticServer,
 } from "./source.js";
@@ -80,12 +81,11 @@ const interviewReady = (page) =>
 
 // Two frames: the drawer repaints from observers a frame or two after a
 // change, and a wheel scrolls on a later frame.
-const settled = (page) =>
+const settled = (page, frame) =>
   page.evaluate(
-    () =>
-      new Promise((done) =>
-        requestAnimationFrame(() => requestAnimationFrame(done)),
-      ),
+    (next = requestAnimationFrame) =>
+      new Promise((done) => next(() => next(done))),
+    frame,
   );
 
 /// What holdWorkspaceBehindDialogs in web/interview.js makes inert.
@@ -504,10 +504,11 @@ test("an expanded Example drawing stays under the setup check, the ending wait a
 });
 
 // On the real page, wide and narrow: expanding makes Jim's stage the compact
-// card a narrow window already has, so the captions stay on top of the board
-// while the avatar and Hide avatar go; shrinking gives the wide window its full
-// stage back.
-test("an expanded Example drawing turns Jim's stage into the compact card over the board", async (t) => {
+// card a narrow window already has, so the captions stay reachable while the
+// avatar and Hide avatar go, docked under the drawing in the narrow window and
+// floating above the ending wait but behind the report. Shrinking gives the
+// wide window its full stage back.
+test("an expanded Example drawing turns Jim's stage into the compact card", async (t) => {
   if (!browser) return t.skip("playwright chromium unavailable");
   for (const [width, height, docked] of [
     [1440, 900, false],
@@ -524,10 +525,12 @@ test("an expanded Example drawing turns Jim's stage into the compact card over t
         page
           .locator("#jim-stage")
           .evaluate((node) => node.classList.contains("compact"));
-      // Whether the element at the centre of `selector` is inside it.
+      // Whether the element at the centre of `selector` is inside it, once
+      // the docked card has been scrolled to.
       const onTop = (selector) =>
         page.evaluate((selector) => {
           const node = document.querySelector(selector);
+          node.scrollIntoView({ block: "nearest" });
           const box = node.getBoundingClientRect();
           return node.contains(
             document.elementFromPoint(
@@ -586,6 +589,34 @@ test("an expanded Example drawing turns Jim's stage into the compact card over t
       await page.evaluate(
         () => (document.querySelector("#audio-playback-notice").hidden = true),
       );
+      const placement = () =>
+        page
+          .locator("#jim-stage")
+          .evaluate((node) => [
+            getComputedStyle(node).position,
+            node.inert,
+            node.parentElement.classList.contains("drawing-captions-below"),
+          ]);
+      // The card floats over the ending wait and stays out of the report's
+      // way, which makes it inert; either one gone, it docks again.
+      for (const [overlay, inert] of [
+        ["#ending-overlay", false],
+        ["#report-modal", true],
+      ]) {
+        for (const hidden of [false, true]) {
+          await page
+            .locator(overlay)
+            .evaluate((node, hidden) => (node.hidden = hidden), hidden);
+          await settled(page);
+          assert.deepEqual(
+            await placement(),
+            hidden
+              ? [docked ? "static" : "fixed", false, docked]
+              : ["fixed", inert, false],
+            `${size} ${overlay}`,
+          );
+        }
+      }
       assert.equal(
         await page
           .getByRole("button", { name: "Shrink drawing" })
@@ -607,6 +638,142 @@ test("an expanded Example drawing turns Jim's stage into the compact card over t
 // Safari and Firefox on macOS leave focus where it was on a click, so it can
 // still be on Hide avatar when the card hides that button; it moves to the
 // stage, as when an automatic turn-off hides it.
+// Docking moves the captions to the top of the card and floating moves them
+// back; either move takes them out of the page for a moment, which would drop
+// the focus on Unclear and the place the captions were scrolled to.
+test("resizing across the dock keeps focus on Unclear and the captions' scroll", async (t) => {
+  if (!browser) return t.skip("playwright chromium unavailable");
+  const page = await openInterview(1440, 800, "&exampleDrawing=1");
+  try {
+    await closeSetupCheck(page);
+    await page.evaluate(() => {
+      document.querySelector("#captions-bar").hidden = false;
+      document.querySelector("#caption-unclear").hidden = false;
+      document.querySelector("#captions-text").textContent = "Jim: ".repeat(
+        400,
+      );
+      document.querySelector("#example-board").open = true;
+    });
+    await page.getByRole("button", { name: "Expand drawing" }).click();
+    await settled(page);
+    await page.locator("#caption-unclear").focus();
+    const scrollTop = await page
+      .locator("#captions-bar")
+      .evaluate((node) => (node.scrollTop = 24));
+    for (const [width, docked] of [
+      [900, true],
+      [1440, false],
+      [900, true],
+    ]) {
+      await page.setViewportSize({ width, height: 800 });
+      await settled(page);
+      assert.deepEqual(
+        await page.evaluate(() => [
+          document
+            .querySelector(".interview-shell")
+            .classList.contains("drawing-captions-below"),
+          document.activeElement?.id,
+          document.querySelector("#captions-bar").scrollTop,
+        ]),
+        [docked, "caption-unclear", scrollTop],
+        `${width}px`,
+      );
+    }
+  } finally {
+    await page.close();
+  }
+});
+
+async function longCaption(t, height, final) {
+  const page = await openInterview(900, height, "&exampleDrawing=1");
+  t.after(() => page.close());
+  await closeSetupCheck(page);
+  // Let the browser paint while the caption's idle timer stands still.
+  const frame = await page.evaluateHandle(() =>
+    requestAnimationFrame.bind(window),
+  );
+  await page.clock.install();
+  await pauseClock(page);
+  let shown = 0;
+  const reveal = async (words, done) => {
+    await page.evaluate(
+      async ({ words, done }) => {
+        const { updateCaptions } = await import("./captions.js");
+        updateCaptions("interviewer", "Jim: ".repeat(words), "turn", {
+          final: done,
+        });
+      },
+      { words, done },
+    );
+    // Eight characters per 300ms tick. Stop before the interim idle timeout.
+    await page.clock.runFor(Math.ceil(((words - shown) * 5) / 8) * 300);
+    shown = words;
+  };
+  await page.evaluate(() => {
+    document.querySelector("#example-board").open = true;
+    document.querySelector("#self-view").hidden = false;
+  });
+  await reveal(400, final);
+  const bar = page.locator("#captions-bar");
+  const measure = async () => {
+    await settled(page, frame);
+    return bar.evaluate((node) => ({
+      height: node.clientHeight,
+      top: node.scrollTop,
+      end: node.scrollHeight - node.clientHeight,
+    }));
+  };
+  return { page, bar, measure, reveal };
+}
+
+test("a finished caption stays at its end when the drawing docks it", async (t) => {
+  if (!browser) return t.skip("playwright chromium unavailable");
+  const { page, measure } = await longCaption(t, 1100, true);
+  const atEnd = async () => {
+    const { height, top, end } = await measure();
+    assert.ok(
+      top > 0 && Math.abs(top - end) <= 2,
+      `caption at ${top} of ${end}`,
+    );
+    return height;
+  };
+  const before = await atEnd();
+  await page.getByRole("button", { name: "Expand drawing" }).click();
+  const docked = await atEnd();
+  assert.ok(docked < before);
+  await page.setViewportSize({ width: 900, height: 800 });
+  assert.ok((await atEnd()) < docked);
+  for (const width of [1440, 900]) {
+    await page.setViewportSize({ width, height: 800 });
+    await atEnd();
+  }
+  await page.getByRole("button", { name: "Shrink drawing" }).click();
+  await atEnd();
+});
+
+test("docking again keeps a paused caption paused after a clamp", async (t) => {
+  if (!browser) return t.skip("playwright chromium unavailable");
+  const { page, bar, measure, reveal } = await longCaption(t, 800, false);
+  const expand = page.getByRole("button", { name: "Expand drawing" });
+  await expand.click();
+  const docked = await measure();
+  assert.ok(docked.top > 100);
+  await bar.evaluate((node) => (node.scrollTop -= 100));
+  const paused = await measure();
+  assert.ok(paused.top < paused.end);
+  await page.getByRole("button", { name: "Shrink drawing" }).click();
+  const clamped = await measure();
+  assert.ok(clamped.top < paused.top);
+  assert.equal(clamped.top, clamped.end);
+  await expand.click();
+  const again = await measure();
+  assert.equal(again.top, clamped.top);
+  await reveal(448, true);
+  const final = await measure();
+  assert.ok(final.end > again.end);
+  assert.equal(final.top, clamped.top);
+});
+
 test("expanding with focus on Hide avatar moves it to Jim's stage", async (t) => {
   if (!browser) return t.skip("playwright chromium unavailable");
   const page = await openInterview(1440, 900, "&exampleDrawing=1");
@@ -1152,22 +1319,214 @@ test("local recording controls preserve the original problem reading space", asy
   }
 });
 
+function actionCenter(page, action) {
+  return page
+    .getByRole("button", { name: action, exact: true })
+    .evaluate((button) => {
+      const box = button.getBoundingClientRect();
+      const x = box.x + box.width / 2;
+      const y = box.y + box.height / 2;
+      return button.contains(document.elementFromPoint(x, y)) ? { x, y } : null;
+    });
+}
+
+test("a wide label in a short drawing loses as little text as possible to the controls", async (t) => {
+  if (!browser) return t.skip("playwright chromium unavailable");
+  const page = await openInterview(900, 500, "&exampleDrawing=1", true);
+  t.after(() => page.close());
+  await closeSetupCheck(page);
+  await page.locator("#example-board").evaluate((node) => (node.open = true));
+  await page.getByRole("button", { name: "Expand drawing" }).click();
+  await settled(page);
+  await page.getByRole("button", { name: "Text", exact: true }).click();
+  const canvas = page.locator("#example-board canvas");
+  await canvas.evaluate((node) => node.scrollIntoView({ block: "center" }));
+  const box = await canvas.boundingBox();
+  const surface = await page.locator(".example-surface").boundingBox();
+  const input = page.getByRole("textbox", { name: "Label text" });
+  // Leave room for the controls but not the usual gap, then too little
+  // even without the gap. Neither side has room for the card.
+  for (const [above, below] of [
+    [59, 58],
+    [40, 56],
+    [36, 24],
+    [25, 38],
+    // The top or bottom drag edge crosses the buttons.
+    [24, 20],
+    [10, 27],
+  ]) {
+    await page.mouse.move(box.x + 12, surface.y + above);
+    await page.mouse.down();
+    await page.mouse.move(
+      box.x + box.width - 12,
+      surface.y + surface.height - below,
+    );
+    await page.mouse.up();
+    const label = await input.boundingBox();
+    const card = await page
+      .locator(".example-surface .board-text-controls")
+      .boundingBox();
+    const bottom = surface.y + surface.height;
+    const space = Math.max(
+      label.y - surface.y,
+      bottom - label.y - label.height,
+    );
+    const overlap =
+      Math.min(card.y + card.height, label.y + label.height) -
+      Math.max(card.y, label.y);
+    assert.ok(card.y >= surface.y - 1 && card.y + card.height <= bottom + 1);
+    assert.ok(
+      overlap <= Math.max(0, card.height - space) + 1,
+      `with ${above}px above and ${below}px below, controls cover ${overlap}px`,
+    );
+    for (const action of ["Confirm", "Cancel"])
+      assert.ok(
+        await actionCenter(page, action),
+        `${action} with ${above}px above and ${below}px below`,
+      );
+    await input.press("Escape");
+  }
+});
+
+test("shrinking a drawing restores the drawer height chosen before captions docked", async (t) => {
+  if (!browser) return t.skip("playwright chromium unavailable");
+  const page = await openInterview(900, 800, "&exampleDrawing=1");
+  t.after(() => page.close());
+  await closeSetupCheck(page);
+  await page.locator("#example-board").evaluate((node) => (node.open = true));
+  const handle = page.locator(".drawer-resizer");
+  await handle.press("End");
+  await settled(page);
+  const height = () =>
+    page.locator(".test-drawer").evaluate((node) => node.offsetHeight);
+  const before = await height();
+  await page.getByRole("button", { name: "Expand drawing" }).click();
+  await settled(page);
+  assert.ok((await height()) < before);
+  await page.getByRole("button", { name: "Shrink drawing" }).click();
+  await settled(page);
+  assert.equal(await height(), before);
+  assert.equal(await handle.getAttribute("aria-valuenow"), String(before));
+});
+
+test("the drawer tracks the panel until the divider is moved", async (t) => {
+  if (!browser) return t.skip("playwright chromium unavailable");
+  const page = await openInterview(900, 800, "&exampleDrawing=1");
+  t.after(() => page.close());
+  await closeSetupCheck(page);
+  await page.locator("#example-board").evaluate((node) => (node.open = true));
+  const handle = page.locator(".drawer-resizer");
+  const drawer = page.locator(".test-drawer");
+  const height = () => drawer.evaluate((node) => node.offsetHeight);
+  const auto = () =>
+    page
+      .locator(".editor-panel")
+      .evaluate((node) => Math.round(node.clientHeight * 0.45));
+  await settled(page);
+  assert.equal(await height(), await auto());
+  await page.setViewportSize({ width: 900, height: 1000 });
+  await settled(page);
+  assert.equal(await height(), await auto());
+  // A click without movement is not a choice of height.
+  await handle.click();
+  await page.setViewportSize({ width: 900, height: 800 });
+  await settled(page);
+  assert.equal(await height(), await auto());
+  await handle.press("ArrowDown");
+  const chosen = await height();
+  assert.equal(chosen, (await auto()) - 24);
+  await page.setViewportSize({ width: 900, height: 1000 });
+  await settled(page);
+  assert.equal(await height(), chosen);
+});
+
+test("expanding by keyboard ends a divider drag before the drawer is hidden", async (t) => {
+  if (!browser) return t.skip("playwright chromium unavailable");
+  const page = await openInterview(900, 800, "&exampleDrawing=1");
+  t.after(() => page.close());
+  await closeSetupCheck(page);
+  await page.locator("#example-board").evaluate((node) => (node.open = true));
+  const handle = page.locator(".drawer-resizer");
+  const height = () =>
+    page.locator(".test-drawer").evaluate((node) => node.offsetHeight);
+  await handle.press("End");
+  await settled(page);
+  const before = await height();
+  await page.getByRole("button", { name: "Expand drawing" }).focus();
+  const box = await handle.boundingBox();
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.keyboard.press("Enter");
+  await settled(page);
+  assert.equal(await handle.isVisible(), false);
+  assert.ok((await height()) < before);
+  await page.mouse.move(x, y + 20);
+  await page.mouse.up();
+  await page.getByRole("button", { name: "Shrink drawing" }).click();
+  await settled(page);
+  assert.equal(await height(), before);
+  assert.equal(await handle.getAttribute("aria-valuenow"), String(before));
+});
+
+test("a phone's docked card fills its row on either stage side", async (t) => {
+  if (!browser) return t.skip("playwright chromium unavailable");
+  for (const left of [false, true]) {
+    const page = await openInterview(900, 844, "&exampleDrawing=1");
+    t.after(() => page.close());
+    await closeSetupCheck(page);
+    const move = page.getByRole("button", { name: "Move stage" });
+    if (left) await move.click();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await settled(page);
+    await page.locator("#example-board").evaluate((node) => (node.open = true));
+    await page.getByRole("button", { name: "Expand drawing" }).click();
+    await settled(page);
+    const stage = page.locator(".drawing-captions-below #jim-stage");
+    assert.equal(
+      await stage.evaluate((node) => node.classList.contains("on-left")),
+      left,
+    );
+    const card = await stage.boundingBox();
+    const panel = await page.locator(".editor-panel").boundingBox();
+    assert.equal(await move.isVisible(), false);
+    assert.equal(card.width, panel.width);
+    assert.equal(card.x, panel.x);
+  }
+});
+
 // Room admission is outside this layout check; the real page and drawing
 // handlers run with an editable board, without joining a provider.
 test("expanded drawing text controls stay reachable beside long captions and self-view", async (t) => {
   if (!browser) return t.skip("playwright chromium unavailable");
-  for (const [width, height, wideSidebar] of [
+  for (const [width, height, wideSidebar, fontSize = 16] of [
     [1280, 800],
     [1440, 900],
     [1920, 1080],
     [1250, 630],
+    // Short and wide: the canvas fills the surface's height.
+    [1920, 630],
     [1024, 768],
     [1024, 768, true],
     [1280, 800, true],
+    // No strip beside the drawing: the card docks under it.
+    [481, 800],
+    [900, 800],
+    [900, 500],
+    [1023, 800],
+    [1024, 800, false, 32],
+    [1640, 800, false, 32],
+    [900, 320, false, 32],
   ]) {
+    const docked = width < 1024 || fontSize === 32;
     const page = await openInterview(width, height, "&exampleDrawing=1", true);
     try {
       await closeSetupCheck(page);
+      await page.evaluate((size) => {
+        document.documentElement.style.fontSize = `${size}px`;
+      }, fontSize);
+      await settled(page);
       if (wideSidebar) {
         await page.locator("#sidebar-resizer").focus();
         await page.keyboard.press("End");
@@ -1194,9 +1553,20 @@ test("expanded drawing text controls stay reachable beside long captions and sel
       );
       const card = await page.locator("#jim-stage").boundingBox();
       assert.ok(
-        surface.x + surface.width <= card.x,
-        `${width}px: the caption card stays beside the drawing`,
+        docked
+          ? surface.y + surface.height <= card.y
+          : surface.x + surface.width <= card.x,
+        `${width}x${height}: the caption card stays clear of the drawing`,
       );
+      if (width === 1024 && fontSize === 32) {
+        for (const selector of ["#example-board canvas", "#captions-bar"]) {
+          const box = await page.locator(selector).boundingBox();
+          assert.ok(
+            box.y >= 0 && box.y + box.height <= height,
+            `${selector} is visible after expansion without a test scroll: ${JSON.stringify(box)}`,
+          );
+        }
+      }
       if (width === 1280 && !wideSidebar) {
         await page.evaluate(() =>
           document.documentElement.style.setProperty(
@@ -1223,8 +1593,10 @@ test("expanded drawing text controls stay reachable beside long captions and sel
         [0.95, 0.05],
       ]) {
         for (const action of ["Confirm", "Cancel"]) {
+          // The page scrolls once the card docks under the editor.
           await canvas.evaluate((node) => {
             node.parentElement.scrollTop = 0;
+            node.scrollIntoView({ block: "center" });
           });
           const rect = await canvas.boundingBox();
           await page.mouse.click(
@@ -1234,11 +1606,11 @@ test("expanded drawing text controls stay reachable beside long captions and sel
           await page
             .getByRole("textbox", { name: "Label text" })
             .fill("boundary label");
-          const button = page.getByRole("button", {
-            name: action,
-            exact: true,
-          });
-          await button.click();
+          // Pressed where it is drawn, as a pointer would: a locator click
+          // scrolls the surface first and reaches a control it clips.
+          const reachable = await actionCenter(page, action);
+          assert.ok(reachable, `${width}x${height} at ${x},${y}: ${action}`);
+          await page.mouse.click(reachable.x, reachable.y);
           await page.locator(".board-text-draft").waitFor({ state: "hidden" });
         }
       }
@@ -1282,7 +1654,89 @@ test("a stacked expanded drawing keeps the panel's available width", async (t) =
   }
 });
 
-test("an expanded drawing keeps the card readable at a larger root font", async (t) => {
+test("shrinking a docked drawing restores the editor scroll at a large font", async (t) => {
+  if (!browser) return t.skip("playwright chromium unavailable");
+  const page = await openInterview(1024, 800, "&exampleDrawing=1");
+  t.after(() => page.close());
+  await closeSetupCheck(page);
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = "32px";
+    document.querySelector("#example-board").open = true;
+  });
+  await settled(page);
+  const panel = page.locator(".editor-panel");
+  const saved = await panel.evaluate((node) => {
+    node.scrollTop = node.scrollHeight;
+    return node.scrollTop;
+  });
+  assert.ok(saved > 0);
+  await page.getByRole("button", { name: "Expand drawing" }).click();
+  await settled(page);
+  assert.equal(await panel.evaluate((node) => node.scrollTop), 0);
+  const restored = await page
+    .getByRole("button", { name: "Shrink drawing" })
+    .evaluate((button) => {
+      button.click();
+      return document.querySelector(".editor-panel").scrollTop;
+    });
+  assert.equal(restored, saved);
+  await settled(page);
+  assert.equal(await panel.evaluate((node) => node.scrollTop), saved);
+});
+
+test("a stacked drawing gives the editor its minimum when two columns fit again", async (t) => {
+  if (!browser) return t.skip("playwright chromium unavailable");
+  const page = await openInterview(2200, 800, "&exampleDrawing=1");
+  t.after(() => page.close());
+  await closeSetupCheck(page);
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = "32px";
+    document.querySelector("#example-board").open = true;
+  });
+  await settled(page);
+  const divider = page.locator("#sidebar-resizer");
+  await divider.press("End");
+  const shell = page.locator(".interview-shell");
+  const stacked = () =>
+    shell.evaluate((node) => node.classList.contains("drawing-stack"));
+  const columns = async (sidebar, editor) => {
+    await settled(page);
+    assert.equal(await stacked(), false);
+    assert.equal(
+      (await page.locator("#interview-sidebar").boundingBox()).width,
+      sidebar,
+    );
+    assert.equal(
+      (await page.locator(".editor-panel").boundingBox()).width,
+      editor,
+    );
+    assert.equal(await divider.getAttribute("aria-valuenow"), String(sidebar));
+  };
+  await columns(1100, 1004);
+  // A 32px root leaves 644px beside the editor at 1700px. With a 31.5px
+  // root, rounding the available 660.5px up would stack the columns again.
+  for (const [font, sidebar, editor] of [
+    [32, 644, 960],
+    [31.5, 660, 945.5],
+  ]) {
+    await page.evaluate((size) => {
+      document.documentElement.style.fontSize = `${size}px`;
+    }, font);
+    await page.getByRole("button", { name: "Expand drawing" }).click();
+    await page.setViewportSize({ width: 1550, height: 800 });
+    await settled(page);
+    assert.equal(await stacked(), true);
+    await page.setViewportSize({ width: 1700, height: 800 });
+    await columns(sidebar, editor);
+    await page.getByRole("button", { name: "Shrink drawing" }).click();
+    await columns(sidebar, editor);
+    // The temporary limit must not replace the width chosen with End.
+    await page.setViewportSize({ width: 2200, height: 800 });
+    await columns(1100, 2200 - 1100 - 3 * font);
+  }
+});
+
+test("an expanded drawing docks the card under it at a larger root font", async (t) => {
   if (!browser) return t.skip("playwright chromium unavailable");
   for (const width of [1024, 1640]) {
     const page = await openInterview(width, 800, "&exampleDrawing=1");
@@ -1299,15 +1753,160 @@ test("an expanded drawing keeps the card readable at a larger root font", async 
         .evaluate((node) => (node.open = true));
       await page.getByRole("button", { name: "Expand drawing" }).click();
       await settled(page);
+      // No readable strip beside the drawing: the card docks under it.
+      const surface = await page.locator(".example-surface").boundingBox();
       const expanded = await card.boundingBox();
-      assert.equal(
-        expanded.width,
-        original.width,
-        "an insufficient strip keeps the card's normal readable width",
+      assert.ok(original.width > 0, `${width}px`);
+      assert.ok(
+        surface.y + surface.height <= expanded.y,
+        `${width}px: the card docks under the drawing`,
+      );
+      assert.ok(
+        expanded.x + expanded.width <= width,
+        `${width}px: the docked card stays inside the window`,
+      );
+      // The short drawing's tools keep to one row rather than wrapping into
+      // the canvas's room.
+      assert.ok(
+        await page.locator(".example-pane .board-toolbar").evaluate((node) => {
+          const boxes = [...node.children]
+            .filter((child) => child.getClientRects().length > 0)
+            .map((child) => child.getBoundingClientRect());
+          return boxes.every((box) => box.top < boxes[0].bottom);
+        }),
+        `${width}px: the drawing's tools keep to one row`,
       );
     } finally {
       await page.close();
     }
+  }
+});
+
+test("a scrollbar's width stacks the drawing before it consumes the editor minimum", async (t) => {
+  if (!browser) return t.skip("playwright chromium unavailable");
+  const page = await openInterview(1786, 800, "&exampleDrawing=1");
+  try {
+    await closeSetupCheck(page);
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = "32px";
+      document.querySelector("#example-board").open = true;
+    });
+    await page.getByRole("button", { name: "Expand drawing" }).click();
+    await settled(page);
+    assert.equal(
+      await page
+        .locator(".interview-shell")
+        .evaluate((node) => node.classList.contains("drawing-stack")),
+      false,
+    );
+    await page.locator("#sidebar-resizer").focus();
+    // Headless Chromium hides native scrollbars. Model their 17px gutter;
+    // a real one resizes the panel and therefore invokes its ResizeObserver.
+    await page.evaluate(() => {
+      Object.defineProperty(document.documentElement, "clientWidth", {
+        configurable: true,
+        get: () => innerWidth - 17,
+      });
+    });
+    await page.setViewportSize({ width: 1785, height: 800 });
+    await settled(page);
+    assert.deepEqual(
+      await page.evaluate(() => [
+        document
+          .querySelector(".interview-shell")
+          .classList.contains("drawing-stack"),
+        document.activeElement ===
+          document.querySelector("#example-board [data-action=expand]"),
+        document.querySelector(".editor-panel").getBoundingClientRect().width >=
+          30 * 32,
+      ]),
+      [true, true, true],
+    );
+    await page.evaluate(() => scrollTo(0, 25));
+    const readingPosition = await page.evaluate(() => scrollY);
+    await page.setViewportSize({ width: 1784, height: 800 });
+    await settled(page);
+    assert.equal(await page.evaluate(() => scrollY), readingPosition);
+  } finally {
+    await page.close();
+  }
+});
+
+test("a text draft refits when a shorter window leaves the canvas size unchanged", async (t) => {
+  if (!browser) return t.skip("playwright chromium unavailable");
+  const page = await openInterview(900, 600, "&exampleDrawing=1", true);
+  try {
+    await closeSetupCheck(page);
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = "32px";
+      document.querySelector("#example-board").open = true;
+    });
+    await page.getByRole("button", { name: "Expand drawing" }).click();
+    await page.getByRole("button", { name: "Text", exact: true }).click();
+    const canvas = page.locator("#example-board canvas");
+    await canvas.evaluate((node) => node.scrollIntoView({ block: "center" }));
+    const before = await canvas.boundingBox();
+    await page.mouse.click(
+      before.x + before.width / 2,
+      before.y + before.height / 2,
+    );
+    await page
+      .getByRole("textbox", { name: "Label text" })
+      .fill("resized draft");
+    await page.setViewportSize({ width: 900, height: 320 });
+    await settled(page);
+    const after = await canvas.boundingBox();
+    assert.equal(after.height, before.height);
+    const target = await actionCenter(page, "Confirm");
+    assert.ok(target);
+    await page.mouse.click(target.x, target.y);
+    await page.locator(".board-text-draft").waitFor({ state: "hidden" });
+  } finally {
+    await page.close();
+  }
+});
+
+test("ending and report overlays keep a cramped drawing's caption card readable", async (t) => {
+  if (!browser) return t.skip("playwright chromium unavailable");
+  const page = await openInterview(1550, 800, "&exampleDrawing=1");
+  try {
+    await closeSetupCheck(page);
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = "32px";
+      document.querySelector("#example-board").open = true;
+      document.querySelector("#self-view").hidden = false;
+      document.querySelector("#captions-bar").hidden = false;
+      document.querySelector("#captions-text").textContent =
+        "A closing explanation. ".repeat(30);
+    });
+    await page.getByRole("button", { name: "Expand drawing" }).click();
+    for (const overlay of ["#ending-overlay", "#report-modal"]) {
+      await page.locator(overlay).evaluate((node) => {
+        node.hidden = false;
+      });
+      await settled(page);
+      const card = await page.locator("#jim-stage").boundingBox();
+      assert.ok(card.width >= 260, `${overlay}: card width ${card.width}`);
+      assert.equal(
+        await page
+          .locator("#jim-stage")
+          .evaluate((node) => node.style.maxWidth),
+        "",
+      );
+      await page.locator(overlay).evaluate((node) => {
+        node.hidden = true;
+      });
+      await settled(page);
+      assert.ok(
+        await page
+          .locator(".interview-shell")
+          .evaluate((node) =>
+            node.classList.contains("drawing-captions-below"),
+          ),
+      );
+    }
+  } finally {
+    await page.close();
   }
 });
 

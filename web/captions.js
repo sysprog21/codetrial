@@ -17,7 +17,16 @@ let nodes = null;
 export function initCaptions(deps) {
   ({ nodes } = deps);
   nodes.captionUnclear?.addEventListener("click", toggleUnclear);
-  nodes.captionsBar?.addEventListener?.("scroll", trackCandidateScroll);
+  const bar = nodes.captionsBar;
+  bar?.addEventListener?.("scroll", trackCandidateScroll);
+  // A finished line has no next tick to follow when the bar gets shorter
+  // or wraps onto more lines without moving in the document.
+  if (bar && globalThis.ResizeObserver)
+    new ResizeObserver(() => {
+      if (!jimOnBar || bar.hidden) return;
+      trackCandidateScroll();
+      followInterviewerCaption(bar);
+    }).observe(bar);
 }
 
 const CAPTION_TICK_MS = 300;
@@ -140,9 +149,7 @@ export function paceInterviewerCaption() {
   const bar = nodes.captionsBar;
   // A scroll the candidate made since the last tick can still be queued, and
   // this tick's follow would write over it; the bar has already moved, though.
-  if (bar && jimOnBar && scrolledByCandidate(bar, seenTop)) {
-    caption.following = atScrollEnd(bar);
-  }
+  if (bar) trackCandidateScroll();
   caption.shown = Math.min(
     caption.text.length,
     caption.shown + CAPTION_CHARS_PER_TICK,
@@ -157,17 +164,31 @@ export function paceInterviewerCaption() {
   }
   showCaptions({ persistent: retained });
   // After showCaptions: a hidden bar has no scroll position to set.
-  if (bar) {
-    if (caption.following) bar.scrollTop = bar.scrollHeight;
-    // The new text can clamp the bar as well as the follow can move it, and
-    // either queues an event that is not the candidate's.
-    seenTop = bar.scrollTop;
-  }
+  if (bar) followInterviewerCaption(bar);
   if (caption.shown < caption.text.length) {
     caption.timer = setTimeout(paceInterviewerCaption, CAPTION_TICK_MS);
   } else {
     caption.timer = null;
   }
+}
+
+function followInterviewerCaption(bar) {
+  if (interviewerCaption.following) bar.scrollTop = bar.scrollHeight;
+  // Both following and clamping can queue a scroll of their own.
+  seenTop = bar.scrollTop;
+}
+
+/// Remember the reader before moving the bar resets its scroll. A taller
+/// bar can clamp a paused reader to its end without resuming the follow.
+export function preserveCaptionScroll() {
+  const bar = nodes.captionsBar;
+  if (jimOnBar) trackCandidateScroll();
+  const follow = jimOnBar ? interviewerCaption.following : atScrollEnd(bar);
+  const top = bar.scrollTop;
+  return () => {
+    bar.scrollTop = follow ? bar.scrollHeight : top;
+    if (jimOnBar) seenTop = bar.scrollTop;
+  };
 }
 
 /// Only the candidate decides whether Jim's reveal follows, but a scroll event

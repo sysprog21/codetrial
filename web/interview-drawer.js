@@ -4,7 +4,7 @@ export function mountInterviewDrawer(panel) {
   const example = panel.querySelector("#example-board");
   const surface = panel.querySelector(".example-surface");
   const results = panel.querySelector("#results-body");
-  let height = null;
+  let requestedHeight = null;
   let drag = null;
 
   function expanded() {
@@ -30,12 +30,22 @@ export function mountInterviewDrawer(panel) {
 
   function paint() {
     const { min, max } = limits();
+    // Expand can run from the keyboard while the divider holds the pointer.
+    // A later move or release must not resize the drawer behind the board.
+    if (drag && example.hasAttribute("data-expanded")) {
+      if (handle.hasPointerCapture(drag.id))
+        handle.releasePointerCapture(drag.id);
+      drag = null;
+    }
     const open = expanded();
-    const sized = open && (example.open || height !== null);
+    const sized = open && (example.open || requestedHeight !== null);
+    let height;
     if (sized) {
+      // Follow the panel until the user resizes the drawer. Docked captions
+      // can limit its height temporarily without changing that choice.
       height = Math.max(
         min,
-        Math.min(max, height ?? panel.clientHeight * 0.45),
+        Math.min(max, requestedHeight ?? panel.clientHeight * 0.45),
       );
       drawer.style.height = `${height}px`;
     } else drawer.style.height = "auto";
@@ -67,7 +77,8 @@ export function mountInterviewDrawer(panel) {
 
   function resize(next) {
     if (!expanded()) example.open = true;
-    height = next;
+    const { min, max } = limits();
+    requestedHeight = Math.max(min, Math.min(max, next));
     paint();
   }
 
@@ -76,21 +87,23 @@ export function mountInterviewDrawer(panel) {
     drag = {
       id: event.pointerId,
       y: event.clientY,
-      height: drawer.clientHeight,
+      lastY: event.clientY,
+      height: drawer.offsetHeight,
     };
     handle.setPointerCapture(event.pointerId);
     event.preventDefault();
   });
-  handle.addEventListener("pointermove", (event) => {
-    if (drag?.id !== event.pointerId) return;
+  function dragTo(event) {
+    if (drag?.id !== event.pointerId || drag.lastY === event.clientY) return;
+    drag.lastY = event.clientY;
     resize(drag.height + drag.y - event.clientY);
-  });
+  }
+  handle.addEventListener("pointermove", dragTo);
   const end = (event) => {
     if (drag?.id === event.pointerId) drag = null;
   };
   handle.addEventListener("pointerup", (event) => {
-    if (drag?.id === event.pointerId)
-      resize(drag.height + drag.y - event.clientY);
+    dragTo(event);
     end(event);
   });
   handle.addEventListener("pointercancel", end);
@@ -104,7 +117,7 @@ export function mountInterviewDrawer(panel) {
         ? min
         : event.key === "End"
           ? max
-          : drawer.clientHeight + (event.key === "ArrowUp" ? 24 : -24),
+          : drawer.offsetHeight + (event.key === "ArrowUp" ? 24 : -24),
     );
   });
   for (const details of drawer.querySelectorAll("details"))

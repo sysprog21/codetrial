@@ -188,6 +188,7 @@ import {
 import {
   dismissCaptions,
   initCaptions,
+  preserveCaptionScroll,
   showCaptions,
   unclearLineIds,
   updateCaptions,
@@ -1021,8 +1022,10 @@ async function init() {
           turnActivity: () => drawingTurn.activity(),
           cancelTurn: () => drawingTurn.reset(),
           onExpandedChange: () => {
-            paintDrawer();
+            // Shrink restores scroll as soon as this returns. Measure the
+            // drawer with the panel back at its full height.
             fitJimStage();
+            paintDrawer();
           },
           activity: () => {
             if (state.room && state.connected)
@@ -1050,11 +1053,10 @@ async function init() {
       const paintDrawer = mountInterviewDrawer(nodes.editorPanel);
     }
   }
-  placeJimStageBelowToolbar(
+  const placeJimStage = placeJimStageBelowToolbar(
     whiteboard ? nodes.boardToolbar : nodes.editorToolbar,
   );
-  // After initWhiteboard, so the bounds measure the panel that stayed.
-  attachSplitter({
+  const refreshSidebar = attachSplitter({
     handle: nodes.sidebarResizer,
     pane: nodes.sidebar,
     axis: "x",
@@ -1082,6 +1084,8 @@ async function init() {
   }
   const fitJimStage = compactJimStageBesideNarrowPanel(
     whiteboard ? nodes.boardPanel : nodes.editorPanel,
+    placeJimStage,
+    refreshSidebar,
   );
   // No enumeration here. Before the preflight grant the browser reports only a
   // blank placeholder, so the list is discarded and repainted a few lines down;
@@ -6102,11 +6106,17 @@ function applyEditorTheme(stored) {
 function applyEditorWrap(stored) {
   applyWorkspaceWrap(nodes, stored);
 }
+/// The shell has a rem of padding on each side and a one-rem divider.
+/// Count the window once even when both panels span it in separate rows.
+function roomForSidebar(rem) {
+  return (
+    document.documentElement.clientWidth - (SIDEBAR_NEIGHBOUR_MIN_REM + 3) * rem
+  );
+}
+
 /// How wide the sidebar may be, in pixels, for the window as it is now: no
 /// narrower than it was before it could be resized, no wider than half the
-/// window, and never so wide that the panel beside it loses its minimum. The
-/// two panels' widths are summed rather than derived from the shell, because
-/// that sum is what the divider shares out and it does not change as it moves.
+/// window, and never so wide that the panel beside it loses its minimum.
 /// Both bounds grow with the root font and the window does not, so `max` is
 /// floored at `min`: the layout already lets the minimum win, and a range
 /// announced upside down would have End save a width below it.
@@ -6114,15 +6124,11 @@ function sidebarBounds() {
   const rem = Number.parseFloat(
     getComputedStyle(document.documentElement).fontSize,
   );
-  const neighbour = whiteboard ? nodes.boardPanel : nodes.editorPanel;
-  const room =
-    nodes.sidebar.getBoundingClientRect().width +
-    neighbour.getBoundingClientRect().width;
   return {
     min: SIDEBAR_MIN_REM * rem,
     max: Math.max(
       SIDEBAR_MIN_REM * rem,
-      Math.min(window.innerWidth / 2, room - SIDEBAR_NEIGHBOUR_MIN_REM * rem),
+      Math.min(window.innerWidth / 2, Math.floor(roomForSidebar(rem))),
     ),
   };
 }
@@ -6156,32 +6162,76 @@ function testDrawerBounds() {
 /// the captions. The window's width alone stopped being enough to tell once
 /// the sidebar could be widened: at 1280px the editor can be 592px with the
 /// avatar still over it. An expanded Example drawing takes the panel's room
-/// the same way, so Jim's captions stay over a corner of the board. One class
+/// the same way, so Jim's stage switches to the compact card. One class
 /// for all three, so the stylesheet says what compact looks like once, and
 /// the avatar's own width observer pauses and resumes its drawing from the
 /// result. On desktop, an expanded drawing also caps the card to the strip
-/// beside the reserved drawing, unless that strip cannot hold a readable card.
-function compactJimStageBesideNarrowPanel(panel) {
+/// beside the reserved drawing. Where that strip cannot hold a readable card,
+/// or below the desktop width, the card docks in a row of its own under the
+/// drawing instead of covering it. The card floats above the ending wait,
+/// but the report covers it and makes it inert.
+function compactJimStageBesideNarrowPanel(panel, place, refreshSidebar) {
   const narrowWindow = matchMedia(JIM_STAGE_NARROW_WINDOW);
   const desktopDrawing = matchMedia(JIM_DRAWING_DESKTOP_WINDOW);
   const phoneWindow = matchMedia(JIM_STAGE_PHONE_WINDOW);
   const example = document.querySelector("#example-board");
+  const shell = panel.closest(".interview-shell");
+  const captions = nodes.captionsBar;
+  const turnRow = nodes.jimStage.querySelector(".turn-row");
+  let wasExpanded = example?.hasAttribute("data-expanded") === true;
   const fit = () => {
     const rem = Number.parseFloat(
       getComputedStyle(document.documentElement).fontSize,
     );
     const panelWidth = panel.getBoundingClientRect().width;
     const cardWidth = panelWidth - JIM_DRAWING_RESERVED_REM * rem;
+    const expanded = example?.hasAttribute("data-expanded") === true;
+    const justExpanded = expanded && !wasExpanded;
+    wasExpanded = expanded;
+    const sidebar =
+      Number.parseFloat(shell.style.getPropertyValue("--sidebar-width")) ||
+      22.5 * rem;
+    // Overlays float the card before the panel has necessarily resized.
+    const drawingVisible =
+      expanded && nodes.ending.hidden && nodes.report.hidden;
+    // The viewport budget is stable when stacking changes the panel's width.
+    // clientWidth excludes the space a classic scrollbar takes from the grid.
+    const stacked =
+      drawingVisible && desktopDrawing.matches && sidebar > roomForSidebar(rem);
+    const movedFocus =
+      stacked && document.activeElement === nodes.sidebarResizer;
+    if (movedFocus)
+      example
+        .querySelector('[data-action="expand"]')
+        .focus({ preventScroll: true });
+    const strip = cardWidth >= JIM_SELF_VIEW_WIDTH_PX + 1.25 * rem + 2;
+    const below =
+      drawingVisible && (stacked || !(desktopDrawing.matches && strip));
+    const moving = below !== (nodes.jimStage.firstElementChild === captions);
+    const restoreScroll = moving ? preserveCaptionScroll() : null;
+    const wasStacked = shell.classList.contains("drawing-stack");
+    shell.classList.toggle("drawing-stack", stacked);
+    shell.classList.toggle("drawing-captions-below", below);
+    // A resize while stacked measured a whole row. Report the sidebar's
+    // actual width as soon as the divider returns.
+    if (wasStacked && !stacked) refreshSidebar();
     nodes.jimStage.style.maxWidth =
-      example?.hasAttribute("data-expanded") &&
-      desktopDrawing.matches &&
-      cardWidth >= JIM_SELF_VIEW_WIDTH_PX + 1.25 * rem + 2
+      drawingVisible && !below && desktopDrawing.matches && strip
         ? `${cardWidth}px`
         : "";
+    // Docked, the captions lead the card so they stay in view when the card
+    // scrolls; moving them keeps Tab in the order they are seen. Moving a
+    // node drops its focus and resets its scroll, so both are put back.
+    if (moving) {
+      const focused = document.activeElement;
+      if (below) nodes.jimStage.prepend(captions);
+      else turnRow.after(captions);
+      if (captions.contains(focused)) focused.focus({ preventScroll: true });
+    }
     const compact =
       narrowWindow.matches ||
       panelWidth < JIM_AVATAR_PANEL_MIN_REM * rem ||
-      example?.hasAttribute("data-expanded") === true;
+      expanded;
     nodes.jimStage.classList.toggle("compact", compact);
     keepDrawingClearOfLeftCard(example, rem);
     // Hide avatar goes with the avatar, and a phone's card hides the whole
@@ -6194,12 +6244,23 @@ function compactJimStageBesideNarrowPanel(panel) {
           document.activeElement?.closest(".jim-stage-controls")))
     )
       nodes.jimStage.focus({ preventScroll: true });
+    place();
+    restoreScroll?.();
+    if (stacked && (justExpanded || movedFocus))
+      panel.scrollIntoView({ block: "start" });
   };
   if (window.ResizeObserver) new window.ResizeObserver(fit).observe(panel);
   else window.addEventListener("resize", fit);
   narrowWindow.addEventListener("change", fit);
   desktopDrawing.addEventListener("change", fit);
   phoneWindow.addEventListener("change", fit);
+  // Expanding and shrinking refit through `onExpandedChange`; the ending wait
+  // and the report show and hide themselves with no callback.
+  for (const overlay of [nodes.ending, nodes.report])
+    new MutationObserver(fit).observe(overlay, {
+      attributes: true,
+      attributeFilter: ["hidden"],
+    });
   // Move stage is wired here, beside the fit it calls. One click listener
   // switches the side, renames the button and refits, so the expanded drawing
   // is always measured against the side the stage moved to.
@@ -6253,7 +6314,8 @@ function keepDrawingClearOfLeftCard(example, rem) {
     surface &&
     example.hasAttribute("data-expanded") &&
     matchMedia(JIM_DRAWING_DESKTOP_WINDOW).matches &&
-    nodes.jimStage.classList.contains("on-left")
+    nodes.jimStage.classList.contains("on-left") &&
+    !nodes.jimStage.closest(".drawing-captions-below")
   ) {
     const start =
       surface.getBoundingClientRect().left -
@@ -6277,8 +6339,9 @@ function keepDrawingClearOfLeftCard(example, rem) {
 /// under the avatar. A stage that cannot fit becomes page-positioned instead:
 /// fixing it outside the viewport makes its controls unreachable by scrolling.
 /// Its height is observed too, because captions can change the fit mid-turn.
+/// A card docked under an expanded drawing is in the page's flow, so it is
+/// never scrollable. Returned, so a refit of the card can place it again.
 function placeJimStageBelowToolbar(toolbar) {
-  if (!toolbar) return;
   const panel = toolbar.closest(".editor-panel, .board-panel");
   const place = () => {
     // Keep the anchor at rest when either scrolling surface moves the toolbar.
@@ -6299,7 +6362,8 @@ function placeJimStageBelowToolbar(toolbar) {
     );
     nodes.jimStage.classList.toggle(
       "scrollable",
-      stage.top < 0 || stage.bottom > window.innerHeight,
+      !nodes.jimStage.closest(".drawing-captions-below") &&
+        (stage.top < 0 || stage.bottom > window.innerHeight),
     );
     // Measured again: becoming scrollable can move the stage.
     reserveJimStageInPage(nodes.jimStage.getBoundingClientRect());
@@ -6309,6 +6373,7 @@ function placeJimStageBelowToolbar(toolbar) {
   observer.observe(nodes.jimStage);
   window.addEventListener("resize", place);
   place();
+  return place;
 }
 
 /// Gives the page room past its end where a card spans most of the editor and
@@ -6323,8 +6388,10 @@ function reserveJimStageInPage(stage) {
   if (
     stack.isConnected &&
     !matchMedia(JIM_DRAWING_DESKTOP_WINDOW).matches &&
-    // A stage that scrolls with the page sits under the toolbar, not at the end.
-    !nodes.jimStage.classList.contains("scrollable")
+    // A stage that scrolls with the page sits under the toolbar, not at the
+    // end, and a docked one is already below everything it could cover.
+    !nodes.jimStage.classList.contains("scrollable") &&
+    !nodes.jimStage.closest(".drawing-captions-below")
   ) {
     const editor = stack.getBoundingClientRect();
     const across =
