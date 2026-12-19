@@ -220,14 +220,31 @@
       }
     },
     {
-      "name": "diagnostic other",
+      "name": "diagnostic compile",
       "payload": {
         "passed": 0,
         "total": 0,
         "language": "python",
-        "setupError": "The run stopped with a other diagnostic.",
+        "setupError": "The run stopped with a compile diagnostic.",
         "diagnostic": {
-          "category": "other"
+          "category": "compile"
+        },
+        "runnerUnavailable": false,
+        "code": null,
+        "failures": [],
+        "candidateCases": [],
+        "at": 1770000000000
+      }
+    },
+    {
+      "name": "diagnostic syntax",
+      "payload": {
+        "passed": 0,
+        "total": 0,
+        "language": "python",
+        "setupError": "The run stopped with a syntax diagnostic.",
+        "diagnostic": {
+          "category": "syntax"
         },
         "runnerUnavailable": false,
         "code": null,

@@ -269,7 +269,7 @@ export function mapCompilerResponse(response, editor = null) {
     return {
       setupError:
         diagnostics || "Compilation failed before the tests could run.",
-      diagnostic: DIAGNOSTIC.other,
+      diagnostic: DIAGNOSTIC.compile,
     };
   }
   if (response.code && response.code !== 0) {

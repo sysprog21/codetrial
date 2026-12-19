@@ -4894,7 +4894,7 @@ function diagnosticContext(summary, snapshot) {
   if (
     !snapshot ||
     !COMPILED_LANGUAGES.includes(snapshot.language) ||
-    summary.diagnostic?.category !== "other"
+    summary.diagnostic?.category !== "compile"
   )
     return null;
   const lineCount = snapshot.code.split("\n").length;

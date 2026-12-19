@@ -481,9 +481,18 @@ export const PRINTED_OUTPUT_LIMIT = 500;
 /// once here rather than at every place a run can fail, and the wire fixtures
 /// emit one case per entry so that list and this one are held together. Frozen,
 /// because every result of a kind shares its entry.
+///
+/// `compile` is a build that never ran, which only the candidate's code can
+/// cause or fix, and the agent tells the interviewer so (#1115). It was
+/// `other`, which the agent could not tell from a runner failure, and the
+/// interviewer called a missing `;` a setup error. A Python answer that fails
+/// at `compile()` is named in the Python driver itself, `syntax` for a
+/// `SyntaxError` and `compile` otherwise, and the `syntax` entry here is what
+/// puts its case in the wire fixtures.
 export const DIAGNOSTIC = Object.freeze({
   timeout: Object.freeze({ category: "timeout" }),
-  other: Object.freeze({ category: "other" }),
+  compile: Object.freeze({ category: "compile" }),
+  syntax: Object.freeze({ category: "syntax" }),
   runtimeSignal: Object.freeze({ category: "runtime_signal" }),
 });
 
@@ -937,9 +946,9 @@ const textEncoder = new TextEncoder();
 /// function-local, moving it left the whole suite green with the supported-card
 /// branch no longer rendering, which is the defect a local constant invites.
 export const ACTIVE_CONTRACT = {
-  bundleVersion: 52,
-  livePromptVersion: 39,
-  reportPromptVersion: 29,
+  bundleVersion: 53,
+  livePromptVersion: 40,
+  reportPromptVersion: 30,
   reportSchemaVersion: 4,
   rubricVersion: 1,
 };

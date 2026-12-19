@@ -953,7 +953,9 @@ const MISSING_SEMICOLON_ERROR: &str = "<source>: In member function 'std::vector
 /// One fixed compile error per language, as the browser reports it: C, C++
 /// and Java compiled on Compiler Explorer through the product's harness and
 /// mapped by `mapCompilerResponse`, and Python as `_codetrial_error` words a
-/// `SyntaxError` under Python 3.12, the version Pyodide 0.26.4 runs.
+/// `SyntaxError` under Python 3.12, the version Pyodide 0.26.4 runs. The
+/// category is what the browser now names each (`compile`, and `syntax` for a
+/// Python answer that fails at `compile()`), where main sent `other` and none.
 /// `PROBE_LANGUAGE` picks one, C++ by default.
 fn compile_error_fixture() -> (
     &'static str,
@@ -966,25 +968,25 @@ fn compile_error_fixture() -> (
             "cpp",
             MISSING_SEMICOLON_CODE,
             MISSING_SEMICOLON_ERROR,
-            Some("other"),
+            Some("compile"),
         ),
         "c" => (
             "c",
             "int* matchDisputedCharge(int* nums, int numsSize, int target, int* returnSize) {\n    int* result = malloc(2 * sizeof(int));\n    *returnSize = 2;\n    for (int i = 0; i < numsSize; i++) {\n        for (int j = i + 1; j < numsSize; j++) {\n            int sum = nums[i] + nums[j]\n            if (sum == target) { result[0] = i; result[1] = j; return result; }\n        }\n    }\n    return result;\n}",
             "<source>:6:40: error: expected ';' at end of declaration\n    6 |             int sum = nums[i] + nums[j]\n      |                                        ^\n      |                                        ;\n1 error generated.",
-            Some("other"),
+            Some("compile"),
         ),
         "java" => (
             "java",
             "class Solution {\n    public int[] matchDisputedCharge(int[] nums, int target) {\n        Map<Integer, Integer> seen = new HashMap<>();\n        for (int i = 0; i < nums.length; i++) {\n            int need = target - nums[i]\n            if (seen.containsKey(need)) return new int[]{seen.get(need), i};\n            seen.put(nums[i], i);\n        }\n        return new int[]{};\n    }\n}",
             "<source>:5: error: ';' expected\n            int need = target - nums[i]\n                                       ^\n1 error",
-            Some("other"),
+            Some("compile"),
         ),
         "python" => (
             "python",
             "class Solution:\n    def matchDisputedCharge(self, nums: list[int], target: int) -> list[int]:\n        seen = {}\n        for i, n in enumerate(nums)\n            if target - n in seen:\n                return [seen[target - n], i]\n            seen[n] = i\n        return []",
             "SyntaxError: expected ':' (line 4)",
-            None,
+            Some("syntax"),
         ),
         other => panic!("PROBE_LANGUAGE is cpp, c, java or python, not {other}"),
     }

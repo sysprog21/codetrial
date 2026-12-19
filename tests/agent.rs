@@ -632,7 +632,7 @@ fn prompt_samples() -> Value {
                 &RuntimeState::default(),
                 SincePrevious::Other,
             ),
-            "testsSetupError": test_setup_error_reaction("The runner could not start.", None),
+            "testsSetupError": test_setup_error_reaction("The runner could not start.", None, false),
             "logHint": log_hint_text(2),
             "unloggedHelpNote": codetrial::agent::unlogged_help_note(3),
             "hintRung": hint_rung_text(2, 2, "Compare the current value with what you recorded."),
@@ -892,6 +892,7 @@ fn prompt_samples() -> Value {
         &RuntimeState::default(),
         SincePrevious::Other,
     ));
+    prompts["testsCompileError"] = json!(test_setup_error_reaction("expected ';'", None, true));
     prompts["testsRunnerUnavailable"] = json!(test_runner_unavailable_reaction(
         "Compiler Explorer returned HTTP 503.",
         None

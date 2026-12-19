@@ -88,6 +88,9 @@ pub(in crate::agent) enum DiagnosticCategory {
     Syntax,
     Type,
     Linker,
+    /// A build that never ran, from a runner that cannot say which of the
+    /// three above stopped it: still the candidate's code, never the runner's.
+    Compile,
     RuntimeSignal,
     Timeout,
     Warning,
@@ -95,6 +98,16 @@ pub(in crate::agent) enum DiagnosticCategory {
 }
 
 impl DiagnosticCategory {
+    /// Whether the candidate's code failed to build or load, which only an edit
+    /// of theirs can fix. The interviewer is told so rather than handed the
+    /// setup-error reaction, whose words it repeated to the candidate (#1115).
+    pub(in crate::agent) fn is_build_failure(self) -> bool {
+        matches!(
+            self,
+            Self::Syntax | Self::Type | Self::Linker | Self::Compile
+        )
+    }
+
     /// The closed list a runner may name, in the words the wire spells them.
     ///
     /// One reading for both readers: the sanitizer that decides what survives

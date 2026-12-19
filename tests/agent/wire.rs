@@ -1278,3 +1278,75 @@ fn only_a_held_test_reaction_starts_the_reaction_cooldown() {
         "a held language confirmation is not a test reaction"
     );
 }
+
+// A run whose code never built, as the interviewer is told it (#1115).
+
+/// The packet a run that never reached its cases sends, with the category the
+/// runner named, if any.
+fn run_that_never_ran(state: &RuntimeState, language: &str, category: Option<&str>) -> Value {
+    let mut run = json!({"passed": 0, "total": 5, "language": language,
+        "setupError": "<source>:3:5: error: expected ';'", "code": state.code});
+    if let Some(category) = category {
+        run["diagnostic"] = json!({"category": category});
+    }
+    run
+}
+
+/// A run whose code never built, named so by the runner's structured category,
+/// is the candidate's compile error, and the interviewer is told it is. The
+/// setup-error words said "the runner reported a setup error", and the
+/// interviewer repeated them to a candidate whose code was missing a `;`. A
+/// failure with no build category keeps the setup-error words.
+#[test]
+fn a_build_failure_is_named_the_candidate_s_and_a_runner_failure_stays_a_setup_error() {
+    let reply = |language: &str, category: Option<&str>| {
+        let mut state = with_written_code(RuntimeState::default());
+        let run = run_that_never_ran(&state, language, category);
+        apply_data_event(&mut state, TOPIC_TEST_RESULTS, &run, 99.0)
+            .generate_reply
+            .unwrap()
+    };
+    for (language, category) in [
+        ("cpp", "compile"),
+        ("java", "compile"),
+        ("python", "syntax"),
+        ("cpp", "type"),
+        ("cpp", "linker"),
+    ] {
+        let reply = reply(language, Some(category));
+        assert!(
+            reply.contains("their code did not compile"),
+            "{category}: {reply}"
+        );
+        assert!(
+            reply.contains("read the first compiler error"),
+            "{category}: {reply}"
+        );
+        assert!(!reply.contains("setup error"), "{category}: {reply}");
+    }
+    for category in [None, Some("other"), Some("runtime_signal"), Some("timeout")] {
+        let reply = reply("cpp", category);
+        assert!(
+            reply.contains("read the first setup error"),
+            "{category:?}: {reply}"
+        );
+        assert!(!reply.contains("did not compile"), "{category:?}: {reply}");
+    }
+}
+
+/// A compiled build failure is counted on its own line, no longer as `other`,
+/// which a runner failure also fills, and a Python syntax error as `syntax`.
+#[test]
+fn a_build_failure_counts_on_its_own_ledger_line() {
+    let mut state = with_written_code(RuntimeState::default());
+    let run = run_that_never_ran(&state, "cpp", Some("compile"));
+    apply_data_event(&mut state, TOPIC_TEST_RESULTS, &run, 99.0);
+    assert_eq!(state.evidence_ledger.diagnostics.compile, 1);
+    assert_eq!(state.evidence_ledger.diagnostics.other, 0);
+
+    let mut state = with_written_code(RuntimeState::default());
+    let run = run_that_never_ran(&state, "python", Some("syntax"));
+    apply_data_event(&mut state, TOPIC_TEST_RESULTS, &run, 99.0);
+    assert_eq!(state.evidence_ledger.diagnostics.syntax, 1);
+    assert_eq!(state.evidence_ledger.diagnostics.other, 0);
+}

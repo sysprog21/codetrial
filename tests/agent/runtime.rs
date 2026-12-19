@@ -495,7 +495,7 @@ fn leetcode_reactions_preserve_stage_transitions() {
     assert!(failed.contains("expected result and what their code produced"));
     assert!(failed.contains("Do not state the commonality, bug, location, or fix"));
 
-    let setup = test_setup_error_reaction("Compiler Explorer returned 503", None);
+    let setup = test_setup_error_reaction("Compiler Explorer returned 503", None, false);
     assert!(setup.contains("first setup error"));
     assert!(setup.contains("prevents loading the tests, compilation, or execution"));
     assert!(setup.contains("Do not identify the error's cause, location, or fix"));
@@ -550,7 +550,7 @@ fn leetcode_reactions_preserve_stage_transitions() {
             &RuntimeState::default(),
             SincePrevious::Other,
         ),
-        test_setup_error_reaction("The runner could not start.", None),
+        test_setup_error_reaction("The runner could not start.", None, false),
     ] {
         assert!(
             !neutral.contains("`log_hint`"),

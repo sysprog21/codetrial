@@ -609,10 +609,31 @@ pub fn test_results_reaction(
     )
 }
 
-pub fn test_setup_error_reaction(summary_text: &str, excerpt: Option<&str>) -> String {
+/// A run that never reached its cases. `build_failure` is a runner's
+/// structured category saying the candidate's code did not build or load: the
+/// setup-error words told the interviewer "the runner reported a setup error",
+/// and it passed that on to a candidate who was missing a `;`, who then went
+/// looking at the environment (#1115). Either way the reply returns to Coding
+/// and gives no cause, location or fix.
+pub fn test_setup_error_reaction(
+    summary_text: &str,
+    excerpt: Option<&str>,
+    build_failure: bool,
+) -> String {
     let code = reaction_code(excerpt);
+    let (what, ask) = if build_failure {
+        (
+            "their code did not compile, so no test ran",
+            "This is the candidate's code, not the platform: never call it a setup, environment, or runner problem. Return from Test to Coding: in one or two short sentences, say their code did not compile, ask them to read the first compiler error,",
+        )
+    } else {
+        (
+            "the runner reported a setup error",
+            "Return from Test to Coding: in one or two short sentences, ask the candidate to read the first setup error, say whether it prevents loading the tests, compilation, or execution,",
+        )
+    };
     format!(
-        "[SYSTEM EVENT] The candidate tried to run the built-in test cases, but the runner reported a setup error:\n{summary_text}\n{code}Reported, not proof. Return from Test to Coding: in one or two short sentences, ask the candidate to read the first setup error, say whether it prevents loading the tests, compilation, or execution, then name the one assumption they will verify before running again. Do not identify the error's cause, location, or fix, and do not provide code, commands, a data structure, algorithm, or invariant. Never read raw code or error text symbol by symbol."
+        "[SYSTEM EVENT] The candidate tried to run the built-in test cases, but {what}:\n{summary_text}\n{code}Reported, not proof. {ask} then name the one assumption they will verify before running again. Do not identify the error's cause, location, or fix, and do not provide code, commands, a data structure, algorithm, or invariant. Never read raw code or error text symbol by symbol."
     )
 }
 
