@@ -1359,6 +1359,103 @@ printf 'python:%s\\n' "$*" >> "$CALLS"
                 result, _ = self.run_lane("portable", replace=[ready, setup], env=env)
                 self.assertEqual("setup:task-tools" in result.stderr, expected)
 
+    def test_rust_uses_windows_task_tools_python(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tools = Path(directory) / "task tools"
+            python = tools / "Scripts/python.exe"
+            python.parent.mkdir(parents=True)
+            support.write_executable(
+                python,
+                """#!/bin/sh
+case "$2" in
+    *sys.version_info*) exit 0 ;;
+    "import cryptography") exit 0 ;;
+    *) exit 1 ;;
+esac
+""",
+            )
+            # No system Python can rescue a missed task-tools interpreter.
+            result, gates = self.run_lane(
+                "rust",
+                env={"PYTHON": "", "CODETRIAL_TASK_TOOLS": tools.as_posix()},
+                replace=[
+                    ("set -u\n", "set -u\nuname() { echo Windows_NT; }\n"),
+                    ('if python_ok "$candidate"; then', "if false; then"),
+                ],
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("workspace-lints", gates)
+
+    def test_portable_uses_the_windows_python_setup_creates(self):
+        # The environment does not exist until setup runs, so the path looked
+        # up before setup is the wrong one.
+        with tempfile.TemporaryDirectory() as directory:
+            tools = Path(directory) / "task tools"
+            stub = Path(directory) / "python.exe"
+            support.write_executable(stub, '#!/bin/sh\necho "$@" >> "$0.log"\nexit 0\n')
+            setup = (
+                '{ mkdir -p "$CODETRIAL_TASK_TOOLS/Scripts" && '
+                f"cp {shlex.quote(stub.as_posix())} "
+                '"$CODETRIAL_TASK_TOOLS/Scripts/"; }'
+            )
+            result, gates = self.run_lane(
+                "portable",
+                env={"PYTHON": "", "CODETRIAL_TASK_TOOLS": tools.as_posix()},
+                replace=[
+                    (
+                        "set -u\n",
+                        "set -u\nuname() { echo MINGW64_NT; }\npython3() { return 0; }\n",
+                    ),
+                    ('if python_ok "$candidate"; then', "if true; then"),
+                    ('"$PYTHON" "$ROOT/scripts/problem_bank/runtime.py"', setup),
+                    (
+                        "PYTHON=${PYTHON:-}\n",
+                        'PYTHON=${PYTHON:-}\necho "selected:$PYTHON"\n',
+                    ),
+                ],
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(gates)
+            self.assertTrue((tools / "Scripts/python.exe.log").is_file())
+            self.assertIn(
+                f"selected:{(tools / 'Scripts/python.exe').as_posix()}",
+                result.stdout.splitlines(),
+            )
+
+    def test_rust_task_tools_with_both_layouts(self):
+        for platform, status, expected in (
+            ("Linux", 0, "bin/python"),
+            ("Windows_NT", 0, "Scripts/python.exe"),
+            ("Windows_NT", 1, "bin/python"),
+        ):
+            with (
+                self.subTest(platform=platform, status=status),
+                tempfile.TemporaryDirectory() as directory,
+            ):
+                tools = Path(directory) / "task tools"
+                for path, code in (("bin/python", 0), ("Scripts/python.exe", status)):
+                    python = tools / path
+                    python.parent.mkdir(parents=True)
+                    support.write_executable(python, f"#!/bin/sh\nexit {code}\n")
+                result, gates = self.run_lane(
+                    "rust",
+                    env={"PYTHON": "", "CODETRIAL_TASK_TOOLS": tools.as_posix()},
+                    replace=[
+                        ("set -u\n", f"set -u\nuname() {{ echo {platform}; }}\n"),
+                        ('if python_ok "$candidate"; then', "if false; then"),
+                        (
+                            "gate --lane rust workspace-lints",
+                            'echo "selected:$PYTHON"\ngate --lane rust workspace-lints',
+                        ),
+                    ],
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("workspace-lints", gates)
+                self.assertIn(
+                    f"selected:{(tools / expected).as_posix()}",
+                    result.stdout.splitlines(),
+                )
+
     def test_each_lane_installs_what_its_gates_need(self):
         gates, matrix = gates_job(), lanes()
         self.assertEqual(condition(gates, "Install system packages"), "matrix.packages")
