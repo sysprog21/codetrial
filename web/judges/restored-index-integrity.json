@@ -88,6 +88,50 @@
         []
       ],
       "expected": true
+    },
+    {
+      "label": "left child equals root",
+      "input": [
+        [
+          2,
+          2
+        ]
+      ],
+      "expected": false
+    },
+    {
+      "label": "right child equals root",
+      "input": [
+        [
+          2,
+          null,
+          2
+        ]
+      ],
+      "expected": false
+    },
+    {
+      "label": "32-bit extreme keys",
+      "input": [
+        [
+          -2147483648,
+          null,
+          2147483647
+        ]
+      ],
+      "expected": true
+    },
+    {
+      "label": "key equals a non-parent ancestor",
+      "input": [
+        [
+          5,
+          null,
+          8,
+          5
+        ]
+      ],
+      "expected": false
     }
   ],
   "paramNames": [
