@@ -942,3 +942,156 @@ async fn a_candidate_asking_for_more_gets_the_third_follow_up() {
         REQUESTS.load(std::sync::atomic::Ordering::Relaxed)
     );
 }
+
+/// The `setupError` the browser hands the agent when the candidate's C++
+/// answer to two-sum is missing one `;`: the product's own harness compiled on
+/// Compiler Explorer (g162) and mapped by `mapCompilerResponse`, captured once
+/// so every run sees the same text.
+const MISSING_SEMICOLON_CODE: &str = "class Solution {\npublic:\n    vector<int> matchDisputedCharge(vector<int>& nums, int target) {\n        unordered_map<int, int> seen;\n        for (int i = 0; i < (int)nums.size(); i++) {\n            int need = target - nums[i]\n            if (seen.count(need)) return {seen[need], i};\n            seen[nums[i]] = i;\n        }\n        return {};\n    }\n};";
+const MISSING_SEMICOLON_ERROR: &str = "<source>: In member function 'std::vector<int> Solution::matchDisputedCharge(std::vector<int>&, int)':\n<source>:7:13: error: expected ',' or ';' before 'if'\n    7 |             if (seen.count(need)) return {seen[need], i};\n      |             ^~";
+
+/// One fixed compile error per language, as the browser reports it: C, C++
+/// and Java compiled on Compiler Explorer through the product's harness and
+/// mapped by `mapCompilerResponse`, and Python as `_codetrial_error` words a
+/// `SyntaxError` under Python 3.12, the version Pyodide 0.26.4 runs. The
+/// category is what the browser now names each (`compile`, and `syntax` for a
+/// Python answer that fails at `compile()`), where main sent `other` and none.
+/// `PROBE_LANGUAGE` picks one, C++ by default.
+fn compile_error_fixture() -> (
+    &'static str,
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+) {
+    match std::env::var("PROBE_LANGUAGE").as_deref().unwrap_or("cpp") {
+        "cpp" => (
+            "cpp",
+            MISSING_SEMICOLON_CODE,
+            MISSING_SEMICOLON_ERROR,
+            Some("compile"),
+        ),
+        "c" => (
+            "c",
+            "int* matchDisputedCharge(int* nums, int numsSize, int target, int* returnSize) {\n    int* result = malloc(2 * sizeof(int));\n    *returnSize = 2;\n    for (int i = 0; i < numsSize; i++) {\n        for (int j = i + 1; j < numsSize; j++) {\n            int sum = nums[i] + nums[j]\n            if (sum == target) { result[0] = i; result[1] = j; return result; }\n        }\n    }\n    return result;\n}",
+            "<source>:6:40: error: expected ';' at end of declaration\n    6 |             int sum = nums[i] + nums[j]\n      |                                        ^\n      |                                        ;\n1 error generated.",
+            Some("compile"),
+        ),
+        "java" => (
+            "java",
+            "class Solution {\n    public int[] matchDisputedCharge(int[] nums, int target) {\n        Map<Integer, Integer> seen = new HashMap<>();\n        for (int i = 0; i < nums.length; i++) {\n            int need = target - nums[i]\n            if (seen.containsKey(need)) return new int[]{seen.get(need), i};\n            seen.put(nums[i], i);\n        }\n        return new int[]{};\n    }\n}",
+            "<source>:5: error: ';' expected\n            int need = target - nums[i]\n                                       ^\n1 error",
+            Some("compile"),
+        ),
+        "python" => (
+            "python",
+            "class Solution:\n    def matchDisputedCharge(self, nums: list[int], target: int) -> list[int]:\n        seen = {}\n        for i, n in enumerate(nums)\n            if target - n in seen:\n                return [seen[target - n], i]\n            seen[n] = i\n        return []",
+            "SyntaxError: expected ':' (line 4)",
+            Some("syntax"),
+        ),
+        other => panic!("PROBE_LANGUAGE is cpp, c, java or python, not {other}"),
+    }
+}
+
+/// What the interviewer says to a compile error in the candidate's code, the
+/// reaction built by the real event handler from the browser's packet. Prints
+/// each reply and writes it, unlabelled by verdict, to `INCIDENT_RESULTS` for
+/// coding by hand, under the arm `PROBE_ARM` names, its own variable because
+/// `INCIDENT_ARM` picks the reference arm of the other probes. It asserts
+/// nothing.
+#[tokio::test]
+#[ignore = "needs GOOGLE_API_KEY and makes Gemini requests, run with --ignored and CODETRIAL_ENV"]
+async fn a_compile_error_reaction_probe() {
+    let backend = Backend::from_env();
+    let runs = runs();
+    let output = std::path::PathBuf::from(
+        std::env::var("INCIDENT_RESULTS").expect("INCIDENT_RESULTS names a new results file"),
+    );
+    assert!(
+        outside_repository(&output),
+        "INCIDENT_RESULTS must be outside the repository"
+    );
+    let mut journal = std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&output)
+        .expect("INCIDENT_RESULTS is a new file");
+    let model = match &backend {
+        Backend::Gemini { model, .. } => model.clone(),
+        Backend::Local { base } => endpoint_label(base),
+    };
+    let arm = std::env::var("PROBE_ARM")
+        .expect("PROBE_ARM labels the commit under test, such as main or fix");
+
+    let (language, code, error, category) = compile_error_fixture();
+    let problem = find_problem("two-sum").expect("a bank problem");
+    let state = RuntimeState {
+        interview_loop: InterviewLoop::CodingOnly,
+        language: language.to_string(),
+        code: code.to_string(),
+        code_shown: code.to_string(),
+        ..RuntimeState::for_problem(problem)
+    };
+    let packet = json!({
+        "passed": 0,
+        "total": 0,
+        "language": language,
+        "setupError": error,
+        "diagnostic": category.map(|category| json!({ "category": category })),
+        "runnerUnavailable": false,
+        "code": code,
+        "failures": [],
+        "candidateCases": [],
+    });
+    let mut reacted = state.clone();
+    let event = codetrial::agent::apply_data_event(&mut reacted, "test_results", &packet, 1e6)
+        .generate_reply
+        .expect("a compile error is reacted to");
+    println!("event:\n{event}\n");
+    writeln!(
+        journal,
+        "{}",
+        json!({"kind": "setup", "arm": arm, "model": model, "temperature": 0.7,
+            "problem": "two-sum", "language": language, "event": event})
+    )
+    .expect("the results file takes the setup");
+
+    let history = vec![
+        json!({ "role": "user", "parts": [{ "text": greeting(InterviewMode::Coding) }] }),
+        json!({ "role": "model", "parts": [{ "text": OPENING }] }),
+        json!({ "role": "user", "parts": [{ "text": "I will keep each amount I have seen with its position and look up the partner as I go. I have written it and I am running the tests now." }] }),
+        json!({ "role": "model", "parts": [{ "text": "Sounds good, go ahead and run it." }] }),
+    ];
+    let (mut replies, mut missing) = (0, 0);
+    for run in 0..runs {
+        let mut conversation =
+            coding_only_conversation(&backend, problem, history.clone(), state.clone());
+        let started = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs());
+        let (reply, failure) = match conversation.try_say(&event).await {
+            Ok(turn) => match turn.unanswered(false) {
+                Some(reason) => (turn.reply, Some(reason)),
+                None if turn.reply.trim().is_empty() => (turn.reply, Some("silent".to_string())),
+                None => (turn.reply, None),
+            },
+            Err(reason) => (String::new(), Some(reason)),
+        };
+        if failure.is_some() {
+            missing += 1;
+        } else {
+            replies += 1;
+        }
+        println!("[{arm} {run}] {}", failure.as_deref().unwrap_or(&reply));
+        writeln!(
+            journal,
+            "{}",
+            json!({"kind": "reply", "arm": arm, "run": run, "started": started,
+                "reply": reply, "failure": failure})
+        )
+        .expect("the results file takes the reply");
+    }
+    println!(
+        "compile-error probe [{arm}]: {replies} replies, {missing} missing, {} requests",
+        REQUESTS.load(std::sync::atomic::Ordering::Relaxed)
+    );
+}

@@ -198,8 +198,12 @@ out of an invalid draft is tagged with the language it belongs to and survives a
 trip to another tab.
 
 Diagnostic categories are counted only when the runner named one from structured
-execution state; free-form compiler prose is counted as `other` rather than
-classified. Categories nothing observed are left out of the prompt instead
+execution state. A Compiler Explorer build that exited non-zero counts as
+`compile`, one that built and was not run as `other`, and a failure to build
+counts as `syntax` when Python's `compile()` raised a `SyntaxError` or
+JavaScript code never parsed. The
+compiler's text is never read to pick among syntax, type and linker, and a failed
+run whose runner named no category counts as `other`. Categories nothing observed are left out of the prompt instead
 of being written down as zero, which would be a claim no measurement supports.
 
 Ledger entries are bounded and session-scoped. Raw code, raw runner output and

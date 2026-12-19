@@ -605,10 +605,55 @@ pub fn test_results_reaction(
     )
 }
 
-pub fn test_setup_error_reaction(summary_text: &str, excerpt: Option<&str>) -> String {
+/// A build failure is the candidate's code to fix, and the interviewer once
+/// called a missing `;` a setup error (#1115). The setup-error reaction and the
+/// silence nudge both say so in these words, the ones the probe measured, so an
+/// edit to one cannot leave the other behind.
+pub(super) const NOT_THE_RUNNER: &str = "This is the candidate's code, not the platform: never call it a setup, environment, or runner problem.";
+
+/// What a build failure asks of the candidate, in the test reaction and in
+/// the silence nudge after it, so the two cannot disagree. Its compiler error
+/// describes the code on screen only while that is the code the run built
+/// (`exact`): a candidate who typed on before the result arrived is asked to
+/// run again, not sent back to an error their code may no longer have.
+pub(super) fn build_failure_request(exact: bool) -> &'static str {
+    if exact {
+        "ask them to read the first compiler error"
+    } else {
+        "ask them to run it again, since the code has changed since that build"
+    }
+}
+
+/// A run that never reached its cases. `build_failure` is a runner's
+/// structured category saying the candidate's code did not build or load: the
+/// setup-error words told the interviewer "the runner reported a setup error",
+/// and it passed that on to a candidate who was missing a `;`, who then went
+/// looking at the environment (#1115). `exact` says the run built the code on
+/// screen. Either way the reply returns to Coding and gives no cause, location
+/// or fix.
+pub fn test_setup_error_reaction(
+    summary_text: &str,
+    excerpt: Option<&str>,
+    build_failure: bool,
+    exact: bool,
+) -> String {
     let code = reaction_code(excerpt);
+    let (what, ask) = if build_failure {
+        (
+            "their code did not compile, so no test ran",
+            format!(
+                "{NOT_THE_RUNNER} Return from Test to Coding: in one or two short sentences, say their code did not compile, {},",
+                build_failure_request(exact)
+            ),
+        )
+    } else {
+        (
+            "the runner reported a setup error",
+            "Return from Test to Coding: in one or two short sentences, ask the candidate to read the first setup error, say whether it prevents loading the tests, compilation, or execution,".to_owned(),
+        )
+    };
     format!(
-        "[SYSTEM EVENT] The candidate tried to run the built-in test cases, but the runner reported a setup error:\n{summary_text}\n{code}Reported, not proof. Return from Test to Coding: in one or two short sentences, ask the candidate to read the first setup error, say whether it prevents loading the tests, compilation, or execution, then name the one assumption they will verify before running again. Do not identify the error's cause, location, or fix, and do not provide code, commands, a data structure, algorithm, or invariant. Never read raw code or error text symbol by symbol."
+        "[SYSTEM EVENT] The candidate tried to run the built-in test cases, but {what}:\n{summary_text}\n{code}Reported, not proof. {ask} then name the one assumption they will verify before running again. Do not identify the error's cause, location, or fix, and do not provide code, commands, a data structure, algorithm, or invariant. Never read raw code or error text symbol by symbol."
     )
 }
 

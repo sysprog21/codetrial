@@ -155,6 +155,63 @@ function matchDisputedCharge(nums, target) {
 }
 `,
     setupError: "SyntaxError: Unexpected token '{' (line 2)",
+    category: "syntax",
+  },
+  {
+    name: "a SyntaxError the code throws as it runs names no category",
+    code: `throw new SyntaxError("Unexpected token '{'");
+function matchDisputedCharge(nums, target) {
+  return [];
+}
+`,
+    setupError: "SyntaxError: Unexpected token '{' (line 1)",
+  },
+  {
+    name: "a SyntaxError from text the code parses names no category",
+    code: `const pairs = JSON.parse("{");
+function matchDisputedCharge(nums, target) {
+  return [];
+}
+`,
+    setupError:
+      "SyntaxError: Expected property name or '}' in JSON at position 1 (line 1 column 2) (line 1)",
+  },
+  {
+    // A hashbang is a syntax error after the parse check's own first lines,
+    // so the check reads it as a comment.
+    name: "a hashbang before a thrown SyntaxError names no category",
+    code: `#!/usr/bin/env node
+throw new SyntaxError("thrown");
+function matchDisputedCharge(nums, target) {
+  return [];
+}
+`,
+    setupError: "SyntaxError: thrown (line 2)",
+  },
+  {
+    // A function body accepts a top-level return and a script does not. The
+    // parse check holds the code to a script's rules, so a stray return, as
+    // after a lost function line, is the code failing to build.
+    name: "a top-level return names a syntax error",
+    code: `return [];
+function matchDisputedCharge(nums, target) {
+  return [];
+}
+`,
+    setupError: "SyntaxError: Illegal return statement (line 1)",
+    category: "syntax",
+  },
+  {
+    // A block rejects a var and a function of one name, and a script does
+    // not, so the parse check must not read this as a syntax error.
+    name: "a var and a function of one name before a thrown SyntaxError names no category",
+    code: `var matchDisputedCharge = null;
+throw new SyntaxError("thrown");
+function matchDisputedCharge(nums, target) {
+  return [];
+}
+`,
+    setupError: "SyntaxError: thrown (line 2)",
   },
   {
     name: "a block the code never closes names the code's last line",
@@ -166,6 +223,7 @@ function matchDisputedCharge(nums, target) {
 `,
     setupError:
       "SyntaxError: the code ends before a block, string, comment or statement is finished (line 5)",
+    category: "syntax",
   },
   {
     name: "a string the code never closes names no word of the runner",
@@ -176,6 +234,7 @@ function matchDisputedCharge(nums, target) {
 `,
     setupError:
       "SyntaxError: the code ends before a block, string, comment or statement is finished (line 4)",
+    category: "syntax",
   },
   {
     name: "a statement the code never finishes names the code's last line",
@@ -186,6 +245,7 @@ const limit =
 `,
     setupError:
       "SyntaxError: the code ends before a block, string, comment or statement is finished (line 4)",
+    category: "syntax",
   },
   {
     name: "a runner check after the code returned keeps its bare message",
@@ -291,6 +351,7 @@ function matchDisputedCharge(nums, target) {
 }
 `,
         setupError: "SyntaxError: Unexpected token '{'",
+        category: "syntax",
       },
       {
         name: `${label} in the code still names a string it never closes`,
@@ -302,6 +363,7 @@ function matchDisputedCharge(nums, target) {
 `,
         setupError:
           "SyntaxError: the code ends before a block, string, comment or statement is finished",
+        category: "syntax",
       },
     ];
   }),
@@ -316,6 +378,7 @@ function matchDisputedCharge(nums, target) {
     code: "function matchDisputedCharge(nums, target) {\r  if (nums.length) {\r",
     setupError:
       "SyntaxError: the code ends before a block, string, comment or statement is finished (line 2)",
+    category: "syntax",
   },
   {
     name: "an error's stack reads as before once the runner has named its line",
@@ -622,6 +685,7 @@ for (const {
   code,
   error,
   setupError,
+  category = null,
   second,
   passes,
 } of javascript) {
@@ -636,6 +700,7 @@ for (const {
       [judge, code],
     );
     assert.equal(summary.setupError, setupError);
+    assert.equal(summary.diagnostic?.category ?? null, category);
     if (error !== undefined) assert.equal(summary.cases[0].error, error);
     if (second) assert.equal(summary.cases[1].pass, true);
     if (passes) assert.equal(summary.cases[0].pass, true);
@@ -665,6 +730,160 @@ it("an uncaught error event with no line names none", async (t) => {
   });
   assert.equal(summary.setupError, "Error: lost");
 });
+
+// A SyntaxError sends the code to a second worker that only parses it. When
+// that worker cannot start, as on a page at its worker limit, the run still
+// ends with the error, uncategorized, and the URL made for it is revoked.
+it("a parse check that cannot start still ends the run", async (t) => {
+  const page = await openPage(t);
+  await page.goto(`${base}/observer.html`);
+  const result = await page.evaluate(async () => {
+    const created = [];
+    const revoked = new Set();
+    const make = URL.createObjectURL.bind(URL);
+    const revoke = URL.revokeObjectURL.bind(URL);
+    URL.createObjectURL = (blob) => {
+      const url = make(blob);
+      created.push(url);
+      return url;
+    };
+    URL.revokeObjectURL = (url) => {
+      revoked.add(url);
+      revoke(url);
+    };
+    let workers = 0;
+    self.Worker = class {
+      constructor() {
+        if (++workers > 1) throw new Error("too many workers");
+      }
+      postMessage() {
+        setTimeout(() =>
+          this.onerror({
+            message: "Uncaught SyntaxError: Unexpected token '{'",
+            lineno: 0,
+          }),
+        );
+      }
+      terminate() {}
+    };
+    const { runBrowserTests } = await import("/runners.js");
+    const summary = await Promise.race([
+      runBrowserTests(
+        "runtime-error-lines",
+        "function matchDisputedCharge(nums, target) {}\n",
+        "javascript",
+      ),
+      new Promise((resolve) => setTimeout(() => resolve(null), 5000)),
+    ]);
+    return {
+      summary,
+      workers,
+      parseUrlRevoked: revoked.has(created.at(-1)),
+    };
+  });
+  assert.notEqual(result.summary, null, "the run never settled");
+  assert.equal(result.workers, 2);
+  assert.equal(result.summary.setupError, "SyntaxError: Unexpected token '{'");
+  assert.equal(result.summary.diagnostic ?? null, null);
+  assert.equal(result.parseUrlRevoked, true);
+});
+
+// None of the code runs in the check worker. Code shaped to close a wrapper
+// early and loop is a script that does not parse, so the run names it a
+// syntax error without waiting for the check to give up.
+it("code shaped to close a wrapper and loop cannot stall the check", async (t) => {
+  const page = await openPage(t);
+  await page.goto(`${base}/observer.html`);
+  const { summary, elapsed } = await page.evaluate(async () => {
+    const { runBrowserTests } = await import("/runners.js");
+    const start = performance.now();
+    const summary = await runBrowserTests(
+      "runtime-error-lines",
+      "function f(n) { return n; }\n});\nwhile (true) {}\n(function () {\n",
+      "javascript",
+    );
+    return { summary, elapsed: performance.now() - start };
+  });
+  assert.match(summary.setupError, /^SyntaxError: /);
+  assert.equal(summary.diagnostic?.category, "syntax");
+  assert.ok(elapsed < 2500, `the run took ${Math.round(elapsed)} ms`);
+});
+
+// A parse check that never answers is ended by its own timer. That says
+// nothing about the code, so the run's SyntaxError stays uncategorized.
+it("a parse check that never answers names no category", async (t) => {
+  const page = await openPage(t);
+  await page.goto(`${base}/observer.html`);
+  const { summary, workers } = await page.evaluate(async () => {
+    let workers = 0;
+    self.Worker = class {
+      constructor() {
+        workers++;
+      }
+      // Only the run's worker is sent a message, so the check stays silent.
+      postMessage() {
+        setTimeout(() =>
+          this.onerror({
+            message: "Uncaught SyntaxError: Unexpected token '{'",
+            lineno: 0,
+          }),
+        );
+      }
+      terminate() {}
+    };
+    const { runBrowserTests } = await import("/runners.js");
+    const summary = await runBrowserTests(
+      "runtime-error-lines",
+      "function matchDisputedCharge(nums, target) {}\n",
+      "javascript",
+    );
+    return { summary, workers };
+  });
+  assert.equal(workers, 2);
+  assert.equal(summary.setupError, "SyntaxError: Unexpected token '{'");
+  assert.equal(summary.diagnostic?.category ?? null, null);
+});
+
+// The parse check names a syntax category only on the parse error itself. A
+// check worker that fails to load or is killed fires an error with an empty
+// message, and the run's SyntaxError then stays uncategorized, since it may
+// have been thrown as the code ran.
+for (const [check, category] of [
+  ["Uncaught SyntaxError: Unexpected token '{'", "syntax"],
+  ["", null],
+]) {
+  it(`a parse check failing with ${JSON.stringify(check)} names ${category}`, async (t) => {
+    const page = await openPage(t);
+    await page.goto(`${base}/observer.html`);
+    const summary = await page.evaluate(async (check) => {
+      let workers = 0;
+      self.Worker = class {
+        constructor() {
+          // The parse worker posts on its own, with no message sent to it.
+          if (++workers > 1)
+            setTimeout(() => this.onerror({ message: check, lineno: 0 }));
+        }
+        postMessage() {
+          setTimeout(() =>
+            this.onerror({
+              message: "Uncaught SyntaxError: Unexpected token '{'",
+              lineno: 0,
+            }),
+          );
+        }
+        terminate() {}
+      };
+      const { runBrowserTests } = await import("/runners.js");
+      return runBrowserTests(
+        "runtime-error-lines",
+        "function matchDisputedCharge(nums, target) {}\n",
+        "javascript",
+      );
+    }, check);
+    assert.equal(summary.setupError, "SyntaxError: Unexpected token '{'");
+    assert.equal(summary.diagnostic?.category ?? null, category);
+  });
+}
 
 it("an error whose message carries another stack names where it was built", async () => {
   const page = await browser.newPage();

@@ -263,12 +263,26 @@ export function mapCompilerResponse(response, editor = null) {
       diagnostic: DIAGNOSTIC.timeout,
     };
   if (response.didExecute === false) {
-    const text = compilerText(response.buildResult?.stderr || response.stderr);
+    // A build that exited non-zero is the candidate's code failing to compile.
+    // A build that succeeded and still did not run is the service's: no
+    // executor for the target, or a package it could not store. Its message
+    // is then in the top-level stderr, beside a build stderr that may hold
+    // warnings, such as javac's note on a raw type. So read the side at fault
+    // first and the other only when that one is empty, an empty array
+    // included.
+    const build = response.buildResult;
+    const failed = Boolean(build?.code);
+    const own = failed ? build.stderr : response.stderr;
+    const other = failed ? response.stderr : build?.stderr;
+    const text = compilerText(own?.length ? own : other);
     const diagnostics = editor ? remapDiagnostics(text, editor) : text;
     return {
       setupError:
-        diagnostics || "Compilation failed before the tests could run.",
-      diagnostic: DIAGNOSTIC.other,
+        diagnostics ||
+        (failed
+          ? "Compilation failed before the tests could run."
+          : "Compiler Explorer did not run the build."),
+      diagnostic: failed ? DIAGNOSTIC.compile : DIAGNOSTIC.other,
     };
   }
   if (response.code && response.code !== 0) {
@@ -885,16 +899,23 @@ function cppPrefixGuard(spec, lengthName) {
 /// older one skipped the harness test instead of running it. The generated code
 /// is never read by a candidate, so the plainer form costs nothing and keeps
 /// the test runnable wherever a JDK exists.
+///
+/// The candidate's code comes right after the harness's one import and ahead
+/// of its node classes. Java takes imports only before the first class, so a
+/// correct answer that opens with its own `import` would not compile after
+/// them, and that failure would be named the candidate's. A class may be used
+/// before it is declared, so the order costs the harness nothing, and
+/// `harnessLineOffset` measures the one line that is left.
 function javaHarness(spec, candidateCode) {
   candidateCode = candidateCode.replace(
     /\bpublic(?=\s+class\s+Solution\b)/g,
     "",
   );
   return `import java.util.*;
+${candidateCode}
 class ListNode { int val; ListNode next; ListNode() { this(0, null); } ListNode(int val) { this(val, null); } ListNode(int val, ListNode next) { this.val = val; this.next = next; } }
 class TreeNode { int val; TreeNode left; TreeNode right; TreeNode() { this(0, null, null); } TreeNode(int val) { this(val, null, null); } TreeNode(int val, TreeNode left, TreeNode right) { this.val = val; this.left = left; this.right = right; } }
 class Node { public int val; public boolean isLeaf; public Node next; public Node random; public List<Node> neighbors; public Node left; public Node right; public Node topLeft; public Node topRight; public Node bottomLeft; public Node bottomRight; public Node() { this(0); } public Node(int val) { this.val = val; this.neighbors = new ArrayList<>(); } public Node(int val, boolean isLeaf) { this(val); this.isLeaf = isLeaf; } public Node(boolean val, boolean isLeaf) { this(val ? 1 : 0, isLeaf); } public Node(int val, ArrayList<Node> neighbors) { this.val = val; this.neighbors = neighbors; } public Node(int val, Node left, Node right, Node next) { this(val); this.left = left; this.right = right; this.next = next; } public Node(int val, boolean isLeaf, Node topLeft, Node topRight, Node bottomLeft, Node bottomRight) { this(val, isLeaf); this.topLeft = topLeft; this.topRight = topRight; this.bottomLeft = bottomLeft; this.bottomRight = bottomRight; } public Node(boolean val, boolean isLeaf, Node topLeft, Node topRight, Node bottomLeft, Node bottomRight) { this(val ? 1 : 0, isLeaf, topLeft, topRight, bottomLeft, bottomRight); } }
-${candidateCode}
 class Main {
   private static final class HarnessCheck extends java.lang.RuntimeException {
     HarnessCheck(String message) { super(message); }
@@ -940,15 +961,16 @@ ${markedCases(
 }`;
 }
 
+/// The candidate's code comes before the node classes, as in `javaHarness`.
 function javaClassHarness(spec, candidateCode) {
   candidateCode = candidateCode.replace(
     new RegExp(`\\bpublic(?=\\s+class\\s+${spec.className}\\b)`, "g"),
     "",
   );
   return `import java.util.*;
+${candidateCode}
 class ListNode { int val; ListNode next; ListNode() { this(0, null); } ListNode(int val) { this(val, null); } ListNode(int val, ListNode next) { this.val = val; this.next = next; } }
 class TreeNode { int val; TreeNode left; TreeNode right; TreeNode() { this(0, null, null); } TreeNode(int val) { this(val, null, null); } TreeNode(int val, TreeNode left, TreeNode right) { this.val = val; this.left = left; this.right = right; } }
-${candidateCode}
 class Main {
   static String json(String value) { StringBuilder out = new StringBuilder("\\""); for (char c : value.toCharArray()) { if (c == '\\\\' || c == '"') out.append('\\\\').append(c); else if (c < 0x20) out.append(String.format("\\\\u%04x", (int) c)); else out.append(c); } return out.append('"').toString(); }
   static String json(boolean value) { return value ? "true" : "false"; }

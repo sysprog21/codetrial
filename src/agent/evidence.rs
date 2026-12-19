@@ -16,8 +16,8 @@ pub(crate) use hint_outcome::{HeldBack, HintOutcome};
 #[cfg(test)]
 pub(super) use node_kinds::comment_kind;
 use run_signals::TestState;
-pub(crate) use run_signals::run_failed_to_start;
-pub(super) use run_signals::{DiagnosticCategory, UNKNOWN_TEST_LANGUAGE};
+pub(super) use run_signals::{DiagnosticCategory, UNKNOWN_TEST_LANGUAGE, structured_category};
+pub(crate) use run_signals::{run_failed_to_build, run_failed_to_start};
 
 const LEDGER_VERSION: u32 = 1;
 const MAX_LEDGER_ENTRIES: usize = 256;
@@ -158,11 +158,7 @@ pub struct CodeState {
 
 /// # Why a zero is not written down
 ///
-/// A category is counted only when a runner named it from structured execution
-/// state, and the browser half names three of these: `timeout`,
-/// `runtime_signal` and `other`. A compile failure carries no structure that
-/// says whether it was a syntax error, a type error or a link error, so it is
-/// counted as `other` rather than guessed at.
+/// A category is counted only when a runner named it from a structured result.
 ///
 /// That makes a written-out `"syntax":0` a claim nothing measured. A model
 /// reading the projection took it as one, and a C session that failed to
@@ -178,6 +174,8 @@ pub struct DiagnosticState {
     pub type_errors: u32,
     #[serde(skip_serializing_if = "is_zero")]
     pub linker: u32,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub compile: u32,
     #[serde(skip_serializing_if = "is_zero")]
     pub runtime_signal: u32,
     #[serde(skip_serializing_if = "is_zero")]
@@ -517,6 +515,7 @@ impl EvidenceLedger {
             ("syntax", diagnostics.syntax),
             ("type", diagnostics.type_errors),
             ("linker", diagnostics.linker),
+            ("compile", diagnostics.compile),
             ("runtime signal", diagnostics.runtime_signal),
             ("timeout", diagnostics.timeout),
             ("warning", diagnostics.warnings),
@@ -833,6 +832,7 @@ impl EvidenceLedger {
             DiagnosticCategory::RuntimeSignal => self.diagnostics.runtime_signal += 1,
             DiagnosticCategory::Timeout => self.diagnostics.timeout += 1,
             DiagnosticCategory::Warning => self.diagnostics.warnings += 1,
+            DiagnosticCategory::Compile => self.diagnostics.compile += 1,
             DiagnosticCategory::Other => self.diagnostics.other += 1,
         }
         if !matches!(category, DiagnosticCategory::Warning) {

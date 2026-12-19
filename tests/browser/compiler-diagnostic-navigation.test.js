@@ -44,6 +44,7 @@ browserSuite({
 
 const compilationFailure = (lines) => ({
   didExecute: false,
+  buildResult: { code: 1, stderr: [] },
   stderr: lines.map((text) => ({ text })),
 });
 
