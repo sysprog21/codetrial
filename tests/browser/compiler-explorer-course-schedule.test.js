@@ -47,6 +47,15 @@ test("course-schedule accepts DFS from every module with a path set", () => {
 const inOrder = (_, requirements) =>
   requirements.every(([course, prerequisite]) => course > prerequisite);
 
+const singlePass = (moduleCount, requirements) => {
+  const indegree = Array(moduleCount).fill(0);
+  for (const [course] of requirements) indegree[course]++;
+  for (const [course, prerequisite] of requirements) {
+    if (indegree[prerequisite] === 0) indegree[course]--;
+  }
+  return indegree.every((count) => count === 0);
+};
+
 for (const [name, solver, ...labels] of [
   [
     "DFS from module 0 alone",
@@ -82,6 +91,11 @@ for (const [name, solver, ...labels] of [
   [
     "assuming module numbers give a valid order",
     inOrder,
+    "paths converge without a cycle",
+  ],
+  [
+    "Kahn traversal that scans requirements only once",
+    singlePass,
     "paths converge without a cycle",
   ],
 ]) {
