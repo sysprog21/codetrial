@@ -191,6 +191,27 @@
         ]
       ],
       "expected": true
+    },
+    {
+      "label": "loop between the last two modules",
+      "input": [
+        5,
+        [
+          [
+            0,
+            3
+          ],
+          [
+            4,
+            3
+          ],
+          [
+            3,
+            4
+          ]
+        ]
+      ],
+      "expected": false
     }
   ],
   "paramNames": [

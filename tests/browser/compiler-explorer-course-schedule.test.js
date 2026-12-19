@@ -16,13 +16,17 @@ const solve =
       after[prerequisite].push(course);
     }
 
+    const done = options.breakOnFinished ? new Set() : null;
     function visit(course, path) {
+      if (done?.has(course)) return true;
       if (path.has(course)) return false;
       path.add(course);
       for (const next of after[course]) {
+        if (done?.has(next)) break;
         if (!visit(next, path)) return false;
         if (options.firstOutgoingOnly) break;
       }
+      done?.add(course);
       if (!options.keepFinished) path.delete(course);
       return true;
     }
@@ -33,7 +37,10 @@ const solve =
       const roots = [...after.keys()].filter((c) => !dependent.has(c));
       return roots.length > 0 && roots.every((root) => visit(root, new Set()));
     }
-    return after.every((_, course) => visit(course, new Set()));
+    const starts = options.requirementBound
+      ? after.slice(0, requirements.length)
+      : after;
+    return starts.every((_, course) => visit(course, new Set()));
   };
 
 test("course-schedule accepts DFS from every module with a path set", () => {
@@ -88,11 +95,23 @@ for (const [name, solver, ...labels] of [
     solve({ onlyZero: true }),
     "cycle in a separate group of modules",
     "chain beside a two-module cycle",
+    "loop between the last two modules",
   ],
   [
     "DFS from roots only",
     solve({ rootsOnly: true }),
     "chain beside a two-module cycle",
+    "loop between the last two modules",
+  ],
+  [
+    "DFS bounded by the number of requirements",
+    solve({ requirementBound: true }),
+    "loop between the last two modules",
+  ],
+  [
+    "DFS that stops at a finished neighbor",
+    solve({ breakOnFinished: true }),
+    "loop between the last two modules",
   ],
   [
     "DFS that keeps finished modules on the path",
@@ -103,6 +122,7 @@ for (const [name, solver, ...labels] of [
     "DFS that follows only the first outgoing edge",
     solve({ firstOutgoingOnly: true }),
     "cycle in a separate group of modules",
+    "loop between the last two modules",
   ],
   [
     "DFS that keeps only the last outgoing edge",

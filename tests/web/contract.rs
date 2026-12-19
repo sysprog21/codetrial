@@ -921,6 +921,7 @@ fn static_problem_bank_and_judges_cover_each_problem() {
         ("course-schedule", "chain beside a two-module cycle"),
         ("course-schedule", "module requires itself"),
         ("course-schedule", "module 0 follows module 1"),
+        ("course-schedule", "loop between the last two modules"),
         ("course-schedule-ii", "branching dependencies"),
         ("snakes-and-ladders", "unreachable trap"),
         ("snakes-and-ladders", "portal lands on another portal"),
