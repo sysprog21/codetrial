@@ -599,7 +599,8 @@ export function decomposeResume(source) {
         !fields.organization &&
         !isBulletLine(next) &&
         !sentence &&
-        !continues
+        !continues &&
+        !(section.kind === "education" && entry && /^thesis\s*:/iu.test(text))
       ) {
         newEntry({ ...fields, organization: text }, next);
         headerThrough = index + 1;
