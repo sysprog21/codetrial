@@ -907,6 +907,13 @@ fn static_problem_bank_and_judges_cover_each_problem() {
             "validate-binary-search-tree",
             "deep descendant violates ancestor",
         ),
+        ("validate-binary-search-tree", "left child equals root"),
+        ("validate-binary-search-tree", "right child equals root"),
+        ("validate-binary-search-tree", "32-bit extreme keys"),
+        (
+            "validate-binary-search-tree",
+            "key equals a non-parent ancestor",
+        ),
         ("surrounded-regions", "edge connected pocket stays"),
         ("surrounded-regions", "corridor with four turns stays"),
         ("surrounded-regions", "lone air on every side stays"),
