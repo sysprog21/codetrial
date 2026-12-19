@@ -203,6 +203,7 @@ const nodes = {
   peerPractice: document.querySelector("#peer-practice"),
   sessionHeading: document.querySelector("#session-heading"),
   recordingHistory: document.querySelector("#recording-history"),
+  deviceReportNote: document.querySelector("#device-report-note"),
   historyHeader: document.querySelector("#history-header"),
   history: document.querySelector("#history"),
   deleteReports: document.querySelector("#delete-reports"),
@@ -223,6 +224,7 @@ const nodes = {
     "#practice-focus-share-input",
   ),
   progressSummary: document.querySelector("#progress-summary"),
+  pastAttemptsLink: document.querySelector("#past-attempts-link"),
   attemptHistoryTitle: document.querySelector("#attempt-history-title"),
   attemptPageAnnouncement: document.querySelector("#attempt-page-announcement"),
   attemptPagination: document.querySelector("#attempt-pagination"),
@@ -1081,6 +1083,83 @@ let progressNormalized = [];
 let historyPageMapLookupFailed = false;
 let progressSuffix = "saved";
 let progressLogin = null;
+const progressFilters = [
+  nodes.progressProblem,
+  nodes.progressDifficulty,
+  nodes.progressLanguage,
+  nodes.progressDuration,
+  nodes.progressMode,
+];
+
+function progressFiltersAreClear() {
+  const { from, to } = readProgressDates();
+  return (
+    from === null &&
+    to === null &&
+    progressFilters.every((filter) => filter.value === "all")
+  );
+}
+
+let initialHistory = captureInitialHistory();
+
+function isAttemptHistoryHash(hash) {
+  return (
+    hash === "#attempt-history-title" ||
+    new URLSearchParams(hash.slice(1)).has("attempt")
+  );
+}
+
+function captureInitialHistory() {
+  const hash = window.location.hash;
+  if (!hash || !isAttemptHistoryHash(hash)) return null;
+  const type = performance.getEntriesByType("navigation")[0]?.type;
+  const restored = type === "back_forward";
+  const interaction = new AbortController();
+  const options = { capture: true, once: true, signal: interaction.signal };
+  const events = ["pointerdown", "keydown", "wheel", "touchstart"];
+  // Reload and Back can scroll while the report rows are still loading.
+  if (type === "navigate") events.push("scroll");
+  for (const event of events) {
+    window.addEventListener(event, () => interaction.abort(), options);
+  }
+  return {
+    hash,
+    restored,
+    saved: restored ? window.history.state?.attemptScroll : null,
+    interaction,
+    restoredView: null,
+  };
+}
+
+function takeInitialHistory() {
+  const pending = initialHistory;
+  initialHistory = null;
+  return pending;
+}
+
+function matchesSavedAttemptView(saved, hash) {
+  return (
+    saved?.hash === hash &&
+    saved.login === (accountHistory === true ? progressLogin : null) &&
+    progressFiltersAreClear()
+  );
+}
+
+window.addEventListener("pagehide", () => {
+  const hash = window.location.hash;
+  if (!isAttemptHistoryHash(hash)) return;
+  // Only a rendered unfiltered list has a position that can be restored.
+  const attemptScroll =
+    historyReady && shownAttempts.length > 0 && progressFiltersAreClear()
+      ? {
+          hash,
+          login: accountHistory === true ? progressLogin : null,
+          y: window.scrollY,
+          ...attemptPagination.position(),
+        }
+      : null;
+  window.history.replaceState({ ...window.history.state, attemptScroll }, "");
+});
 /// From learning that the history belongs to another login until its rows land.
 /// The old list stays visible meanwhile; lock pagination, selection, and
 /// "Download selected" until the new account's list is drawn, which clears
@@ -1123,13 +1202,7 @@ const readProgressDates = mountProgressDates({
   onChange: applyProgressFilters,
 });
 
-for (const filter of [
-  nodes.progressProblem,
-  nodes.progressDifficulty,
-  nodes.progressLanguage,
-  nodes.progressDuration,
-  nodes.progressMode,
-]) {
+for (const filter of progressFilters) {
   filter.addEventListener("change", applyProgressFilters);
 }
 nodes.deleteReports.addEventListener("click", deleteSavedReports);
@@ -1375,7 +1448,13 @@ start.addEventListener("click", async () => {
 window.addEventListener("pageshow", (event) => {
   // Form restoration can follow pageshow without firing change. Read the DOM
   // on the next task; syncLobbyControls keeps an in-flight start latched.
-  setTimeout(syncSelectionMode, 0);
+  setTimeout(() => {
+    syncSelectionMode();
+    // The date controller queued its pageshow read first. Use its applied
+    // dates before opening a linked attempt or restoring a saved position.
+    if (!event.persisted && initialHistory?.restored && historyLoad === 0)
+      refreshHistory({ initial: initialHistory });
+  }, 0);
   // Only the restore. A normal load fires this too, after `load`, which is
   // late enough to re-enable a button the candidate already pressed and hand
   // them a second navigation.
@@ -1598,10 +1677,11 @@ applyDifficulties();
 // one that starts an interview on nothing. `finally` rather than `then` for the
 // same reason: a rejection in `loadAccount` would otherwise leave it disabled
 // for good.
-refreshHistory();
+if (!initialHistory?.restored) refreshHistory();
 
-function refreshHistory({ afterLogout = false } = {}) {
+function refreshHistory({ afterLogout = false, initial = null } = {}) {
   if (logoutPending && !afterLogout) return;
+  const interaction = initialHistory?.interaction;
   renderProblemAttempts([]);
   const generation = ++historyLoad;
   historyRefreshing = generation > 1;
@@ -1622,6 +1702,21 @@ function refreshHistory({ afterLogout = false } = {}) {
         settle();
         if (afterLogout) finishLogoutRecovery();
         if (recheckDisplacedFocus) restoreLogoutFocus();
+        const offset = initial?.restoredView;
+        const { page, limit } = attemptPagination.position();
+        if (
+          offset &&
+          matchesSavedAttemptView(offset, window.location.hash) &&
+          offset.page === page &&
+          offset.limit === limit &&
+          !initial.interaction.signal.aborted &&
+          document.activeElement === document.body &&
+          !nodes.history.hidden &&
+          Number.isFinite(offset.y)
+        ) {
+          window.scrollTo({ top: offset.y, behavior: "instant" });
+        }
+        interaction?.abort();
       }
     });
 }
@@ -2597,7 +2692,15 @@ function title(card) {
   return card.button.querySelector(".problem-title").textContent;
 }
 
+function setShown(node, shown) {
+  if (!shown) moveFocusOut(nodes.practiceTitle, node);
+  node.hidden = !shown;
+}
+
 function showProgressError(message) {
+  takeInitialHistory()?.interaction.abort();
+  setShown(nodes.pastAttemptsLink, false);
+  setShown(nodes.deviceReportNote, false);
   if (paginationSourcePending) {
     unselectedAttempts.clear();
     // A failed replacement must not retain the previous account's page.
@@ -2650,6 +2753,7 @@ function showProgress(entries, suffix, pageMapLookupFailed = false) {
   // these rows, so a dropdown change has nothing to re-sanitize.
   progressNormalized = normalizeProgressEntries(entries);
   historyPageMapLookupFailed = pageMapLookupFailed;
+  setShown(nodes.pastAttemptsLink, progressNormalized.length > 0);
   renderProblemAttempts(progressNormalized);
   // A different store or login replaces the list. Even when the new rows use
   // the same ids, selection and page position belong to the previous source.
@@ -2658,7 +2762,35 @@ function showProgress(entries, suffix, pageMapLookupFailed = false) {
     attemptPagination.reset();
   }
   progressSuffix = suffix;
-  const erasable = entries.length > 0 || readDeviceHistory().length > 0;
+  const hash = window.location.hash;
+  const fragment = new URLSearchParams(hash.slice(1));
+  const linkedAttemptId = fragment.get("attempt");
+  const revision = Number(fragment.get("revision"));
+  const expectedRevision = Number.isSafeInteger(revision)
+    ? Math.max(0, revision)
+    : 0;
+  const linkedCopy = linkedAttemptId
+    ? progressNormalized.find((attempt) => attempt.id === linkedAttemptId)
+    : null;
+  const checkDevice =
+    accountHistory === true &&
+    linkedAttemptId &&
+    (linkedCopy || entries.length === 0);
+  const deviceEntries =
+    entries.length === 0 || checkDevice ? readDeviceHistory() : [];
+  const [deviceCopy] = checkDevice
+    ? normalizeProgressEntries(
+        deviceEntries.filter((entry) => entry?.id === linkedAttemptId),
+      )
+    : [];
+  const newerDeviceCopy =
+    linkedCopy && deviceCopy?.reportRevision > linkedCopy.reportRevision;
+  const deviceOnly =
+    deviceCopy?.reportRevision >= expectedRevision &&
+    (newerDeviceCopy || progressNormalized.length === 0);
+  const staleLinkedCopy =
+    linkedCopy && linkedCopy.reportRevision < expectedRevision;
+  const erasable = entries.length > 0 || deviceEntries.length > 0;
   nodes.historyHeader.hidden =
     !erasable && nodes.recordingHistory?.hidden !== false;
   nodes.deleteReports.hidden = !erasable;
@@ -2691,7 +2823,35 @@ function showProgress(entries, suffix, pageMapLookupFailed = false) {
     })),
     "All workspaces",
   );
-  renderProgress();
+  const initial = takeInitialHistory();
+  const focused = document.activeElement;
+  const canMoveFocus =
+    initial &&
+    !initial.restored &&
+    !initial.interaction.signal.aborted &&
+    (focused === document.body || focused === null);
+  const destination = initial?.hash === hash ? hash : "";
+  const pageRestored =
+    matchesSavedAttemptView(initial?.saved, destination) &&
+    attemptPagination.restore(initial.saved, model.attempts.length);
+  const targetId = destination && !pageRestored ? linkedAttemptId : null;
+  const target = renderProgress(
+    deviceOnly || staleLinkedCopy ? null : targetId,
+  );
+  setShown(nodes.deviceReportNote, deviceOnly);
+  if (
+    canMoveFocus &&
+    ((deviceOnly && targetId) ||
+      (!nodes.history.hidden &&
+        (targetId || destination === "#attempt-history-title")))
+  ) {
+    const focus = deviceOnly
+      ? nodes.deviceReportNote
+      : (target ?? nodes.attemptHistoryTitle);
+    focus.focus({ preventScroll: true });
+    focus.scrollIntoView({ block: "center" });
+  }
+  if (pageRestored) initial.restoredView = initial.saved;
 }
 
 function focusProblemPicker() {
@@ -2814,11 +2974,16 @@ function renderRecentPerformance() {
 /// Taken rather than re-derived: normalizing again here is what let the trends
 /// panel and this list disagree about which stored rows count as an attempt,
 /// and it cost one more sanitizing pass over every stored report.
-function renderAttemptHistory(attempts, preserveDownloadNote = false) {
-  const pageAttempts = attemptPagination.items(attempts);
+function renderAttemptHistory(
+  attempts,
+  preserveDownloadNote = false,
+  targetId,
+) {
+  const pageAttempts = attemptPagination.items(attempts, targetId);
   nodes.attemptHistory.replaceChildren();
   visibleReportDownloadButtons.clear();
   shownAttempts = attempts;
+  let target;
   for (const attempt of pageAttempts) {
     const saved = savedAttemptReport(attempt);
     const item = document.createElement("li");
@@ -2880,6 +3045,7 @@ function renderAttemptHistory(attempts, preserveDownloadNote = false) {
     const open = document.createElement("button");
     open.type = "button";
     open.textContent = "Open report";
+    if (targetId && attempt.id === targetId) target = open;
     const download = document.createElement("button");
     download.type = "button";
     download.textContent = "Download report (.md)";
@@ -3000,6 +3166,7 @@ function renderAttemptHistory(attempts, preserveDownloadNote = false) {
     nodes.attemptHistory.append(item);
   }
   syncAttemptSelection(preserveDownloadNote);
+  return target;
 }
 
 /// The id where there is one, which a reload keeps. A row with none has nothing
@@ -3440,7 +3607,7 @@ function renderFrameworkChart(framework, model) {
   return table;
 }
 
-function renderProgress() {
+function renderProgress(targetId) {
   const filters = {
     problemId: nodes.progressProblem.value,
     difficulty: nodes.progressDifficulty.value,
@@ -3455,7 +3622,7 @@ function renderProgress() {
   nodes.progressTopics.replaceChildren();
   // Loading, filtering, and deletion redraw the history without announcing a page.
   nodes.attemptPageAnnouncement.textContent = "";
-  renderAttemptHistory(model.attempts);
+  const target = renderAttemptHistory(model.attempts, false, targetId);
   if (model.total === 0) {
     moveFocusOut(nodes.practiceTitle, nodes.history);
     nodes.history.hidden = true;
@@ -3515,6 +3682,7 @@ function renderProgress() {
       nodes.progressTopics.append(item);
     }
   }
+  return target;
 }
 function syncFilter(select, options, allLabel = "All") {
   const selected = select.value;
@@ -3546,7 +3714,26 @@ function select(selector, chosen) {
 
 mountProblemGrid();
 
-const updateNotice = mountUpdateNotice({ fetchJson, readStored, writeStored });
+const updateNotice = mountUpdateNotice({
+  fetchJson,
+  readStored,
+  writeStored,
+  onShow(notice) {
+    const focused = document.activeElement;
+    if (focused !== nodes.deviceReportNote && !nodes.history.contains(focused))
+      return;
+    const control = focused.getBoundingClientRect();
+    const card = notice.getBoundingClientRect();
+    if (
+      control.left < card.right &&
+      control.right > card.left &&
+      control.top < card.bottom &&
+      control.bottom > card.top
+    ) {
+      focused.scrollIntoView({ block: "center" });
+    }
+  },
+});
 void updateNotice.refresh();
 
 function syncFocusSharing() {

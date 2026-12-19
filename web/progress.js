@@ -113,6 +113,9 @@ export function normalizeProgressEntry(raw) {
       : null;
   return {
     id: String(entry.id ?? wrapper.id ?? ""),
+    reportRevision: Number.isSafeInteger(entry.reportRevision)
+      ? Math.max(0, entry.reportRevision)
+      : 0,
     at: entryTime(raw),
     problemId: typeof entry.problemId === "string" ? entry.problemId : "",
     // Only an unchecked row with a non-blank string problem id offers a reload.

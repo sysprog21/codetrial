@@ -154,3 +154,36 @@ test("the preflight's way back returns to the lobby and stops every device it ho
     await page.close();
   }
 });
+
+test("leaving preflight in task mode returns to the configured lobby", async (t) => {
+  if (!browser) return t.skip("playwright chromium unavailable");
+  const page = await browser.newPage();
+  try {
+    await page.route("**/runtime-config.js", (route) =>
+      route.fulfill({
+        contentType: "text/javascript",
+        body: `${DEFAULT_RUNTIME_CONFIG}globalThis.CODETRIAL_LOBBY_PATH = "/index.html";`,
+      }),
+    );
+    await page.route(`${base}/`, (route) =>
+      route.fulfill({
+        status: 307,
+        headers: { location: "/t/default/rubik" },
+      }),
+    );
+    await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
+      waitUntil: "domcontentloaded",
+    });
+    const [returning] = await Promise.all([
+      page.waitForRequest(
+        (request) =>
+          request.isNavigationRequest() && request.frame() === page.mainFrame(),
+      ),
+      page.locator("#audio-check-leave").click(),
+    ]);
+    assert.equal(new URL(returning.url()).pathname, "/index.html");
+    await page.waitForURL(`${base}/index.html`);
+  } finally {
+    await page.close();
+  }
+});

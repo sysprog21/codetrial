@@ -563,6 +563,7 @@ const state = {
   // True only after the latest report save confirms a local or account copy
   // the Past attempts flow can reopen.
   reportPersisted: false,
+  leavingRoom: false,
   isGuest: false,
   phase: "live",
   transcript: null, // createTranscriptView, built in init once nodes exist
@@ -632,6 +633,7 @@ const beforeUnloadGuard = createBeforeUnloadGuard(window);
 // module again. Recheck Strict preflight only when the existing unload policy
 // allows leaving: an active attempt or unsaved report must remain available.
 window.addEventListener("pageshow", (event) => {
+  if (event.persisted && state.leavingRoom) restoreRoomDeparture();
   if (
     !strict ||
     !event.persisted ||
@@ -654,6 +656,18 @@ function updateBeforeUnloadGuard() {
       reportPersisted: state.reportPersisted,
     }),
   );
+}
+
+function restoreRoomDeparture() {
+  state.leavingRoom = false;
+  updateBeforeUnloadGuard();
+  if (state.reportSkipped) {
+    nodes.endingTitle.textContent = "Report skipped";
+    nodes.endingDetail.textContent = "You can return to the lobby.";
+    nodes.leaveRoom.textContent = "Back to lobby";
+    nodes.leaveRoom.hidden = false;
+    nodes.leaveRoom.focus();
+  }
 }
 
 const nodes = {
@@ -1644,7 +1658,8 @@ function bindEvents() {
       void leaveRoom(practiceButton);
       return;
     }
-    if (event.target.closest("#done")) leaveRoom();
+    if (event.target.closest("#done"))
+      void leaveRoom(null, reportLobbyDestination);
     if (event.target.closest("#download-report")) void downloadReport();
   });
   // Typing, applyEditorEdit and restoreEditorHistory all end in an input event,
@@ -2013,7 +2028,7 @@ function runAudioCheck() {
       // Dispose before navigation so a late grant cannot start recording.
       localRecording.dispose();
       await recordingStopped;
-      window.location.assign("/");
+      window.location.assign(lobbyPath());
     };
 
     // Browsers keep audio blocked until a user gesture, and the tone is the
@@ -5242,8 +5257,21 @@ async function skipReport() {
   await leaveRoom();
 }
 
-async function leaveRoom(practiceButton = null) {
-  if (state.downloadingReport) return;
+function lobbyPath() {
+  return globalThis.CODETRIAL_LOBBY_PATH ?? "/";
+}
+
+function reportLobbyDestination(path) {
+  if (!state.reportPersisted) return path;
+  const fragment = new URLSearchParams({
+    attempt: state.reportId,
+    revision: String(saveGeneration),
+  });
+  return `${path}#${fragment}`;
+}
+
+async function leaveRoom(practiceButton = null, destination = null) {
+  if (state.downloadingReport || state.leavingRoom) return;
   if (state.phase === "report_recovery") {
     if (state.reportSkipped) {
       reportRecovery.stop();
@@ -5271,13 +5299,42 @@ async function leaveRoom(practiceButton = null) {
   ) {
     return;
   }
-  beforeUnloadGuard.dispose();
-  stopEndingClock();
-  void state.room?.disconnect?.();
-  stopAvatar();
-  stopLocalMedia();
-  await localRecording.stop();
-  window.location.href = "/";
+  const retryButton =
+    state.phase === "report"
+      ? (practiceButton ?? nodes.report.querySelector("#done"))
+      : null;
+  const status =
+    state.phase === "report"
+      ? (practiceButton?.parentElement?.querySelector(
+          "[data-practice-focus-status]",
+        ) ?? nodes.report.querySelector("#report-leave-status"))
+      : null;
+  if (status) status.textContent = "";
+  state.leavingRoom = true;
+  try {
+    beforeUnloadGuard.dispose();
+    stopEndingClock();
+    void state.room?.disconnect?.()?.catch?.(() => {});
+    stopAvatar();
+    stopLocalMedia();
+    await localRecording.stop();
+    const path = lobbyPath();
+    const url = destination ? destination(path) : path;
+    if (typeof window.navigation?.navigate === "function") {
+      // Stop can abort the return before it commits and leave this page active.
+      const { committed, finished } = window.navigation.navigate(url);
+      void finished.catch(() => {});
+      await committed.catch(restoreRoomDeparture);
+    } else {
+      window.location.href = url;
+    }
+  } catch {
+    restoreRoomDeparture();
+    (status ?? nodes.endingDetail).textContent =
+      "Could not return to the lobby. Try again.";
+    if (retryButton && document.activeElement === retryButton)
+      retryButton.scrollIntoView({ block: "center" });
+  }
 }
 
 async function showReport() {
@@ -5541,6 +5598,7 @@ async function saveHistory(report = state.report) {
   //
   // One id per interview, so an outcome saved over a provisional failure
   // replaces it in both stores instead of filing a second attempt.
+  // The save generation distinguishes those copies if one store is behind.
   // The token response is authoritative for guest mode. Always try to
   // preserve a local copy; guests must not write account history.
   state.reportId ||= randomId();
@@ -5552,8 +5610,11 @@ async function saveHistory(report = state.report) {
   // The code for the same reason: there is none, and an empty string would be
   // shown as an empty editor. history.js keeps it in the short history only.
   const marks = unclearLines();
+  const code = whiteboard ? null : currentCode();
+  const generation = ++saveGeneration;
   const entry = {
     id: state.reportId,
+    reportRevision: generation,
     date: new Date().toISOString(),
     interviewId: state.interviewId,
     problemId: problem.page,
@@ -5565,12 +5626,11 @@ async function saveHistory(report = state.report) {
     interviewMode: mode,
     report,
     ...(marks.length > 0 && { unclearLines: marks }),
-    code: whiteboard ? null : currentCode(),
+    code,
   };
   // A later save may replace an earlier report under this same id. Keep the
   // warning active until this save itself confirms that Past attempts can
   // reopen the current copy.
-  const generation = ++saveGeneration;
   state.reportPersisted = false;
   updateBeforeUnloadGuard();
   const result = await saveReportHistory(entry, {
@@ -5586,7 +5646,7 @@ async function saveHistory(report = state.report) {
 async function downloadReport() {
   const button = nodes.report.querySelector?.("#download-report");
   const done = nodes.report.querySelector?.("#done");
-  if (state.downloadingReport || button?.disabled) return;
+  if (state.leavingRoom || state.downloadingReport || button?.disabled) return;
   state.downloadingReport = true;
   syncPracticeFocusButtons();
   if (button) button.disabled = true;

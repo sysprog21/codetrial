@@ -1286,7 +1286,7 @@ test("the skip packet is the control message the agent listens for", async () =>
 test("skip waits for agent acknowledgement before disconnecting", async () => {
   const script = interviewSource();
   const { skipReportPayload } = await import(webUrl("lib.js"));
-  const bodies = ["skipReport", "leaveRoom", "receiveControl"]
+  const bodies = ["skipReport", "leaveRoom", "lobbyPath", "receiveControl"]
     .map((name) => `${functionBody(script, name)}\n}`)
     .join("\n");
 
