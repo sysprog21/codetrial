@@ -1881,6 +1881,46 @@
           ]
         ],
         "expected": 0
+      },
+      {
+        "label": "one viable start among equal drains",
+        "input": [
+          [
+            2,
+            1,
+            4,
+            5
+          ],
+          [
+            3,
+            3,
+            3,
+            3
+          ]
+        ],
+        "expected": 2
+      },
+      {
+        "label": "surplus left after the only viable start",
+        "input": [
+          [
+            2,
+            4,
+            0,
+            0,
+            4,
+            0
+          ],
+          [
+            1,
+            1,
+            2,
+            3,
+            1,
+            1
+          ]
+        ],
+        "expected": 4
       }
     ],
     "paramNames": [
