@@ -15,12 +15,14 @@
 // to the neutral panel while the download ran to completion anyway and was
 // then thrown away.
 //
-// 60 and not 30 because the download is no longer local. The deadline now has
-// to cover a round trip to the model's upstream host, the SHA-256 of 11 MB,
-// and the parse, and 30 was the download alone at the connection speed above.
-// Getting this wrong is close to invisible: the cache makes the second attempt
-// succeed, so whoever tests it twice never sees the first one fail.
+// A cold load includes a round trip to the host and a digest over the model.
+// The live stage bounds byte preparation separately from renderer work. The
+// recording page shares this duration as a deadline for its combined load.
 export const LOAD_TIMEOUT_MS = 60000;
+
+export function avatarPrepareTimeoutMs(timeoutMs = LOAD_TIMEOUT_MS) {
+  return 2 * timeoutMs;
+}
 
 // Analyser. 512 bins at 48 kHz is ~10.7 ms of audio, and averaging 5 frames
 // smooths the per-syllable gaps without lagging behind speech.
@@ -145,12 +147,15 @@ function approach(current, target, dt, durationMs) {
 export function createAvatar({
   mount,
   loadModel,
+  prepareModel,
   now = () => Date.now(),
   timeoutMs = LOAD_TIMEOUT_MS,
+  prepareTimeoutMs = avatarPrepareTimeoutMs(timeoutMs),
   reducedMotion = false,
   onState = () => {},
 }) {
   let model = null;
+  let modelAdopted = false;
   let phase = "loading";
   let lastFrame = null;
   // Open by default, deliberately. A closed default means every path that
@@ -181,10 +186,10 @@ export function createAvatar({
   // panel text from the `ready` promise instead wrote it one microtask later
   // than the attribute, so anything watching the attribute could read the old
   // text, and a load that failed after destroy() still overwrote it.
-  function setPhase(next) {
+  function setPhase(next, error) {
     phase = next;
     if (mount?.dataset) mount.dataset.avatarState = next;
-    onState(next);
+    onState(next, error);
   }
 
   setPhase("loading");
@@ -196,14 +201,30 @@ export function createAvatar({
   // synchronously would otherwise escape past withTimeout and out of
   // createAvatar, leaving the mount stuck on "loading" forever with no panel
   // text and no rejection anyone can catch.
-  const loading = Promise.resolve().then(() => loadModel(loadAbort.signal));
+  // Byte preparation can include an expired prefetch and one fresh download.
+  // Bound storage waits too, without spending the renderer's own deadline.
+  const prepared = prepareModel
+    ? withTimeout(
+        Promise.resolve().then(() => prepareModel(loadAbort.signal)),
+        prepareTimeoutMs,
+      )
+    : Promise.resolve();
+  // Defer the callback until the render deadline has been armed below.
+  const loading = prepared.then((bytes) =>
+    Promise.resolve().then(() => {
+      loadAbort.signal.throwIfAborted();
+      return loadModel(loadAbort.signal, bytes);
+    }),
+  );
 
-  const ready = withTimeout(loading, timeoutMs)
+  const ready = prepared
+    .then(() => withTimeout(loading, timeoutMs))
     .then((loaded) => {
       if (ended()) return false;
       if (!loaded || typeof loaded.apply !== "function")
         throw new Error("avatar model has no apply()");
       model = loaded;
+      modelAdopted = true;
       setPhase("ready");
       return true;
     })
@@ -219,7 +240,7 @@ export function createAvatar({
       loadAbort.abort();
       if (ended()) return false;
       console.warn("codetrial avatar_unavailable", error);
-      setPhase("unavailable");
+      setPhase("unavailable", error);
       return false;
     });
 
@@ -235,7 +256,7 @@ export function createAvatar({
   const settled = ready
     .then(() => loading)
     .then((loaded) => {
-      if (loaded && loaded !== model) loaded.dispose?.();
+      if (loaded && !modelAdopted) loaded.dispose?.();
     })
     .catch(() => {});
 
@@ -282,6 +303,14 @@ export function createAvatar({
   /// One frame. Returns the pose it pushed, or null when there is nothing to
   /// drive, so a caller can assert without reaching into the model.
   function frame(at = now()) {
+    return draw(at, false);
+  }
+
+  function warmup(at = now()) {
+    return draw(at, true);
+  }
+
+  function draw(at, warming) {
     if (phase !== "ready" || !model) return null;
     // A clock that is not a finite, forward-moving number is treated as no
     // elapsed time rather than propagated. One frame(NaN) used to make gazeX
@@ -293,14 +322,24 @@ export function createAvatar({
     // startup would animate the avatar arriving, which nobody asked for; only
     // changes after that ease.
     const dt = lastFrame === null ? Infinity : Math.max(0, clock - lastFrame);
-    lastFrame = clock;
 
     // Reduced motion keeps the speech cue and drops everything decorative:
     // no blink, no breathing, no easing between states.
     const duration = reducedMotion ? 0 : TRANSITION_MS;
     const gaze = gazeTarget();
-    current.gazeX = approach(current.gazeX, gaze.x, dt, duration);
-    current.gazeY = approach(current.gazeY, gaze.y, dt, duration);
+    const gazeX = clampTo(
+      approach(current.gazeX, gaze.x, dt, duration),
+      GAZE_BOUND,
+    );
+    const gazeY = clampTo(
+      approach(current.gazeY, gaze.y, dt, duration),
+      GAZE_BOUND,
+    );
+    if (!warming) {
+      lastFrame = clock;
+      current.gazeX = gazeX;
+      current.gazeY = gazeY;
+    }
 
     // Every preset moves every frame: the incoming one toward its own target,
     // the others toward zero. That is the cross-fade, and it is why the weight
@@ -310,12 +349,10 @@ export function createAvatar({
     for (const name of EXPRESSION_NAMES) {
       const to = name === wanted.name ? wanted.weight : 0;
       const next = approach(expressionWeights.get(name), to, dt, duration);
-      expressionWeights.set(name, next);
+      if (!warming) expressionWeights.set(name, next);
       expression[name] = clamp01(next);
     }
 
-    const gazeX = clampTo(current.gazeX, GAZE_BOUND);
-    const gazeY = clampTo(current.gazeY, GAZE_BOUND);
     const pose = {
       mouth: clamp01(target.mouth),
       blink: reducedMotion ? 0 : blinkWeight(clock),
@@ -327,7 +364,8 @@ export function createAvatar({
       expression,
       agentState,
     };
-    model.apply(pose);
+    if (warming && model.warmup) model.warmup(pose);
+    else model.apply(pose);
     return pose;
   }
 
@@ -347,6 +385,7 @@ export function createAvatar({
     setExpression,
     setSpeaking,
     frame,
+    warmup,
     destroy,
     ready,
     // Resolves once the load has finished and a model nobody adopted has been

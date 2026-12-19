@@ -10,7 +10,7 @@
 
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-
+import { routeModelStub } from "./interview-fixture.js";
 import {
   closeSetupCheck,
   DEFAULT_RUNTIME_CONFIG,
@@ -57,6 +57,12 @@ async function openInterview(
     );
   }
   page ??= await browser.newPage({ viewport: { width, height } });
+  // Prefetch begins during setup, so hold the model before navigating. These
+  // placement checks need neither a model host nor geometry or WebGL.
+  await page.route(
+    "https://raw.githubusercontent.com/**",
+    () => new Promise(() => {}),
+  );
   if (drawing)
     await page.route("**/interview.js", (route) =>
       route.fulfill({
@@ -72,6 +78,12 @@ async function openInterview(
   return page;
 }
 
+async function startAvatarForLayout(page) {
+  await page.evaluate(async () => {
+    const { startAvatar } = await import("/avatar/stage.js");
+    startAvatar();
+  });
+}
 /// The problem has loaded and the page's handlers are bound.
 const interviewReady = (page) =>
   page.waitForFunction(
@@ -517,6 +529,7 @@ test("an expanded Example drawing turns Jim's stage into the compact card over t
     const page = await openInterview(width, height, "&exampleDrawing=1");
     try {
       await closeSetupCheck(page);
+      await startAvatarForLayout(page);
       await page
         .locator("#example-board")
         .evaluate((node) => (node.open = true));
@@ -612,6 +625,7 @@ test("expanding with focus on Hide avatar moves it to Jim's stage", async (t) =>
   const page = await openInterview(1440, 900, "&exampleDrawing=1");
   try {
     await closeSetupCheck(page);
+    await startAvatarForLayout(page);
     await page.locator("#example-board").evaluate((node) => (node.open = true));
     await page.locator("#hide-avatar").focus();
     // A resize that leaves the window wide keeps the button, and its focus.
@@ -1361,17 +1375,11 @@ test("Move stage switches sides without moving the editor", async (t) => {
     // for Hide avatar and the click on it, taking the button away; neither is
     // what this layout test is about. Ready rather than loading forever, so
     // the load timeout in web/avatar/avatar.js never runs against it.
-    await page.route("**/avatar/model.js", (route) =>
-      route.fulfill({
-        contentType: "text/javascript",
-        body: `export async function loadAvatarModel() {
-          return { apply() {}, dispose() {} };
-        }`,
-      }),
-    );
+    await routeModelStub(page, "return { apply() {}, dispose() {} };");
     await openInterview(width, height, "", false, page);
     try {
       await closeSetupCheck(page);
+      await startAvatarForLayout(page);
       await page.evaluate((fontFamily) => {
         document.body.style.fontFamily = fontFamily || "";
       }, fontFamily);

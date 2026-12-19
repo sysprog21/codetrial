@@ -48,6 +48,182 @@ const script = interviewSource();
 // may not reach for anything richer.
 const fakeMount = () => ({ dataset: {} });
 
+test("a warmup uses the renderer's separate clock-free draw and normal frames still apply", async () => {
+  let warm = 0;
+  let live = 0;
+  const avatar = createAvatar({
+    mount: fakeMount(),
+    loadModel: async () => ({ apply: () => live++, warmup: () => warm++ }),
+  });
+  await avatar.ready;
+  avatar.warmup(0);
+  assert.equal(warm, 1);
+  assert.equal(live, 0);
+  avatar.frame(10_000);
+  assert.equal(live, 1);
+  avatar.destroy();
+});
+
+test("the first live pose is independent of the warmup pose", async (t) => {
+  const create = () =>
+    createAvatar({
+      mount: { dataset: {} },
+      loadModel: async () => ({ apply() {}, warmup() {} }),
+    });
+  const warmed = create();
+  const direct = create();
+  t.after(() => {
+    warmed.destroy();
+    direct.destroy();
+  });
+  await Promise.all([warmed.ready, direct.ready]);
+
+  warmed.setGaze({ x: -0.1, y: 0.1 });
+  warmed.warmup(100);
+  for (const avatar of [warmed, direct]) {
+    avatar.setExpression("speaking");
+    avatar.setGaze({ x: 0.1, y: -0.1 });
+  }
+  assert.deepEqual(warmed.frame(116), direct.frame(116));
+});
+
+test("the VRM warmup renders at zero delta without consuming the live clock", () => {
+  const source = read("web/avatar/vrm.js").replace(/^ {4}/gm, "");
+  const bodies = ["apply", "warmup"]
+    .map((name) => `${functionBody(source, name)}\n}`)
+    .join("\n");
+  const deltas = [];
+  let clockReads = 0;
+  let draws = 0;
+  const renderer = new Function(
+    "vrm",
+    "clock",
+    "renderer",
+    `
+    let needsResize = false, frames = 0;
+    const resize = () => {}, head = null, restHeadRotation = null;
+    const scene = {}, camera = {}, EXPRESSION_NAMES = [];
+    const headPosition = { x: 0, y: 0, z: 0 };
+    const lookTarget = { position: { set() {} } };
+    const GAZE_TARGET_DISTANCE_M = 1.5;
+    ${bodies}
+    return { apply, warmup };
+  `,
+  )(
+    { update: (delta) => deltas.push(delta) },
+    { getDelta: () => (++clockReads === 1 ? 0 : 1 / 30) },
+    { render: () => draws++ },
+  );
+  const pose = { gaze: { x: 0, y: 0 }, headTilt: { x: 0, y: 0 }, breath: 0 };
+  renderer.warmup(pose);
+  assert.equal(clockReads, 0);
+  renderer.apply(pose);
+  assert.equal(clockReads, 1);
+  assert.deepEqual(deltas, [0, 0]);
+  assert.equal(draws, 2);
+});
+
+test("the renderer aims with the model's framing drop and retains Jim's distance and field of view", async () => {
+  const source = read("web/avatar/vrm.js")
+    .replace(/^import [\s\S]*?;\n/gm, "")
+    .replace(/^export /gm, "");
+  const cameras = [];
+  class PerspectiveCamera {
+    constructor(fov, aspect, near, far) {
+      cameras.push(this);
+      Object.assign(this, { fov, aspect, near, far });
+      this.position = {
+        set: (...value) => {
+          this.location = value;
+        },
+      };
+    }
+    lookAt(...value) {
+      this.target = value;
+    }
+  }
+  class Scene {
+    add() {}
+    remove() {}
+  }
+  class Object3D {}
+  class AmbientLight {}
+  class DirectionalLight {
+    position = { set() {} };
+  }
+  class Clock {}
+  class Vector3 {
+    constructor(x, y, z) {
+      Object.assign(this, { x, y, z });
+    }
+  }
+  class WebGLRenderer {
+    setPixelRatio() {}
+    dispose() {}
+  }
+  const head = {
+    rotation: { x: 0, y: 0, z: 0 },
+    getWorldPosition: (target) =>
+      Object.assign(target, { x: 0.1, y: 1.5, z: 0.2 }),
+  };
+  class GLTFLoader {
+    register() {}
+    async parseAsync() {
+      return {
+        userData: {
+          vrm: {
+            scene: { updateMatrixWorld() {} },
+            humanoid: {
+              getNormalizedBoneNode: (name) => (name === "head" ? head : null),
+            },
+          },
+        },
+      };
+    }
+  }
+  const bindings = {
+    AmbientLight,
+    Clock,
+    DirectionalLight,
+    GLTFLoader,
+    Object3D,
+    PerspectiveCamera,
+    Scene,
+    Vector3,
+    WebGLRenderer,
+    VRMLoaderPlugin: class {},
+    VRMUtils: {
+      removeUnnecessaryVertices() {},
+      combineSkeletons() {},
+      rotateVRM0() {},
+      deepDispose() {},
+    },
+    EXPRESSION_NAMES: [],
+  };
+  const load = new Function(
+    "deps",
+    `const { ${Object.keys(bindings).join(", ")} } = deps;\n${source}\nreturn loadVrm;`,
+  )(bindings);
+  const mount = {
+    appendChild() {},
+    ownerDocument: {
+      createElement: () => ({ setAttribute() {}, remove() {} }),
+    },
+  };
+  for (const drop of [0.08, 0]) {
+    const model = await load({
+      mount,
+      bytes: new ArrayBuffer(1),
+      framingDropM: drop,
+    });
+    const camera = cameras.at(-1);
+    assert.deepEqual(camera.location, [0.1, 1.5, 1.2]);
+    assert.deepEqual(camera.target, [0.1, 1.5 - drop, 0.2]);
+    assert.equal(camera.fov, 28);
+    model.dispose();
+  }
+});
+
 function fakeModel() {
   const poses = [];
   return {
@@ -176,17 +352,10 @@ test("avatar dom contract", () => {
   );
   assert.deepEqual(importers, ["avatar/vrm.js"]);
 
-  // And it is loaded lazily, so a candidate who never starts an interview never
-  // downloads 730 KB of renderer. The specifier is relative to the file that
-  // holds it, which is why this names the resolved path rather than the literal
-  // one: it followed the loader out of interview.js into web/avatar/, where the
-  // spelling that had been correct named a file one directory too deep.
-  const lazy = captures(read("web/avatar/stage.js"), /import\("(\.[^"]+)"\)/g);
-  assert.deepEqual(
-    lazy,
-    ["./model.js"],
-    "the stage reaches for the model module and nothing heavier",
-  );
+  // The stage uses the supplied model loader. That loader owns the lazy
+  // renderer import, so the stage can be exercised without Three.js.
+  assert.doesNotMatch(read("web/avatar/stage.js"), /\bimport\(/);
+  assert.match(script, /models: createModelPreload\(\)/);
 
   // Bytes before the bundle, asserted where the order actually lives. Both
   // orders are serial, so fetching the model first costs nothing when it is
@@ -194,10 +363,14 @@ test("avatar dom contract", () => {
   // rather than each caller is what makes this cover the recording page too:
   // the rule used to be copied into both entry points and pinned in one.
   const loader = functionBody(read("web/avatar/model.js"), "loadAvatarModel");
+  const fetchedAt = loader.indexOf("loadModelBytes(");
+  const renderAt = loader.indexOf("renderAvatarModel(");
   assert.ok(
-    loader.indexOf("loadModelBytes(") < loader.indexOf('import("./vrm.js")'),
-    "the model must be fetched before the renderer bundle is imported",
+    fetchedAt >= 0 && renderAt >= 0 && fetchedAt < renderAt,
+    "the model must be fetched before it is handed to the renderer",
   );
+  const render = functionBody(read("web/avatar/model.js"), "renderAvatarModel");
+  assert.ok(render.includes('import("./vrm.js")'));
   assert.doesNotMatch(script, /^import .*avatar\/vrm\.js/m);
 });
 
@@ -265,27 +438,34 @@ test("avatar load timeout disposes the model that arrives too late", async () =>
   assert.equal(avatar.frame(0), null);
 });
 
-test("avatar destroy during an in-flight load disposes the model that arrives after", async () => {
-  const late = fakeModel();
-  let settle;
-  const avatar = createAvatar({
-    mount: fakeMount(),
-    loadModel: () =>
-      new Promise((resolve) => {
-        settle = resolve;
-      }),
-    now: () => 0,
-  });
-  // loadModel is invoked on a microtask, deliberately, so that a synchronous
-  // throw cannot escape createAvatar. That means it has not run yet.
-  await Promise.resolve();
-  avatar.destroy();
-  settle(late);
-  assert.equal(await avatar.ready, false);
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  assert.equal(late.disposed, true);
-  assert.equal(avatar.state(), "stopped");
-});
+test(
+  "avatar destroy during an in-flight load disposes the model that arrives after",
+  { timeout: 5000 },
+  async () => {
+    const late = fakeModel();
+    let settle;
+    let started;
+    const loadingStarted = new Promise((resolve) => {
+      started = resolve;
+    });
+    const avatar = createAvatar({
+      mount: fakeMount(),
+      loadModel: () =>
+        new Promise((resolve) => {
+          settle = resolve;
+          started();
+        }),
+      now: () => 0,
+    });
+    await loadingStarted;
+    avatar.destroy();
+    settle(late);
+    assert.equal(await avatar.ready, false);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(late.disposed, true);
+    assert.equal(avatar.state(), "stopped");
+  },
+);
 
 // A loader that throws before returning a promise would otherwise escape
 // withTimeout and createAvatar itself, leaving the mount on "loading" forever
@@ -619,10 +799,9 @@ test("avatar canvas has an accessible name", () => {
 });
 
 test("the page covers the avatar stage for the whole preflight", () => {
-  // The stage draws nothing while covered; the stage tests drive that
-  // directly, so this pins only the page's side. The cover follows the setup
-  // check's own `hidden`, from the one function that follows every dialog,
-  // and that function is set up before the avatar can start.
+  // Stage tests pin the covered warmup frame and the paused animation loop.
+  // The page takes its cover from the shared dialog visibility observer,
+  // which is set up before the preflight can prepare the avatar.
   const page = read("web/interview.js");
   const hold = functionBody(page, "holdWorkspaceBehindDialogs");
   // Inside `sync`, and `sync` runs on every change to a dialog's `hidden`:
@@ -646,10 +825,16 @@ test("the page covers the avatar stage for the whole preflight", () => {
     1,
     "called from that one place, nowhere else",
   );
+  const coverAt = page.indexOf("holdWorkspaceBehindDialogs();");
+  const preflightAt = page.indexOf("const preflight = await runAudioCheck();");
+  const startAt = page.indexOf("startAvatar(state.interviewerAvatar);");
   assert.ok(
-    page.indexOf("holdWorkspaceBehindDialogs();") <
-      page.indexOf("startAvatar();"),
-    "covered before the avatar starts",
+    coverAt >= 0 && preflightAt >= 0 && coverAt < preflightAt,
+    "covered before the preflight prepares the avatar",
+  );
+  assert.ok(
+    preflightAt >= 0 && startAt >= 0 && preflightAt < startAt,
+    "the preflight commits its appearance before the renderer starts",
   );
 });
 
