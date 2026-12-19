@@ -2,6 +2,10 @@ from collections import Counter
 
 
 def singleNumber(nums):
+    if any(type(x) is not int or not -(2**31) <= x < 2**31 for x in nums):
+        raise ValueError(
+            f"nums holds a value that is not a 32-bit whole number: {nums}"
+        )
     # A correct candidate may count each of 32 bits modulo 3, which needs
     # exactly this shape and 32-bit values.
     counts = sorted(Counter(nums).values())

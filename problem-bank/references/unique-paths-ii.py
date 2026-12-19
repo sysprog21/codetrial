@@ -1,4 +1,12 @@
 def uniquePathsWithObstacles(obstacleGrid):
+    if any(
+        type(x) is not int or not -(2**31) <= x < 2**31
+        for row in obstacleGrid
+        for x in row
+    ):
+        raise ValueError(
+            f"obstacleGrid holds a value that is not a 32-bit whole number: {obstacleGrid}"
+        )
     rows, cols = len(obstacleGrid), len(obstacleGrid[0]) if obstacleGrid else 0
     if not cols or any(len(row) != cols for row in obstacleGrid):
         raise ValueError(f"grid is not a nonempty rectangle: {obstacleGrid}")

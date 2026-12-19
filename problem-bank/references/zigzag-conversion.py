@@ -1,4 +1,6 @@
 def convert(s, numRows):
+    if type(numRows) is not int or not -(2**31) <= numRows < 2**31:
+        raise ValueError(f"numRows is not a 32-bit whole number: {numRows!r}")
     if numRows < 1:
         raise ValueError(f"numRows is below 1: {numRows}")
     # A correct candidate counting UTF-16 code units or bytes would place a

@@ -1,4 +1,8 @@
 def candy(ratings):
+    if any(type(x) is not int or not -(2**31) <= x < 2**31 for x in ratings):
+        raise ValueError(
+            f"ratings holds a value that is not a 32-bit whole number: {ratings}"
+        )
     n = len(ratings)
     given = [1] * n
     for i in range(1, n):

@@ -1,4 +1,6 @@
 def fullJustify(words, maxWidth):
+    if type(maxWidth) is not int or not -(2**31) <= maxWidth < 2**31:
+        raise ValueError(f"maxWidth is not a 32-bit whole number: {maxWidth!r}")
     if not 1 <= maxWidth <= 100:
         raise ValueError(f"maxWidth outside 1 to 100: {maxWidth}")
     # A word with a space, past the width or outside ASCII would be laid out

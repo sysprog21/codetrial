@@ -162,6 +162,14 @@ several, and otherwise returns what the judge expects: the one answer, or the
 problem's own result for none, such as `-1`. A case with two answers then
 fails the check with `case N raises` instead of failing a correct candidate.
 
+A judge with an integer parameter hands the candidate a 32-bit whole number.
+`test_integer_references_refuse_values_outside_32_bit_whole_numbers` in
+`tests/test_gen_problems.py` finds every such reference from the judge's
+`paramTypes`, swaps each integer in each case for a boolean, a fraction,
+`2**31` and `-(2**31) - 1` in turn, and requires the reference to raise
+`ValueError` for each, so a new reference is held to it without editing the
+test.
+
 The check runs only the files it finds, so a deleted reference would drop its
 judge's check without a word. `test_every_reference_in_the_bank_passes` in
 `tests/test_gen_problems.py` names every reference: add the judge id there
