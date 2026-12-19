@@ -486,9 +486,10 @@ pub(crate) fn read_editor_text_from_numbered(
 /// room loop re-sends the image on the mode's image input path.
 /// The counts are here because they are the part of a board a model cannot
 /// read off the picture: how much of it is new since the last one it was sent,
-/// and how long ago the candidate drew it.
+/// and how long ago the candidate drew it, and that the candidate's other
+/// whiteboard pages hold work this image does not show.
 pub fn read_board_text(
-    strokes: u32,
+    (strokes, other_strokes): (u32, u32),
     snapshots: u32,
     drawn_seconds_ago: Option<u64>,
     minutes_left: i64,
@@ -500,8 +501,16 @@ pub fn read_board_text(
             Some(seconds) => format!("about {seconds} seconds ago"),
             None => "a moment ago".to_string(),
         };
+        let other = if other_strokes == 0 {
+            String::new()
+        } else {
+            format!(
+                " That image is the page on screen; {} it does not show.",
+                crate::agent::board::other_pages_clause(other_strokes)
+            )
+        };
         format!(
-            "The candidate's board has been put in front of you again as an image: {strokes} strokes, as the candidate last left it {when}. Look at that image rather than at what you remember of the board."
+            "The candidate's board has been put in front of you again as an image: {strokes} strokes, as the candidate last left it {when}.{other} Look at that image rather than at what you remember of the board."
         )
     };
     format!("{board}\n\n{}", crate::agent::timer_line(minutes_left))

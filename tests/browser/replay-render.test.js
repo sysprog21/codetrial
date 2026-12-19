@@ -1121,6 +1121,40 @@ test("a whiteboard recording replays the drawing, not an empty code panel", () =
   assert.equal(dom.node("replay-code").hidden, false);
 });
 
+// Each page is replayed on its own: a Clear on page 2 must not take page 1's
+// stroke with it, and a moment shows the page that was on screen then.
+test("a multi-page whiteboard replays each page on its own", () => {
+  const stroke = (points) => ({
+    op: "stroke",
+    color: "#101418",
+    width: 3,
+    points,
+  });
+  const board = (at, payload) => ({ kind: "board", at, payload });
+  dom.node("replay-timeline").replaceChildren();
+  render([
+    stage(BASE, 0),
+    board(BASE + 1000, { ops: [stroke([0, 0, 100, 100])], page: 0 }),
+    board(BASE + 2000, { ops: [], page: 1 }),
+    board(BASE + 3000, { ops: [stroke([200, 200, 300, 200])], page: 1 }),
+    board(BASE + 4000, { ops: [{ op: "clear" }], page: 1 }),
+    board(BASE + 5000, { ops: [], page: 0 }),
+  ]);
+  const buttons = dom.node("replay-timeline").querySelectorAll("[data-moment]");
+  const opened = (index) => {
+    const context = dom.node("replay-board").getContext("2d");
+    context.calls.length = 0;
+    buttons[index].click();
+    return context.calls
+      .filter(([name]) => name === "moveTo")
+      .map(([, x, y]) => [x, y]);
+  };
+  assert.deepEqual(opened(1), [], "the new page is blank");
+  assert.deepEqual(opened(2), [[200, 200]], "page 2 alone");
+  assert.deepEqual(opened(3), [], "page 2 cleared");
+  assert.deepEqual(opened(4), [[0, 0]], "page 1 survives page 2's Clear");
+});
+
 test("a coding report keeps the final code beside its example drawing", () => {
   const report = sanitizeReport({
     interviewMode: "coding",

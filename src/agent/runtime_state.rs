@@ -118,6 +118,7 @@ impl Default for RuntimeState {
             language_chosen: false,
             board_snapshots: 0,
             board_strokes: 0,
+            board_other_strokes: 0,
             board_drawn: false,
             last_board_at_ms: None,
             board_resend_requested: false,

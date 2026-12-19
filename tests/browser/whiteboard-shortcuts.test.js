@@ -10,7 +10,12 @@ import {
   read,
   startStaticServer,
 } from "./source.js";
-import { MAX_STROKES, MAX_STROKES_MESSAGE } from "../../web/whiteboard.js";
+import {
+  MAX_PAGES,
+  MAX_STROKES,
+  MAX_STROKES_MESSAGE,
+  createReplayPages,
+} from "../../web/whiteboard.js";
 import {
   exerciseLimitAnnouncement,
   waitForLimitAnnouncement,
@@ -31,6 +36,12 @@ globalThis.boardTest = {
     state.interviewId = "shortcut-test";
     state.connected = true;
     state.room = { localParticipant: { streamBytes: async (options) => {
+      await this.paused;
+      if (
+        this.failing ||
+        this.failingCheckpoints.includes(options.attributes?.checkpoint)
+      )
+        throw new Error("upload failed");
       const upload = { options, bytes: 0, chunks: [], closed: false };
       this.uploads.push(upload);
       return {
@@ -49,10 +60,22 @@ globalThis.boardTest = {
       strokes: board.model.strokes(),
       drawing: board.model.isDrawing(),
       canRedo: board.model.canRedo(),
+      pageCount: board.pages?.count(),
+      pageIndex: board.pageIndex,
       focus: document.activeElement?.id,
       image: nodes.board.toDataURL(),
+      jpeg: nodes.board.toDataURL("image/jpeg", BOARD_JPEG_QUALITY),
       uploads: this.uploads.map(({ chunks, ...upload }) => upload),
     };
+  },
+  addPage() {
+    addBoardPage();
+  },
+  checkpoint(phases) {
+    captureBoardCheckpoints(phases);
+  },
+  snapshot(phase) {
+    return board.snapshots.get(phase);
   },
   settling() {
     return Boolean(board.settle);
@@ -68,6 +91,24 @@ globalThis.boardTest = {
   },
   waitUploads() {
     return board.publishing;
+  },
+  failing: false,
+  failingCheckpoints: [],
+  paused: null,
+  pause() {
+    this.paused = new Promise((resolve) => {
+      this.resume = () => {
+        this.paused = null;
+        resolve();
+      };
+    });
+  },
+  disconnect() {
+    state.connected = false;
+  },
+  reconnect() {
+    state.connected = true;
+    republishBoard();
   },
   jpeg() {
     return nodes.board.toDataURL("image/jpeg", BOARD_JPEG_QUALITY);
@@ -159,6 +200,698 @@ async function boardPage(
 }
 
 const inspect = (page) => page.evaluate(() => globalThis.boardTest.inspect());
+
+test("page navigation adds pages and sends the selected page and checkpoint image", async (t) => {
+  const ctx = await boardPage(t);
+  if (!ctx) return;
+  const { page } = ctx;
+  const selector = page.getByRole("combobox", { name: "Whiteboard page" });
+  const addPage = page.getByRole("button", { name: "Add page", exact: true });
+
+  assert.deepEqual(await selector.locator("option").allTextContents(), [
+    "Page 1",
+  ]);
+  await draw(page);
+  let uploads = await expectBoardUpload(page, 0, 1);
+  const firstPage = await inspect(page);
+
+  await addPage.click();
+  assert.equal(await selector.inputValue(), "1");
+  assert.equal((await inspect(page)).pageIndex, 1);
+  assert.equal((await inspect(page)).pageCount, 2);
+  assert.equal((await inspect(page)).strokes.length, 0);
+  assert.notEqual((await inspect(page)).image, firstPage.image);
+  uploads = await expectBoardUpload(page, uploads, 0, 1);
+
+  await draw(page, 80);
+  uploads = await expectBoardUpload(page, uploads, 1, 1);
+  const secondPage = await inspect(page);
+  await page.evaluate(() => globalThis.boardTest.checkpoint(["repeat"]));
+  assert.equal(
+    await page.evaluate(() => globalThis.boardTest.snapshot("repeat")),
+    secondPage.jpeg,
+  );
+  uploads = await expectBoardUpload(page, uploads, 1, 1);
+
+  await selector.selectOption("0");
+  assert.equal((await inspect(page)).strokes.length, 1);
+  assert.equal((await inspect(page)).image, firstPage.image);
+  uploads = await expectBoardUpload(page, uploads, 1, 1);
+
+  await selector.selectOption("1");
+  assert.equal((await inspect(page)).strokes.length, 1);
+  assert.equal((await inspect(page)).image, secondPage.image);
+  uploads = await expectBoardUpload(page, uploads, 1, 1);
+
+  await selector.evaluate((select) => {
+    select.value = "invalid";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  assert.equal((await inspect(page)).pageIndex, 1);
+  assert.equal(await selector.inputValue(), "1");
+  assert.match(
+    await page.locator("#board-page-status").textContent(),
+    /unavailable/,
+  );
+
+  await page.locator("#board-text").click();
+  await page.locator("#board").click({ position: { x: 150, y: 150 } });
+  const draft = page.getByRole("textbox", { name: "Label text" });
+  await draft.fill("keep this draft");
+  await selector.selectOption("0");
+  assert.equal(await selector.inputValue(), "1");
+  assert.equal(await draft.inputValue(), "keep this draft");
+  assert.match(
+    await page.locator("#board-page-status").textContent(),
+    /Confirm or cancel/,
+  );
+  await page.locator(".board-text-cancel").click();
+  await selector.selectOption("0");
+  assert.equal((await inspect(page)).pageIndex, 0);
+  await expectBoardUpload(page, uploads, 1, 1);
+});
+
+test("the whiteboard page selector border has at least 3:1 contrast", async (t) => {
+  const ctx = await boardPage(t);
+  if (!ctx) return;
+  const selector = ctx.page.getByRole("combobox", { name: "Whiteboard page" });
+  assert.equal(await selector.count(), 1);
+  const contrast = await selector.evaluate((node) => {
+    const luminance = (color) => {
+      const linear = (channel) => {
+        const value = channel / 255;
+        return value <= 0.04045
+          ? value / 12.92
+          : ((value + 0.055) / 1.055) ** 2.4;
+      };
+      const [red, green, blue] = color.match(/\d+(?:\.\d+)?/g).map(Number);
+      return (
+        0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue)
+      );
+    };
+    const border = luminance(getComputedStyle(node).borderTopColor);
+    const background = luminance(getComputedStyle(node).backgroundColor);
+    return (
+      (Math.max(border, background) + 0.05) /
+      (Math.min(border, background) + 0.05)
+    );
+  });
+  assert.ok(contrast >= 3, `page selector border contrast is ${contrast}:1`);
+});
+
+test("page switching records settled operations before selecting the next page", async (t) => {
+  const ctx = await boardPage(t);
+  if (!ctx) return;
+  const { page, events } = ctx;
+  const addPage = page.getByRole("button", { name: "Add page", exact: true });
+  assert.equal(await addPage.count(), 1);
+
+  await page.clock.install({ time: 0 });
+  await page.clock.pauseAt(1000);
+  await draw(page);
+  assert.equal(
+    await page.evaluate(() => globalThis.boardTest.settling()),
+    true,
+  );
+  const before = await page.evaluate(() => globalThis.boardTest.uploads.length);
+
+  await addPage.click();
+  assert.equal((await inspect(page)).pageIndex, 1);
+  await page.clock.runFor(1000);
+  await page.waitForFunction(() => globalThis.recordedBoardOps >= 1);
+  assert.equal(ops(events).filter((op) => op.op === "stroke").length, 1);
+
+  // The page being left is uploaded with its unsettled stroke before the new
+  // page, or the interviewer never sees that stroke until the candidate
+  // returns to it.
+  await page.waitForFunction((before) => {
+    const uploads = globalThis.boardTest.uploads.slice(before);
+    return uploads.length >= 2 && uploads.every((upload) => upload.closed);
+  }, before);
+  const sent = await page.evaluate(
+    (before) =>
+      globalThis.boardTest.uploads
+        .slice(before)
+        .map(({ options }) => [
+          options.attributes.strokes,
+          options.attributes.other_strokes,
+          options.attributes.page,
+        ]),
+    before,
+  );
+  assert.deepEqual(sent, [
+    ["1", undefined, undefined],
+    ["0", "1", "1"],
+  ]);
+});
+
+test("a recording replays each page on its own", async (t) => {
+  const ctx = await boardPage(t);
+  if (!ctx) return;
+  const { page, events } = ctx;
+  await draw(page);
+  await page.getByRole("button", { name: "Add page", exact: true }).click();
+  await draw(page, 80);
+  await page.locator("#board-clear").click();
+  await page.waitForFunction(() => globalThis.recordedBoardOps >= 3);
+
+  // The recording as the replay page and the template read it: clearing page
+  // 2 leaves page 1, and the page on screen at the end is the blank page 2.
+  const boards = events.filter((event) => event.kind === "board");
+  assert.ok(
+    boards.some(({ payload }) => payload.page === 1 && !payload.ops.length),
+    "the switch to the blank page is recorded as an event of its own",
+  );
+  const replay = createReplayPages();
+  for (const event of boards) replay.apply(event.payload);
+  assert.equal(replay.page(), 1);
+  assert.equal(replay.shown().strokes().length, 0);
+  replay.apply({ ops: [], page: 0 });
+  assert.equal(replay.shown().strokes().length, 1);
+});
+
+test("a page left while the room is down is sent when it comes back", async (t) => {
+  const ctx = await boardPage(t);
+  if (!ctx) return;
+  const { page } = ctx;
+  const before = await page.evaluate(() => {
+    globalThis.boardTest.disconnect();
+    return globalThis.boardTest.uploads.length;
+  });
+  await draw(page);
+  await page.getByRole("button", { name: "Add page", exact: true }).click();
+  await page.evaluate(() => globalThis.boardTest.waitUploads());
+  assert.equal(
+    await page.evaluate(() => globalThis.boardTest.uploads.length),
+    before,
+    "nothing goes out while the room is down",
+  );
+
+  // The reconnect sends the first page as it was left, then the page on
+  // screen: that page alone would leave the first page's stroke unseen.
+  await page.evaluate(() => globalThis.boardTest.reconnect());
+  await page.waitForFunction((before) => {
+    const uploads = globalThis.boardTest.uploads.slice(before);
+    return uploads.length >= 2 && uploads.every((upload) => upload.closed);
+  }, before);
+  await page.evaluate(() => globalThis.boardTest.waitUploads());
+  const sent = await page.evaluate(
+    (before) =>
+      globalThis.boardTest.uploads
+        .slice(before)
+        .map(({ options }) => [
+          options.attributes.strokes,
+          options.attributes.page,
+        ]),
+    before,
+  );
+  assert.deepEqual(sent, [
+    ["1", undefined],
+    ["0", "1"],
+  ]);
+});
+
+test("held pages go out in the order they were last left", async (t) => {
+  const ctx = await boardPage(t);
+  if (!ctx) return;
+  const { page } = ctx;
+  const selector = page.getByRole("combobox", { name: "Whiteboard page" });
+  const before = await page.evaluate(() => {
+    globalThis.boardTest.disconnect();
+    return globalThis.boardTest.uploads.length;
+  });
+  // With the room down: page 0 is left, then page 1, then page 0 again for a
+  // new page 2, so page 1 was left before page 0 was last left.
+  await draw(page);
+  await page.getByRole("button", { name: "Add page", exact: true }).click();
+  await draw(page, 80);
+  await page.evaluate(() => globalThis.boardTest.waitUploads());
+  await selector.selectOption("0");
+  await page.evaluate(() => globalThis.boardTest.waitUploads());
+  await page.getByRole("button", { name: "Add page", exact: true }).click();
+  await page.evaluate(() => globalThis.boardTest.waitUploads());
+
+  await page.evaluate(() => globalThis.boardTest.reconnect());
+  await page.waitForFunction((before) => {
+    const uploads = globalThis.boardTest.uploads.slice(before);
+    return uploads.length >= 3 && uploads.every((upload) => upload.closed);
+  }, before);
+  await page.evaluate(() => globalThis.boardTest.waitUploads());
+  const sent = await page.evaluate(
+    (before) =>
+      globalThis.boardTest.uploads
+        .slice(before)
+        .map(({ options }) => options.attributes.page),
+    before,
+  );
+  assert.deepEqual(sent, ["1", undefined, "2"]);
+});
+
+test("a board a failed write held goes out before the next upload", async (t) => {
+  const ctx = await boardPage(t);
+  if (!ctx) return;
+  const { page } = ctx;
+  // With the room up and every write failing: a Repeat checkpoint of the first
+  // page is held, then the stroke drawn after it, then the blank second page.
+  await page.evaluate(() => {
+    globalThis.boardTest.failing = true;
+    globalThis.boardTest.checkpoint(["repeat"]);
+  });
+  await draw(page);
+  await page.waitForFunction(() => !globalThis.boardTest.settling());
+  await page.getByRole("button", { name: "Add page", exact: true }).click();
+  await page.evaluate(() => globalThis.boardTest.waitUploads());
+
+  // Writes work again, with no reconnect to wait for: the next upload sends
+  // the held Repeat, then the first page as it was left, which the older
+  // Repeat must not replace, then the second page with its stroke.
+  const before = await page.evaluate(() => {
+    globalThis.boardTest.failing = false;
+    return globalThis.boardTest.uploads.length;
+  });
+  await draw(page, 80);
+  await page.waitForFunction(() => !globalThis.boardTest.settling());
+  await page.evaluate(() => globalThis.boardTest.waitUploads());
+  const sent = await page.evaluate(
+    (before) =>
+      globalThis.boardTest.uploads
+        .slice(before)
+        .map(({ options }) => [
+          options.attributes.strokes,
+          options.attributes.page,
+          options.attributes.checkpoint,
+        ]),
+    before,
+  );
+  assert.deepEqual(sent, [
+    ["0", undefined, "repeat"],
+    ["1", undefined, undefined],
+    ["1", "1", undefined],
+  ]);
+});
+
+test("a page left after a checkpoint is not sent as its older held board", async (t) => {
+  const ctx = await boardPage(t);
+  if (!ctx) return;
+  const { page } = ctx;
+  // With the room down: the first stroke settles and is held, the second is
+  // taken by a Repeat checkpoint, which ends the settle, and the page is left.
+  const before = await page.evaluate(() => {
+    globalThis.boardTest.disconnect();
+    return globalThis.boardTest.uploads.length;
+  });
+  await draw(page);
+  await page.waitForFunction(() => !globalThis.boardTest.settling());
+  await page.evaluate(() => globalThis.boardTest.waitUploads());
+  await draw(page, 80);
+  await page.evaluate(() => globalThis.boardTest.checkpoint(["repeat"]));
+  await page.getByRole("button", { name: "Add page", exact: true }).click();
+  await page.evaluate(() => globalThis.boardTest.waitUploads());
+
+  // The first page goes out after the checkpoint as it was left, with both
+  // strokes, not as the one-stroke board held before the checkpoint.
+  await page.evaluate(() => globalThis.boardTest.reconnect());
+  await page.waitForFunction((before) => {
+    const uploads = globalThis.boardTest.uploads.slice(before);
+    return uploads.length >= 3 && uploads.every((upload) => upload.closed);
+  }, before);
+  await page.evaluate(() => globalThis.boardTest.waitUploads());
+  const sent = await page.evaluate(
+    (before) =>
+      globalThis.boardTest.uploads
+        .slice(before)
+        .map(({ options }) => [
+          options.attributes.strokes,
+          options.attributes.page,
+          options.attributes.checkpoint,
+        ]),
+    before,
+  );
+  assert.deepEqual(sent, [
+    ["2", undefined, "repeat"],
+    ["2", undefined, undefined],
+    ["0", "1", undefined],
+  ]);
+});
+
+test("a page left while only a failing checkpoint covers it is sent as it was left", async (t) => {
+  const ctx = await boardPage(t);
+  if (!ctx) return;
+  const { page } = ctx;
+  // A Repeat checkpoint ends the settle of the stroke on the first page, its
+  // upload fails and is held, and the page is left. The agent files a Repeat
+  // that arrives after a later checkpoint without showing it to the
+  // interviewer, so the page has to go out as an ordinary board too.
+  const before = await page.evaluate(() => {
+    globalThis.boardTest.failingCheckpoints = ["repeat"];
+    return globalThis.boardTest.uploads.length;
+  });
+  await draw(page);
+  await page.evaluate(() => globalThis.boardTest.checkpoint(["repeat"]));
+  await page.getByRole("button", { name: "Add page", exact: true }).click();
+  await page.evaluate(() => globalThis.boardTest.waitUploads());
+  const sent = await page.evaluate(
+    (before) =>
+      globalThis.boardTest.uploads
+        .slice(before)
+        .map(({ options }) => [
+          options.attributes.strokes,
+          options.attributes.page,
+          options.attributes.checkpoint,
+        ]),
+    before,
+  );
+  assert.deepEqual(sent, [
+    ["1", undefined, undefined],
+    ["0", "1", undefined],
+  ]);
+});
+
+test("a page left after its checkpoint arrived is not sent again", async (t) => {
+  const ctx = await boardPage(t);
+  if (!ctx) return;
+  const { page } = ctx;
+  const before = await page.evaluate(() => globalThis.boardTest.uploads.length);
+  await draw(page);
+  await page.evaluate(() => {
+    globalThis.boardTest.checkpoint(["repeat"]);
+    return globalThis.boardTest.waitUploads();
+  });
+  await page.getByRole("button", { name: "Add page", exact: true }).click();
+  await page.evaluate(() => globalThis.boardTest.waitUploads());
+  const sent = await page.evaluate(
+    (before) =>
+      globalThis.boardTest.uploads
+        .slice(before)
+        .map(({ options }) => [
+          options.attributes.strokes,
+          options.attributes.page,
+          options.attributes.checkpoint,
+        ]),
+    before,
+  );
+  assert.deepEqual(sent, [
+    ["1", undefined, "repeat"],
+    ["0", "1", undefined],
+  ]);
+});
+
+test("a page whose own board arrived after a failing checkpoint is not sent again", async (t) => {
+  const ctx = await boardPage(t);
+  if (!ctx) return;
+  const { page } = ctx;
+  // The Repeat stays held, but the stroke drawn after it settles and goes out
+  // as an ordinary board of the page, which covers the page as it is left.
+  const before = await page.evaluate(() => {
+    globalThis.boardTest.failingCheckpoints = ["repeat"];
+    return globalThis.boardTest.uploads.length;
+  });
+  await draw(page);
+  await page.evaluate(() => {
+    globalThis.boardTest.checkpoint(["repeat"]);
+    return globalThis.boardTest.waitUploads();
+  });
+  await draw(page, 80);
+  await page.waitForFunction(() => !globalThis.boardTest.settling());
+  await page.evaluate(() => globalThis.boardTest.waitUploads());
+  await page.getByRole("button", { name: "Add page", exact: true }).click();
+  await page.evaluate(() => globalThis.boardTest.waitUploads());
+  const sent = await page.evaluate(
+    (before) =>
+      globalThis.boardTest.uploads
+        .slice(before)
+        .map(({ options }) => [
+          options.attributes.strokes,
+          options.attributes.page,
+          options.attributes.checkpoint,
+        ]),
+    before,
+  );
+  assert.deepEqual(sent, [
+    ["2", undefined, undefined],
+    ["0", "1", undefined],
+  ]);
+});
+
+test("a board taken before a failing checkpoint leaves the page owed", async (t) => {
+  const ctx = await boardPage(t);
+  if (!ctx) return;
+  const { page } = ctx;
+  // The first stroke settles and its upload is still on its way when the
+  // second is drawn and a Repeat checkpoint takes both. That board arrives
+  // after the checkpoint was taken, the Repeat fails, and the page is left.
+  const before = await page.evaluate(() => {
+    globalThis.boardTest.failingCheckpoints = ["repeat"];
+    globalThis.boardTest.pause();
+    return globalThis.boardTest.uploads.length;
+  });
+  await draw(page);
+  await page.waitForFunction(() => !globalThis.boardTest.settling());
+  await draw(page, 80);
+  await page.evaluate(() => {
+    globalThis.boardTest.checkpoint(["repeat"]);
+    globalThis.boardTest.resume();
+    return globalThis.boardTest.waitUploads();
+  });
+  await page.getByRole("button", { name: "Add page", exact: true }).click();
+  await page.evaluate(() => globalThis.boardTest.waitUploads());
+  const sent = await page.evaluate(
+    (before) =>
+      globalThis.boardTest.uploads
+        .slice(before)
+        .map(({ options }) => [
+          options.attributes.strokes,
+          options.attributes.page,
+          options.attributes.checkpoint,
+        ]),
+    before,
+  );
+  assert.deepEqual(sent, [
+    ["1", undefined, undefined],
+    ["2", undefined, undefined],
+    ["0", "1", undefined],
+  ]);
+});
+
+test("an older checkpoint arriving leaves a page covered by a later one owed", async (t) => {
+  const ctx = await boardPage(t);
+  if (!ctx) return;
+  const { page } = ctx;
+  // A held Repeat goes out on the Example's upload, which fails: only the
+  // Example covers the page as it is now, and it has not arrived.
+  const before = await page.evaluate(() => {
+    globalThis.boardTest.failingCheckpoints = ["repeat"];
+    return globalThis.boardTest.uploads.length;
+  });
+  await draw(page);
+  await page.evaluate(() => {
+    globalThis.boardTest.checkpoint(["repeat"]);
+    return globalThis.boardTest.waitUploads();
+  });
+  await page.evaluate(() => {
+    globalThis.boardTest.failingCheckpoints = ["example"];
+    globalThis.boardTest.checkpoint(["repeat", "example"]);
+    return globalThis.boardTest.waitUploads();
+  });
+  await page.getByRole("button", { name: "Add page", exact: true }).click();
+  await page.evaluate(() => globalThis.boardTest.waitUploads());
+  const sent = await page.evaluate(
+    (before) =>
+      globalThis.boardTest.uploads
+        .slice(before)
+        .map(({ options }) => [
+          options.attributes.strokes,
+          options.attributes.page,
+          options.attributes.checkpoint,
+        ]),
+    before,
+  );
+  assert.deepEqual(sent, [
+    ["1", undefined, "repeat"],
+    ["1", undefined, undefined],
+    ["0", "1", undefined],
+  ]);
+});
+
+test("page Undo, Redo and Clear retain independent histories", async (t) => {
+  const ctx = await boardPage(t);
+  if (!ctx) return;
+  const { page } = ctx;
+  const selector = page.getByRole("combobox", { name: "Whiteboard page" });
+  const addPage = page.getByRole("button", { name: "Add page", exact: true });
+  let uploads = 0;
+  assert.equal(await selector.count(), 1);
+  assert.equal(await addPage.count(), 1);
+
+  await draw(page);
+  uploads = await expectBoardUpload(page, uploads, 1);
+  await page.locator("#board-undo").click();
+  assert.equal((await inspect(page)).strokes.length, 0);
+  assert.equal((await inspect(page)).canRedo, true);
+  uploads = await expectBoardUpload(page, uploads, 0);
+
+  await addPage.click();
+  uploads = await expectBoardUpload(page, uploads, 0);
+  await draw(page, 80);
+  uploads = await expectBoardUpload(page, uploads, 1);
+  await page.locator("#board-undo").click();
+  assert.equal((await inspect(page)).strokes.length, 0);
+  assert.equal((await inspect(page)).canRedo, true);
+  await page.locator("#board-redo").click();
+  assert.equal((await inspect(page)).strokes.length, 1);
+  await page.locator("#board-clear").click();
+  assert.equal((await inspect(page)).strokes.length, 0);
+  assert.equal((await inspect(page)).canRedo, false);
+  uploads = await expectBoardUpload(page, uploads, 0);
+
+  await selector.selectOption("0");
+  assert.equal((await inspect(page)).strokes.length, 0);
+  assert.equal((await inspect(page)).canRedo, true);
+  await page.locator("#board-redo").click();
+  assert.equal((await inspect(page)).strokes.length, 1);
+  await page.locator("#board-clear").click();
+  assert.equal((await inspect(page)).strokes.length, 0);
+  await page.locator("#board-undo").click();
+  assert.equal((await inspect(page)).strokes.length, 1);
+  uploads = await expectBoardUpload(page, uploads, 1);
+
+  await selector.selectOption("1");
+  assert.equal((await inspect(page)).strokes.length, 0);
+  assert.equal((await inspect(page)).canRedo, false);
+  await page.locator("#board-undo").click();
+  assert.equal((await inspect(page)).strokes.length, 1);
+  await expectBoardUpload(page, uploads, 1, 1);
+  await selector.selectOption("0");
+  assert.equal((await inspect(page)).strokes.length, 1);
+});
+
+test("Jim's stage sits below the whiteboard toolbar and leaves its controls visible", async (t) => {
+  // 1280x800 wraps the toolbar, which pushes Undo and Redo to where the stage
+  // floats; the Example drawing's toolbar comes first in the page and leaves
+  // with the editor panel, so measuring it would park the stage at the top.
+  const ctx = await boardPage(t, false, 1, { width: 1280, height: 800 });
+  if (!ctx) return;
+  const { page } = ctx;
+  await page.waitForFunction(() => {
+    const toolbar = document
+      .querySelector("#board-panel .board-toolbar")
+      .getBoundingClientRect();
+    const stage = document.querySelector(".jim-stage").getBoundingClientRect();
+    return stage.top >= toolbar.bottom;
+  });
+  const covered = await page.evaluate(() => {
+    const stage = document.querySelector(".jim-stage").getBoundingClientRect();
+    return [
+      ...document.querySelectorAll(
+        "#board-panel .board-toolbar button, #board-panel .board-toolbar select",
+      ),
+    ]
+      .filter((control) => {
+        const box = control.getBoundingClientRect();
+        return (
+          box.width > 0 &&
+          box.right > stage.left &&
+          box.left < stage.right &&
+          box.bottom > stage.top &&
+          box.top < stage.bottom
+        );
+      })
+      .map((control) => control.id || control.textContent.trim());
+  });
+  assert.deepEqual(covered, []);
+});
+
+test("page controls announce and enforce the MAX_PAGES limit", async (t) => {
+  const ctx = await boardPage(t);
+  if (!ctx) return;
+  const { page } = ctx;
+  const selector = page.getByRole("combobox", { name: "Whiteboard page" });
+  const addPage = page.getByRole("button", { name: "Add page", exact: true });
+  assert.equal(await selector.count(), 1);
+  assert.equal(await addPage.count(), 1);
+
+  await addPage.focus();
+  for (let count = 1; count < MAX_PAGES; count += 1)
+    await page.keyboard.press("Enter");
+  assert.equal((await inspect(page)).pageCount, MAX_PAGES);
+  assert.equal(await selector.locator("option").count(), MAX_PAGES);
+  assert.equal(await addPage.isDisabled(), true);
+  // The last page disables the button that made it, so focus moves to the
+  // board rather than dropping to the page and taking the shortcuts with it.
+  assert.equal((await inspect(page)).focus, "board");
+  assert.match(
+    await page.locator("#board-page-status").textContent(),
+    new RegExp(`^Maximum of ${MAX_PAGES} pages reached\\.$`),
+  );
+
+  await page.evaluate(() => globalThis.boardTest.addPage());
+  assert.equal((await inspect(page)).pageCount, MAX_PAGES);
+  assert.equal(await selector.locator("option").count(), MAX_PAGES);
+  await page.evaluate(() => globalThis.boardTest.waitUploads());
+
+  // A live region whose text node is replaced may be read again, so a stroke
+  // drawn at the limit must leave the unchanged message alone.
+  await page.evaluate(() => {
+    globalThis.statusWrites = 0;
+    new MutationObserver((records) => {
+      globalThis.statusWrites += records.length;
+    }).observe(document.querySelector("#board-page-status"), {
+      childList: true,
+      characterData: true,
+      subtree: true,
+    });
+  });
+  await draw(page);
+  await page.evaluate(() => globalThis.boardTest.waitUploads());
+  assert.ok((await inspect(page)).strokes.length > 0);
+  assert.equal(await page.evaluate(() => globalThis.statusWrites), 0);
+});
+
+test("page switching and adding follow the board's editing restrictions", async (t) => {
+  const ctx = await boardPage(t);
+  if (!ctx) return;
+  const { page } = ctx;
+  const selector = page.getByRole("combobox", { name: "Whiteboard page" });
+  const addPage = page.getByRole("button", { name: "Add page", exact: true });
+  await addPage.click();
+  assert.deepEqual(
+    [(await inspect(page)).pageCount, (await inspect(page)).pageIndex],
+    [2, 1],
+  );
+
+  // Disabled controls are what the candidate sees; the forced change and add
+  // are what the handlers refuse when something reaches them anyway.
+  const expectRefused = async (label) => {
+    assert.equal(await selector.isDisabled(), true, label);
+    assert.equal(await addPage.isDisabled(), true, label);
+    await selector.evaluate((select) => {
+      select.value = "0";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await page.evaluate(() => globalThis.boardTest.addPage());
+    const state = await inspect(page);
+    assert.deepEqual([state.pageCount, state.pageIndex], [2, 1], label);
+    assert.equal(await selector.inputValue(), "1", label);
+  };
+
+  for (const kind of ["not-ready", "before-start", "behavioral", "ended"]) {
+    await page.evaluate((kind) => globalThis.boardTest.lock(kind), kind);
+    await expectRefused(kind);
+  }
+  await page.evaluate(() => globalThis.boardTest.lock("live"));
+  assert.equal(await selector.isDisabled(), false);
+
+  const box = await page.locator("#board").boundingBox();
+  await page.mouse.move(box.x + 40, box.y + 40);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 90, box.y + 70, { steps: 3 });
+  assert.equal((await inspect(page)).drawing, true);
+  await expectRefused("mid-stroke");
+  await page.mouse.up();
+  assert.equal(await selector.isDisabled(), false);
+  await page.evaluate(() => globalThis.boardTest.waitUploads());
+});
+
 test("whiteboard confirmation preserves draft glyph positions", async (t) => {
   const session = await boardPage(t);
   if (!session) return;
@@ -251,7 +984,9 @@ async function draw(page, offset = 0, dot = false) {
   await page.mouse.up();
 }
 
-async function expectBoardUpload(page, previous, strokes) {
+/// `other` is the ink on the pages not on screen, which the interviewer is told
+/// beside the image so a blank page does not read as an empty board.
+async function expectBoardUpload(page, previous, strokes, other = 0) {
   await page.waitForFunction((previous) => {
     const test = globalThis.boardTest;
     return (
@@ -282,6 +1017,10 @@ async function expectBoardUpload(page, previous, strokes) {
   assert.equal(sent.options.topic, "board_image");
   assert.equal(sent.options.mimeType, "image/jpeg");
   assert.equal(sent.options.attributes.strokes, String(strokes));
+  assert.equal(
+    sent.options.attributes.other_strokes,
+    other ? String(other) : undefined,
+  );
   assert.equal(sent.image, sent.expected);
   return sent.count;
 }
@@ -977,6 +1716,49 @@ test("text targets and focus outside the drawing toolbar keep their own undo and
     assert.equal((await inspect(page)).canRedo, true);
     assert.equal(await page.evaluate(() => globalThis.keyTaken), false);
   }
+});
+
+test("board shortcuts run from the page selector instead of picking a page", async (t) => {
+  const ctx = await boardPage(t);
+  if (!ctx) return;
+  const { page } = ctx;
+  const select = page.locator("#board-page-select");
+  const pens = () =>
+    page.evaluate(() =>
+      [...document.querySelectorAll(".board-toolbar [aria-pressed='true']")]
+        .map(
+          (button) => button.getAttribute("aria-label") ?? button.textContent,
+        )
+        .join("|"),
+    );
+  await draw(page);
+  await page.getByRole("button", { name: "Add page", exact: true }).click();
+  await page.getByRole("button", { name: "Add page", exact: true }).click();
+  await select.selectOption("0");
+  await select.focus();
+  const before = await pens();
+
+  // Every option starts with "Page", so P left to the select's type-ahead
+  // would move to the next page instead of changing the pen.
+  await page.keyboard.press("p");
+  let state = await page.evaluate(() => globalThis.boardTest.inspect());
+  assert.equal(state.pageIndex, 0, "P does not pick another page");
+  assert.notEqual(await pens(), before, "P changes the pen");
+
+  // A held P: Playwright sends the second keydown as a repeat, which the
+  // handler leaves alone, so the select would take it as type-ahead.
+  await page.keyboard.down("p");
+  const pressed = await pens();
+  await page.keyboard.down("p");
+  await page.keyboard.up("p");
+  state = await page.evaluate(() => globalThis.boardTest.inspect());
+  assert.equal(state.pageIndex, 0, "a held P does not pick another page");
+  assert.equal(await pens(), pressed, "a held P changes the pen once");
+
+  await page.keyboard.press("Control+z");
+  state = await page.evaluate(() => globalThis.boardTest.inspect());
+  assert.equal(state.pageIndex, 0);
+  assert.equal(state.strokes.length, 0, "Undo runs from the page selector");
 });
 
 test("P, E, and T shortcuts respect text, lock, and drawing states", async (t) => {

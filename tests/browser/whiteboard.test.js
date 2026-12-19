@@ -23,6 +23,7 @@ import {
   createBoardPages,
   createBoardPainter,
   createPointerGate,
+  createReplayPages,
   drawBoard,
 } from "../../web/whiteboard.js";
 
@@ -208,6 +209,37 @@ test("board pages reject invalid access without creating a page", () => {
   assert.equal(pages.get(0.5), undefined);
   assert.equal(pages.get("0"), undefined);
   assert.equal(pages.count(), MAX_PAGES);
+});
+
+test("a replay keeps each page's operations on that page", () => {
+  const board = createBoard();
+  stroke(board, 5, 5, 50, 50);
+  const [first] = board.takeOps();
+  stroke(board, 60, 60, 90, 60);
+  const [second] = board.takeOps();
+  const replay = createReplayPages();
+  const shown = () => [replay.page(), replay.shown().strokes().length];
+
+  // A recording made before pages carries no page: all of it is page 0.
+  replay.apply({ ops: [first] });
+  assert.deepEqual(shown(), [0, 1]);
+  replay.apply({ ops: [], page: 1 });
+  assert.deepEqual(shown(), [1, 0]);
+  replay.apply({ ops: [second], page: 1 });
+  replay.apply({ ops: [{ op: "clear" }], page: 1 });
+  assert.deepEqual(shown(), [1, 0]);
+  replay.apply({ ops: [], page: 0 });
+  assert.deepEqual(shown(), [0, 1], "clearing page 2 left page 1 alone");
+  replay.apply({ ops: [{ op: "undo" }], page: 1 });
+  assert.deepEqual(shown(), [1, 1], "undo restored page 2's cleared stroke");
+  replay.apply({ ops: [], page: 0 });
+  assert.deepEqual(shown(), [0, 1]);
+
+  // A page this build cannot hold is ignored, as an unknown op is.
+  for (const page of [-1, MAX_PAGES, 0.5, "1", null]) {
+    replay.apply({ ops: [{ op: "clear" }], page });
+    assert.deepEqual(shown(), [0, 1], String(page));
+  }
 });
 
 test("text, ink, erasing and clear replay each history transition", () => {

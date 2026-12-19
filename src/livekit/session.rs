@@ -2065,7 +2065,7 @@ fn tool_response(state: &mut RuntimeState, call: &GeminiFunctionCall) -> serde_j
             state.board_resend_requested = true;
             serde_json::json!({
                 "result": read_board_text(
-                    state.board_strokes,
+                    crate::agent::board_ink(state),
                     state.board_snapshots,
                     crate::agent::board_age_seconds(state),
                     crate::agent::minutes_left(state),

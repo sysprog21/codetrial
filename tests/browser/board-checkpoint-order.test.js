@@ -146,7 +146,7 @@ test("a repeat checkpoint that fails twice keeps the order it was taken in", asy
   const checkpoints = result.sent.filter((attributes) => attributes.checkpoint);
   const fixture = JSON.parse(read("tests/fixtures/board-stream.json"));
   const expected = fixture.cases
-    .slice(3)
+    .slice(-2)
     .map(({ options: { attributes } }) => ({
       checkpoint: attributes.checkpoint,
       taken: attributes.taken,

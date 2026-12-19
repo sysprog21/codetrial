@@ -139,6 +139,8 @@ fn reads_the_attributes_the_browser_sent() {
         .map(|attributes| {
             (
                 strokes_from_attributes(attributes),
+                count_from_attributes(attributes, "other_strokes"),
+                count_from_attributes(attributes, "page"),
                 checkpoint_from_attributes(attributes),
                 taken_from_attributes(attributes),
             )
@@ -147,11 +149,12 @@ fn reads_the_attributes_the_browser_sent() {
     assert_eq!(
         read,
         vec![
-            (3, None, None),
-            (214, Some("Approach checkpoint"), None),
-            (0, None, None),
-            (12, Some("Example checkpoint"), Some(2)),
-            (9, Some("Repeat checkpoint"), Some(1)),
+            (3, 0, 0, None, None),
+            (214, 0, 0, Some("Approach checkpoint"), None),
+            (0, 0, 0, None, None),
+            (0, 37, 1, None, None),
+            (12, 0, 0, Some("Example checkpoint"), Some(2)),
+            (9, 0, 0, Some("Repeat checkpoint"), Some(1)),
         ]
     );
 }
@@ -173,7 +176,7 @@ fn fixture_attributes() -> Vec<HashMap<String, String>> {
 
     // Asserted, because a fixture that lost its cases would otherwise pass a
     // test by having nothing to check.
-    assert_eq!(cases.len(), 5);
+    assert_eq!(cases.len(), 6);
     cases
         .iter()
         .map(|case| {
@@ -203,10 +206,12 @@ fn a_repeat_checkpoint_sent_after_example_is_still_first() {
         interview_mode: InterviewMode::Whiteboard,
         ..RuntimeState::default()
     };
-    for (byte, attributes) in fixture_attributes().iter().skip(3).enumerate() {
+    for (byte, attributes) in fixture_attributes().iter().skip(4).enumerate() {
         let snapshot = BoardSnapshot {
             bytes: vec![0xff, 0xd8, u8::try_from(byte).unwrap()],
             strokes: strokes_from_attributes(attributes),
+            other_strokes: count_from_attributes(attributes, "other_strokes"),
+            page: 0,
             checkpoint: checkpoint_from_attributes(attributes),
             taken: taken_from_attributes(attributes),
         };
@@ -269,6 +274,34 @@ fn only_a_positive_whole_taken_orders_a_checkpoint() {
     assert_eq!(taken_from_attributes(&HashMap::new()), None);
 }
 
+/// A blank page sent while another whiteboard page holds the work: the count
+/// of the page on screen is zero, and the other pages' count is what tells the
+/// interviewer the board is not empty. A board after it on one page clears it.
+#[test]
+fn a_blank_page_keeps_the_ink_on_the_other_pages() {
+    let mut board = Board::new();
+    let mut state = RuntimeState {
+        interview_mode: InterviewMode::Whiteboard,
+        ..RuntimeState::default()
+    };
+    let attributes = &fixture_attributes()[3];
+    record(
+        &mut board,
+        &mut state,
+        BoardSnapshot {
+            bytes: vec![0xff, 0xd8, 1],
+            strokes: strokes_from_attributes(attributes),
+            other_strokes: count_from_attributes(attributes, "other_strokes"),
+            page: count_from_attributes(attributes, "page"),
+            checkpoint: None,
+            taken: None,
+        },
+    );
+    assert_eq!((state.board_strokes, state.board_other_strokes), (0, 37));
+    record(&mut board, &mut state, snapshot(2));
+    assert_eq!((state.board_strokes, state.board_other_strokes), (2, 0));
+}
+
 #[test]
 fn a_board_with_no_usable_count_still_arrives() {
     assert_eq!(strokes_from_attributes(&HashMap::new()), 0);
@@ -314,6 +347,8 @@ fn snapshot(byte: u8) -> BoardSnapshot {
     BoardSnapshot {
         bytes: vec![0xff, 0xd8, byte],
         strokes: u32::from(byte),
+        other_strokes: 0,
+        page: 0,
         checkpoint: None,
         taken: None,
     }
@@ -331,6 +366,8 @@ async fn a_board_behind_a_full_queue_waits_and_arrives_last() {
     let newest = tokio::spawn(drain(
         futures_util::stream::iter([Ok::<_, &str>(vec![0xff, 0xd8, 9])]),
         9,
+        0,
+        0,
         None,
         tx,
     ));
@@ -380,7 +417,7 @@ async fn the_report_waits_for_boards_still_on_their_way() {
 /// What `drain` hands the room loop for `chunks`, if anything.
 async fn drained(chunks: Vec<Result<Vec<u8>, &'static str>>) -> Option<BoardSnapshot> {
     let (tx, mut rx) = channel(BOARD_QUEUE);
-    drain(futures_util::stream::iter(chunks), 5, None, tx).await;
+    drain(futures_util::stream::iter(chunks), 5, 0, 0, None, tx).await;
     rx.try_recv().ok()
 }
 
@@ -390,7 +427,7 @@ async fn drained(chunks: Vec<Result<Vec<u8>, &'static str>>) -> Option<BoardSnap
 async fn a_drained_checkpoint_keeps_the_order_it_was_taken_in() {
     let (tx, mut rx) = channel(BOARD_QUEUE);
     let chunks = futures_util::stream::iter([Ok::<_, &str>(vec![0xff, 0xd8, 1])]);
-    drain(chunks, 5, Some(("Repeat checkpoint", Some(1))), tx).await;
+    drain(chunks, 5, 0, 0, Some(("Repeat checkpoint", Some(1))), tx).await;
     let board = rx.try_recv().expect("the board arrives");
     assert_eq!(board.checkpoint, Some("Repeat checkpoint"));
     assert_eq!(board.taken, Some(1));
@@ -436,7 +473,7 @@ async fn a_stream_that_never_finishes_is_given_up() {
     let stalled = futures_util::stream::iter([Ok::<_, &str>(vec![1, 2])])
         .chain(futures_util::stream::pending());
     let started = tokio::time::Instant::now();
-    drain(stalled, 5, None, tx).await;
+    drain(stalled, 5, 0, 0, None, tx).await;
     assert_eq!(started.elapsed(), BOARD_READ_TIMEOUT);
     assert!(rx.try_recv().is_err(), "half a board is not a board");
 }
@@ -510,6 +547,8 @@ async fn a_board_is_counted_kept_and_sent_once_per_interval() {
     let first = BoardSnapshot {
         bytes: vec![0xff, 0xd8, 0xff],
         strokes: 4,
+        other_strokes: 0,
+        page: 0,
         checkpoint: Some("Example checkpoint"),
         taken: None,
     };
@@ -531,6 +570,8 @@ async fn a_board_is_counted_kept_and_sent_once_per_interval() {
     let second = BoardSnapshot {
         bytes: vec![0xff, 0xd8, 0x00],
         strokes: 6,
+        other_strokes: 0,
+        page: 0,
         checkpoint: None,
         taken: None,
     };
@@ -590,6 +631,8 @@ fn a_checkpoint_is_kept_per_phase() {
         let snapshot = BoardSnapshot {
             bytes,
             strokes: 1,
+            other_strokes: 0,
+            page: 0,
             checkpoint: Some(checkpoint),
             taken: None,
         };
@@ -630,6 +673,8 @@ fn a_second_capture_of_a_kept_phase_is_an_ordinary_board() {
         let snapshot = BoardSnapshot {
             bytes: vec![0xff, 0xd8, byte],
             strokes: u32::from(byte),
+            other_strokes: 0,
+            page: 0,
             checkpoint,
             taken,
         };
@@ -695,6 +740,8 @@ fn checkpoints_reach_the_report_in_the_order_they_arrived() {
         let snapshot = BoardSnapshot {
             bytes: vec![0xff, 0xd8, 0x01],
             strokes: 1,
+            other_strokes: 0,
+            page: 0,
             checkpoint: Some(checkpoint),
             taken: None,
         };
@@ -724,6 +771,8 @@ fn only_a_checkpoint_taken_before_one_kept_is_late() {
         let snapshot = BoardSnapshot {
             bytes: vec![0xff, 0xd8, byte],
             strokes: u32::from(byte),
+            other_strokes: 0,
+            page: 0,
             checkpoint: Some(label),
             taken,
         };
@@ -776,6 +825,8 @@ fn a_repeat_taken_after_a_missing_checkpoint_is_not_the_repeat_image() {
         let snapshot = BoardSnapshot {
             bytes: vec![0xff, 0xd8, byte],
             strokes: 1,
+            other_strokes: 0,
+            page: 0,
             checkpoint,
             taken,
         };
@@ -804,6 +855,8 @@ fn a_repeat_taken_after_a_missing_checkpoint_is_not_the_repeat_image() {
     let snapshot = BoardSnapshot {
         bytes: vec![0xff, 0xd8, 1],
         strokes: 1,
+        other_strokes: 0,
+        page: 0,
         checkpoint: Some("Repeat checkpoint"),
         taken: None,
     };
@@ -830,6 +883,8 @@ fn a_cleared_board_keeps_the_work_drawn_before_it() {
         let snapshot = BoardSnapshot {
             bytes: vec![0xff, 0xd8],
             strokes,
+            other_strokes: 0,
+            page: 0,
             checkpoint: None,
             taken: None,
         };
@@ -860,6 +915,8 @@ fn completed_coding_idle_board_progress_uses_encoded_bytes_not_repeated_receipt(
     let snapshot = |bytes, strokes| BoardSnapshot {
         bytes,
         strokes,
+        other_strokes: 0,
+        page: 0,
         checkpoint: None,
         taken: None,
     };
@@ -873,6 +930,34 @@ fn completed_coding_idle_board_progress_uses_encoded_bytes_not_repeated_receipt(
     assert!(!record(&mut board, &mut state, snapshot(vec![0], 0)));
     assert_eq!(state.board_snapshots, 5);
     assert_eq!(state.hint_attempt.board_revisions, 3);
+}
+
+/// Switching to a page that differs from the board before it is not work on
+/// either page, or going back to a drawn page would count as acting on a hint.
+/// A change on the same page still is.
+#[test]
+fn switching_pages_alone_is_not_a_board_revision() {
+    let mut board = Board::new();
+    let mut state = RuntimeState {
+        interview_mode: InterviewMode::Whiteboard,
+        ..RuntimeState::default()
+    };
+    let mut arrive = |bytes, strokes, page| {
+        let snapshot = BoardSnapshot {
+            bytes,
+            strokes,
+            other_strokes: 0,
+            page,
+            checkpoint: None,
+            taken: None,
+        };
+        record(&mut board, &mut state, snapshot);
+        state.hint_attempt.board_revisions
+    };
+    assert_eq!(arrive(vec![1], 2, 0), 1, "the first board is new work");
+    assert_eq!(arrive(vec![0], 0, 1), 1, "Add page");
+    assert_eq!(arrive(vec![1], 2, 0), 1, "back to page 1");
+    assert_eq!(arrive(vec![1, 2], 3, 0), 2, "drawn on page 1");
 }
 
 #[tokio::test]
@@ -1004,6 +1089,7 @@ fn a_recovered_image_settles_only_the_drawing_it_carried() {
     board.unsent = true;
     board.recovered_image(&[1, 2, 3], at);
     assert!(!board.unsent);
+    assert_eq!(board.seen_of(0), Some(&[1, 2, 3][..]), "shown of its page");
     assert_eq!(board.last_sent, Some(at));
 
     board.seed_recovery_image(vec![4, 5, 6]);
@@ -1034,6 +1120,8 @@ fn two_checkpoints_numbered_one_do_not_date_a_repeat() {
         let snapshot = BoardSnapshot {
             bytes: vec![0xff, 0xd8, byte],
             strokes: 1,
+            other_strokes: 0,
+            page: 0,
             checkpoint: Some(label),
             taken: Some(1),
         };
@@ -1064,6 +1152,8 @@ fn a_repeat_numbered_first_among_several_is_placed() {
         let snapshot = BoardSnapshot {
             bytes: vec![0xff, 0xd8, byte],
             strokes: 1,
+            other_strokes: 0,
+            page: 0,
             checkpoint: Some(label),
             taken: Some(taken),
         };
@@ -1091,6 +1181,8 @@ fn a_late_checkpoint_still_shows_something_was_drawn() {
         let snapshot = BoardSnapshot {
             bytes: vec![0xff, 0xd8, taken as u8],
             strokes,
+            other_strokes: 0,
+            page: 0,
             checkpoint: Some(label),
             taken: Some(taken),
         };
@@ -1105,6 +1197,37 @@ fn a_late_checkpoint_still_shows_something_was_drawn() {
         1,
         crate::agent::MIN_BOARD_STROKES,
     );
+    assert!(state.board_drawn);
+}
+
+/// Ink spread over whiteboard pages counts toward the floor as a whole, on an
+/// ordinary board and on a late checkpoint alike: two strokes on one page and
+/// one on another is the same work as three on one.
+#[test]
+fn ink_spread_over_pages_counts_as_drawn() {
+    let whiteboard = || RuntimeState {
+        interview_mode: InterviewMode::Whiteboard,
+        ..RuntimeState::default()
+    };
+    let board_with = |strokes, other_strokes, checkpoint, taken: Option<u32>| BoardSnapshot {
+        bytes: vec![0xff, 0xd8],
+        strokes,
+        other_strokes,
+        page: 0,
+        checkpoint,
+        taken,
+    };
+    let (mut board, mut state) = (Board::new(), whiteboard());
+    record(&mut board, &mut state, board_with(2, 0, None, None));
+    assert!(!state.board_drawn, "one stroke short on one page");
+    record(&mut board, &mut state, board_with(2, 1, None, None));
+    assert!(crate::agent::written_work(&state));
+
+    let (mut board, mut state) = (Board::new(), whiteboard());
+    let later = board_with(0, 0, Some("Example checkpoint"), Some(2));
+    record(&mut board, &mut state, later);
+    let late = board_with(1, 2, Some("Repeat checkpoint"), Some(1));
+    record(&mut board, &mut state, late);
     assert!(state.board_drawn);
 }
 
@@ -1124,6 +1247,8 @@ fn an_unnumbered_checkpoint_leaves_a_repeat_unplaced() {
         let snapshot = BoardSnapshot {
             bytes: vec![0xff, 0xd8, byte],
             strokes: 1,
+            other_strokes: 0,
+            page: 0,
             checkpoint: Some(label),
             taken,
         };
@@ -1136,3 +1261,6 @@ fn an_unnumbered_checkpoint_leaves_a_repeat_unplaced() {
         .collect::<Vec<_>>();
     assert!(labels.contains(&UNPLACED_REPEAT));
 }
+
+#[path = "board/pages.rs"]
+mod pages;

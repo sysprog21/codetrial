@@ -431,14 +431,35 @@ async function integrityChain() {
 // reads off it. The sizes are the ones a real board produces.
 function boardCases() {
   return [
-    { name: "first board", options: lib.boardStreamOptions(1, 3, 21_504) },
+    {
+      name: "first board",
+      options: lib.boardStreamOptions(1, { strokes: 3 }, 21_504),
+    },
     {
       name: "an approach checkpoint",
-      options: lib.boardStreamOptions(17, 214, 96_318, "algorithm"),
+      options: lib.boardStreamOptions(
+        17,
+        { strokes: 214 },
+        96_318,
+        "algorithm",
+      ),
     },
     // A board that was cleared: no strokes, and still a board, because the
     // interviewer has to see that what they were asked about is gone.
-    { name: "cleared board", options: lib.boardStreamOptions(18, 0, 4_096) },
+    {
+      name: "cleared board",
+      options: lib.boardStreamOptions(18, { strokes: 0 }, 4_096),
+    },
+    // A blank second page on screen while another whiteboard page holds the
+    // work: the interviewer is told the board is not empty.
+    {
+      name: "a blank page beside drawn pages",
+      options: lib.boardStreamOptions(
+        19,
+        { strokes: 0, other: 37, page: 1 },
+        4_096,
+      ),
+    },
     // Repeat taken first and Example second, in the order they arrive when
     // Repeat's upload failed twice: Example goes out first, and the held
     // Repeat after it, each with the order it was taken in. The page's own
@@ -446,11 +467,17 @@ function boardCases() {
     // tests/browser/board-checkpoint-order.test.js.
     {
       name: "an example checkpoint ahead of a held repeat",
-      options: lib.boardStreamOptions(21, 12, 30_720, "example", 2),
+      options: lib.boardStreamOptions(
+        21,
+        { strokes: 12 },
+        30_720,
+        "example",
+        2,
+      ),
     },
     {
       name: "the held repeat checkpoint, sent last",
-      options: lib.boardStreamOptions(22, 9, 28_672, "repeat", 1),
+      options: lib.boardStreamOptions(22, { strokes: 9 }, 28_672, "repeat", 1),
     },
   ];
 }

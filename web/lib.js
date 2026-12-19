@@ -864,14 +864,25 @@ export function boardOpBatches(ops, budget = 24 * 1024) {
 /// A checkpoint also carries `taken`, the order the page took it in, which
 /// the agent sorts checkpoints by: a checkpoint held after a failed upload
 /// arrives after one taken later, and `sequence` counts uploads.
+/// `other_strokes` is the ink on the whiteboard pages not on screen, sent only
+/// when there is some: a blank page is not an empty board when another page
+/// holds the work, and the agent says so beside the image it shows. `page` is
+/// the zero-based page the image shows, sent only past the first, so the agent
+/// can tell a switch from a change to the page it holds. `ink` carries the
+/// three as `{ strokes, other, page }`; a board with a single page has only
+/// `strokes`.
 export function boardStreamOptions(
   sequence,
-  strokes,
+  ink,
   size,
   checkpoint = "",
   taken = 0,
 ) {
+  const { strokes, other = 0, page = 0 } = ink;
   const attributes = { strokes: String(strokes) };
+  if (Number.isSafeInteger(other) && other > 0)
+    attributes.other_strokes = String(other);
+  if (Number.isSafeInteger(page) && page > 0) attributes.page = String(page);
   if (whiteboardPhaseLabel(checkpoint)) {
     attributes.checkpoint = checkpoint;
     if (Number.isSafeInteger(taken) && taken > 0)
@@ -932,8 +943,8 @@ const textEncoder = new TextEncoder();
 /// function-local, moving it left the whole suite green with the supported-card
 /// branch no longer rendering, which is the defect a local constant invites.
 export const ACTIVE_CONTRACT = {
-  bundleVersion: 52,
-  livePromptVersion: 39,
+  bundleVersion: 53,
+  livePromptVersion: 40,
   reportPromptVersion: 29,
   reportSchemaVersion: 4,
   rubricVersion: 1,

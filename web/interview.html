@@ -549,6 +549,30 @@
           >
             <kbd class="board-shortcut-key" aria-hidden="true">P</kbd>
           </div>
+          <div
+            class="board-page-controls"
+            role="group"
+            aria-label="Whiteboard pages"
+          >
+            <label class="board-page-label" for="board-page-select">
+              Page
+              <select
+                id="board-page-select"
+                class="board-page-select"
+                aria-label="Whiteboard page"
+              >
+                <option value="0">Page 1</option>
+              </select>
+            </label>
+            <button id="board-add-page" class="board-tool" type="button">
+              Add page
+            </button>
+            <p
+              id="board-page-status"
+              class="board-page-status muted small"
+              role="status"
+            ></p>
+          </div>
           <button
             id="board-eraser"
             class="board-tool"
