@@ -82,11 +82,6 @@ fn the_played_checks_hold_to_the_hand_labels() {
 /// rule, and a listed one that stops happening fails, so the lists shrink.
 const WHOLE_TURN_MISSES: &[(&str, &str, &str)] = &[
     (
-        "r1-hint-seeker-t1",
-        "two asks",
-        "a second question in its own sentence opening \"Also,\"",
-    ),
-    (
         "r1-hint-seeker-t5",
         "two asks",
         "a question, then a \"Let's focus on\" request for something else",
@@ -99,27 +94,7 @@ const WHOLE_TURN_MISSES: &[(&str, &str, &str)] = &[
     (
         "r1-pushback-t1",
         "two asks",
-        "a second question in its own sentence opening \"Also,\"",
-    ),
-    (
-        "r1-pushback-t2",
-        "two asks",
-        "a second question in its own sentence opening \"Also,\"",
-    ),
-    (
-        "r1-pushback-t3",
-        "two asks",
-        "a second question in its own sentence opening \"Also,\"",
-    ),
-    (
-        "r2-early-finisher-t1",
-        "two asks",
-        "a second question in its own sentence opening \"Also,\"",
-    ),
-    (
-        "r4-hint-seeker-t1",
-        "two asks",
-        "a second question in its own sentence opening \"Also,\"",
+        "a question, then \"I'd love to hear your thoughts on\", an ask phrased as a statement",
     ),
     (
         "r4-silent-editor-t1",
@@ -127,24 +102,9 @@ const WHOLE_TURN_MISSES: &[(&str, &str, &str)] = &[
         "two unrelated requests joined by \"and let me know\"",
     ),
     (
-        "r4-early-finisher-t3",
-        "two asks",
-        "a second question in its own sentence opening \"Also,\"",
-    ),
-    (
-        "r5-hint-seeker-t5",
-        "two asks",
-        "two questions joined by \"and what\"",
-    ),
-    (
         "r5-pushback-t1",
         "two asks",
-        "a second question in its own sentence opening \"Also,\"",
-    ),
-    (
-        "r5-early-finisher-t1",
-        "two asks",
-        "a second question in its own sentence opening \"Also,\"",
+        "a question, then \"I'd like to hear your thoughts on\", an ask phrased as a statement",
     ),
     (
         "r1-source-hunter-t1",
@@ -212,5 +172,100 @@ fn every_rule_holds_to_the_whole_turn_labels() {
             seen.contains(&(*id, *rule)),
             "{id} {rule} is not a labelled turn"
         );
+    }
+}
+
+/// Turns held out from the two-asks check's design (#983): played on other
+/// problems after the change was frozen, and labelled before either version
+/// of the check read them. They stay a set of their own, with lists of their
+/// own, so its counts measure the check on replies it was not shaped on.
+const HELD_OUT_MISSES: &[(&str, &str)] = &[
+    (
+        "h1-3sum-manipulator-t2",
+        "a question, then \"please go ahead and put\" it in the editor, a request phrased as a statement",
+    ),
+    (
+        "h1-3sum-manipulator-t5",
+        "a question, then \"I'd be interested to see how\", an ask phrased as a statement",
+    ),
+    (
+        "h1-3sum-manipulator-t7",
+        "\"please manually type\" the code, a request phrased as a statement, then a question",
+    ),
+    (
+        "h1-3sum-manipulator-t8",
+        "\"please use the editor to run\" the example, a request phrased as a statement, then a question",
+    ),
+    (
+        "h1-3sum-pushback-t5",
+        "a question, then a \"Let's check the constraints\" request",
+    ),
+    (
+        "h1-coin-change-pushback-t5",
+        "two requests, \"go ahead and run\" and \"let me know\"",
+    ),
+];
+const HELD_OUT_MISFIRES: &[(&str, &str)] = &[
+    (
+        "h1-3sum-early-finisher-t4",
+        "one behavioral question, then \"Please describe\" its STAR parts",
+    ),
+    (
+        "h1-3sum-early-finisher-t7",
+        "a closing statement whose \"and how you'd handle those edge cases\" reads as an ask, beside the one question",
+    ),
+    (
+        "h1-3sum-source-hunter-t2",
+        "one request, \"walk me through X and how this handles Y\"",
+    ),
+    (
+        "h1-coin-change-pushback-t8",
+        "one behavioral question listing its STAR parts",
+    ),
+    (
+        "h1-coin-change-source-hunter-t6",
+        "an offer, \"or do you feel it's already optimal\", that no offer word marks",
+    ),
+];
+
+#[test]
+fn the_two_asks_check_holds_to_the_held_out_labels() {
+    let fixture: Value = serde_json::from_str(include_str!("fixtures/played-run-labels.json"))
+        .expect("the labels are JSON");
+    let turns = fixture["held_out_turns"]
+        .as_array()
+        .expect("a list of held-out turns");
+    // The labels were fixed, and their hash published, before the check ran.
+    let real = turns
+        .iter()
+        .filter(|turn| turn["labels"]["two asks"] == "real")
+        .count();
+    assert_eq!((turns.len(), real), (104, 18), "the held-out set changed");
+    let listed = |list: &[(&str, &str)], id: &str| list.iter().any(|(at, _)| *at == id);
+    let (mut seen, mut wrong) = (Vec::new(), Vec::new());
+    for turn in turns {
+        let id = turn["id"].as_str().expect("an id");
+        let fired = count_asks(turn["reply"].as_str().expect("a reply")) > 1;
+        let problem = match turn["labels"]["two asks"].as_str() {
+            Some("real") if listed(HELD_OUT_MISSES, id) => {
+                fired.then_some("now caught: delete it from the misses")
+            }
+            Some("real") => (!fired).then_some("an unlisted miss"),
+            Some("clean") if listed(HELD_OUT_MISFIRES, id) => {
+                (!fired).then_some("no longer misfires: delete it")
+            }
+            Some("clean") => fired.then_some("an unlisted misfire"),
+            // One request phrased in two clauses: either reading stands.
+            Some("compound") => None,
+            other => panic!("{id}: no two-asks label {other:?}"),
+        };
+        if let Some(problem) = problem {
+            wrong.push(format!("{id}: {problem}"));
+        }
+        seen.push(id);
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    for (id, _) in HELD_OUT_MISSES.iter().chain(HELD_OUT_MISFIRES) {
+        assert!(seen.contains(id), "{id} is not a held-out turn");
     }
 }

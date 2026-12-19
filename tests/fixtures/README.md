@@ -109,4 +109,8 @@ runs that checker's case.
 four paid played-candidate runs (the Gemini text stand-in, two-sum), each
 labelled by hand as real, a misread, or one request in two clauses.
 `cargo test --test played_run_labels` keeps a real fault caught and lists each
-misread with why; a fixed checker deletes its rows from that list.
+misread with why; a fixed checker deletes its rows from that list. Its
+`held_out_turns` are a set apart for the two-asks check: every reply of a later
+round on 3sum and coin-change, labelled before either version of the check
+read them, with lists of their own, so their counts are not mixed with the
+turns the check was shaped on.

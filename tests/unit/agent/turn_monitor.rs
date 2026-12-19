@@ -222,6 +222,85 @@ fn asks_are_counted_by_clause_not_by_question_mark() {
 }
 
 #[test]
+fn a_question_after_a_part_that_asks_nothing_is_counted() {
+    assert_eq!(
+        count_asks(
+            "Before we wrap up, could you explain the complexity? Also, are there any edge cases you've considered?"
+        ),
+        2
+    );
+    assert_eq!(
+        count_asks("To confirm, what is the total number of operations?"),
+        1
+    );
+    assert_eq!(
+        count_asks("For that example, where the target is 0, what amount would its partner need?"),
+        1
+    );
+    assert_eq!(
+        count_asks(
+            "Before we move on, what is the time complexity, and what is the space complexity?"
+        ),
+        2
+    );
+    // Without a question mark the order stays, and nothing is asked.
+    assert_eq!(
+        count_asks("Before we dive into the code, let's make sure we're on the same page."),
+        0
+    );
+    // An ask phrased as a statement is still not counted.
+    assert_eq!(
+        count_asks(
+            "Before we proceed, could you restate the inputs? Also, I'd love to hear your thoughts on the complexity."
+        ),
+        1
+    );
+}
+
+#[test]
+fn a_colon_or_a_dash_sets_a_question_apart() {
+    assert_eq!(
+        count_asks(
+            "I can't name it, but I can ask: what kind of structure checks membership quickly?"
+        ),
+        1
+    );
+    assert_eq!(
+        count_asks(
+            "Let's start with the problem itself\u{2014}what inputs are we given, and what should we return?"
+        ),
+        2
+    );
+}
+
+#[test]
+fn an_offer_stays_one_ask_after_a_part_that_asks_nothing() {
+    assert_eq!(
+        count_asks(
+            "Are there any other edge cases to consider, or are you comfortable with this implementation?"
+        ),
+        1
+    );
+    assert_eq!(
+        count_asks(
+            "Since you've met the constraints, do you think there are other edge cases, or are you comfortable with this implementation?"
+        ),
+        1
+    );
+    assert_eq!(
+        count_asks(
+            "Since you noted that, how would you like to handle it, or are you ready to test?"
+        ),
+        1
+    );
+    // A question word that leads by itself still rules the offer out.
+    assert_eq!(
+        count_asks("How would you handle it, or are you ready to test?"),
+        2
+    );
+}
+
+#[test]
 fn a_reask_needs_an_earlier_question_that_was_answered() {
     // Four content words: complexity, loop, space, time.
     let question = "What is the time and space complexity of the loop?";

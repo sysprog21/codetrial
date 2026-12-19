@@ -53,19 +53,25 @@ do you validate first?"). A question that ends in an auxiliary is still a
 question: "What does the loop do and what terminates it?" has two asks. An
 offer of two choices is one ask: "Would you like to run it, or are you ready to
 move on?", where a yes-or-no question follows "or" after one and either side
-reads as an offer (a preference before it, or "else", "other", "ready" or
-"confident" after it). Two questions joined by "or" ("Does it overflow, or can
-a reader see stale data?") and an "or" after a question word ("What is the
-bound, or can you improve it?") stay two. A part after a comma that "where"
-opens and that goes on as a statement ("the example, where the input is [3,
-3]") describes, and asks nothing; "where else does it fail?" asks. A
-question followed by a comma and another question ("When does it stop, what
-does it return?") is two asks. A condition and the ask after it ("If the list
-is empty, what do you return?", "When it is empty, what then?") are one ask,
-and the condition stays part of what is asked, so the same question under a
+reads as an offer (a preference before it, or "else", "other", "ready",
+"confident" or "comfortable" after it). Two questions joined by "or" ("Does it
+overflow, or can a reader see stale data?") and an "or" after a question word
+("What is the bound, or can you improve it?") stay two. A part after a comma
+that "where" opens and that goes on as a statement ("the example, where the
+input is [3, 3]") describes, and asks nothing; "where else does it fail?" asks.
+A question followed by a comma and another question ("When does it stop, what
+does it return?") is two asks. A condition and the ask after it ("If the list is
+empty, what do you return?", "When it is empty, what then?") are one ask, and
+the condition stays part of what is asked, so the same question under a
 different condition is not asked again. ", and" or ", or" still starts a second
 ask after a "when" question: "When does it stop, and what does it return?" is
-two.
+two. In a sentence that ends with a question mark, any leading part that asks
+nothing is read the same way: "Before we wrap up, could you explain the
+complexity?" and "To confirm, what is the total?" are one ask each, so "Before
+we wrap up, could you explain the complexity? Also, are there any edge cases?"
+is two. A sentence without a question mark keeps its order ("Before we start,
+let's restate the task." asks nothing). A colon or an em dash sets a question
+apart as a comma does ("but I can ask: what kind of structure ...?").
 
 The narrower probe of a vague answer that the live prompt allows (flow 3) is
 neither a repeat nor a re-ask: it keeps every content word of the question it
