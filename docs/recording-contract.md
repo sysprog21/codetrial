@@ -579,6 +579,37 @@ confirms the upload, the delivery clears the flag before starting the
 share. A crash between Drive accepting the share and the write that
 records it can leave a permission without a handle. Deleting the file
 removes its permissions, so retention still reaches it.
+A recorded `drive_permission_id` is kept with its `drive_permission_expires_at`
+while that deadline lies after `min_grant_expiry(now, retention_seconds)`
+(`now + retention_seconds - DELIVERY_CLAIM_SECONDS`, twenty-three hours of the
+twenty-four-hour retention window, and never before `now`, so a retention no
+longer than the claim window does not reuse a grant that has expired), or
+extended in place with a new `expirationTime` through Drive's
+`permissions.update` and written back to `drive_permission_expires_at`
+otherwise, including when `drive_permission_expires_at` is null. A new grant
+takes the same update before its deadline is recorded, as "Google Drive
+delivery" describes. Drive drops a grant once its `expirationTime` passes. When
+the update of a grant an earlier attempt recorded answers `404`, the delivery
+clears `drive_permission_id` and `drive_permission_expires_at`, only while it
+still holds the claim, the row still names that permission and consent is
+present, and makes a fresh grant whose deadline is read from the clock after
+that answer. Drive answers `404` for a missing file as well, and the delivery
+does not tell the two apart, since only the wording of Drive's message would.
+The fresh share of a missing file meets the same `404` and fails the attempt, so
+the recording still ends `drive_failed` when its attempts run out. Any other
+refusal leaves both fields as they are, and fails the attempt while the delivery
+still owns the row.
+
+The claim fences the row, not Drive. A worker whose claim lapsed while its
+`PATCH` was out can land that `PATCH` after its successor's, and then Drive
+holds the earlier `expirationTime` while the row and `GET /api/recordings/{id}`
+report the later one. A late `POST` can do the same where Drive lets it move the
+deadline of a permission the user already holds. The window is open because the
+share step runs after `UPLOAD_DEADLINE`, so a worker can send a Drive mutation
+after its claim lapsed; a read-back before `finish_delivery` would not close it,
+since the late `PATCH` can land after the read. #1074 tracks putting the share
+step under a claim-bounded deadline as well, which leaves one request in flight
+at the deadline.
 
 Each Drive handle is written while the row is still `transferring` with
 active consent. If a withdrawal prevents the file ID from being stored, the
@@ -1147,7 +1178,22 @@ the winner's and delete the loser's. Retention does not lean on the claim for
 a file the row does not name: it searches for one only once the create the row
 last sent is `DELIVERY_CLAIM_SECONDS` old, a time written before the request
 goes out. A lost race's cleanup runs after the deadline, so the deadline
-cannot cut it off and leave the loser's file behind.
+cannot cut it off and leave the loser's file behind. A worker whose claim
+lapsed leaves alone the grant a row with consent present still names, when that
+row is `ready`, when it is `transferring`, since the successor read that grant
+from the row and finishes with it, or when `reopen_delivery` can bring it back,
+which takes `failed` with `drive_failed` and no deletion begun: its retry reuses
+the grant without asking Drive while the recorded deadline holds. While a
+`transferring` row, or a `failed` one a retry can bring back, has consent
+present and names no grant yet, the worker leaves its grant on the row's file
+alone as well: the successor or the retry shares the same file with the same
+user, Drive hands it the same permission ID, and the update that follows the
+share moves that grant to the deadline the row records. A grant nobody records
+expires by itself. A grant with a different ID from the one the row names is
+revoked. A `failed` row no retry can bring back, such as one an operator
+expired, keeps none either: the worker deletes the staged object and whatever it
+made, the grant included. A withdrawn row keeps no grant in any state, a `ready`
+one included, so the worker revokes at once the grant it made or extended.
 
 Each range has to come back `206` with the length it asked for, checked before
 the body is read and again after. A proxy that ignores `Range` answers `200`
@@ -1160,9 +1206,15 @@ is wrong whatever the local clock thinks, and without clearing it every attempt
 in the queue's schedule would reuse the same rejected token.
 
 The permission's expiry is read off the clock at the share rather than when the
-delivery was queued. Twenty-four hours means twenty-four hours of readable file,
-and an upload that took forty minutes would otherwise hand the candidate
-twenty-three hours and twenty minutes of it.
+delivery was queued. A grant the delivery makes or extends runs for the whole
+twenty-four hours from that reading, and an upload that took forty minutes would
+otherwise hand the candidate twenty-three hours and twenty minutes of it. A
+retry that reuses the grant an earlier attempt recorded guarantees less: that
+grant has more than `retention_seconds - DELIVERY_CLAIM_SECONDS` left at the
+share, which is twenty-three hours of the twenty-four. So a delivered recording
+is readable for more than twenty-three hours from its share step, and a retry
+that finds no more than that left extends or replaces the grant instead, as
+"Failures, and what a person does about them" describes.
 
 An interrupted media update leaves the file ID on the row. A retry can open a
 new session on the same file, and retention can delete it without a lookup.
@@ -1174,7 +1226,8 @@ fails. A delivery then fails as on any Drive error. Retention still deletes the
 staged object, but keeps `gcs_object` on the row and leaves it `cleanup_failed`,
 so the next pass searches again.
 
-Reader permission, with expiry:
+Reader permission, with expiry, and the update that sets its deadline after a
+share or extends it on a retry:
 
 ```text
 POST https://www.googleapis.com/drive/v3/files/{fileId}/permissions
@@ -1185,7 +1238,32 @@ POST https://www.googleapis.com/drive/v3/files/{fileId}/permissions
   "emailAddress": "<verified GitHub email>",
   "expirationTime": "<RFC 3339, 24 hours out>"
 }
+
+PATCH https://www.googleapis.com/drive/v3/files/{fileId}/permissions/{permissionId}
+  ?supportsAllDrives=true
+{
+  "expirationTime": "<RFC 3339, 24 hours out>"
+}
 ```
+
+A delivery follows the `POST` with the `PATCH`, with the same `expirationTime`,
+before it records a deadline. The user may already hold a permission on the file
+that no row names, left by a worker that lost its claim or crashed before it
+could record one. Google does not document what `permissions.create` does to the
+`expirationTime` of a permission that user already holds. In one manual test on
+2026-12-19, with a file in My Drive, a second `POST` for the same user answered
+with the same permission ID and moved the `expirationTime` to the later value it
+asked for. A Shared Drive, which deliveries use, was not tested, so the delivery
+does not rely on it: the `POST` settles the permission ID, and the `PATCH`
+settles the deadline. Between the two the delivery writes `drive_permission_id`
+with a null `drive_permission_expires_at`, so the permission can be revoked, and
+a retry after a crash or a refused `PATCH` extends it instead of reusing it. A
+delivery that no longer owns the row at that write stops there, without the
+`PATCH`. A `404` to the `PATCH` clears both fields and fails the attempt, and
+the next one shares again. Any other refusal of a `PATCH`, after a share or on a
+retry, fails the attempt while the delivery still owns the row. If it does not,
+the lost race's cleanup decides about the permission, so a withdrawal that came
+while Drive was asked still revokes it at once.
 
 `expirationTime` is accepted on this permission because it is a `user`
 permission with the `reader` role on a file, less than a year out, which is the
@@ -1194,11 +1272,11 @@ retention mechanism: the deletion at expiry is what actually removes the media,
 and the permission expiring is what covers the gap if a deletion is late.
 
 A cleanup that deletes a file this delivery uploaded also clears the row's
-`drive_file_id` and `drive_permission_id`, when the whole cleanup succeeded. A
-cleanup whose file deletion worked and whose staging deletion did not leaves the
-row naming a file that is gone; that row is one whose recording has already
-moved on, which is the only reason this cleanup runs, so nothing will read the
-handle again. A handle naming a file that is gone
+`drive_file_id`, `drive_permission_id` and `drive_permission_expires_at`, when
+the whole cleanup succeeded. If the file deletion worked and the staging
+deletion did not, the row still names a file that is gone; that row is one whose
+recording has already moved on, which is the only reason this cleanup runs, so
+nothing will read the handle again. A handle naming a file that is gone
 is worse than no handle: a later attempt reads it, skips the upload, and tries
 to share something that is not there.
 
@@ -1319,7 +1397,8 @@ the interview's `consent_withdrawn_at` is the only place that says stop.
 
 Deletion is four steps, in this order, each written down as it succeeds:
 
-1. Revoke the reader permission, then clear `drive_permission_id`.
+1. Revoke the reader permission, then clear `drive_permission_id` and
+   `drive_permission_expires_at`.
 2. Delete the Shared Drive file, then clear `drive_file_id` and reset
    `drive_upload_pending`. A row that staged its object and names no file
    may still have one after a lost metadata creation reply or an upload by
@@ -1387,11 +1466,12 @@ picked up by the next retention pass, so an outage that ends means the deletion
 finishes on its own; what it will not do is quietly stop trying.
 
 The tombstone keeps `deleted_at`, `deleted_by` and `delete_error` and gives up
-everything else: `recipient_email`, `room_name`, `gcs_object`, `drive_file_id`
-and `drive_permission_id`. An address kept forever against a file that is gone
-is the opposite of what retention means, and the schema's `CHECK` refuses the
-half-tombstone that would keep it. `deleted_by` is `expiry`, `consent_withdrawn`
-or `operator`.
+everything else: `recipient_email`, `room_name`, `gcs_object`, `drive_file_id`,
+`drive_permission_id` and `drive_permission_expires_at`. `tombstone` clears the
+deadline, while the schema's `CHECK` covers the address and the locators: an
+address kept forever against a file that is gone is the opposite of what
+retention means, and the `CHECK` refuses the half-tombstone that would keep
+them. `deleted_by` is `expiry`, `consent_withdrawn` or `operator`.
 
 The replay goes with the media. A replay is the interview without the video, so
 keeping it after the file is deleted keeps the interview. Ingest already refuses
@@ -1487,10 +1567,11 @@ A database stamped with a version above the one the binary knows is refused
 rather than opened. Running today's queries against tomorrow's tables is the
 failure that has no symptom until it has a bad one.
 
-So an upgrade is one-way. Schema 16 adds `drive_upload_pending` and
-`drive_create_sent_at`; once a build
-at 16 has opened a database, a build from before it refuses that database,
-and going back means restoring a copy taken before the upgrade.
+So an upgrade is one-way. Schema 16 added `drive_upload_pending` and
+`drive_create_sent_at`, and schema 17 adds `drive_permission_expires_at`; once
+a build at 17 has opened a database, a build from before it, one at 16
+included, refuses that database, and going back means restoring a copy taken
+before the upgrade.
 
 ### `recordings`
 
@@ -1507,6 +1588,7 @@ and going back means restoring a copy taken before the upgrade.
 | `drive_upload_pending` | INTEGER | no | 1 when the file has been reserved and its upload has not been confirmed, otherwise 0 |
 | `drive_create_sent_at` | INTEGER | yes | when a Drive create was sent whose file ID the row has not recorded; cleared when the ID that create answered with is recorded (a file a later search found leaves it as it was), Drive refused the create with a client error, the file is given up, or a delivery that lost the row deleted the file its create answered with, null on rows from before schema 16 |
 | `drive_permission_id` | TEXT | yes | set when the reader permission is granted |
+| `drive_permission_expires_at` | INTEGER | yes | the Drive grant's expiry, written once Drive confirms it and copied into `expires_at` when the row becomes `ready`; null on rows from before schema 17 and until Drive confirms the deadline of a new grant, and a retry extends both; a `CHECK` refuses it on a row with no `drive_permission_id` |
 | `recipient_email` | TEXT | yes | the verified address the file was shared with, copied at start; cleared when tombstoned |
 | `state` | TEXT | no | the lifecycle state; the transition table above is its authority |
 | `error` | TEXT | yes | a short machine code, never a provider message |

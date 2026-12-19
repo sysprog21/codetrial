@@ -173,6 +173,7 @@ fn recording_schema_columns() {
         "gcs_object",
         "drive_file_id",
         "drive_permission_id",
+        "drive_permission_expires_at",
         "error",
         "duration_seconds",
         "started_at",
@@ -1349,6 +1350,9 @@ mod failure {
         preempt_share: Mutex<Option<std::path::PathBuf>>,
         pub(crate) refuse_transfer: Mutex<bool>,
         pub(crate) refuse_share: Mutex<bool>,
+        pub(crate) refuse_extend: Mutex<bool>,
+        pub(crate) grant_lapsed: Mutex<bool>,
+        pub(crate) on_extend: Mutex<Option<Hook>>,
         refuse_delete: Mutex<bool>,
         refuse_revoke: Mutex<bool>,
         refuse_object_delete: Mutex<bool>,
@@ -1358,6 +1362,8 @@ mod failure {
         pub(crate) on_delete_file: Mutex<Option<Hook>>,
         pub(crate) on_delete_object: Mutex<Option<Hook>>,
         calls: Mutex<Vec<String>>,
+        pub(crate) shared_expires_at: Mutex<Vec<i64>>,
+        pub(crate) extended_expires_at: Mutex<Vec<i64>>,
     }
 
     type Hook = Box<dyn Fn() + Send + Sync>;
@@ -1595,7 +1601,7 @@ mod failure {
             assert_eq!(state_of(&accounts, &recording.id), RecordingState::Ready);
             assert_eq!(
                 delivery.calls(),
-                ["find_file rec-1", "transfer", "share"],
+                ["find_file rec-1", "transfer", "share", super::EXTENDED],
                 "one upload and one share, not two of either"
             );
             assert_eq!(
@@ -1869,15 +1875,7 @@ mod failure {
 
         *delivery.refuse_transfer.lock().unwrap() = true;
         assert_eq!(
-            deliver_recording(
-                &accounts,
-                &recorder,
-                &delivery,
-                &recording,
-                "one@example.test",
-                86_400,
-            )
-            .await,
+            deliver(&accounts, &recorder, &delivery, &recording).await,
             Err(Failure::Drive)
         );
 
@@ -1899,15 +1897,7 @@ mod failure {
         *delivery.refuse_transfer.lock().unwrap() = false;
         let row = recording_by_id(&accounts, "rec-1").unwrap().unwrap();
         assert_eq!(
-            deliver_recording(
-                &accounts,
-                &recorder,
-                &delivery,
-                &row,
-                "one@example.test",
-                86_400,
-            )
-            .await,
+            deliver(&accounts, &recorder, &delivery, &row).await,
             Ok(RecordingState::Ready),
             "retry_delivery has to be a recovery something can perform"
         );
@@ -1927,15 +1917,7 @@ mod failure {
         *delivery.preempt.lock().unwrap() = Some(scratch.path().to_path_buf());
 
         assert_eq!(
-            deliver_recording(
-                &accounts,
-                &recorder,
-                &delivery,
-                &recording,
-                "one@example.test",
-                86_400,
-            )
-            .await,
+            deliver(&accounts, &recorder, &delivery, &recording).await,
             Err(Failure::Drive)
         );
         let cleanup = delivery
@@ -1971,15 +1953,7 @@ mod failure {
         );
 
         assert_eq!(
-            deliver_recording(
-                &accounts,
-                &recorder,
-                &delivery,
-                &recording,
-                "one@example.test",
-                86_400,
-            )
-            .await,
+            deliver(&accounts, &recorder, &delivery, &recording).await,
             Err(Failure::Drive)
         );
         let cleanup = delivery
@@ -2034,15 +2008,7 @@ mod failure {
         *delivery.preempt_share.lock().unwrap() = Some(scratch.path().to_path_buf());
 
         assert_eq!(
-            deliver_recording(
-                &accounts,
-                &recorder,
-                &delivery,
-                &recording,
-                "one@example.test",
-                86_400,
-            )
-            .await,
+            deliver(&accounts, &recorder, &delivery, &recording).await,
             Err(Failure::Drive)
         );
         let cleanup = delivery
@@ -2079,15 +2045,7 @@ mod failure {
         *delivery.preempt_share.lock().unwrap() = Some(scratch.path().to_path_buf());
 
         assert_eq!(
-            deliver_recording(
-                &accounts,
-                &recorder,
-                &delivery,
-                &recording,
-                "one@example.test",
-                86_400,
-            )
-            .await,
+            deliver(&accounts, &recorder, &delivery, &recording).await,
             Err(Failure::Drive)
         );
         let cleanup = delivery
@@ -2130,15 +2088,7 @@ mod failure {
         );
 
         assert_eq!(
-            deliver_recording(
-                &accounts,
-                &recorder,
-                &delivery,
-                &recording,
-                "one@example.test",
-                86_400,
-            )
-            .await,
+            deliver(&accounts, &recorder, &delivery, &recording).await,
             Err(Failure::Drive)
         );
         let cleanup = delivery
@@ -2165,15 +2115,7 @@ mod failure {
         let expires_at = clock.now() + 86_400;
 
         assert_eq!(
-            deliver_recording(
-                &accounts,
-                &recorder,
-                &delivery,
-                &recording,
-                "one@example.test",
-                86_400,
-            )
-            .await,
+            deliver(&accounts, &recorder, &delivery, &recording).await,
             Ok(RecordingState::Ready)
         );
         assert_eq!(state_of(&accounts, "rec-1"), RecordingState::Ready);
@@ -2204,7 +2146,7 @@ mod failure {
         };
 
         use super::super::lifecycle::{harness, state_of};
-        use super::{FakeDelivery, transferring};
+        use super::{FakeDelivery, grant, transferring};
         use crate::cleanup_script::CleanupScript;
 
         /// A delivered recording, ready and dated.
@@ -2214,16 +2156,9 @@ mod failure {
             delivery: &FakeDelivery,
         ) -> codetrial::recording::Recording {
             let recording = transferring(accounts, recorder).await;
-            codetrial::recording::deliver_recording(
-                accounts,
-                recorder,
-                delivery,
-                &recording,
-                "one@example.test",
-                86_400,
-            )
-            .await
-            .unwrap();
+            super::deliver(accounts, recorder, delivery, &recording)
+                .await
+                .unwrap();
             recording_by_id(accounts, &recording.id).unwrap().unwrap()
         }
 
@@ -2424,20 +2359,19 @@ mod failure {
                 state_of(&accounts, &ready.id),
                 RecordingState::CleanupFailed
             );
-            let (file, permission, object): (Option<String>, Option<String>, Option<String>) =
-                scratch
-                    .open()
-                    .query_row(
-                        "SELECT drive_file_id, drive_permission_id, gcs_object FROM recordings WHERE id = ?1",
-                        [&ready.id],
-                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                    )
-                    .unwrap();
-            assert_eq!((file, permission), (None, None), "the steps that worked");
+            let db = scratch.open();
+            assert_eq!(grant(&db, &ready.id), (None, None), "the revoke worked");
+            let kept: (Option<String>, Option<String>) = db
+                .query_row(
+                    "SELECT drive_file_id, gcs_object FROM recordings WHERE id = ?1",
+                    [&ready.id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
             assert_eq!(
-                object.as_deref(),
-                Some("codetrial/rec-1.mp4"),
-                "and the one that did not"
+                kept,
+                (None, Some("codetrial/rec-1.mp4".to_string())),
+                "the file went too, and the staged object did not"
             );
 
             // The retry resumes rather than repeating: no second revoke on a
@@ -2564,11 +2498,12 @@ mod failure {
                 .query_row(
                     "
         SELECT CAST(deleted_at AS TEXT), deleted_by, delete_error,
-               recipient_email, room_name, gcs_object
+               recipient_email, room_name, gcs_object,
+               drive_permission_id, CAST(drive_permission_expires_at AS TEXT)
         FROM recordings WHERE id = ?1
         ",
                     [&ready.id],
-                    |row| (0..6).map(|column| row.get(column)).collect(),
+                    |row| (0..8).map(|column| row.get(column)).collect(),
                 )
                 .unwrap();
             assert_eq!(
@@ -2580,7 +2515,7 @@ mod failure {
             assert_eq!(kept[2], None, "nothing partial about this one");
             assert_eq!(
                 &kept[3..],
-                &[None, None, None],
+                &[None, None, None, None, None],
                 "an address kept forever against a file that is gone is the opposite of retention"
             );
         }
@@ -2617,16 +2552,9 @@ mod failure {
         let (scratch, accounts, _provider, _clock, recorder) = harness("cleanup");
         let recording = transferring(&accounts, &recorder).await;
         let delivery = FakeDelivery::default();
-        deliver_recording(
-            &accounts,
-            &recorder,
-            &delivery,
-            &recording,
-            "one@example.test",
-            86_400,
-        )
-        .await
-        .unwrap();
+        deliver(&accounts, &recorder, &delivery, &recording)
+            .await
+            .unwrap();
         let ready = recording_by_id(&accounts, "rec-1").unwrap().unwrap();
 
         *delivery.refuse_delete.lock().unwrap() = true;
@@ -2648,16 +2576,9 @@ mod failure {
             ],
             "deletion is revoke, file, object, in that order: {calls:?}"
         );
-        let permission: Option<String> = scratch
-            .open()
-            .query_row(
-                "SELECT drive_permission_id FROM recordings WHERE id = 'rec-1'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
         assert_eq!(
-            permission, None,
+            grant(&scratch.open(), "rec-1"),
+            (None, None),
             "the revoke that worked is not repeated by the retry"
         );
 

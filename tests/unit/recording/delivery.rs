@@ -768,6 +768,74 @@ async fn a_failed_status_query_does_not_name_the_session_address() {
     assert!(error.contains("could not be queried"), "{error}");
 }
 
+#[tokio::test]
+async fn extending_a_permission_patches_expiration_time_and_reads_any_404_as_gone() {
+    use axum::body::Bytes;
+    use axum::http::{Method, StatusCode, Uri};
+    use axum::response::IntoResponse;
+
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<(String, String, Value)>::new()));
+    let status = Arc::new(std::sync::Mutex::new((StatusCode::OK, "{}")));
+    let router = axum::Router::new().fallback({
+        let (seen, status) = (Arc::clone(&seen), Arc::clone(&status));
+        move |method: Method, uri: Uri, body: Bytes| {
+            let (seen, status) = (Arc::clone(&seen), Arc::clone(&status));
+            async move {
+                let parsed = serde_json::from_slice::<Value>(&body).unwrap();
+                seen.lock()
+                    .unwrap()
+                    .push((method.to_string(), uri.to_string(), parsed));
+                let (status, body) = *status.lock().unwrap();
+                (status, body).into_response()
+            }
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let delivery = delivery_reading_from(base);
+    *delivery.token.lock().await = Some(CachedToken {
+        value: "cached-token".into(),
+        expires_at: 3600,
+    });
+
+    assert_eq!(
+        delivery.extend_permission("file/1", "perm/1", 86_400).await,
+        Ok(PermissionExtension::Moved)
+    );
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [(
+            "PATCH".to_string(),
+            "/drive/v3/files/file%2F1/permissions/perm%2F1?supportsAllDrives=true".to_string(),
+            json!({ "expirationTime": "1970-01-02T00:00:00Z" }),
+        )]
+    );
+
+    // Whatever the 404 says, it is an answer about the grant rather than about
+    // the credential.
+    for body in [
+        r#"{"error":{"code":404,"message":"Permission not found: perm/1."}}"#,
+        r#"{"error":{"code":404,"message":"File not found: file/1."}}"#,
+        "{}",
+    ] {
+        *status.lock().unwrap() = (StatusCode::NOT_FOUND, body);
+        assert_eq!(
+            delivery.extend_permission("file/1", "perm/1", 86_400).await,
+            Ok(PermissionExtension::Gone),
+            "{body}"
+        );
+        assert!(delivery.token.lock().await.is_some(), "{body}");
+    }
+
+    *status.lock().unwrap() = (StatusCode::UNAUTHORIZED, "{}");
+    assert_eq!(
+        delivery.extend_permission("file/1", "perm/1", 86_400).await,
+        Err("the permission extension was refused: 401 Unauthorized".to_string())
+    );
+    assert!(delivery.token.lock().await.is_none());
+}
+
 /// What a status query on an upload session can mean, one case each: the bytes
 /// it holds, a finished file whose last acknowledgement was lost, a service
 /// that is only unwell, and a session that is gone.
