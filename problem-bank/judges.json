@@ -11853,6 +11853,132 @@
           []
         ],
         "expected": true
+      },
+      {
+        "label": "cycle in a separate group of modules",
+        "input": [
+          6,
+          [
+            [
+              1,
+              0
+            ],
+            [
+              4,
+              2
+            ],
+            [
+              3,
+              2
+            ],
+            [
+              2,
+              3
+            ],
+            [
+              4,
+              3
+            ],
+            [
+              2,
+              5
+            ]
+          ]
+        ],
+        "expected": false
+      },
+      {
+        "label": "paths converge without a cycle",
+        "input": [
+          4,
+          [
+            [
+              2,
+              1
+            ],
+            [
+              1,
+              0
+            ],
+            [
+              3,
+              0
+            ],
+            [
+              2,
+              3
+            ]
+          ]
+        ],
+        "expected": true
+      },
+      {
+        "label": "chain beside a two-module cycle",
+        "input": [
+          4,
+          [
+            [
+              1,
+              0
+            ],
+            [
+              3,
+              2
+            ],
+            [
+              2,
+              3
+            ]
+          ]
+        ],
+        "expected": false
+      },
+      {
+        "label": "module requires itself",
+        "input": [
+          1,
+          [
+            [
+              0,
+              0
+            ]
+          ]
+        ],
+        "expected": false
+      },
+      {
+        "label": "module 0 follows module 1",
+        "input": [
+          2,
+          [
+            [
+              0,
+              1
+            ]
+          ]
+        ],
+        "expected": true
+      },
+      {
+        "label": "loop between the last two modules",
+        "input": [
+          5,
+          [
+            [
+              0,
+              3
+            ],
+            [
+              4,
+              3
+            ],
+            [
+              3,
+              4
+            ]
+          ]
+        ],
+        "expected": false
       }
     ],
     "paramNames": [
