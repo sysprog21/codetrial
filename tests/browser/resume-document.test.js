@@ -660,6 +660,53 @@ test("a two-line entry header is one entry with its organization", () => {
   }
 });
 
+test("labeled details stay with their school with or without a final period", () => {
+  for (const separator of [" ", "\n"]) {
+    for (const [detail, contact] of [
+      ["Thesis: Model evaluation", false],
+      ["Thesis: Model evaluation.", false],
+      ["Thesis: Market trends 2010 - 2020", false],
+      ["Advisor: Prof. Lin", false],
+      ["GPA: 3.9/4.0", false],
+      ["Home Address: 10 Example Street", true],
+      ["Mailing Address: 10 Example Street", true],
+      ["Postal Address: 10 Example Street", true],
+      ["phone: 555-1234", true],
+      ["adresse: Hauptstrasse 22", true],
+    ]) {
+      const [first, second] = decomposeResume(
+        [
+          "Education",
+          "Example University Sep 2025 – Present",
+          "M.S. in Computer Science",
+          detail,
+          `Example College${separator}Sep 2021 – Jun 2025`,
+          "B.S. in Computer Science",
+        ].join("\n"),
+      ).sections[0].entries;
+      assert.equal(first.items.at(-1).text, detail);
+      assert.equal(first.items.at(-1).contact, contact);
+      assert.equal(second.title, "Example College");
+      assert.equal(second.organization, "");
+      assert.equal(second.date, "Sep 2021 – Jun 2025");
+    }
+  }
+});
+
+test("an organization above a dated title starts the next entry", () => {
+  const first = "Example University 2025 - Present";
+  for (const [section, organization, title] of [
+    ["Work Experience", "Example Systems", "Engineer"],
+    ["Education", "Example College", "B.S. in Computing"],
+  ]) {
+    const [, next] = decomposeResume(
+      [section, first, organization, `${title} | 2021 - 2024`].join("\n"),
+    ).sections[0].entries;
+    assert.equal(next.organization, organization);
+    assert.equal(next.title, title);
+  }
+});
+
 test("a PDF column keeps its lines across gaps, unknown headings and dates", () => {
   const name = at("Alex Example", 42, 760, 20);
   const cases = [
