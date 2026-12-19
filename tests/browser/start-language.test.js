@@ -42,11 +42,9 @@ after(async () => {
 /// Joins through the preflight and answers the token request's body. The
 /// token is refused unless `granted`, which answers it with an empty grant:
 /// enough for the page to count the interview as started, not to join a room.
-/// `within` bounds only the wait from the Start press to the token request;
-/// the preflight before it keeps the page's own timeout.
 async function joinAndCaptureToken(
   page,
-  { granted = false, within, pauseJudge = false } = {},
+  { granted = false, pauseJudge = false } = {},
 ) {
   await page.route("**/api/token", (route) =>
     route.fulfill(
@@ -67,9 +65,8 @@ async function joinAndCaptureToken(
     () => !document.querySelector("#audio-check-join").disabled,
   );
   if (pauseJudge) await pauseClock(page);
-  const sent = page.waitForRequest(
-    (request) => request.url().endsWith("/api/token"),
-    { timeout: within },
+  const sent = page.waitForRequest((request) =>
+    request.url().endsWith("/api/token"),
   );
   // The judge may be held; the token, rather than page load, marks completion.
   const [request] = await Promise.all([
@@ -92,15 +89,8 @@ test("the token names a requested C whose judge loads after Start", async (t) =>
   if (!browser) return t.skip("playwright chromium unavailable");
   const page = await browser.newPage();
   await page.clock.install();
-  let releaseJudge = () => {};
+  const releaseJudge = await holdJudges(page);
   try {
-    const held = new Promise((resolve) => {
-      releaseJudge = resolve;
-    });
-    await page.route("**/judges/*.json", async (route) => {
-      await held;
-      await route.continue();
-    });
     await page.goto(
       `${base}/interview.html?problem=chargeback-pair-match&language=c`,
       { waitUntil: "domcontentloaded" },
@@ -137,6 +127,10 @@ test("the token names a requested C whose judge loads after Start", async (t) =>
 /// Holds every judge request until the returned function is called, so a
 /// test can act while the page is still waiting for one.
 async function holdJudges(page) {
+  await page.addInitScript(() => {
+    // Keep the held judge request pending without a native deadline.
+    AbortSignal.timeout = () => new AbortController().signal;
+  });
   let release = () => {};
   const held = new Promise((resolve) => {
     release = resolve;
@@ -224,6 +218,7 @@ for (const [query, expected] of [
   test(`a ${expected} start neither waits for nor depends on a pending judge`, async (t) => {
     if (!browser) return t.skip("playwright chromium unavailable");
     const page = await browser.newPage();
+    await page.clock.install();
     const releaseJudge = await holdJudges(page);
     try {
       await page.goto(
@@ -239,11 +234,9 @@ for (const [query, expected] of [
         await page.locator("#language-select").inputValue(),
         expected,
       );
-      // Under the 5 s a requested C waits, so a start that waited cannot
-      // pass. Only the press is bounded: a slow runner stalling the preflight
-      // clicks says nothing about the judge.
+      // Keep the language wait pending while checking for the token.
       const body = (
-        await joinAndCaptureToken(page, { within: 4_000 })
+        await joinAndCaptureToken(page, { pauseJudge: true })
       ).postDataJSON();
       assert.equal(body.language, expected);
     } finally {
@@ -256,15 +249,8 @@ for (const [query, expected] of [
 test("a judge slower than the wait does not hold the start", async (t) => {
   if (!browser) return t.skip("playwright chromium unavailable");
   const page = await browser.newPage();
-  let releaseJudge = () => {};
+  const releaseJudge = await holdJudges(page);
   try {
-    const held = new Promise((resolve) => {
-      releaseJudge = resolve;
-    });
-    await page.route("**/judges/*.json", async (route) => {
-      await held;
-      await route.continue();
-    });
     await page.goto(
       `${base}/interview.html?problem=chargeback-pair-match&language=c`,
       { waitUntil: "domcontentloaded" },
