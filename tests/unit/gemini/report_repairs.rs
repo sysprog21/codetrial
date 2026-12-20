@@ -2,8 +2,8 @@
 //! does not match its feedback.
 
 use super::*;
-use crate::agent::Problem;
-use crate::gemini::tests::{attempt_for, report_problem, valid_report};
+use crate::agent::{InterviewMode, Problem};
+use crate::gemini::tests::{attempt_for, report_problem, rounds, valid_report};
 
 /// The repair names the title so the model can find it; the failure note, which
 /// the candidate reads, still does not.
@@ -40,8 +40,11 @@ fn a_leetcode_mention_is_named_in_the_repair() {
 /// gets no plan guidance.
 #[test]
 fn a_matching_plan_gets_no_plan_guidance() {
-    assert_eq!(improvement_plan_guidance(&valid_report().to_string()), None);
-    assert_eq!(improvement_plan_guidance("not json"), None);
+    assert_eq!(
+        improvement_plan_guidance(&valid_report().to_string(), true, ""),
+        None
+    );
+    assert_eq!(improvement_plan_guidance("not json", true, ""), None);
 }
 
 /// A weakness the validator snaps to its improvement is not a mismatch: a copy
@@ -61,7 +64,10 @@ fn a_weakness_the_validator_snaps_gets_no_plan_guidance() {
         .expect("the valid report plans for its first improvement");
     report["improvementPlan"][index]["weakness"] =
         json!(format!("  {}.", improvement.to_uppercase()));
-    assert_eq!(improvement_plan_guidance(&report.to_string()), None);
+    assert_eq!(
+        improvement_plan_guidance(&report.to_string(), true, ""),
+        None
+    );
 }
 
 /// The repair section `output` gets back on its first attempt at `problem`.
@@ -223,7 +229,7 @@ fn a_long_wrong_weakness_is_cut_and_an_improvement_is_not() {
     let bound = crate::agent::MAX_ERROR_CHARS;
     let mut report = valid_report();
     report["improvementPlan"][1]["weakness"] = json!("w".repeat(bound + 50));
-    let guidance = improvement_plan_guidance(&report.to_string()).expect("a wrong item");
+    let guidance = improvement_plan_guidance(&report.to_string(), true, "").expect("a wrong item");
     assert!(
         guidance.contains(&format!("\"{}...\"", "w".repeat(bound - 3))),
         "{guidance}"
@@ -234,7 +240,8 @@ fn a_long_wrong_weakness_is_cut_and_an_improvement_is_not() {
     let improvement = "Test boundaries ".repeat(25).trim().to_string();
     let mut report = valid_report();
     report["codingFeedback"]["improvements"][1] = json!(improvement);
-    let guidance = improvement_plan_guidance(&report.to_string()).expect("a missing item");
+    let guidance =
+        improvement_plan_guidance(&report.to_string(), true, "").expect("a missing item");
     assert!(
         guidance.contains(&format!("No item has the weakness \"{improvement}\"")),
         "{guidance}"
@@ -250,11 +257,309 @@ fn an_improvement_over_its_limit_is_shortened_before_it_is_copied() {
     assert!(improvement.chars().count() > crate::agent::report::MAX_IMPROVEMENT_CHARS);
     let mut report = valid_report();
     report["codingFeedback"]["improvements"][1] = json!(improvement);
-    let guidance = improvement_plan_guidance(&report.to_string()).expect("a missing item");
+    let guidance =
+        improvement_plan_guidance(&report.to_string(), true, "").expect("a missing item");
     assert!(
         guidance.contains("shorten it in the feedback first"),
         "{guidance}"
     );
     assert!(guidance.contains("once shortened"), "{guidance}");
     assert!(!guidance.contains(&improvement), "{guidance}");
+
+    // One at the limit is still a valid improvement, copied as it is.
+    let at_limit = "x".repeat(crate::agent::report::MAX_IMPROVEMENT_CHARS);
+    report["codingFeedback"]["improvements"][1] = json!(at_limit);
+    let guidance =
+        improvement_plan_guidance(&report.to_string(), true, "").expect("a missing item");
+    assert!(guidance.contains(&format!("No item has the weakness \"{at_limit}\"")));
+    assert!(!guidance.contains("shorten"), "{guidance}");
+}
+
+/// With communication unscored the validator wants its improvements gone, so
+/// the plan guidance counts only the coding ones; counted, they asked for items
+/// that the emptied section would leave matching nothing.
+#[test]
+fn unassessed_communication_improvements_are_not_asked_for() {
+    let mut report = valid_report();
+    report["communicationScore"] = Value::Null;
+    report["communicationFeedback"] =
+        json!({"strengths": [], "improvements": ["Name your action"]});
+    report["improvementPlan"]
+        .as_array_mut()
+        .unwrap()
+        .truncate(2);
+    let assessed = rounds(true).communication_assessed();
+    let errors = crate::agent::validate_report_for_round(
+        &report,
+        report_problem(),
+        rounds(true),
+        InterviewMode::Coding,
+        true,
+    )
+    .unwrap_err();
+
+    // The plan rule also fails while the section is full; emptied, the two
+    // coding items are the plan the validator accepts.
+    let unassessed = "$.communicationFeedback.improvements: expected an empty array";
+    assert!(
+        errors.iter().any(|e| e.starts_with(unassessed)),
+        "{errors:?}"
+    );
+    assert_eq!(
+        improvement_plan_guidance(&report.to_string(), assessed, ""),
+        None
+    );
+    assert_eq!(
+        improvement_plan_guidance(&report.to_string(), false, ""),
+        None
+    );
+
+    // Scored, the same improvement is one the plan has to cover.
+    report["communicationScore"] = json!(74);
+    let counted = improvement_plan_guidance(&report.to_string(), assessed, "").expect("missing");
+    assert!(counted.contains("\"Name your action\""), "{counted}");
+}
+
+/// A section holds at most four improvements, so a fifth is not counted: five
+/// and four would ask for a nine-item plan the eight-item cap rejects. The
+/// section over its cap is cut first, and with the plan already matching the
+/// first four, that cut is the whole repair.
+#[test]
+fn a_section_over_its_cap_is_cut_before_the_plan_is_matched() {
+    let mut report = valid_report();
+    report["codingFeedback"]["improvements"] = json!([
+        "Explain complexity",
+        "Test boundaries",
+        "Name the invariant",
+        "Trace one input",
+        "Fifth over the cap"
+    ]);
+    report["communicationFeedback"]["improvements"] = json!([
+        "Name your action",
+        "State the result",
+        "Pause less",
+        "Summarize"
+    ]);
+    let guidance = improvement_plan_guidance(&report.to_string(), true, "").expect("a plan to fix");
+    assert!(guidance.contains("holds 8 improvements"), "{guidance}");
+    assert!(guidance.contains("exactly 8 items"), "{guidance}");
+    assert!(
+        guidance.contains("codingFeedback.improvements holds 5 improvements, over its limit of 4"),
+        "{guidance}"
+    );
+    assert!(guidance.contains(r#""Name the invariant""#), "{guidance}");
+    assert!(!guidance.contains("Fifth over the cap"), "{guidance}");
+    // A section at its cap, not over it, is not told to cut.
+    assert!(
+        !guidance.contains("communicationFeedback.improvements holds"),
+        "{guidance}"
+    );
+
+    // The plan already covers the first four, so only the cut is asked for.
+    report["communicationFeedback"]["improvements"] =
+        json!(["Name your action", "State the result"]);
+    let plan = report["improvementPlan"].as_array_mut().unwrap();
+    for weakness in ["Name the invariant", "Trace one input"] {
+        let mut item = plan[0].clone();
+        item["weakness"] = json!(weakness);
+        plan.push(item);
+    }
+    let guidance = improvement_plan_guidance(&report.to_string(), true, "").expect("a cut");
+    assert!(guidance.contains("cut it to 4 first"), "{guidance}");
+    assert!(!guidance.contains("No item has"), "{guidance}");
+    assert!(!guidance.contains("Add one item"), "{guidance}");
+}
+
+/// A section under its minimum is brought up to two before the plan is matched
+/// to it, and no exact count is given: counted as it stood, the repair asked
+/// for a plan one item short and told the model to drop the item that could
+/// fill it, so the validator's error came back either way.
+#[test]
+fn a_section_under_its_minimum_is_filled_before_the_plan_is_matched() {
+    let mut report = valid_report();
+    report["communicationFeedback"]["improvements"] = json!(["Name your action"]);
+    let guidance = improvement_plan_guidance(&report.to_string(), true, "").expect("a plan to fix");
+    assert!(
+        guidance.contains(
+            "communicationFeedback.improvements holds 1 distinct improvements, under its minimum of 2: bring it to 2 first"
+        ),
+        "{guidance}"
+    );
+    assert!(!guidance.contains("exactly"), "{guidance}");
+    assert!(guidance.contains("improvementPlan[3]"), "{guidance}");
+    assert!(!guidance.contains("or remove it"), "{guidance}");
+    assert!(!guidance.contains("Rewrite"), "{guidance}");
+
+    // A repeat counts once, as the validator's duplicate check counts it.
+    report["communicationFeedback"]["improvements"] =
+        json!(["Name your action", "Name your action"]);
+    let guidance = improvement_plan_guidance(&report.to_string(), true, "").expect("a plan to fix");
+    assert!(
+        guidance.contains("holds 1 distinct improvements"),
+        "{guidance}"
+    );
+    assert!(!guidance.contains("exactly"), "{guidance}");
+
+    // A section at its minimum is not told to grow.
+    let report = valid_report();
+    assert_eq!(
+        improvement_plan_guidance(&report.to_string(), true, ""),
+        None
+    );
+}
+
+/// A blank improvement is not one to match: the validator refuses it as a
+/// weakness too, so it is removed from the feedback first, and a section left
+/// with one real improvement gets the note that it is short.
+#[test]
+fn a_blank_improvement_is_removed_rather_than_matched() {
+    let mut report = valid_report();
+    report["codingFeedback"]["improvements"] = json!(["Explain complexity", ""]);
+    report["improvementPlan"][1]["weakness"] = json!("Test the edges");
+    let guidance = improvement_plan_guidance(&report.to_string(), true, "").expect("a plan to fix");
+    assert!(
+        guidance.contains("codingFeedback.improvements holds a blank improvement: remove it"),
+        "{guidance}"
+    );
+    assert!(
+        guidance.contains("codingFeedback.improvements holds 1 distinct improvements"),
+        "{guidance}"
+    );
+    assert!(!guidance.contains("exactly"), "{guidance}");
+    assert!(!guidance.contains(r#""""#), "{guidance}");
+
+    // Beside two real improvements a blank is still removed, and the count
+    // leaves it out.
+    report["codingFeedback"]["improvements"] =
+        json!(["Explain complexity", "  ", "Test boundaries"]);
+    report["improvementPlan"][1]["weakness"] = json!("Test boundaries");
+    let guidance =
+        improvement_plan_guidance(&report.to_string(), true, "").expect("a blank to cut");
+    assert!(guidance.contains("holds a blank improvement"), "{guidance}");
+    assert!(guidance.contains("holds 4 improvements"), "{guidance}");
+    assert!(!guidance.contains("No item has"), "{guidance}");
+
+    // A blank among the first four does not push a real fifth out of the count:
+    // removed, it leaves four the validator accepts.
+    report["codingFeedback"]["improvements"] = json!([
+        "Explain complexity",
+        "",
+        "Test boundaries",
+        "Name the invariant",
+        "Trace one input"
+    ]);
+    let guidance = improvement_plan_guidance(&report.to_string(), true, "").expect("a plan to fix");
+    assert!(guidance.contains("holds 6 improvements"), "{guidance}");
+    assert!(guidance.contains(r#""Trace one input""#), "{guidance}");
+    assert!(!guidance.contains("over its limit"), "{guidance}");
+}
+
+/// Only the nine plan items the validator reads are named, so a long run of
+/// empty ones cannot grow the repair past the bound kept on its echo.
+#[test]
+fn plan_guidance_reads_only_the_items_the_validator_reads() {
+    let mut report = valid_report();
+    report["improvementPlan"] = json!(vec![json!({}); 200]);
+    let guidance = improvement_plan_guidance(&report.to_string(), true, "").expect("a plan to fix");
+    assert!(
+        guidance.contains("improvementPlan[8] has no weakness"),
+        "{guidance}"
+    );
+    assert!(!guidance.contains("improvementPlan[9]"), "{guidance}");
+}
+
+/// A missing improvement that names the published problem is not quoted for a
+/// copy: the validator refuses the name in the plan too, so a copy spends the
+/// repair the way an over-long one does. It is pointed at, and the name comes
+/// out of the feedback before the plan copies it, for "LeetCode" under an
+/// original problem's empty title as well.
+#[test]
+fn an_improvement_naming_the_problem_is_edited_before_it_is_copied() {
+    let mut report = valid_report();
+    report["codingFeedback"]["improvements"][1] = json!("Test Two Sum boundaries");
+    let repair = repair_section(&report, report_problem());
+    assert!(
+        repair.contains(
+            r#"The improvement "Test Two Sum boundaries" names the published problem: remove the name from it in the feedback first"#
+        ),
+        "{repair}"
+    );
+    assert!(
+        repair.contains(
+            "Rewrite improvementPlan[1] as the item for that improvement once the name is removed."
+        ),
+        "{repair}"
+    );
+    assert!(!repair.contains("No item has the weakness"), "{repair}");
+    assert!(
+        !repair.contains(r#"as the item for "Test Two Sum"#),
+        "{repair}"
+    );
+
+    report["codingFeedback"]["improvements"][1] = json!("Drill LeetCode boundaries");
+    let guidance =
+        improvement_plan_guidance(&report.to_string(), true, "").expect("a missing item");
+    assert!(
+        guidance.contains("names the published problem"),
+        "{guidance}"
+    );
+    assert!(!guidance.contains("No item has the weakness"), "{guidance}");
+
+    // Quoted whole, so a name past the error bound is still shown.
+    let long = format!("{} on LeetCode", "Test edge cases ".repeat(16).trim());
+    assert!((241..=400).contains(&long.chars().count()));
+    report["codingFeedback"]["improvements"][1] = json!(long);
+    let guidance =
+        improvement_plan_guidance(&report.to_string(), true, "").expect("a missing item");
+    assert!(
+        guidance.contains(&format!("\"{long}\" names the published problem")),
+        "{guidance}"
+    );
+}
+
+/// An original problem has no title, but "LeetCode" is refused in it all the
+/// same, and an improvement saying it that the plan copied leaves no mismatch
+/// for the plan guidance to find. The published-name guidance names LeetCode
+/// and keeps the copy in step with the edit.
+#[test]
+fn a_copied_leetcode_improvement_in_an_original_problem_is_named() {
+    let problem = crate::agent::get_problem(Some("fixed-capacity-ring-buffer"));
+    assert_eq!(problem.source_title(), None);
+    let mut report = valid_report();
+    report["codingFeedback"]["improvements"][1] = json!("Drill LeetCode boundaries");
+    report["improvementPlan"][1]["weakness"] = json!("Drill LeetCode boundaries");
+    let guidance = repair_section(&report, problem);
+    assert!(guidance.contains("contain the name LeetCode"), "{guidance}");
+    assert!(
+        guidance.contains("A plan weakness that copies a feedback improvement changes with it"),
+        "{guidance}"
+    );
+}
+
+/// A missing improvement holding a judgment the rules refuse in the plan as
+/// well, such as "filler words", is not quoted for a copy either: copied, it
+/// puts the phrase back in the plan. The judgment comes out of the feedback
+/// before the plan copies it.
+#[test]
+fn an_improvement_holding_a_refused_judgment_is_edited_before_it_is_copied() {
+    let improvement = "Use fewer filler words when explaining complexity";
+    assert!(!crate::agent::report::task_narrative_permitted(
+        improvement,
+        true
+    ));
+    let mut report = valid_report();
+    report["codingFeedback"]["improvements"][1] = json!(improvement);
+    let guidance =
+        improvement_plan_guidance(&report.to_string(), true, "").expect("a missing item");
+    assert!(
+        guidance.contains(&format!(
+            "The improvement \"{improvement}\" holds a judgment the report rules refuse: remove that judgment from it in the feedback first"
+        )),
+        "{guidance}"
+    );
+    assert!(
+        guidance.contains("Rewrite improvementPlan[1] as the item for that improvement once that judgment is removed."),
+        "{guidance}"
+    );
+    assert!(!guidance.contains("No item has the weakness"), "{guidance}");
 }

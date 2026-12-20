@@ -320,14 +320,14 @@ fn validate_report_judging(
         object.get("codingFeedback"),
         "$.codingFeedback",
         2,
-        2,
+        MIN_SECTION_IMPROVEMENTS,
         &mut errors,
     );
     validate_feedback(
         object.get("communicationFeedback"),
         "$.communicationFeedback",
         if scored { 2 } else { 0 },
-        if scored { 2 } else { 0 },
+        if scored { MIN_SECTION_IMPROVEMENTS } else { 0 },
         &mut errors,
     );
     if !scored {
@@ -1018,6 +1018,16 @@ pub(crate) const MAX_ERROR_CHARS: usize = 240;
 /// The longest a feedback improvement, and so a plan weakness, may run.
 pub(crate) const MAX_IMPROVEMENT_CHARS: usize = 400;
 
+/// The fewest improvements a counted feedback section may hold, the most it
+/// may hold, and the most items an improvement plan may hold. The report repair
+/// counts by the same limits.
+pub(crate) const MIN_SECTION_IMPROVEMENTS: usize = 2;
+pub(crate) const MAX_SECTION_IMPROVEMENTS: usize = 4;
+pub(crate) const MAX_PLAN_ITEMS: usize = 8;
+/// One past the most plan items, so the item that breaks the cap is read and
+/// reported; the report repair reads exactly as many.
+pub(crate) const MAX_PLAN_ITEMS_READ: usize = MAX_PLAN_ITEMS + 1;
+
 /// Names as many phrases as fit in `MAX_ERROR_CHARS` and counts the rest. Cut
 /// at the bound instead, a field with many phrases loses its last one midway,
 /// and the repair never learns to remove it.
@@ -1216,7 +1226,7 @@ fn validate_feedback(
     validate_string_array(
         object.get("improvements"),
         improvements_min,
-        4,
+        MAX_SECTION_IMPROVEMENTS,
         MAX_IMPROVEMENT_CHARS,
         &format!("{path}.improvements"),
         errors,
@@ -1232,11 +1242,13 @@ fn validate_improvement_plan(
         errors.push("$.improvementPlan: expected array".to_string());
         return;
     };
-    if items.len() > 8 {
-        errors.push("$.improvementPlan: expected at most 8 items".to_string());
+    if items.len() > MAX_PLAN_ITEMS {
+        errors.push(format!(
+            "$.improvementPlan: expected at most {MAX_PLAN_ITEMS} items"
+        ));
     }
     let mut seen = std::collections::HashSet::new();
-    for (index, item) in items.iter().take(9).enumerate() {
+    for (index, item) in items.iter().take(MAX_PLAN_ITEMS_READ).enumerate() {
         let path = format!("$.improvementPlan[{index}]");
         let Some(object) = item.as_object() else {
             errors.push(format!("{path}: expected object"));
