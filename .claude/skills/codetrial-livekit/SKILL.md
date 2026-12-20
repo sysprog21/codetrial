@@ -85,8 +85,10 @@ secret against a project without the browser is in the troubleshooting doc's
 ## Upgrading the LiveKit crates
 
 The crates are pinned in `Cargo.lock`, and a bump is slow to build
-(`docs/development.md` says why). Read the changelog first, check whether the
-bump meets the `vendor/livekit-net` README's removal condition, then run the
+(`docs/development.md` says why). Read the changelog first and check whether the
+bump meets the `vendor/livekit-net` README's removal condition. A red
+`vendor-patches` gate means the bump needs a newer vendored crate: re-vendor it
+with its README's changes in the same pull request. Then run the
 Rust lanes and a live interview through codetrial-verify: some regressions only
 show in a real room with a real browser.
 
