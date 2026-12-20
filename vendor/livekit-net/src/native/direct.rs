@@ -150,6 +150,11 @@ where
         Box::pin(async move {
             loop {
                 let slot = (i as u32).saturating_sub(*failed.borrow_and_update());
+                // An attempt whose time has come starts now: a timer would wait for
+                // the next tick, which a paused clock never reaches.
+                if slot == 0 {
+                    break;
+                }
                 tokio::select! {
                     _ = tokio::time::sleep_until(start + attempt_delay * slot) => break,
                     Ok(()) = failed.changed() => {}
