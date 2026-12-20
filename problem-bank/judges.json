@@ -2138,6 +2138,45 @@
           ]
         ],
         "expected": 1
+      },
+      {
+        "label": "first outscores the last",
+        "input": [
+          [
+            2,
+            3,
+            1
+          ]
+        ],
+        "expected": 4
+      },
+      {
+        "label": "long descent",
+        "input": [
+          [
+            1,
+            4,
+            3,
+            2,
+            1
+          ]
+        ],
+        "expected": 11
+      },
+      {
+        "label": "two peaks",
+        "input": [
+          [
+            1,
+            2,
+            1,
+            2,
+            3,
+            2,
+            1
+          ]
+        ],
+        "expected": 12
       }
     ],
     "paramNames": [
