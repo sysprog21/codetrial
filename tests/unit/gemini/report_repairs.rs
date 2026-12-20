@@ -214,3 +214,47 @@ fn plan_guidance_stays_out_of_other_repairs_and_the_failure_note() {
     assert!(!note.contains("Rewrite"), "{note}");
     assert!(!note.contains("Test the boundaries"), "{note}");
 }
+
+/// A wrong weakness is only pointed at, so a long one is cut to the bound the
+/// rest of the repair keeps; an improvement is quoted whole, because the model
+/// is told to copy it character for character.
+#[test]
+fn a_long_wrong_weakness_is_cut_and_an_improvement_is_not() {
+    let bound = crate::agent::MAX_ERROR_CHARS;
+    let mut report = valid_report();
+    report["improvementPlan"][1]["weakness"] = json!("w".repeat(bound + 50));
+    let guidance = improvement_plan_guidance(&report.to_string()).expect("a wrong item");
+    assert!(
+        guidance.contains(&format!("\"{}...\"", "w".repeat(bound - 3))),
+        "{guidance}"
+    );
+    assert!(!guidance.contains(&"w".repeat(bound - 2)), "{guidance}");
+
+    // Longer than the error bound, still within the improvement limit.
+    let improvement = "Test boundaries ".repeat(25).trim().to_string();
+    let mut report = valid_report();
+    report["codingFeedback"]["improvements"][1] = json!(improvement);
+    let guidance = improvement_plan_guidance(&report.to_string()).expect("a missing item");
+    assert!(
+        guidance.contains(&format!("No item has the weakness \"{improvement}\"")),
+        "{guidance}"
+    );
+}
+
+/// An improvement over its own limit cannot be copied as it is, since the
+/// copy would fail validation again, so the repair says to shorten it first
+/// and never quotes it whole.
+#[test]
+fn an_improvement_over_its_limit_is_shortened_before_it_is_copied() {
+    let improvement = "Test boundaries ".repeat(30).trim().to_string();
+    assert!(improvement.chars().count() > crate::agent::report::MAX_IMPROVEMENT_CHARS);
+    let mut report = valid_report();
+    report["codingFeedback"]["improvements"][1] = json!(improvement);
+    let guidance = improvement_plan_guidance(&report.to_string()).expect("a missing item");
+    assert!(
+        guidance.contains("shorten it in the feedback first"),
+        "{guidance}"
+    );
+    assert!(guidance.contains("once shortened"), "{guidance}");
+    assert!(!guidance.contains(&improvement), "{guidance}");
+}

@@ -1015,6 +1015,9 @@ fn validate_observable_judgments(value: &serde_json::Value, path: &str, errors: 
 /// note a candidate reads when no repair succeeded.
 pub(crate) const MAX_ERROR_CHARS: usize = 240;
 
+/// The longest a feedback improvement, and so a plan weakness, may run.
+pub(crate) const MAX_IMPROVEMENT_CHARS: usize = 400;
+
 /// Names as many phrases as fit in `MAX_ERROR_CHARS` and counts the rest. Cut
 /// at the bound instead, a field with many phrases loses its last one midway,
 /// and the repair never learns to remove it.
@@ -1214,7 +1217,7 @@ fn validate_feedback(
         object.get("improvements"),
         improvements_min,
         4,
-        400,
+        MAX_IMPROVEMENT_CHARS,
         &format!("{path}.improvements"),
         errors,
     );
@@ -1262,7 +1265,7 @@ fn validate_improvement_plan(
         );
         let weakness = strict_text(
             object.get("weakness"),
-            400,
+            MAX_IMPROVEMENT_CHARS,
             &format!("{path}.weakness"),
             errors,
         );
