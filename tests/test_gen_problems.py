@@ -3,6 +3,7 @@ import io
 import json
 import tempfile
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
@@ -16,6 +17,7 @@ assert SPEC.loader
 SPEC.loader.exec_module(GEN)
 
 from problem_bank.bank import validated_problem_data  # noqa: E402
+from problem_bank.references import case_arguments  # noqa: E402
 
 CARDS_SPEC = importlib.util.spec_from_file_location(
     "gen_problem_cards", ROOT / "scripts/gen-problem-cards.py"
@@ -1846,6 +1848,225 @@ class ReferenceTests(unittest.TestCase):
                 {"sum": "def other(nums):\n    return 1\n"},
             )
 
+    @contextmanager
+    def _reference_checker(self, source, judge_id):
+        directory = GEN.ROOT / "problem-bank" / "references"
+
+        with tempfile.TemporaryDirectory() as temporary:
+            only = Path(temporary)
+            (only / f"{judge_id}.py").write_text(
+                (directory / f"{judge_id}.py").read_text()
+            )
+
+            def check(args, expected):
+                judges = {
+                    **source,
+                    judge_id: {
+                        **source[judge_id],
+                        "cases": [{"input": args, "expected": expected}],
+                    },
+                }
+                GEN.check_references(judges, only)
+
+            yield check
+
+    def _reference_refusal(self, check, judge_id, args):
+        try:
+            check(args, None)
+        except RuntimeError as error:
+            prefix = f"{judge_id}: case 1 "
+            message = str(error)
+            cause = error.__cause__
+            if message.startswith(prefix + "raises ") and cause is not None:
+                if isinstance(cause, ValueError):
+                    return "ValueError"
+                return f"raises {type(cause).__name__}"
+            if message.startswith(prefix + "expects ") and cause is None:
+                return "accepted"
+            raise
+        return "accepted"
+
+    def test_references_refuse_out_of_contract_inputs(self):
+        source = GEN.read_json(GEN.JUDGE_SOURCE)
+        refused = [
+            ("h-index", [[]]),
+            ("house-robber", [123]),
+            ("house-robber", [None]),
+            ("house-robber", ["123"]),
+            ("interleaving-string", [["a"], "b", "ab"]),
+            ("interleaving-string", ["A", "", "A"]),
+            ("ipo", [1, 0, [1, 2], [0]]),
+            ("is-subsequence", [["a"], "ab"]),
+            ("isomorphic-strings", [["a"], ["b"]]),
+            ("isomorphic-strings", ["ab", "abc"]),
+            ("isomorphic-strings", ["é", "a"]),
+            ("isomorphic-strings", ["a\x00a", "x\x00y"]),
+            ("isomorphic-strings", ["a\x00a", "xyz"]),
+            ("isomorphic-strings", ["abc", "x\x00y"]),
+            ("jump-game-ii", [[0, 1]]),
+            ("length-of-last-word", [["a"]]),
+            ("length-of-last-word", ["   "]),
+            ("length-of-last-word", ["1"]),
+            ("longest-substring-without-repeating-characters", [["a"]]),
+            ("longest-substring-without-repeating-characters", ["a\nb"]),
+            ("longest-substring-without-repeating-characters", ["a\tb"]),
+            ("longest-substring-without-repeating-characters", ["é"]),
+            ("majority-element", [[1, 2]]),
+            ("max-points-on-a-line", [[[0, 0], [0, 0]]]),
+            ("maximal-square", [["11", "11"]]),
+            ("maximal-square", [[]]),
+            ("maximal-square", [[[]]]),
+            ("maximal-square", [[[1]]]),
+            ("maximal-square", [[["1", "1"], ["1"]]]),
+            ("merge-intervals", [[[1]]]),
+            ("merge-intervals", [[[3, 1]]]),
+        ]
+        for judge_id, args in refused:
+            with self.subTest(judge_id=judge_id, args=args):
+                with self._reference_checker(source, judge_id) as check:
+                    self.assertEqual(
+                        self._reference_refusal(check, judge_id, args),
+                        "ValueError",
+                    )
+
+    @staticmethod
+    def _integer_variants(args):
+        def variants(value):
+            if type(value) is int:
+                yield (), "boolean", bool(value)
+                yield (), "fractional", value + 0.5
+                yield (), "above 32 bits", 2**31
+                yield (), "below 32 bits", -(2**31) - 1
+            elif type(value) is list:
+                for index, item in enumerate(value):
+                    for position, kind, replacement in variants(item):
+                        mutated = value.copy()
+                        mutated[index] = replacement
+                        yield (index, *position), kind, mutated
+
+        yield from variants(case_arguments(args))
+
+    def test_integer_mutations_use_runner_conversion(self):
+        expected = [
+            ((0,), "boolean", [True]),
+            ((0,), "fractional", [5.5]),
+            ((0,), "above 32 bits", [2**31]),
+            ((0,), "below 32 bits", [-(2**31) - 1]),
+        ]
+
+        for value in (5, 5.0):
+            with self.subTest(value=value):
+                self.assertEqual(
+                    json.dumps(list(self._integer_variants([value]))),
+                    json.dumps(expected),
+                )
+
+        nested = list(self._integer_variants([[5, 5]]))
+        self.assertEqual(len(nested), 8)
+
+        self.assertEqual(
+            json.dumps(list(self._integer_variants([[5.0, 5.0]]))),
+            json.dumps(nested),
+        )
+
+    def test_references_refuse_non_integer_and_out_of_range_values(self):
+        source = GEN.read_json(GEN.JUDGE_SOURCE)
+
+        # Older references awaiting stricter validation in #1020.
+        legacy_integer_judges = {
+            "best-time-to-buy-and-sell-stock",
+            "best-time-to-buy-and-sell-stock-ii",
+            "best-time-to-buy-and-sell-stock-iv",
+            "bitwise-and-of-numbers-range",
+            "candy",
+            "climbing-stairs",
+            "coin-change",
+            "container-with-most-water",
+            "contains-duplicate-ii",
+            "course-schedule",
+            "factorial-trailing-zeroes",
+            "find-first-and-last-position-of-element-in-sorted-array",
+            "find-minimum-in-rotated-sorted-array",
+            "find-peak-element",
+            "game-of-life",
+            "gas-station",
+            "happy-number",
+            "merge-sorted-array",
+            "minimum-number-of-arrows-to-burst-balloons",
+            "minimum-path-sum",
+            "minimum-size-subarray-sum",
+            "n-queens-ii",
+            "number-of-1-bits",
+            "palindrome-number",
+            "product-of-array-except-self",
+            "remove-duplicates-from-sorted-array",
+            "remove-duplicates-from-sorted-array-ii",
+            "reverse-bits",
+            "rotate-array",
+            "rotate-image",
+            "search-a-2d-matrix",
+            "search-in-rotated-sorted-array",
+            "search-insert-position",
+            "set-matrix-zeroes",
+            "single-number",
+            "single-number-ii",
+            "snakes-and-ladders",
+            "sqrtx",
+            "summary-ranges",
+            "text-justification",
+            "trapping-rain-water",
+            "triangle",
+            "two-sum-ii-input-array-is-sorted",
+            "unique-paths-ii",
+            "zigzag-conversion",
+        }
+
+        directory = GEN.ROOT / "problem-bank" / "references"
+        integer_judges = {
+            path.stem
+            for path in directory.glob("*.py")
+            if any(
+                "integer" in param_type
+                for param_type in source[path.stem].get("paramTypes", [])
+            )
+        }
+        self.assertLessEqual(
+            legacy_integer_judges,
+            integer_judges,
+            "legacy exemptions must name existing integer references",
+        )
+
+        def mutations(judge_id):
+            for number, case in enumerate(source[judge_id]["cases"], start=1):
+                for position, kind, args in self._integer_variants(case["input"]):
+                    yield number, position, kind, args
+
+        for judge_id in sorted(integer_judges - legacy_integer_judges):
+            with self._reference_checker(source, judge_id) as check:
+                for number, position, kind, args in mutations(judge_id):
+                    with self.subTest(
+                        judge_id=judge_id,
+                        case=number,
+                        position=position,
+                        variant=kind,
+                    ):
+                        self.assertEqual(
+                            self._reference_refusal(check, judge_id, args),
+                            "ValueError",
+                        )
+
+        for judge_id in sorted(legacy_integer_judges):
+            with self.subTest(judge_id=judge_id):
+                with self._reference_checker(source, judge_id) as check:
+                    self.assertFalse(
+                        all(
+                            self._reference_refusal(check, judge_id, args)
+                            == "ValueError"
+                            for _, _, _, args in mutations(judge_id)
+                        ),
+                        f"{judge_id}: remove the unnecessary legacy exemption",
+                    )
+
     def test_every_reference_in_the_bank_passes(self):
         # check_references visits only the files it finds, so a reference
         # deleted, or the whole folder, would drop its judge's check silently.
@@ -1873,9 +2094,27 @@ class ReferenceTests(unittest.TestCase):
             "find-the-index-of-the-first-occurrence-in-a-string",
             "game-of-life",
             "gas-station",
+            "h-index",
             "happy-number",
             "house-robber",
+            "integer-to-roman",
+            "interleaving-string",
+            "ipo",
             "is-subsequence",
+            "isomorphic-strings",
+            "jump-game",
+            "jump-game-ii",
+            "kth-largest-element-in-an-array",
+            "length-of-last-word",
+            "longest-consecutive-sequence",
+            "longest-increasing-subsequence",
+            "longest-substring-without-repeating-characters",
+            "majority-element",
+            "max-points-on-a-line",
+            "maximal-square",
+            "maximum-subarray",
+            "maximum-sum-circular-subarray",
+            "merge-intervals",
             "merge-sorted-array",
             "minimum-genetic-mutation",
             "minimum-number-of-arrows-to-burst-balloons",

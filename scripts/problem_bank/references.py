@@ -65,6 +65,16 @@ def check_references(judges: dict, directory: Path = REFERENCES) -> None:
             sys.modules.pop(name, None)
 
 
+def case_arguments(values: list) -> list:
+    """Read a fresh argument list as the page hands it over."""
+    return json.loads(
+        json.dumps(values),
+        parse_int=js_number,
+        parse_float=js_number,
+        parse_constant=lambda _: None,
+    )
+
+
 def run_cases(judge_id: str, judge: dict, solve) -> None:
     if not callable(solve):
         raise RuntimeError(f"{judge_id}: defines no function {judge['entry']}")
@@ -72,12 +82,7 @@ def run_cases(judge_id: str, judge: dict, solve) -> None:
         # A fresh copy, read as the page hands it over, so a reference that
         # changes its arguments changes nothing a later case or the generated
         # judge reads.
-        args = json.loads(
-            json.dumps(case["input"]),
-            parse_int=js_number,
-            parse_float=js_number,
-            parse_constant=lambda _: None,
-        )
+        args = case_arguments(case["input"])
         try:
             actual = answer(judge, args, solve(*args))
         except Exception as error:  # any failure is the case's
