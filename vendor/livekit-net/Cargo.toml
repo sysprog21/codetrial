@@ -12,7 +12,7 @@
 [package]
 edition = "2021"
 name = "livekit-net"
-version = "0.2.0"
+version = "0.2.1"
 build = false
 autolib = false
 autobins = false
@@ -76,6 +76,18 @@ path = "tests/globals.rs"
 [[test]]
 name = "native_parity"
 path = "tests/native_parity.rs"
+
+[[test]]
+name = "prepared_provider"
+path = "tests/prepared_provider.rs"
+
+[[test]]
+name = "prepared_proxy"
+path = "tests/prepared_proxy.rs"
+
+[[test]]
+name = "prepared_server_name"
+path = "tests/prepared_server_name.rs"
 
 [[test]]
 name = "self_test"
@@ -162,6 +174,17 @@ version = "2.3"
 version = "0.3"
 features = ["sink"]
 default-features = false
+
+[dev-dependencies.rcgen]
+version = "0.14"
+features = [
+    "ring",
+    "pem",
+]
+default-features = false
+
+[dev-dependencies.tempfile]
+version = "3"
 
 [dev-dependencies.tokio]
 version = "1"

@@ -1,5 +1,5 @@
-Vendored from [`livekit-net` 0.2.0](https://crates.io/crates/livekit-net),
-upstream revision `c0de3bc4c1c129b1e5a420f80bbffa0b4595396c`, `livekit-net/`.
+Vendored from [`livekit-net` 0.2.1](https://crates.io/crates/livekit-net),
+upstream revision `7c1db582186a030c9a766fa8b9fb3d05fd403124`, `livekit-net/`.
 Licensed under Apache-2.0; see LICENSE.
 
 Two changes from upstream:
