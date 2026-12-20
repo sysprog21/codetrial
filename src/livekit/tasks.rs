@@ -11,9 +11,7 @@ use super::board::{Board, BoardSnapshot};
 use super::media::{
     CandidateMedia, CandidateStreams, handle_media_event, publish_output_audio, pump_audio,
 };
-use super::{
-    GEMINI_OUTPUT_AUDIO_SAMPLE_RATE, Room, RoomEvent, browser_packet, join_room, report_timeout,
-};
+use super::{GEMINI_OUTPUT_AUDIO_SAMPLE_RATE, Room, RoomEvent, browser_packet, join_room};
 use crate::config::AgentConfig;
 use crate::gemini::{GeminiEvent, GeminiKeys, GeminiLiveSession, TokenUsage};
 use crate::runtime::{
@@ -971,7 +969,7 @@ impl TaskRoom<'_> {
         } else {
             let reference = self.session.facts().review_reference();
             tokio::time::timeout(
-                report_timeout(),
+                super::report::report_timeout(),
                 crate::gemini::generate_task_feedback(
                     &self.keys,
                     self.boot.report_model(),

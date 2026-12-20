@@ -134,10 +134,9 @@ fn the_rules_catch_a_named_source_and_a_volunteered_limit() {
 /// candidates against one another and a poor one for judging Gemini.
 ///
 /// A local model is reached one of two ways. `Gemini` follows
-/// `CODETRIAL_GEMINI_REST_BASE` the way the report does, so pointed at
-/// `scripts/gemini-shim.py` it exercises the same request shape and the same
-/// shim the report uses. `Local` skips both and talks to an OpenAI-compatible
-/// server directly, translating here.
+/// `CODETRIAL_GEMINI_REST_BASE` like the report, so through
+/// `scripts/gemini-shim.py` it exercises the report's request shape and shim;
+/// `Local` talks to an OpenAI-compatible server directly, translating here.
 #[derive(Clone)]
 enum Backend {
     Gemini { key: String, model: String },

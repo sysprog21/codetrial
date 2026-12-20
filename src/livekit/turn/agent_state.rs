@@ -4,6 +4,7 @@
 
 // This module reads the hub's imports and types through `use
 // crate::livekit::*`.
+use crate::livekit::report::{report_escape_wait, report_retry_wait, report_timeout};
 #[cfg_attr(
     not(test),
     expect(

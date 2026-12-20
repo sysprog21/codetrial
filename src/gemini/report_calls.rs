@@ -736,7 +736,7 @@ pub(super) fn improvement_plan_guidance(output: &str) -> Option<String> {
     // improvement only in case, spacing or a closing full stop is snapped to
     // it; otherwise a repair for some other field also told the model to
     // rewrite a plan item the validator had accepted.
-    let raw = crate::agent::snap_plan_weaknesses(&parse_report_text(output).ok()?);
+    let raw = crate::agent::report::snap_plan_weaknesses(&parse_report_text(output).ok()?);
     let strings = |pointer: &str| {
         raw.pointer(pointer)
             .and_then(Value::as_array)
@@ -933,3 +933,7 @@ pub(super) fn generate_report_request(
     parts.push(prompt);
     request
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/gemini/report_repairs.rs"]
+mod repair_tests;

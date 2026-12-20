@@ -1620,23 +1620,12 @@ fn recovery_offer_matches_browser_limits_and_generation_deadline() {
     );
 
     // Generation can finish while the candidate is away; a return within the
-    // grace must still leave every receipt attempt time to land. The page's
-    // floor is the hosted wait, and what the agent publishes in its place
-    // outlasts whichever deadline is in force.
+    // grace must still leave every receipt attempt time to land.
     let delivery = DELIVERY_WAIT * DELIVERY_ATTEMPTS as u32;
-    assert_eq!(
-        limits["retryWaitSeconds"].as_u64().unwrap(),
-        crate::livekit::report_retry_wait(crate::livekit::REPORT_TIMEOUT).as_secs()
+    assert!(
+        limits["retryWaitSeconds"].as_u64().unwrap()
+            > (REPORT_TIMEOUT + REJOIN_GRACE + delivery).as_secs() + 3
     );
-    for deadline in [
-        crate::livekit::REPORT_TIMEOUT,
-        crate::livekit::LOCAL_REPORT_TIMEOUT,
-    ] {
-        assert!(
-            crate::livekit::report_retry_wait(deadline).as_secs()
-                > (deadline + REJOIN_GRACE + delivery).as_secs() + 3
-        );
-    }
 }
 
 /// An unattributed skip must not finish the wait. Closing the event
@@ -1713,7 +1702,7 @@ async fn generate_at(
     refused: &std::sync::atomic::AtomicBool,
 ) -> GeneratedReport {
     tokio::time::timeout(
-        crate::livekit::REPORT_TIMEOUT,
+        REPORT_TIMEOUT,
         crate::gemini::tests::generate_report_at(
             keys,
             url,

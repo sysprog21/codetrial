@@ -22,7 +22,7 @@ use crate::gemini::{GeminiKeys, ReportMaterial, generate_report_with_keys};
 use crate::runtime::{RuntimeBootstrap, TOPIC_REPORT};
 
 use super::board::ReportBoard;
-use super::{browser_packet, report_timeout};
+use super::{REPORT_TIMEOUT, browser_packet};
 
 /// What the report call returned, or the deadline it missed.
 pub(super) type GeneratedReport = Result<
@@ -153,6 +153,48 @@ pub(super) async fn generate_report_bounded(
 
 pub(super) const DELIVERY_ATTEMPTS: usize = 3;
 pub(super) const DELIVERY_WAIT: Duration = Duration::from_secs(5);
+
+/// `REPORT_TIMEOUT` for a report written by a local model, whose attempts are
+/// given longer in `src/gemini/rest_base.rs` for the same reason. The same test
+/// holds it to paying for every call and every backoff it hands out.
+pub(crate) const LOCAL_REPORT_TIMEOUT: Duration = Duration::from_secs(250);
+
+/// The report deadline in force: the local one when the report calls go to a
+/// self-hosted base, the hosted one otherwise.
+pub(crate) fn report_timeout() -> Duration {
+    if crate::gemini::report_endpoint_is_local() {
+        LOCAL_REPORT_TIMEOUT
+    } else {
+        REPORT_TIMEOUT
+    }
+}
+
+/// How long the page waits for the report before offering a way out: the
+/// report's own deadline, the wrap-up spent before it, the Gemini close between
+/// the frozen report and its first publish, and the delivery allowance. Offered
+/// any sooner, a candidate walks out on a report that is still coming, and
+/// leaving never saves it. The agent says this to the page in its attributes,
+/// because only the agent knows which of the two deadlines is in force.
+pub(super) fn report_escape_wait(report_timeout: Duration) -> Duration {
+    report_timeout
+        + super::WRAP_UP_WAIT
+        + crate::gemini::CLOSE_TIMEOUT
+        + report_delivery_allowance()
+}
+
+/// How long the page waits on a regenerated report before giving up on it:
+/// the deadline the regeneration runs under, one rejoin grace, and the delivery
+/// allowance. Under the hosted deadline that is the 175 seconds
+/// `web/report-recovery.js` keeps. Sent the same way, for the same reason.
+pub(super) fn report_retry_wait(report_timeout: Duration) -> Duration {
+    report_timeout + REJOIN_GRACE + report_delivery_allowance()
+}
+
+/// Every delivery attempt plus five seconds for the packet to cross the room.
+/// Both waits the page is told take it from here, so they cannot drift apart.
+fn report_delivery_allowance() -> Duration {
+    DELIVERY_WAIT * DELIVERY_ATTEMPTS as u32 + Duration::from_secs(5)
+}
 
 fn is_report_receipt(
     topic: Option<&str>,
