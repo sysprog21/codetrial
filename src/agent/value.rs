@@ -101,6 +101,34 @@ pub(crate) fn bounded_model_text(text: &str, max_chars: usize) -> String {
         .collect()
 }
 
+/// Keeps a bounded text's head and tail, replacing the middle with a marker.
+pub(crate) fn elided_model_text(text: &str, max_chars: usize) -> String {
+    const MARKER: &str = "...[truncated]...";
+    const TAIL_CHARS: usize = 80;
+
+    // `MARKER.len()` is a byte count and equals the character count only
+    // because the marker is ASCII.
+    if text.chars().nth(max_chars).is_none() {
+        return bounded_model_text(text, max_chars);
+    }
+
+    let Some(head_chars) = max_chars
+        .checked_sub(MARKER.len())
+        .and_then(|available| available.checked_sub(TAIL_CHARS))
+    else {
+        return bounded_model_text(text, max_chars);
+    };
+
+    let head = bounded_model_text(text, head_chars);
+    let tail_at = text
+        .char_indices()
+        .rev()
+        .nth(TAIL_CHARS - 1)
+        .map_or(0, |(at, _)| at);
+    let tail = bounded_model_text(&text[tail_at..], TAIL_CHARS);
+    format!("{head}{MARKER}{tail}")
+}
+
 /// Whether `character` could start a new line in what the model reads; see
 /// `bounded_model_text` for why the control set alone is not enough.
 pub(crate) fn breaks_a_prompt_line(character: char) -> bool {
