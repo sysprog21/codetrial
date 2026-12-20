@@ -5,7 +5,9 @@ regression pins computed here, checked against a closed form where one
 exists, so a change that breaks a method fails here rather than in a
 report."""
 
+import itertools
 import math
+import random
 import sys
 import unittest
 from pathlib import Path
@@ -108,6 +110,198 @@ class TwoArmTests(unittest.TestCase):
         self.assertAlmostEqual(result["fisher_before_greater"], 1 / 70)
         self.assertLess(result["after_minus_before"]["difference"], 0)
         self.assertGreater(result["fisher_two_sided"], result["fisher_before_greater"])
+
+
+def mann_whitney_by_listing(x, y):
+    """The two-sided p and the smallest p any relabelling could give: the
+    shares of relabellings at least as far from the centre as the observed
+    split and as the farthest one, from a single listing of them all."""
+    pooled, m, n = x + y, len(x), len(y)
+
+    def u(chosen):
+        rest = [pooled[i] for i in range(len(pooled)) if i not in chosen]
+        return sum(
+            (a > b) + (a == b) / 2 for a in (pooled[i] for i in chosen) for b in rest
+        )
+
+    spreads = [abs(u(c) - m * n / 2) for c in itertools.combinations(range(m + n), m)]
+    # The first combination listed is x itself, the observed split.
+    return tuple(
+        sum(s >= reach for s in spreads) / len(spreads)
+        for reach in (spreads[0], max(spreads))
+    )
+
+
+class MannWhitneyTests(unittest.TestCase):
+    def test_random_samples_match_listing_every_relabelling(self):
+        # The tied draw has few distinct values, which put tied groups at both
+        # ends, where the closed form for min_p could go wrong; sizes run both
+        # ways round.
+        rng = random.Random(97)
+        sizes = [(1, 4), (4, 1), (2, 5), (5, 2), (3, 4), (4, 4), (5, 3)]
+        sizes += [(3, 6), (6, 3), (6, 6)]
+        for m, n in sizes:
+            for name, draw in (
+                ("no ties", lambda: rng.random()),
+                ("ties", lambda: rng.randrange(3)),
+            ):
+                for _ in range(15):
+                    x = [draw() for _ in range(m)]
+                    y = [draw() for _ in range(n)]
+                    with self.subTest(m=m, n=n, data=name, x=x, y=y):
+                        listed_p, listed_min_p = mann_whitney_by_listing(x, y)
+                        result = E.mann_whitney(x, y)
+                        self.assertAlmostEqual(result["p"], listed_p, 12)
+                        self.assertAlmostEqual(result["min_p"], listed_min_p, 12)
+
+    def test_ties_are_not_read_from_a_no_ties_table(self):
+        # Pooled 5 6 7 7 7 7 8 9: the observed split is the most extreme,
+        # and 6 of the C(4, 2) ways to place the tied 7s give it at each
+        # end, so p = 12 / 70. A no-ties table gives 8 / 70, too small.
+        x, y = [7, 7, 8, 9], [5, 6, 7, 7]
+        result = E.mann_whitney(x, y)
+        self.assertAlmostEqual(result["p"], 12 / 70)
+        self.assertAlmostEqual(result["min_p"], 12 / 70)
+        self.assertEqual(result["u"], 14)
+        self.assertEqual(result["x_larger"], 14 / 16)
+        # One step in, 6 7 8 9 against 5 7 7 7, the counting table runs: the
+        # mid-rank sum 21.5 is 3.5 from its centre, which 28 of 70 tied
+        # relabellings reach and 24 of 70 untied rank sets would.
+        result = E.mann_whitney([6, 7, 8, 9], [5, 7, 7, 7])
+        self.assertEqual(result["method"], E.EXACT_METHOD)
+        self.assertAlmostEqual(result["p"], 28 / 70)
+
+    def test_identical_values_give_no_evidence(self):
+        result = E.mann_whitney([5, 5], [5, 5, 5])
+        self.assertEqual(
+            (result["p"], result["min_p"], result["x_larger"]), (1, 1, 0.5)
+        )
+        for x, y in (([], [1]), ([1], [])):
+            with self.assertRaisesRegex(ValueError, "at least one value"):
+                E.mann_whitney(x, y)
+
+    def test_nan_is_refused_in_either_sample(self):
+        # NaN has no order, so any rank it got would be arbitrary.
+        for x, y in (([math.nan], [1.0]), ([1.0], [2.0, math.nan])):
+            with self.assertRaisesRegex(ValueError, "NaN"):
+                E.mann_whitney(x, y)
+        # An int too large for a float is not NaN, and still ranks.
+        self.assertEqual(E.mann_whitney([10**400, 1], [2, 3])["p"], 1)
+
+    def test_ties_can_lower_the_smallest_p_when_samples_are_unequal(self):
+        # One value against four: untied, the extreme split is one of two of
+        # five, 0.4. With the 1s tied, a lone 2 on one side is the only split
+        # that far from the centre: one of five, 0.2.
+        x, y = [1], [1, 1, 1, 2]
+        listed_p, _ = mann_whitney_by_listing(x, y)
+        result = E.mann_whitney(x, y)
+        self.assertAlmostEqual(result["min_p"], 0.2)
+        self.assertAlmostEqual(result["p"], listed_p)
+        self.assertEqual(result["untied_min_p"], 0.4)
+        untied = E.mann_whitney([1], [2, 3, 4, 5])
+        self.assertAlmostEqual(untied["min_p"], 0.4)
+        self.assertEqual(untied["untied_min_p"], 0.4)
+
+    def test_either_sample_first_gives_the_same_p(self):
+        rng = random.Random(11)
+        x = [rng.randrange(5) for _ in range(9)]
+        y = [rng.randrange(5) for _ in range(4)]
+        forward, backward = E.mann_whitney(x, y), E.mann_whitney(y, x)
+        self.assertAlmostEqual(forward["p"], backward["p"], 12)
+        self.assertAlmostEqual(forward["min_p"], backward["min_p"], 12)
+        self.assertEqual(forward["u"] + backward["u"], 36)
+
+    def test_large_samples_are_sampled(self):
+        # 60 a side is the smallest equal split past MAX_RANK_WORK, so the
+        # default bound samples it, and 59 a side is counted exactly. Swapping
+        # 59 and 60 puts the split one step in from an extreme, so the shortcut
+        # does not apply.
+        self.assertLessEqual(E._table_work(59, 59), E.MAX_RANK_WORK)
+        x = [float(i) for i in range(59)] + [60.0]
+        y = [59.0] + [float(i) for i in range(61, 120)]
+        result = E.mann_whitney(x, y)
+        self.assertEqual(result["method"], E.SAMPLED_METHOD)
+        # Only 4 of C(120, 60) splits lie this far, so no sampled split does;
+        # the observed one is counted.
+        self.assertEqual(result["p"], 1 / (E.SAMPLED_RELABELLINGS + 1))
+        self.assertEqual(result["min_p"], 2 / math.comb(120, 60))
+        self.assertEqual(result["x_larger"], 1 / 3600)
+
+    def test_an_extreme_split_past_the_bound_is_min_p_without_sampling(self):
+        # Only the extremes lie this far, so p is min_p; 200 a side is past
+        # MAX_RANK_WORK, so without the shortcut this would sample.
+        x = [float(i) for i in range(200)]
+        y = [float(i) for i in range(200, 400)]
+        result = E.mann_whitney(x, y)
+        self.assertEqual(result["method"], E.EXACT_METHOD)
+        self.assertEqual(result["p"], 2 / math.comb(400, 200))
+        self.assertEqual(result["p"], result["min_p"])
+        self.assertEqual(result["x_larger"], 0.0)
+
+    def test_the_table_is_built_over_the_smaller_sample(self):
+        # Over the 1000 values the table would pass the bound; over the one
+        # value it is small, so a lone session against many stays exact.
+        result = E.mann_whitney([float(i) for i in range(1000)], [0.5])
+        self.assertEqual(result["method"], E.EXACT_METHOD)
+        # 0.5 ranks second of 1001; ranks 1, 2, 1000 and 1001 are as extreme.
+        self.assertAlmostEqual(result["p"], 4 / 1001, 15)
+
+    def test_a_sampled_p_does_not_fall_below_min_p(self):
+        # The tied 0s and 3s are the extremes, so min_p is 60/1000; the lone 1
+        # sits one value in, exact p 61/1000. Sampled at seed 3, the estimate
+        # lands under 0.06, so p is held at min_p.
+        x, y = [1.0], [0.0] * 30 + [2.0] * 939 + [3.0] * 30
+        self.assertAlmostEqual(E.mann_whitney(x, y)["p"], 0.061, 15)
+        result = E.mann_whitney(x, y, seed=3, max_work=0)
+        self.assertEqual(result["method"], E.SAMPLED_METHOD)
+        self.assertAlmostEqual(result["min_p"], 0.06, 15)
+        self.assertEqual(result["p"], result["min_p"])
+
+    def test_a_p_below_the_float_range_keeps_its_logarithm(self):
+        # 550 a side split at the extremes: 2 / C(1100, 550), about 6.12e-330,
+        # rounds to 0 as a float. Its log10 comes from the exact ratio.
+        result = E.mann_whitney([1_000] * 550, [2_000] * 550)
+        self.assertEqual(result["p"], 0.0)
+        exact = math.log10(2) - math.log10(math.comb(1_100, 550))
+        for name in ("p", "min_p", "untied_min_p"):
+            self.assertAlmostEqual(result["log10"][name], exact, 9, name)
+        # Where the floats hold, log10 is their logarithm.
+        result = E.mann_whitney([7, 7, 8, 9], [5, 6, 7, 7])
+        for name in ("p", "min_p", "untied_min_p"):
+            self.assertAlmostEqual(result["log10"][name], math.log10(result[name]), 12)
+
+    def test_a_split_on_the_centre_is_p_1_without_sampling(self):
+        # Every relabelling lies at least as far as the centre. 100 a side is
+        # past MAX_RANK_WORK, so without the shortcut this would sample.
+        values = [1.0] * 100 + [2.0] * 100
+        result = E.mann_whitney(values, values)
+        self.assertEqual(result["p"], 1.0)
+        self.assertEqual(result["method"], E.EXACT_METHOD)
+
+    def test_a_sampled_p_agrees_with_the_exact_p_and_repeats_with_its_seed(self):
+        # Eight a side with ties and an exact p near 0.07, where a one-sided
+        # or wrongly centred count would land far from it; and one value tied
+        # with 300 of 999, where most relabellings as far as the observed one
+        # lie exactly that far, so a count that left them out would land near
+        # 0.06 instead of 0.361.
+        cases = [
+            ([4, 2, 5, 2, 5, 5, 5, 4], [1, 4, 2, 6, 1, 2, 1, 3]),
+            ([1.0], [0.0] * 30 + [1.0] * 300 + [2.0] * 639 + [3.0] * 30),
+        ]
+        for x, y in cases:
+            exact = E.mann_whitney(x, y)
+            self.assertEqual(exact["method"], E.EXACT_METHOD)
+            sampled = E.mann_whitney(x, y, max_work=0)
+            self.assertEqual(sampled["method"], E.SAMPLED_METHOD)
+            # Five standard errors of the share over 100000 draws (about 0.004
+            # near 0.07): the seed is fixed, so this only has to hold for it.
+            p = exact["p"]
+            tolerance = 5 * math.sqrt(p * (1 - p) / E.SAMPLED_RELABELLINGS)
+            self.assertLess(abs(sampled["p"] - p), tolerance, (sampled["p"], p))
+            last = sampled["p"]
+        x, y = cases[-1]
+        self.assertEqual(E.mann_whitney(x, y, max_work=0)["p"], last)
+        self.assertNotEqual(E.mann_whitney(x, y, seed=1, max_work=0)["p"], last)
 
 
 class PairedTests(unittest.TestCase):

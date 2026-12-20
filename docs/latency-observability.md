@@ -158,8 +158,79 @@ each kind with a 95% bootstrap interval for its shift, and the change in the
 mean split exactly into mix, from a different share of tool replies, and
 speed, from each kind getting faster or slower. Stalls are compared as rates.
 The intervals resample replies one by one and so ignore what replies in one
-session share; interleave the two arms' sessions so that provider drift falls
-on both alike.
+session share: once sessions differ in provider speed they are too narrow and
+can report shifts that are not there. For each kind the comparison therefore
+also gives a session-level result, the one to read: replies grouped by
+`(pid, room, session)`, since a session number counts within one server process
+and a room name can return after a restart, each session reduced to the median
+of its replies, and a two-sided Mann-Whitney test on those medians
+(`evalstats.mann_whitney`, the p counted over relabellings of the observed
+values, so tied medians are exact; past a fixed table size, about 60 sessions a
+side when the two sides are equal, it samples 100000 relabellings with a fixed
+seed and the line says `sampled`; a rank sum at its expected value, p = 1, or as
+far from it as any relabelling allows, p = `min_p`, is answered exactly at any
+size), reported as p and as the chance that a session after is faster than one
+before, ties counting half. Sampling took 0.46 s at 60 sessions a side on one
+machine and grows with the smaller side (4.85 s at 550), once for each origin
+and kind. On few sessions a p above 0.05 is not evidence of no change: in the
+simulated model the session line was evaluated on (replies lognormal around 600
+ms with log-sd 0.6, 15 per session, ICC 0.1 on the log scale), a median 1.5
+times higher gave p <= 0.05 in about 0.32 of comparisons at four sessions a
+side, 0.63 at six and 0.93 at twelve; the four-session rate is exploratory,
+outside the conditions planned before the simulation ran. The p is printed to
+three significant digits, or more where rounding would put it on or across 0.05
+or on 1; a sampled p gains none to stay on its side of 0.05, which its draws do
+not settle. The chance a session after is faster is printed to two decimals, or
+more where rounding would make it 0, 0.5 or 1. Each origin and kind gets its own
+p, none corrected for the others compared beside it, so with several lines one
+can fall below 0.05 by chance; declare the line that decides before the run.
+
+The test assumes sessions are exchangeable: with no change, both sides' session
+medians come from one distribution, with the same spread across sessions. The
+planned conditions all had equal spread on both sides. A change that leaves the
+median alone but alters how much sessions vary, such as a local pipeline that no
+longer depends on provider speed, breaks that, and with unequal session counts
+the share of false shifts moves well away from its nominal size: in the same
+model with no change, ICC 0.3 on one side and 0 on the other, four sessions
+against twelve gave p <= 0.05 in 0.102 of 2000 comparisons when the four spread
+wider, too often, and in 0.0145 and 0.0165, either side first, when the twelve
+did, too rarely. Unequal numbers of eligible replies per session break it too,
+even when every reply comes from the same latency model: stall exclusion and the
+split by origin and kind can leave one session a single reply and another
+fifteen, and the median of one reply spreads wider than the median of fifteen.
+The line therefore gives each side's range of replies per session (`replies` in
+the JSON lists them beside the medians); read the p with care when the ranges
+differ widely.
+
+A session whose measured replies of a kind all stalled has no median and drops
+out of the test, which then sees only the sessions that answered, so a side that
+lost its slowest sessions to stalls can read faster: the line says how many
+sessions each side lost that way (`dropped` in the JSON), and the overall stall
+rate at the end of the comparison says how often replies stalled. When a side
+has no session left, because every one dropped or it had no reply of the kind,
+the line gives only the session counts and the dropped ones, and `p`,
+`after_faster`, `min_p`, `untied_min_p`, `log10` and `method` are null in the
+JSON; when neither side has a reply of a kind that did not stall, the kind has
+no line at all (nor the origin, when that holds for all its kinds), and the
+stall rate is the only sign of it. The smallest p the observed medians can give
+is `min_p` in the JSON; without ties it would be `untied_min_p`, 2 / C(m + n, m)
+for m and n sessions (three sessions a side: 0.1), and tied medians move it up
+or down, so that two sessions against five can still reach p = 1/21 when ties
+lower it. The line notes the smallest p, as
+`smallest possible p with these medians`, only when it is above 0.05, so that no
+p these medians could give would show a shift; since ties move that bound either
+way, the note does not say whether more sessions would help.
+
+From about 515 sessions a side `untied_min_p`, and a `min_p` or p as small, fall
+below the normal float range and lose precision, and from about 541 they read 0
+in the JSON; `log10` gives the base-10 logarithm of `p`, `min_p` and
+`untied_min_p` from their exact ratios, and the line prints such a p from it
+(1100 sessions split evenly at the extremes: `p=6.12e-330`). With `--json`, each
+kind's result is `session_shift` under `origins.<origin>.kinds.<kind>` (under
+`comparison` with `--control-adapter`, which compares the session line too):
+`sessions`, `medians_ms`, `replies`, `dropped`, `p`, `after_faster`, `min_p`,
+`untied_min_p`, `log10` and `method`. Interleave the two arms' sessions so that
+provider drift falls on both alike.
 
 For a pre-change soak baseline, build and run a checkout pinned to its recorded
 revision. Use an isolated copy of the selected provider config when comparing
