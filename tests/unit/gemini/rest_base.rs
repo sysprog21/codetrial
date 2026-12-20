@@ -43,31 +43,68 @@ fn the_base_this_process_has_picks_its_deadlines() {
     assert!(REPORT_ATTEMPT_TIMEOUT < LOCAL_REPORT_ATTEMPT_TIMEOUT);
 }
 
+/// Whichever base this process has, the spoken acknowledgement still goes to
+/// Google, and only a local base is told the deadline in `X-Server-Timeout`:
+/// the shim stops its model at it, and a hosted request is left as it was.
+/// `a_set_base_and_an_empty_one_pick_their_own_deadlines` runs it again in
+/// processes that have a base.
+#[tokio::test]
+async fn the_base_this_process_has_routes_its_calls_and_deadline_header() {
+    assert!(tool_ack_url().starts_with(DEFAULT_REST_BASE));
+    let (sent, mut seen) = tokio::sync::mpsc::unbounded_channel();
+    let app = axum::Router::new().fallback(move |headers: axum::http::HeaderMap| {
+        let header = headers
+            .get("x-server-timeout")
+            .map(|value| value.to_str().unwrap().to_string());
+        let _ = sent.send(header);
+        async { axum::Json(serde_json::json!({})) }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!(
+        "http://{}/v1beta/models/m:generateContent",
+        listener.local_addr().unwrap()
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let request = serde_json::json!({});
+    let timeout = Duration::from_secs(7);
+    crate::gemini::http_calls::post_generate_content("key", &url, &request, timeout, "test")
+        .await
+        .expect("the listener answers");
+    server.abort();
+    let expected = report_endpoint_is_local().then(|| "7".to_string());
+    assert_eq!(seen.recv().await.expect("one request"), expected);
+}
+
 const BASE_VAR: &str = "CODETRIAL_GEMINI_REST_BASE";
 const EXPECT_LOCAL: &str = "CODETRIAL_TEST_EXPECT_LOCAL_BASE";
 
 /// The base is read once per process, so each value gets a process of its
-/// own: this test binary started again on the test above. A set base must
-/// take the local deadlines, and an empty or blank one must keep the hosted
-/// ones, as an unset one does.
+/// own: this test binary started again on the two tests above. A set base must
+/// take the local deadlines and the header, and an empty or blank one must
+/// keep the hosted ones, as an unset one does.
 #[test]
 fn a_set_base_and_an_empty_one_pick_their_own_deadlines() {
     if std::env::var_os(EXPECT_LOCAL).is_some() {
         return;
     }
     for (value, local) in [(" http://127.0.0.1:8090/ ", "1"), ("", "0"), ("  ", "0")] {
-        let status = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        // libtest takes any number of filters, so one child runs both; a
+        // renamed test would match nothing and still exit 0, so the count is
+        // checked as well as the status.
+        let child = std::process::Command::new(std::env::current_exe().expect("test binary"))
             .args([
                 "--exact",
                 "gemini::rest_base::tests::the_base_this_process_has_picks_its_deadlines",
+                "gemini::rest_base::tests::the_base_this_process_has_routes_its_calls_and_deadline_header",
             ])
             .env(BASE_VAR, value)
             .env(EXPECT_LOCAL, local)
-            .status()
+            .output()
             .expect("rerun the test binary");
+        let report = String::from_utf8_lossy(&child.stdout);
         assert!(
-            status.success(),
-            "{BASE_VAR}={value:?} picked the wrong deadlines"
+            child.status.success() && report.contains("test result: ok. 2 passed"),
+            "{BASE_VAR}={value:?} picked the wrong deadlines:\n{report}"
         );
     }
 }

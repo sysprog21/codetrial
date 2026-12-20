@@ -925,8 +925,7 @@ pub(crate) async fn tool_ack_clip(
     accent: Option<&str>,
     sample_rate: u32,
 ) -> Result<Vec<u8>, Box<dyn std::error::Error + Send + Sync>> {
-    let url = gemini_generate_content_url(TOOL_ACK_TTS_MODEL);
-    tool_ack_clip_at(keys, &url, voice, accent, sample_rate).await
+    tool_ack_clip_at(keys, &rest_base::tool_ack_url(), voice, accent, sample_rate).await
 }
 
 async fn tool_ack_clip_at(

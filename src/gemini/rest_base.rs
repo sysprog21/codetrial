@@ -18,9 +18,19 @@ pub(super) const LOCAL_REPORT_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(45
 /// from, and this call's errors reach the candidate's browser in the report
 /// failure note, so the credential travels in a header instead.
 pub fn gemini_generate_content_url(model: &str) -> String {
+    generate_content_url(rest_base(), model)
+}
+
+/// Where the spoken tool acknowledgement goes: Google's own URL whatever the
+/// base. It asks for audio, which a text model behind `scripts/gemini-shim.py`
+/// cannot produce, and it is part of the live voice that still talks to Gemini.
+pub(super) fn tool_ack_url() -> String {
+    generate_content_url(DEFAULT_REST_BASE, super::TOOL_ACK_TTS_MODEL)
+}
+
+fn generate_content_url(base: &str, model: &str) -> String {
     format!(
-        "{}/v1beta/models/{}:generateContent",
-        rest_base(),
+        "{base}/v1beta/models/{}:generateContent",
         gemini_model_id(model)
     )
 }
