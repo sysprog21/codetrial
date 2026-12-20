@@ -30,17 +30,14 @@ fn the_base_this_process_has_picks_its_deadlines() {
             );
         }
     }
-    let (attempt, report) = if local {
-        (
-            LOCAL_REPORT_ATTEMPT_TIMEOUT,
-            crate::livekit::report::LOCAL_REPORT_TIMEOUT,
-        )
+    let expected = if local {
+        LOCAL_REPORT_DEADLINES
     } else {
-        (REPORT_ATTEMPT_TIMEOUT, crate::livekit::REPORT_TIMEOUT)
+        HOSTED_REPORT_DEADLINES
     };
-    assert_eq!(report_attempt_timeout(), attempt);
-    assert_eq!(crate::livekit::report::report_timeout(), report);
-    assert!(REPORT_ATTEMPT_TIMEOUT < LOCAL_REPORT_ATTEMPT_TIMEOUT);
+    assert_eq!(report_deadlines(), expected);
+    assert_eq!(crate::livekit::report::report_timeout(), expected.total);
+    assert!(HOSTED_REPORT_DEADLINES.attempt < LOCAL_REPORT_DEADLINES.attempt);
 }
 
 /// Whichever base this process has, the spoken acknowledgement, the lobby's
@@ -251,20 +248,21 @@ async fn peer_content_reaches_google_with_the_key_under_a_local_base() {
     assert_eq!(key.as_deref(), Some("peer-google-key"));
 }
 
-/// The local deadline pays for every local call and every backoff it hands
-/// out, as the hosted one does in
-/// `report_network_budget_covers_every_repair_and_retry_per_generation`.
+/// Each pair of deadlines has to pay for the pool it hands out. A budget the
+/// clock cannot fund is calls that are promised and then cut off mid-flight.
+/// The last call has no wait after it, so the backoffs are the ones before it.
 #[test]
-fn the_local_report_deadline_pays_for_every_local_call() {
-    let worst_case = LOCAL_REPORT_ATTEMPT_TIMEOUT * MAX_REPORT_HTTP_ATTEMPTS as u32
-        + (1..MAX_REPORT_HTTP_ATTEMPTS)
-            .map(|failure| report_retry_backoff(REPORT_RETRY_BACKOFF, failure as u32))
-            .sum::<Duration>();
-    let deadline = crate::livekit::report::LOCAL_REPORT_TIMEOUT;
-    assert!(
-        worst_case < deadline,
-        "{worst_case:?} of calls against a {deadline:?} deadline"
-    );
+fn every_report_deadline_pays_for_its_calls() {
+    for deadlines in [HOSTED_REPORT_DEADLINES, LOCAL_REPORT_DEADLINES] {
+        let worst_case = deadlines.attempt * MAX_REPORT_HTTP_ATTEMPTS as u32
+            + (1..MAX_REPORT_HTTP_ATTEMPTS)
+                .map(|failure| report_retry_backoff(REPORT_RETRY_BACKOFF, failure as u32))
+                .sum::<Duration>();
+        assert!(
+            worst_case < deadlines.total,
+            "{worst_case:?} of calls against {deadlines:?}"
+        );
+    }
 }
 
 /// One real report through `CODETRIAL_GEMINI_REST_BASE`, against a local

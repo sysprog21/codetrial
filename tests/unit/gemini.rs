@@ -1071,18 +1071,8 @@ fn report_network_budget_covers_every_repair_and_retry_per_generation() {
         "Gemini report call budget exhausted"
     );
 
-    // The deadline has to pay for the pool it hands out. A budget the clock
-    // cannot fund is calls that are promised and then cut off mid-flight. The
-    // last call has no wait after it, so the backoffs are the ones before it.
-    let worst_case = REPORT_ATTEMPT_TIMEOUT * MAX_REPORT_HTTP_ATTEMPTS as u32
-        + (1..MAX_REPORT_HTTP_ATTEMPTS)
-            .map(|failure| report_retry_backoff(REPORT_RETRY_BACKOFF, failure as u32))
-            .sum::<Duration>();
-    assert!(
-        worst_case < crate::livekit::REPORT_TIMEOUT,
-        "{worst_case:?} of calls against a {:?} deadline",
-        crate::livekit::REPORT_TIMEOUT
-    );
+    // That the deadlines pay for this pool is
+    // `every_report_deadline_pays_for_its_calls` in `rest_base`.
 }
 
 /// Doubling, from the flat wait the tests that race the first retry measure

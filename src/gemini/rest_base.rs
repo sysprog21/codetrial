@@ -1,18 +1,35 @@
 //! Where the REST calls go: Google by default, or the server named by
-//! `CODETRIAL_GEMINI_REST_BASE`, and the per-call report deadline that choice
-//! brings with it. The live socket is not routed through here.
+//! `CODETRIAL_GEMINI_REST_BASE`, and the report deadlines that choice brings
+//! with it. The live socket is not routed through here.
 
 use std::time::Duration;
 
 use super::REPORT_ATTEMPT_TIMEOUT;
 
-/// The same attempt against a model on the operator's own hardware, chosen by
+/// The deadlines one report is held to: each call, and the whole report with
+/// every call and backoff in it. Kept as a pair and chosen once, because each
+/// total is held to paying for its own attempts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ReportDeadlines {
+    pub(crate) attempt: Duration,
+    pub(crate) total: Duration,
+}
+
+pub(crate) const HOSTED_REPORT_DEADLINES: ReportDeadlines = ReportDeadlines {
+    attempt: REPORT_ATTEMPT_TIMEOUT,
+    total: crate::livekit::REPORT_TIMEOUT,
+};
+
+/// The same report against a model on the operator's own hardware, chosen by
 /// `report_endpoint_is_local`. A 9B to 14B model on one consumer GPU writes a
 /// full report in 14 to 32 seconds, so the hosted 20 would cut off most of
-/// them mid-sentence. Held apart from the hosted value rather than replacing
-/// it, because every second added here is a second a Gemini candidate would
-/// otherwise wait on a call that has already failed.
-pub(super) const LOCAL_REPORT_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(45);
+/// them mid-sentence, and the total grows with it. Held apart from the hosted
+/// pair rather than replacing it, because every second added here is a second
+/// a Gemini candidate would otherwise wait on a call that has already failed.
+pub(crate) const LOCAL_REPORT_DEADLINES: ReportDeadlines = ReportDeadlines {
+    attempt: Duration::from_secs(45),
+    total: Duration::from_secs(250),
+};
 
 /// No `?key=` here on purpose. A `reqwest` error Displays the URL it was built
 /// from, and this call's errors reach the candidate's browser in the report
@@ -132,11 +149,13 @@ pub fn generate_content_post(
     routed_post(client, &gemini_generate_content_url(model), key, None)
 }
 
-pub(super) fn report_attempt_timeout() -> Duration {
+/// The deadlines in force: the local pair when the report calls go to a
+/// self-hosted base, the hosted one otherwise.
+pub(crate) fn report_deadlines() -> ReportDeadlines {
     if report_endpoint_is_local() {
-        LOCAL_REPORT_ATTEMPT_TIMEOUT
+        LOCAL_REPORT_DEADLINES
     } else {
-        REPORT_ATTEMPT_TIMEOUT
+        HOSTED_REPORT_DEADLINES
     }
 }
 

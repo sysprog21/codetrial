@@ -22,7 +22,7 @@ use crate::gemini::{GeminiKeys, ReportMaterial, generate_report_with_keys};
 use crate::runtime::{RuntimeBootstrap, TOPIC_REPORT};
 
 use super::board::ReportBoard;
-use super::{REPORT_TIMEOUT, browser_packet};
+use super::browser_packet;
 
 /// What the report call returned, or the deadline it missed.
 pub(super) type GeneratedReport = Result<
@@ -154,19 +154,10 @@ pub(super) async fn generate_report_bounded(
 pub(super) const DELIVERY_ATTEMPTS: usize = 3;
 pub(super) const DELIVERY_WAIT: Duration = Duration::from_secs(5);
 
-/// `REPORT_TIMEOUT` for a report written by a local model, whose attempts are
-/// given longer in `src/gemini/rest_base.rs` for the same reason. The same test
-/// holds it to paying for every call and every backoff it hands out.
-pub(crate) const LOCAL_REPORT_TIMEOUT: Duration = Duration::from_secs(250);
-
-/// The report deadline in force: the local one when the report calls go to a
-/// self-hosted base, the hosted one otherwise.
+/// The whole-report deadline in force, from the pair chosen in
+/// `src/gemini/rest_base.rs`.
 pub(crate) fn report_timeout() -> Duration {
-    if crate::gemini::report_endpoint_is_local() {
-        LOCAL_REPORT_TIMEOUT
-    } else {
-        REPORT_TIMEOUT
-    }
+    crate::gemini::rest_base::report_deadlines().total
 }
 
 /// How long the page waits for the report before offering a way out: the

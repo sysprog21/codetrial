@@ -3,7 +3,7 @@
 //! by path.
 
 use super::*;
-use crate::livekit::report::LOCAL_REPORT_TIMEOUT;
+use crate::gemini::rest_base::LOCAL_REPORT_DEADLINES;
 
 #[test]
 fn agent_state_attributes_preserve_existing_values() {
@@ -44,7 +44,7 @@ fn the_page_reads_the_turn_window_under_the_same_key() {
 
 #[test]
 fn the_agent_tells_the_page_the_report_waits_of_its_own_deadline() {
-    for deadline in [REPORT_TIMEOUT, LOCAL_REPORT_TIMEOUT] {
+    for deadline in [REPORT_TIMEOUT, LOCAL_REPORT_DEADLINES.total] {
         let attributes = report_wait_attributes(HashMap::new(), deadline);
         assert_eq!(
             attributes[REPORT_ESCAPE_ATTRIBUTE],
@@ -58,7 +58,7 @@ fn the_agent_tells_the_page_the_report_waits_of_its_own_deadline() {
     let hosted = report_wait_attributes(HashMap::new(), REPORT_TIMEOUT);
     assert_eq!(hosted[REPORT_ESCAPE_ATTRIBUTE], "155000");
     assert_eq!(hosted[REPORT_RETRY_ATTRIBUTE], "175");
-    let local = report_wait_attributes(HashMap::new(), LOCAL_REPORT_TIMEOUT);
+    let local = report_wait_attributes(HashMap::new(), LOCAL_REPORT_DEADLINES.total);
     assert_eq!(local[REPORT_ESCAPE_ATTRIBUTE], "280000");
     assert_eq!(local[REPORT_RETRY_ATTRIBUTE], "300");
 }

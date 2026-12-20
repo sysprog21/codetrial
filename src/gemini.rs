@@ -32,7 +32,7 @@ mod http_calls;
 mod lifecycle;
 mod pressure;
 mod report_calls;
-mod rest_base;
+pub(crate) mod rest_base;
 mod setup;
 mod socket;
 mod startup;
@@ -70,7 +70,7 @@ pub(crate) use report_calls::{
     report_regeneration_retry_after,
 };
 pub use rest_base::{gemini_generate_content_url, generate_content_post, report_endpoint_is_local};
-use rest_base::{gemini_model_id, report_attempt_timeout};
+use rest_base::{gemini_model_id, report_deadlines};
 pub(crate) use side_calls::{generate_interim_review_with_keys, generate_phase_judgment_with_keys};
 use tool_ack::tool_ack_pcm;
 #[cfg(test)]

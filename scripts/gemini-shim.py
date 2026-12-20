@@ -39,7 +39,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 ROUTE = re.compile(r"^/v1beta/models/([^/:]+):generateContent$")
 
 # How long one request may hold llama-server. The Rust side gives a local report
-# attempt 45 seconds (LOCAL_REPORT_ATTEMPT_TIMEOUT) and then retries, but the
+# attempt 45 seconds (LOCAL_REPORT_DEADLINES.attempt) and then retries, but the
 # shim does not see it leave, so a longer wait here kept the GPU generating an
 # answer nobody would read while the retry queued behind it. Closing the
 # upstream socket is what stops llama-server, within about two seconds, so the
