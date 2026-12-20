@@ -74,6 +74,45 @@
         ]
       ],
       "expected": 3
+    },
+    {
+      "label": "last build scores lowest",
+      "input": [
+        [
+          -10000,
+          -1,
+          -1,
+          10000,
+          -10000,
+          -10000,
+          -10000,
+          -10000
+        ]
+      ],
+      "expected": 3
+    },
+    {
+      "label": "every score twice",
+      "input": [
+        [
+          -10000,
+          -10000,
+          0,
+          0,
+          10000,
+          10000
+        ]
+      ],
+      "expected": 3
+    },
+    {
+      "label": "one build",
+      "input": [
+        [
+          -10000
+        ]
+      ],
+      "expected": 1
     }
   ],
   "paramNames": [
