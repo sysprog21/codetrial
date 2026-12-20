@@ -43,10 +43,11 @@ fn the_base_this_process_has_picks_its_deadlines() {
     assert!(REPORT_ATTEMPT_TIMEOUT < LOCAL_REPORT_ATTEMPT_TIMEOUT);
 }
 
-/// Whichever base this process has, the spoken acknowledgement still goes to
-/// Google with the key, and only a local base is told the deadline in
-/// `X-Server-Timeout` and kept from the key: the shim stops its model at the
-/// one and never reads the other, and a hosted request is left as it was.
+/// Whichever base this process has, the spoken acknowledgement, the lobby's
+/// document reads and peer transcription still go to Google with the key, and
+/// only a local base is told the deadline in `X-Server-Timeout` and kept from
+/// the key: the shim stops its model at the one and never reads the other, and
+/// a hosted request is left as it was.
 /// `a_set_base_and_an_empty_one_pick_their_own_deadlines` runs it again in
 /// processes that have a base.
 #[tokio::test]
@@ -63,6 +64,9 @@ async fn the_base_this_process_has_routes_its_calls_and_deadline_header() {
     let kept = kept.build().expect("a request builds");
     assert!(kept.headers().contains_key("x-goog-api-key"));
     assert!(!kept.headers().contains_key("x-server-timeout"));
+    // Document reads and peer transcription name Google, so they stay there.
+    assert!(google_content_url("m").starts_with(&format!("{DEFAULT_REST_BASE}/")));
+    assert!(sends_gemini_key(&google_content_url("m")));
     let (sent, mut seen) = tokio::sync::mpsc::unbounded_channel();
     let app = axum::Router::new().fallback(move |headers: axum::http::HeaderMap| {
         let header = |name| headers.get(name).map(|v| v.to_str().unwrap().to_string());
@@ -187,6 +191,64 @@ fn a_set_base_and_an_empty_one_pick_their_own_deadlines() {
             );
         }
     }
+}
+
+/// Peer transcription and suggestions stay on Google under a self-hosted base:
+/// driven through `generate_peer_content` itself, the call arrives on Google's
+/// path with the key, at a loopback server standing in for Google. Sent to the
+/// base instead, it would reach the dead port the base names and fail.
+#[tokio::test]
+async fn peer_content_reaches_google_with_the_key_under_a_local_base() {
+    if crate::test_isolation::isolated_checked_with_env(
+        "gemini::rest_base::tests::peer_content_reaches_google_with_the_key_under_a_local_base",
+        "CODETRIAL_REST_BASE_TEST",
+        true,
+        &[(BASE_VAR, "http://127.0.0.1:9")],
+        |_| {},
+    ) {
+        return;
+    }
+    assert!(report_endpoint_is_local());
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let recorded = std::sync::Arc::clone(&seen);
+    let app = axum::Router::new().fallback(
+        move |uri: axum::http::Uri, headers: axum::http::HeaderMap| {
+            let recorded = std::sync::Arc::clone(&recorded);
+            async move {
+                let key = headers
+                    .get("x-goog-api-key")
+                    .map(|key| key.to_str().unwrap().to_string());
+                *recorded.lock().unwrap() = Some((uri.path().to_string(), key));
+                axum::Json(
+                    serde_json::json!({"candidates":[{"content":{"parts":[{"text":"{}"}]}}]}),
+                )
+            }
+        },
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let stand_in = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    *GOOGLE_STAND_IN.lock().unwrap() = Some(stand_in);
+    let config = crate::gemini::load_peer_observer(&std::collections::BTreeMap::from([(
+        "GOOGLE_API_KEY".into(),
+        "peer-google-key".into(),
+    )]))
+    .unwrap()
+    .unwrap();
+    assert!(config.endpoint.is_none());
+    crate::gemini::peer::generate_peer_content(&config, "Transcribe", vec![], "peer-base")
+        .await
+        .expect("the stand-in for Google answers");
+    let (path, key) = seen
+        .lock()
+        .unwrap()
+        .take()
+        .expect("the call reached Google");
+    assert_eq!(
+        format!("{DEFAULT_REST_BASE}{path}"),
+        google_content_url(&config.model)
+    );
+    assert_eq!(key.as_deref(), Some("peer-google-key"));
 }
 
 /// The local deadline pays for every local call and every backoff it hands

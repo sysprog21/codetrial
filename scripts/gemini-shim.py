@@ -8,12 +8,13 @@ envelope, forwards it to llama-server's OpenAI-compatible
 `/v1/chat/completions`, and answers in Gemini's shape, so the Rust side only
 needs `CODETRIAL_GEMINI_REST_BASE` pointed here. Function declarations, calls
 and responses are carried across as OpenAI tools, so run llama-server with
-`--jinja`. Images (a whiteboard report's phase checkpoints) and audio (peer
-transcription) are carried as OpenAI image and audio parts, which llama-server
-reads only with the model's `--mmproj` projector, and only for the media that
-projector handles; otherwise it refuses the request, and that refusal reaches
-the caller rather than a report written without the drawing. The live
-interviewer socket is not handled; it still goes to Google.
+`--jinja`. Images (a whiteboard report's phase checkpoints) and audio are
+carried as OpenAI image and audio parts, which llama-server reads only with
+the model's `--mmproj` projector, and only for the media that projector
+handles; otherwise it refuses the request, and that refusal reaches the caller
+rather than a report written without the drawing. The live
+interviewer socket is not handled, and document reads and peer transcription
+are not sent here; they still go to Google.
 
     llama-server -m model.gguf --mmproj mmproj.gguf --port 8080 -ngl 99 \
         -c 32768 --jinja
@@ -207,9 +208,9 @@ def to_content_parts(parts):
 
     A whiteboard report labels each checkpoint image with the text part before
     it, so the order is kept; dropping the images would leave the labels and let
-    the model write about a drawing it never saw. Peer transcription sends WAV
-    through the same base, and audio sent as an image would be misread rather
-    than refused, so each type takes its own part and any other is refused.
+    the model write about a drawing it never saw. Audio sent as an image would
+    be misread rather than refused, so each type takes its own part and any
+    other is refused.
     """
     content = []
     for part in parts:

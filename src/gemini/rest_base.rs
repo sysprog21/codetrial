@@ -25,7 +25,16 @@ pub fn gemini_generate_content_url(model: &str) -> String {
 /// base. It asks for audio, which a text model behind `scripts/gemini-shim.py`
 /// cannot produce, and it is part of the live voice that still talks to Gemini.
 pub(super) fn tool_ack_url() -> String {
-    generate_content_url(DEFAULT_REST_BASE, super::TOOL_ACK_TTS_MODEL)
+    google_content_url(super::TOOL_ACK_TTS_MODEL)
+}
+
+/// Google's URL whatever the base, for calls whose recipient is named as
+/// Google: the lobby's document reads, whose notice and consent check name it,
+/// and the peer observer's transcription, which operators are told goes
+/// through Google. A self-hosted base, perhaps another host over plain
+/// `http://`, would receive that material unnamed.
+pub(super) fn google_content_url(model: &str) -> String {
+    generate_content_url(DEFAULT_REST_BASE, model)
 }
 
 fn generate_content_url(base: &str, model: &str) -> String {
@@ -49,8 +58,8 @@ pub fn report_endpoint_is_local() -> bool {
 /// Whether a call to `url` carries the Gemini key. A self-hosted base never
 /// reads it, and the live interviewer still needs a real one, so sending it
 /// would hand the operator's key to the shim's host, over plain `http://` when
-/// that is another machine. A call still bound for Google, the spoken
-/// acknowledgement, keeps it.
+/// that is another machine. A call still bound for Google (the spoken
+/// acknowledgement, document reads, peer transcription) keeps it.
 pub(super) fn sends_gemini_key(url: &str) -> bool {
     !report_endpoint_is_local() || url.starts_with(&format!("{DEFAULT_REST_BASE}/"))
 }
@@ -81,7 +90,7 @@ pub(super) fn routed_post(
     key: &str,
     deadline: Option<Duration>,
 ) -> reqwest::RequestBuilder {
-    let request = client.post(url);
+    let request = client.post(send_to(url).as_ref());
     if sends_gemini_key(url) {
         request.header("x-goog-api-key", key)
     } else if let Some(deadline) = deadline {
@@ -90,6 +99,27 @@ pub(super) fn routed_post(
         request
     }
 }
+
+/// Where a request for `url` is sent: `url` itself, except that a test can
+/// stand a loopback server in for Google. The headers are still decided by
+/// where the call was bound, so a call kept on Google is seen to arrive with
+/// the key.
+fn send_to(url: &str) -> std::borrow::Cow<'_, str> {
+    #[cfg(test)]
+    if let Some(stand_in) = GOOGLE_STAND_IN
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .as_deref()
+        && let Some(path) = url.strip_prefix(DEFAULT_REST_BASE)
+    {
+        return format!("{stand_in}{path}").into();
+    }
+    url.into()
+}
+
+/// The loopback server a test stands in for Google, if any.
+#[cfg(test)]
+pub(crate) static GOOGLE_STAND_IN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 /// A `generateContent` POST for `model` at the base in force, routed as the
 /// report's own calls are, for callers that build their own request body: the

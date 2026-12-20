@@ -308,7 +308,7 @@ class ToolTranslationTests(unittest.TestCase):
             ],
         )
 
-    def test_peer_audio_goes_as_audio_and_other_media_is_refused(self):
+    def test_audio_goes_as_audio_and_other_media_is_refused(self):
         def content(mime):
             part = {"inlineData": {"mimeType": mime, "data": "QUJD"}}
             request = SHIM.to_chat_request({"contents": [{"parts": [part]}]})

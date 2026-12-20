@@ -2,15 +2,16 @@ use serde_json::{Value, json};
 
 use crate::document_reading::{Reading, UNTRUSTED_ITEMS};
 
+use super::rest_base::google_content_url;
 use super::side_calls::side_call_once;
-use super::{GeminiKeys, content_request, gemini_generate_content_url};
+use super::{GeminiKeys, content_request};
 
 pub(crate) async fn read_document(
     keys: &GeminiKeys,
     model: &str,
     reading: &Reading,
 ) -> Result<Value, &'static str> {
-    read_document_at(keys, &gemini_generate_content_url(model), reading).await
+    read_document_at(keys, &google_content_url(model), reading).await
 }
 
 async fn read_document_at(
