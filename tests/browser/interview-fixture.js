@@ -1,4 +1,9 @@
 import assert from "node:assert/strict";
+import {
+  DEFAULT_MODEL_ID,
+  SUPPORTED_MODELS,
+  getAvatarModel,
+} from "../../web/avatar/model.js";
 
 // Real MediaStream tracks with deterministic microphone samples exercise the
 // existing readiness gate without depending on headless audio scheduling.
@@ -89,6 +94,26 @@ export function mediaAndRoom() {
   };
 }
 
+export function routeModelStub(page, loadAvatarModelBody) {
+  return page.route("**/avatar/model.js", (route) =>
+    route.fulfill({
+      contentType: "text/javascript",
+      body: `export const DEFAULT_MODEL_ID = ${JSON.stringify(DEFAULT_MODEL_ID)};
+      export const SUPPORTED_MODELS = ${JSON.stringify(SUPPORTED_MODELS)};
+      export ${getAvatarModel.toString()}
+      export function createModelPreload() {
+        const prepare = async () => new ArrayBuffer(0);
+        return { select() {}, stop() {}, prepare, preview: prepare,
+          load: loadAvatarModel };
+      }
+      export const canRecover = () => false;
+      export async function loadAvatarModel() {
+        ${loadAvatarModelBody}
+      }`,
+    }),
+  );
+}
+
 /// `voiceOnly` serves an avatar model that refuses to load, so the page takes
 /// its voice-only panel: for suites that test nothing about the avatar, where
 /// loading it in software WebGL only competes with the clicks under test.
@@ -127,14 +152,10 @@ export async function openInterview(
   );
   await page.route("**/api/token", handler);
   if (voiceOnly)
-    await page.route("**/avatar/model.js", (route) =>
-      route.fulfill({
-        contentType: "text/javascript",
-        body: `export async function loadAvatarModel() {
-          throw new Error("voice-only fixture");
-        }`,
-      }),
-    );
+    for (const { url } of SUPPORTED_MODELS)
+      await page.route(url, (route) =>
+        route.fulfill({ status: 404, body: "" }),
+      );
   await page.addInitScript(mediaAndRoom);
   await page.goto(`${base}/interview.html?${query}`);
   return page;
