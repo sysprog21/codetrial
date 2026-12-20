@@ -682,10 +682,15 @@ printf 'python:%s\\n' "$*" >> "$CALLS"
                 'test("never runs", () => {});'
             )
             reporter = ROOT / "scripts/browser-timing-reporter.mjs"
+            copy = Path(directory) / "browser-times.log"
+            # The same reporter twice, as scripts/test.sh passes it when
+            # BROWSER_TIMES names a file: one copy for the file, one for stdout.
             result = subprocess.run(
                 [
                     "node",
                     "--test",
+                    f"--test-reporter={reporter.as_uri()}",
+                    f"--test-reporter-destination={copy}",
                     f"--test-reporter={reporter.as_uri()}",
                     "--test-reporter-destination=stdout",
                     *(str(Path(directory) / name) for name in [*names, "c.test.mjs"]),
@@ -695,7 +700,11 @@ printf 'python:%s\\n' "$*" >> "$CALLS"
                 timeout=60,
                 check=False,
             )
+            copied = copy.read_text()
         self.assertEqual(result.returncode, 1, result.stderr)
+        # The file holds the lines stdout does, and is not empty.
+        self.assertNotEqual(copied, "")
+        self.assertEqual(copied, result.stdout)
         lines = [line.split() for line in result.stdout.splitlines()]
         self.assertEqual(sorted(line[2] for line in lines), names)
         for marker, seconds, _ in lines:
@@ -796,6 +805,175 @@ printf 'python:%s\\n' "$*" >> "$CALLS"
                     self.assertEqual(
                         "browser-timing-reporter.mjs" in result.stderr, expected
                     )
+
+    def test_a_sharded_run_can_copy_suite_times_to_a_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            support.write_executable(
+                Path(directory) / "node",
+                '#!/bin/sh\nprintf "%s\\n" "$@" >&2\n',
+            )
+            times = Path(directory) / "browser-times.log"
+            for given, expected in ((str(times), True), ("", False)):
+                with self.subTest(given=given):
+                    result = self.run_browser_tests(
+                        ROOT,
+                        "static",
+                        path=directory,
+                        env={"BROWSER_SHARD": "1/3", "BROWSER_TIMES": given},
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(
+                        f"--test-reporter-destination={times}" in result.stderr,
+                        expected,
+                    )
+                    # The log keeps its lines either way.
+                    self.assertIn("--test-reporter-destination=stdout", result.stderr)
+
+    def check_durations(self, log, suites, record=None):
+        """Run --check on this log in a tree holding only these suites."""
+        with tempfile.TemporaryDirectory() as directory:
+            tree = Path(directory)
+            (tree / "scripts").mkdir()
+            (tree / "tests/browser").mkdir(parents=True)
+            script = tree / "scripts/browser-durations.py"
+            shutil.copy(ROOT / "scripts/browser-durations.py", script)
+            for name in suites:
+                (tree / "tests/browser" / name).touch()
+            if record is not None:
+                (tree / "tests/browser/durations.json").write_text(json.dumps(record))
+            (tree / "times.log").write_text(log)
+            return subprocess.run(
+                [sys.executable, str(script), "--check", str(tree / "times.log")],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+    def test_browser_durations_warn_about_a_stale_record(self):
+        result = self.check_durations(
+            "browser-time 12.50 new.test.js\n"
+            "browser-time 10.00 borderline.test.js\n"
+            "browser-time 4.99 quick.test.js\n"
+            "browser-time 16.01 slower.test.js\n"
+            "browser-time 16.00 steady.test.js\n"
+            "browser-time 1.00 faster.test.js\n"
+            "browser-time 30.00 removed.test.js\n",
+            suites=(
+                "new.test.js",
+                "borderline.test.js",
+                "quick.test.js",
+                "slower.test.js",
+                "steady.test.js",
+                "faster.test.js",
+            ),
+            record={
+                "slower.test.js": 8.0,
+                "steady.test.js": 8.0,
+                "faster.test.js": 9.0,
+            },
+        )
+        # A suite that got quicker (faster.test.js) is not reported, and a time
+        # of exactly twice the record (steady.test.js) is not a warning.
+        # slower.test.js and steady.test.js are recorded at 8.0, unlike the
+        # 5.0 of a suite the record leaves out, so a check against the wrong
+        # baseline would show here.
+        # A warning is a report: the job it runs in stays green.
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            result.stdout.splitlines(),
+            [
+                "::warning::new.test.js took 12.50s but "
+                "tests/browser/durations.json does not name it",
+                "::warning::slower.test.js took 16.01s but "
+                "tests/browser/durations.json records 8.0s",
+            ],
+        )
+
+    def test_browser_durations_check_the_median_of_a_log(self):
+        result = self.check_durations(
+            "browser-time 6.0 lobby.test.js\n"
+            "browser-time 7.0 lobby.test.js\n"
+            "browser-time 90.0 lobby.test.js\n",
+            suites=("lobby.test.js",),
+            record={"lobby.test.js": 5.0},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "")
+
+    def test_browser_durations_refresh_and_check_agree_on_repeated_lines(self):
+        log = (
+            "browser-time 6.0 lobby.test.js\n"
+            "browser-time 7.0 lobby.test.js\n"
+            "browser-time 90.0 lobby.test.js\n"
+        )
+        rebuilt = self.rebuild_durations(log, suites=("lobby.test.js",))
+        self.assertEqual(json.loads(rebuilt.stdout), {"lobby.test.js": 7.0})
+        # The same 7.0 is what the check compares: it is over twice 3.4.
+        checked = self.check_durations(
+            log, suites=("lobby.test.js",), record={"lobby.test.js": 3.4}
+        )
+        self.assertEqual(
+            checked.stdout.splitlines(),
+            [
+                "::warning::lobby.test.js took 7.00s but "
+                "tests/browser/durations.json records 3.4s"
+            ],
+        )
+
+    def test_browser_durations_check_counts_every_suite_as_unrecorded_without_a_record(
+        self,
+    ):
+        result = self.check_durations(
+            "browser-time 12.00 new.test.js\nbrowser-time 10.00 steady.test.js\n",
+            suites=("new.test.js", "steady.test.js"),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            result.stdout.splitlines(),
+            [
+                "::warning::new.test.js took 12.00s but "
+                "tests/browser/durations.json does not name it"
+            ],
+        )
+
+    def test_browser_durations_refuse_a_command_line_they_do_not_know(self):
+        for arguments in (["--check"], ["--check", "a.log", "b.log"], ["--other"]):
+            with self.subTest(arguments=arguments):
+                result = subprocess.run(
+                    [
+                        sys.executable,
+                        str(ROOT / "scripts/browser-durations.py"),
+                        *arguments,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("browser-durations.py --check LOG", result.stderr)
+                self.assertEqual(result.stdout, "")
+
+    def test_browser_durations_check_names_a_log_that_is_missing(self):
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / "scripts/browser-durations.py"),
+                "--check",
+                "gone.log",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr, "gone.log does not exist; the gates write it\n")
+
+    def test_browser_durations_check_refuses_a_log_without_timings(self):
+        result = self.check_durations(
+            "nothing to see\n", suites=("lobby.test.js",), record={}
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "")
 
     def refresh_tree(self, base, gh_body, *, rebuild=None):
         """Lay out a tree, a scratch directory and a stand-in `gh`.

@@ -527,12 +527,26 @@ jobs:
       - name: Run gates
         env:
           BROWSER_SHARD: ${{ matrix.shard }}
+          BROWSER_TIMES: ${{ matrix.shard && format('{0}/browser-times.log', runner.temp) || '' }}
           INDENT_ADVISORY_RANGE: >-
             ${{ github.event_name == 'pull_request'
             && github.event.pull_request.user.login == 'dependabot[bot]'
             && format('{0}..{1}', github.event.pull_request.base.sha,
             github.event.pull_request.head.sha) || '' }}
         run: ./scripts/test.sh "${{ matrix.lane }}"
+
+      # Reports a suite whose time the shard record no longer describes, so the
+      # split is rebuilt (scripts/refresh-browser-durations.sh) before it drifts
+      # back toward the uneven one it replaced. It reads the file the gates
+      # wrote and changes no shard, and `continue-on-error` keeps a fault in the
+      # comparison from turning a green lane red.
+      - name: Compare browser suite times with the record
+        if: matrix.lane == 'browser' && matrix.shard
+        continue-on-error: true
+        env:
+          # The path `Run gates` gave scripts/test.sh as BROWSER_TIMES.
+          BROWSER_TIMES: ${{ runner.temp }}/browser-times.log
+        run: python3 scripts/browser-durations.py --check "$BROWSER_TIMES"
 
       # A merge group runs on a queue ref that is deleted once it lands, and a
       # cache saved there is visible to no other ref, so none of the saves below
