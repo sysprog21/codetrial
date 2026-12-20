@@ -234,6 +234,26 @@ class UsageTests(unittest.TestCase):
         self.assertEqual(room["http"]["phase"]["records"], 1)
         self.assertEqual(room["http_failures"]["phase_judge_skipped"], 1)
 
+    def test_local_calls_are_kept_apart_from_gemini(self):
+        report = USAGE.analyze(
+            [
+                "gemini report room=team:a call=1 retry=0 usage usage_samples=1 "
+                "prompt_tokens=40\n",
+                "gemini report room=team:a call=2 retry=0 usage route=local "
+                "usage_samples=1 prompt_tokens=900\n",
+            ]
+        )
+        room = report["rooms"][0]
+        self.assertEqual(report["usage_records"], 2)
+        self.assertEqual(room["http"]["report"]["records"], 1)
+        self.assertEqual(
+            room["http"]["report"]["observed_token_sums"]["prompt_tokens"], 40
+        )
+        self.assertEqual(room["local_http"]["report"]["records"], 1)
+        self.assertEqual(
+            room["local_http"]["report"]["observed_token_sums"]["prompt_tokens"], 900
+        )
+
     def test_help_grade_calls_and_skips_are_counted(self):
         report = USAGE.analyze(
             [

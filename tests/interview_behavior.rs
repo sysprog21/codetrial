@@ -23,7 +23,7 @@ use codetrial::agent::{
     framework_progress, get_problem, greeting, log_hint_text, names_published_problem,
     phase_judge_system_instruction, take_phase_judge_window,
 };
-use codetrial::gemini::{GeminiFunctionCall, live_tool_declarations};
+use codetrial::gemini::{GeminiFunctionCall, generate_content_post, live_tool_declarations};
 use codetrial::livekit::execute_tool_call;
 use codetrial::runtime::{TOOL_LOG_HINT, TOOL_RECORD_FRAMEWORK_EVIDENCE};
 use serde_json::{Value, json};
@@ -197,10 +197,7 @@ impl Conversation {
         };
         for attempt in 1..=incidents::ATTEMPTS {
             incidents::REQUESTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let response = self
-                .client
-                .post(codetrial::gemini::gemini_generate_content_url(model))
-                .header("x-goog-api-key", key)
+            let response = generate_content_post(&self.client, model, key)
                 .json(&json!({
                     "systemInstruction": { "parts": [{ "text": self.instructions }] },
                     "contents": self.contents,

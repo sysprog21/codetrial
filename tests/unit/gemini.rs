@@ -4491,13 +4491,10 @@ async fn exhaustion_during_backoff_keeps_the_original_failure_and_recovery_delay
         )]);
         let keys = GeminiKeys::from_config(&config);
         let original = "Gemini HTTP 503 Service Unavailable";
-        let next = report_key_after_backoff(
-            &keys,
-            Duration::from_millis(20),
-            original.into(),
-            "backoff-room",
-            1,
-        );
+        let url = "https://generativelanguage.googleapis.com/v1beta/models/m:generateContent";
+        let backoff = Duration::from_millis(20);
+        let next =
+            report_key_after_backoff(&keys, url, backoff, original.into(), "backoff-room", 1);
         tokio::pin!(next);
         std::future::poll_fn(|cx| {
             assert!(std::future::Future::poll(next.as_mut(), cx).is_pending());

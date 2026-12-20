@@ -389,7 +389,8 @@ that server then receives what each is sent, transcript excerpts included. Point
 `generateContent`, such as `scripts/gemini-shim.py` in front of llama.cpp's
 `llama-server`, which needs `--jinja` for the tool calls; the shim's
 docstring has the commands. The live interviewer still talks to
-Gemini. Any base other than Google's gets longer report deadlines, 45 seconds
+Gemini, so the Gemini key is still needed, but it is not sent to the base,
+which is why a proxy in front of Gemini cannot stand in for it. Any base other than Google's gets longer report deadlines, 45 seconds
 a call and 250 in all instead of 20 and 125, since a 12B model on one 16 GB GPU
 takes 14 to 32 seconds per report.
 

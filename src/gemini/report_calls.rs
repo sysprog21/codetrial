@@ -451,7 +451,8 @@ pub(super) async fn generate_report_transport(
     scope: &str,
     observer: &mut Option<&mut dyn ReportAttemptObserver>,
 ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
-    let mut api_key = keys.select_report()?;
+    let select = || super::rest_base::report_key_for(keys, url);
+    let mut api_key = select()?;
 
     // Counted here rather than read off the budget, which the repair loop
     // spends too: a first 503 after two repairs is still a first 503.
@@ -484,7 +485,7 @@ pub(super) async fn generate_report_transport(
         // rather than the empty rotation it left behind.
         let detail = keys.redact(&error.to_string());
         let next = (retryable && !budget.is_exhausted())
-            .then(|| keys.select_report().ok())
+            .then(|| select().ok())
             .flatten();
         let Some(next) = next else {
             // Counted like a retried failure, so a log shows every call that
@@ -492,7 +493,7 @@ pub(super) async fn generate_report_transport(
             eprintln!(
                 "gemini report transport_failed room={scope} call={call} final=true error={detail}"
             );
-            let retry_after = match keys.select_report() {
+            let retry_after = match select() {
                 Err(error) => report_regeneration_retry_after(&error),
                 Ok(_) => match failure {
                     None => is_retryable(error.as_ref()).then_some(Duration::ZERO),
@@ -525,22 +526,24 @@ pub(super) async fn generate_report_transport(
             "gemini report transport_failed room={scope} call={call} backoff_s={} error={detail}",
             backoff.as_secs()
         );
-        api_key = report_key_after_backoff(keys, backoff, detail, scope, call).await?;
+        api_key = report_key_after_backoff(keys, url, backoff, detail, scope, call).await?;
     }
 }
 
 /// The failed HTTP call was already counted before the wait. A rotation that
 /// becomes unavailable during it must preserve that call's diagnosis without
-/// logging a second transport failure for the same request.
+/// logging a second transport failure for the same request. The key comes from
+/// `report_key_for`, so a self-hosted base gets none after the same wait.
 pub(super) async fn report_key_after_backoff(
     keys: &GeminiKeys,
+    url: &str,
     backoff: Duration,
     detail: String,
     scope: &str,
     call: usize,
 ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
     tokio::time::sleep(backoff).await;
-    keys.select_report().map_err(|error| {
+    super::rest_base::report_key_for(keys, url).map_err(|error| {
         eprintln!("gemini report retry_unavailable room={scope} call={call}");
         ReportTransportFailure {
             detail,

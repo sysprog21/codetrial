@@ -1481,9 +1481,10 @@ unfinished.
 
 Against a local model, point it at `scripts/gemini-shim.py` the way the report
 is pointed, so the check sends what production sends through the shim the
-report uses; the played candidates go through it too. The key is still read
-but goes no further than the shim, which ignores it, so any non-empty value
-does when the config file has none:
+report uses; the played candidates and the injection probe go through it
+too. The key is still read,
+but no call bound for the base carries it, so any non-empty value does when
+the config file has none:
 
 ```bash
 CODETRIAL_GEMINI_REST_BASE=http://127.0.0.1:8090 GOOGLE_API_KEY=local \

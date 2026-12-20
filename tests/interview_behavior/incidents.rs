@@ -529,7 +529,14 @@ async fn incident_corpus_baseline() {
         .create_new(true)
         .open(&output)
         .expect("a new results file");
+
+    // Under `CODETRIAL_GEMINI_REST_BASE` the shim's model answers, so the run
+    // is labeled from the base rather than recorded as a Gemini baseline.
     let model = match &backend {
+        Backend::Gemini { model, .. } if codetrial::gemini::report_endpoint_is_local() => {
+            let url = codetrial::gemini::gemini_generate_content_url(model);
+            format!("{model} via {}", endpoint_label(&url))
+        }
         Backend::Gemini { model, .. } => model.clone(),
         Backend::Local { base } => endpoint_label(base),
     };

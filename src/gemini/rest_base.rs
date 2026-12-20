@@ -38,12 +38,68 @@ fn generate_content_url(base: &str, model: &str) -> String {
 const DEFAULT_REST_BASE: &str = "https://generativelanguage.googleapis.com";
 
 /// Whether the report calls go somewhere other than Google, which is what
-/// buys them the longer deadlines. Anything but the default base is taken to
-/// be self-hosted: the variable exists to reach a local model, and a proxy in
-/// front of Gemini that got the longer budget would only wait longer on a
-/// failure, never lose a report it would otherwise have had.
+/// buys them the longer deadlines and keeps the Gemini key from them. Anything
+/// but the default base is taken to be self-hosted: the variable exists to
+/// reach a local model, and a proxy in front of Gemini is not supported, since
+/// it would be sent no key to pass on.
 pub fn report_endpoint_is_local() -> bool {
     rest_base() != DEFAULT_REST_BASE
+}
+
+/// Whether a call to `url` carries the Gemini key. A self-hosted base never
+/// reads it, and the live interviewer still needs a real one, so sending it
+/// would hand the operator's key to the shim's host, over plain `http://` when
+/// that is another machine. A call still bound for Google, the spoken
+/// acknowledgement, keeps it.
+pub(super) fn sends_gemini_key(url: &str) -> bool {
+    !report_endpoint_is_local() || url.starts_with(&format!("{DEFAULT_REST_BASE}/"))
+}
+
+/// The key a call to `url` carries: one from the report rotation for Google,
+/// and none for a self-hosted base, which never reads it. Taking one there
+/// anyway let Gemini's quota refuse a local call: with every key cooling from
+/// a document read or peer transcription, the report failed with a credential
+/// error and the base was never asked.
+pub(super) fn report_key_for(
+    keys: &super::GeminiKeys,
+    url: &str,
+) -> Result<String, std::io::Error> {
+    if sends_gemini_key(url) {
+        keys.select_report()
+    } else {
+        Ok(String::new())
+    }
+}
+
+/// A POST to `url` with the headers its own destination gets, decided once for
+/// both request paths so they cannot drift: Google gets the key, and the
+/// self-hosted base gets the deadline in `X-Server-Timeout` instead, which the
+/// shim stops its model at. A call kept on Google is told no deadline.
+pub(super) fn routed_post(
+    client: &reqwest::Client,
+    url: &str,
+    key: &str,
+    deadline: Option<Duration>,
+) -> reqwest::RequestBuilder {
+    let request = client.post(url);
+    if sends_gemini_key(url) {
+        request.header("x-goog-api-key", key)
+    } else if let Some(deadline) = deadline {
+        request.header("X-Server-Timeout", deadline.as_secs().to_string())
+    } else {
+        request
+    }
+}
+
+/// A `generateContent` POST for `model` at the base in force, routed as the
+/// report's own calls are, for callers that build their own request body: the
+/// behavior check's interviewer, candidates and judge.
+pub fn generate_content_post(
+    client: &reqwest::Client,
+    model: &str,
+    key: &str,
+) -> reqwest::RequestBuilder {
+    routed_post(client, &gemini_generate_content_url(model), key, None)
 }
 
 pub(super) fn report_attempt_timeout() -> Duration {

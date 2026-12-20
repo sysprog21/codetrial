@@ -141,8 +141,8 @@ use open::{OpenSession, OpenSessionOutcome, open_cold_session_into, open_session
 use readiness::{candidate_returned, handle_candidate_packet};
 use replacement::{
     Fallback, Replacement, Trigger, end_without_interviewer, fallback_reason, hand_over,
-    handover_kind, interviewer_state, prepare_recovery_brief, reconnect_wait, replacement_fields,
-    replacement_notice_line,
+    handover_kind, interviewer_state, let_go_of_billed_socket, prepare_recovery_brief,
+    reconnect_wait, replacement_fields, replacement_notice_line,
 };
 use report::{freeze_assessment, generate_report_bounded};
 use restart::{DeferredRestart, ResumeRecovery, replaced_socket_age, take_restart_attempt};

@@ -961,6 +961,15 @@ pub(in crate::livekit) async fn replace(
     flow
 }
 
+/// Whether a Live session lost to billing still ends with a report. Written by
+/// Gemini, the report needs the same credit the interviewer ran out of, so the
+/// room is left at once. A self-hosted base is sent no key and does not need
+/// it, so the evidence already held is still written up, as after any other
+/// failed replacement.
+pub(in crate::livekit) fn billing_spares_the_report() -> bool {
+    crate::gemini::report_endpoint_is_local()
+}
+
 async fn replace_once(
     room: &RoomLink,
     context: &mut GeminiEventContext<'_>,
@@ -1007,6 +1016,10 @@ async fn replace_once(
             context.probes.latency.interview_ms(Instant::now()),
             Default::default(),
         );
+        if billing_spares_the_report() {
+            let_go_of_billed_socket(room, context).await;
+            return end_without_interviewer(room, context, interview, loops).await;
+        }
         room.leave().await;
         return Ok(ControlFlow::Break(()));
     }
@@ -1393,7 +1406,9 @@ impl Driver<'_, '_, '_> {
                 );
                 self.context.activity.live_exit =
                     LiveOutcome::from_error(error.as_ref(), LiveOutcome::GeminiUnreachable);
-                if self.context.activity.live_exit == LiveOutcome::Billing {
+                if self.context.activity.live_exit == LiveOutcome::Billing
+                    && !billing_spares_the_report()
+                {
                     room.leave().await;
                     Ok(ControlFlow::Break(()))
                 } else {

@@ -287,8 +287,11 @@ session before it starts, with no report. A project that cannot pay is not an
 endpoint that may recover: a 402, or a close reason saying the prepaid credit is
 depleted or billing is not enabled, takes that key off both the Live and the
 report surface and is retried only on another configured key. With none left the
-interview ends at once instead of spending the remaining opens, and its summary
-line says `outcome=billing`.
+interview ends instead of spending the remaining opens, and its summary line says
+`outcome=billing`. With the default base it ends at once, with no report, since
+the report would need the same credit. With `CODETRIAL_GEMINI_REST_BASE` set,
+the report calls carry no key and do not need that credit, so the interview ends
+as an exhausted recovery does, and the report is still written.
 
 Every Live turn is billed on the whole context it runs in, retained audio and
 images included, so what stays in the context costs again on every later turn.
@@ -589,8 +592,8 @@ separate waits, so this does not establish an end-to-report latency bound.
 | Cold retry and notices, `livekit::retry_cold_open` | Ordinary backoff is two seconds. Its wait notice has a one-second limit overlapping that wait; a shorter remaining cooldown can therefore stretch to the notice limit; the subsequent attempt notice runs alongside the open and is joined before returning. | Each permitted retry is charged before its wait. Retryable failures consume the same consecutive restart budget as the initial replacement. |
 | Exhausted quota rotation, `gemini::credentials` and `livekit::retry_cold_open` | Wait until the earliest eligible quota deadline, normally at most the remaining 60-second cooldown when selected. Other interviews can extend shared cooldowns before the next selection. | A quota-only exhausted rotation can wait under the restart budget. A sole key's quota failure uses the ordinary retry path. Invalid, refused and billing credentials do not become quota-only waits. |
 | Replacement commit, `livekit::replace_gemini_session` | Reconnected notice has no local timeout. Briefing/listening context and a cold whiteboard resend use the five-second established-write limit per write. | Every successful setup is recorded before installation and advances the physical socket counter, including a socket later discarded on end. Prepared inputs settle only the editor/debt snapshots they carried. Newly received obligations are drained before installation. Failed briefing retains the required cold brief or reply debt. |
-| Failure exit, `livekit::end_without_interviewer` | Clearing the reconnect notice has no local timeout. Ending can first settle phase judgment within a shared five-second result-wait window and apply its model update, then flush transcripts and settle final board evidence. Report generation has its own 125-second limit, 250 seconds with a non-default `CODETRIAL_GEMINI_REST_BASE`. Farewell, delivery and teardown are separate operations; that limit does not bound the whole ending. | Exhausted recovery reports from the evidence already held. Billing leaves without a report; those HTTP calls could not be paid for either. |
-| Billing or absence leave, `livekit::leave_room` | `RoomLink::close` has no caller-supplied local timeout. | Ends the agent participant without a report; it does not delete the candidate's room. |
+| Failure exit, `livekit::end_without_interviewer` | Clearing the reconnect notice has no local timeout. Ending can first settle phase judgment within a shared five-second result-wait window and apply its model update, then flush transcripts and settle final board evidence. Report generation has its own 125-second limit, 250 seconds with a non-default `CODETRIAL_GEMINI_REST_BASE`. Farewell, delivery and teardown are separate operations; that limit does not bound the whole ending. | Exhausted recovery reports from the evidence already held. With the default base, billing leaves without a report; those HTTP calls could not be paid for either. With a self-hosted base, which is sent no key, billing ends here too and the report is written. |
+| Billing (default base) or absence leave, `livekit::leave_room` | `RoomLink::close` has no caller-supplied local timeout. | Ends the agent participant without a report; it does not delete the candidate's room. |
 
 The consecutive restart limit is eight charges, not eight sockets over an
 interview's lifetime. `take_restart_attempt` first clears the count for a
@@ -1002,7 +1005,9 @@ It is not billed tokens: it cannot see the retained context a turn is billed on.
 as JSON, grouped by room and by Live session, and ignores everything else in
 the log, including prefixes a log collector adds. `--room ROOM` selects one
 room; stdin is read when no file is given, and the exit status is 2 when no
-usage record matches.
+usage record matches. A call answered by a self-hosted base through
+`CODETRIAL_GEMINI_REST_BASE` is logged with `route=local` and reported under
+`local_http`, apart from Gemini's `http`, because it spent no Google quota.
 
 A summarized session is reported from its summary; a session with events but
 no summary is reported from them and marked incomplete. For each session with

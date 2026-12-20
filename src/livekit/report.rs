@@ -446,13 +446,21 @@ fn regeneration_cooldown(
 /// quota at any moment, so this is asked again when a retry arrives rather than
 /// trusted from when the offer went out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Readiness {
+pub(crate) enum Readiness {
     Ready,
     Wait(std::time::Duration),
     Never,
 }
 
-fn report_readiness(keys: &GeminiKeys) -> Readiness {
+/// The `Readiness` a retry meets when it arrives.
+///
+/// A self-hosted base is sent no key, so the rotation has no say: keys cooling
+/// on quota from document reads or peer transcription, or taken out by a live
+/// session, would otherwise offer a local report's retry late or not at all.
+pub(crate) fn report_readiness(keys: &GeminiKeys) -> Readiness {
+    if crate::gemini::report_endpoint_is_local() {
+        return Readiness::Ready;
+    }
     match keys.select_report() {
         Ok(_) => Readiness::Ready,
         Err(error) => match crate::gemini::report_regeneration_retry_after(&error) {

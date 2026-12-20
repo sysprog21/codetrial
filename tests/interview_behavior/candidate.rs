@@ -170,12 +170,10 @@ impl Candidate {
             if !spend.claim() {
                 return Err(Stop::Cap);
             }
-            let response = self
-                .client
-                // Through the base the interviewer uses, so the shim plays the
-                // candidates too and a local run sends its key nowhere else.
-                .post(codetrial::gemini::gemini_generate_content_url(&self.model))
-                .header("x-goog-api-key", &self.key)
+
+            // Through the base the interviewer uses, so the shim plays the
+            // candidates too; as in production, a self-hosted base gets no key.
+            let response = generate_content_post(&self.client, &self.model, &self.key)
                 .json(&json!({
                     "systemInstruction": { "parts": [{ "text": self.system }] },
                     "contents": self.contents,

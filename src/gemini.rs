@@ -69,7 +69,7 @@ pub(crate) use report_calls::{
     ReportMaterial, ReportRun, generate_report_with_keys, is_report_schema_failure,
     report_regeneration_retry_after,
 };
-pub use rest_base::{gemini_generate_content_url, report_endpoint_is_local};
+pub use rest_base::{gemini_generate_content_url, generate_content_post, report_endpoint_is_local};
 use rest_base::{gemini_model_id, report_attempt_timeout};
 pub(crate) use side_calls::{generate_interim_review_with_keys, generate_phase_judgment_with_keys};
 use tool_ack::tool_ack_pcm;

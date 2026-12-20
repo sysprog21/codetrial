@@ -44,19 +44,29 @@ fn the_base_this_process_has_picks_its_deadlines() {
 }
 
 /// Whichever base this process has, the spoken acknowledgement still goes to
-/// Google, and only a local base is told the deadline in `X-Server-Timeout`:
-/// the shim stops its model at it, and a hosted request is left as it was.
+/// Google with the key, and only a local base is told the deadline in
+/// `X-Server-Timeout` and kept from the key: the shim stops its model at the
+/// one and never reads the other, and a hosted request is left as it was.
 /// `a_set_base_and_an_empty_one_pick_their_own_deadlines` runs it again in
 /// processes that have a base.
 #[tokio::test]
 async fn the_base_this_process_has_routes_its_calls_and_deadline_header() {
     assert!(tool_ack_url().starts_with(DEFAULT_REST_BASE));
+    assert!(sends_gemini_key(&tool_ack_url()));
+    // A call kept on Google under a set base gets the key and no deadline.
+    let kept = routed_post(
+        crate::http_client(),
+        &tool_ack_url(),
+        "key",
+        Some(Duration::from_secs(7)),
+    );
+    let kept = kept.build().expect("a request builds");
+    assert!(kept.headers().contains_key("x-goog-api-key"));
+    assert!(!kept.headers().contains_key("x-server-timeout"));
     let (sent, mut seen) = tokio::sync::mpsc::unbounded_channel();
     let app = axum::Router::new().fallback(move |headers: axum::http::HeaderMap| {
-        let header = headers
-            .get("x-server-timeout")
-            .map(|value| value.to_str().unwrap().to_string());
-        let _ = sent.send(header);
+        let header = |name| headers.get(name).map(|v| v.to_str().unwrap().to_string());
+        let _ = sent.send((header("x-server-timeout"), header("x-goog-api-key")));
         async { axum::Json(serde_json::json!({})) }
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -71,41 +81,111 @@ async fn the_base_this_process_has_routes_its_calls_and_deadline_header() {
         .await
         .expect("the listener answers");
     server.abort();
-    let expected = report_endpoint_is_local().then(|| "7".to_string());
+    let local = report_endpoint_is_local();
+    let expected = (local.then(|| "7".into()), (!local).then(|| "key".into()));
     assert_eq!(seen.recv().await.expect("one request"), expected);
+
+    // The behavior check builds its own requests, under the same rule.
+    let built = generate_content_post(crate::http_client(), "m", "key").build();
+    let built = built.expect("a request builds");
+    assert_eq!(built.headers().contains_key("x-goog-api-key"), !local);
+    assert_eq!(built.url().as_str(), gemini_generate_content_url("m"));
+
+    // A 401 from a server that was not sent the key says nothing about it, so a
+    // local base's refusal cannot take Gemini keys out of rotation.
+    let refuse = axum::Router::new().fallback(|| async {
+        (
+            axum::http::StatusCode::UNAUTHORIZED,
+            axum::Json(serde_json::json!({})),
+        )
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/m", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, refuse).await.unwrap() });
+    let call = crate::gemini::http_calls::post_generate_content;
+    let error = call("key", &url, &request, timeout, "test")
+        .await
+        .unwrap_err();
+    server.abort();
+    let verdict = crate::gemini::credentials::credential_failure(error.as_ref());
+    let invalid = crate::gemini::credentials::CredentialFailure::Invalid;
+    assert_eq!(verdict, (!local).then_some(invalid));
+}
+
+/// A rotation whose every key is cooling on report quota, from document reads
+/// or peer transcription that stay on Google, still lets a report, a side call
+/// and a report retry reach a local base, which is sent no key; a hosted one
+/// is refused before any call. Two keys, since a sole key is never taken out of
+/// rotation.
+#[tokio::test]
+async fn the_base_this_process_has_takes_no_key_from_a_cooled_rotation() {
+    let answer = serde_json::json!({"candidates": [{"content": {"parts": [{"text": "ok"}]}}]});
+    let app = axum::Router::new().fallback(move || async move { axum::Json(answer) });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/m", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let keys = GeminiKeys::report_quota_exhausted(&["cooling-first", "cooling-second"]);
+    let request = serde_json::json!({});
+    let mut budget = crate::gemini::report_calls::ReportCallBudget::new();
+    let report = crate::gemini::report_calls::generate_report_transport(
+        &keys,
+        &url,
+        &request,
+        &mut budget,
+        Duration::ZERO,
+        "room",
+        &mut None,
+    )
+    .await;
+    let side = crate::gemini::side_calls::side_call_once(&keys, &url, &request, "t", "room", true);
+    let side = side.await;
+    server.abort();
+    let local = report_endpoint_is_local();
+    assert_eq!(report.ok().as_deref(), local.then_some("ok"));
+    assert_eq!(side.ok().as_deref(), local.then_some("ok"));
+    // So does the key a transport retry takes after its backoff.
+    let after = crate::gemini::report_key_after_backoff(
+        &keys,
+        &url,
+        Duration::ZERO,
+        String::new(),
+        "room",
+        1,
+    );
+    assert_eq!(after.await.ok().as_deref(), local.then_some(""));
+    // The regeneration's retry offer asks the same question.
+    let readiness = crate::livekit::report::report_readiness(&keys);
+    let ready = readiness == crate::livekit::report::Readiness::Ready;
+    assert_eq!(ready, local, "{readiness:?}");
 }
 
 const BASE_VAR: &str = "CODETRIAL_GEMINI_REST_BASE";
 const EXPECT_LOCAL: &str = "CODETRIAL_TEST_EXPECT_LOCAL_BASE";
 
 /// The base is read once per process, so each value gets a process of its
-/// own: this test binary started again on the two tests above. A set base must
-/// take the local deadlines and the header, and an empty or blank one must
-/// keep the hosted ones, as an unset one does.
+/// own: each of the three tests above is run again alone under every value,
+/// through the same helper every other isolated test uses. A set base must take
+/// the local deadlines and the header, and an empty or blank one must keep the
+/// hosted ones, as an unset one does.
 #[test]
 fn a_set_base_and_an_empty_one_pick_their_own_deadlines() {
     if std::env::var_os(EXPECT_LOCAL).is_some() {
         return;
     }
     for (value, local) in [(" http://127.0.0.1:8090/ ", "1"), ("", "0"), ("  ", "0")] {
-        // libtest takes any number of filters, so one child runs both; a
-        // renamed test would match nothing and still exit 0, so the count is
-        // checked as well as the status.
-        let child = std::process::Command::new(std::env::current_exe().expect("test binary"))
-            .args([
-                "--exact",
-                "gemini::rest_base::tests::the_base_this_process_has_picks_its_deadlines",
-                "gemini::rest_base::tests::the_base_this_process_has_routes_its_calls_and_deadline_header",
-            ])
-            .env(BASE_VAR, value)
-            .env(EXPECT_LOCAL, local)
-            .output()
-            .expect("rerun the test binary");
-        let report = String::from_utf8_lossy(&child.stdout);
-        assert!(
-            child.status.success() && report.contains("test result: ok. 2 passed"),
-            "{BASE_VAR}={value:?} picked the wrong deadlines:\n{report}"
-        );
+        for test in [
+            "the_base_this_process_has_picks_its_deadlines",
+            "the_base_this_process_has_routes_its_calls_and_deadline_header",
+            "the_base_this_process_has_takes_no_key_from_a_cooled_rotation",
+        ] {
+            crate::test_isolation::isolated_checked_with_env(
+                &format!("gemini::rest_base::tests::{test}"),
+                "CODETRIAL_REST_BASE_TEST",
+                true,
+                &[(BASE_VAR, value), (EXPECT_LOCAL, local)],
+                |_| {},
+            );
+        }
     }
 }
 
