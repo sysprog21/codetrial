@@ -15,7 +15,10 @@ with only the standard library so the gate can run it:
 - two independent arms of sessions: Fisher, one-sided (exact and mid-p) and
   two-sided, and the Newcombe hybrid-score interval for the risk difference
   (Newcombe 1998); a permutation test for per-session rates that are not
-  0/1, since on 0/1 sessions it is Fisher;
+  0/1, since on 0/1 sessions it is Fisher; and the two-sided Mann-Whitney
+  test on per-session values such as medians, exact over relabellings of the
+  observed values so ties are included, and sampled with a fixed seed past a
+  fixed table size (about 60 values a side when the samples are equal);
 - paired cases (the same replay case before and after a change): McNemar
   exact, mid-p and asymptotic, the Newcombe paired interval (method 10), and
   for repeated generations a case-level sign-flip test (exact with equal
@@ -44,13 +47,24 @@ import collections
 import itertools
 import json
 import math
+import operator
 import random
 import statistics
 import sys
+from fractions import Fraction
 from statistics import NormalDist
 
 # Exact enumeration up to this many arrangements; Monte Carlo beyond.
 MAX_ENUMERATION = 1_000_000
+# Monte Carlo draws this many random relabellings.
+SAMPLED_RELABELLINGS = 100_000
+SAMPLED_METHOD = f"monte carlo, {SAMPLED_RELABELLINGS} relabellings"
+EXACT_METHOD = "exact, relabelling the observed values"
+# Mann-Whitney: exact rank-sum counts up to this many table updates (on one
+# machine, 0.87 s at 59 values a side, 1.12 s at 20 against 325, 0.28 s at 1
+# against 4998); sampled relabellings beyond, whose cost grows with the smaller
+# sample: 0.46 s at 60 a side, 4.85 s at 550.
+MAX_RANK_WORK = 100_000_000
 
 
 def _z(level: float) -> float:
@@ -231,6 +245,29 @@ def fisher_two_sided(kb: int, nb: int, ka: int, na: int) -> float:
     return _two_sided(pmfs, kb - lo)
 
 
+def _sampled_share(hit, seed: int) -> float:
+    """The share of `SAMPLED_RELABELLINGS` random relabellings that `hit`
+    accepts, each drawn by `hit` from one generator with a fixed seed,
+    counting the observed labelling so the share is never zero."""
+    rng = random.Random(seed)
+    hits = sum(hit(rng) for _ in range(SAMPLED_RELABELLINGS))
+    return (hits + 1) / (SAMPLED_RELABELLINGS + 1)
+
+
+def _table_work(m: int, n: int) -> int:
+    """A bound on the table updates an exact Mann-Whitney count over m and n
+    values makes: each value updates fewer than k + 1 rows, none wider than
+    2 (m + n) k + 1 doubled rank sums, k the smaller size."""
+    k = min(m, n)
+    return (m + n) * (k + 1) * (2 * (m + n) * k + 1)
+
+
+def _log10(ratio: Fraction) -> float:
+    """The base-10 logarithm of a positive ratio, from its integer terms, so
+    it holds where the ratio itself is below the float range."""
+    return math.log10(ratio.numerator) - math.log10(ratio.denominator)
+
+
 def permutation_sessions(
     before: list[float], after: list[float], seed: int = 0
 ) -> dict:
@@ -256,10 +293,93 @@ def permutation_sessions(
         )
         p, method = hits / count, "exact"
     else:
-        rng = random.Random(seed)
-        hits = sum(sum(rng.sample(pooled, nb)) >= threshold for _ in range(100_000))
-        p, method = (hits + 1) / 100_001, "monte carlo, 100000 relabellings"
+        p = _sampled_share(lambda rng: sum(rng.sample(pooled, nb)) >= threshold, seed)
+        method = SAMPLED_METHOD
     return {"difference": observed, "p": p, "method": method}
+
+
+def mann_whitney(
+    x: list[float], y: list[float], seed: int = 0, max_work: int = MAX_RANK_WORK
+) -> dict:
+    """Two-sided Mann-Whitney test on two independent samples, such as
+    per-session medians. `u` counts the pairs where x is larger, a tie as
+    half, and `x_larger` is u / (m * n): the chance that a random x exceeds a
+    random y, ties counting half. The p is the share of relabellings of the
+    observed values whose U lies at least as far from m * n / 2 as the
+    observed one, so ties are handled exactly rather than read from a no-ties
+    table. A U on the centre has p = 1 and one at an extreme has p = `min_p`,
+    both without counting or sampling. Otherwise it counts relabellings by
+    the sum of mid-ranks, never listing them, and past `max_work` table
+    updates (`MAX_RANK_WORK` by default) samples `SAMPLED_RELABELLINGS` of
+    them with a fixed seed, counting the observed one so the p is never zero,
+    and never below `min_p`; `method` says which. `min_p` is the smallest p
+    any relabelling of these values could give: when it is above a test's
+    level, these values cannot show a difference there, however they are
+    split. `untied_min_p` is that bound for the same sample sizes without
+    ties, 2 / C(m + n, m); ties depend on the observed values and can put
+    `min_p` either side of it. These three are floats, which lose precision
+    below about 2.2e-308 and round to 0 below about 2.5e-324 (from 515 and
+    541 values a side when the samples are equal and untied), so `log10`
+    gives each one's base-10 logarithm from its exact ratio."""
+    m, n = len(x), len(y)
+    if not m or not n:
+        raise ValueError("need at least one value in each sample")
+    # NaN alone is unequal to itself; math.isnan would overflow on a huge int.
+    if any(value != value for sample in (x, y) for value in sample):
+        raise ValueError("need no NaN in either sample")
+    # Twice the mid-rank keeps every rank sum an integer: `count` copies after
+    # `offset` smaller values hold ranks offset + 1 to offset + count.
+    rank2, ranks, offset = {}, [], 0
+    for value, count in sorted(collections.Counter(x + y).items()):
+        rank2[value] = 2 * offset + count + 1
+        ranks += [rank2[value]] * count
+        offset += count
+    total = math.comb(m + n, m)
+    # The two-sided p is the same read from either sample, so count subsets of
+    # the smaller one: its doubled rank sum's distance from its centre.
+    k = min(m, n)
+    centre = k * (m + n + 1)
+    rank_sum_x = sum(rank2[v] for v in x)
+    rank_sum = rank_sum_x if k == m else (m + n) * (m + n + 1) - rank_sum_x
+    observed = abs(rank_sum - centre)
+    u = (rank_sum_x - m * (m + 1)) / 2
+    # The extreme sums take the k lowest or highest ranks; a tied group at the
+    # boundary can fill its share of the k in C(group, share) ways.
+    ends = collections.Counter()
+    for chosen, boundary in ((ranks[:k], ranks[k - 1]), (ranks[-k:], ranks[-k])):
+        d = abs(sum(chosen) - centre)
+        ends[d] += math.comb(ranks.count(boundary), chosen.count(boundary))
+    widest = max(ends)
+    min_p = Fraction(1) if ranks[0] == ranks[-1] else Fraction(ends[widest], total)
+    method = EXACT_METHOD
+    if observed in (0, widest):
+        # Every relabelling lies at least this far, or only the extremes do.
+        p = Fraction(1) if observed == 0 else min_p
+    # A whole table per value bounds the cost.
+    elif _table_work(m, n) <= max_work:
+        # ways[j][s]: subsets of j values whose doubled rank sum is s.
+        top = 2 * (m + n) * k
+        ways = [[0] * (top + 1) for _ in range(k + 1)]
+        ways[0][0] = 1
+        for seen, w in enumerate(ranks, 1):
+            for j in range(min(k, seen), 0, -1):
+                ways[j][w:] = map(operator.add, ways[j][w:], ways[j - 1])
+        hits = sum(c for s, c in enumerate(ways[k]) if abs(s - centre) >= observed)
+        p = Fraction(hits, total)
+    else:
+        share = _sampled_share(
+            lambda rng: abs(sum(rng.sample(ranks, k)) - centre) >= observed, seed
+        )
+        # The exact p is never below min_p, so sampling error must not be either.
+        p, method = max(min_p, Fraction(share)), SAMPLED_METHOD
+    bounds = {"p": p, "min_p": min_p, "untied_min_p": Fraction(2, total)}
+    return {
+        "u": u,
+        "x_larger": u / (m * n),
+        **{name: float(ratio) for name, ratio in bounds.items()},
+        "log10": {name: _log10(ratio) for name, ratio in bounds.items()},
+        "method": method,
+    }
 
 
 def newcombe_difference(
@@ -382,12 +502,14 @@ def paired_cases(before: dict, after: dict, seed: int = 0) -> dict:
         )
         p, method = extreme / flips, "exact sign flip"
     else:
-        rng = random.Random(seed)
-        extreme = sum(
-            abs(sum(rng.choice((1, -1)) * d for d in diffs) / n) >= abs(mean) - 1e-12
-            for _ in range(100_000)
+        p = _sampled_share(
+            lambda rng: (
+                abs(sum(rng.choice((1, -1)) * d for d in diffs) / n)
+                >= abs(mean) - 1e-12
+            ),
+            seed,
         )
-        p, method = (extreme + 1) / 100_001, "monte carlo sign flip"
+        method = "monte carlo sign flip"
 
     def components(arm: dict) -> dict:
         means = [statistics.fmean(arm[c]) for c in cases]
