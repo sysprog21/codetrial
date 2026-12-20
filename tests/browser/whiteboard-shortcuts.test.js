@@ -137,6 +137,41 @@ async function boardPage(
 }
 
 const inspect = (page) => page.evaluate(() => globalThis.boardTest.inspect());
+
+it("Jim's stage sits below the whiteboard toolbar and leaves its controls visible", async (t) => {
+  // 1280x800 wraps the toolbar, which pushes Undo and Redo to where the stage
+  // floats; the Example drawing's toolbar comes first in the page and leaves
+  // with the editor panel, so measuring it would park the stage at the top.
+  const { page } = await boardPage(t, false, 1, { width: 1280, height: 800 });
+  await page.waitForFunction(() => {
+    const toolbar = document
+      .querySelector("#board-panel .board-toolbar")
+      .getBoundingClientRect();
+    const stage = document.querySelector(".jim-stage").getBoundingClientRect();
+    return stage.top >= toolbar.bottom;
+  });
+  const covered = await page.evaluate(() => {
+    const stage = document.querySelector(".jim-stage").getBoundingClientRect();
+    return [
+      ...document.querySelectorAll(
+        "#board-panel .board-toolbar button, #board-panel .board-toolbar select",
+      ),
+    ]
+      .filter((control) => {
+        const box = control.getBoundingClientRect();
+        return (
+          box.width > 0 &&
+          box.right > stage.left &&
+          box.left < stage.right &&
+          box.bottom > stage.top &&
+          box.top < stage.bottom
+        );
+      })
+      .map((control) => control.id || control.textContent.trim());
+  });
+  assert.deepEqual(covered, []);
+});
+
 it("whiteboard confirmation preserves draft glyph positions", async (t) => {
   const session = await boardPage(t);
   await exerciseTextBaseline(

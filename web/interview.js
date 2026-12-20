@@ -793,7 +793,8 @@ const nodes = {
   sidebarResizer: document.querySelector("#sidebar-resizer"),
   editorPanel: document.querySelector(".editor-panel"),
   boardPanel: document.querySelector("#board-panel"),
-  boardToolbar: document.querySelector(".board-toolbar"),
+  // Scoped: the Example drawing's toolbar shares the class and comes first.
+  boardToolbar: document.querySelector(".board-panel > .board-toolbar"),
   board: document.querySelector("#board"),
   boardPens: document.querySelector("#board-pens"),
   boardEraser: document.querySelector("#board-eraser"),
