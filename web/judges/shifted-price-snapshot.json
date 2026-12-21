@@ -66,6 +66,29 @@
         ]
       ],
       "expected": 1
+    },
+    {
+      "label": "minimum at second and last index",
+      "input": [
+        [
+          2,
+          1
+        ]
+      ],
+      "expected": 1
+    },
+    {
+      "label": "minimum in left half",
+      "input": [
+        [
+          5,
+          1,
+          2,
+          3,
+          4
+        ]
+      ],
+      "expected": 1
     }
   ],
   "paramNames": [
