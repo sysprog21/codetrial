@@ -109,6 +109,26 @@ has_cryptography()
     "$1" -c 'import cryptography' > /dev/null 2>&1
 }
 
+# Keep these paths in sync with _python in scripts/problem_bank/runtime.py. WSL
+# can run Windows executables, so only Windows shells probe Scripts.
+task_tools_python()
+{
+    tools=${CODETRIAL_TASK_TOOLS:-$ROOT/target/task-tools}
+    set -- "$tools/bin/python"
+    case $(uname -s) in
+        MINGW* | MSYS* | CYGWIN* | Windows_NT)
+            set -- "$tools/Scripts/python.exe" "$@"
+            ;;
+    esac
+    for python; do
+        if python_ok "$python" && has_cryptography "$python"; then
+            printf '%s\n' "$python"
+            return 0
+        fi
+    done
+    return 1
+}
+
 # The instructor tool's own environment comes first when it holds the
 # `cryptography` the packaging tests need. Without it, it is set up from the
 # Python found, once, here: the packaging suites run in parallel and must not
@@ -126,9 +146,7 @@ lane_runs_python=true
 if [ "$lane" = browser ]; then
     lane_runs_python=false
 fi
-TASK_PYTHON=${CODETRIAL_TASK_TOOLS:-$ROOT/target/task-tools}/bin/python
-if [ -z "${PYTHON:-}" ] && python_ok "$TASK_PYTHON" \
-    && has_cryptography "$TASK_PYTHON"; then
+if [ -z "${PYTHON:-}" ] && TASK_PYTHON=$(task_tools_python); then
     PYTHON=$TASK_PYTHON
 fi
 if [ -z "${PYTHON:-}" ]; then
@@ -140,7 +158,8 @@ if [ -z "${PYTHON:-}" ]; then
     done
     if [ -n "${PYTHON:-}" ] && [ "$lane" != rust ] && [ "$lane" != browser ]; then
         if [ -n "${CODETRIAL_TASK_TOOLS:-}" ] || ! has_cryptography "$PYTHON"; then
-            if "$PYTHON" "$ROOT/scripts/problem_bank/runtime.py"; then
+            if "$PYTHON" "$ROOT/scripts/problem_bank/runtime.py" \
+                && TASK_PYTHON=$(task_tools_python); then
                 PYTHON=$TASK_PYTHON
             else
                 failed=" task-tools"
