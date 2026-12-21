@@ -613,6 +613,14 @@ fn static_problem_bank_and_judges_cover_each_problem() {
         ("rotate-array", "shift three elements right by three"),
         ("rotate-array", "shift a zero item right by one"),
         ("best-time-to-buy-and-sell-stock", "decreasing"),
+        (
+            "best-time-to-buy-and-sell-stock",
+            "highest price first, lowest price last",
+        ),
+        (
+            "best-time-to-buy-and-sell-stock",
+            "highest price on the last day",
+        ),
         ("best-time-to-buy-and-sell-stock-ii", "multiple small rises"),
         ("happy-number", "single digit that settles"),
         ("happy-number", "seven steps to one"),
