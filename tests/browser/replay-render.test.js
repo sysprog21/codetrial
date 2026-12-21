@@ -89,6 +89,13 @@ const said = (at, responseWindow) => ({
   },
 });
 const stage = (at, mode) => ({ kind: "stage", at, payload: { mode } });
+const board = (at, payload) => ({ kind: "board", at, payload });
+const stroke = (points) => ({
+  op: "stroke",
+  color: "#101418",
+  width: 3,
+  points,
+});
 
 const BASE = 1_770_000_000_000;
 
@@ -993,10 +1000,7 @@ test("a response window does not replace the final editor with missing history",
 // board event for this, and that alone is enough to choose the board.
 test("an untouched whiteboard still replays as a board", () => {
   dom.node("replay-timeline").replaceChildren();
-  render([
-    stage(BASE, 0),
-    { kind: "board", at: BASE + 500, payload: { ops: [] } },
-  ]);
+  render([stage(BASE, 0), board(BASE + 500, { ops: [] })]);
   assert.equal(dom.node("replay-board").hidden, false);
   assert.equal(dom.node("replay-code").hidden, true);
 });
@@ -1005,26 +1009,20 @@ test("an example drawing replays beside the coding editor", () => {
   dom.node("replay-timeline").replaceChildren();
   render([
     editor(BASE),
-    {
-      kind: "board",
-      at: BASE + 500,
-      payload: {
-        surface: "example",
-        ops: [
-          {
-            op: "stroke",
-            color: "#101418",
-            width: 3,
-            points: [10, 20, 30, 40],
-          },
-        ],
-      },
-    },
+    board(BASE + 500, {
+      surface: "example",
+      ops: [stroke([10, 20, 30, 40])],
+    }),
   ]);
   assert.equal(dom.node("replay-board").hidden, false);
   assert.equal(dom.node("replay-code").hidden, false);
   assert.notEqual(dom.node("replay-code").textContent, "");
   assert.equal(dom.node("replay-code-label").hidden, false);
+  assert.match(
+    dom.node("replay-timeline").querySelectorAll("[data-moment]")[1]
+      .textContent,
+    / · board$/,
+  );
   assert.ok(
     dom
       .node("replay-board")
@@ -1038,17 +1036,7 @@ test("a whiteboard recording replays the drawing, not an empty code panel", () =
   // snapshot, so the panel that would hold code holds nothing, and the one
   // thing worse than no board on this page is a heading saying Code above an
   // empty box.
-  const ops = (at, ...operations) => ({
-    kind: "board",
-    at,
-    payload: { ops: operations },
-  });
-  const stroke = (points) => ({
-    op: "stroke",
-    color: "#101418",
-    width: 3,
-    points,
-  });
+  const ops = (at, ...operations) => board(at, { ops: operations });
   const events = [
     stage(BASE, 0),
     {
@@ -1119,6 +1107,187 @@ test("a whiteboard recording replays the drawing, not an empty code panel", () =
   render([stage(BASE, 0), editor(BASE + 1000)]);
   assert.equal(dom.node("replay-board").hidden, true);
   assert.equal(dom.node("replay-code").hidden, false);
+});
+
+// Each page is replayed on its own: a Clear on page 2 must not take page 1's
+// stroke with it, and a moment shows the page that was on screen then. The
+// label names that page, since two blank pages draw the same canvas, and keeps
+// a checkpoint's phase beside it.
+test("a multi-page whiteboard replays each page on its own", () => {
+  dom.node("replay-timeline").replaceChildren();
+  render([
+    stage(BASE, 0),
+    // The empty board every whiteboard recording opens with, which names no
+    // page.
+    board(BASE + 500, { ops: [] }),
+    board(BASE + 1000, { ops: [stroke([0, 0, 100, 100])], page: 0 }),
+    board(BASE + 2000, { ops: [], page: 1 }),
+    board(BASE + 3000, { ops: [stroke([200, 200, 300, 200])], page: 1 }),
+    board(BASE + 4000, { ops: [{ op: "clear" }], page: 1 }),
+    board(BASE + 5000, { ops: [], page: 0 }),
+    board(BASE + 6000, { ops: [], page: 2 }),
+    board(BASE + 7000, { ops: [], page: 1 }),
+    board(BASE + 8000, { ops: [], page: 1, checkpoint: "algorithm" }),
+  ]);
+  const buttons = dom.node("replay-timeline").querySelectorAll("[data-moment]");
+  // Each button names the page its moment shows, so a page switch can be told
+  // apart before it is opened; the opening board, which names none, is page 1.
+  assert.deepEqual(
+    [...buttons].map((button) => button.textContent.replace(/^.*? · /, "")),
+    [
+      "board · page 1",
+      "board · page 1",
+      "board · page 2",
+      "board · page 2",
+      "board · page 2",
+      "board · page 1",
+      "board · page 3",
+      "board · page 2",
+      "Approach checkpoint · page 2",
+    ],
+  );
+  const opened = (index) => {
+    const context = dom.node("replay-board").getContext("2d");
+    context.calls.length = 0;
+    buttons[index].click();
+    return context.calls
+      .filter(([name]) => name === "moveTo")
+      .map(([, x, y]) => [x, y]);
+  };
+  assert.deepEqual(opened(2), [], "the new page is blank");
+  assert.deepEqual(opened(3), [[200, 200]], "page 2 alone");
+  assert.deepEqual(opened(4), [], "page 2 cleared");
+  assert.deepEqual(opened(5), [[0, 0]], "page 1 survives page 2's Clear");
+  const label = () => dom.node("replay-moment-label").textContent;
+  assert.equal(label(), "Whiteboard · page 1");
+  assert.deepEqual(opened(6), [], "a new blank page");
+  assert.equal(label(), "Whiteboard · page 3");
+  assert.deepEqual(opened(7), [], "back to the cleared page");
+  assert.equal(label(), "Whiteboard · page 2");
+  opened(8);
+  assert.equal(label(), "Approach board checkpoint · page 2");
+});
+
+// The page on screen moves only with a board event that names one this build
+// holds: an editor snapshot between two boards, or a page from a later build
+// with more of them, leaves the page where it was.
+test("a moment that names no page this build holds keeps the page on screen", () => {
+  dom.node("replay-timeline").replaceChildren();
+  render([
+    stage(BASE, 0),
+    board(BASE + 1000, { ops: [stroke([0, 0, 100, 100])], page: 0 }),
+    board(BASE + 2000, { ops: [stroke([200, 200, 300, 200])], page: 1 }),
+    editor(BASE + 3000),
+    board(BASE + 4000, { ops: [{ op: "clear" }], page: 1000 }),
+  ]);
+  const buttons = dom.node("replay-timeline").querySelectorAll("[data-moment]");
+  assert.deepEqual(
+    [...buttons].map((button) => button.textContent.replace(/^.*? · /, "")),
+    ["board · page 1", "board · page 2", "editor", "board · page 2"],
+  );
+  // And the board drawn is the one the button names: page 2, its stroke not
+  // cleared by an event this build cannot place.
+  const context = dom.node("replay-board").getContext("2d");
+  context.calls.length = 0;
+  buttons[3].click();
+  assert.deepEqual(
+    context.calls
+      .filter(([name]) => name === "moveTo")
+      .map(([, x, y]) => [x, y]),
+    [[200, 200]],
+  );
+});
+
+// An event naming a page this build cannot hold is ignored, its checkpoint
+// with it (docs/recording-contract.md): the moment names the page on screen,
+// whose board it draws, and no phase.
+test("a checkpoint on a page this build cannot hold is no checkpoint", () => {
+  dom.node("replay-timeline").replaceChildren();
+  render([
+    stage(BASE, 0),
+    board(BASE + 1000, { ops: [stroke([0, 0, 100, 100])], page: 0 }),
+    board(BASE + 2000, { ops: [stroke([200, 200, 300, 200])], page: 1 }),
+    board(BASE + 3000, { ops: [], page: 4, checkpoint: "repeat" }),
+  ]);
+  const buttons = dom.node("replay-timeline").querySelectorAll("[data-moment]");
+  assert.deepEqual(
+    [...buttons].map((button) => button.textContent.replace(/^.*? · /, "")),
+    ["board · page 1", "board · page 2", "board · page 2"],
+  );
+  const context = dom.node("replay-board").getContext("2d");
+  context.calls.length = 0;
+  buttons[2].click();
+  assert.equal(
+    dom.node("replay-moment-label").textContent,
+    "Whiteboard · page 2",
+  );
+  assert.deepEqual(
+    context.calls
+      .filter(([name]) => name === "moveTo")
+      .map(([, x, y]) => [x, y]),
+    [[200, 200]],
+  );
+});
+
+// The interview names the page on every board event, page 0 included, so a
+// recording that never left the first page carries one on each; it reads as
+// the single board it is, as it did before pages.
+test("a whiteboard that never left its first page names no page", () => {
+  dom.node("replay-timeline").replaceChildren();
+  render([
+    stage(BASE, 0),
+    board(BASE + 500, { ops: [] }),
+    board(BASE + 1000, {
+      ops: [{ op: "stroke", color: "#101418", width: 3, points: [0, 0, 9, 9] }],
+      page: 0,
+    }),
+    board(BASE + 2000, { ops: [], page: 0, checkpoint: "algorithm" }),
+  ]);
+  const buttons = dom.node("replay-timeline").querySelectorAll("[data-moment]");
+  assert.deepEqual(
+    [...buttons].map((button) => button.textContent.replace(/^.*? · /, "")),
+    ["board", "board", "Approach checkpoint"],
+  );
+  buttons[1].click();
+  assert.equal(dom.node("replay-moment-label").textContent, "Whiteboard");
+});
+
+// A page this build cannot hold is ignored (docs/recording-contract.md), so a
+// recording whose only other page is one of those still never left its first.
+test("a whiteboard that names only pages it cannot hold names no page", () => {
+  dom.node("replay-timeline").replaceChildren();
+  render([
+    stage(BASE, 0),
+    board(BASE + 1000, { ops: [stroke([0, 0, 100, 100])], page: 0 }),
+    board(BASE + 2000, { ops: [stroke([200, 200, 300, 200])], page: 4 }),
+  ]);
+  const buttons = dom.node("replay-timeline").querySelectorAll("[data-moment]");
+  assert.deepEqual(
+    [...buttons].map((button) => button.textContent.replace(/^.*? · /, "")),
+    ["board", "board"],
+  );
+  buttons[1].click();
+  assert.equal(dom.node("replay-moment-label").textContent, "Whiteboard");
+});
+
+// Only a board event switches the page a replay draws, so a `page` on any
+// other moment, from a later build or a hand-edited file, leaves none named,
+// and a `checkpoint` on one names no phase.
+test("a page named by a moment that is not a board names no page", () => {
+  dom.node("replay-timeline").replaceChildren();
+  const code = editor(BASE + 2000);
+  render([
+    stage(BASE, 0),
+    board(BASE + 1000, { ops: [stroke([0, 0, 100, 100])], page: 0 }),
+    { ...code, payload: { ...code.payload, page: 2, checkpoint: "repeat" } },
+  ]);
+  const buttons = dom.node("replay-timeline").querySelectorAll("[data-moment]");
+  assert.deepEqual(
+    [...buttons].map((button) => button.textContent.replace(/^.*? · /, "")),
+    ["board", "editor"],
+  );
+  buttons[0].click();
+  assert.equal(dom.node("replay-moment-label").textContent, "Example drawing");
 });
 
 test("a coding report keeps the final code beside its example drawing", () => {

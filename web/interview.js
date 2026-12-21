@@ -86,11 +86,12 @@ import {
   BOARD_WIDTH,
   ERASER_WIDTH,
   ERASER_WIDTHS,
+  MAX_PAGES,
   MAX_STROKES,
   MAX_STROKES_MESSAGE,
   PEN_COLORS,
   boardPoint,
-  createBoard,
+  createBoardPages,
   createBoardPainter,
   createPointerGate,
 } from "./whiteboard.js";
@@ -494,6 +495,8 @@ const candidateLedEnabled = params.get("candidateLed") === "1";
 /// either.
 const board = {
   model: null,
+  pages: null,
+  pageIndex: 0,
   pointers: createPointerGate(),
   context: null,
   /// Keeps the finished strokes on a layer of their own, so a pointer move
@@ -543,6 +546,8 @@ const board = {
 };
 /// The frame that will show the limit message after a refused stroke, or 0.
 let boardStatusFrame = 0;
+/// The frame that will show a page refusal said again word for word, or 0.
+let boardPageStatusFrame = 0;
 let behavioralMinutes =
   interviewLoop === "coding_behavioral" ? Math.min(8, durationMin) : 0;
 let codingMinutes = durationMin - behavioralMinutes;
@@ -853,6 +858,9 @@ const nodes = {
   boardPanel,
   boardToolbar: boardPanel.querySelector(".board-toolbar"),
   board: document.querySelector("#board"),
+  boardPageSelect: document.querySelector("#board-page-select"),
+  boardAddPage: document.querySelector("#board-add-page"),
+  boardPageStatus: document.querySelector("#board-page-status"),
   boardPens: document.querySelector("#board-pens"),
   boardEraser: document.querySelector("#board-eraser"),
   boardText: document.querySelector("#board-text"),
@@ -1096,7 +1104,7 @@ async function init() {
             !board.ready ||
             state.phase !== "live" ||
             frameworkRound !== "coding",
-          publish: (blob, strokes) => publishBoard(blob, strokes, ""),
+          publish: (blob, strokes) => publishBoard(blob, { strokes }, ""),
           connected: () => Boolean(state.room && state.connected),
           turnActivity: () => drawingTurn.activity(),
           cancelTurn: () => drawingTurn.reset(),
@@ -4091,7 +4099,7 @@ function receiveControl(bytes, participant, room) {
         nodes.resultsLabel.textContent = "Coding round complete";
         // The round changed, so the checklist and the offer change with it.
         frameworkRound = "behavioral";
-        if (whiteboard) paintBoard();
+        if (whiteboard) paintBoardKeepingControlFocus();
         else exampleBoard?.refresh();
         updateRunAvailability();
         renderFrameworkProgress();
@@ -6712,8 +6720,20 @@ const BOARD_JPEG_QUALITY = 0.72;
 function initWhiteboard() {
   nodes.editorPanel.remove();
   nodes.boardPanel.hidden = false;
-  board.model = createBoard();
+  board.pages = createBoardPages();
+  board.pageIndex = 0;
+  board.model = board.pages.get(board.pageIndex);
   board.context = nodes.board.getContext("2d");
+  nodes.board.setAttribute("aria-label", "Whiteboard page 1");
+  nodes.boardPageSelect.addEventListener("change", () => {
+    selectBoardPage(nodes.boardPageSelect.selectedIndex);
+  });
+  nodes.boardAddPage.addEventListener("click", addBoardPage);
+  // A held Enter clicks again on every repeat, and a page cannot be removed.
+  nodes.boardAddPage.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && event.repeat) event.preventDefault();
+  });
+  paintBoardPageControls();
   for (const { color, name } of PEN_COLORS) {
     const swatch = document.createElement("button");
     swatch.type = "button";
@@ -6788,7 +6808,10 @@ function initWhiteboard() {
     if (
       !(target instanceof HTMLElement) ||
       target.isContentEditable ||
-      target.closest('input, textarea, select, [role="textbox"]') ||
+      target.closest('input, textarea, [role="textbox"]') ||
+      // The page selector is the board's own control, so the board's
+      // shortcuts run from it; a digit is none and reaches its type-ahead.
+      (target.closest("select") && target !== nodes.boardPageSelect) ||
       (target !== nodes.board && !target.closest(".board-toolbar"))
     )
       return;
@@ -6831,6 +6854,121 @@ function initWhiteboard() {
   paintBoard();
 }
 
+/// What the page controls say once every page is in use.
+const BOARD_PAGE_LIMIT = `Maximum of ${MAX_PAGES} pages reached.`;
+
+function paintBoardPageControls(message = "") {
+  cancelAnimationFrame(boardPageStatusFrame);
+  boardPageStatusFrame = 0;
+  if (!board.pages) return;
+  const count = board.pages.count();
+  while (nodes.boardPageSelect.options.length < count) {
+    const index = nodes.boardPageSelect.options.length;
+    const option = document.createElement("option");
+    option.textContent = String(index + 1);
+    nodes.boardPageSelect.append(option);
+  }
+  nodes.boardPageSelect.selectedIndex = board.pageIndex;
+  // The text draft stays out, so a click still gets the refusal message.
+  const blocked = boardPageEditBusy();
+  nodes.boardPageSelect.disabled = blocked;
+  nodes.boardAddPage.disabled = blocked || count >= MAX_PAGES;
+  // The status floats over the canvas, so the limit lasts only on the disabled
+  // Add page, whose pages cannot be removed; the status says it as the last
+  // page is added, and the next stroke clears it, as it does "Page 2 added.".
+  if (count >= MAX_PAGES) nodes.boardAddPage.title = BOARD_PAGE_LIMIT;
+  if (nodes.boardPageStatus.textContent !== message)
+    nodes.boardPageStatus.textContent = message;
+}
+
+/// Whether the board is locked or mid-gesture, which disables the page
+/// controls; `boardPageNavigationBlocked` adds the text draft.
+function boardPageEditBusy() {
+  return boardLocked() || board.model.isDrawing() || board.pointers.held();
+}
+
+function boardPageNavigationBlocked() {
+  return (
+    boardPageEditBusy() || board.textDraft?.busy() || board.textDraft?.active()
+  );
+}
+
+/// Says why a page action was refused. A live region speaks only when its text
+/// changes, so a refusal repeated word for word empties the line and sets it
+/// again a frame later, as the stroke limit does; any repaint before then
+/// cancels it.
+function refuseBoardPage(message) {
+  if (nodes.boardPageStatus.textContent !== message) {
+    paintBoardPageControls(message);
+    return;
+  }
+  cancelAnimationFrame(boardPageStatusFrame);
+  nodes.boardPageStatus.textContent = "";
+  boardPageStatusFrame = requestAnimationFrame(() => {
+    boardPageStatusFrame = 0;
+    paintBoardPageControls(message);
+  });
+}
+
+/// Why a page cannot be changed or added now; `action` names the attempt.
+function boardPageRefusal(action) {
+  return board.textDraft?.active()
+    ? `Confirm or cancel the text label before ${action}.`
+    : `Finish the current action before ${action}.`;
+}
+
+function selectBoardPage(index) {
+  if (!Number.isInteger(index) || !board.pages.get(index)) {
+    refuseBoardPage("That whiteboard page is unavailable.");
+    return false;
+  }
+  if (index === board.pageIndex) {
+    paintBoardPageControls();
+    return true;
+  }
+  if (boardPageNavigationBlocked()) {
+    refuseBoardPage(boardPageRefusal("changing pages"));
+    return false;
+  }
+  board.model.end();
+  flushPendingBoardCheckpoints();
+  // A stroke still settling is uploaded with the page it was drawn on: the
+  // upload below sends only the new page, and `read_board` re-sends the page
+  // on screen, so cancelling the settle would leave it unseen. Read after the
+  // checkpoints, which upload the page themselves.
+  const unsent = board.settle !== null || board.unsentSince !== 0;
+  if (unsent) publishSettledBoard();
+  else recordBoardOps();
+  board.pageIndex = index;
+  board.model = board.pages.get(index);
+  // The switch itself, so a replay shows the page the interviewer was sent.
+  recordReplay("board", { ops: [], page: index });
+  nodes.board.setAttribute("aria-label", `Whiteboard page ${index + 1}`);
+  paintBoardKeepingFocus();
+  queueBoardPublish();
+  return true;
+}
+
+function addBoardPage() {
+  if (boardPageNavigationBlocked()) {
+    refuseBoardPage(boardPageRefusal("adding a page"));
+    return;
+  }
+  const index = board.pages.add();
+  if (index < 0) {
+    paintBoardPageControls(BOARD_PAGE_LIMIT);
+    return;
+  }
+  // Focus stays on Add page and the new page is blank, so say what happened;
+  // the last page says the limit instead.
+  if (selectBoardPage(index))
+    paintBoardPageControls(
+      board.pages.count() < MAX_PAGES
+        ? `Page ${index + 1} added.`
+        : BOARD_PAGE_LIMIT,
+    );
+}
+
 /// Mouse, pen and finger alike; `createPointerGate` decides which pointer
 /// draws and keeps a resting palm off the board while a pen is down. The
 /// canvas sets `touch-action: none`, so a finger draws instead of scrolling.
@@ -6844,6 +6982,14 @@ function bindBoardPointer() {
     pointers: board.pointers,
     active: () => board.tool === "text" && !board.model.isDrawing(),
     locked: boardLocked,
+    // A refusal the draft caused is stale once it closes; at the last page it
+    // gives way to the limit, which is what a page action says there.
+    closed: () =>
+      paintBoardPageControls(
+        nodes.boardPageStatus.textContent && board.pages.count() >= MAX_PAGES
+          ? BOARD_PAGE_LIMIT
+          : "",
+      ),
     commit(label) {
       const changed = applyBoardEdit(board.model.addText(label));
       if (changed) flushPendingBoardCheckpoints();
@@ -6984,13 +7130,29 @@ function editBoard(action) {
 /// them asking about a diagram that is no longer on the board.
 function applyBoardEdit(changed) {
   if (!changed) return false;
-  // A button the repaint disables would drop focus to the page.
-  const owner = document.activeElement;
-  paintBoard();
-  if (owner === document.body || owner?.disabled)
-    nodes.board.focus({ preventScroll: true });
+  paintBoardKeepingFocus();
   scheduleBoardPublish();
   return true;
+}
+
+/// Repaints after the candidate's own edit, and gives the board focus that
+/// had none: the edit came from the board, so that is where focus belongs.
+function paintBoardKeepingFocus() {
+  const unfocused = document.activeElement === document.body;
+  paintBoardKeepingControlFocus();
+  if (unfocused) nodes.board.focus({ preventScroll: true });
+}
+
+/// Repaints, and moves focus to the board when the repaint disabled the
+/// toolbar control that had it: Undo or Clear on an emptied page, Add page at
+/// the last page, a page control when the behavioral round locks the board.
+/// Focus dropped to the page would take the board shortcuts with it; focus
+/// anywhere else stays where it is.
+function paintBoardKeepingControlFocus() {
+  const owner = document.activeElement;
+  const control = nodes.boardToolbar.contains(owner);
+  paintBoard();
+  if (control && owner.disabled) nodes.board.focus({ preventScroll: true });
 }
 
 function paintBoard() {
@@ -7012,6 +7174,7 @@ function paintBoard() {
     boardStatusFrame = 0;
     nodes.boardStatus.textContent = "";
   }
+  paintBoardPageControls();
 }
 
 /// Whether the board takes edits: not until the connect attempt has settled,
@@ -7135,12 +7298,13 @@ function boardDataUrl() {
 /// memory twice.
 function recordBoardOps(checkpoint = "") {
   const batches = boardOpBatches(board.model.takeOps());
+  const page = board.pageIndex;
   if (!batches.length && checkpoint) {
-    recordReplay("board", { ops: [], checkpoint });
+    recordReplay("board", { ops: [], page, checkpoint });
     return;
   }
   for (const [index, ops] of batches.entries()) {
-    const payload = { ops };
+    const payload = { ops, page };
     if (checkpoint && index === batches.length - 1)
       payload.checkpoint = checkpoint;
     recordReplay("board", payload);
@@ -7149,20 +7313,23 @@ function recordBoardOps(checkpoint = "") {
 
 /// Captures the board and appends its upload to the one stream-at-a-time chain.
 function queueBoardPublish(checkpoint = "", taken = 0) {
-  const strokes = board.model.inkCount();
+  const ink = {
+    strokes: board.model.inkCount(),
+    page: board.pageIndex,
+  };
   const image = new Promise((resolve) => {
     nodes.board.toBlob(resolve, "image/jpeg", BOARD_JPEG_QUALITY);
   });
-  chainBoardPublish(image, strokes, checkpoint, taken);
+  chainBoardPublish(image, ink, checkpoint, taken);
 }
 
 /// Appends one captured board to the upload chain, behind any checkpoint
 /// still held.
-function chainBoardPublish(image, strokes, checkpoint, taken) {
+function chainBoardPublish(image, ink, checkpoint, taken) {
   board.publishing = board.publishing
     .then(async () => {
       await retryHeldCheckpoints();
-      await sendBoard(await image, strokes, checkpoint, taken);
+      await sendBoard(await image, ink, checkpoint, taken);
     })
     .catch((error) => {
       console.warn("codetrial board_publish_failed", error);
@@ -7172,14 +7339,14 @@ function chainBoardPublish(image, strokes, checkpoint, taken) {
 /// Sends one captured board, and holds it if it is a checkpoint that did not
 /// make it out; see `board.heldCheckpoints`. A held checkpoint keeps the
 /// number it was taken with, so it takes its place when it does arrive.
-async function sendBoard(blob, strokes, checkpoint, taken) {
+async function sendBoard(blob, ink, checkpoint, taken) {
   try {
-    if (await publishBoard(blob, strokes, checkpoint, taken)) return;
+    if (await publishBoard(blob, ink, checkpoint, taken)) return;
   } catch (error) {
     console.warn("codetrial board_publish_failed", error);
   }
   if (checkpoint && blob)
-    board.heldCheckpoints.set(checkpoint, { blob, strokes, taken });
+    board.heldCheckpoints.set(checkpoint, { blob, ink, taken });
 }
 
 /// Every held checkpoint, each as it was captured, ahead of the board about to
@@ -7194,8 +7361,8 @@ async function retryHeldCheckpoints() {
   if (!state.connected) return;
   const held = [...board.heldCheckpoints];
   board.heldCheckpoints.clear();
-  for (const [checkpoint, { blob, strokes, taken }] of held)
-    await sendBoard(blob, strokes, checkpoint, taken);
+  for (const [checkpoint, { blob, ink, taken }] of held)
+    await sendBoard(blob, ink, checkpoint, taken);
 }
 
 /// After a reconnect: the board as it is now, behind whatever checkpoints the
@@ -7239,14 +7406,16 @@ async function boardUploadsSettled() {
 /// An ordinary board is dropped rather than queued while the room is down: it
 /// is the whole state of the drawing, so the one `republishBoard` sends after
 /// the reconnect carries everything this one would have.
-async function publishBoard(blob, strokes, checkpoint, taken = 0) {
+/// `ink` is the stroke count of the page sent and that page, as
+/// `boardStreamOptions` takes them.
+async function publishBoard(blob, ink, checkpoint, taken = 0) {
   if (!state.room || !state.connected || !blob) return false;
   const bytes = new Uint8Array(await blob.arrayBuffer());
   board.sequence += 1;
   const writer = await state.room.localParticipant.streamBytes(
     boardStreamOptions(
       board.sequence,
-      strokes,
+      ink,
       bytes.byteLength,
       checkpoint,
       taken,

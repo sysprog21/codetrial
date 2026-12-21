@@ -27,7 +27,7 @@ import {
   unclearLinesOf,
   whiteboardPhaseLabel,
 } from "/lib.js";
-import { applyOp, createBoard, drawBoard } from "/whiteboard.js";
+import { createReplayPages, drawBoard, replayPage } from "/whiteboard.js";
 import { LOBBY_PATH, storeReportPracticeFocus } from "/problem-picker.js";
 import { storageArea } from "/audio-output.js";
 import { reportsDeadline, requestDeadline } from "/request.js";
@@ -83,6 +83,11 @@ let latest = { language: "" };
 /// the report is fetched and may be shown without one at all, and an interview
 /// that drew nothing still starts with an empty board event in whiteboard mode.
 let drawn = false;
+
+/// The page each moment shows, by index into the moments, in a recording whose
+/// boards name one: two blank pages draw the same canvas. Empty for one made
+/// before pages, which keeps the labels it always had.
+let momentPages = [];
 
 /// A recording whose media is gone, in the words the server used.
 ///
@@ -372,6 +377,7 @@ export function render(events) {
 
   // Coding interviews can carry both editor snapshots and example drawings.
   drawn = moments.some((moment) => moment.kind === "board");
+  momentPages = pagesOf(moments);
   nodes.board.hidden = !drawn;
   nodes.code.hidden =
     drawn && !moments.some((moment) => moment.kind === "editor");
@@ -395,18 +401,46 @@ export function render(events) {
   if (moments.length) showMoment(moments, moments.length - 1);
 }
 
+/// The page on screen after each moment, replayed by the same
+/// `createReplayPages` that `showMoment` draws with, so a button and the label
+/// it opens name the same page. None for a whiteboard that never left its
+/// first page: the interview names page 0 on every board event, and a single
+/// board needs no page named. Only a board event is applied, so only a board
+/// event's page counts, and not one `replayPage` refuses, since
+/// `createReplayPages` ignores the event that names it.
+function pagesOf(moments) {
+  const leaves = ({ kind, payload }) =>
+    kind === "board" && replayPage(payload) > 0;
+  if (!moments.some(leaves)) return [];
+  const pages = createReplayPages();
+  return moments.map(({ kind, payload }) => {
+    if (kind === "board") pages.apply(payload);
+    return pages.page();
+  });
+}
+
+/// The phase a moment's board was taken at, or "" for a moment that is no
+/// checkpoint: any moment but a board, and a board event naming a page
+/// `replayPage` refuses, which `createReplayPages` ignores.
+function boardCheckpoint(moment) {
+  return moment?.kind === "board" && replayPage(moment.payload) !== undefined
+    ? whiteboardPhaseLabel(moment.payload?.checkpoint)
+    : "";
+}
+
 function momentButton(moments, index) {
   const moment = moments[index];
-  const checkpoint =
-    moment.kind === "board"
-      ? whiteboardPhaseLabel(moment.payload?.checkpoint)
-      : "";
+  const checkpoint = boardCheckpoint(moment);
   const button = document.createElement("button");
   button.type = "button";
   button.className = "replay-moment";
   button.dataset.moment = String(index);
   const label = checkpoint ? `${checkpoint} checkpoint` : moment.kind;
-  button.textContent = `${momentTime(moment.at)} · ${label}`;
+  const page =
+    moment.kind === "board" && momentPages.length
+      ? ` · page ${momentPages[index] + 1}`
+      : "";
+  button.textContent = `${momentTime(moment.at)} · ${label}${page}`;
   button.addEventListener("click", () => showMoment(moments, index));
   return button;
 }
@@ -456,33 +490,26 @@ function showMoment(moments, index) {
   // the operations include undo, redo and clear, so the board at a moment is
   // the whole journal up to it replayed, and nothing shorter answers what was
   // on the board when the interviewer asked their question.
-  const board = createBoard();
+  const board = createReplayPages();
   for (const moment of moments.slice(0, index + 1)) {
     if (moment.kind === "editor") {
       code = moment.payload?.code || "";
       language = moment.payload?.language || "";
     }
     if (moment.kind === "tests") tests = moment.payload;
-    if (moment.kind === "board") {
-      for (const op of Array.isArray(moment.payload?.ops)
-        ? moment.payload.ops
-        : []) {
-        applyOp(board, op);
-      }
-    }
+    if (moment.kind === "board") board.apply(moment.payload);
   }
   latest = { code, language };
   nodes.codeLabel.textContent = language ? `Code · ${language}` : "Code";
   if (drawn) {
-    const checkpoint = whiteboardPhaseLabel(
-      moments[index]?.payload?.checkpoint,
-    );
+    const checkpoint = boardCheckpoint(moments[index]);
+    const label = checkpoint ? `${checkpoint} board checkpoint` : "Whiteboard";
     nodes.momentLabel.textContent = !nodes.code.hidden
       ? "Example drawing"
-      : checkpoint
-        ? `${checkpoint} board checkpoint`
-        : "Whiteboard";
-    drawBoard(nodes.board.getContext("2d"), board.strokes());
+      : momentPages.length
+        ? `${label} · page ${momentPages[index] + 1}`
+        : label;
+    drawBoard(nodes.board.getContext("2d"), board.shown().strokes());
   } else {
     nodes.momentLabel.textContent = language ? `Code · ${language}` : "Code";
   }
