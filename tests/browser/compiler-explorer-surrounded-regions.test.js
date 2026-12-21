@@ -350,7 +350,18 @@ test("surrounded-regions cases reject each wrong search by name", () => {
 
 // The solver of the `wrong` row with this name, so a test of what a row does
 // reads the row itself.
-const solverNamed = (name) => wrong.find(([row]) => row === name)[1];
+const solverNamed = (name) => {
+  const row = wrong.find(([rowName]) => rowName === name);
+  assert.ok(row, `no wrong row named ${name}`);
+  return row[1];
+};
+
+// A rows x cols rock board with air on the cells given.
+const withAir = (rows, cols, cells) => {
+  const board = Array.from({ length: rows }, () => Array(cols).fill("X"));
+  for (const [r, c] of cells) board[r][c] = "O";
+  return board;
+};
 
 test("each added case is the only one rejecting the solutions it covers", () => {
   assert.equal(
@@ -377,8 +388,8 @@ test("each added case is the only one rejecting the solutions it covers", () => 
 });
 
 test("both thin boards reject filling every board one cell thick", () => {
-  const [, solve] = wrong.find(([name]) =>
-    name.startsWith("filling all air on a board one row high or"),
+  const solve = solverNamed(
+    "filling all air on a board one row high or one column wide",
   );
   assert.deepEqual(rejectingLabels(problem, solve), [oneRow, oneColumn]);
 });
@@ -389,28 +400,109 @@ test("the row-count key keeps interior air it aliases to an edge cell", () => {
   const solve = solverNamed(
     "a visited key of the row times the row count plus the column",
   );
-  const board = () => [
-    ["X", "X", "X", "X", "O"],
-    ["X", "O", "X", "X", "X"],
-    ["X", "X", "X", "X", "X"],
-  ];
+  const board = () =>
+    withAir(3, 5, [
+      [0, 4],
+      [1, 1],
+    ]);
   assert.deepEqual(solve(board()), board());
+  const filled = withAir(3, 5, [[0, 4]]);
+  assert.deepEqual(
+    solverNamed(
+      "a pocket check that stops at the first way out, trying down first",
+    )(board()),
+    filled,
+  );
 });
 
-test("the keep-first rows keep only the first air cell", () => {
-  const row = solverNamed(
-    "keeping only the first air cell on a board one row high",
+test("each pocket row takes its first step from its name", () => {
+  // The scan meets the edge air at (1, 0) first. A check that steps down or
+  // right first walks into the inner air before stepping off the board, so
+  // both cells stay; one that steps left first leaves the board at once, and
+  // the inner air, asked later, finds its way out visited and is filled.
+  const board = () =>
+    withAir(3, 3, [
+      [1, 0],
+      [1, 1],
+    ]);
+  for (const first of ["down", "right"]) {
+    const name = `a pocket check that stops at the first way out, trying ${first} first`;
+    assert.deepEqual(solverNamed(name)(board()), board(), name);
+  }
+});
+
+test("the thin-board rows do what their names say", () => {
+  const row = [["X", "O", "O", "X"]];
+  const column = [["X"], ["O"], ["O"], ["X"]];
+  for (const [name, board, expected] of [
+    [
+      "keeping only the first air cell on a board one row high",
+      row,
+      [["X", "O", "X", "X"]],
+    ],
+    [
+      "keeping only the first air cell on a board one column wide",
+      column,
+      [["X"], ["O"], ["X"], ["X"]],
+    ],
+    ["filling all air on a board one row high", row, [["X", "X", "X", "X"]]],
+    [
+      "filling all air on a board one column wide",
+      column,
+      [["X"], ["X"], ["X"], ["X"]],
+    ],
+  ])
+    assert.deepEqual(solverNamed(name)(structuredClone(board)), expected, name);
+});
+
+test("the two-step row keeps air only two steps from the edge", () => {
+  // A straight corridor whose far end is three steps in: the two-step search
+  // keeps the first three cells and must fill only the far one.
+  const path = [
+    [1, 0],
+    [1, 1],
+    [1, 2],
+    [1, 3],
+  ];
+  const solve = solverNamed("keeping air two steps from the edge");
+  assert.deepEqual(solve(withAir(3, 5, path)), withAir(3, 5, path.slice(0, 3)));
+});
+
+test("the generated rows each miss the edge or corner their name gives", () => {
+  // On a 3 x 3 rock board, each generated row must fill only the air cell its
+  // name says it misses, and the row that skips every corner must fill all four.
+  const midpoints = [
+    ["top row", [0, 1]],
+    ["bottom row", [2, 1]],
+    ["left column", [1, 0]],
+    ["right column", [1, 2]],
+  ];
+  const cornerCells = [
+    ["top left", [0, 0]],
+    ["top right", [0, 2]],
+    ["bottom left", [2, 0]],
+    ["bottom right", [2, 2]],
+  ];
+  for (const [cells, name] of [
+    [midpoints, (side) => `starting from every edge but the ${side}`],
+    [cornerCells, (at) => `an edge walk that misses the ${at} corner`],
+  ])
+    for (const [where, cell] of cells) {
+      const air = cells.map(([, at]) => at);
+      const kept = air.filter((at) => at !== cell);
+      assert.deepEqual(
+        solverNamed(name(where))(withAir(3, 3, air)),
+        withAir(3, 3, kept),
+        name(where),
+      );
+    }
+  const allCorners = cornerCells.map(([, at]) => at);
+  assert.deepEqual(
+    solverNamed("starting from every edge cell but the corners")(
+      withAir(3, 3, allCorners),
+    ),
+    withAir(3, 3, []),
   );
-  const column = solverNamed(
-    "keeping only the first air cell on a board one column wide",
-  );
-  assert.deepEqual(row([["X", "O", "O", "X"]]), [["X", "O", "X", "X"]]);
-  assert.deepEqual(column([["X"], ["O"], ["O"], ["X"]]), [
-    ["X"],
-    ["O"],
-    ["X"],
-    ["X"],
-  ]);
 });
 
 test("the wide and tall boards reject the early pocket check in every order", () => {
