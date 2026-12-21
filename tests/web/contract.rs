@@ -1037,6 +1037,14 @@ fn static_problem_bank_and_judges_cover_each_problem() {
             "best-time-to-buy-and-sell-stock-iv",
             "three rises with three trades",
         ),
+        (
+            "find-minimum-in-rotated-sorted-array",
+            "minimum at second and last index",
+        ),
+        (
+            "find-minimum-in-rotated-sorted-array",
+            "minimum in left half",
+        ),
         ("maximal-square", "blocked diagonal corner"),
         ("maximal-square", "blocked left neighbour"),
         ("unique-paths-ii", "single row blocked path"),
