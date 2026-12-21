@@ -660,6 +660,71 @@ test("a two-line entry header is one entry with its organization", () => {
   }
 });
 
+function educationEntries(...lines) {
+  const school = "Example University 2025 - Present";
+  const text = ["Education", school, ...lines].join("\n");
+  return decomposeResume(text).sections[0].entries;
+}
+
+test("a date below a wrapped contact does not start a school", () => {
+  for (const lines of [
+    ["Address: 10 Example Street", "Unit 4B"],
+    ["Address: 10 Example Street", "Apt: 4B"],
+    ["Phone: (02) 2345", "6789"],
+    ["Phone: +44", "20.7946.0958"],
+    ["Phone: 212 555", "12\u200b34"],
+    ["Phone: 21\u20602 555", "1234"],
+    ["Phone: 06 12 34 56", "78"],
+    ["Mobile Number: 2345", "6789"],
+    ["Phone: 2345", "6789"],
+    ["Alex Example | 2345", "6789"],
+    ["Phone: (415)", "555/0123"],
+    ["Phone: (415)", "555\u22120123"],
+    ["Alex Example | (02) 2345", "6789"],
+  ]) {
+    const date = lines[0].includes("|") ? "Sep 2010 - Jun 2020" : "2010 - 2020";
+    const entries = educationEntries(lines.join("\n  "), date);
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0].items[0].text, lines.join(" ") + " " + date);
+    assert.ok(entries[0].items[0].contact);
+  }
+});
+
+test("a complete local phone leaves a numeric school separate", () => {
+  for (const phone of [
+    "Phone: 2345 6789",
+    "Phone: 2345-6789",
+    "Mobile Number: 2345-6789",
+  ]) {
+    const [first, next] = educationEntries("- " + phone, "  42", "2020 - 2024");
+    assert.equal(first.items[0].text, phone);
+    assert.equal(next.title, "42");
+    assert.equal(next.date, "2020 - 2024");
+  }
+});
+
+test("indented contact lines stay together before a dated school", () => {
+  const address = "Address: 10 Example Street";
+  for (const lines of [
+    [address, "Unit 4B"],
+    [address, "#4B"],
+    [address, "Apt: 4B"],
+    [address, "Home Address: Unit 4B"],
+    ["MSc", "Home Address: 10 Example Street", "Unit 4B"],
+    ["Alex Example | (02) 2345", "6789"],
+  ]) {
+    const [school, next] = educationEntries(
+      lines.join("\n  "),
+      "Example College",
+      "2020 - 2024",
+    );
+    assert.equal(school.items.length, 1);
+    assert.equal(school.items[0].text, lines.join(" "));
+    assert.ok(school.items[0].contact);
+    assert.equal(next.title, "Example College");
+  }
+});
+
 test("a PDF column keeps its lines across gaps, unknown headings and dates", () => {
   const name = at("Alex Example", 42, 760, 20);
   const cases = [

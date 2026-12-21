@@ -1,4 +1,5 @@
 import {
+  contactTail,
   contactText,
   normalizeSnippet,
   stripListMarker,
@@ -463,6 +464,10 @@ export function projectHeader(
   };
 }
 
+// Neither half of a split phone number has to match on its own.
+const continuesContact = ({ contact, text }, suffix) =>
+  contact || contactText(text) || contactText(text + " " + suffix);
+
 export function decomposeResume(source) {
   const lines =
     typeof source === "string" ? textLines(source) : positionedLines(source);
@@ -503,6 +508,7 @@ export function decomposeResume(source) {
       entry = undefined;
       previous = undefined;
     }
+    const inEducationEntry = section?.kind === "education" && entry;
     const heading = matchedHeading(line, section, index === 0);
     if (heading) {
       newSection(heading);
@@ -515,8 +521,11 @@ export function decomposeResume(source) {
       if (!bullet) continue;
       newSection({ kind: "unknown", heading: "" });
     }
-    const range = bullet ? "" : resumeDate(text);
+    const labeledDetail = inEducationEntry && contactText(text);
+    const range = bullet || labeledDetail ? "" : resumeDate(text);
     const item = entry?.items.at(-1);
+    const hasLabeledDetail = () =>
+      inEducationEntry && item && (item.contact || contactText(item.text));
     // An indented line, or a flush one going on in lower case from an
     // unfinished bullet, continues the last item.
     const continues =
@@ -532,6 +541,7 @@ export function decomposeResume(source) {
     if (
       !bullet &&
       !range &&
+      !labeledDetail &&
       ["work", "projects", "education"].includes(section.kind)
     ) {
       const [next, following] = lines.slice(index + 1, index + 3);
@@ -606,7 +616,16 @@ export function decomposeResume(source) {
         previous = next;
         continue;
       }
-      if (nextRange && nextText === nextRange) {
+      const isContactContinuation = (first, firstLine, secondLine) =>
+        inEducationEntry &&
+        secondLine.x > firstLine.x &&
+        contactTail(first.text, secondLine.text) &&
+        continuesContact(first, secondLine.text);
+      const wrappedContact =
+        continues && isContactContinuation(item, previous, line);
+      // A date appended later can obscure a complete phone field.
+      if (wrappedContact) item.contact = true;
+      if (nextRange && nextText === nextRange && !wrappedContact) {
         newEntry(entryFields(text, ""), line);
         entry.date = nextRange;
         headerThrough = index + 1;
@@ -618,7 +637,9 @@ export function decomposeResume(source) {
         later === resumeDate(later) &&
         nextText &&
         !isBulletLine(next) &&
-        !headingKind(nextText)
+        !headingKind(nextText) &&
+        !wrappedContact &&
+        !isContactContinuation(line, line, next)
       ) {
         newEntry(
           { title: text, organization: nextText, date: later },
@@ -630,11 +651,15 @@ export function decomposeResume(source) {
       }
     }
     if (!["skills", "summary"].includes(section.kind) && range) {
-      if (text === range && entry && !entry.date && !item) entry.date = range;
+      if (text === range && hasLabeledDetail()) item.text += " " + range;
+      else if (text === range && entry && !entry.date && !item)
+        entry.date = range;
       else newEntry(entryFields(text, range), line);
     } else if (bullet) {
       if (text) addItem(text, line);
     } else if (continues) {
+      // Joining a wrap can hide its leading label from a later date check.
+      item.contact ||= contactText(text, inEducationEntry ? "" : item.text);
       item.text += ` ${text}`;
       continue;
     } else if (
@@ -653,7 +678,7 @@ export function decomposeResume(source) {
   // and wording rule reads one.
   for (const { entries } of sections) {
     for (const { items } of entries) {
-      for (const item of items) item.contact = contactText(item.text);
+      for (const item of items) item.contact ||= contactText(item.text);
     }
   }
   // An unrecognized section is part of the page header, kept from the model
