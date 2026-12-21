@@ -21,10 +21,29 @@ SPEC.loader.exec_module(support)
 
 ROOT = support.ROOT
 SCRIPT = ROOT / "scripts/test.sh"
+BOOTSTRAP_PYTHON = 'python3() { [ "${2:-}" != "import cryptography" ]; }\n'
+TRACE_SELECTED_PYTHON = (
+    "PYTHON=${PYTHON:-}\n",
+    'PYTHON=${PYTHON:-}\necho "selected:$PYTHON"\n',
+)
 # The events that start only the avatar job.
 NOT_AVATAR = (
     "github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'"
 )
+
+
+def write_probe_python(path, version, crypto):
+    support.write_executable(
+        path,
+        f"""#!/bin/sh
+echo "$@" >> "$0.log"
+case "$2" in
+    *sys.version_info*) exit {version} ;;
+    "import cryptography") exit {crypto} ;;
+    *) exit 1 ;;
+esac
+""",
+    )
 
 
 def gates_job():
@@ -1358,6 +1377,155 @@ printf 'python:%s\\n' "$*" >> "$CALLS"
                 env = {"CODETRIAL_TASK_TOOLS": named}
                 result, _ = self.run_lane("portable", replace=[ready, setup], env=env)
                 self.assertEqual("setup:task-tools" in result.stderr, expected)
+
+    def test_portable_windows_python_after_setup(self):
+        # None means setup succeeded without creating an interpreter.
+        for crypto in (None, 0, 1):
+            with (
+                self.subTest(crypto=crypto),
+                tempfile.TemporaryDirectory() as directory,
+            ):
+                tools = Path(directory) / "task tools"
+                setup = "true"
+                if crypto is not None:
+                    stub = Path(directory) / "python.exe"
+                    write_probe_python(stub, version=0, crypto=crypto)
+                    setup = (
+                        '{ mkdir -p "$CODETRIAL_TASK_TOOLS/Scripts" && '
+                        f"cp {shlex.quote(stub.as_posix())} "
+                        '"$CODETRIAL_TASK_TOOLS/Scripts/"; }'
+                    )
+                result, gates = self.run_lane(
+                    "portable",
+                    env={"PYTHON": "", "CODETRIAL_TASK_TOOLS": tools.as_posix()},
+                    replace=[
+                        (
+                            "set -u\n",
+                            "set -u\nuname() { echo MINGW64_NT; }\n" + BOOTSTRAP_PYTHON,
+                        ),
+                        ('"$PYTHON" "$ROOT/scripts/problem_bank/runtime.py"', setup),
+                        TRACE_SELECTED_PYTHON,
+                    ],
+                )
+                windows = tools / "Scripts/python.exe"
+                if crypto is not None:
+                    log_path = tools / "Scripts/python.exe.log"
+                    self.assertTrue(log_path.is_file())
+                    log = log_path.read_text().splitlines()
+                    self.assertTrue(
+                        any("sys.version_info" in line for line in log), log
+                    )
+                    self.assertIn("-c import cryptography", log)
+                if crypto != 0:
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn("failed gates: task-tools", result.stderr)
+                    self.assertIn("selected:python3", result.stdout.splitlines())
+                    self.assertIn(
+                        "skipping instructor packaging tests: python3 has no `cryptography`",
+                        result.stderr,
+                    )
+                    self.assertNotIn("task-package-tests", gates)
+                    self.assertNotIn("task-authoring-tests", gates)
+                    self.assertIn("task-mode-tests", gates)
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("task-package-tests", gates)
+                    self.assertIn("task-authoring-tests", gates)
+                    self.assertIn(
+                        f"selected:{windows.as_posix()}", result.stdout.splitlines()
+                    )
+
+    def test_rust_explicit_python_takes_precedence_over_windows_task_tools(self):
+        for version, status in ((0, 0), (1, 2)):
+            with (
+                self.subTest(version=version),
+                tempfile.TemporaryDirectory() as directory,
+            ):
+                tools = Path(directory) / "task tools"
+                (tools / "Scripts").mkdir(parents=True)
+                write_probe_python(tools / "Scripts/python.exe", version=0, crypto=0)
+                explicit = Path(directory) / "explicit python"
+                write_probe_python(explicit, version=version, crypto=0)
+                result, gates = self.run_lane(
+                    "rust",
+                    env={
+                        "PYTHON": explicit.as_posix(),
+                        "CODETRIAL_TASK_TOOLS": tools.as_posix(),
+                    },
+                    replace=[
+                        ("set -u\n", "set -u\nuname() { echo Windows_NT; }\n"),
+                        TRACE_SELECTED_PYTHON,
+                    ],
+                )
+                self.assertEqual(result.returncode, status, result.stderr)
+                self.assertIn(
+                    f"selected:{explicit.as_posix()}", result.stdout.splitlines()
+                )
+                self.assertFalse((tools / "Scripts/python.exe.log").exists())
+                self.assertIn(
+                    "sys.version_info", explicit.with_suffix(".log").read_text()
+                )
+                if status:
+                    self.assertEqual(gates, [])
+                    self.assertIn("Python 3.11+", result.stderr)
+                else:
+                    self.assertIn("workspace-lints", gates)
+
+    def test_rust_task_tools_layout_selection(self):
+        usable = (0, 0)
+        bad_version = (1, 0)
+        bad_import = (0, 1)
+        for platform, posix, windows, system_status, expected in (
+            ("Linux", usable, usable, 0, "bin/python"),
+            ("Linux", None, usable, 0, "python3"),
+            ("Linux", bad_import, usable, 0, "python3"),
+            ("Linux", bad_version, usable, 0, "python3"),
+            ("Windows_NT", None, usable, 0, "Scripts/python.exe"),
+            ("Windows_NT", None, usable, 1, "Scripts/python.exe"),
+            ("Windows_NT", usable, None, 0, "bin/python"),
+            ("Windows_NT", usable, usable, 0, "Scripts/python.exe"),
+            ("MSYS_NT-10.0", usable, usable, 0, "Scripts/python.exe"),
+            ("CYGWIN_NT-10.0", usable, usable, 0, "Scripts/python.exe"),
+            ("Windows_NT", usable, bad_version, 0, "bin/python"),
+            ("Windows_NT", usable, bad_import, 0, "bin/python"),
+            ("Windows_NT", bad_import, bad_version, 0, "python3"),
+            ("Windows_NT", bad_version, bad_import, 0, "python3"),
+        ):
+            with (
+                self.subTest(
+                    platform=platform,
+                    posix=posix,
+                    windows=windows,
+                    system_status=system_status,
+                ),
+                tempfile.TemporaryDirectory() as directory,
+            ):
+                tools = Path(directory) / "task tools"
+                if posix is not None:
+                    (tools / "bin").mkdir(parents=True)
+                    write_probe_python(tools / "bin/python", *posix)
+                if windows is not None:
+                    (tools / "Scripts").mkdir(parents=True)
+                    write_probe_python(tools / "Scripts/python.exe", *windows)
+                result, gates = self.run_lane(
+                    "rust",
+                    env={"PYTHON": "", "CODETRIAL_TASK_TOOLS": tools.as_posix()},
+                    replace=[
+                        (
+                            "set -u\n",
+                            f"set -u\nuname() {{ echo {platform}; }}\npython3() {{ return {system_status}; }}\n",
+                        ),
+                        TRACE_SELECTED_PYTHON,
+                    ],
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("workspace-lints", gates)
+                if platform == "Linux":
+                    self.assertFalse((tools / "Scripts/python.exe.log").exists())
+                selected = (
+                    (tools / expected).as_posix() if "/" in expected else expected
+                )
+                self.assertIn(f"selected:{selected}", result.stdout.splitlines())
 
     def test_each_lane_installs_what_its_gates_need(self):
         gates, matrix = gates_job(), lanes()
