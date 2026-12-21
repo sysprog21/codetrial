@@ -869,14 +869,20 @@ export function boardOpBatches(ops, budget = 24 * 1024) {
 /// A checkpoint also carries `taken`, the order the page took it in, which
 /// the agent sorts checkpoints by: a checkpoint held after a failed upload
 /// arrives after one taken later, and `sequence` counts uploads.
+/// `page` is the zero-based whiteboard page the image shows, sent only past
+/// the first, so the agent can tell a switch from a change to the page it
+/// holds. `ink` carries the two as `{ strokes, page }`; a board with a single
+/// page has only `strokes`.
 export function boardStreamOptions(
   sequence,
-  strokes,
+  ink,
   size,
   checkpoint = "",
   taken = 0,
 ) {
+  const { strokes, page = 0 } = ink;
   const attributes = { strokes: String(strokes) };
+  if (Number.isSafeInteger(page) && page > 0) attributes.page = String(page);
   if (whiteboardPhaseLabel(checkpoint)) {
     attributes.checkpoint = checkpoint;
     if (Number.isSafeInteger(taken) && taken > 0)

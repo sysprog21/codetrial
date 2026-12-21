@@ -2482,6 +2482,34 @@ table.phase-scores {
   margin-left: auto;
 }
 
+.board-page-controls,
+.board-page-label {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.board-page-label {
+  color: var(--sub);
+  font-size: var(--text-sm);
+}
+
+.board-page-select {
+  min-height: 2rem;
+  padding: 0.25rem 0.5rem;
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: inherit;
+  font: inherit;
+  font-size: var(--text-sm);
+}
+
+.board-page-status {
+  max-width: 9rem;
+  margin: 0;
+}
+
 .board-shortcut-key {
   display: inline-grid;
   place-items: center;
@@ -2571,7 +2599,8 @@ table.phase-scores {
   color: var(--accent);
 }
 
-.board-tool:disabled {
+.board-tool:disabled,
+.board-page-select:disabled {
   cursor: default;
   opacity: 0.45;
 }

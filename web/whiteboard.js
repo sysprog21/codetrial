@@ -398,10 +398,10 @@ export function createBoard() {
 ///
 /// Page selection belongs to the interview UI. This model only owns the
 /// collection so navigation can switch between complete `createBoard`
-/// instances without sharing Undo, Redo or Clear state.
-/// Each page journal currently has no page identity; the follow-up navigation
-/// and recording step must drain every page and tag each operation before
-/// replay, rather than draining only the visible page.
+/// instances without sharing Undo, Redo or Clear state. A journal carries no
+/// page of its own: the interview drains the page on screen before it leaves
+/// it, and names that page on the replay event, which `createReplayPages`
+/// reads back.
 export function createBoardPages() {
   const pages = [createBoard()];
 
@@ -416,6 +416,38 @@ export function createBoardPages() {
       pages.push(createBoard());
       return pages.length - 1;
     },
+  };
+}
+
+/// The page a replay `board` event was drawn on, which is the one on screen
+/// after it, so a switch is an event with no operations; `undefined` for a
+/// page this build cannot hold. An event with no page is page 0, which is
+/// every recording made before pages, so those replay as they always did.
+export function replayPage(payload) {
+  const page = payload?.page === undefined ? 0 : payload.page;
+  return Number.isInteger(page) && page >= 0 && page < MAX_PAGES
+    ? page
+    : undefined;
+}
+
+/// A whiteboard rebuilt from replay events, one board per page, each event
+/// applied to the page `replayPage` names. An event naming a page this build
+/// cannot hold is ignored, as an unknown operation is.
+export function createReplayPages() {
+  const pages = createBoardPages();
+  let shown = 0;
+  return {
+    apply(payload) {
+      const page = replayPage(payload);
+      if (page === undefined) return;
+      while (pages.count() <= page) pages.add();
+      const board = pages.get(page);
+      for (const op of Array.isArray(payload?.ops) ? payload.ops : [])
+        applyOp(board, op);
+      shown = page;
+    },
+    page: () => shown,
+    shown: () => pages.get(shown),
   };
 }
 

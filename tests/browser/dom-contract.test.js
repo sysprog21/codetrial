@@ -891,10 +891,11 @@ test("the board takes no edits once the behavioral round retires it", () => {
       `${button} stays usable on a locked board`,
     );
   }
-  // The round moving repaints the toolbar, after the state moved.
+  // The round moving repaints the toolbar, after the state moved, and hands
+  // the focus of a page control it disables to the board.
   assert.match(
     script,
-    /frameworkRound = "behavioral";\s*if \(whiteboard\) paintBoard\(\);/,
+    /frameworkRound = "behavioral";\s*if \(whiteboard\) paintBoardKeepingControlFocus\(\);/,
   );
 });
 

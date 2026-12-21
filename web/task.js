@@ -1389,7 +1389,7 @@ async function publishBoard(blob, strokes) {
   const bytes = new Uint8Array(await blob.arrayBuffer());
   st.boardSequence += 1;
   const writer = await st.room.localParticipant.streamBytes(
-    boardStreamOptions(st.boardSequence, strokes, bytes.byteLength),
+    boardStreamOptions(st.boardSequence, { strokes }, bytes.byteLength),
   );
   try {
     await writer.write(bytes);

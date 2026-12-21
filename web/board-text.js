@@ -15,7 +15,7 @@ import {
 // their existing recording and publishing paths only when Confirm succeeds.
 export function mountBoardText(
   canvas,
-  { active, locked, commit, activity, pointers },
+  { active, locked, commit, activity, closed, pointers },
 ) {
   const document = canvas.ownerDocument;
   const host = canvas.parentElement;
@@ -141,6 +141,7 @@ export function mountBoardText(
     if (previous?.target.hasPointerCapture(previous.id))
       previous.target.releasePointerCapture(previous.id);
     if (focus) canvas.focus({ preventScroll: true });
+    closed?.();
   }
   function refresh() {
     if (!draft) return;
@@ -455,5 +456,10 @@ export function mountBoardText(
   canvas.addEventListener("keydown", onDraftKeydown);
   const observer = new ResizeObserver(refresh);
   observer.observe(canvas);
-  return { refresh, cancel: close, busy: () => gesture !== null };
+  return {
+    refresh,
+    cancel: close,
+    busy: () => gesture !== null,
+    active: () => draft !== null,
+  };
 }

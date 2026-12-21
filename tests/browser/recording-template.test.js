@@ -405,8 +405,9 @@ test("recording-bootstrap ordering", () => {
     "only the standalone whiteboard replaces the code panel",
   );
   assert.ok(
-    apply.includes("applyOp(board, op)") && apply.includes("drawBoard("),
-    "the drawing is rebuilt from the operations with the module the candidate drew on",
+    apply.includes("board.apply(payload)") &&
+      apply.includes("board.shown().strokes()"),
+    "the drawing is rebuilt page by page from the operations with the module the candidate drew on, and the page on screen is drawn",
   );
 });
 
@@ -588,8 +589,8 @@ test("replay-producer board", () => {
   );
   assert.ok(
     body.includes('recordReplay("board", payload);') &&
-      body.includes("const payload = { ops };"),
-    "each batch is one board event carrying its operations as `ops`",
+      body.includes("const payload = { ops, page };"),
+    "each batch is one board event carrying its operations as `ops` and the page they were drawn on",
   );
   assert.ok(
     body.includes("if (checkpoint && index === batches.length - 1)") &&
@@ -597,7 +598,7 @@ test("replay-producer board", () => {
     "the checkpoint rides the last batch, after every operation it names",
   );
   assert.ok(
-    body.includes('recordReplay("board", { ops: [], checkpoint });'),
+    body.includes('recordReplay("board", { ops: [], page, checkpoint });'),
     "and a phase completed with nothing new drawn is still marked",
   );
 });

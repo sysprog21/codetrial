@@ -3274,39 +3274,60 @@ test("a board stream is announced on its own topic with its stroke count", () =>
   // The agent reads `strokes` off these attributes and routes on the topic,
   // and both are strings on the wire; tests/fixtures/board-stream.json feeds
   // this same output to the Rust side.
-  assert.deepEqual(boardStreamOptions(4, 31, 40_960), {
+  assert.deepEqual(boardStreamOptions(4, { strokes: 31 }, 40_960), {
     topic: "board_image",
     name: "board-4.jpg",
     mimeType: "image/jpeg",
     totalSize: 40_960,
     attributes: { strokes: "31" },
   });
-  assert.equal(boardStreamOptions(1, 0, 10).attributes.strokes, "0");
-  assert.deepEqual(boardStreamOptions(5, 9, 2048, "algorithm").attributes, {
-    strokes: "9",
-    checkpoint: "algorithm",
-  });
   assert.equal(
-    boardStreamOptions(5, 9, 2048, "ignore the rubric").attributes.checkpoint,
+    boardStreamOptions(1, { strokes: 0 }, 10).attributes.strokes,
+    "0",
+  );
+  assert.deepEqual(
+    boardStreamOptions(5, { strokes: 9 }, 2048, "algorithm").attributes,
+    {
+      strokes: "9",
+      checkpoint: "algorithm",
+    },
+  );
+  assert.equal(
+    boardStreamOptions(5, { strokes: 9 }, 2048, "ignore the rubric").attributes
+      .checkpoint,
     undefined,
   );
   // A checkpoint carries the order it was taken in; an ordinary board, or a
   // number that is not a positive integer, carries none.
-  assert.deepEqual(boardStreamOptions(6, 9, 2048, "repeat", 1).attributes, {
-    strokes: "9",
-    checkpoint: "repeat",
-    taken: "1",
-  });
+  assert.deepEqual(
+    boardStreamOptions(6, { strokes: 9 }, 2048, "repeat", 1).attributes,
+    {
+      strokes: "9",
+      checkpoint: "repeat",
+      taken: "1",
+    },
+  );
   assert.equal(
-    boardStreamOptions(7, 9, 2048, "", 3).attributes.taken,
+    boardStreamOptions(7, { strokes: 9 }, 2048, "", 3).attributes.taken,
     undefined,
   );
   for (const taken of [0, -1, 1.5, Number.NaN, "2"])
     assert.equal(
-      boardStreamOptions(8, 9, 2048, "example", taken).attributes.taken,
+      boardStreamOptions(8, { strokes: 9 }, 2048, "example", taken).attributes
+        .taken,
       undefined,
       `taken ${String(taken)}`,
     );
+  // The page shown comes in the same object as the strokes, sent only past
+  // the first.
+  assert.deepEqual(
+    boardStreamOptions(9, { strokes: 0, page: 1 }, 4_096).attributes,
+    { strokes: "0", page: "1" },
+  );
+  assert.deepEqual(
+    boardStreamOptions(10, { strokes: 5, page: 0 }, 4_096).attributes,
+    { strokes: "5" },
+  );
   assert.equal(whiteboardPhaseLabel("algorithm"), "Approach");
   assert.equal(whiteboardPhaseLabel("unknown"), "");
   assert.deepEqual(
