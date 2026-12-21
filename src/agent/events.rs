@@ -539,12 +539,7 @@ fn apply_test_results(
 
     // Read off the sanitized run, which keeps a category only when it is one a
     // runner may name, so a word the browser does not send never reaches here.
-    let build_failure = payload
-        .get("diagnostic")
-        .and_then(|value| value.get("category"))
-        .and_then(serde_json::Value::as_str)
-        .and_then(super::evidence::DiagnosticCategory::from_wire)
-        .is_some_and(super::evidence::DiagnosticCategory::is_build_failure);
+    let build_failure = super::evidence::run_failed_to_build(payload);
     let total = payload["total"].as_i64().unwrap_or(0);
 
     // Credit goes to the code the runner was handed, which the browser sends

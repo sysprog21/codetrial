@@ -177,6 +177,19 @@ function matchDisputedCharge(nums, target) {
       "SyntaxError: Expected property name or '}' in JSON at position 1 (line 1 column 2) (line 1)",
   },
   {
+    // Parsed as the body of a function, which accepts a top-level return, so
+    // the check says it parsed and the run keeps the setup-error words. A
+    // wrapper that rejected it would reject code a script accepts instead: a
+    // block, two async functions of one name. Left unnamed, deliberately.
+    name: "a top-level return, which a function body accepts, names no category",
+    code: `return [];
+function matchDisputedCharge(nums, target) {
+  return [];
+}
+`,
+    setupError: "SyntaxError: Illegal return statement (line 1)",
+  },
+  {
     name: "a block the code never closes names the code's last line",
     code: `function matchDisputedCharge(nums, target) {
   for (let i = 0; i < nums.length; i++) {

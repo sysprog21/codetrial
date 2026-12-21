@@ -16,8 +16,8 @@ pub(crate) use hint_outcome::{HeldBack, HintOutcome};
 #[cfg(test)]
 pub(super) use node_kinds::comment_kind;
 use run_signals::TestState;
-pub(crate) use run_signals::run_failed_to_start;
-pub(super) use run_signals::{DiagnosticCategory, UNKNOWN_TEST_LANGUAGE};
+pub(super) use run_signals::{DiagnosticCategory, UNKNOWN_TEST_LANGUAGE, structured_category};
+pub(crate) use run_signals::{run_failed_to_build, run_failed_to_start};
 
 const LEDGER_VERSION: u32 = 1;
 const MAX_LEDGER_ENTRIES: usize = 256;

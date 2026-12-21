@@ -609,6 +609,12 @@ pub fn test_results_reaction(
     )
 }
 
+/// A build failure is the candidate's code to fix, and the interviewer once
+/// called a missing `;` a setup error (#1115). The setup-error reaction and the
+/// silence nudge both say so in these words, the ones the probe measured, so an
+/// edit to one cannot leave the other behind.
+pub(super) const NOT_THE_RUNNER: &str = "This is the candidate's code, not the platform: never call it a setup, environment, or runner problem.";
+
 /// A run that never reached its cases. `build_failure` is a runner's
 /// structured category saying the candidate's code did not build or load: the
 /// setup-error words told the interviewer "the runner reported a setup error",
@@ -624,12 +630,14 @@ pub fn test_setup_error_reaction(
     let (what, ask) = if build_failure {
         (
             "their code did not compile, so no test ran",
-            "This is the candidate's code, not the platform: never call it a setup, environment, or runner problem. Return from Test to Coding: in one or two short sentences, say their code did not compile, ask them to read the first compiler error,",
+            format!(
+                "{NOT_THE_RUNNER} Return from Test to Coding: in one or two short sentences, say their code did not compile, ask them to read the first compiler error,"
+            ),
         )
     } else {
         (
             "the runner reported a setup error",
-            "Return from Test to Coding: in one or two short sentences, ask the candidate to read the first setup error, say whether it prevents loading the tests, compilation, or execution,",
+            "Return from Test to Coding: in one or two short sentences, ask the candidate to read the first setup error, say whether it prevents loading the tests, compilation, or execution,".to_owned(),
         )
     };
     format!(

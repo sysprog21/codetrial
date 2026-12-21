@@ -7,6 +7,7 @@
 //! `include_str!` resolves against this file, so every fixture path here is
 //! one directory deeper than it was in the parent.
 
+use super::build_language::run_that_never_ran;
 use super::*;
 
 /// The other half of that fact, on the side that records it. A switch is the
@@ -1281,17 +1282,6 @@ fn only_a_held_test_reaction_starts_the_reaction_cooldown() {
 
 // A run whose code never built, as the interviewer is told it (#1115).
 
-/// The packet a run that never reached its cases sends, with the category the
-/// runner named, if any.
-fn run_that_never_ran(state: &RuntimeState, language: &str, category: Option<&str>) -> Value {
-    let mut run = json!({"passed": 0, "total": 5, "language": language,
-        "setupError": "<source>:3:5: error: expected ';'", "code": state.code});
-    if let Some(category) = category {
-        run["diagnostic"] = json!({"category": category});
-    }
-    run
-}
-
 /// A run whose code never built, named so by the runner's structured category,
 /// is the candidate's compile error, and the interviewer is told it is. The
 /// setup-error words said "the runner reported a setup error", and the
@@ -1331,6 +1321,100 @@ fn a_build_failure_is_named_the_candidate_s_and_a_runner_failure_stays_a_setup_e
             "{category:?}: {reply}"
         );
         assert!(!reply.contains("did not compile"), "{category:?}: {reply}");
+    }
+}
+
+/// The silence nudge reads the run as the reaction does, so a candidate who
+/// goes quiet after a compile error is not then told it was a runner setup
+/// error that needs no code change. The compiler error is sent back to only
+/// while the editor holds the code that failed: a candidate who fixed it and
+/// has not run again is asked to run. Complexity already on record adds a
+/// progress line and does not drop the compile words.
+#[test]
+fn the_silence_after_a_build_failure_keeps_the_compile_words() {
+    let failed = |category: Option<&str>| {
+        // The run is of the code on screen, in the editor's language.
+        let mut state = with_written_code(RuntimeState::default());
+        let run = run_that_never_ran(&state, &state.language, category);
+        apply_data_event(&mut state, TOPIC_TEST_RESULTS, &run, 99.0);
+        state
+    };
+    let nudge = |category: Option<&str>| silence_nudge(&failed(category), "", None);
+    for category in ["compile", "syntax", "type", "linker"] {
+        let nudge = nudge(Some(category));
+        assert!(nudge.contains("did not compile"), "{category}: {nudge}");
+        assert!(
+            nudge.contains("first compiler error"),
+            "{category}: {nudge}"
+        );
+        assert!(!nudge.contains("runner setup error"), "{category}: {nudge}");
+    }
+
+    // A run that graded its cases built, whatever category rides along with it.
+    let mut passed = with_written_code(RuntimeState::default());
+    let run = json!({"passed": 3, "total": 3, "language": passed.language,
+        "code": passed.code, "diagnostic": {"category": "compile"}});
+    apply_data_event(&mut passed, TOPIC_TEST_RESULTS, &run, 99.0);
+    let quiet = silence_nudge(&passed, "", None);
+    assert!(!quiet.contains("did not compile"), "{quiet}");
+
+    let mut edited = failed(Some("compile"));
+    edited.code.push_str("\n// the missing semicolon, added");
+    let rerun = silence_nudge(&edited, "", None);
+    assert!(rerun.contains("changed since that build"), "{rerun}");
+    assert!(!rerun.contains("first compiler error"), "{rerun}");
+
+    let mut analysed = failed(Some("compile"));
+    let optimizations = json!({"phase": "optimizations", "source": "candidate_speech",
+        "kind": "observed", "confidence": 90, "summary": "candidate completed optimizations"});
+    record_framework_evidence(&mut analysed, &optimizations).expect("records");
+    let progress = silence_nudge(&analysed, "", None);
+    assert!(progress.contains("first compiler error"), "{progress}");
+    assert!(
+        progress.contains("already covered the complexity"),
+        "{progress}"
+    );
+
+    // Test and Optimizations on record, then an edit that breaks the build: the
+    // nudge asks for the fix and a run rather than wrapping up, and so in a
+    // coding-only session past its gate.
+    for coding_only in [false, true] {
+        let mut done = with_written_code(RuntimeState::default());
+        if coding_only {
+            done.interview_loop = InterviewLoop::CodingOnly;
+        }
+        record_coding_gate_evidence(&mut done);
+        done.code.push_str("print(solve([3, 1]\n");
+        let run = run_that_never_ran(&done, &done.language, Some("compile"));
+        apply_data_event(&mut done, TOPIC_TEST_RESULTS, &run, 99.0);
+        let finished = silence_nudge(&done, "", None);
+        assert!(
+            finished.contains("first compiler error"),
+            "{coding_only}: {finished}"
+        );
+        assert!(!finished.contains("wrap up"), "{coding_only}: {finished}");
+        assert!(
+            !finished.contains("do not ask them to run tests again"),
+            "{finished}"
+        );
+        // Only the coding-only arm carries the past-gate progress line.
+        assert_eq!(
+            finished.contains("records work attempted"),
+            coding_only,
+            "{finished}"
+        );
+        // Edited after that build: a run, not a fix the code may already have.
+        done.code.push_str("\n# the missing parenthesis, added");
+        let edited = silence_nudge(&done, "", None);
+        assert!(edited.contains("changed since that build"), "{edited}");
+        assert!(!edited.contains("fix it"), "{coding_only}: {edited}");
+    }
+    for category in [None, Some("other"), Some("timeout")] {
+        let nudge = nudge(category);
+        assert!(
+            nudge.contains("runner setup error"),
+            "{category:?}: {nudge}"
+        );
     }
 }
 

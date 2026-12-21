@@ -790,6 +790,16 @@ fn prompt_samples() -> Value {
     )
     .unwrap();
     let solved_state = both;
+    let compile = json!({"setupError": "x", "diagnostic": {"category": "compile"}});
+    let failed = |run: Value, edit: &str| {
+        let state = RuntimeState {
+            last_test_run: Some(run),
+            tested_code: None,
+            code: format!("{}{edit}", tested_state.code),
+            ..tested_state.clone()
+        };
+        silence_nudge(&state, "", None)
+    };
     let behavioral_state = RuntimeState {
         behavioral_round_started: true,
         ..RuntimeState::default()
@@ -799,17 +809,10 @@ fn prompt_samples() -> Value {
         ("silenceSolved", silence_nudge(&solved_state, "", None)),
         (
             "silenceSetupError",
-            silence_nudge(
-                &RuntimeState {
-                    last_test_run: Some(json!({"setupError": "runner unavailable"})),
-                    tested_code: None,
-                    last_test_run_code: None,
-                    ..tested_state.clone()
-                },
-                "",
-                None,
-            ),
+            failed(json!({"setupError": "runner unavailable"}), ""),
         ),
+        ("silenceCompileError", failed(compile.clone(), "")),
+        ("silenceCompileErrorEdited", failed(compile, "\n")),
         ("compressedContext", compressed_context(&tested_state)),
         ("compressedContextSolved", compressed_context(&solved_state)),
         ("reviewTested", proactive_review(&tested_state, "", None)),
@@ -1329,6 +1332,8 @@ mod problems;
 #[path = "agent/runtime.rs"]
 mod runtime;
 
+#[path = "agent/build_language.rs"]
+mod build_language;
 #[path = "agent/whiteboard.rs"]
 mod whiteboard;
 

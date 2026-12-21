@@ -68,17 +68,40 @@ pub(crate) fn run_failed_to_start(payload: &serde_json::Value) -> bool {
         .is_some_and(|text| !text.is_empty())
 }
 
+/// Whether the run never reached its cases because the candidate's code did
+/// not build, read off the sanitized run. The setup-error reaction and the
+/// silence nudge both choose their words by it, so neither calls it a runner
+/// problem. The category alone is not enough: sanitizing keeps a listed one on
+/// a run that graded its cases, and that run built.
+pub(crate) fn run_failed_to_build(payload: &serde_json::Value) -> bool {
+    run_failed_to_start(payload)
+        && structured_category(payload).is_some_and(DiagnosticCategory::is_build_failure)
+}
+
+/// The category the runner named from structured execution state, or none
+/// when it named none or one outside the list. The ledger, the reaction and
+/// the integrity record all read the field through this, so they cannot
+/// disagree about which runs failed to build.
+pub(in crate::agent) fn structured_category(
+    payload: &serde_json::Value,
+) -> Option<DiagnosticCategory> {
+    payload
+        .get("diagnostic")
+        .and_then(|value| value.get("category"))
+        .and_then(serde_json::Value::as_str)
+        .and_then(DiagnosticCategory::from_wire)
+}
+
 pub(super) fn diagnostic(payload: &serde_json::Value) -> Option<(DiagnosticCategory, String)> {
-    let structured_category = payload["diagnostic"]["category"]
-        .as_str()
-        .and_then(DiagnosticCategory::from_wire);
-    let setup_error = payload["setupError"]
-        .as_str()
+    let named = structured_category(payload);
+    let setup_error = payload
+        .get("setupError")
+        .and_then(serde_json::Value::as_str)
         .filter(|text| !text.is_empty());
-    let category = structured_category.unwrap_or(DiagnosticCategory::Other);
+    let category = named.unwrap_or(DiagnosticCategory::Other);
     let material = setup_error
         .map(|text| text.chars().take(400).collect())
-        .or_else(|| structured_category.map(|_| format!("structured:{category:?}")))?;
+        .or_else(|| named.map(|_| format!("structured:{category:?}")))?;
     Some((category, material))
 }
 
