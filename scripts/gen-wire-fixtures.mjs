@@ -281,6 +281,21 @@ function testResultsCases() {
           cases: [],
         }),
       })),
+      // One case per category the browser calls a build failure, from its own
+      // list, which the agent's list must match entry for entry: the offline
+      // line and the agent's words agree only while the two lists do.
+      ...lib.BUILD_FAILURES.map((category) => ({
+        name: `build failure ${category}`,
+        payload: lib.testPayload({
+          passed: 0,
+          total: 0,
+          language: "cpp",
+          code: EDITED,
+          setupError: `The run stopped with a ${category} diagnostic.`,
+          diagnostic: { category },
+          cases: [],
+        }),
+      })),
     ];
   } finally {
     Date.now = realNow;

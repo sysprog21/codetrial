@@ -269,6 +269,74 @@
         "candidateCases": [],
         "at": 1770000000000
       }
+    },
+    {
+      "name": "build failure syntax",
+      "payload": {
+        "passed": 0,
+        "total": 0,
+        "language": "cpp",
+        "setupError": "The run stopped with a syntax diagnostic.",
+        "diagnostic": {
+          "category": "syntax"
+        },
+        "runnerUnavailable": false,
+        "code": "def match_pair(amounts, total):\n    seen = {}\n    return []\n",
+        "failures": [],
+        "candidateCases": [],
+        "at": 1770000000000
+      }
+    },
+    {
+      "name": "build failure type",
+      "payload": {
+        "passed": 0,
+        "total": 0,
+        "language": "cpp",
+        "setupError": "The run stopped with a type diagnostic.",
+        "diagnostic": {
+          "category": "type"
+        },
+        "runnerUnavailable": false,
+        "code": "def match_pair(amounts, total):\n    seen = {}\n    return []\n",
+        "failures": [],
+        "candidateCases": [],
+        "at": 1770000000000
+      }
+    },
+    {
+      "name": "build failure linker",
+      "payload": {
+        "passed": 0,
+        "total": 0,
+        "language": "cpp",
+        "setupError": "The run stopped with a linker diagnostic.",
+        "diagnostic": {
+          "category": "linker"
+        },
+        "runnerUnavailable": false,
+        "code": "def match_pair(amounts, total):\n    seen = {}\n    return []\n",
+        "failures": [],
+        "candidateCases": [],
+        "at": 1770000000000
+      }
+    },
+    {
+      "name": "build failure compile",
+      "payload": {
+        "passed": 0,
+        "total": 0,
+        "language": "cpp",
+        "setupError": "The run stopped with a compile diagnostic.",
+        "diagnostic": {
+          "category": "compile"
+        },
+        "runnerUnavailable": false,
+        "code": "def match_pair(amounts, total):\n    seen = {}\n    return []\n",
+        "failures": [],
+        "candidateCases": [],
+        "at": 1770000000000
+      }
     }
   ]
 }

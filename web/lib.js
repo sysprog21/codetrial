@@ -496,6 +496,32 @@ export const DIAGNOSTIC = Object.freeze({
   runtimeSignal: Object.freeze({ category: "runtime_signal" }),
 });
 
+/// The categories that say the candidate's code did not build or load, which
+/// only an edit of theirs can fix. The agent keeps the same list in
+/// `DiagnosticCategory::is_build_failure`, and the wire fixtures carry a case
+/// per entry, so a test holds the two to each other: a runner that names
+/// `type` or `linker` gets the compile wording offline as it does from the
+/// agent. Not every entry is in `DIAGNOSTIC`, since no runner sends `type` or
+/// `linker` today. A frozen array rather than a `Set`, which `Object.freeze`
+/// leaves open to `add` and `delete`.
+export const BUILD_FAILURES = Object.freeze([
+  "syntax",
+  "type",
+  "linker",
+  "compile",
+]);
+
+/// The interviewer's line after a run in offline practice, where no agent
+/// hears the result. Code that never built is the candidate's to fix, so it is
+/// not called a setup error.
+export function offlineRunLine(summary) {
+  if (!summary.setupError)
+    return `${summary.passed}/${summary.total} tests passed. Explain what changed.`;
+  return BUILD_FAILURES.includes(summary.diagnostic?.category)
+    ? "Your code did not compile yet. Read the first error and keep going."
+    : "I could not run that yet. Check the setup error and keep going.";
+}
+
 export function testPayload(summary) {
   return {
     passed: summary.passed,

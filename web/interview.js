@@ -132,6 +132,8 @@ import {
   LANGUAGE_KEY,
   SHOW_SOURCES_KEY,
   testPayload,
+  offlineRunLine,
+  BUILD_FAILURES,
   timeWarningPayload,
   topics,
   thinkingPayload,
@@ -4418,13 +4420,7 @@ async function runTests() {
   });
   if (!room && !state.room) {
     addTranscript("you", "I ran the tests.", true);
-    addTranscript(
-      "interviewer",
-      summary.setupError
-        ? "I could not run that yet. Check the setup error and keep going."
-        : `${summary.passed}/${summary.total} tests passed. Explain what changed.`,
-      true,
-    );
+    addTranscript("interviewer", offlineRunLine(summary), true);
   }
   state.runningTests = false;
   updateRunAvailability();
@@ -4894,7 +4890,7 @@ function diagnosticContext(summary, snapshot) {
   if (
     !snapshot ||
     !COMPILED_LANGUAGES.includes(snapshot.language) ||
-    summary.diagnostic?.category !== "compile"
+    !BUILD_FAILURES.includes(summary.diagnostic?.category)
   )
     return null;
   const lineCount = snapshot.code.split("\n").length;

@@ -57,6 +57,8 @@ import {
   sanitizeReport,
   sessionReport,
   testPayload,
+  offlineRunLine,
+  BUILD_FAILURES,
   timeWarningPayload,
   topics,
   uncapturedBoardPhases,
@@ -4665,4 +4667,36 @@ test("a claimed answer gets the page's verdict on every shared edge case", () =>
       `${row.checker}: ${row.why}`,
     );
   }
+});
+
+// Offline practice has no agent, so this line is all the candidate hears.
+test("offline practice names a build failure the candidate's, not a setup error", () => {
+  const setup =
+    "I could not run that yet. Check the setup error and keep going.";
+  const build =
+    "Your code did not compile yet. Read the first error and keep going.";
+  for (const category of ["compile", "syntax", "type", "linker"])
+    assert.equal(
+      offlineRunLine({ setupError: "x", diagnostic: { category } }),
+      build,
+    );
+  for (const diagnostic of [
+    null,
+    { category: "timeout" },
+    { category: "runtime_signal" },
+    { category: "other" },
+  ])
+    assert.equal(offlineRunLine({ setupError: "x", diagnostic }), setup);
+  assert.equal(
+    offlineRunLine({ passed: 2, total: 3 }),
+    "2/3 tests passed. Explain what changed.",
+  );
+  // The list is shared with the wire fixtures, so no caller may change it,
+  // through whichever method its type writes with.
+  const write = BUILD_FAILURES.push ?? BUILD_FAILURES.add;
+  assert.throws(() => write.call(BUILD_FAILURES, "timeout"), TypeError);
+  assert.equal(
+    offlineRunLine({ setupError: "x", diagnostic: { category: "timeout" } }),
+    setup,
+  );
 });
