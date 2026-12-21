@@ -81,24 +81,30 @@ still counts as saved, so the status text points to the link), except during the
 leaving fullscreen would already end it. Result recovery cannot restore local
 media. Recording failure does not end the task.
 
-The downloaded WebM has no duration in its header and no seek index:
-MediaRecorder writes it as a live stream, so the header goes out before the
-length is known and no index is added at the end. Browsers cannot seek in it;
-some web players also refuse, while players that scan it seek slowly, and
-`ffprobe` reports `N/A`.
+MediaRecorder writes the WebM as a live stream: the header goes out before the
+duration is known, and no seek index is added at the end. When a recording
+stops, the page writes its duration into the header, so Chrome shows the total
+and its progress bar can be dragged, and `ffprobe` reports the duration. A
+recording is saved as the browser wrote it, with no duration, when its first
+4 KiB were not delivered and read before it stopped (about the first two
+seconds of a tab capture in Chrome on Windows), when the page cannot read,
+recognize or rewrite the start of the file, or when the browser cannot stop it
+cleanly; Chrome then shows no total for it, and `ffprobe` reports `N/A`.
 
-After downloading a recording, from an interview or a task, remux it locally
-before playing or sharing it. This requires a separate installation of FFmpeg;
-CodeTrial does not run the command or upload the recording. Run the following
-command in the directory containing the downloaded file, replacing both
-instances of `TIMESTAMP` with the timestamp in its name:
+Remux a recording, from an interview or a task, when seeking in it is slow or
+another player cannot seek in it, or when it was saved without a duration. This
+requires a separate installation of FFmpeg; CodeTrial does not run the command
+or upload the recording. Run the following command in the directory containing
+the downloaded file, replacing both instances of `TIMESTAMP` with the timestamp
+in its name:
 
 ```bash
 ffmpeg -i codetrial-TIMESTAMP.webm -c copy codetrial-TIMESTAMP-remux.webm
 ```
 
 `-c copy` copies the audio and video streams without re-encoding: the media
-is untouched, and the rewritten container gains the duration and a seek index.
+is untouched, and the rewritten container gains a seek index, as well as the
+duration when the file was saved without one.
 
 ## Versions and ownership
 

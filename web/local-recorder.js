@@ -1,3 +1,80 @@
+// MediaRecorder writes a live WebM: the header goes out before the duration
+// is known, so it has none and Chrome shows no total. Given the first
+// bytes of a recording, return them up to the end of Segment > Info with a
+// Duration of `ms` added, and where the rest of the recording resumes. Only
+// the shape Chrome writes is accepted, else null: an EBML header and an
+// unknown-size Segment holding Info, Tracks, then a Cluster. Info grows by 11
+// bytes and its size is rewritten in one byte, so nothing before the Cluster
+// may hold an offset (a SeekHead or Cues), and the new size must fit.
+export function durationHeader(bytes, ms) {
+  const element = (at) => {
+    // The leading zeros give the width. A zero byte, or one past the end
+    // (undefined), counts 32 and fails the width checks below.
+    const idWidth = Math.clz32(bytes[at]) - 23;
+    const sizeAt = at + idWidth;
+    const width = Math.clz32(bytes[sizeAt]) - 23;
+    if (idWidth > 4 || width > 8) return null;
+    let id = 0;
+    for (let i = 0; i < idWidth; i++) id = id * 256 + bytes[at + i];
+    // All ones in the value bits means "unknown", whatever the width.
+    let size = bytes[sizeAt] & (0xff >> width);
+    let unknown = size === 0xff >> width;
+    for (let i = 1; i < width; i++) {
+      size = size * 256 + bytes[sizeAt + i];
+      unknown &&= bytes[sizeAt + i] === 0xff;
+    }
+    return {
+      id,
+      sizeAt,
+      data: sizeAt + width,
+      size: unknown ? null : size,
+    };
+  };
+  const ebml = element(0);
+  if (ebml?.id !== 0x1a45dfa3) return null;
+  const segment = element(ebml.data + ebml.size);
+  if (segment?.id !== 0x18538067 || segment.size !== null) return null;
+  const info = element(segment.data);
+  // 126 is the largest 1-byte size; all ones (127) means "unknown".
+  if (info?.id !== 0x1549a966 || info.size === null || info.size + 11 > 126)
+    return null;
+  const end = info.data + info.size;
+  const tracks = element(end);
+  if (tracks?.id !== 0x1654ae6b) return null;
+  if (element(tracks.data + tracks.size)?.id !== 0x1f43b675) return null;
+  // Info may hold only what Chrome writes: TimecodeScale at 1 ms (0f4240),
+  // so the Duration is in milliseconds, MuxingApp and WritingApp. A Duration,
+  // a CRC-32 that the new bytes would make wrong, or anything else refuses.
+  for (let at = info.data; at < end;) {
+    const child = element(at);
+    if (!child || child.size === null || child.data + child.size > end)
+      return null;
+    const scale =
+      child.id === 0x2ad7b1 &&
+      bytes.subarray(child.data, child.data + child.size).join() ===
+        [0x0f, 0x42, 0x40].join();
+    if (!scale && child.id !== 0x4d80 && child.id !== 0x5741) return null;
+    at = child.data + child.size;
+  }
+  // ID 0x4489, an 8-byte float in TimecodeScale units: milliseconds.
+  const duration = new Uint8Array(11);
+  duration.set([0x44, 0x89, 0x88]);
+  new DataView(duration.buffer).setFloat64(3, ms);
+  return {
+    parts: [
+      bytes.subarray(0, info.sizeAt),
+      Uint8Array.of(0x80 | (info.size + 11)),
+      bytes.subarray(info.data, end),
+      duration,
+    ],
+    end,
+  };
+}
+
+// `durationHeader` is given the first 4 KiB of a recording; Chrome's header,
+// up to the first Cluster, is a few hundred bytes.
+const HEADER_BYTES = 4096;
+
 // The interview owns the microphone; only display capture and the audio mix
 // belong to this recorder. No recording bytes enter the interview data path.
 export function initLocalRecording({
@@ -23,6 +100,10 @@ export function initLocalRecording({
   let disposed = false;
   let capture, context, destination, microphoneSource, recorder, timer, url;
   let chunks = [];
+  // The recording's first 4 KiB, read into the take that recorded them.
+  let take = {};
+  // performance.now() at the start() call, on the clock of the stop event's
+  // timeStamp: the elapsed time on the button and the Duration both run from it.
   let startedAt = 0;
   let failure = "";
   let discarded = false;
@@ -150,14 +231,35 @@ export function initLocalRecording({
     download.removeAttribute("href");
   }
 
-  function finalize() {
+  // The recording to download: the recorder's bytes with a Duration in the
+  // header when `finalize` came from the `stop` event, the only caller that
+  // passes one, and a header `durationHeader` accepts was read; otherwise the
+  // recorder's bytes.
+  function recording(event) {
+    const type = recorder.mimeType;
+    try {
+      const head =
+        event &&
+        take.header &&
+        durationHeader(take.header, event.timeStamp - startedAt);
+      if (head)
+        return new Blob([...head.parts, new Blob(chunks).slice(head.end)], {
+          type,
+        });
+    } catch (error) {
+      // The Duration is an extra: a failure to write it must not cost the
+      // recording, so the recorder's bytes are saved instead.
+      console.warn("codetrial recording_duration_failed", error);
+    }
+    return new Blob(chunks, { type });
+  }
+
+  function finalize(event) {
     if (!recorder) return;
     release();
     try {
       if (!disposed && !discarded && chunks.length) {
-        url = URL.createObjectURL(
-          new Blob(chunks, { type: recorder.mimeType }),
-        );
+        url = URL.createObjectURL(recording(event));
         download.href = url;
         download.download = `codetrial-${new Date().toISOString().replace(/[:.]/g, "-")}.webm`;
         download.hidden = false;
@@ -332,8 +434,26 @@ export function initLocalRecording({
           audioBitsPerSecond: 128_000,
         },
       );
+      const current = (take = {});
+      let received = 0;
       recorder.ondataavailable = ({ data }) => {
-        if (data.size) chunks.push(data);
+        if (!data.size) return;
+        chunks.push(data);
+        // `finalize` runs in the stop event and cannot wait for a read, so the
+        // header is read once the first 4 KiB have arrived, across chunks:
+        // under tab capture the first chunk can be a single byte. The result
+        // fills this take only. A failed read is logged and leaves the take
+        // without a header, which saves the recorder's bytes.
+        const before = received;
+        received += data.size;
+        if (before < HEADER_BYTES && received >= HEADER_BYTES)
+          new Blob(chunks)
+            .slice(0, HEADER_BYTES)
+            .arrayBuffer()
+            .then((bytes) => (current.header = new Uint8Array(bytes)))
+            .catch((error) =>
+              console.warn("codetrial recording_header_read_failed", error),
+            );
       };
       recorder.onstop = finalize;
       recorder.onerror = () => {
@@ -343,14 +463,14 @@ export function initLocalRecording({
         clearInterval(timer);
         paint(failure);
       };
+      startedAt = performance.now();
       recorder.start(1000);
       stopped = new Promise((resolve) => (resolveStopped = resolve));
       revoke();
       phase = "recording";
       onRecordingChange?.(true);
-      startedAt = Date.now();
       const tick = () => {
-        const seconds = Math.floor((Date.now() - startedAt) / 1000);
+        const seconds = Math.floor((performance.now() - startedAt) / 1000);
         const elapsed = `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
         stop.textContent = `End recording ${elapsed}`;
       };

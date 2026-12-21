@@ -1,5 +1,6 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
+import { durationHeader } from "../../web/local-recorder.js";
 import { grant } from "./interview-fixture.js";
 import {
   functionBody,
@@ -8,6 +9,7 @@ import {
   read,
   startStaticServer,
 } from "./source.js";
+import { withBackstop } from "./wait.js";
 
 let browser, server, base;
 before(async () => {
@@ -142,6 +144,7 @@ async function setup(t, options = {}) {
       const url = create(blob);
       window.created.push(url);
       window.result = blob;
+      window.resultChunks = [...window.recordedChunks];
       return url;
     };
     URL.revokeObjectURL = (url) => {
@@ -155,17 +158,43 @@ async function setup(t, options = {}) {
         window.recorded = stream;
         window.recorderOptions = config;
         window.nativeRecorder = this;
-        window.recordedBytes = 0;
+        // The recorder's own chunks, to compare with the download.
+        window.recordedChunks = [];
+        this.addEventListener("dataavailable", ({ data }) => {
+          if (data.size) window.recordedChunks.push(data);
+        });
+        // The Duration runs from the start() call to the stop event.
         this.addEventListener(
-          "dataavailable",
-          ({ data }) => (window.recordedBytes += data.size),
+          "stop",
+          (event) => (window.stoppedAt = event.timeStamp),
         );
         if (options.pendingStop)
           this.addEventListener("stop", (event) => {
             event.stopImmediatePropagation();
             window.completeStop = () => this.onstop(event);
           });
+        // Under real tab capture Chrome's first chunk can be a single byte.
+        // This relies on the page assigning `recorder.ondataavailable`.
+        if (options.oneByteFirstChunk)
+          Object.defineProperty(this, "ondataavailable", {
+            set(handler) {
+              let first = true;
+              this.addEventListener("dataavailable", ({ data }) => {
+                if (first && data.size > 1) {
+                  first = false;
+                  window.firstChunkSplit = true;
+                  handler({ data: data.slice(0, 1) });
+                  data = data.slice(1);
+                }
+                handler({ data });
+              });
+            },
+          });
         if (options.fail) throw new Error("Recorder unavailable");
+      }
+      start(timeslice) {
+        window.startedAt = performance.now();
+        super.start(timeslice);
       }
       stop() {
         window.stopCalls++;
@@ -173,6 +202,33 @@ async function setup(t, options = {}) {
       }
     };
     if (options.unsupported) window.MediaRecorder = undefined;
+    // The page reads the header with Blob.arrayBuffer: tests count the reads,
+    // hand the page a header, or hold or refuse the read. With no option the
+    // read is the browser's, and console.warn still logs as well as recording.
+    window.nativeRead = Blob.prototype.arrayBuffer;
+    window.headerReads = 0;
+    window.headerCalls = 0;
+    window.warnings = [];
+    const warn = console.warn.bind(console);
+    console.warn = (...args) => {
+      window.warnings.push(args.join(" "));
+      warn(...args);
+    };
+    Blob.prototype.arrayBuffer = function () {
+      window.headerCalls++;
+      window.headerSize = this.size;
+      const read = () =>
+        window.nativeRead.call(this).finally(() => window.headerReads++);
+      if (window.nextRead) return window.nextRead(read);
+      if (options.headerBytes)
+        return Promise.resolve(Uint8Array.from(options.headerBytes).buffer);
+      if (options.headerRead === "pending") return new Promise(() => {});
+      if (options.headerRead === "rejected")
+        return Promise.reject(
+          new DOMException("Read refused", "NotReadableError"),
+        );
+      return read();
+    };
     if (options.pendingResume) {
       const NativeAudioContext = AudioContext;
       window.pauseResume = true;
@@ -219,6 +275,10 @@ const stop = "[data-local-stop]";
 const status = "[data-local-status]";
 const download = "[data-local-download]";
 
+const chunkRecorded = (page) =>
+  page.waitForFunction(() => window.recordedChunks.length > 0);
+const headerRead = (page) => page.waitForFunction(() => window.headerReads > 0);
+
 async function record(page) {
   await page.locator(start).click();
   await page.waitForFunction(() =>
@@ -226,7 +286,7 @@ async function record(page) {
       .querySelector("[data-local-status]")
       .textContent.includes("Recording locally"),
   );
-  await page.waitForFunction(() => window.recordedBytes > 0);
+  await chunkRecorded(page);
 }
 async function ready(page) {
   await page.locator(download).waitFor({ state: "visible" });
@@ -248,6 +308,58 @@ async function recorderResult(page, name) {
   const result = await page.evaluate(() => window.recorderResult);
   assert.equal(result.error, null);
   return result.value;
+}
+
+// What the download holds, and the recorder's own bytes, with every Blob read
+// restored to the native one.
+async function savedBytes(page) {
+  const { saved, recorded } = await page.evaluate(async () => {
+    Blob.prototype.arrayBuffer = window.nativeRead;
+    const bytes = async (blob) =>
+      Array.from(new Uint8Array(await blob.arrayBuffer()));
+    return {
+      saved: await bytes(window.result),
+      recorded: await bytes(new Blob(window.resultChunks)),
+    };
+  });
+  return { saved: Buffer.from(saved), recorded: Buffer.from(recorded) };
+}
+
+// deepEqual would spend many seconds on the diff of two different recordings.
+function assertSameBytes(actual, expected) {
+  let same = 0;
+  while (same < expected.length && actual[same] === expected[same]) same++;
+  assert.ok(
+    actual.equals(expected),
+    `${actual.length} bytes instead of ${expected.length}, the first ${same} the same`,
+  );
+}
+
+async function assertSavedAsRecorded(page) {
+  const { saved, recorded } = await savedBytes(page);
+  assertSameBytes(saved, recorded);
+}
+
+// Chromium's reading of the download, or its media error.
+async function playedDuration(page) {
+  return withBackstop(
+    page.evaluate(
+      (selector) =>
+        new Promise((resolve) => {
+          const video = document.createElement("video");
+          video.muted = true;
+          video.onloadedmetadata = () =>
+            resolve({
+              duration: video.duration,
+              seekable: video.seekable.length ? video.seekable.end(0) : null,
+            });
+          video.onerror = () => resolve({ error: video.error.code });
+          video.src = document.querySelector(selector).href;
+        }),
+      download,
+    ),
+    "the download's loadedmetadata",
+  );
 }
 
 test("local recording exposes a distinct handle only to its own origin", async (t) => {
@@ -422,7 +534,7 @@ test("keyboard recording controls hand focus to the next available action", asyn
     () =>
       document.activeElement === document.querySelector("[data-local-stop]"),
   );
-  await page.waitForFunction(() => window.recordedBytes > 0);
+  await chunkRecorded(page);
   await page.locator(stop).press("Enter");
   await ready(page);
   await page.waitForFunction(() =>
@@ -437,17 +549,25 @@ test("recording ticks and browser Stop sharing preserve editor focus", async (t)
   const page = await setup(t);
   if (!page) return;
   await record(page);
-  const elapsed = await page.locator(stop).textContent();
-  await page.evaluate(() => {
+  const elapsed = await page.evaluate((selector) => {
     const editor = document.createElement("textarea");
     editor.id = "editor";
     document.body.append(editor);
     editor.focus();
-  });
+    // The system clock is set back an hour while the recording runs.
+    const now = Date.now.bind(Date);
+    Date.now = () => now() - 3_600_000;
+    return document.querySelector(selector).textContent;
+  }, stop);
   await page.waitForFunction(
     (elapsed) =>
       document.querySelector("[data-local-stop]").textContent !== elapsed,
     elapsed,
+  );
+  assert.match(
+    await page.locator(stop).textContent(),
+    /^End recording \d\d:\d\d$/,
+    "the elapsed time does not follow the system clock",
   );
   assert.equal(
     await page
@@ -749,7 +869,7 @@ for (const boundary of ["capture selection", "audio startup"]) {
         );
         return;
       }
-      await page.waitForFunction(() => window.recordedBytes > 0);
+      await chunkRecorded(page);
       await page.locator(stop).click();
       await ready(page);
       const microphoneLevel = await page.evaluate(async () => {
@@ -917,6 +1037,274 @@ test("the browser Stop sharing action finalizes once", async (t) => {
   );
 });
 
+// A minimal header of the shape Chrome's MediaRecorder writes, in hex: EBML,
+// an unknown-size Segment, Info as Chrome writes it (a 1 ms TimecodeScale,
+// MuxingApp and WritingApp), Tracks, and the first Cluster.
+const SCALE = "2ad7b1 83 0f4240";
+const APPS = "4d80 86 4368726f6d65 5741 86 4368726f6d65";
+const CHROME = [
+  "1a45dfa3 84 42868101",
+  "18538067 01ffffffffffffff",
+  `1549a966 99 ${SCALE} ${APPS}`,
+  "1654ae6b 82 ae80",
+  "1f43b675 01ffffffffffffff",
+];
+const [ebml, segment, info, tracks, cluster] = CHROME;
+const bytes = (...hex) =>
+  Uint8Array.from(hex.join("").replaceAll(" ", "").match(/../g), (byte) =>
+    parseInt(byte, 16),
+  );
+const rewritten = (header, ms) => {
+  const { parts, end } = durationHeader(header, ms);
+  return Uint8Array.from(
+    [...parts, header.subarray(end)].flatMap((part) => [...part]),
+  );
+};
+// Info of `size` bytes: the TimecodeScale and a MuxingApp that fills the rest.
+const infoOf = (size) =>
+  `1549a966 ${(0x80 | size).toString(16)} ${SCALE} 4d80 ${(0x80 | (size - 10)).toString(16)}${"61".repeat(size - 10)}`;
+
+test("a recorder header gains a Duration in Info and keeps every other byte", () => {
+  assert.deepEqual(
+    rewritten(bytes(...CHROME), 8037.5),
+    bytes(
+      ebml,
+      segment,
+      `1549a966 a4 ${SCALE} ${APPS} 4489 88 40bf658000000000`,
+      tracks,
+      cluster,
+    ),
+  );
+  // A 2-byte size is rewritten in one byte, to the same file.
+  assert.deepEqual(
+    rewritten(
+      bytes(ebml, segment, `1549a966 4019 ${SCALE} ${APPS}`, tracks, cluster),
+      8037.5,
+    ),
+    rewritten(bytes(...CHROME), 8037.5),
+  );
+  // 115 bytes grow to 126, the largest 1-byte size.
+  assert.deepEqual(
+    rewritten(bytes(ebml, segment, infoOf(115), tracks, cluster), 1),
+    bytes(
+      ebml,
+      segment,
+      `1549a966 fe ${SCALE} 4d80 e9${"61".repeat(105)} 4489 88 3ff0000000000000`,
+      tracks,
+      cluster,
+    ),
+  );
+});
+
+for (const [shape, header] of [
+  [
+    "a first element other than EBML",
+    ["1a45dfa4 84 42868101", segment, info, tracks, cluster],
+  ],
+  [
+    "an ID padded with zero bytes",
+    ["0000000000" + ebml, segment, info, tracks, cluster],
+  ],
+  ["a Cluster where Segment should be", [ebml, cluster, info, tracks, cluster]],
+  [
+    "a known-size Segment",
+    [ebml, "18538067 0100000000001000", info, tracks, cluster],
+  ],
+  [
+    "a SeekHead where Info should be",
+    [ebml, segment, `114d9b74 87 ${SCALE}`, tracks, cluster],
+  ],
+  ["an unknown-size Info", [ebml, segment, "1549a966 ff", tracks, cluster]],
+  // 116 bytes would grow to 127, which means "unknown".
+  ["an Info too long to grow", [ebml, segment, infoOf(116), tracks, cluster]],
+  [
+    "an Info that already has a Duration",
+    [
+      ebml,
+      segment,
+      `1549a966 92 ${SCALE} 4489 88 0000000000000000`,
+      tracks,
+      cluster,
+    ],
+  ],
+  [
+    "a 1 us TimecodeScale",
+    [ebml, segment, "1549a966 86 2ad7b1 82 03e8", tracks, cluster],
+  ],
+  [
+    "a Title that holds the 1 ms TimecodeScale's bytes",
+    [ebml, segment, `1549a966 8d ${SCALE} 7ba9 83 0f4240`, tracks, cluster],
+  ],
+  [
+    "an Info child that runs past Info",
+    [ebml, segment, `1549a966 8b ${SCALE} 4d80 85 61`, tracks, cluster],
+  ],
+  [
+    "an invalid size in Info",
+    [
+      ebml,
+      segment,
+      `1549a966 92 ${SCALE} 4d80 000000000000000000`,
+      tracks,
+      cluster,
+    ],
+  ],
+  [
+    "an unknown-size child in Info",
+    [
+      ebml,
+      segment,
+      `1549a966 93 ${SCALE} 4d80 ff 5741 86 4368726f6d65`,
+      tracks,
+      cluster,
+    ],
+  ],
+  [
+    "a SeekHead where Tracks should be",
+    [ebml, segment, info, "114d9b74 80", cluster],
+  ],
+  ["no Cluster", [ebml, segment, info, tracks]],
+  [
+    "Cues where the Cluster should be",
+    [ebml, segment, info, tracks, "1c53bb6b 80", cluster],
+  ],
+])
+  test(`a header with ${shape} is refused`, () => {
+    assert.equal(durationHeader(bytes(...header), 1000), null);
+  });
+
+for (const [stopBy, options, stopTake] of [
+  [
+    "a lost microphone",
+    {},
+    (page) =>
+      page.evaluate(() => {
+        const mic = window.mic.getAudioTracks()[0];
+        mic.stop();
+        mic.dispatchEvent(new Event("ended"));
+      }),
+  ],
+  [
+    "a recorder error",
+    {},
+    (page) =>
+      page.evaluate(() => {
+        window.nativeRecorder.onerror();
+        window.nativeRecorder.stop();
+      }),
+  ],
+  [
+    "End recording after a one-byte first chunk",
+    { oneByteFirstChunk: true },
+    async (page) => {
+      assert.ok(
+        await page.evaluate(() => window.firstChunkSplit),
+        "the page received a one-byte first chunk",
+      );
+      await page.locator(stop).click();
+    },
+  ],
+])
+  test(`a take stopped by ${stopBy} downloads with its duration`, async (t) => {
+    const page = await setup(t, options);
+    if (!page) return;
+    await record(page);
+    await page.waitForFunction(
+      () => window.recordedChunks.length >= 3 && window.headerReads > 0,
+    );
+    await stopTake(page);
+    await ready(page);
+    const expected = await page.evaluate(
+      () => (window.stoppedAt - window.startedAt) / 1000,
+    );
+    const played = await playedDuration(page);
+    // The page and this harness time the same two instants; 5 ms only absorbs
+    // a pause between their adjacent calls.
+    assert.ok(
+      Math.abs(played.duration - expected) < 0.005,
+      `played ${played.duration} s, recorded ${expected} s, media error ${played.error}`,
+    );
+    assert.equal(played.seekable, played.duration);
+    // The recording's first 4 KiB are read once.
+    assert.deepEqual(
+      await page.evaluate(() => [window.headerCalls, window.headerSize]),
+      [1, 4096],
+    );
+    const { saved, recorded } = await savedBytes(page);
+    // Info, as in CHROME: ID, a 1-byte size, then its body.
+    const at = recorded.indexOf("1549a966", 0, "hex");
+    const end = at + 5 + recorded[at + 4] - 0x80;
+    assertSameBytes(saved.subarray(end + 11), recorded.subarray(end));
+  });
+
+for (const [header, options, warnings] of [
+  ["whose header read is pending", { headerRead: "pending" }, []],
+  [
+    "whose header read is rejected",
+    { headerRead: "rejected" },
+    ["codetrial recording_header_read_failed NotReadableError: Read refused"],
+  ],
+  [
+    "whose first 4 KiB hold no Cluster",
+    { headerBytes: bytes(ebml, segment, info, tracks) },
+    [],
+  ],
+])
+  test(`a recording ${header} downloads the recorder's bytes`, async (t) => {
+    const page = await setup(t, options);
+    if (!page) return;
+    await record(page);
+    await page.waitForFunction(() => window.headerCalls > 0);
+    await page.locator(stop).click();
+    await ready(page);
+    await assertSavedAsRecorded(page);
+    assert.deepEqual(await page.evaluate(() => window.warnings), warnings);
+  });
+
+test("a header read that settles after its recording stopped does not reach the next", async (t) => {
+  const page = await setup(t, { headerRead: "rejected" });
+  if (!page) return;
+  // The first recording's read is held until the second recording's own read
+  // has been refused, while the second one still records.
+  await page.evaluate(() => {
+    window.nextRead = (read) =>
+      new Promise((resolve) => {
+        window.releaseRead = () => resolve(read());
+      });
+  });
+  await record(page);
+  await page.waitForFunction(() => window.headerCalls === 1);
+  await page.locator(stop).click();
+  await ready(page);
+  await page.evaluate(() => (window.nextRead = null));
+  await record(page);
+  await page.waitForFunction(() => window.headerCalls === 2);
+  await page.evaluate(() => window.releaseRead());
+  await headerRead(page);
+  await page.locator(stop).click();
+  await page.waitForFunction(() => window.created.length === 2);
+  await assertSavedAsRecorded(page);
+});
+
+test("a Duration that fails to be written still downloads the recorder's bytes", async (t) => {
+  const page = await setup(t);
+  if (!page) return;
+  await record(page);
+  await headerRead(page);
+  // The header was read; now the rewrite throws where it slices the recording.
+  await page.evaluate(() => {
+    Blob.prototype.slice = () => {
+      throw new Error("Slice refused");
+    };
+  });
+  await page.locator(stop).click();
+  await ready(page);
+  await assertSavedAsRecorded(page);
+  assert.deepEqual(await page.evaluate(() => window.warnings), [
+    "codetrial recording_duration_failed Error: Slice refused",
+  ]);
+});
+
 test("server recording retains its existing controls", async (t) => {
   const page = await setup(t, { serverRecording: true });
   if (!page) return;
@@ -1016,6 +1404,7 @@ test("a recording that cannot finish still points to its partial take", async (t
       throw new Error("Stop refused");
     };
   });
+  await headerRead(page);
   await page.locator(stop).click();
   await ready(page);
   assert.ok(await page.locator(download).getAttribute("href"));
@@ -1023,6 +1412,9 @@ test("a recording that cannot finish still points to its partial take", async (t
     await page.locator(status).textContent(),
     /could not finish.*download any available recording/,
   );
+  // With no stop event there is no duration to write.
+  await assertSavedAsRecorded(page);
+  assert.deepEqual(await page.evaluate(() => window.warnings), []);
 });
 
 test("an error stop saves the partial take before leaving the page releases it", async (t) => {
