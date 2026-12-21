@@ -57,6 +57,12 @@ export const assertRejectsSome = (problem, run, message) => {
   );
 };
 
+/// Uses the named case when `label` is given, otherwise any rejecting case.
+export const assertRejectsPinned = (problem, label, run, message) =>
+  label === undefined
+    ? assertRejectsSome(problem, run, message)
+    : assertRejects(problem, label, run, message);
+
 /// The labels of every built-in case of `problem` that rejects `solve`, in
 /// case order, for a test that asks which cases a wrong solution depends on:
 /// a solution only one case rejects is what the judge accepts again without
