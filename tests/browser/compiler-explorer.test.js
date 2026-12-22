@@ -281,48 +281,94 @@ test("harness generator covers every function problem without network access", (
     if (spec.kind !== "function") continue;
     // #945: the C harness buffers its results and writes them to descriptor 1
     // once, so what an answer prints cannot land inside them. Names that can
-    // write to descriptor 1 may appear only in the fdopen prototype, the flush
-    // of the answer's output, that final stream, and the reopen of stdout on
-    // /dev/null after it. runnerSpec adds the original-node check the browser
-    // runs.
-    const cStdout = generateHarness(
+    // write to descriptor 1 may appear only in the fdopen prototype, the
+    // harness's own stream, the flush of the answer's output before the first
+    // case and after each, and the reopen of stdout on /dev/null at the end.
+    // runnerSpec adds the original-node check the browser runs.
+    const runnable = runnerSpec(spec);
+    const c = generateHarness(
       "c",
-      runnerSpec(spec),
+      runnable,
       "int placeholder(void) { return 0; }",
-    )
+    );
+    const cStdout = c
       .replace(/\/\*[\s\S]*?\*\//g, "")
       .match(
         /\w*\(?\bstdout\b|(?<![\w.])(?:v?w?printf|v?dprintf|puts|putw?char(?:_unlocked)?|write|fdopen|freopen|dup2?)\s*\(\d*/g,
       );
     assert.deepEqual(
       cStdout,
-      ["fdopen(", "fflush(stdout", "fdopen(1", "freopen(", "stdout"],
+      [
+        "fdopen(",
+        "fdopen(1",
+        "fflush(stdout",
+        ...runnable.cases.map(() => "fflush(stdout"),
+        "freopen(",
+        "stdout",
+      ],
       `C harness for ${id}`,
     );
-    // #981: each C++ main returns through writeHarnessResults, which flushes
-    // the answer's narrow and wide output before it writes the results.
+    assertCaseEnds(
+      c,
+      runnable,
+      `fputs(${CASE_END_C}, harnessStdout);`,
+      `C harness for ${id}`,
+    );
+    const cpp = generateHarness("cpp", runnable, "class Solution {};");
+    // #981: each C++ main returns through writeHarnessResults, which writes
+    // the results on a stream of the harness's own.
     assert.match(
-      generateHarness("cpp", spec, "class Solution {};"),
+      cpp,
       /\n  return codetrial_harness::writeHarnessResults\(results\);\n\}$/,
       `C++ harness for ${id}`,
     );
-    assert.doesNotThrow(
-      () => generateHarness("java", spec, "class Solution {}"),
+    assertCaseEnds(
+      cpp,
+      runnable,
+      "codetrial_harness::endCase();",
+      `C++ harness for ${id}`,
+    );
+    assertCaseEnds(
+      generateHarness("java", runnable, "class Solution {}"),
+      runnable,
+      `System.out.print(${CASE_END_C});`,
       `Java harness for ${id}`,
     );
   }
 });
 
+// The page splits what a compiled run printed at these markers, drops the
+// piece from before the first case and hands the rest to the results in order,
+// so one missing or extra marker gives every later case another case's output.
+const CASE_END_C = '"\\037CT\\037"';
+function assertCaseEnds(source, spec, statement, message) {
+  assert.equal(
+    source.split(statement).length - 1,
+    spec.cases.length + 1,
+    `${message}: one ${statement} before the cases and one per case`,
+  );
+}
+
 test("harness generator covers every class problem without network access", () => {
   for (const [id, spec] of Object.entries(judges)) {
     if (spec.kind !== "class") continue;
+    const runnable = runnerSpec(spec);
+    const cpp = generateHarness("cpp", runnable, `class ${spec.className} {};`);
     assert.match(
-      generateHarness("cpp", spec, `class ${spec.className} {};`),
+      cpp,
       /\n  return codetrial_harness::writeHarnessResults\(results\);\n\}$/,
       `C++ class harness for ${id}`,
     );
-    assert.doesNotThrow(
-      () => generateHarness("java", spec, `class ${spec.className} {}`),
+    assertCaseEnds(
+      cpp,
+      runnable,
+      "codetrial_harness::endCase();",
+      `C++ class harness for ${id}`,
+    );
+    assertCaseEnds(
+      generateHarness("java", runnable, `class ${spec.className} {}`),
+      runnable,
+      `System.out.print(${CASE_END_C});`,
       `Java class harness for ${id}`,
     );
     assert.throws(

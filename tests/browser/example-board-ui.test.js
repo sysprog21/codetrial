@@ -1068,6 +1068,20 @@ test("the example drawer preserves code, journals pen strokes, and sends the cle
       .evaluate((node) => node.getBoundingClientRect().height),
     beforeHeight,
   );
+  // A result's own toggle, left open, does not hold the collapsed drawer open.
+  await page.locator("#results-body").evaluate((node) => {
+    node.innerHTML = "<details open><summary>printed</summary></details>";
+    node.hidden = false;
+  });
+  await page.waitForFunction(() =>
+    document.querySelector(".test-drawer").style.height.endsWith("px"),
+  );
+  await page.locator("#results-body").evaluate((node) => {
+    node.hidden = true;
+  });
+  await page.waitForFunction(
+    () => document.querySelector(".test-drawer").style.height === "auto",
+  );
 });
 
 test("example text drafts do not hand over before confirmation or after cancellation", async (t) => {

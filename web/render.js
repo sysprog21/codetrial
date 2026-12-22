@@ -14,6 +14,7 @@ import {
   modeIsWhiteboard,
   modeLabel,
   orPlaceholder,
+  PRINTED_OUTPUT_LIMIT,
   surfaceLabel,
   languageLabel,
   verdictLabel,
@@ -165,10 +166,28 @@ export function resultsMarkup(
         : observed
           ? `${input}got ${escapeHtml(item.got)}`
           : `${input}expected ${escapeHtml(item.expected)}\ngot ${escapeHtml(item.got)}`;
+    // What the answer printed while the case ran. A passing case keeps it
+    // behind a closed toggle, so it adds one line however much was printed.
+    // The newline in front is the one HTML drops right after <pre>. HTML
+    // breaks the line at a carriage return as well, so it is counted as one.
+    // The break that ends a complete text opens no line; one that ends a cut
+    // text does, since the answer printed more after it.
+    const normalized = (item.output ?? "").replace(/\r\n?/g, "\n");
+    const output = item.outputCut ? normalized : normalized.replace(/\n$/, "");
+    const printedLines = output.split("\n").length;
+    const printed = item.output
+      ? `\n${escapeHtml(output)}${item.outputCut ? `\n(cut at ${PRINTED_OUTPUT_LIMIT} characters)` : ""}`
+      : "";
     return `
       <li>
         <div><span class="${passed ? "good" : "critical"}">${observed ? "OUTPUT" : passed ? "OK" : "FAIL"}</span> ${escapeHtml(item.label)} <span>${escapeHtml(item.timeMs)}ms</span></div>
-        ${passed ? "" : `<pre>${detail}</pre>`}
+        ${
+          passed
+            ? printed
+              ? `<details class="printed-output"><summary class="muted small"><span class="visually-hidden">${escapeHtml(item.label)}: </span>printed, ${item.outputCut ? "first " : ""}${printedLines} line${printedLines === 1 ? "" : "s"}</summary><pre>${printed}</pre></details>`
+              : ""
+            : `<pre>${detail}${printed ? `\nprinted${printed.replace(/\n/g, "\n  ")}` : ""}</pre>`
+        }
       </li>
     `;
   };

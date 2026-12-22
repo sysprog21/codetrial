@@ -487,6 +487,211 @@ public:
     );
   }
 
+  // #991: each case gets what the answer printed while it ran, so a marker
+  // that comes out ahead of the case's own output, or not at all, moves every
+  // later case's output.
+  const powCases = judges["powx-n"].cases;
+  const byCase = (results, expected) =>
+    assert.deepEqual(
+      results.map((result) => result.output),
+      powCases.map(({ input: [, n] }, index) => expected(n, index)),
+    );
+  for (const [language, what, code, skip, expected] of [
+    [
+      "c",
+      "the answer",
+      candidateSource("compiler-explorer-toolchain-values/prints-per-case.c"),
+      noCc,
+      (n, index) => [`line ${n}\n`, "no newline", undefined][index % 3],
+    ],
+    [
+      "c",
+      "a wide answer",
+      candidateSource("compiler-explorer-toolchain-values/prints-wide.c"),
+      noCc,
+      (n) => `wide ${n}\n`,
+    ],
+    [
+      "cpp",
+      "the answer",
+      candidateSource("compiler-explorer-toolchain-values/prints-per-case.cpp"),
+      noGpp,
+      (n, index) =>
+        [`cout ${n}\n`, `printf ${n}`, `wcout ${n}\n`, `throw ${n}\n`][
+          index % 4
+        ],
+    ],
+    [
+      "cpp",
+      "a wide answer",
+      candidateSource("compiler-explorer-toolchain-values/prints-wide.cpp"),
+      noGpp,
+      (n) => `wide ${n}\n`,
+    ],
+    [
+      "java",
+      "the answer",
+      candidateSource(
+        "compiler-explorer-toolchain-values/prints-per-case.java",
+      ),
+      noJava,
+      (n, index) => [`line ${n}\n`, "no newline", `throw ${n}\n`][index % 3],
+    ],
+  ])
+    it(
+      `${language} harness gives each case what ${what} printed in it`,
+      { skip },
+      async () => byCase(await runJudge(language, "powx-n", code), expected),
+    );
+
+  for (const [language, code, skip] of [
+    [
+      "cpp",
+      candidateSource("compiler-explorer-toolchain-values/prints-in-push.cpp"),
+      noGpp,
+    ],
+    [
+      "java",
+      candidateSource("compiler-explorer-toolchain-values/prints-in-push.java"),
+      noJava,
+    ],
+  ])
+    it(
+      `${language} class harness gives each case what its calls printed`,
+      { skip },
+      async () => {
+        const { cases } = judges["min-stack"];
+        assert.deepEqual(
+          (await runJudge(language, "min-stack", code)).map(
+            (result) => result.output,
+          ),
+          cases.map(
+            ({ input: [methods, args] }) =>
+              methods
+                .map((method, index) =>
+                  method === "push" ? `push ${args[index][0]}\n` : "",
+                )
+                .join("") || undefined,
+          ),
+        );
+      },
+    );
+
+  it(
+    "C harness ends a case it refuses before calling the answer",
+    { skip: noCc },
+    async () => {
+      // The refusal breaks out of the case's block; its marker must not go
+      // with it, or the next case's output would show on this one.
+      const results = await runJudge(
+        "c",
+        "lowest-common-ancestor-of-a-binary-tree",
+        `#include <stdio.h>
+struct TreeNode* nearestSharedApprover(struct TreeNode* root, struct TreeNode* p, struct TreeNode* q) {
+    printf("visit %d\\n", root->val);
+    return root;
+}`,
+        [
+          [[1], 7, 1],
+          [[2], 2, 2],
+        ].map((input) => ({ input })),
+      );
+      assert.equal(results[0].error, "Could not find tree node value 7.");
+      assert.deepEqual(
+        results.map((result) => result.output),
+        [undefined, "visit 2\n"],
+      );
+    },
+  );
+
+  it(
+    "Java harness keeps non-ASCII output where the runner's locale is ASCII",
+    { skip: noJava },
+    async () => {
+      // There System.out writes "?" for every character it cannot encode. The
+      // function and class harnesses each have a main of their own.
+      for (const [id, code, actual] of [
+        [
+          "integer-to-roman",
+          candidateSource(
+            "compiler-explorer-toolchain-values/prints-non-ascii.java",
+          ),
+          "αβ café 😀",
+        ],
+        [
+          "min-stack",
+          candidateSource(
+            "compiler-explorer-toolchain-values/prints-non-ascii-in-push.java",
+          ),
+        ],
+      ]) {
+        const [result] = await runCompiled(
+          "java",
+          { ...judges[id], cases: judges[id].cases.slice(0, 1) },
+          code,
+          { env: { LC_ALL: "C" } },
+        );
+        assert.match(result.output, /^(αβ café 😀\n)+$/, id);
+        if (actual) assert.equal(result.actual, actual);
+      }
+    },
+  );
+
+  it(
+    "Java harness runs an answer whose own System has no setOut",
+    { skip: noJava },
+    async () => {
+      const [result] = await runCompiled(
+        "java",
+        { ...judges["powx-n"], cases: judges["powx-n"].cases.slice(0, 1) },
+        `class System {
+          static final java.io.PrintStream out = java.lang.System.out;
+          static long nanoTime() { return java.lang.System.nanoTime(); }
+        }
+        class Solution { public double growthOverPeriods(double x, int n) { System.out.println("own"); return 1; } }`,
+      );
+      assert.deepEqual([result.actual, result.output], [1, "own\n"]);
+    },
+  );
+
+  // A newer javac checks the syntax and the library against Java 8 when asked;
+  // javac 8 has no such option and checks both by itself. One too new to know
+  // Java 8 cannot tell, so it skips.
+  for (const [id, solution] of [
+    [
+      "integer-to-roman",
+      candidateSource(
+        "compiler-explorer-toolchain-values/prints-non-ascii.java",
+      ),
+    ],
+    [
+      "min-stack",
+      candidateSource(
+        "compiler-explorer-toolchain-values/prints-non-ascii-in-push.java",
+      ),
+    ],
+  ]) {
+    it(`Java ${id} harness compiles on Java 8`, { skip: noJava }, async (t) => {
+      const { stdout, stderr } = await run("javac", ["-version"]);
+      const release = /^javac 1\.8/m.test(stdout + stderr)
+        ? []
+        : ["--release", "8"];
+      const known = run("javac", [...release, "-version"]).then(
+        () => true,
+        () => false,
+      );
+      if (!(await known)) return t.skip("javac no longer compiles for Java 8");
+      const dir = mkdtempSync(join(tmpdir(), "codetrial-java-8-"));
+      try {
+        const source = join(dir, "Main.java");
+        writeFileSync(source, generateHarness("java", judges[id], solution));
+        await run("javac", [...release, source]);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  }
+
   it(
     "C harness keeps trigraph sequences and control characters in candidate strings",
     { skip: noCc },
