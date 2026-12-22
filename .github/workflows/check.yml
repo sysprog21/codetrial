@@ -205,6 +205,23 @@ jobs:
             push) python3 scripts/audit.py ;;
             *) exit 2 ;;
           esac
+      # A pull request that changes a supported avatar's url, size or SHA-256,
+      # or the download deadline avatar.js gives modelBytes, is checked against
+      # the real asset, so a wrong pin or a deadline too short for the download
+      # fails here instead of making that appearance voice-only after merge.
+      # It runs the PR's own descriptors, deadline and scanner, reads nothing
+      # but the checkout, and leaves the tracking issue to the daily audit on
+      # main. HEAD^1 is the base the PR merges into; when it cannot be read the
+      # step fails rather than skip.
+      - name: Verify proposed avatar pins
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        run: |
+          changed=$(git diff --name-only HEAD^1 HEAD -- web/avatar/model.js web/avatar/avatar.js scripts/audit-avatar.mjs)
+          if [ -z "$changed" ]; then
+            echo "No avatar descriptor, deadline or scanner change; the asset scan is skipped."
+            exit 0
+          fi
+          node scripts/audit-avatar.mjs
 
   gates:
     name: gates (${{ matrix.lane }}${{ matrix.shard && format(' {0}', matrix.shard) || '' }})
@@ -660,7 +677,7 @@ jobs:
             exit 1
           fi
           if [ "$AUDIT" != success ]; then
-            echo "::error::security audit: $AUDIT. See the audit job for new vulnerabilities or an incomplete scan."
+            echo "::error::security audit: $AUDIT. See the audit job for new vulnerabilities, a failed avatar pin scan or an incomplete scan."
             exit 1
           fi
           case "$MUTANTS/$PLAN" in
