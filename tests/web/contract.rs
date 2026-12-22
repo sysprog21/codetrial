@@ -948,6 +948,12 @@ fn static_problem_bank_and_judges_cover_each_problem() {
         ("course-schedule", "six modules with three requirements"),
         ("course-schedule", "three modules without requirements"),
         ("course-schedule-ii", "branching dependencies"),
+        ("course-schedule-ii", "loop beside a free migration"),
+        ("course-schedule-ii", "three-migration loop"),
+        (
+            "course-schedule-ii",
+            "loop of three beside a free migration",
+        ),
         ("snakes-and-ladders", "unreachable trap"),
         ("snakes-and-ladders", "portal lands on another portal"),
         (
