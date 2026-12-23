@@ -712,6 +712,12 @@ for (const selection of ["practice", "strict"]) {
         await page.evaluate(() => window.consentDeadline?.ms),
         20_000,
       );
+      const warning = page.waitForEvent(
+        "console",
+        (message) =>
+          message.type() === "warning" &&
+          message.text().startsWith("codetrial connect_failed"),
+      );
       const aborted = page.waitForEvent(
         "requestfailed",
         (request) => request === consent,
@@ -727,6 +733,11 @@ for (const selection of ["practice", "strict"]) {
         stage,
       );
       await within(aborted, "consent abort");
+      const logged = await within(warning, "connection warning");
+      assert.deepEqual(
+        await logged.args()[1].evaluate((e) => [e.name, e.message]),
+        ["TimeoutError", "Interview start timed out"],
+      );
       if (selection === "strict") {
         await strictFailure(
           page,

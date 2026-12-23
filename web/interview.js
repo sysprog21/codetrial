@@ -2450,17 +2450,11 @@ async function connect(preflight, presenting, liveKitSdkReady) {
       return false;
     }
     error = startupFailure || error;
-    const practiceTimeout = !strict && error?.name === "TimeoutError";
-    const failure = practiceTimeout
-      ? new Error(
-          "The interview connection timed out. Offline practice is ready.",
-        )
-      : error;
     // Swallowed for the candidate, logged for everyone else. Offline practice
     // mode is a reasonable fallback but a terrible diagnosis: it looks the same
     // whether the server has no LiveKit credentials, the token was refused, or
     // the microphone failed to publish after a successful connect.
-    console.warn("codetrial connect_failed", failure);
+    console.warn("codetrial connect_failed", error);
     // Whatever threw may have thrown after `connectLiveKit` already joined and
     // published, and dropping the reference does not leave the room. That is
     // how a page ran "offline practice" with a live LiveKit room underneath it,
@@ -2478,7 +2472,7 @@ async function connect(preflight, presenting, liveKitSdkReady) {
     // interview is over, so no fallback is offered under its ending.
     if (state.phase !== "live") return false;
     if (!preserveMicrophone) localRecording.stop({ discard: true });
-    let reason = failure?.message;
+    let reason = error?.message;
     if (error?.startup) {
       reason = interviewerReconnectMessage(error.startup, { strict });
     } else if (strict && error?.code === "livekit_sdk_unavailable") {
@@ -2537,7 +2531,9 @@ async function connect(preflight, presenting, liveKitSdkReady) {
     const degraded = providerUiState(
       "degraded",
       reason,
-      practiceTimeout ? failure.message : undefined,
+      error?.name === "TimeoutError"
+        ? "The interview connection timed out. Offline practice is ready."
+        : undefined,
     );
     if (error?.startup) {
       degraded.message = interviewerReconnectMessage(error.startup);
