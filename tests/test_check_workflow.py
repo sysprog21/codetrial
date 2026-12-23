@@ -535,7 +535,7 @@ class AvatarPinScanTests(unittest.TestCase):
 
         A stub `node` records what it was asked to run and exits `node_exit`.
         Without `parent` the checkout holds one commit, so the change cannot be
-        read. Actions runs a step with no `shell:` as `bash -e`.
+        read.
         """
         with tempfile.TemporaryDirectory() as work:
             repo = Path(work, "repo")
@@ -555,7 +555,7 @@ class AvatarPinScanTests(unittest.TestCase):
                 f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{calls}"\nexit {node_exit}\n',
             )
             done = subprocess.run(
-                ["bash", "-e", "-c", support.run_block(self.step)],
+                [*support.actions_shell(self.step), "-c", support.run_block(self.step)],
                 cwd=repo,
                 env={
                     **support.GIT_ENV,

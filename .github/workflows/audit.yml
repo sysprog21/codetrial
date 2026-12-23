@@ -47,6 +47,9 @@ jobs:
           fi
       - name: Track remediation
         if: ${{ !cancelled() && steps.audit.outputs.findings != '' }}
+        # pipefail: a failed `gh api` must stop the step, not reach jq as an
+        # empty list that reads as "no tracking issue yet".
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
