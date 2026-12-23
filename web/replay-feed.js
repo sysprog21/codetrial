@@ -354,7 +354,10 @@ export async function postStartJson(url, payload) {
   } catch (error) {
     // Firefox can report AbortError at either stage of a timed-out fetch.
     if (signal.aborted)
-      throw new DOMException("Interview start timed out", "TimeoutError");
+      // Chromium gives a DOMException built here no stack, so throw an Error.
+      throw Object.assign(new Error("Interview start timed out"), {
+        name: "TimeoutError",
+      });
     // Strict also recognizes gateway timeouts with a non-JSON body.
     if (response && !response.ok) error.status = response.status;
     throw error;

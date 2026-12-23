@@ -297,7 +297,6 @@ test("the actual connection preserves refusal reasons and gates the init deadlin
       clearTimeout,
       LIVEKIT_SDK_LOAD_TIMEOUT_MS: SDK_WAIT_MS,
       START_REQUEST_TIMEOUT_MS: 20_000,
-      DOMException,
       fetch: async () => {
         if (outcome === "offline")
           throw new Error("Live session not configured");
