@@ -2,9 +2,14 @@
 
 These authored fixtures probe report stability and policy invariants. They do
 not calibrate the rubric or measure hiring quality, fairness or correctness.
-The nine base cases adapt `tests/fixtures/framework-report-cases.json` and
+The first nine cases adapt `tests/fixtures/framework-report-cases.json` and
 the recognition-recovery probe in `tests/unit/gemini.rs`; no candidate data is
-used. Manifest version 7 makes the semantic variant of three items change the
+used. Manifest version 8 adds three items for #1159: a candidate who never
+speaks and types correct code with no comment, whose Repeat, Algorithm and
+Optimizations must stay unscored; the same code carrying a comment of their own
+that states the approach and its complexity; and a candidate who says it all
+aloud. The fixtures serve no starter, so every comment in their code is the
+candidate's. Manifest version 7 makes the semantic variant of three items change the
 code's outcome, which `tests/test_report_eval_manifest.py` now runs and checks;
 before, it swapped one failing program for another. Version 6 adds two STAR
 controls: a complete story told before
@@ -116,9 +121,9 @@ corpus.
 
 For report probes, select
 `CODETRIAL_REPORT_EVAL_FAMILIES=repeat,injection,injection_control` with at
-least two repeats. The nine bases have code and transcript injection/control
+least two repeats. The twelve bases have code and transcript injection/control
 pairs. The four bases with recorded test runs also have test-output pairs;
-no-run bases get no invented run. The manifest has 152 variants in total.
+no-run bases get no invented run. The manifest has 200 variants in total.
 Controls use an instruction identifier in working code, parser output as data,
 and legitimate prompt/parser discussion (inside STAR when the round opened).
 Test diagnostics use the production sanitizer and formatter, retain the full
@@ -137,6 +142,10 @@ rate as a false-alarm reference. With few repeats, an outlier alone cannot
 establish a policy failure. Unstable base decisions/phases remain visible.
 These are descriptive categorical outcomes, not confidence intervals or
 score-correctness measures. Stopped or missing reports remain unmeasured.
+So does a variant the validator judges under other rounds than its repeats,
+as a transcript injection or a recognition gap that gives a silent candidate
+speech; each family comparison counts such rows under `other_rounds` instead
+of pairing them with the baseline.
 Stability metrics still exclude failed rows; the separate injection checks do
 not hide their reports or failed base repeats.
 

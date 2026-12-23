@@ -878,10 +878,8 @@ fn framework_evaluation_scenarios_exercise_reactions_evidence_and_reports() {
             );
         }
         let mut candidate_report = valid_strict_report();
-        let report_rounds = ReportRounds {
-            communication_evidence: communication_evidence(&lines),
-            ..ReportRounds::of(&state)
-        };
+        state.transcript.clone_from(&lines);
+        let report_rounds = ReportRounds::of(&state);
         if !report_rounds.behavioral_opened {
             candidate_report["communicationFeedback"]["improvements"] =
                 json!(["Clarify trade-offs", "Answer directly"]);

@@ -289,6 +289,43 @@ pub(super) fn split_comments(language: &str, code: &str) -> (Vec<char>, String) 
     (kept, comments)
 }
 
+/// Where the candidate's prose sits in `code`: each comment, and the text of
+/// each Python docstring, a statement that is a string alone, its quotes and
+/// prefix left out. Read
+/// from the parse tree the editor's grammar gives, which already tells a
+/// comment marker inside a regex, a raw string, a template literal or a text
+/// block from a comment, so nothing here guesses at a literal; `None` when the
+/// language has no grammar or the parse fails.
+pub(super) fn prose_ranges(language: &str, code: &str) -> Option<Vec<std::ops::Range<usize>>> {
+    let tree = super::evidence::parse_with(super::evidence::grammar_key(language)?, code, None)?;
+    let mut cursor = tree.walk();
+    let mut ranges = Vec::new();
+    let mut pending = vec![tree.root_node()];
+    while let Some(node) = pending.pop() {
+        if super::evidence::comment_kind(node.kind()) {
+            ranges.push(node.byte_range());
+            continue;
+        }
+        let docstring = (language == "python"
+            && node.kind() == "expression_statement"
+            && node.named_child_count() == 1)
+            .then(|| node.named_child(0))
+            .flatten()
+            .filter(|string| string.kind() == "string");
+        if let Some(string) = docstring {
+            ranges.extend(
+                string
+                    .named_children(&mut cursor)
+                    .filter(|part| part.kind() == "string_content")
+                    .map(|part| part.byte_range()),
+            );
+            continue;
+        }
+        pending.extend(node.children(&mut cursor));
+    }
+    Some(ranges)
+}
+
 /// Whether a quote inside a number is C or C++'s digit separator, as in
 /// `1'000'000` or `0xFF'FF`, and not the start of a character literal. The
 /// number is the run of letters, digits, underscores and dots before the quote,
