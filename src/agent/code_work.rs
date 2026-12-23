@@ -224,44 +224,107 @@ pub(super) fn uncommented_chars(language: &str, code: &str) -> Vec<char> {
 /// comment to a line. Comments are `#` to the end of the line in Python, `//`
 /// to the end of the line and `/* */` in the other tabs. A quote opens a string
 /// until the same quote closes it, past a backslash escape, so a `#` or `//`
-/// inside a literal is code; in Python a tripled quote opens a string only the
-/// same three close, so a lone quote inside a docstring does not end it. An
-/// unterminated string runs to the end and keeps everything after it counted,
-/// which errs toward asking for a rerun; an unterminated block comment hides
-/// the rest, and what it hid is counted as removed.
+/// inside a literal is code; in Python and Java a tripled quote opens a string
+/// only the same three close, so a lone quote inside a docstring does not end
+/// it, and a C++ raw string runs to its closing delimiter. A string other than
+/// a tripled one, a raw string or a template literal also ends with its line,
+/// as no other spans lines in these languages, so a quote misread,
+/// as one inside a regex literal, hides nothing past its line. An unterminated
+/// block comment hides the rest, and what it hid is counted as removed.
 pub(super) fn split_comments(language: &str, code: &str) -> (Vec<char>, String) {
+    let (kept, comments, _) = lex(language, code);
+    (kept, comments)
+}
+
+/// The comments in `code`, then the text of each Python docstring, one to a
+/// line, read in one pass of the lexer `split_comments` uses, so a docstring is
+/// found exactly where it sees a string and never inside a comment.
+pub(super) fn comments_and_docstrings(language: &str, code: &str) -> String {
+    let (_, mut written, docstrings) = lex(language, code);
+    written.push_str(&docstrings);
+    written
+}
+
+/// `split_comments`, plus the text of the Python docstrings it read: a string,
+/// single or tripled and prefixed or not, that opens its line outside any
+/// bracket, as a docstring opens a module, class or function body, rather than
+/// a literal assigned, passed or returned.
+fn lex(language: &str, code: &str) -> (Vec<char>, String, String) {
     let hash_comments = language == "python";
     let mut kept = Vec::with_capacity(code.len());
     let mut comments = String::new();
+    let mut docstrings = String::new();
     let mut chars = code.chars().peekable();
-    // The quote that opened the current string, and whether it was tripled.
-    let mut quote: Option<(char, bool)> = None;
+
+    // The quote that opened the current string, whether it was tripled, and
+    // whether it is a docstring.
+    let mut quote: Option<(char, bool, bool)> = None;
+
+    // Whether only whitespace precedes this point on its line, and how many
+    // brackets are open, kept as the code is read so no quote looks back. A
+    // letter of a Python string prefix (`r`, `b`, `u`, `f`, either case) leaves
+    // it unchanged, so `r"""` still opens its line; no Python keyword is
+    // spelled with those letters alone, and only Python has docstrings.
+    let (mut line_blank, mut depth) = (true, 0usize);
     let tripled = |chars: &std::iter::Peekable<std::str::Chars<'_>>, quote: char| {
         let mut ahead = chars.clone();
         ahead.next() == Some(quote) && ahead.next() == Some(quote)
     };
+
+    // A backslash escapes the next character, in a string or out of one: out of
+    // one, as in a regex literal (`/\/\//`) or a line continuation, an escaped
+    // slash opens no comment and an escaped newline ends no line. A CRLF is
+    // escaped whole.
+    let escape = |chars: &mut std::iter::Peekable<std::str::Chars<'_>>, kept: &mut Vec<char>| {
+        if let Some(next) = chars.next() {
+            kept.push(next);
+            if next == '\r' {
+                kept.extend(chars.next_if_eq(&'\n'));
+            }
+        }
+    };
     while let Some(character) = chars.next() {
-        if let Some((open, triple)) = quote {
+        if let Some((open, triple, docstring)) = quote {
             kept.push(character);
             if character == '\\' {
-                kept.extend(chars.next());
+                escape(&mut chars, &mut kept);
+            } else if character == '\n' && !triple && open != '`' {
+                // Only a tripled string, a Java text block or a template
+                // literal spans lines. Any other ends with its line, so a quote
+                // misread, as one inside a regex literal, takes no more.
+                quote = None;
+                line_blank = true;
             } else if character == open && (!triple || tripled(&chars, open)) {
                 if triple {
                     kept.extend(chars.by_ref().take(2));
                 }
+                if docstring {
+                    docstrings.push('\n');
+                }
                 quote = None;
+                continue;
+            }
+            if docstring {
+                docstrings.push(character);
             }
             continue;
         }
         match character {
             '\'' if digit_separator(language, &kept, chars.peek()) => kept.push(character),
+            '"' if language == "cpp" && raw_prefix(&kept) && raw_opening(&chars) => {
+                kept.push(character);
+                raw_string(&mut chars, &mut kept);
+                line_blank = false;
+            }
             '"' | '\'' | '`' => {
-                let triple = hash_comments && tripled(&chars, character);
+                let triple = (hash_comments || language == "java") && tripled(&chars, character);
+                let docstring = hash_comments && line_blank && depth == 0;
+                line_blank = false;
                 kept.push(character);
                 if triple {
                     kept.extend(chars.by_ref().take(2));
                 }
-                quote = Some((character, triple));
+                quote = Some((character, triple, docstring));
             }
             '#' if hash_comments => {
                 comments.extend(std::iter::from_fn(|| chars.next_if(|&next| next != '\n')));
@@ -282,11 +345,78 @@ pub(super) fn split_comments(language: &str, code: &str) -> (Vec<char>, String) 
                 }
                 comments.push('\n');
             }
-            _ => kept.push(character),
+            '\\' => {
+                kept.push(character);
+                escape(&mut chars, &mut kept);
+            }
+            _ => {
+                kept.push(character);
+                if "rRbBuUfF".contains(character) {
+                    continue;
+                }
+                match character {
+                    '\n' => line_blank = true,
+                    '(' | '[' | '{' => depth += 1,
+                    ')' | ']' | '}' => depth = depth.saturating_sub(1),
+                    _ => {}
+                }
+                line_blank &= character.is_whitespace();
+            }
         }
     }
     kept.retain(|character| !character.is_whitespace());
-    (kept, comments)
+    (kept, comments, docstrings)
+}
+
+/// Whether the quote about to open a string follows a C++ raw string prefix:
+/// `R`, after an optional `u8`, `u`, `U` or `L`, with no identifier character
+/// before it, so `R"(` opens a raw string and `FOR"(` does not. The browser's
+/// tokenizer reads the prefix and the delimiter the same way.
+fn raw_prefix(kept: &[char]) -> bool {
+    let Some(before) = kept.strip_suffix(&['R']) else {
+        return false;
+    };
+    let before = [&['u', '8'][..], &['u'], &['U'], &['L']]
+        .into_iter()
+        .find_map(|encoding| before.strip_suffix(encoding))
+        .unwrap_or(before);
+    !before
+        .last()
+        .is_some_and(|last| last.is_ascii_alphanumeric() || matches!(last, '_' | '$'))
+}
+
+/// Whether a raw string's delimiter, at most 16 characters with no whitespace,
+/// parenthesis or backslash, and then its `(` follow the opening quote. A quote
+/// with neither opens an ordinary string.
+fn raw_opening(chars: &std::iter::Peekable<std::str::Chars<'_>>) -> bool {
+    chars
+        .clone()
+        .take(17)
+        .position(|next| next == '(')
+        .is_some_and(|length| {
+            chars
+                .clone()
+                .take(length)
+                .all(|next| !next.is_whitespace() && !matches!(next, ')' | '\\'))
+        })
+}
+
+/// The rest of a C++ raw string after its opening quote: the delimiter, then
+/// everything through `)`, the delimiter and `"`, newlines included, with no
+/// escape. An unterminated one runs to the end of the code.
+fn raw_string(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, kept: &mut Vec<char>) {
+    let delimiter: Vec<char> = std::iter::from_fn(|| chars.next_if(|&next| next != '(')).collect();
+    kept.extend(&delimiter);
+    let close: Vec<char> = std::iter::once(')')
+        .chain(delimiter)
+        .chain(std::iter::once('"'))
+        .collect();
+    for next in chars.by_ref() {
+        kept.push(next);
+        if kept.ends_with(&close) {
+            break;
+        }
+    }
 }
 
 /// Whether a quote inside a number is C or C++'s digit separator, as in
