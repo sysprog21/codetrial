@@ -17031,6 +17031,18 @@
           ]
         ],
         "expected": 11
+      },
+      {
+        "label": "negative triplicate",
+        "input": [
+          [
+            -7,
+            5,
+            -7,
+            -7
+          ]
+        ],
+        "expected": 5
       }
     ],
     "paramNames": [
