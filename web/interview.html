@@ -404,7 +404,26 @@
             spellcheck="false"
             wrap="off"
             aria-label="Code editor"
+            aria-autocomplete="list"
+            aria-controls="editor-completions"
+            aria-describedby="editor-completion-help"
+            aria-keyshortcuts="Alt+/"
           ></textarea>
+          <ul
+            id="editor-completions"
+            class="editor-completions"
+            role="listbox"
+            aria-label="Matching names"
+            hidden
+          ></ul>
+          <span id="editor-completion-help" class="visually-hidden"
+            >Complete a name with Alt+/ (Option+/ on macOS).</span
+          >
+          <span
+            id="editor-completion-status"
+            class="visually-hidden"
+            role="status"
+          ></span>
         </div>
         <div
           id="test-drawer-resizer"

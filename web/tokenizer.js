@@ -1,4 +1,5 @@
 import { parseSyntax } from "./syntax-parser.js";
+import { IDENTIFIER_PART, IDENTIFIER_START } from "./identifiers.js";
 
 const SYNTAX_REGIONS = {
   python: {
@@ -50,9 +51,6 @@ const EXPRESSION_KEYWORDS = new Set([
 ]);
 const BLOCK_KEYWORDS = new Set(["else", "do", "try", "finally"]);
 const CPP_RAW_START = /^(?:u8|u|U|L)?R"([^\s()\\]{0,16})\(/;
-// Unicode names have different rules for the first and remaining characters.
-const IDENTIFIER_START = /[$_\p{ID_Start}]/u;
-const IDENTIFIER_PART = /[$_\u200c\u200d\p{ID_Continue}]/u;
 const TEMPLATE = "`";
 
 const C_LIKE = {

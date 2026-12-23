@@ -1,3 +1,4 @@
+import { mountEditorCompletion } from "./editor-completion.js";
 import {
   mountWorkspace,
   firstWorkspaceRunnerStatus,
@@ -248,6 +249,7 @@ let frameworkRound = "coding";
 let exampleBoard = null;
 let drawingTurn = null;
 let editorInitialized = false;
+let editorCompletion = null;
 /// The room and token of a start the server is holding an interviewer for,
 /// until the candidate has joined it. A start the page gives up on before then
 /// hands that interviewer back instead of leaving it to wait out its no-show
@@ -1388,12 +1390,10 @@ function formatCode(repeat = false) {
   return true;
 }
 
-// The chord works in the editor, not on the button, so the editor names it,
-// and only on the tab where it formats.
-function renderFormatShortcut() {
-  if (state.language === "javascript")
-    nodes.editor.setAttribute("aria-keyshortcuts", "Shift+Alt+F");
-  else nodes.editor.removeAttribute("aria-keyshortcuts");
+function renderEditorShortcuts() {
+  const shortcuts = ["Alt+/"];
+  if (state.language === "javascript") shortcuts.push("Shift+Alt+F");
+  nodes.editor.setAttribute("aria-keyshortcuts", shortcuts.join(" "));
 }
 
 function bindEvents() {
@@ -1581,7 +1581,7 @@ function bindEvents() {
   matchMedia("(prefers-color-scheme: light)").addEventListener("change", () =>
     applyEditorTheme(nodes.editorStack.dataset.theme),
   );
-  mountWorkspace({
+  const workspace = mountWorkspace({
     nodes,
     controller: {
       get editorDrag() {
@@ -1654,6 +1654,13 @@ function bindEvents() {
       formatCode,
     },
   });
+  editorCompletion = mountEditorCompletion(
+    nodes.editor,
+    document.querySelector("#editor-completions"),
+    document.querySelector("#editor-completion-status"),
+    applyEditorEdit,
+    workspace.resetTabExit,
+  );
   nodes.report.addEventListener("click", (event) => {
     const practiceButton = event.target.closest("[data-practice-focus]");
     if (practiceButton) {
@@ -3648,6 +3655,7 @@ function languageAvailability(language, spec) {
 }
 
 function setLanguage(language) {
+  editorCompletion?.dismiss();
   if (state.phase === "report_recovery" || state.phase === "report") return;
   if (!languages.includes(language)) return;
   // Indentation, highlighting and bracket pairing share parsed regions.
@@ -3690,7 +3698,7 @@ function setLanguage(language) {
   );
   if (language !== state.language) tabSwitches += 1;
   state.language = language;
-  renderFormatShortcut();
+  renderEditorShortcuts();
   nodes.editor.value = next.value;
   nodes.editor.setSelectionRange(next.start, next.end, next.direction);
   observedEditor = editorSnapshot(nodes.editor);

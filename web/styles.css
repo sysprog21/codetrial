@@ -5293,3 +5293,44 @@ html:has(.lobby > .update-notice:not([hidden])) {
     padding: 0.5rem;
   }
 }
+
+.editor-completions {
+  width: max-content;
+  position: absolute;
+  z-index: 3;
+  top: 0;
+  left: var(--editor-gutter);
+  max-width: calc(100% - var(--editor-gutter) - 1rem);
+  max-height: min(12rem, 70%);
+  overflow: auto;
+  margin: 0;
+  padding: 0.25rem;
+  list-style: none;
+  background: var(--code-bg);
+  color: var(--code-text);
+  border: 1px solid var(--code-match-outline);
+  border-radius: var(--radius-sm);
+  font-family: var(--editor-font-family);
+  font-size: var(--editor-font-size);
+}
+
+.editor-completions [role="option"] {
+  padding: 0.25rem 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.editor-completions [aria-selected="true"] {
+  background: var(--code-selection);
+  color: var(--code-selection-ink);
+  outline: 1px solid var(--code-match-outline);
+  outline-offset: -1px;
+}
+
+.editor-completion-mirror {
+  position: absolute;
+  top: 0;
+  left: 0;
+  box-sizing: border-box;
+  visibility: hidden;
+  pointer-events: none;
+}
