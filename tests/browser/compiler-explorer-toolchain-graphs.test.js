@@ -314,6 +314,16 @@ public:
         ...judge,
         cases: [...judge.cases, exactFit, completeTree("full-size tree", 6000)],
       };
+      // A broken program's result on every case: `outcome` on each tree with
+      // a node, `[]` on the empty one, and `fullSize` on the full-size tree,
+      // the only case that makes the queue grow.
+      const outcomes = (outcome, fullSize = outcome) => [
+        ...judge.cases.map((testCase) =>
+          testCase.expected.length ? outcome : [],
+        ),
+        outcome,
+        fullSize,
+      ];
       // The bottom row's last node can point back to that row's first node
       // instead of NULL, which printing the values alone hides, or take
       // itself as a left child, which passes every next check while the
@@ -358,7 +368,7 @@ struct Node* linkRowNeighbors(struct Node* root) {
         };
         assert.deepEqual(
           await actuals("ring", linkRows("rows[head]", "NULL")),
-          [mismatch, [], mismatch, mismatch, mismatch, mismatch, mismatch],
+          outcomes(mismatch),
         );
         // Only the root's left child is wrong: its next points back at the
         // root instead of across to its sibling. That is an upper level, a
@@ -428,7 +438,7 @@ struct Node* linkRowNeighbors(struct Node* root) {
             failingRealloc + linkRows("NULL", "rows[end - 1]"),
             ["-Drealloc=failing_realloc"],
           ),
-          [twice, [], twice, twice, twice, twice, noMemory],
+          outcomes(twice, noMemory),
         );
         // The bottom row's last node takes the root as its left child, a
         // repeat of a level already walked. These repeats run with growth
@@ -440,12 +450,12 @@ struct Node* linkRowNeighbors(struct Node* root) {
             failingRealloc + linkRows("NULL", "root"),
             ["-Drealloc=failing_realloc"],
           ),
-          [twice, [], twice, twice, twice, twice, noMemory],
+          outcomes(twice, noMemory),
         );
         // With growth working, the full-size tree finds its repeat as well.
         assert.deepEqual(
           await actuals("self-child", linkRows("NULL", "rows[end - 1]")),
-          [twice, [], twice, twice, twice, twice, twice],
+          outcomes(twice),
         );
         // The queue grows and then the level ends cannot, so the failure frees
         // the queue at its new address and the old level ends.
@@ -487,7 +497,7 @@ void* failing_malloc(size_t size) {
               failingMalloc + linkRows("NULL", "NULL"),
               ["-Dmalloc=failing_malloc"],
             ),
-            [noMemory, [], noMemory, noMemory, noMemory, noMemory, noMemory],
+            outcomes(noMemory),
           );
         }
       } finally {

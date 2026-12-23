@@ -891,6 +891,10 @@ fn static_problem_bank_and_judges_cover_each_problem() {
             "missing middle children",
         ),
         (
+            "populating-next-right-pointers-in-each-node-ii",
+            "childless middle node on the third level",
+        ),
+        (
             "flatten-binary-tree-to-linked-list",
             "branching preorder chain",
         ),
