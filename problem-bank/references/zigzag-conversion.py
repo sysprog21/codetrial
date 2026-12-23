@@ -1,6 +1,7 @@
 def convert(s, numRows):
-    if numRows < 1:
-        raise ValueError(f"numRows is below 1: {numRows}")
+    # The rows below are allocated up front; the problem states 1..1000.
+    if not 1 <= numRows <= 1000:
+        raise ValueError(f"outside 1 <= numRows <= 1000: {numRows!r}")
     # A correct candidate counting UTF-16 code units or bytes would place a
     # character outside ASCII differently.
     if not all(ch.isascii() and (ch.isalpha() or ch in ",.") for ch in s):

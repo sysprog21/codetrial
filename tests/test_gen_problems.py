@@ -1915,6 +1915,20 @@ class ReferenceTests(unittest.TestCase):
     def test_references_refuse_out_of_contract_inputs(self):
         source = GEN.read_json(GEN.JUDGE_SOURCE)
         refused = [
+            ("best-time-to-buy-and-sell-stock-iv", [-1, [1, 2]]),
+            ("best-time-to-buy-and-sell-stock-iv", [101, [1, 2]]),
+            ("bitwise-and-of-numbers-range", [-1, 0]),
+            ("bitwise-and-of-numbers-range", [3, 1]),
+            ("climbing-stairs", [0]),
+            ("climbing-stairs", [46]),
+            ("coin-change", [[1], -1]),
+            ("coin-change", [[1], 10**4 + 1]),
+            ("course-schedule", [0, []]),
+            ("course-schedule", [2001, []]),
+            ("course-schedule", [2, [[1, -1]]]),
+            ("course-schedule", [2, [[1, 2]]]),
+            ("factorial-trailing-zeroes", [-1]),
+            ("factorial-trailing-zeroes", [10**4 + 1]),
             ("h-index", [[]]),
             ("house-robber", [123]),
             ("house-robber", [None]),
@@ -1947,6 +1961,8 @@ class ReferenceTests(unittest.TestCase):
             ("merge-intervals", [[[1]]]),
             ("merge-intervals", [[[3, 1]]]),
             ("summary-ranges", ["7"]),
+            ("zigzag-conversion", ["AB", 0]),
+            ("zigzag-conversion", ["AB", 1001]),
         ]
         for judge_id, args in refused:
             with self.subTest(judge_id=judge_id, args=args):

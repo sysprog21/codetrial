@@ -1,4 +1,8 @@
 def rangeBitwiseAnd(left, right):
+    # A negative left never meets right below, since -1 >> 1 stays -1; the
+    # problem states 0 <= left <= right.
+    if not 0 <= left <= right:
+        raise ValueError(f"outside 0 <= left <= right: {left!r}, {right!r}")
     shift = 0
     while left != right:
         left >>= 1

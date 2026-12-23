@@ -1,4 +1,10 @@
 def canFinish(numCourses, prerequisites):
+    # The problem states 1 <= numCourses <= 2000 and course ids from 0 to
+    # numCourses - 1; a negative id would quietly index from the end.
+    if not 1 <= numCourses <= 2000:
+        raise ValueError(f"outside 1 <= numCourses <= 2000: {numCourses!r}")
+    if any(not 0 <= c < numCourses for pair in prerequisites for c in pair):
+        raise ValueError(f"a course id is outside 0..numCourses - 1: {prerequisites}")
     after = [[] for _ in range(numCourses)]
     waiting = [0] * numCourses
     for course, prerequisite in prerequisites:
