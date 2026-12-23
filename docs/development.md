@@ -82,6 +82,19 @@ scan with `node scripts/audit-avatar.mjs --report /tmp/avatar-audit.md`; the
 credential-free gate tests this scanner with offline responses only. The weekly
 browser check still verifies real model rendering.
 
+A pull request that changes `web/avatar/model.js`, `web/avatar/avatar.js` or
+`scripts/audit-avatar.mjs` runs the same scan in the `audit` job of `check.yml`,
+against the descriptors, download deadline and scanner in its own checkout, so
+a wrong URL, size or SHA-256, or a deadline too short for the download, fails
+the required `check` before merge instead of opening an issue afterwards. Other
+pull requests skip the scan. It has only read access and no secrets, and it
+never creates, updates or closes the tracking issue, which stays with the daily
+audit on `main`. Because the scan follows the browser's retry policy, a failure
+of the host itself, such as one HTTP 503 or a timeout, fails the check too. The
+report names the model and the reason: rerun the job for those, unless the pull
+request shortened `LOAD_TIMEOUT_MS`, and fix the descriptor for an HTTP 404 or a
+size or SHA-256 mismatch.
+
 Enable Dependabot alerts and security updates in repository settings; the
 existing `.github/dependabot.yml` groups coupled security updates. RustSec
 findings may precede GitHub's advisory import, so the daily audit remains

@@ -487,12 +487,12 @@ class ConditionModelTests(unittest.TestCase):
 class AggregatePreflightTests(unittest.TestCase):
     """Run the aggregate job's own script over preflight results."""
 
-    def run_check(self, preflight, gates="success"):
+    def run_check(self, preflight, gates="success", audit="success"):
         script = run_blocks(support.job("check"))[0]
         env = dict(
             os.environ,
             GATES=gates,
-            AUDIT="success",
+            AUDIT=audit,
             PLAN="skipped",
             MUTANTS="skipped",
             PREFLIGHT=preflight,
@@ -514,6 +514,102 @@ class AggregatePreflightTests(unittest.TestCase):
 
     def test_a_cancelled_preflight_fails(self):
         self.assertEqual(1, self.run_check("cancelled", gates="skipped").returncode)
+
+    def test_a_failed_audit_job_fails_check_and_names_the_pins(self):
+        done = self.run_check("success", audit="failure")
+        self.assertEqual(1, done.returncode)
+        self.assertIn("avatar pin", done.stdout)
+
+
+# The files whose change can make a supported avatar fail to load: the
+# descriptors themselves, the download deadline avatar.js gives modelBytes, and
+# the scanner that checks them.
+PIN_FILES = ("web/avatar/model.js", "web/avatar/avatar.js", "scripts/audit-avatar.mjs")
+
+
+class AvatarPinScanTests(unittest.TestCase):
+    """A pull request that changes a pin is checked against the real asset."""
+
+    def setUp(self):
+        self.body = support.job("audit")
+        self.step = support.step(self.body, "Verify proposed avatar pins")
+
+    def run_step(self, changed, node_exit=0, parent=True):
+        """Run the step over a checkout whose HEAD changes `changed`.
+
+        A stub `node` records what it was asked to run and exits `node_exit`.
+        Without `parent` the checkout holds one commit, so the change cannot be
+        read. Actions runs a step with no `shell:` as `bash -e`.
+        """
+        with tempfile.TemporaryDirectory() as work:
+            repo = Path(work, "repo")
+            repo.mkdir()
+            support.git(repo, "init", "-q")
+            files = {path: "base\n" for path in (*PIN_FILES, "README.md")}
+            if parent:
+                support.commit_files(repo, files)
+            support.commit_files(
+                repo, {**files, **{path: "head\n" for path in changed}}
+            )
+            bin_dir = Path(work, "bin")
+            bin_dir.mkdir()
+            calls = Path(work, "calls")
+            support.write_executable(
+                bin_dir / "node",
+                f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{calls}"\nexit {node_exit}\n',
+            )
+            done = subprocess.run(
+                ["bash", "-e", "-c", support.run_block(self.step)],
+                cwd=repo,
+                env={
+                    **support.GIT_ENV,
+                    "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+                },
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            ran = calls.read_text().splitlines() if calls.exists() else []
+            return done, ran
+
+    def test_each_file_runs_the_scan_on_the_checkout(self):
+        for path in PIN_FILES:
+            with self.subTest(path=path):
+                done, ran = self.run_step([path])
+                self.assertEqual(0, done.returncode, done.stderr)
+                self.assertEqual(["scripts/audit-avatar.mjs"], ran)
+
+    def test_a_bad_pin_or_an_incomplete_scan_fails_the_step(self):
+        for status in (1, 2):
+            with self.subTest(status=status):
+                done, ran = self.run_step([PIN_FILES[0]], node_exit=status)
+                self.assertNotEqual(0, done.returncode)
+                self.assertEqual(1, len(ran))
+
+    def test_an_unrelated_change_skips_the_scan_and_passes(self):
+        done, ran = self.run_step(["README.md"])
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual([], ran)
+
+    def test_an_unreadable_change_fails_rather_than_skipping(self):
+        done, ran = self.run_step([PIN_FILES[0]], parent=False)
+        self.assertNotEqual(0, done.returncode)
+        self.assertEqual([], ran)
+
+    def test_runs_only_on_a_pull_request_and_beside_the_dependency_audit(self):
+        condition = re.search(r"^        if: (.*)$", self.step, re.M)
+        self.assertIsNotNone(condition, "the scan step lost its condition")
+        self.assertTrue(evaluate(condition[1], "pull_request", {}))
+        # A failed cargo-audit must not hide a bad pin, or the reverse.
+        self.assertIn("!cancelled()", condition[1])
+        self.assertFalse(evaluate(condition[1], "pull_request", {}, cancelled=True))
+        for event in ("push", "merge_group", "schedule", "workflow_dispatch"):
+            self.assertFalse(evaluate(condition[1], event, {}), event)
+
+    def test_scans_read_only_and_leaves_tracking_to_the_daily_audit(self):
+        self.assertNotIn("\n    permissions:", self.body)
+        for word in ("secrets.", "GH_TOKEN", "github.token", "gh ", "--report"):
+            self.assertNotIn(word, self.step)
 
 
 if __name__ == "__main__":

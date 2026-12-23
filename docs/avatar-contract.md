@@ -286,6 +286,12 @@ preserve the upstream source and license evidence. Two tests in
 `tests/browser/avatar-model.test.js` check the registry: one compares every
 descriptor's origin with the actual CSP setting, and the other checks full
 commit pins for the shipped GitHub URLs. Both run in the `node --test` lane.
+Neither fetches the asset. A pull request that changes `web/avatar/model.js`,
+`web/avatar/avatar.js`, whose `LOAD_TIMEOUT_MS` bounds the download, or
+`scripts/audit-avatar.mjs` also runs the scanner in the `audit` job of
+`check.yml`, which downloads every descriptor's URL and checks its size and
+SHA-256 with `modelBytes`, so a pin that does not match the served file, or a
+deadline too short to fetch it, fails that pull request.
 
 ## Behavior
 
