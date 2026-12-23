@@ -84,6 +84,7 @@ def run_cases(judge_id: str, judge: dict, solve) -> None:
         # judge reads.
         args = case_arguments(case["input"])
         try:
+            refuse_non_integers(judge, args)
             actual = answer(judge, args, solve(*args))
         except Exception as error:  # any failure is the case's
             raise RuntimeError(
@@ -94,6 +95,44 @@ def run_cases(judge_id: str, judge: dict, solve) -> None:
                 f"{judge_id}: case {number} expects {shown(case['expected'])}, "
                 f"the reference returns {shown(actual)}"
             )
+
+
+# How many list levels sit above the whole numbers in each integer type.
+INTEGER_DEPTHS = {
+    "integer": 0,
+    "integer[]": 1,
+    "integer[][]": 2,
+    "list<list<integer>>": 2,
+}
+
+
+def refuse_non_integers(judge: dict, args: list) -> None:
+    """Refuse an integer argument the page could not hand over.
+
+    A candidate's integer parameter is a 32-bit whole number, so a case
+    holding a boolean, a fraction or a value past 32 bits there could never
+    reach a candidate's code; it fails here, before the reference runs, and
+    so does a value that is not a list where the type wants one.
+    """
+    names = judge.get("paramNames") or []
+    for index, (type_name, value) in enumerate(
+        zip(judge.get("paramTypes") or [], args)
+    ):
+        depth = INTEGER_DEPTHS.get(type_name)
+        if depth is not None:
+            name = names[index] if index < len(names) else f"argument {index + 1}"
+            refuse_non_integer(value, depth, name)
+
+
+def refuse_non_integer(value, depth: int, where: str) -> None:
+    if depth == 0:
+        if type(value) is not int or not -(2**31) <= value < 2**31:
+            raise ValueError(f"{where} is {value!r}, not a 32-bit whole number")
+    elif not isinstance(value, list):
+        raise ValueError(f"{where} is {value!r}, not a list")
+    else:
+        for index, item in enumerate(value):
+            refuse_non_integer(item, depth - 1, f"{where}[{index}]")
 
 
 def answer(judge: dict, args: list, returned):

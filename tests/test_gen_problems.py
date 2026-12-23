@@ -1732,6 +1732,32 @@ class ReferenceTests(unittest.TestCase):
         judges = {"sum": self.judge([[[[1, 2]], 3], [[[]], 0]])}
         self.check(judges, {"sum": "def solve(nums):\n    return sum(nums)\n"})
 
+    def test_a_non_integer_value_fails_before_the_reference_runs(self):
+        # The reference sums whatever it gets, so only the check ahead of it
+        # can refuse these values.
+        accepts = {"sum": "def solve(nums):\n    return sum(nums)\n"}
+        for type_name, value, where in [
+            ("integer[]", [1, True], r"nums\[1\] is True"),
+            ("integer[]", [1.5], r"nums\[0\] is 1\.5"),
+            ("integer[]", [2**31], r"nums\[0\] is 2147483648"),
+            ("integer[]", [-(2**31) - 1], r"nums\[0\] is -2147483649"),
+            ("integer[][]", [[1], [2, False]], r"nums\[1\]\[1\] is False"),
+            ("list<list<integer>>", [[0.5]], r"nums\[0\]\[0\] is 0\.5"),
+        ]:
+            with self.subTest(type_name=type_name, value=value):
+                judges = {"sum": self.judge([[[value], 0]], paramTypes=[type_name])}
+                with self.assertRaisesRegex(
+                    RuntimeError,
+                    rf"^sum: case 1 raises ValueError: {where}, "
+                    "not a 32-bit whole number$",
+                ):
+                    self.check(judges, accepts)
+        edges = self.judge([[[[-(2**31), 2**31 - 1]], -1]], paramTypes=["integer[]"])
+        self.check({"sum": edges}, accepts)
+        scalar = self.judge([[[True], 1]], paramTypes=["integer"])
+        with self.assertRaisesRegex(RuntimeError, r"raises ValueError: nums is True"):
+            self.check({"sum": scalar}, {"sum": "def solve(n):\n    return n\n"})
+
     def test_a_wrong_expected_value_names_the_judge_and_case(self):
         judges = {"sum": self.judge([[[[1, 2]], 3], [[[2, 2]], 5]])}
         with self.assertRaisesRegex(
@@ -1920,6 +1946,7 @@ class ReferenceTests(unittest.TestCase):
             ("maximal-square", [[["1", "1"], ["1"]]]),
             ("merge-intervals", [[[1]]]),
             ("merge-intervals", [[[3, 1]]]),
+            ("summary-ranges", ["7"]),
         ]
         for judge_id, args in refused:
             with self.subTest(judge_id=judge_id, args=args):
@@ -1972,55 +1999,6 @@ class ReferenceTests(unittest.TestCase):
     def test_references_refuse_non_integer_and_out_of_range_values(self):
         source = GEN.read_json(GEN.JUDGE_SOURCE)
 
-        # Older references awaiting stricter validation in #1020.
-        legacy_integer_judges = {
-            "best-time-to-buy-and-sell-stock",
-            "best-time-to-buy-and-sell-stock-ii",
-            "best-time-to-buy-and-sell-stock-iv",
-            "bitwise-and-of-numbers-range",
-            "candy",
-            "climbing-stairs",
-            "coin-change",
-            "container-with-most-water",
-            "contains-duplicate-ii",
-            "course-schedule",
-            "factorial-trailing-zeroes",
-            "find-first-and-last-position-of-element-in-sorted-array",
-            "find-minimum-in-rotated-sorted-array",
-            "find-peak-element",
-            "game-of-life",
-            "gas-station",
-            "happy-number",
-            "merge-sorted-array",
-            "minimum-number-of-arrows-to-burst-balloons",
-            "minimum-path-sum",
-            "minimum-size-subarray-sum",
-            "n-queens-ii",
-            "number-of-1-bits",
-            "palindrome-number",
-            "product-of-array-except-self",
-            "remove-duplicates-from-sorted-array",
-            "remove-duplicates-from-sorted-array-ii",
-            "reverse-bits",
-            "rotate-array",
-            "rotate-image",
-            "search-a-2d-matrix",
-            "search-in-rotated-sorted-array",
-            "search-insert-position",
-            "set-matrix-zeroes",
-            "single-number",
-            "single-number-ii",
-            "snakes-and-ladders",
-            "sqrtx",
-            "summary-ranges",
-            "text-justification",
-            "trapping-rain-water",
-            "triangle",
-            "two-sum-ii-input-array-is-sorted",
-            "unique-paths-ii",
-            "zigzag-conversion",
-        }
-
         directory = GEN.ROOT / "problem-bank" / "references"
         integer_judges = {
             path.stem
@@ -2030,18 +2008,14 @@ class ReferenceTests(unittest.TestCase):
                 for param_type in source[path.stem].get("paramTypes", [])
             )
         }
-        self.assertLessEqual(
-            legacy_integer_judges,
-            integer_judges,
-            "legacy exemptions must name existing integer references",
-        )
 
         def mutations(judge_id):
             for number, case in enumerate(source[judge_id]["cases"], start=1):
                 for position, kind, args in self._integer_variants(case["input"]):
                     yield number, position, kind, args
 
-        for judge_id in sorted(integer_judges - legacy_integer_judges):
+        self.assertTrue(integer_judges)
+        for judge_id in sorted(integer_judges):
             with self._reference_checker(source, judge_id) as check:
                 for number, position, kind, args in mutations(judge_id):
                     with self.subTest(
@@ -2054,18 +2028,6 @@ class ReferenceTests(unittest.TestCase):
                             self._reference_refusal(check, judge_id, args),
                             "ValueError",
                         )
-
-        for judge_id in sorted(legacy_integer_judges):
-            with self.subTest(judge_id=judge_id):
-                with self._reference_checker(source, judge_id) as check:
-                    self.assertFalse(
-                        all(
-                            self._reference_refusal(check, judge_id, args)
-                            == "ValueError"
-                            for _, _, _, args in mutations(judge_id)
-                        ),
-                        f"{judge_id}: remove the unnecessary legacy exemption",
-                    )
 
     def test_every_reference_in_the_bank_passes(self):
         # check_references visits only the files it finds, so a reference
