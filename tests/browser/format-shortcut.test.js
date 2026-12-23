@@ -164,10 +164,10 @@ test("the Format JS button formats JavaScript and is off on every other tab", as
   if (!ctx) return;
   const { page, errors, formatterRequests } = ctx;
   try {
-    // The chord is named where it works: on the editor, on this tab only.
+    // Formatting is named only on JavaScript; completion works on every tab.
     assert.equal(
       await page.locator("#editor").getAttribute("aria-keyshortcuts"),
-      "Shift+Alt+F",
+      "Alt+/ Shift+Alt+F",
     );
     assert.match(
       await formatButton(page).getAttribute("title"),
@@ -264,7 +264,7 @@ test("Python, C, C++ and Java keep the chord", async (t) => {
       assert.equal(await buffer(page), "x  =  1\n", language);
       assert.equal(
         await page.locator("#editor").getAttribute("aria-keyshortcuts"),
-        null,
+        "Alt+/",
         language,
       );
     }

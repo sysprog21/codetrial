@@ -474,7 +474,13 @@ function mountControlledWorkspace(nodes, c) {
     }
     c.onEdit(event);
   });
-  return { paint: c.paintEditor, destroy() {} };
+  return {
+    paint: c.paintEditor,
+    resetTabExit() {
+      tabLeavesEditor = false;
+    },
+    destroy() {},
+  };
 }
 
 export function paintWorkspace(
