@@ -12381,6 +12381,65 @@
           1,
           0
         ]
+      },
+      {
+        "label": "loop beside a free migration",
+        "input": [
+          3,
+          [
+            [
+              1,
+              2
+            ],
+            [
+              2,
+              1
+            ]
+          ]
+        ],
+        "expected": []
+      },
+      {
+        "label": "three-migration loop",
+        "input": [
+          3,
+          [
+            [
+              1,
+              0
+            ],
+            [
+              2,
+              1
+            ],
+            [
+              0,
+              2
+            ]
+          ]
+        ],
+        "expected": []
+      },
+      {
+        "label": "loop of three beside a free migration",
+        "input": [
+          4,
+          [
+            [
+              2,
+              1
+            ],
+            [
+              3,
+              2
+            ],
+            [
+              1,
+              3
+            ]
+          ]
+        ],
+        "expected": []
       }
     ],
     "paramNames": [
