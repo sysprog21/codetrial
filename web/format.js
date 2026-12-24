@@ -7,6 +7,23 @@ const MODULES = [
   "./vendor/prettier-plugins/acorn.mjs",
 ].map((path) => new URL(path, import.meta.url));
 
+/// Imports `url` through `load` once, sharing the import while it runs. A
+/// failed import is cached by the browser under its URL, so after a failure
+/// the next call asks for the module under `?retry=n` (the server ignores the
+/// query).
+export function retryingImport(load, url) {
+  let attempt = 0;
+  let loading = null;
+  return () =>
+    (loading ??= load(attempt ? new URL(`?retry=${attempt}`, url) : url).catch(
+      (error) => {
+        attempt += 1;
+        loading = null;
+        throw error;
+      },
+    ));
+}
+
 /// A formatter with its own copy of Prettier, loaded on its first call.
 ///
 /// The returned function formats `code` as one whole buffer and answers rather
@@ -16,27 +33,15 @@ const MODULES = [
 /// at their defaults, so the output depends only on the code, the indentation
 /// the lobby chose and the pinned version.
 export function createJavaScriptFormatter(load = (url) => import(url.href)) {
-  // A failed import is cached by the browser under its URL, so a retry asks
-  // for that module under `?retry=n` (the server ignores the query) and keeps
-  // the modules that loaded.
-  const slots = MODULES.map(() => ({ attempt: 0, loading: null }));
-  function importModule(slot, url) {
-    slot.loading ??= load(
-      slot.attempt ? new URL(`?retry=${slot.attempt}`, url) : url,
-    ).catch((error) => {
-      slot.attempt += 1;
-      slot.loading = null;
-      throw error;
-    });
-    return slot.loading;
-  }
+  // Each module retries on its own, so a retry keeps the modules that loaded.
+  const imports = MODULES.map((url) => retryingImport(load, url));
   function loaded() {
-    return Promise.all(
-      MODULES.map((url, index) => importModule(slots[index], url)),
-    ).then(([prettier, estree, acorn]) => ({
-      prettier,
-      plugins: [estree, acorn],
-    }));
+    return Promise.all(imports.map((module) => module())).then(
+      ([prettier, estree, acorn]) => ({
+        prettier,
+        plugins: [estree, acorn],
+      }),
+    );
   }
 
   return async function formatJavaScript(code, caret, indent) {
