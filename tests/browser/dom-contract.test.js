@@ -14,6 +14,7 @@ import {
   failFetchWith,
   firstPartyScripts,
   functionBody,
+  leaveRoomSource,
   initialisedModules,
   interviewSource,
   root,
@@ -1314,9 +1315,12 @@ test("the skip packet is the control message the agent listens for", async () =>
 test("skip waits for agent acknowledgement before disconnecting", async () => {
   const script = interviewSource();
   const { skipReportPayload } = await import(webUrl("lib.js"));
-  const bodies = ["skipReport", "leaveRoom", "receiveControl"]
-    .map((name) => `${functionBody(script, name)}\n}`)
-    .join("\n");
+  const bodies = [
+    ...["skipReport", "receiveControl"].map(
+      (name) => `${functionBody(script, name)}\n}`,
+    ),
+    leaveRoomSource(script),
+  ].join("\n");
 
   function setup() {
     const events = [];
@@ -1364,7 +1368,11 @@ test("skip waits for agent acknowledgement before disconnecting", async () => {
       stopLocalMedia() {},
       localRecording: { stop: async () => {} },
       beforeUnloadGuard: { dispose() {} },
+      setTimeout() {},
+      REQUEST_TIMEOUT_MS: 10_000,
       LOBBY_PATH: "/index.html",
+      consumeSelectedPracticeFocus() {},
+      tabStorage: {},
       reportRecovery: {
         stop: () => events.push("stop-recovery"),
         finish: () => events.push("finish-recovery"),

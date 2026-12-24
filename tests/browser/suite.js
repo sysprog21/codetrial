@@ -63,6 +63,46 @@ export function boundCleanup(t) {
     after(async (...args) => withBackstop(hook(...args), "cleanup"), ...rest);
 }
 
+let holdLobby = null;
+
+/// The `handle` to pass to `browserSuite` when a test calls `stopHeldLobby`.
+export function heldLobby() {
+  return (_request, response, url) => {
+    if (url.pathname !== "/index.html" || !holdLobby) return false;
+    holdLobby(response);
+    holdLobby = null;
+    return true;
+  };
+}
+
+/// Runs `trigger`, holds the request for `/index.html` it causes once the
+/// server has it, then stops the page loading it, so the return to the lobby
+/// fails as a dropped connection would. Resolves to what `trigger` did.
+export async function stopHeldLobby(page, trigger, { timeout = 5000 } = {}) {
+  const cdp = await page.context().newCDPSession(page);
+  const pending = Promise.withResolvers();
+  let heldResponse;
+  holdLobby = (response) => {
+    heldResponse = response;
+    pending.resolve();
+  };
+  const timer = setTimeout(() => {
+    pending.reject(
+      new Error(`The lobby request did not reach the server in ${timeout} ms`),
+    );
+  }, timeout);
+  try {
+    const [result] = await Promise.all([trigger(), pending.promise]);
+    await cdp.send("Page.stopLoading");
+    return result;
+  } finally {
+    clearTimeout(timer);
+    holdLobby = null;
+    heldResponse?.destroy();
+    await cdp.detach();
+  }
+}
+
 /// A test that needs the browser, skipped where Chromium is missing; node's
 /// own `test` beside it is for one that does not. Same arguments as `test`.
 export function it(name, ...rest) {
