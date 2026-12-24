@@ -750,6 +750,8 @@ Common pitfalls: {}{reference_notes}
 
 {}
 
+Check the transcript through its last line. A definition the candidate corrected there is not held: it earns no improvement. A false general definition of a concept the solution relies on, still held, gets one improvement saying it is false and why; when there are more than the list holds, correct the ones the solution relies on most.
+
 {communication_evidence}
 
 HINTS THE INTERVIEWER GAVE: {} total; the candidate reached hint rung {} of 3.
@@ -954,6 +956,14 @@ leave communication unassessed: return a null communicationScore and empty
 communication feedback lists, even if the brief marks evidence sufficient.
 Apply the unassessed verdict rule in that case.
 
+Concept definitions: before scoring, read the whole transcript for general
+definitions the candidate states for a concept their solution relies on, and take
+their last general definition of each concept as what they hold. A definition they
+corrected earns exactly what stating it correctly the first time would earn, in
+both scores, except that a Repeat restatement is still judged as it stood when
+they first moved on. A false one they still hold at the end is an open gap;
+correct code, or the interviewer using the right term, does not close it.
+
 Decision rule: when communication was assessed, "HIRE" only if the performance
 would clear a real mid-level SWE onsite bar — a working, reasonably optimal
 solution AND clear communication. Otherwise "NO_HIRE". When the brief marks communication evidence
@@ -1043,6 +1053,27 @@ time pressure. Name two of those rather than saying one thing twice. The sole
 exception is unassessed communication: communication strengths and
 improvements must both be empty, because editor and test activity cannot
 establish spoken communication or ground a communication critique.
+
+Before writing either improvements list, decide for each defined concept whether
+the candidate's last general definition of it is true. Each false one gets its own item at
+the front of `codingFeedback.improvements`, in two short sentences:
+"You said that every X is Y, which is false." with the claim they made about X,
+and then what X actually requires, and, when they confused it with another
+concept, what that one requires.
+If there are more than the list can hold, correct the ones the solution relies on
+most and leave out the rest.
+Calling it a wording or terminology slip is not enough. If it is
+true, the concept is closed: no improvement, drill or self-review
+check in either list faults its definition, the earlier version or the need to get it right
+the first time; the correction may appear only as a strength. A mistake in code or
+reasoning that uses the concept is still judged on its own. Loose shorthand that
+asserts nothing false gets no improvement. This rule changes what the items say,
+never how many there are: when communication is assessed, both
+`codingFeedback.improvements` and `communicationFeedback.improvements` still
+hold 2 to 4 items and neither is empty, but the communication list never repeats
+the correction: its items are about other things. `improvementPlan` still covers both lists: one entry for every coding
+improvement, then one for every communication improvement, so 2 and 2 make 4
+entries. Write it in the scenario's terms.
 
 For `improvementPlan`, take every string in `codingFeedback.improvements` and
 `communicationFeedback.improvements` together and emit one item for each, so the
