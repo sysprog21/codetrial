@@ -132,3 +132,40 @@ fn a_late_spoken_restatement_does_not_date_the_same_comment() {
         "{rows}"
     );
 }
+
+/// A false definition beside correct code is a gap the report must name, each
+/// in an item of its own and in the coding list only: a copy in both lists is a
+/// duplicate the validator rejects. A true last definition closes only the
+/// definition, not a bug that uses the concept. The brief repeats the
+/// last-statement half after the transcript, which it has to follow.
+#[test]
+fn report_rules_correct_a_false_definition_the_candidate_still_holds() {
+    for mode in [InterviewMode::Coding, InterviewMode::Whiteboard] {
+        let rules = report_system_instruction(mode, false)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        for rule in [
+            "their last general definition of each concept as what they hold",
+            "except that a Repeat restatement is still judged as it stood when they first moved on",
+            "or the interviewer using the right term, does not close it",
+            "Each false one gets its own item at the front of `codingFeedback.improvements`",
+            "\"You said that every X is Y, which is false.\"",
+            "when they confused it with another concept, what that one requires",
+            "the communication list never repeats the correction",
+            "in either list faults its definition",
+            "A mistake in code or reasoning that uses the concept is still judged on its own",
+            "Loose shorthand that asserts nothing false gets no improvement",
+        ] {
+            assert!(rules.contains(rule), "{mode:?} rules lost: {rule}");
+        }
+        let scoring = rules.find("Concept definitions: before scoring");
+        assert!(scoring.is_some() && scoring < rules.find("Decision rule:"));
+    }
+
+    let samples = prompt_samples();
+    let brief = samples["report"].as_str().expect("the brief is text");
+    let reminder = brief.find("Check the transcript through its last line.");
+    let transcript_end = brief.find("END UNTRUSTED TRANSCRIPT");
+    assert!(transcript_end.is_some() && transcript_end < reminder);
+}

@@ -937,9 +937,9 @@ const textEncoder = new TextEncoder();
 /// function-local, moving it left the whole suite green with the supported-card
 /// branch no longer rendering, which is the defect a local constant invites.
 export const ACTIVE_CONTRACT = {
-  bundleVersion: 52,
+  bundleVersion: 53,
   livePromptVersion: 39,
-  reportPromptVersion: 29,
+  reportPromptVersion: 30,
   reportSchemaVersion: 4,
   rubricVersion: 1,
 };
