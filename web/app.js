@@ -43,6 +43,7 @@ import {
   progressModelFrom,
   progressOptions,
   savedAttemptReport,
+  parseHistoryDestination,
 } from "./progress.js";
 import {
   categoryComparisonMarkup,
@@ -226,6 +227,7 @@ const nodes = {
     "#practice-focus-share-input",
   ),
   progressSummary: document.querySelector("#progress-summary"),
+  pastAttemptsLink: document.querySelector("#past-attempts-link"),
   attemptHistoryTitle: document.querySelector("#attempt-history-title"),
   attemptPageAnnouncement: document.querySelector("#attempt-page-announcement"),
   attemptPagination: document.querySelector("#attempt-pagination"),
@@ -1069,6 +1071,38 @@ let progressNormalized = [];
 let historyPageMapLookupFailed = false;
 let progressSuffix = "saved";
 let progressLogin = null;
+
+let initialHistory = captureInitialHistory();
+
+function captureInitialHistory() {
+  const hash = window.location.hash;
+  if (!parseHistoryDestination(hash)) return null;
+  const type = performance.getEntriesByType("navigation")[0]?.type;
+  const interaction = new AbortController();
+  const options = { capture: true, once: true, signal: interaction.signal };
+  for (const event of ["pointerdown", "keydown", "wheel", "touchstart"]) {
+    window.addEventListener(event, () => interaction.abort(), options);
+  }
+  // Reload and Back restore an earlier offset while the rows are loading, so
+  // only a fresh navigation treats scrolling as the visitor's own, and only
+  // the document's: the capture listener also sees every nested scroller.
+  if (type === "navigate") {
+    window.addEventListener(
+      "scroll",
+      (event) => {
+        if (event.target === document) interaction.abort();
+      },
+      { capture: true, signal: interaction.signal },
+    );
+  }
+  return { hash, interaction };
+}
+
+function takeInitialHistory() {
+  const pending = initialHistory;
+  initialHistory = null;
+  return pending;
+}
 /// From learning that the history belongs to another login until its rows land.
 /// The old list stays visible meanwhile; lock pagination, selection, and
 /// "Download selected" until the new account's list is drawn, which clears
@@ -1472,16 +1506,8 @@ function syncLobbyControls() {
   nodes.siblingSuggestionPick.disabled = blocked;
   syncPresetControls();
   nodes.logout.disabled = starting || logoutPending || deletingReports;
-  setAccountLinkOff(
-    nodes.peerPractice,
-    "inert",
-    logoutPending || logoutUnconfirmed,
-  );
-  setAccountLinkOff(
-    nodes.recordingHistory,
-    "inert",
-    deletingReports || logoutPending,
-  );
+  setOff(nodes.peerPractice, "inert", logoutPending || logoutUnconfirmed);
+  setOff(nodes.recordingHistory, "inert", deletingReports || logoutPending);
   nodes.deleteReports.disabled = blocked;
   for (const remove of nodes.attemptHistory.querySelectorAll(
     "[data-delete-report]",
@@ -1595,6 +1621,7 @@ refreshHistory();
 
 function refreshHistory({ afterLogout = false } = {}) {
   if (logoutPending && !afterLogout) return;
+  const initial = initialHistory;
   renderProblemAttempts([]);
   const generation = ++historyLoad;
   historyRefreshing = generation > 1;
@@ -1615,6 +1642,7 @@ function refreshHistory({ afterLogout = false } = {}) {
         settle();
         if (afterLogout) finishLogoutRecovery();
         if (recheckDisplacedFocus) restoreLogoutFocus();
+        initial?.interaction.abort();
       }
     });
 }
@@ -1655,15 +1683,9 @@ function settle() {
   if (focusedCard?.button.hidden) focusProblemPicker();
 }
 
-function setAccountLinkOff(node, property, off) {
-  if (!node) return;
-  if (off) moveFocusOut(nodes.sessionHeading, node);
-  node[property] = off;
-}
-
 function setRecordingHistoryAvailable(available) {
   if (!nodes.recordingHistory) return;
-  setAccountLinkOff(nodes.recordingHistory, "hidden", !available);
+  setOff(nodes.recordingHistory, "hidden", !available);
   nodes.historyHeader.hidden = !available && nodes.deleteReports.hidden;
 }
 
@@ -1708,7 +1730,7 @@ async function loadAccount(
       Number.isFinite(session.maxDurationMin) &&
       session.maxDurationMin !== durationCeiling;
     if (operatorDuration) defaultDuration = session.defaultDurationMin;
-    setAccountLinkOff(
+    setOff(
       nodes.peerPractice,
       "hidden",
       !(session.peerEnabled && session.signedIn && session.identityVerified),
@@ -1786,7 +1808,7 @@ async function loadAccount(
     // stays enabled, and an interview started now may still be.
     if (generation === historyLoad) {
       setRecordingHistoryAvailable(false);
-      setAccountLinkOff(nodes.peerPractice, "hidden", true);
+      setOff(nodes.peerPractice, "hidden", true);
       candidateVideo = null;
       applyCostNote();
     }
@@ -2577,6 +2599,8 @@ function title(card) {
 }
 
 function showProgressError(message) {
+  takeInitialHistory()?.interaction.abort();
+  setShown(nodes.pastAttemptsLink, false);
   if (paginationSourcePending) {
     unselectedAttempts.clear();
     // A failed replacement must not retain the previous account's page.
@@ -2629,6 +2653,7 @@ function showProgress(entries, suffix, pageMapLookupFailed = false) {
   // these rows, so a dropdown change has nothing to re-sanitize.
   progressNormalized = normalizeProgressEntries(entries);
   historyPageMapLookupFailed = pageMapLookupFailed;
+  setShown(nodes.pastAttemptsLink, progressNormalized.length > 0);
   renderProblemAttempts(progressNormalized);
   // A different store or login replaces the list. Even when the new rows use
   // the same ids, selection and page position belong to the previous source.
@@ -2637,6 +2662,8 @@ function showProgress(entries, suffix, pageMapLookupFailed = false) {
     attemptPagination.reset();
   }
   progressSuffix = suffix;
+  const hash = window.location.hash;
+  const destination = parseHistoryDestination(hash);
   const erasable = entries.length > 0 || readDeviceHistory().length > 0;
   nodes.historyHeader.hidden =
     !erasable && nodes.recordingHistory?.hidden !== false;
@@ -2670,7 +2697,19 @@ function showProgress(entries, suffix, pageMapLookupFailed = false) {
     })),
     "All workspaces",
   );
+  const initial = takeInitialHistory();
+  const focused = document.activeElement;
+  const canMoveFocus =
+    initial &&
+    !initial.interaction.signal.aborted &&
+    (focused === document.body || focused === null);
+  const initialDestination = initial?.hash === hash ? destination : null;
   renderProgress();
+  if (canMoveFocus && !nodes.history.hidden && initialDestination?.heading) {
+    const focus = nodes.attemptHistoryTitle;
+    focus.focus({ preventScroll: true });
+    focus.scrollIntoView({ block: "center" });
+  }
 }
 
 function focusProblemPicker() {
@@ -3035,11 +3074,26 @@ function moveFocusOut(to, ...from) {
     to.focus();
 }
 
+/// Sets `property` ("hidden" or "inert") on `node`, moving focus inside it to
+/// `fallback` first, so focus is never left on something the visitor can no
+/// longer reach.
+function setOff(node, property, off, fallback = nodes.sessionHeading) {
+  if (!node) return;
+  if (off) moveFocusOut(fallback, node);
+  node[property] = off;
+}
+
+function setShown(node, shown, fallback = nodes.practiceTitle) {
+  setOff(node, "hidden", !shown, fallback);
+}
+
 function syncAttemptSelection(preserveDownloadNote = false) {
   if (!preserveDownloadNote) nodes.attemptDownloadNote.textContent = "";
-  if (shownAttempts.length === 0)
-    moveFocusOut(nodes.attemptHistoryTitle, nodes.attemptSelection);
-  nodes.attemptSelection.hidden = shownAttempts.length === 0;
+  setShown(
+    nodes.attemptSelection,
+    shownAttempts.length > 0,
+    nodes.attemptHistoryTitle,
+  );
   // With nothing listed, a count here would be the lobby speaking before any
   // history arrived; the labels are written when there is something to count.
   if (nodes.attemptSelection.hidden) return;
@@ -3461,8 +3515,7 @@ function renderProgress() {
   nodes.attemptPageAnnouncement.textContent = "";
   renderAttemptHistory(model.attempts);
   if (model.total === 0) {
-    moveFocusOut(nodes.practiceTitle, nodes.history);
-    nodes.history.hidden = true;
+    setShown(nodes.history, false);
     return;
   }
   if (model.attempts.length === 0) {

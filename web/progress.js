@@ -27,6 +27,12 @@ const weaknessKey = (tag) =>
 const allowedDifficulties = new Set(LEVELS);
 const allowedLanguages = new Set(["python", "javascript", "c", "cpp", "java"]);
 
+/// Where a lobby fragment points: the Past attempts heading, or nothing.
+export function parseHistoryDestination(hash) {
+  if (hash === "#attempt-history-title") return { heading: true };
+  return null;
+}
+
 /// `/api/reports` wraps each entry in `payload` (accounts.rs list_reports) while
 /// history.js stores the same entry flat. One rule for which of the two an entry
 /// is, so the lobby's picker and its progress panel cannot disagree about it:
