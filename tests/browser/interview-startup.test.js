@@ -16,8 +16,18 @@ import {
   serveLiveKit,
 } from "./suite.js";
 
+let holdLobby;
 const replayEvidence = new WeakMap();
-browserSuite({ args: FAKE_MEDIA, runtimeConfig: DEFAULT_RUNTIME_CONFIG });
+browserSuite({
+  args: FAKE_MEDIA,
+  runtimeConfig: DEFAULT_RUNTIME_CONFIG,
+  handle(_request, response, url) {
+    if (url.pathname !== "/index.html" || !holdLobby) return false;
+    holdLobby(response);
+    holdLobby = null;
+    return true;
+  },
+});
 
 // Delivery and teardown are released by the test, not by a timer. The page
 // still registers its real callbacks and crosses the real media preflight.
@@ -2990,7 +3000,94 @@ for (const late of ["ready", "failed", "departure", "missing"]) {
 }
 
 it(
-  "Skip after readiness waits for End publication and then its acknowledgement",
+  "Done after a cancelled Practice this return leaves no selected drill",
+  { timeout: 15_000 },
+  async (t) => {
+    const page = await joinedPage(t, {
+      setup: async (page) => {
+        await page.route("**/api/session", (route) =>
+          route.fulfill({
+            json: { signedIn: true, user: { login: "candidate" } },
+          }),
+        );
+        await page.route("**/api/reports", (route) =>
+          route.fulfill({ json: { reports: [] } }),
+        );
+      },
+    });
+    await page.evaluate(
+      (topic) =>
+        window.testRoom.startup(
+          { type: "interviewer_state", reconnecting: false, startup: "ready" },
+          topic,
+        ),
+      topics.control,
+    );
+    await page.waitForFunction(() => window.testInterviewClocks === 1);
+    const drill = "Build a test table";
+    await page.evaluate(
+      ({ drill, topic }) =>
+        window.testRoom.startup(
+          {
+            decision: "HIRE",
+            codingFeedback: { improvements: ["Test boundaries"] },
+            improvementPlan: [
+              {
+                phase: "Test",
+                weakness: "Test boundaries",
+                impact: "high",
+                frequency: 2,
+                drill,
+                durationMin: 10,
+                successCriterion: "Cover four case classes",
+                selfReview: ["Predict the outputs"],
+              },
+            ],
+          },
+          topic,
+        ),
+      { drill, topic: topics.report },
+    );
+    await page.getByText("Saved to your account", { exact: true }).waitFor();
+    await page.addInitScript(() => {
+      window.arrivalPracticeFocus = sessionStorage.getItem(
+        "codetrial.selectedPracticeFocus",
+      );
+    });
+    await page.evaluate(() => {
+      window.practiceReturnCancelled = new Promise((resolve) => {
+        window.navigation.addEventListener("navigateerror", () => resolve(), {
+          once: true,
+        });
+      });
+      window.navigation.addEventListener(
+        "navigate",
+        (event) => {
+          window.pendingPracticeFocus = JSON.parse(
+            sessionStorage.getItem("codetrial.selectedPracticeFocus"),
+          );
+          event.preventDefault();
+        },
+        { once: true },
+      );
+    });
+    await page.getByRole("button", { name: `Practice this: ${drill}` }).click();
+    await page.evaluate(() => window.practiceReturnCancelled);
+    assert.equal(
+      await page.evaluate(() => window.pendingPracticeFocus?.drill),
+      drill,
+    );
+    assert.equal(new URL(page.url()).pathname, "/interview.html");
+    await page.locator("#done").click();
+    await page.waitForURL((url) => url.pathname === "/index.html");
+    await page.locator("#start:enabled").waitFor();
+    assert.equal(await page.evaluate(() => window.arrivalPracticeFocus), null);
+    assert.ok(await page.locator("#practice-focus").isHidden());
+  },
+);
+
+it(
+  "Skip waits for its acknowledgement and can return after Stop",
   { timeout: 20_000 },
   async (t) => {
     const page = await joinedPage(t, { clock: true });
@@ -3024,13 +3121,44 @@ it(
     assert.equal(await page.evaluate(() => window.testRoom.endSettled), true);
     assert.deepEqual(await controls(), ["end_interview", "skip_report"]);
     assert.equal(await page.evaluate(() => window.testRoom.disconnectCalls), 0);
-    await Promise.all([
-      page.waitForURL(`${base}/index.html`),
-      page.evaluate(
-        (topic) => window.testRoom.startup({ type: "skip_report_ack" }, topic),
-        topics.control,
-      ),
-    ]);
+    const cdp = await page.context().newCDPSession(page);
+    const pending = Promise.withResolvers();
+    let heldResponse;
+    holdLobby = (response) => {
+      heldResponse = response;
+      pending.resolve();
+    };
+    const timeout = setTimeout(() => {
+      pending.reject(
+        new Error("The Skip lobby request did not reach the server"),
+      );
+    }, 5000);
+    try {
+      await Promise.all([
+        pending.promise,
+        page.evaluate(
+          (topic) =>
+            window.testRoom.startup({ type: "skip_report_ack" }, topic),
+          topics.control,
+        ),
+      ]);
+      await cdp.send("Page.stopLoading");
+      const leave = page.locator("#leave-room");
+      await leave.waitFor({ timeout: 4000 });
+      assert.equal(await leave.textContent(), "Back to lobby");
+      assert.equal(
+        await leave.evaluate((button) => document.activeElement === button),
+        true,
+      );
+      assert.deepEqual(await controls(), ["end_interview", "skip_report"]);
+      await leave.click();
+      await page.waitForURL(`${base}/index.html`);
+    } finally {
+      clearTimeout(timeout);
+      holdLobby = null;
+      heldResponse?.destroy();
+      await cdp.detach();
+    }
   },
 );
 

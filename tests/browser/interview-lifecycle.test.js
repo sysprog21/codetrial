@@ -15,8 +15,16 @@ import {
   shouldWarnBeforeUnload,
 } from "../../web/before-unload.js";
 import { reportIsPersisted } from "../../web/history.js";
-import { functionBody, loadInterview, read } from "./source.js";
 import {
+  functionBody,
+  LEAVE_ROOM,
+  leaveRoomSource,
+  loadInterview,
+  memoryStorage,
+  read,
+} from "./source.js";
+import {
+  consumeSelectedPracticeFocus,
   LOBBY_PATH,
   storeReportPracticeFocus,
 } from "../../web/problem-picker.js";
@@ -633,8 +641,27 @@ test("the room disconnects on actual pagehide, not when beforeunload is cancelle
   target.removeEventListener("pagehide", pagehide);
 });
 
+// The stubs every leaveRoom test shares, so a dependency leaveRoom gains is
+// added here once; each test passes only what it changes.
+function loadLeaveRoom(target, overrides = {}) {
+  return loadInterview(LEAVE_ROOM, {
+    globalThis: {},
+    reportRecovery: {},
+    beforeUnloadGuard: createBeforeUnloadGuard(target),
+    window: target,
+    stopEndingClock: () => {},
+    stopAvatar: () => {},
+    stopLocalMedia: () => {},
+    localRecording: { stop: async () => {}, finish() {} },
+    shouldWarnBeforeUnload,
+    consumeSelectedPracticeFocus,
+    LOBBY_PATH,
+    tabStorage: memoryStorage(),
+    ...overrides,
+  });
+}
+
 test("the Leave button releases the warning before tearing down the session", async () => {
-  const source = read("web/interview.js");
   const calls = [];
   const target = new CountingTarget();
   const guard = createBeforeUnloadGuard(target);
@@ -650,44 +677,59 @@ test("the Leave button releases the warning before tearing down the session", as
   target.location = location;
 
   const beforeUnloadGuard = {
+    setEnabled: guard.setEnabled,
     dispose() {
       calls.push("guard-off");
       guard.dispose();
     },
   };
-  const body = functionBody(source, "leaveRoom");
-  const leaveRoom = new Function(
-    "state",
-    "reportRecovery",
-    "beforeUnloadGuard",
-    "window",
-    "stopEndingClock",
-    "stopAvatar",
-    "stopLocalMedia",
-    "localRecording",
-    "LOBBY_PATH",
-    `${body}\n}\nreturn leaveRoom;`,
-  )(
-    {
-      phase: "ending",
-      reportReceiving: false,
-      room: {
-        disconnect() {
-          calls.push("disconnect");
-          return Promise.resolve();
-        },
+  let rejectDisconnect = false;
+  const state = {
+    phase: "ending",
+    workStarted: true,
+    reportReceiving: false,
+    room: {
+      disconnect() {
+        calls.push("disconnect");
+        return rejectDisconnect
+          ? Promise.reject(new Error("disconnect failed"))
+          : Promise.resolve();
       },
     },
-    { finish: () => calls.push("finish") },
+  };
+  let rejectStop = true;
+  const endingDetail = { textContent: "" };
+  const endingLeaveStatus = { textContent: "" };
+  const { leaveRoom } = loadLeaveRoom(target, {
+    state,
+    nodes: { endingDetail, endingLeaveStatus },
+    reportRecovery: { finish: () => calls.push("finish") },
     beforeUnloadGuard,
-    target,
-    () => calls.push("stop-clock"),
-    () => calls.push("stop-avatar"),
-    () => calls.push("stop-media"),
-    { stop: async () => {} },
-    LOBBY_PATH,
-  );
+    setTimeout: () => {},
+    requestTimeoutMs: 10_000,
+    stopEndingClock: () => calls.push("stop-clock"),
+    stopAvatar: () => calls.push("stop-avatar"),
+    stopLocalMedia: () => calls.push("stop-media"),
+    localRecording: {
+      stop: async () => {
+        if (rejectStop) throw new Error("stop failed");
+      },
+    },
+  });
 
+  await leaveRoom();
+  assert.equal(
+    endingLeaveStatus.textContent,
+    "Could not return to the lobby. Try again.",
+  );
+  assert.equal(endingDetail.textContent, "");
+  assert.equal(state.leavingRoom, false);
+  assert.ok(calls.every((call) => !call.startsWith("navigate:")));
+  assert.equal(beforeUnloadEvent(target).defaultPrevented, true);
+  state.reportPersisted = true;
+  rejectStop = false;
+  rejectDisconnect = true;
+  calls.length = 0;
   await leaveRoom();
 
   assert.deepEqual(calls, [
@@ -698,7 +740,379 @@ test("the Leave button releases the warning before tearing down the session", as
     "stop-media",
     "navigate:/index.html",
   ]);
-  assert.equal(target.removed, 1);
+  assert.equal(target.removed, 2);
+
+  const completed = calls.length;
+  await leaveRoom();
+  assert.equal(calls.length, completed);
+  const { downloadReport } = loadInterview(["downloadReport"], {
+    state,
+    nodes: { report: { querySelector: () => ({}) } },
+  });
+  await downloadReport();
+  assert.ok(!state.downloadingReport);
+});
+
+test("a cancelled return stays quiet while a failed one offers a retry", async () => {
+  const target = new CountingTarget();
+  let rejection;
+  target.navigation = {
+    navigate() {
+      return {
+        committed: Promise.reject(rejection),
+        finished: Promise.reject(rejection),
+      };
+    },
+  };
+  const state = { phase: "ending", workStarted: true, reportPersisted: true };
+  const explanation =
+    "The report could not be read. Retry or show the summary.";
+  const endingDetail = { textContent: explanation };
+  const endingLeaveStatus = { textContent: "" };
+  const { leaveRoom } = loadLeaveRoom(target, {
+    state,
+    nodes: { endingDetail, endingLeaveStatus },
+  });
+
+  const stopped = () => new DOMException("Stopped", "AbortError");
+  rejection = stopped();
+  await leaveRoom();
+  assert.equal(state.leavingRoom, false);
+  assert.equal(endingLeaveStatus.textContent, "");
+
+  rejection = new TypeError("Navigation failed");
+  await leaveRoom();
+  assert.equal(state.leavingRoom, false);
+  assert.equal(
+    endingLeaveStatus.textContent,
+    "Could not return to the lobby. Try again.",
+  );
+
+  // A later Stop clears the failure, never the overlay's explanation.
+  rejection = stopped();
+  await leaveRoom();
+  assert.equal(endingLeaveStatus.textContent, "");
+  assert.equal(endingDetail.textContent, explanation);
+});
+
+test("a cancelled return after Skip keeps the unload warning off", async () => {
+  const target = new CountingTarget();
+  const stopped = () =>
+    Promise.reject(new DOMException("Stopped", "AbortError"));
+  target.navigation = {
+    navigate: () => ({ committed: stopped(), finished: stopped() }),
+  };
+  // The candidate confirmed Skip, so no report will be saved.
+  const state = { phase: "ending", workStarted: true, reportSkipped: true };
+  const nodes = {
+    endingTitle: { textContent: "" },
+    endingDetail: { textContent: "" },
+    leaveRoom: { textContent: "", hidden: true, focus() {} },
+  };
+  const guard = createBeforeUnloadGuard(target);
+  guard.setEnabled(true);
+  const { leaveRoom } = loadLeaveRoom(target, {
+    state,
+    nodes,
+    beforeUnloadGuard: guard,
+  });
+
+  await leaveRoom();
+  assert.equal(state.leavingRoom, false);
+  assert.equal(nodes.endingDetail.textContent, "You can return to the lobby.");
+  assert.equal(beforeUnloadEvent(target).defaultPrevented, false);
+});
+
+test("a stopped return without the Navigation API frees Done after a bounded wait", async () => {
+  const target = new CountingTarget();
+  const visits = [];
+  const location = {};
+  Object.defineProperty(location, "href", {
+    set(value) {
+      visits.push(value);
+    },
+  });
+  target.location = location;
+  const timers = [];
+  const recordingPanels = [];
+  const leaveStatus = { textContent: "" };
+  const state = {
+    phase: "report",
+    workStarted: true,
+    reportPersisted: true,
+    report: {},
+  };
+  const report = {
+    querySelector: (selector) =>
+      selector === "#report-leave-status" ? leaveStatus : null,
+  };
+  const { leaveRoom } = loadLeaveRoom(target, {
+    state,
+    nodes: { report, endingDetail: { textContent: "" } },
+    setTimeout: (callback, delay) => timers.push({ callback, delay }),
+    requestTimeoutMs: 10_000,
+    localRecording: {
+      stop: async () => {},
+      finish: (node) => recordingPanels.push(node),
+    },
+  });
+
+  await leaveRoom();
+  assert.deepEqual(visits, ["/index.html"]);
+  assert.equal(state.leavingRoom, true);
+  // Stop leaves this page active, and nothing reports it.
+  assert.deepEqual(
+    timers.map(({ delay }) => delay),
+    [10_000],
+  );
+  timers[0].callback();
+  assert.equal(state.leavingRoom, false);
+  // Leaving moved the recording panel into the hidden ending overlay.
+  assert.deepEqual(recordingPanels, [report]);
+  await leaveRoom();
+  assert.deepEqual(visits, ["/index.html", "/index.html"]);
+});
+
+test("a bounded wait left from an earlier return does not free a later one", async () => {
+  const target = new CountingTarget();
+  const visits = [];
+  const location = {};
+  Object.defineProperty(location, "href", {
+    set(value) {
+      visits.push(value);
+    },
+  });
+  target.location = location;
+  const timers = new Map();
+  let timerId = 0;
+  const state = {
+    phase: "report",
+    workStarted: true,
+    reportPersisted: true,
+    report: {},
+  };
+  const report = { querySelector: () => ({ textContent: "" }) };
+  const { leaveRoom, restoreRoomDeparture } = loadLeaveRoom(target, {
+    state,
+    nodes: { report, endingDetail: { textContent: "" } },
+    setTimeout(callback) {
+      timers.set(++timerId, callback);
+      return timerId;
+    },
+    clearTimeout: (id) => timers.delete(id),
+    requestTimeoutMs: 10_000,
+  });
+
+  await leaveRoom();
+  // The page cache brings the report back before the first wait ends.
+  restoreRoomDeparture();
+  await leaveRoom();
+  // Only the second return's wait is still pending, so nothing left from
+  // the first can free it early.
+  assert.deepEqual([...timers.keys()], [2]);
+  for (const callback of timers.values()) {
+    assert.equal(state.leavingRoom, true);
+    await leaveRoom();
+    assert.deepEqual(visits, ["/index.html", "/index.html"]);
+    callback();
+  }
+  assert.equal(state.leavingRoom, false);
+});
+
+test("the bounded wait keeps a slow Practice this drill, and Done then drops it", async () => {
+  const target = new CountingTarget();
+  const visits = [];
+  const location = {};
+  Object.defineProperty(location, "href", {
+    set(value) {
+      visits.push(value);
+    },
+  });
+  target.location = location;
+  const timers = [];
+  const tabStorage = memoryStorage();
+  const drill = () => tabStorage.getItem("codetrial.selectedPracticeFocus");
+  const item = {
+    phase: "Test",
+    weakness: "Test boundaries",
+    drill: "Build a test table",
+    successCriterion: "Predict each output",
+  };
+  const itemStatus = { textContent: "" };
+  const practiceButton = {
+    dataset: { practiceFocus: "0" },
+    parentElement: { querySelector: () => itemStatus },
+  };
+  const state = {
+    phase: "report",
+    workStarted: true,
+    reportPersisted: true,
+    report: { improvementPlan: [item] },
+  };
+  const report = { querySelector: () => ({ textContent: "" }) };
+  const { leaveRoom } = loadLeaveRoom(target, {
+    state,
+    nodes: { report, endingDetail: { textContent: "" } },
+    setTimeout: (callback, delay) => timers.push({ callback, delay }),
+    requestTimeoutMs: 10_000,
+    storeReportPracticeFocus,
+    tabStorage,
+    problem: { page: "pair-match" },
+  });
+
+  await leaveRoom(practiceButton);
+  assert.ok(drill());
+  // A lobby slower than the wait may still arrive and read the drill.
+  timers[0].callback();
+  assert.equal(state.leavingRoom, false);
+  assert.ok(drill());
+  // Done after that goes back without the drill.
+  await leaveRoom();
+  assert.equal(drill(), null);
+  assert.deepEqual(visits, ["/index.html", "/index.html"]);
+});
+
+test("a failed Practice this return reports beside its own item", async () => {
+  const target = new CountingTarget();
+  target.navigation = {
+    navigate: () => ({
+      committed: Promise.reject(new TypeError("Navigation failed")),
+      finished: Promise.reject(new TypeError("Navigation failed")),
+    }),
+  };
+  const itemStatus = { textContent: "stale" };
+  const leaveStatus = { textContent: "" };
+  const scrolled = [];
+  const practiceButton = {
+    parentElement: {
+      querySelector: (selector) =>
+        selector === "[data-practice-focus-status]" ? itemStatus : null,
+    },
+    scrollIntoView: (options) => scrolled.push(options),
+  };
+  const state = {
+    phase: "report",
+    workStarted: true,
+    reportPersisted: true,
+    report: {},
+  };
+  const report = {
+    querySelector: (selector) =>
+      selector === "#report-leave-status" ? leaveStatus : null,
+  };
+  const { leaveRoom } = loadLeaveRoom(target, {
+    state,
+    nodes: { report, endingDetail: { textContent: "" } },
+    document: { activeElement: practiceButton },
+    storeReportPracticeFocus: () => true,
+    problem: { page: 1 },
+  });
+
+  await leaveRoom(practiceButton);
+  assert.equal(state.leavingRoom, false);
+  assert.equal(
+    itemStatus.textContent,
+    "Could not return to the lobby. Try again.",
+  );
+  assert.equal(leaveStatus.textContent, "");
+  assert.deepEqual(scrolled, [{ block: "center" }]);
+});
+
+for (const firstPractice of [true, false]) {
+  test(`a return after a failed ${firstPractice ? "Practice this" : "Done"} clears that failure`, async () => {
+    const target = new CountingTarget();
+    let calls = 0;
+    target.navigation = {
+      navigate: () => {
+        calls += 1;
+        if (calls === 1)
+          return {
+            committed: Promise.reject(new TypeError("Navigation failed")),
+            finished: Promise.reject(new TypeError("Navigation failed")),
+          };
+        const pending = new Promise(() => {});
+        return { committed: pending, finished: pending };
+      },
+    };
+    const itemStatus = { textContent: "" };
+    const leaveStatus = { textContent: "" };
+    const practiceButton = {
+      parentElement: {
+        querySelector: (selector) =>
+          selector === "[data-practice-focus-status]" ? itemStatus : null,
+      },
+      scrollIntoView: () => {},
+    };
+    const state = {
+      phase: "report",
+      workStarted: true,
+      reportPersisted: true,
+      report: {},
+    };
+    const report = {
+      querySelector: (selector) =>
+        selector === "#report-leave-status" ? leaveStatus : null,
+    };
+    const { leaveRoom } = loadLeaveRoom(target, {
+      state,
+      nodes: { report, endingDetail: { textContent: "" } },
+      document: { activeElement: null },
+      storeReportPracticeFocus: () => true,
+      problem: { page: 1 },
+    });
+
+    await leaveRoom(firstPractice ? practiceButton : undefined);
+    const failed = firstPractice ? itemStatus : leaveStatus;
+    assert.equal(
+      failed.textContent,
+      "Could not return to the lobby. Try again.",
+    );
+    void leaveRoom(firstPractice ? undefined : practiceButton);
+    await new Promise((resolve) => setTimeout(resolve));
+    assert.equal(state.leavingRoom, true);
+    assert.deepEqual(
+      [itemStatus.textContent, leaveStatus.textContent],
+      ["", ""],
+    );
+  });
+}
+
+test("restoring an interview after departure reinstates its unload policy", () => {
+  const source = read("web/interview.js");
+  const listener = source.match(
+    /window\.addEventListener\("pageshow", \(event\) => \{[\s\S]+?\n\}\);/,
+  )[0];
+  const restoreDeparture = functionBody(source, "restoreRoomDeparture");
+  const warn = functionBody(source, "warnBeforeUnload");
+  const updateGuard = functionBody(source, "updateBeforeUnloadGuard");
+  for (const reportPersisted of [false, true]) {
+    const target = new CountingTarget();
+    const state = { leavingRoom: true, workStarted: true, reportPersisted };
+    new Function(
+      "window",
+      "state",
+      "strict",
+      "beforeUnloadGuard",
+      "shouldWarnBeforeUnload",
+      "consumeSelectedPracticeFocus",
+      "tabStorage",
+      `${listener}\n${restoreDeparture}\n}\n${warn}\n}\n${updateGuard}\n}`,
+    )(
+      target,
+      state,
+      false,
+      createBeforeUnloadGuard(target),
+      shouldWarnBeforeUnload,
+      consumeSelectedPracticeFocus,
+      memoryStorage(),
+    );
+
+    const restore = new Event("pageshow");
+    Object.defineProperty(restore, "persisted", { value: true });
+    target.dispatchEvent(restore);
+    assert.equal(state.leavingRoom, false);
+    assert.equal(beforeUnloadEvent(target).defaultPrevented, !reportPersisted);
+  }
 });
 
 test("Practice this enables after saving and handles report clicks", () => {
@@ -785,7 +1199,7 @@ test("Practice this enables after saving and handles report clicks", () => {
 });
 
 test("Practice this stores the selected item and stays on failure", async () => {
-  const body = functionBody(read("web/interview.js"), "leaveRoom");
+  const source = read("web/interview.js");
   const item = {
     phase: "Test",
     weakness: "Test boundaries",
@@ -824,8 +1238,10 @@ test("Practice this stores the selected item and stays on failure", async () => 
       "storeReportPracticeFocus",
       "tabStorage",
       "problem",
+      "setTimeout",
+      "requestTimeoutMs",
       "LOBBY_PATH",
-      `${body}\n}\nreturn leaveRoom;`,
+      `${leaveRoomSource(source)}\nreturn leaveRoom;`,
     )(
       {
         phase: "report",
@@ -848,6 +1264,8 @@ test("Practice this stores the selected item and stays on failure", async () => 
       storeReportPracticeFocus,
       storage,
       { page: "pair-match" },
+      () => {},
+      10_000,
       LOBBY_PATH,
     );
     await leaveRoom(button);

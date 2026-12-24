@@ -66,6 +66,21 @@ export function read(name) {
   return readFileSync(join(root, name), "utf8");
 }
 
+/// leaveRoom and the helpers it calls in web/interview.js, helpers first.
+export const LEAVE_ROOM = [
+  "warnBeforeUnload",
+  "updateBeforeUnloadGuard",
+  "restoreRoomDeparture",
+  "leaveRoom",
+];
+
+/// The source of LEAVE_ROOM, ready to evaluate in a scope of stubs.
+export function leaveRoomSource(script) {
+  return LEAVE_ROOM.map((name) => `${functionBody(script, name)}\n}`).join(
+    "\n",
+  );
+}
+
 export async function waitInViewport(page, selector) {
   await page.waitForFunction((selector) => {
     const rect = document.querySelector(selector)?.getBoundingClientRect();

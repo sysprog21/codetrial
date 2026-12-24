@@ -41,6 +41,7 @@ import { requestDeadline } from "./request.js";
 import { downloadMarkdown, reportFilename } from "./download.js";
 import { createMutedSpeechWatch } from "./muted-speech.js";
 import {
+  consumeSelectedPracticeFocus,
   consumeSharedFocus,
   LOBBY_PATH,
   storeReportPracticeFocus,
@@ -575,6 +576,10 @@ const state = {
   // True only after the latest report save confirms a local or account copy
   // the Past attempts flow can reopen.
   reportPersisted: false,
+  leavingRoom: false,
+  leaveTimer: null,
+  /// Where the last failed return to the lobby wrote its message.
+  leaveFailure: null,
   isGuest: false,
   phase: "live",
   transcript: null, // createTranscriptView, built in init once nodes exist
@@ -642,6 +647,7 @@ const beforeUnloadGuard = createBeforeUnloadGuard(window);
 // module again. Recheck Strict preflight only when the existing unload policy
 // allows leaving: an active attempt or unsaved report must remain available.
 window.addEventListener("pageshow", (event) => {
+  if (event.persisted && state.leavingRoom) restoreRoomDeparture();
   if (!strict || !event.persisted || warnBeforeUnload()) return;
   beforeUnloadGuard.setEnabled(false);
   window.location.reload();
@@ -657,6 +663,23 @@ function warnBeforeUnload() {
 
 function updateBeforeUnloadGuard() {
   beforeUnloadGuard.setEnabled(warnBeforeUnload());
+}
+
+function restoreRoomDeparture({ keepDrill = false } = {}) {
+  // Each return gets its own full wait.
+  clearTimeout(state.leaveTimer);
+  state.leavingRoom = false;
+  if (!keepDrill) consumeSelectedPracticeFocus(tabStorage);
+  if (!state.reportSkipped) updateBeforeUnloadGuard();
+  // Leaving moved the recording panel to the ending overlay.
+  if (state.phase === "report") localRecording.finish(nodes.report);
+  if (state.reportSkipped) {
+    nodes.endingTitle.textContent = "Report skipped";
+    nodes.endingDetail.textContent = "You can return to the lobby.";
+    nodes.leaveRoom.textContent = "Back to lobby";
+    nodes.leaveRoom.hidden = false;
+    nodes.leaveRoom.focus();
+  }
 }
 
 const nodes = {
@@ -747,6 +770,7 @@ const nodes = {
   forceReport: document.querySelector("#force-report"),
   leaveRoom: document.querySelector("#leave-room"),
   endingDetail: document.querySelector("#ending-detail"),
+  endingLeaveStatus: document.querySelector("#ending-leave-status"),
   endingElapsed: document.querySelector("#ending-elapsed"),
   report: document.querySelector("#report-modal"),
   audioCheck: document.querySelector("#audio-check"),
@@ -5287,7 +5311,7 @@ async function skipReport() {
 }
 
 async function leaveRoom(practiceButton = null) {
-  if (state.downloadingReport) return;
+  if (state.downloadingReport || state.leavingRoom) return;
   if (state.phase === "report_recovery") {
     if (state.reportSkipped) {
       reportRecovery.stop();
@@ -5315,13 +5339,55 @@ async function leaveRoom(practiceButton = null) {
   ) {
     return;
   }
-  beforeUnloadGuard.dispose();
-  stopEndingClock();
-  void state.room?.disconnect?.();
-  stopAvatar();
-  stopLocalMedia();
-  await localRecording.stop();
-  window.location.href = LOBBY_PATH;
+  // A Practice this whose return was stopped may have left its drill behind.
+  if (!practiceButton) consumeSelectedPracticeFocus(tabStorage);
+  const retryButton =
+    state.phase === "report"
+      ? (practiceButton ?? nodes.report.querySelector("#done"))
+      : null;
+  const status =
+    state.phase === "report"
+      ? (practiceButton?.parentElement?.querySelector(
+          "[data-practice-focus-status]",
+        ) ?? nodes.report.querySelector("#report-leave-status"))
+      : nodes.endingLeaveStatus;
+  if (status) status.textContent = "";
+  if (state.leaveFailure) state.leaveFailure.textContent = "";
+  state.leavingRoom = true;
+  try {
+    beforeUnloadGuard.dispose();
+    stopEndingClock();
+    void state.room?.disconnect?.()?.catch?.(() => {});
+    stopAvatar();
+    stopLocalMedia();
+    await localRecording.stop();
+    const url = LOBBY_PATH;
+    if (typeof window.navigation?.navigate === "function") {
+      // Stop can abort the return before it commits and leave this page active.
+      const { committed, finished } = window.navigation.navigate(url);
+      void finished.catch(() => {});
+      await committed.catch((error) => {
+        if (error.name !== "AbortError") throw error;
+        restoreRoomDeparture();
+      });
+    } else {
+      window.location.href = url;
+      // Without the Navigation API nothing reports a Stop before the lobby
+      // answers, so free Done and Download again after a bounded wait. A
+      // second Done while the lobby is only slow starts the return again, and
+      // a slow Practice this keeps its drill for the lobby that may still come.
+      state.leaveTimer = setTimeout(() => {
+        if (state.leavingRoom) restoreRoomDeparture({ keepDrill: true });
+      }, requestTimeoutMs);
+    }
+  } catch {
+    restoreRoomDeparture();
+    state.leaveFailure = status;
+    state.leaveFailure.textContent =
+      "Could not return to the lobby. Try again.";
+    if (retryButton && document.activeElement === retryButton)
+      retryButton.scrollIntoView({ block: "center" });
+  }
 }
 
 async function showReport() {
@@ -5631,7 +5697,7 @@ async function saveHistory(report = state.report) {
 async function downloadReport() {
   const button = nodes.report.querySelector?.("#download-report");
   const done = nodes.report.querySelector?.("#done");
-  if (state.downloadingReport || button?.disabled) return;
+  if (state.leavingRoom || state.downloadingReport || button?.disabled) return;
   state.downloadingReport = true;
   syncPracticeFocusButtons();
   if (button) button.disabled = true;
@@ -5892,10 +5958,11 @@ function updateAgentState() {
     // An interviewer can leave after endInterview starts waiting, including
     // after exhausting delivery retries. The overlay covers the banner above,
     // so it must offer an exit once no sender remains, after allowing packets
-    // already in transit to arrive.
+    // already in transit to arrive. A skipped report is not being waited on.
     if (
       state.sawAgent &&
       state.phase === "ending" &&
+      !state.reportSkipped &&
       !state.reportReceiving &&
       !state.reportUnreadable &&
       !deliveryGrace

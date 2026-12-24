@@ -612,3 +612,17 @@ test("a refused report is offered under its own cause, and anything else is an o
   assert.deepEqual(causes({}), ["unavailable"]);
   assert.deepEqual(causes({ cause: "<b>forged</b>" }), ["unavailable"]);
 });
+
+test("an interviewer leaving after Skip does not reopen the report wait", () => {
+  const page = pageHarness("ending");
+  Object.assign(page.scope.state, { sawAgent: true, reportSkipped: true });
+  page.scope.nodes.endingDetail.textContent = "You can return to the lobby.";
+  page.updateAgentState();
+  page.advance(3000);
+  assert.equal(page.scope.deliveryGrace, 0);
+  assert.notEqual(page.scope.nodes.forceReport.hidden, false);
+  assert.equal(
+    page.scope.nodes.endingDetail.textContent,
+    "You can return to the lobby.",
+  );
+});
