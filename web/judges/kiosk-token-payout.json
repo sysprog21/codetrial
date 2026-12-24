@@ -57,6 +57,97 @@
         1
       ],
       "expected": -1
+    },
+    {
+      "label": "indivisible amount",
+      "input": [
+        [
+          3,
+          5
+        ],
+        11
+      ],
+      "expected": 3
+    },
+    {
+      "label": "smaller tokens divide the largest",
+      "input": [
+        [
+          2,
+          3,
+          6
+        ],
+        10
+      ],
+      "expected": 3
+    },
+    {
+      "label": "mixed denominations",
+      "input": [
+        [
+          1,
+          4,
+          6
+        ],
+        15
+      ],
+      "expected": 4
+    },
+    {
+      "label": "unordered tokens",
+      "input": [
+        [
+          2147483647,
+          1
+        ],
+        3
+      ],
+      "expected": 3
+    },
+    {
+      "label": "descending tokens below the amount",
+      "input": [
+        [
+          5,
+          2
+        ],
+        8
+      ],
+      "expected": 4
+    },
+    {
+      "label": "single token equal to the amount",
+      "input": [
+        [
+          2
+        ],
+        2
+      ],
+      "expected": 1
+    },
+    {
+      "label": "amount just below the token sum",
+      "input": [
+        [
+          3,
+          5
+        ],
+        7
+      ],
+      "expected": -1
+    },
+    {
+      "label": "four denominations",
+      "input": [
+        [
+          2,
+          3,
+          6,
+          9
+        ],
+        13
+      ],
+      "expected": 3
     }
   ],
   "paramNames": [

@@ -2046,13 +2046,18 @@ int* matchDisputedCharge(int* nums, int numsSize, int target, int* returnSize) {
                     dp[a] = min(dp[a], dp[a - t] + 1)
         return ${returned}
 `;
+      // A bare inf or nan fails only the impossible payouts, so those tables
+      // score the number of cases that can be paid.
+      const payable = scenario(PROBLEM_IDS.coinChange).cases.filter(
+        ({ expected }) => expected !== -1,
+      ).length;
       // The tuple puts the inf one level down, where only the list branch can
       // catch it. Every case fails either way, so the panel text is what tells
       // the branch apart: a converted value reads [null], the repr fallback
       // would read (inf,).
       for (const [returned, passed, shown] of [
-        ["dp[amount]", 3],
-        ['dp[amount] if dp[amount] != float("inf") else float("nan")', 3],
+        ["dp[amount]", payable],
+        ['dp[amount] if dp[amount] != float("inf") else float("nan")', payable],
         ["(dp[amount],)", 0, "got [null]"],
       ]) {
         await page.getByLabel("Code editor").fill(fewestTokens(returned));
