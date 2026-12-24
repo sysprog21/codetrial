@@ -10,6 +10,7 @@ import {
   FAKE_SPEECH_CAPTURE,
   fakeLiveKit,
   launchChromium,
+  settled,
   startStaticServer,
 } from "./source.js";
 
@@ -82,12 +83,17 @@ async function pageFor(t, live = false, options = {}) {
   } else await closeSetupCheck(page);
   return page;
 }
+// The list closes on every editor resize, and a ResizeObserver reports one at
+// the next frame, so every test settles the layout before Alt+Slash: a resize
+// or scroll the page or the test caused then lands before the list opens
+// rather than close it right after.
 async function open(page, source = SOURCE) {
   const editor = page.locator("#editor");
   await editor.fill(source);
   await editor.evaluate((e) =>
     e.setSelectionRange(e.value.length, e.value.length),
   );
+  await settled(page);
   await editor.press("Alt+Slash");
   assert.equal(await page.locator("#editor-completions").isVisible(), true);
 }
@@ -197,12 +203,7 @@ test("ordinary typing leaves the inactive completion DOM untouched", async (t) =
   if (!page) return;
   const editor = page.locator("#editor");
   await editor.fill("");
-  await page.evaluate(
-    () =>
-      new Promise((resolve) =>
-        requestAnimationFrame(() => requestAnimationFrame(resolve)),
-      ),
-  );
+  await settled(page);
   await page.evaluate(() => {
     window.completionMutations = 0;
     const observer = new MutationObserver((records) => {
@@ -231,6 +232,7 @@ test("reopening completion clears the live region until the next frame", async (
   const editor = page.locator("#editor");
   for (const source of [SOURCE, "fresh_name"]) {
     await editor.fill(source);
+    await settled(page);
     await editor.press("Alt+Slash");
     await page.waitForFunction(
       () =>
@@ -318,6 +320,7 @@ test("clicking a completion preserves focus, trailing code and undo history", as
       window.completionInputs = 0;
     }, SOURCE.length);
     await editor.press("Escape");
+    await settled(page);
     await editor.press("Alt+Slash");
     await page
       .getByRole("option", { name: "candidate_total", exact: true })
@@ -511,6 +514,7 @@ test("completion in the middle preserves trailing code through undo and redo", a
       (e, offset) => e.setSelectionRange(offset, offset),
       caret,
     );
+    await settled(page);
     await editor.press("Alt+Slash");
     await editor.press("Enter");
     assert.equal(await editor.inputValue(), completed, language);
@@ -547,6 +551,7 @@ for (const { name, keys, suffix } of [
     if (!page) return;
     const editor = page.locator("#editor");
     await editor.fill(SOURCE);
+    await settled(page);
     for (const key of keys) await editor.press(key);
     await editor.press("Tab");
     await hidden(page);
@@ -564,6 +569,7 @@ test("a completion shortcut with no matches disarms the earlier Tab exit", async
   const editor = page.locator("#editor");
   await editor.fill("fresh_name");
   await editor.press("Escape");
+  await settled(page);
   await editor.press("Alt+Slash");
   await hidden(page);
   await editor.press("Tab");
@@ -580,6 +586,7 @@ test("Escape with no completion list still lets Tab leave the editor", async (t)
   const editor = page.locator("#editor");
   for (const keys of [["Escape"], ["Alt+Slash", "Escape", "Escape"]]) {
     await editor.fill(SOURCE);
+    await settled(page);
     for (const key of keys) await editor.press(key);
     await hidden(page);
     await editor.press("Tab");
@@ -644,6 +651,7 @@ test(
     if (!page) return;
     const editor = page.locator("#editor");
     await editor.fill("fresh_name");
+    await settled(page);
     await editor.press("Alt+Slash");
     await hidden(page);
     await page.waitForFunction(
@@ -778,6 +786,7 @@ for (const { row, side } of [
     await editor.evaluate((e) =>
       e.setSelectionRange(e.value.length, e.value.length),
     );
+    await settled(page);
     await editor.press("Alt+Slash");
     assert.equal(await page.locator("#editor-completions").isVisible(), true);
     const geometry = await editor.evaluate((e) => {
@@ -864,6 +873,7 @@ for (const { name, wrap, suffix, row } of [
       source.endsWith("\n") ? source + "\n" : source,
       { timeout: 5000 },
     );
+    await settled(page);
     await editor.press("Alt+Slash");
     const layout = await editor.evaluate((e, caret) => {
       const code = document.querySelector("#editor-highlight code");
@@ -997,12 +1007,7 @@ for (const wrap of [false, true]) {
         { axis, size: before[axis] },
         { timeout: 5000 },
       );
-      await page.evaluate(
-        () =>
-          new Promise((resolve) =>
-            requestAnimationFrame(() => requestAnimationFrame(resolve)),
-          ),
-      );
+      await settled(page);
       assert.equal(
         await editor.evaluate((e) => document.activeElement === e),
         true,
