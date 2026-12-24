@@ -1,6 +1,5 @@
-import assert from "node:assert/strict";
 import { test } from "node:test";
-import { rejectingLabels } from "./compiler-explorer-fixture.js";
+import { assertRejectingLabels } from "./compiler-explorer-fixture.js";
 
 const countBits = (nums, width) => {
   let result = 0;
@@ -26,12 +25,10 @@ test("single-number-ii cancels the sign bit of a negative triplicate", () => {
   const oddNegatives = (nums) =>
     countBits(nums, 31) | ((nums.filter((n) => n < 0).length & 1) << 31);
 
-  for (const [name, solve, labels] of [
-    ["all 32 bits", (nums) => countBits(nums, 32), []],
-    ["frequency table", byFrequency, []],
+  assertRejectingLabels("single-number-ii", [
+    ["all 32 bits", (nums) => countBits(nums, 32), null],
+    ["frequency table", byFrequency, null],
     ["any negative input", anyNegative, [label]],
     ["odd count of negative inputs", oddNegatives, [label]],
-  ]) {
-    assert.deepEqual(rejectingLabels("single-number-ii", solve), labels, name);
-  }
+  ]);
 });

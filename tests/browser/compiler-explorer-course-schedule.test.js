@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  assertRejectingLabels,
   assertSolves,
   judges,
-  rejectingLabels,
 } from "./compiler-explorer-fixture.js";
 
 const adjacency = (moduleCount, requirements, options = {}) => {
@@ -335,9 +335,6 @@ test("course-schedule appends cases in order and each catches a distinct fault",
   }
 });
 
-for (const [name, solver, labels] of regressions) {
-  test(`course-schedule rejects ${name}`, () => {
-    assert.ok(labels.length > 0);
-    assert.deepEqual(rejectingLabels("course-schedule", solver), labels);
-  });
-}
+test("course-schedule rejects each solver on its pinned cases", () => {
+  assertRejectingLabels("course-schedule", regressions);
+});

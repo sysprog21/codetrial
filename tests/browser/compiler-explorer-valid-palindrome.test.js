@@ -1,6 +1,8 @@
-import assert from "node:assert/strict";
 import { test } from "node:test";
-import { assertSolves, rejectingLabels } from "./compiler-explorer-fixture.js";
+import {
+  assertRejectingLabels,
+  assertSolves,
+} from "./compiler-explorer-fixture.js";
 
 test("valid-palindrome checks ASCII endpoint filtering and folding", () => {
   const problem = "valid-palindrome";
@@ -19,7 +21,7 @@ test("valid-palindrome checks ASCII endpoint filtering and folding", () => {
         .replace(/[^A-Za-z0-9]/g, ""),
     );
 
-  for (const [description, solve, labels] of [
+  assertRejectingLabels(problem, [
     ["drops a", palindromeWith(/[^b-z0-9]/g), ["letters mismatch"]],
     ["drops 0", palindromeWith(/[^a-z1-9]/g), ["digits count"]],
     [
@@ -37,9 +39,7 @@ test("valid-palindrome checks ASCII endpoint filtering and folding", () => {
     ["lowercases only A through Y", foldToY, [mixedEnd]],
     ["keeps punctuation in A-z", filterThenLower(/[^A-z0-9]/g), [punctuation]],
     ["keeps underscore", palindromeWith(/\W/g), [punctuation]],
-  ]) {
-    assert.deepEqual(rejectingLabels(problem, solve), labels, description);
-  }
+  ]);
 
   assertSolves(
     problem,

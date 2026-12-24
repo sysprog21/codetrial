@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  assertRejectingLabels,
   assertSolves,
   judges,
-  rejectingLabels,
 } from "./compiler-explorer-fixture.js";
 
 // Each dependency [a, b] runs migration b before migration a.
@@ -123,11 +123,9 @@ test("course-schedule-ii appends cases in order and each rejects a pinned solver
   }
 });
 
-for (const [name, solver, labels] of regressions) {
-  test(`course-schedule-ii rejects ${name}`, () => {
-    assert.deepEqual(rejectingLabels("course-schedule-ii", solver), labels);
-  });
-}
+test("course-schedule-ii rejects each solver on its pinned cases", () => {
+  assertRejectingLabels("course-schedule-ii", regressions);
+});
 
 test("course-schedule-ii accepts Kahn's algorithm and three-state DFS", () => {
   assertSolves(

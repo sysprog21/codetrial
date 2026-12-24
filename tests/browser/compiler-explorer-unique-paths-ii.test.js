@@ -1,6 +1,5 @@
-import assert from "node:assert/strict";
 import { test } from "node:test";
-import { rejectingLabels } from "./compiler-explorer-fixture.js";
+import { assertRejectingLabels } from "./compiler-explorer-fixture.js";
 
 // Route counts kept in one row, top to bottom. On every open row at least
 // `resetWidth` bays wide the first cell goes back to 1 instead of keeping the
@@ -55,9 +54,9 @@ test("unique-paths-ii cases reject routes counted past a shelf on either edge", 
   const row = "single row blocked path";
   const wideColumn = "shelf below the start in two columns";
   const wideRow = "shelf beside the start in two rows";
-  for (const [name, count, columns, rows] of [
-    ["Control: 1-D row", rowCounts(), [], []],
-    ["Control: 2-D table", tableCounts(), [], []],
+  const cases = [
+    ["Control: 1-D row", rowCounts(), null, null],
+    ["Control: 2-D table", tableCounts(), null, null],
     [
       "1-D row resets the first column to 1",
       rowCounts(1),
@@ -88,16 +87,12 @@ test("unique-paths-ii cases reject routes counted past a shelf on either edge", 
       [wideColumn],
       [wideRow],
     ],
-  ]) {
-    assert.deepEqual(
-      rejectingLabels("unique-paths-ii", count),
-      columns,
-      `the cases that reject "${name}"`,
-    );
-    assert.deepEqual(
-      rejectingLabels("unique-paths-ii", transposed(count)),
-      rows,
-      `the cases that reject "Mirror: ${name}"`,
-    );
-  }
+  ];
+  assertRejectingLabels(
+    "unique-paths-ii",
+    cases.flatMap(([name, count, columns, rows]) => [
+      [name, count, columns],
+      [`Mirror: ${name}`, transposed(count), rows],
+    ]),
+  );
 });
