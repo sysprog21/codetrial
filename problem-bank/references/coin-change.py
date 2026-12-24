@@ -1,4 +1,7 @@
 def coinChange(coins, amount):
+    # The table below has amount + 1 entries; the problem states 0..10^4.
+    if not 0 <= amount <= 10**4:
+        raise ValueError(f"outside 0 <= amount <= 10^4: {amount!r}")
     fewest = [0] + [float("inf")] * amount
     for total in range(1, amount + 1):
         for coin in coins:
