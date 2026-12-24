@@ -15144,6 +15144,13 @@
           2147447412
         ],
         "expected": true
+      },
+      {
+        "label": "maximum signed 32-bit integer",
+        "input": [
+          2147483647
+        ],
+        "expected": false
       }
     ],
     "paramNames": [

@@ -1,8 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { assertSolves, rejectingLabels } from "./compiler-explorer-fixture.js";
+import {
+  assertSolves,
+  judges,
+  rejectingLabels,
+} from "./compiler-explorer-fixture.js";
 
 const problem = "palindrome-number";
+const maximumInteger = "maximum signed 32-bit integer";
 
 test("palindrome-number rejects incomplete digit comparisons", () => {
   const label = "four digits, not a palindrome";
@@ -130,7 +135,10 @@ test("palindrome-number rejects incomplete digit comparisons", () => {
   const sevenDigits = "seven digits, not a palindrome";
   for (const [solve, labels] of [
     [endpointOnly, [label, sevenDigits]],
-    [signAndTrailingZeroOnly, [label, sevenDigits, distinctDigits]],
+    [
+      signAndTrailingZeroOnly,
+      [label, sevenDigits, distinctDigits, maximumInteger],
+    ],
     [peelRecomputingDivisor, [sevenDigits, internalZeros]],
     [stopBeforeMiddlePair, [sevenDigits]],
     [outerTwoPairsOnly, [sevenDigits]],
@@ -144,6 +152,34 @@ test("palindrome-number rejects incomplete digit comparisons", () => {
   ]) {
     assert.deepEqual(rejectingLabels(problem, solve), labels, solve.name);
   }
+});
+
+test("palindrome-number rejects signed 32-bit reversal overflow", () => {
+  const reverseInt32 = (x) => {
+    if (x < 0) return false;
+    const reversed = Number([...String(x)].reverse().join(""));
+    if (reversed > 2 ** 31 - 1)
+      throw new RangeError("reversed integer out of range");
+    return reversed === x;
+  };
+
+  const rejected = [];
+  for (const {
+    label,
+    input: [x],
+    expected,
+  } of judges[problem].cases) {
+    if (label === maximumInteger) {
+      assert.throws(() => reverseInt32(x), {
+        name: "RangeError",
+        message: "reversed integer out of range",
+      });
+      rejected.push(label);
+    } else {
+      assert.equal(reverseInt32(x), expected, label);
+    }
+  }
+  assert.deepEqual(rejected, [maximumInteger]);
 });
 
 test("palindrome-number accepts complete and half reversal", () => {
