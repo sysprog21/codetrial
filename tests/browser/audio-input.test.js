@@ -415,7 +415,7 @@ it("leaving preflight stops a microphone grant that arrives late", async (t) => 
   const lobby = new Promise((resolve) => {
     releaseLobby = resolve;
   });
-  await page.route(`${base}/`, async (route) => {
+  await page.route(`${base}/index.html`, async (route) => {
     await lobby;
     await route.continue();
   });
@@ -427,7 +427,7 @@ it("leaving preflight stops a microphone grant that arrives late", async (t) => 
       return ids;
     });
     releaseLobby();
-    await page.waitForURL(`${base}/`);
+    await page.waitForURL(`${base}/index.html`);
     const stopped = await page.evaluate(() =>
       JSON.parse(sessionStorage.getItem("microphone-stops") || "[]"),
     );

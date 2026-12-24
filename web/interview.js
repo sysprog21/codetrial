@@ -42,6 +42,7 @@ import { downloadMarkdown, reportFilename } from "./download.js";
 import { createMutedSpeechWatch } from "./muted-speech.js";
 import {
   consumeSharedFocus,
+  LOBBY_PATH,
   storeReportPracticeFocus,
 } from "./problem-picker.js";
 import { needsPageMap, normalizeProgressEntries } from "./progress.js";
@@ -1708,7 +1709,7 @@ function workspaceEdited() {
 }
 
 /// True when nobody is signed in, in which case the candidate is sent back to
-/// the home page to sign in before a LiveKit token can be minted.
+/// the lobby to sign in before a LiveKit token can be minted.
 async function signInRequired() {
   const session = await sessionPromise;
   // Offline practice still works; the token request is the real gate.
@@ -1722,10 +1723,10 @@ async function signInRequired() {
   nodes.agentState.textContent = "Sign in required";
   addTranscript(
     "interviewer",
-    "Enter your GitHub username on the home page to start an interview.",
+    "Enter your GitHub username in the lobby to start an interview.",
     true,
   );
-  window.location.replace("/");
+  window.location.replace(LOBBY_PATH);
   return true;
 }
 
@@ -2036,7 +2037,7 @@ function runAudioCheck() {
       // Dispose before navigation so a late grant cannot start recording.
       localRecording.dispose();
       await recordingStopped;
-      window.location.assign("/");
+      window.location.assign(LOBBY_PATH);
     };
 
     // Browsers keep audio blocked until a user gesture, and the tone is the
@@ -5320,7 +5321,7 @@ async function leaveRoom(practiceButton = null) {
   stopAvatar();
   stopLocalMedia();
   await localRecording.stop();
-  window.location.href = "/";
+  window.location.href = LOBBY_PATH;
 }
 
 async function showReport() {

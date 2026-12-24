@@ -16,7 +16,10 @@ import {
 } from "../../web/before-unload.js";
 import { reportIsPersisted } from "../../web/history.js";
 import { functionBody, loadInterview, read } from "./source.js";
-import { storeReportPracticeFocus } from "../../web/problem-picker.js";
+import {
+  LOBBY_PATH,
+  storeReportPracticeFocus,
+} from "../../web/problem-picker.js";
 
 function beforeUnloadEvent(target) {
   const event = new Event("beforeunload", { cancelable: true });
@@ -662,6 +665,7 @@ test("the Leave button releases the warning before tearing down the session", as
     "stopAvatar",
     "stopLocalMedia",
     "localRecording",
+    "LOBBY_PATH",
     `${body}\n}\nreturn leaveRoom;`,
   )(
     {
@@ -681,6 +685,7 @@ test("the Leave button releases the warning before tearing down the session", as
     () => calls.push("stop-avatar"),
     () => calls.push("stop-media"),
     { stop: async () => {} },
+    LOBBY_PATH,
   );
 
   await leaveRoom();
@@ -691,7 +696,7 @@ test("the Leave button releases the warning before tearing down the session", as
     "disconnect",
     "stop-avatar",
     "stop-media",
-    "navigate:/",
+    "navigate:/index.html",
   ]);
   assert.equal(target.removed, 1);
 });
@@ -819,6 +824,7 @@ test("Practice this stores the selected item and stays on failure", async () => 
       "storeReportPracticeFocus",
       "tabStorage",
       "problem",
+      "LOBBY_PATH",
       `${body}\n}\nreturn leaveRoom;`,
     )(
       {
@@ -842,6 +848,7 @@ test("Practice this stores the selected item and stays on failure", async () => 
       storeReportPracticeFocus,
       storage,
       { page: "pair-match" },
+      LOBBY_PATH,
     );
     await leaveRoom(button);
     // The report's own problem goes with the item, so the lobby can offer
@@ -857,7 +864,7 @@ test("Practice this stores the selected item and stays on failure", async () => 
             ],
           ],
     );
-    assert.equal(windowMock.location.href, storageFails ? "" : "/");
+    assert.equal(windowMock.location.href, storageFails ? "" : "/index.html");
     assert.equal(
       status.textContent,
       storageFails ? "Could not save this practice focus." : "",

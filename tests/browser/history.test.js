@@ -474,7 +474,6 @@ test("the response window panel says what the number is worth, in words a test c
       "/audio-output.js",
       "sessionStorage",
       "[data-practice-focus]",
-      "/",
       "button",
       "div",
       "li",

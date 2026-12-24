@@ -93,7 +93,7 @@ for (const saveOrder of [
       }
       assert.equal(await done.isEnabled(), true);
       await done.click();
-      await page.waitForURL(`${base}/`);
+      await page.waitForURL(`${base}/index.html`);
     } finally {
       saved.resolve();
       mapped.resolve();

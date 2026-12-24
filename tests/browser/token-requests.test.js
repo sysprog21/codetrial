@@ -651,7 +651,7 @@ for (const selection of ["practice", "strict"]) {
   }
   it(`recording-enabled guest ${selection} redirects before consent or token`, async (t) => {
     const ctx = await recordedPage(t, selection, "guest");
-    await ctx.page.waitForURL(`${base}/`);
+    await ctx.page.waitForURL(`${base}/index.html`);
     assert.deepEqual(
       [
         ctx.seen.consents.length,

@@ -76,7 +76,7 @@ it("the preflight's way back returns to the lobby and stops every device it hold
   // camera grant arrives; a grant that lands after the unload proves nothing.
   let letLobbyLoad;
   const lobbyHeld = new Promise((resolve) => (letLobbyLoad = resolve));
-  await page.route(`${base}/`, async (route) => {
+  await page.route(`${base}/index.html`, async (route) => {
     await lobbyHeld;
     await route.continue();
   });
@@ -111,7 +111,7 @@ it("the preflight's way back returns to the lobby and stops every device it hold
     return window.releaseCamera();
   });
   letLobbyLoad();
-  await page.waitForURL(`${base}/`);
+  await page.waitForURL(`${base}/index.html`);
 
   const { stopped } = await readLog(page);
   assert.deepEqual(
@@ -124,4 +124,24 @@ it("the preflight's way back returns to the lobby and stops every device it hold
     "a camera granted after leaving was kept rather than stopped",
   );
   assert.deepEqual(errors, [], `leaving threw in the browser: ${errors[0]}`);
+});
+
+it("leaving preflight in task mode returns to the lobby, not the assignment", async (t) => {
+  const page = await openPage(t);
+  await page.route(`${base}/`, (route) =>
+    route.fulfill({
+      status: 307,
+      headers: { location: "/t/default/rubik" },
+    }),
+  );
+  await gotoInterview(page, "problem=chargeback-pair-match");
+  const [returning] = await Promise.all([
+    page.waitForRequest(
+      (request) =>
+        request.isNavigationRequest() && request.frame() === page.mainFrame(),
+    ),
+    page.locator("#audio-check-leave").click(),
+  ]);
+  assert.equal(new URL(returning.url()).pathname, "/index.html");
+  await page.waitForURL(`${base}/index.html`);
 });
