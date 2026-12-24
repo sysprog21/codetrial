@@ -244,6 +244,32 @@ export function lineIndentUnit(
   return unit;
 }
 
+/// The first line below `at` that holds code, or null.
+function nextCodeLine(value, at, comments) {
+  // Lines are walked forward, so a token that ended is never needed again.
+  let cursor = 0;
+  const commentOnly = (from, to) => {
+    for (let index = from; index < to; index += 1) {
+      if (/\s/.test(value[index])) continue;
+      while (cursor < comments.length && comments[cursor].end <= index) {
+        cursor += 1;
+      }
+      const token = comments[cursor];
+      if (!token || token.start > index) return false;
+      index = token.end - 1;
+    }
+    return true;
+  };
+  for (let next = value.indexOf("\n", at); next !== -1;) {
+    const lineEnd = value.indexOf("\n", next + 1);
+    const to = lineEnd === -1 ? value.length : lineEnd;
+    const line = value.slice(next + 1, to);
+    if (line.trim() && !commentOnly(next + 1, to)) return line;
+    next = lineEnd;
+  }
+  return null;
+}
+
 /// The indentation Enter should add after the caret's line when the block it
 /// opens already has a body: the extra whitespace of the next code line, if
 /// that line is deeper. Null otherwise. Without it, Enter after `def f():`
@@ -252,39 +278,20 @@ export function lineIndentUnit(
 /// line holding nothing but comments, line or block, is skipped like a blank
 /// one. The tokenizer decides what is a comment, so a C statement that starts
 /// with `*` is still code.
-export function followingIndent(value, at, language) {
+export function followingIndent(value, at, language, getTokens = tokenize) {
   const comments = lineCommentFor(language)
-    ? tokenize(value, language).tokens.filter(
+    ? getTokens(value, language).tokens.filter(
         (token) => token.kind === "comment",
       )
     : [];
-  // Every non-space character of [from, to) lies inside a comment.
-  const commentOnly = (from, to) => {
-    for (let index = from; index < to; index += 1) {
-      if (/\s/.test(value[index])) continue;
-      const token = comments.find(
-        ({ start, end }) => start <= index && index < end,
-      );
-      if (!token) return false;
-      index = token.end - 1;
-    }
-    return true;
-  };
   const lineStart = at === 0 ? 0 : value.lastIndexOf("\n", at - 1) + 1;
   const current = value.slice(lineStart).match(/^[ \t]*/)[0];
-  for (let next = value.indexOf("\n", at); next !== -1;) {
-    const lineEnd = value.indexOf("\n", next + 1);
-    const line = value.slice(next + 1, lineEnd === -1 ? undefined : lineEnd);
-    const to = lineEnd === -1 ? value.length : lineEnd;
-    if (line.trim() && !commentOnly(next + 1, to)) {
-      const lead = line.match(/^[ \t]*/)[0];
-      return lead.length > current.length && lead.startsWith(current)
-        ? lead.slice(current.length)
-        : null;
-    }
-    next = lineEnd;
-  }
-  return null;
+  const line = nextCodeLine(value, at, comments);
+  if (line === null) return null;
+  const lead = line.match(/^[ \t]*/)[0];
+  return lead.length > current.length && lead.startsWith(current)
+    ? lead.slice(current.length)
+    : null;
 }
 
 /// `indent` is either one level for every line, as on `main`, or
