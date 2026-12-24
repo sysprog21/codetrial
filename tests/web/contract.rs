@@ -1062,6 +1062,8 @@ fn static_problem_bank_and_judges_cover_each_problem() {
         ("maximal-square", "blocked left neighbour"),
         ("unique-paths-ii", "single row blocked path"),
         ("unique-paths-ii", "single column blocked path"),
+        ("unique-paths-ii", "shelf below the start in two columns"),
+        ("unique-paths-ii", "shelf beside the start in two rows"),
         ("longest-increasing-subsequence", "last build scores lowest"),
         ("longest-increasing-subsequence", "every score twice"),
         ("longest-increasing-subsequence", "one build"),

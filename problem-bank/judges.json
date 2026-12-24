@@ -16419,6 +16419,50 @@
           ]
         ],
         "expected": 0
+      },
+      {
+        "label": "shelf below the start in two columns",
+        "input": [
+          [
+            [
+              0,
+              0
+            ],
+            [
+              1,
+              0
+            ],
+            [
+              0,
+              0
+            ],
+            [
+              0,
+              0
+            ]
+          ]
+        ],
+        "expected": 1
+      },
+      {
+        "label": "shelf beside the start in two rows",
+        "input": [
+          [
+            [
+              0,
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ]
+          ]
+        ],
+        "expected": 1
       }
     ],
     "paramNames": [
