@@ -1623,19 +1623,51 @@ test("Enter under a block with a body takes the body's indentation", () => {
 // A comment may sit at any column, so it is not the body: the next statement
 // below it is.
 test("Enter under a block measures the body past comment-only lines", () => {
-  const value = "def f():\n  # explanation\n\n    pass\n";
-  assert.equal(followingIndent(value, "def f():".length, "python"), "    ");
-  const js = "if (x) {\n// note\n    y();\n}";
-  assert.equal(followingIndent(js, "if (x) {".length, "javascript"), "    ");
-  // Block comments, on one line or several, are skipped too; a C statement
-  // that starts with `*` is code.
-  const block =
-    "if (x) {\n  /* note */\n  /**\n   * doc\n   */\n    work();\n}";
-  assert.equal(followingIndent(block, "if (x) {".length, "c"), "    ");
-  const deref = "if (x) {\n    *p = 0;\n}";
-  assert.equal(followingIndent(deref, "if (x) {".length, "c"), "    ");
-  // Only comments below: no body to match yet.
-  assert.equal(followingIndent("def f():\n  # todo\n", 8, "python"), null);
+  const pythonHeader = "def f():";
+  const cHeader = "if (x) {";
+  const earlier =
+    "# first earlier comment\n# second earlier comment\n" +
+    pythonHeader +
+    "\n# first\n\n   \n# second\n    pass\n";
+
+  for (const [source, at, language, expected] of [
+    [
+      "def f():\n  # explanation\n\n    pass\n",
+      pythonHeader.length,
+      "python",
+      "    ",
+    ],
+    ["if (x) {\n// note\n    y();\n}", cHeader.length, "javascript", "    "],
+    [
+      "if (x) {\n  /* note */\n  /**\n   * doc\n   */\n    work();\n}",
+      cHeader.length,
+      "c",
+      "    ",
+    ],
+    ["if (x) {\n    *p = 0;\n}", cHeader.length, "c", "    "],
+    ["def f():\n  # todo\n", pythonHeader.length, "python", null],
+    [
+      earlier,
+      earlier.indexOf(pythonHeader) + pythonHeader.length,
+      "python",
+      "    ",
+    ],
+    [
+      "if (x) {\n  work(); // this line is code\n    later();\n}",
+      cHeader.length,
+      "javascript",
+      "  ",
+    ],
+    [
+      "if (x) {\n  /* note */work();\n    later();\n}",
+      cHeader.length,
+      "c",
+      "  ",
+    ],
+    ["if (x) {\n  ;/* note */\n    later();\n}", cHeader.length, "c", "  "],
+  ]) {
+    assert.equal(followingIndent(source, at, language), expected, source);
+  }
 });
 
 // A line with no indentation of its own follows the nearest code above it: in
@@ -1651,4 +1683,35 @@ test("an unindented line inside a tab-indented block takes a tab", () => {
   // Spaces above, or nothing above, keep the unit given.
   assert.equal(lineIndentUnit("  x\n\ny", 5, "    ", "  "), "    ");
   assert.equal(lineIndentUnit("\n\nx", 1, "  "), "  ");
+});
+
+test("following indentation scans comment tokens with linear work", () => {
+  const count = 1024;
+  const line = "# explanation\n";
+  const value = line.repeat(count) + "    pass\n";
+  let boundaryReads = 0;
+
+  const readBoundary = (offset) => {
+    boundaryReads += 1;
+    assert.ok(
+      boundaryReads <= count * 12,
+      "comment token lookup must stay linear",
+    );
+    return offset;
+  };
+
+  const comments = Array.from({ length: count }, (_, index) => ({
+    kind: "comment",
+    get start() {
+      return readBoundary(1 + index * line.length);
+    },
+    get end() {
+      return readBoundary((index + 1) * line.length);
+    },
+  }));
+
+  assert.equal(
+    followingIndent("\n" + value, 0, "python", () => ({ tokens: comments })),
+    "    ",
+  );
 });
