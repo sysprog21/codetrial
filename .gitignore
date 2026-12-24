@@ -67,6 +67,9 @@ web/vendor/pdfjs/*.mjs
 web/vendor/prettier/*.mjs
 web/vendor/prettier/THIRD-PARTY-NOTICES.md
 web/vendor/prettier-plugins/*.mjs
+# And Ruff, which formats Python in the editor on request.
+web/vendor/ruff-wasm/*.js
+web/vendor/ruff-wasm/*.wasm
 # And the temp file a download in progress writes, which carries none of those
 # suffixes: a run killed outright leaves one, and it is the same megabytes.
 web/vendor/*/.*.part
