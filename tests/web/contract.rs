@@ -955,6 +955,11 @@ fn static_problem_bank_and_judges_cover_each_problem() {
         ),
         ("word-ladder", "shorter route through decoy"),
         ("implement-trie-prefix-tree", "prefix is not word"),
+        ("implement-trie-prefix-tree", "prefix no word begins with"),
+        (
+            "implement-trie-prefix-tree",
+            "prefix reaches the end of the word",
+        ),
         (
             "design-add-and-search-words-data-structure",
             "dot matches exactly one letter",
