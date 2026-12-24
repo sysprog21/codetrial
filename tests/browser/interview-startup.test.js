@@ -881,7 +881,7 @@ for (const localRecording of [false, true]) {
               };
             }, localRecording);
             // Keep the interview document alive to observe a late SDK response.
-            await page.route(`${base}/`, (route) =>
+            await page.route(`${base}/index.html`, (route) =>
               route.fulfill({ status: 204 }),
             );
           },
@@ -922,7 +922,8 @@ for (const localRecording of [false, true]) {
         await Promise.all([
           page.waitForRequest(
             (request) =>
-              request.isNavigationRequest() && request.url() === `${base}/`,
+              request.isNavigationRequest() &&
+              request.url() === `${base}/index.html`,
           ),
           leave.click(),
         ]);
@@ -3112,7 +3113,7 @@ it(
     assert.deepEqual(await controls(), ["end_interview", "skip_report"]);
     assert.equal(await page.evaluate(() => window.testRoom.disconnectCalls), 0);
     await Promise.all([
-      page.waitForURL(`${base}/`),
+      page.waitForURL(`${base}/index.html`),
       page.evaluate(
         (topic) => window.testRoom.startup({ type: "skip_report_ack" }, topic),
         topics.control,

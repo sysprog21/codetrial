@@ -903,7 +903,7 @@ it("leaving the preflight stops speech before navigation", async (t) => {
   const heldLobby = new Promise((resolve) => {
     releaseLobby = resolve;
   });
-  await page.route(`${base}/`, async (route) => {
+  await page.route(`${base}/index.html`, async (route) => {
     await heldLobby;
     await route.continue();
   });
@@ -918,7 +918,7 @@ it("leaving the preflight stops speech before navigation", async (t) => {
   } finally {
     releaseLobby();
   }
-  await page.waitForURL(`${base}/`);
+  await page.waitForURL(`${base}/index.html`);
 });
 
 it("starting the interview stops preflight speech while keeping the microphone", async (t) => {

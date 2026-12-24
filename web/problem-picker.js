@@ -4,6 +4,10 @@ import {
   reportContractStatus,
 } from "./lib.js";
 
+/// The lobby's address in every mode: task mode serves an assignment at the
+/// root, so a page that returns to the lobby goes here.
+export const LOBBY_PATH = "/index.html";
+
 export const LEVELS = ["Easy", "Medium", "Hard"];
 
 /// How many results in a row at one level move a candidate off it. One is a

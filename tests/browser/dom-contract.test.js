@@ -1364,6 +1364,7 @@ test("skip waits for agent acknowledgement before disconnecting", async () => {
       stopLocalMedia() {},
       localRecording: { stop: async () => {} },
       beforeUnloadGuard: { dispose() {} },
+      LOBBY_PATH: "/index.html",
       reportRecovery: {
         stop: () => events.push("stop-recovery"),
         finish: () => events.push("finish-recovery"),
@@ -1417,7 +1418,7 @@ test("skip waits for agent acknowledgement before disconnecting", async () => {
     page.acknowledge();
     await leaving;
     assert.equal(page.events.filter((e) => e === "disconnect").length, 1);
-    assert.equal(page.scope.window.location.href, "/");
+    assert.equal(page.scope.window.location.href, "/index.html");
   }
 
   // The acknowledged exit still owes any recording's final chunks.
@@ -1435,7 +1436,7 @@ test("skip waits for agent acknowledgement before disconnecting", async () => {
     assert.equal(page.scope.window.location.href, "/interview");
     finishRecording();
     await leaving;
-    assert.equal(page.scope.window.location.href, "/");
+    assert.equal(page.scope.window.location.href, "/index.html");
   }
 
   // Missing acknowledgements must not trap the candidate indefinitely.
@@ -1447,7 +1448,7 @@ test("skip waits for agent acknowledgement before disconnecting", async () => {
     page.expire();
     await leaving;
     assert.ok(page.events.includes("disconnect"));
-    assert.equal(page.scope.window.location.href, "/");
+    assert.equal(page.scope.window.location.href, "/index.html");
   }
 
   // Recovery arriving during the ACK wait must not finalize a skipped report.
@@ -1461,6 +1462,6 @@ test("skip waits for agent acknowledgement before disconnecting", async () => {
     assert.ok(page.events.includes("stop-recovery"));
     assert.ok(!page.events.includes("finish-recovery"));
     assert.ok(page.events.includes("disconnect"));
-    assert.equal(page.scope.window.location.href, "/");
+    assert.equal(page.scope.window.location.href, "/index.html");
   }
 });

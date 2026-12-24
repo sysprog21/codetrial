@@ -28,7 +28,7 @@ import {
   whiteboardPhaseLabel,
 } from "/lib.js";
 import { applyOp, createBoard, drawBoard } from "/whiteboard.js";
-import { storeReportPracticeFocus } from "/problem-picker.js";
+import { LOBBY_PATH, storeReportPracticeFocus } from "/problem-picker.js";
 import { storageArea } from "/audio-output.js";
 import { reportsDeadline, requestDeadline } from "/request.js";
 
@@ -562,7 +562,7 @@ async function loadReport(interviewId, selection, withoutCode) {
     button.addEventListener("click", () => {
       if (!storeReportPracticeFocus(tabStorage, report, button, problemId))
         return;
-      window.location.href = "/";
+      window.location.href = LOBBY_PATH;
     });
   }
   mountFinalCodeCopy(nodes.report, final.code);
