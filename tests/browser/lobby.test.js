@@ -17,7 +17,13 @@ import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
-import { functionBody, launchChromium, reaches, read } from "./source.js";
+import {
+  functionBody,
+  launchChromium,
+  reaches,
+  read,
+  waitInViewport,
+} from "./source.js";
 import {
   base,
   browser,
@@ -420,7 +426,7 @@ function paginationControls(page) {
   };
 }
 
-const pagedEntries = (prefix, count, fields) =>
+const pagedEntries = (prefix, count, fields = () => ({})) =>
   Array.from({ length: count }, (_, index) => ({
     id: `${prefix}-${index}`,
     problemId: EASY[0],
@@ -1438,13 +1444,7 @@ lobbyTest(
     );
     // The refusal the candidate just answered does not stay beside the reason.
     assert.equal(await page.locator("#grounding-error").textContent(), "");
-    assert.equal(
-      await page.locator("#account-status").evaluate((node) => {
-        const box = node.getBoundingClientRect();
-        return box.top >= 0 && box.bottom <= window.innerHeight;
-      }),
-      true,
-    );
+    await waitInViewport(page, "#account-status");
     assert.equal(new URL(page.url()).pathname, "/");
     assert.equal(logins, 0);
     assert.equal(await page.isDisabled("#start"), false);
@@ -3823,12 +3823,7 @@ for (const [activation, viewport, reducedMotion] of [
             summaryFocused: true,
           },
         );
-        await page.waitForFunction(() => {
-          const rect = document
-            .querySelector("#recommendation")
-            .getBoundingClientRect();
-          return rect.top >= 0 && rect.bottom <= innerHeight;
-        });
+        await waitInViewport(page, "#recommendation");
       }
 
       await activate(summary);
@@ -13579,12 +13574,7 @@ for (const entry of ["weak topic", "offscreen picker"]) {
         before,
         { timeout: 3000 },
       );
-      assert.ok(
-        await button.evaluate((node) => {
-          const rect = node.getBoundingClientRect();
-          return rect.top >= 0 && rect.bottom <= innerHeight;
-        }),
-      );
+      await waitInViewport(page, "#recent-weak-topics button");
     },
   );
 }
@@ -15706,7 +15696,7 @@ lobbyTest(
   "recording history opens while saved reports are still loading",
   async (page) => {
     session.recordingAvailable = true;
-    reports = pagedEntries("recorded", 1, () => ({}));
+    reports = pagedEntries("recorded", 1);
     await mockEmptyRecordings(page);
     const progress = page.locator("#history-header");
     const link = progress.getByRole("link", { name: "Your recordings" });
@@ -15791,7 +15781,7 @@ lobbyTest(
     await page.getByText("No recordings yet.", { exact: true }).waitFor();
     assert.equal(recordingReads(), 1);
 
-    reports = pagedEntries("recorded", 11, () => ({}));
+    reports = pagedEntries("recorded", 11);
     await page.getByRole("link", { name: "Back to lobby" }).click();
     await page.waitForURL(`${base}/index.html`);
     await page.locator("#attempt-history > li").first().waitFor();
@@ -16022,7 +16012,7 @@ for (const outcome of ["success", "failure"]) {
     `recording history follows lobby recovery after sign-out ${outcome}`,
     async (page) => {
       session.recordingAvailable = true;
-      reports = pagedEntries("recorded", 1, () => ({}));
+      reports = pagedEntries("recorded", 1);
       await lobby(page);
       const controls = [
         "#logout",
@@ -16257,6 +16247,276 @@ lobbyTest(
     assert.equal(await page.locator("#history-header").isHidden(), true);
   },
 );
+
+function seedSavedAttempts(page, count, storage = "account") {
+  const entries = pagedEntries("saved", count);
+  return seedHistory(page, storage, entries);
+}
+
+for (const width of [320, 375]) {
+  for (const colorScheme of ["light", "dark"]) {
+    lobbyTest(
+      `Past attempts supports keyboard navigation at ${width}px in ${colorScheme}`,
+      async (page) => {
+        await seedSavedAttempts(page, 2);
+        await lobby(page);
+        const link = page.getByRole("link", { name: "Past attempts" });
+        const heading = page.getByRole("heading", { name: "Past attempts" });
+        const hasFocusRing = (control) =>
+          control.evaluate((node) => {
+            const { outlineStyle, outlineWidth } = getComputedStyle(node);
+            return (
+              node.matches(":focus-visible") &&
+              outlineStyle !== "none" &&
+              parseFloat(outlineWidth) > 0
+            );
+          });
+        await link.waitFor();
+        await page.keyboard.press("Tab");
+        const target = await link.boundingBox();
+        assert.ok(target.width >= 24 && target.height >= 44);
+        assert.ok(await hasFocusRing(link));
+        await page.keyboard.press("Enter");
+        await page.waitForURL(`${base}/#attempt-history-title`);
+        assert.ok(await hasFocusRing(heading));
+        await waitInViewport(page, "#attempt-history-title");
+        const actions = page.locator("#attempt-history > li").first();
+        await actions.getByRole("button", { name: "Open report" }).click();
+        const collapse = actions.getByRole("button", {
+          name: "Collapse report",
+        });
+        assert.ok(await collapse.isVisible());
+        for (const name of [/Download report/, "Try again", /Delete the/]) {
+          assert.ok(await actions.getByRole("button", { name }).isEnabled());
+        }
+        assert.equal(
+          await page.evaluate(() => document.documentElement.scrollWidth),
+          width,
+        );
+      },
+      { viewport: { width, height: 736 }, colorScheme },
+    );
+  }
+}
+
+lobbyTest(
+  "Past attempts waits for history on reload and uses native Back",
+  async (page) => {
+    await seedSavedAttempts(page, 2);
+    await lobby(page);
+    await page.getByRole("link", { name: "Past attempts" }).click();
+    const heading = page.locator("#attempt-history-title");
+    await page.waitForURL(`${base}/#attempt-history-title`);
+    await page.goBack();
+    await page.waitForURL(`${base}/`);
+    await page.waitForFunction(() => scrollY === 0);
+    await page.goForward();
+    await page.evaluate(() => scrollTo(0, 200));
+    const release = holdHistory();
+    try {
+      await page.reload({ waitUntil: "domcontentloaded" });
+      assert.equal(await heading.isVisible(), false);
+      release();
+      await heading.waitFor();
+      assert.equal(await isFocused(heading), true);
+      await waitInViewport(page, "#attempt-history-title");
+    } finally {
+      release();
+    }
+  },
+);
+
+for (const [width, height] of [
+  [320, 568],
+  [375, 667],
+  [414, 896],
+  [1053, 600],
+]) {
+  for (const [fragment, target] of [
+    ["attempt-history-title", "#attempt-history-title"],
+  ]) {
+    lobbyTest(
+      `Reload reaches #${fragment} at ${width}x${height}`,
+      async (page) => {
+        await seedSavedAttempts(page, 11);
+        const destination = page.locator(target);
+        await page.goto(`${base}/#${fragment}`);
+        await destination.waitFor();
+        assert.equal(await isFocused(destination), true);
+        await waitInViewport(page, target);
+
+        await page.addInitScript(() => {
+          window.addEventListener(
+            "scroll",
+            () => {
+              document.documentElement.dataset.reloadScrolled = "true";
+            },
+            { once: true },
+          );
+        });
+        const release = holdHistory();
+        try {
+          await page.reload({ waitUntil: "domcontentloaded" });
+          await page.waitForFunction(
+            () => document.documentElement.dataset.reloadScrolled === "true",
+          );
+          assert.equal(await destination.isVisible(), false);
+          release();
+          await destination.waitFor();
+          assert.equal(await isFocused(destination), true);
+          await waitInViewport(page, target);
+        } finally {
+          release();
+        }
+      },
+      { viewport: { width, height } },
+    );
+  }
+}
+
+lobbyTest(
+  "delayed history still reaches #attempt-history-title after a nested list scrolls",
+  async (page) => {
+    await seedSavedAttempts(page, 11);
+    const target = "#attempt-history-title";
+    const release = holdHistory();
+    try {
+      await page.goto(`${base}/#attempt-history-title`);
+      await page.evaluate(
+        () =>
+          new Promise((scrolled) => {
+            const list = document.createElement("div");
+            list.style.cssText = "height: 40px; overflow: auto";
+            list.innerHTML = '<div style="height: 400px"></div>';
+            document.body.prepend(list);
+            list.addEventListener("scroll", () => scrolled(), { once: true });
+            list.scrollTop = 120;
+          }),
+      );
+      assert.equal(await page.evaluate(() => scrollY), 0);
+      release();
+      const destination = page.locator(target);
+      await destination.waitFor();
+      assert.equal(await isFocused(destination), true);
+      await waitInViewport(page, target);
+    } finally {
+      release();
+    }
+  },
+  { viewport: { width: 1053, height: 600 } },
+);
+
+lobbyTest(
+  "delayed history keeps the page where a scroll with no input left it",
+  async (page) => {
+    await seedSavedAttempts(page, 11);
+    const release = holdHistory();
+    try {
+      await page.goto(`${base}/#attempt-history-title`);
+      await page.evaluate(
+        () =>
+          new Promise((scrolled) => {
+            window.addEventListener("scroll", () => scrolled(), { once: true });
+            scrollTo(0, 120);
+          }),
+      );
+      release();
+      await page.locator("#attempt-history-title").waitFor();
+      assert.equal(
+        await page.evaluate(() => document.activeElement === document.body),
+        true,
+      );
+      assert.ok(await page.evaluate(() => scrollY > 0));
+    } finally {
+      release();
+    }
+  },
+  { viewport: { width: 1053, height: 600 } },
+);
+
+async function scrollLobby(page) {
+  await page.mouse.move(64, 150);
+  await page.mouse.wheel(0, 48);
+  await page.waitForFunction(() => scrollY > 0);
+}
+
+for (const [fragment, count, expectedPage] of [
+  ["attempt-history-title", 1, "Page 1 of 1"],
+]) {
+  for (const [activity, interact, focus = "body"] of [
+    [
+      "focusing Selection",
+      (page) => page.locator("#selection-mode").focus(),
+      "selection-mode",
+    ],
+    ["scrolling", scrollLobby],
+    [
+      "scrolling away and back",
+      async (page) => {
+        await scrollLobby(page);
+        await page.mouse.wheel(0, -96);
+        await page.waitForFunction(() => scrollY === 0);
+      },
+    ],
+    ["clicking text", (page) => page.locator("#challenge-heading").click()],
+    ["pressing a key", (page) => page.keyboard.press("Escape")],
+  ]) {
+    lobbyTest(
+      `delayed history keeps focus and viewport after ${activity} on #${fragment}`,
+      async (page) => {
+        await seedSavedAttempts(page, count);
+        const release = holdHistory();
+        try {
+          await page.goto(`${base}/#${fragment}`);
+          assert.ok(await page.locator("#past-attempts-link").isHidden());
+          await interact(page);
+          const lobbyPosition = () =>
+            page.locator("#selection-mode").evaluate((selection) => ({
+              focus:
+                document.activeElement === document.body
+                  ? "body"
+                  : document.activeElement.id,
+              atTop: scrollY === 0,
+              selectionTop:
+                scrollY === 0 ? null : selection.getBoundingClientRect().top,
+            }));
+          const before = await lobbyPosition();
+          assert.equal(before.focus, focus);
+          assert.equal(before.atTop, activity !== "scrolling");
+
+          release();
+          await page.locator("#attempt-history > li").first().waitFor();
+          assert.deepEqual(await lobbyPosition(), before);
+          assert.equal(
+            await page.locator("#attempt-page-status").textContent(),
+            expectedPage,
+          );
+        } finally {
+          release();
+        }
+      },
+      { viewport: { width: 1053, height: 600 } },
+    );
+  }
+}
+
+for (const state of ["empty", "failed"]) {
+  lobbyTest(
+    `the lobby heading is focused after ${state} history hides Past attempts`,
+    async (page) => {
+      await seedSavedAttempts(page, 1);
+      await lobby(page);
+      const link = page.getByRole("link", { name: "Past attempts" });
+      await link.focus();
+      assert.equal(await isFocused(link), true);
+      reports = [];
+      if (state === "failed") failing.add("/api/reports");
+      await restore(page);
+      await link.waitFor({ state: "hidden" });
+      assert.equal(await isFocused(page.locator("#practice-title")), true);
+    },
+  );
+}
 
 async function openSavedList(page, ids) {
   await page.addInitScript(
