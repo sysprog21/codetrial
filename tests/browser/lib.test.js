@@ -1477,6 +1477,7 @@ function largestEntry() {
   // longest is far shorter than these.
   const entry = {
     id: "i".repeat(64),
+    reportRevision: Number.MAX_SAFE_INTEGER,
     date: "2026-12-06T00:00:00.000Z",
     interviewId: "v".repeat(64),
     problemId: "p".repeat(128),

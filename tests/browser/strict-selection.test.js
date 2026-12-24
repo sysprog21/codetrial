@@ -705,7 +705,7 @@ it("a join finishing after a report's receipt went out does not take the room ba
   save();
   await page.locator("#done:not([disabled])").waitFor();
   await page.locator("#done").click();
-  await page.waitForURL(`${base}/index.html`);
+  await page.waitForURL(/\/index\.html#attempt=.+$/);
   assert.equal(
     await page.evaluate(() => sessionStorage.getItem("leftAfterReport")),
     null,

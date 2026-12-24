@@ -204,6 +204,7 @@ const nodes = {
   peerPractice: document.querySelector("#peer-practice"),
   sessionHeading: document.querySelector("#session-heading"),
   recordingHistory: document.querySelector("#recording-history"),
+  deviceReportNote: document.querySelector("#device-report-note"),
   historyHeader: document.querySelector("#history-header"),
   history: document.querySelector("#history"),
   deleteReports: document.querySelector("#delete-reports"),
@@ -1080,6 +1081,7 @@ const groundingPanel = mountGroundingPanel(
 );
 
 let progressNormalized = [];
+let progressLoaded = false;
 let historyPageMapLookupFailed = false;
 let progressSuffix = "saved";
 let progressLogin = null;
@@ -1115,6 +1117,16 @@ function takeInitialHistory() {
   initialHistory = null;
   return pending;
 }
+
+window.addEventListener("hashchange", () => {
+  const destination = parseHistoryDestination(window.location.hash);
+  setShown(
+    nodes.deviceReportNote,
+    historyReady &&
+      progressLoaded &&
+      linkedHistoryStatus(destination).deviceOnly,
+  );
+});
 /// From learning that the history belongs to another login until its rows land.
 /// The old list stays visible meanwhile; lock pagination, selection, and
 /// "Download selected" until the new account's list is drawn, which clears
@@ -2640,7 +2652,9 @@ function setShown(node, shown, fallback = nodes.practiceTitle) {
 
 function showProgressError(message) {
   takeInitialHistory()?.interaction.abort();
+  progressLoaded = false;
   setShown(nodes.pastAttemptsLink, false);
+  setShown(nodes.deviceReportNote, false);
   if (paginationSourcePending) {
     unselectedAttempts.clear();
     // A failed replacement must not retain the previous account's page.
@@ -2685,6 +2699,27 @@ function renderProblemAttempts(attempts) {
   }
 }
 
+function linkedHistoryStatus(destination, deviceEntries) {
+  if (!destination?.attemptId)
+    return { deviceOnly: false, staleLinkedCopy: false };
+  const { attemptId, expectedRevision } = destination;
+  const linkedCopy = progressNormalized.find(
+    (attempt) => attempt.id === attemptId,
+  );
+  if (linkedCopy && linkedCopy.reportRevision >= expectedRevision)
+    return { deviceOnly: false, staleLinkedCopy: false };
+  const [deviceCopy] =
+    accountHistory === true
+      ? normalizeProgressEntries(deviceEntries ?? readDeviceHistory()).filter(
+          (entry) => entry.id === attemptId,
+        )
+      : [];
+  return {
+    deviceOnly: deviceCopy?.reportRevision >= expectedRevision,
+    staleLinkedCopy: Boolean(linkedCopy),
+  };
+}
+
 function showProgress(entries, suffix, pageMapLookupFailed = false) {
   renderPracticeFocus();
   renderSequelSuggestion();
@@ -2692,19 +2727,27 @@ function showProgress(entries, suffix, pageMapLookupFailed = false) {
   // Normalized once here, not per render: the filters below only select from
   // these rows, so a dropdown change has nothing to re-sanitize.
   progressNormalized = normalizeProgressEntries(entries);
+  const listShown = progressLoaded;
+  progressLoaded = true;
   historyPageMapLookupFailed = pageMapLookupFailed;
   setShown(nodes.pastAttemptsLink, progressNormalized.length > 0);
   renderProblemAttempts(progressNormalized);
   // A different store or login replaces the list. Even when the new rows use
   // the same ids, selection and page position belong to the previous source.
-  if (suffix !== progressSuffix || paginationSourcePending) {
+  const sourceChanged = suffix !== progressSuffix || paginationSourcePending;
+  if (sourceChanged) {
     unselectedAttempts.clear();
     attemptPagination.reset();
   }
   progressSuffix = suffix;
   const hash = window.location.hash;
   const destination = parseHistoryDestination(hash);
-  const erasable = entries.length > 0 || readDeviceHistory().length > 0;
+  const deviceEntries = entries.length === 0 ? readDeviceHistory() : undefined;
+  const { deviceOnly, staleLinkedCopy } = linkedHistoryStatus(
+    destination,
+    deviceEntries,
+  );
+  const erasable = entries.length > 0 || deviceEntries?.length > 0;
   nodes.historyHeader.hidden =
     !erasable && nodes.recordingHistory?.hidden !== false;
   nodes.deleteReports.hidden = !erasable;
@@ -2744,9 +2787,28 @@ function showProgress(entries, suffix, pageMapLookupFailed = false) {
     !initial.interaction.signal.aborted &&
     (focused === document.body || focused === null);
   const initialDestination = initial?.hash === hash ? destination : null;
-  renderProgress();
-  if (canMoveFocus && !nodes.history.hidden && initialDestination?.heading) {
-    const focus = nodes.attemptHistoryTitle;
+  // A list another source replaces in this document, such as the device list
+  // a sign-out with no answer draws, starts on page 1 too, so a link still in
+  // the fragment picks its attempt's page as the first load does. A retry
+  // after a failed load replaces no list. Only the first load moves focus.
+  const linkedId = initial
+    ? initialDestination?.attemptId
+    : listShown && sourceChanged
+      ? destination?.attemptId
+      : undefined;
+  const targetId = linkedId;
+  const target = renderProgress(
+    deviceOnly || staleLinkedCopy ? null : targetId,
+  );
+  setShown(nodes.deviceReportNote, deviceOnly);
+  if (
+    canMoveFocus &&
+    ((deviceOnly && targetId) ||
+      (!nodes.history.hidden && (targetId || initialDestination?.heading)))
+  ) {
+    const focus = deviceOnly
+      ? nodes.deviceReportNote
+      : (target ?? nodes.attemptHistoryTitle);
     focus.focus({ preventScroll: true });
     focus.scrollIntoView({ block: "center" });
   }
@@ -2872,11 +2934,16 @@ function renderRecentPerformance() {
 /// Taken rather than re-derived: normalizing again here is what let the trends
 /// panel and this list disagree about which stored rows count as an attempt,
 /// and it cost one more sanitizing pass over every stored report.
-function renderAttemptHistory(attempts, preserveDownloadNote = false) {
-  const pageAttempts = attemptPagination.items(attempts);
+function renderAttemptHistory(
+  attempts,
+  preserveDownloadNote = false,
+  targetId,
+) {
+  const pageAttempts = attemptPagination.items(attempts, targetId);
   nodes.attemptHistory.replaceChildren();
   visibleReportDownloadButtons.clear();
   shownAttempts = attempts;
+  let target;
   for (const attempt of pageAttempts) {
     const saved = savedAttemptReport(attempt);
     const item = document.createElement("li");
@@ -2938,6 +3005,7 @@ function renderAttemptHistory(attempts, preserveDownloadNote = false) {
     const open = document.createElement("button");
     open.type = "button";
     open.textContent = "Open report";
+    if (targetId && attempt.id === targetId) target = open;
     const download = document.createElement("button");
     download.type = "button";
     download.textContent = "Download report (.md)";
@@ -3058,6 +3126,7 @@ function renderAttemptHistory(attempts, preserveDownloadNote = false) {
     nodes.attemptHistory.append(item);
   }
   syncAttemptSelection(preserveDownloadNote);
+  return target;
 }
 
 /// The id where there is one, which a reload keeps. A row with none has nothing
@@ -3499,7 +3568,7 @@ function renderFrameworkChart(framework, model) {
   return table;
 }
 
-function renderProgress() {
+function renderProgress(targetId) {
   const filters = {
     problemId: nodes.progressProblem.value,
     difficulty: nodes.progressDifficulty.value,
@@ -3514,7 +3583,7 @@ function renderProgress() {
   nodes.progressTopics.replaceChildren();
   // Loading, filtering, and deletion redraw the history without announcing a page.
   nodes.attemptPageAnnouncement.textContent = "";
-  renderAttemptHistory(model.attempts);
+  const target = renderAttemptHistory(model.attempts, false, targetId);
   if (model.total === 0) {
     setShown(nodes.history, false);
     return;
@@ -3573,6 +3642,7 @@ function renderProgress() {
       nodes.progressTopics.append(item);
     }
   }
+  return target;
 }
 function syncFilter(select, options, allLabel = "All") {
   const selected = select.value;
@@ -3604,7 +3674,26 @@ function select(selector, chosen) {
 
 mountProblemGrid();
 
-const updateNotice = mountUpdateNotice({ fetchJson, readStored, writeStored });
+const updateNotice = mountUpdateNotice({
+  fetchJson,
+  readStored,
+  writeStored,
+  onShow(notice) {
+    const focused = document.activeElement;
+    if (focused !== nodes.deviceReportNote && !nodes.history.contains(focused))
+      return;
+    const control = focused.getBoundingClientRect();
+    const card = notice.getBoundingClientRect();
+    if (
+      control.left < card.right &&
+      control.right > card.left &&
+      control.top < card.bottom &&
+      control.bottom > card.top
+    ) {
+      focused.scrollIntoView({ block: "center" });
+    }
+  },
+});
 void updateNotice.refresh();
 
 function syncFocusSharing() {

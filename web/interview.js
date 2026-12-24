@@ -46,7 +46,11 @@ import {
   LOBBY_PATH,
   storeReportPracticeFocus,
 } from "./problem-picker.js";
-import { needsPageMap, normalizeProgressEntries } from "./progress.js";
+import {
+  needsPageMap,
+  normalizeProgressEntries,
+  savedAttemptFragment,
+} from "./progress.js";
 import { compareCategoryAttempt } from "./practice-insights.js";
 import {
   deviceErrorKind,
@@ -1682,7 +1686,8 @@ function bindEvents() {
       void leaveRoom(practiceButton);
       return;
     }
-    if (event.target.closest("#done")) leaveRoom();
+    if (event.target.closest("#done"))
+      void leaveRoom(null, reportLobbyDestination);
     if (event.target.closest("#download-report")) void downloadReport();
   });
   // Typing, applyEditorEdit and restoreEditorHistory all end in an input event,
@@ -5310,7 +5315,12 @@ async function skipReport() {
   await leaveRoom();
 }
 
-async function leaveRoom(practiceButton = null) {
+function reportLobbyDestination(path) {
+  if (!state.reportPersisted) return path;
+  return `${path}${savedAttemptFragment(state.reportId, saveGeneration)}`;
+}
+
+async function leaveRoom(practiceButton = null, destination = null) {
   if (state.downloadingReport || state.leavingRoom) return;
   if (state.phase === "report_recovery") {
     if (state.reportSkipped) {
@@ -5361,7 +5371,7 @@ async function leaveRoom(practiceButton = null) {
     stopAvatar();
     stopLocalMedia();
     await localRecording.stop();
-    const url = LOBBY_PATH;
+    const url = destination ? destination(LOBBY_PATH) : LOBBY_PATH;
     if (typeof window.navigation?.navigate === "function") {
       // Stop can abort the return before it commits and leave this page active.
       const { committed, finished } = window.navigation.navigate(url);
@@ -5653,7 +5663,8 @@ async function saveHistory(report = state.report) {
   // replaces it in both stores instead of filing a second attempt.
   // The token response is authoritative for guest mode. A signed-in report
   // is kept on this device as well as in the account; a guest's is kept in
-  // neither, and the page tells them to download it.
+  // neither, and the page tells them to download it. The save generation
+  // distinguishes the two copies if one store is behind.
   state.reportId ||= randomId();
 
   // No language at a whiteboard: nothing is compiled, the tabs are not on
@@ -5663,8 +5674,11 @@ async function saveHistory(report = state.report) {
   // The code for the same reason: there is none, and an empty string would be
   // shown as an empty editor. history.js keeps it in the short history only.
   const marks = unclearLines();
+  const code = whiteboard ? null : currentCode();
+  const generation = ++saveGeneration;
   const entry = {
     id: state.reportId,
+    reportRevision: generation,
     date: new Date().toISOString(),
     interviewId: state.interviewId,
     problemId: problem.page,
@@ -5676,12 +5690,11 @@ async function saveHistory(report = state.report) {
     interviewMode: mode,
     report,
     ...(marks.length > 0 && { unclearLines: marks }),
-    code: whiteboard ? null : currentCode(),
+    code,
   };
   // A later save may replace an earlier report under this same id. Keep the
   // warning active until this save itself confirms that Past attempts can
   // reopen the current copy.
-  const generation = ++saveGeneration;
   state.reportPersisted = false;
   updateBeforeUnloadGuard();
   const result = await saveReportHistory(entry, {

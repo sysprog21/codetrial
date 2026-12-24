@@ -16300,6 +16300,77 @@ for (const width of [320, 375]) {
 }
 
 lobbyTest(
+  "same-document history navigation updates the device note without changing pages",
+  async (page) => {
+    await seedSavedAttempts(page, 11);
+    await page.addInitScript(
+      (saved) => {
+        localStorage.setItem("codetrial_review_history", JSON.stringify(saved));
+      },
+      pagedEntries("device", 1, () => ({ reportRevision: 2 })),
+    );
+    const linkedReport = `${base}/#attempt=device-0&revision=2`;
+    await page.goto(linkedReport);
+    const note = page.locator("#device-report-note");
+    await note.waitFor();
+    assert.equal(await isFocused(note), true);
+    const { next, status } = paginationControls(page);
+    await next.click();
+    assert.equal(await status.textContent(), "Page 2 of 2");
+
+    const titleLink = `${base}/#attempt-history-title`;
+    await page.getByRole("link", { name: "Past attempts" }).click();
+    await page.waitForURL(titleLink);
+    await note.waitFor({ state: "hidden", timeout: 3000 });
+    assert.equal(await isFocused(page.locator("#attempt-history-title")), true);
+    assert.equal(await status.textContent(), "Page 2 of 2");
+
+    await page.goBack();
+    await page.waitForURL(linkedReport);
+    await note.waitFor({ timeout: 3000 });
+    assert.equal(await isFocused(note), false);
+    assert.equal(await status.textContent(), "Page 2 of 2");
+    await page.goForward();
+    await page.waitForURL(titleLink);
+    await note.waitFor({ state: "hidden", timeout: 3000 });
+    await page.goBack();
+    await note.waitFor({ timeout: 3000 });
+
+    await page.evaluate(() => {
+      location.hash = "attempt=device-0&revision=3";
+    });
+    await note.waitFor({ state: "hidden", timeout: 3000 });
+    assert.equal(await status.textContent(), "Page 2 of 2");
+
+    failing.add("/api/reports");
+    await page.evaluate(() =>
+      window.dispatchEvent(
+        new PageTransitionEvent("pageshow", { persisted: true }),
+      ),
+    );
+    await page
+      .getByText("Could not load saved account progress.", { exact: true })
+      .waitFor();
+    await page.evaluate(() => {
+      window.addEventListener(
+        "hashchange",
+        () =>
+          (document.documentElement.dataset.historyFragmentChanged = "true"),
+        { once: true },
+      );
+    });
+    await page.goBack();
+    await page.waitForURL(linkedReport);
+    await page.waitForFunction(
+      () => document.documentElement.dataset.historyFragmentChanged === "true",
+      undefined,
+      { timeout: 3000 },
+    );
+    assert.ok(await note.isHidden());
+  },
+);
+
+lobbyTest(
   "Past attempts waits for history on reload and uses native Back",
   async (page) => {
     await seedSavedAttempts(page, 2);
@@ -16334,6 +16405,10 @@ for (const [width, height] of [
 ]) {
   for (const [fragment, target] of [
     ["attempt-history-title", "#attempt-history-title"],
+    [
+      "attempt=saved-0",
+      "#attempt-history > li:first-child > button:first-of-type",
+    ],
   ]) {
     lobbyTest(
       `Reload reaches #${fragment} at ${width}x${height}`,
@@ -16442,6 +16517,7 @@ async function scrollLobby(page) {
 
 for (const [fragment, count, expectedPage] of [
   ["attempt-history-title", 1, "Page 1 of 1"],
+  ["attempt=saved-0", 11, "Page 2 of 2"],
 ]) {
   for (const [activity, interact, focus = "body"] of [
     [
@@ -16498,6 +16574,322 @@ for (const [fragment, count, expectedPage] of [
       { viewport: { width: 1053, height: 600 } },
     );
   }
+}
+
+lobbyTest(
+  "a linked revision the account already holds leaves device history unread",
+  async (page) => {
+    await seedHistory(
+      page,
+      "account",
+      pagedEntries("saved", 1, () => ({ reportRevision: 3 })),
+    );
+    await page.goto(`${base}/#attempt=saved-0&revision=2`);
+    await page.waitForFunction(
+      () => document.activeElement?.textContent === "Open report",
+    );
+    const reads = await page.evaluate(
+      () =>
+        new Promise((done) => {
+          let count = 0;
+          const getItem = Storage.prototype.getItem;
+          Storage.prototype.getItem = function (key) {
+            if (/history/.test(key)) count += 1;
+            return getItem.call(this, key);
+          };
+          window.addEventListener(
+            "hashchange",
+            () => setTimeout(() => done(count)),
+            { once: true },
+          );
+          location.hash = "#attempt=saved-0&revision=3";
+        }),
+    );
+    assert.equal(reads, 0);
+  },
+);
+
+// The link asks for revision 2. The sign-out note is only for an account copy
+// that is missing or older than that, whatever the device holds.
+for (const { account, device, noteShown } of [
+  { account: 3, device: null, noteShown: false },
+  { account: 2, device: 3, noteShown: false },
+  { account: 1, device: 3, noteShown: true },
+]) {
+  lobbyTest(
+    `a linked revision 2 with account ${account} and device ${device} ${noteShown ? "focuses the sign-out note" : "focuses Open report"}`,
+    async (page) => {
+      await seedHistory(
+        page,
+        "account",
+        pagedEntries("saved", 1, () => ({ reportRevision: account })),
+      );
+      if (device !== null)
+        await page.addInitScript(
+          (saved) => {
+            localStorage.setItem(
+              "codetrial_review_history",
+              JSON.stringify(saved),
+            );
+          },
+          pagedEntries("saved", 1, () => ({ reportRevision: device })),
+        );
+      await page.goto(`${base}/#attempt=saved-0&revision=2`);
+      const note = page.locator("#device-report-note");
+      const open = page.locator(
+        '#attempt-history button:text-is("Open report")',
+      );
+      await open.waitFor();
+      if (noteShown) {
+        await page.waitForFunction(
+          () => document.activeElement?.id === "device-report-note",
+        );
+        assert.ok(await note.isVisible());
+        return;
+      }
+      await page.waitForFunction(
+        () => document.activeElement?.textContent === "Open report",
+      );
+      assert.equal(await isFocused(open), true);
+      assert.ok(await note.isHidden());
+    },
+  );
+}
+
+// A sign-out that gets no answer recovers in this document. The device list
+// it draws starts on page 1, so the link still has to pick its attempt's page.
+lobbyTest(
+  "a sign-out recovered without an answer keeps the linked attempt's page",
+  async (page) => {
+    await seedHistory(
+      page,
+      "account",
+      pagedEntries("saved", 1, () => ({ reportRevision: 1 })),
+    );
+    await page.addInitScript(
+      (saved) => {
+        localStorage.setItem("codetrial_review_history", JSON.stringify(saved));
+      },
+      pagedEntries("saved", 12, (index) => ({
+        reportRevision: index === 0 ? 3 : 1,
+      })),
+    );
+    await page.route("**/api/logout", async (route) => {
+      session = { signedIn: false };
+      await route.abort("connectionreset");
+    });
+    await page.goto(`${base}/#attempt=saved-0&revision=2`);
+    await page.waitForFunction(
+      () => document.activeElement?.id === "device-report-note",
+    );
+    await page.click("#logout");
+    await page
+      .locator("#progress-summary")
+      .filter({ hasText: "saved on this device" })
+      .waitFor();
+    assert.equal(
+      await paginationControls(page).status.textContent(),
+      "Page 2 of 2",
+    );
+    const rows = page.locator("#attempt-history > li");
+    assert.equal(
+      await rows.filter({ hasText: /Saved attempt 0 \u00b7/ }).count(),
+      1,
+    );
+    assert.ok(await page.locator("#device-report-note").isHidden());
+  },
+);
+
+// A device row keeps whatever id it was saved with: a number, or one only
+// under its payload. The note still has to find it.
+for (const { shape, device } of [
+  {
+    shape: "a numeric id",
+    device: (entry) => ({ ...entry, id: 7, reportRevision: 3 }),
+  },
+  {
+    shape: "an id only under its payload",
+    device: (entry) => ({ payload: { ...entry, id: "7", reportRevision: 3 } }),
+  },
+]) {
+  lobbyTest(
+    `a device copy with ${shape} still shows the sign-out note`,
+    async (page) => {
+      await seedHistory(
+        page,
+        "account",
+        pagedEntries("saved", 1, () => ({ id: "7", reportRevision: 1 })),
+      );
+      await page.addInitScript((saved) => {
+        localStorage.setItem("codetrial_review_history", JSON.stringify(saved));
+      }, pagedEntries("saved", 1).map(device));
+      await page.goto(`${base}/#attempt=7&revision=2`);
+      await page.waitForFunction(
+        () => document.activeElement?.id === "device-report-note",
+      );
+      assert.ok(await page.locator("#device-report-note").isVisible());
+    },
+  );
+}
+
+lobbyTest(
+  "retrying history in the same document does not reopen the initial attempt",
+  async (page) => {
+    await seedSavedAttempts(page, 11);
+    failing.add("/api/reports");
+    await page.goto(`${base}/#attempt=saved-0`);
+    await page
+      .locator("#progress-summary")
+      .getByText("Could not load saved account progress.")
+      .waitFor();
+
+    failing.delete("/api/reports");
+    await restore(page);
+    const rows = page.locator("#attempt-history > li");
+    await rows.first().waitFor();
+    assert.equal(
+      await paginationControls(page).status.textContent(),
+      "Page 1 of 2",
+    );
+    assert.equal(await rows.filter({ hasText: "Saved attempt 0" }).count(), 0);
+    assert.equal(new URL(page.url()).hash, "#attempt=saved-0");
+  },
+);
+
+for (const {
+  width,
+  height,
+  colorScheme,
+  fragment = "attempt=saved-0",
+  expectedFocus = '#attempt-history button:text-is("Open report")',
+  focusManually = false,
+  count = 1,
+  deviceCopy = false,
+} of [
+  { width: 320, height: 390, colorScheme: "light" },
+  { width: 320, height: 390, colorScheme: "dark" },
+  { width: 320, height: 520, colorScheme: "light" },
+  { width: 320, height: 520, colorScheme: "dark" },
+  { width: 375, height: 390, colorScheme: "light" },
+  { width: 375, height: 390, colorScheme: "dark" },
+  {
+    width: 320,
+    height: 390,
+    colorScheme: "light",
+    fragment: "attempt=missing",
+    expectedFocus: "#attempt-history-title",
+  },
+  {
+    width: 320,
+    height: 390,
+    colorScheme: "light",
+    fragment: "attempt=missing",
+    expectedFocus: "#attempt-page-next",
+    focusManually: true,
+    count: 11,
+  },
+  {
+    width: 320,
+    height: 390,
+    colorScheme: "light",
+    fragment: "attempt=device-0&revision=2",
+    expectedFocus: "#device-report-note",
+    deviceCopy: true,
+  },
+]) {
+  lobbyTest(
+    `Late update notice keeps ${expectedFocus} visible for #${fragment} at ${width}x${height} in ${colorScheme}`,
+    async (page) => {
+      await seedSavedAttempts(page, count);
+      if (deviceCopy)
+        await page.addInitScript(
+          (saved) => {
+            localStorage.setItem(
+              "codetrial_review_history",
+              JSON.stringify(saved),
+            );
+          },
+          pagedEntries("device", 1, () => ({ reportRevision: 2 })),
+        );
+      const update = Promise.withResolvers();
+      await page.route("**/api/update", async (route) => {
+        await update.promise;
+        await route.fulfill({
+          json: {
+            enabled: true,
+            available: true,
+            current: "abc1234",
+            latest: "def5678",
+            url: "https://github.com/sysprog21/codetrial/releases/tag/test",
+          },
+        });
+      });
+      try {
+        await page.goto(`${base}/#${fragment}`);
+        const focused = page.locator(expectedFocus);
+        await focused.waitFor();
+        if (focusManually) await focused.focus();
+        const focusedAndVisible = () =>
+          focused.evaluate((button) => {
+            const { x, y, width, height } = button.getBoundingClientRect();
+            const points = [
+              [x + width / 2, y + height / 2],
+              [x + width / 4, y + height - 2],
+              [x + (3 * width) / 4, y + height - 2],
+            ];
+            return (
+              document.activeElement === button &&
+              points.every(([px, py]) =>
+                button.contains(document.elementFromPoint(px, py)),
+              )
+            );
+          });
+        assert.ok(await focusedAndVisible());
+        update.resolve();
+        await page
+          .locator("#update-notice-text")
+          .getByText(/def5678/)
+          .waitFor();
+        assert.ok(await focusedAndVisible());
+      } finally {
+        update.resolve();
+      }
+    },
+    { viewport: { width, height }, colorScheme },
+  );
+}
+
+for (const state of ["history", "empty", "failed"]) {
+  lobbyTest(
+    `a missing saved attempt with ${state} leaves the proper destination`,
+    async (page) => {
+      if (state === "history") await seedSavedAttempts(page, 1, "device");
+      if (state === "empty") {
+        await page.addInitScript(() => {
+          localStorage.setItem(
+            "codetrial_review_history",
+            '[{"id":"missing"}]',
+          );
+        });
+      }
+      if (state === "failed") failing.add("/api/reports");
+      await page.goto(`${base}/#attempt=missing`);
+      await page.waitForFunction(
+        () => document.querySelector("#recommendation").textContent !== "",
+      );
+      const link = page.locator("#past-attempts-link");
+      const heading = page.locator("#attempt-history-title");
+      assert.ok(await page.locator("#device-report-note").isHidden());
+      assert.equal(await link.isVisible(), state === "history");
+      assert.equal(await isFocused(heading), state === "history");
+      if (state === "failed")
+        assert.match(
+          await page.locator("#progress-summary").textContent(),
+          /Could not load/,
+        );
+      if (state === "empty") assert.equal(await heading.isVisible(), false);
+    },
+  );
 }
 
 for (const state of ["empty", "failed"]) {
