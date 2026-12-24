@@ -27,23 +27,54 @@ const weaknessKey = (tag) =>
 const allowedDifficulties = new Set(LEVELS);
 const allowedLanguages = new Set(["python", "javascript", "c", "cpp", "java"]);
 
-/// Where a lobby fragment points: the Past attempts heading, or nothing.
+export function normalizeReportRevision(revision) {
+  return Number.isSafeInteger(revision) ? Math.max(0, revision) : 0;
+}
+
+/// The lobby fragment that names a saved attempt. The interview builds it on
+/// the way back to the lobby and the lobby parses it, so both sides live here.
+export function savedAttemptFragment(attemptId, revision) {
+  const fragment = new URLSearchParams({
+    attempt: attemptId,
+    revision: String(revision),
+  });
+  return `#${fragment}`;
+}
+
+/// Where a lobby fragment points: the Past attempts heading, a saved attempt,
+/// or nothing. An empty attempt ID names nothing, and a link saved before
+/// revisions existed expects revision 0.
 export function parseHistoryDestination(hash) {
+  if (!hash) return null;
   if (hash === "#attempt-history-title") return { heading: true };
-  return null;
+  const fragment = new URLSearchParams(hash.slice(1));
+  const attemptId = fragment.get("attempt");
+  if (!attemptId) return null;
+  // The fragment is text, so it is converted here rather than in
+  // normalizeReportRevision, which rejects a stored numeric string.
+  return {
+    attemptId,
+    expectedRevision: normalizeReportRevision(Number(fragment.get("revision"))),
+  };
 }
 
 /// `/api/reports` wraps each entry in `payload` (accounts.rs list_reports) while
 /// history.js stores the same entry flat. One rule for which of the two an entry
-/// is, so the lobby's picker and its progress panel cannot disagree about it:
-/// the panel reads entries through `normalizeProgressEntry` and the picker
-/// through `pickerEntry`, and both unwrap here.
-function unwrapEntry(raw) {
+/// is, so the lobby's picker, its progress panel and a lookup by id cannot
+/// disagree about it: the panel reads entries through `normalizeProgressEntry`,
+/// the picker through `pickerEntry` and the lookup through `progressEntryId`,
+/// and all of them choose here.
+function storedEntry(raw) {
   const wrapper = raw && typeof raw === "object" ? raw : {};
   const entry =
     wrapper.payload && typeof wrapper.payload === "object"
       ? wrapper.payload
       : wrapper;
+  return { wrapper, entry };
+}
+
+function unwrapEntry(raw) {
+  const { wrapper, entry } = storedEntry(raw);
   // The wrapper is the stored row and the payload is what the browser saved
   // into it. Only the row is guaranteed to carry the problem id, so it is the
   // fallback: without it the picker saw every account report as unattributed
@@ -95,8 +126,14 @@ export function needsPageMap(entries, known) {
   });
 }
 
+/// The id `normalizeProgressEntry` gives a stored row, read without sanitizing
+/// the rest of it, so a lookup by id does not pay for every report it skips.
+export function progressEntryId(raw) {
+  const { wrapper, entry } = storedEntry(raw);
+  return String(entry.id ?? wrapper.id ?? "");
+}
+
 export function normalizeProgressEntry(raw) {
-  const wrapper = raw && typeof raw === "object" ? raw : {};
   const entry = unwrapEntry(raw);
   const report = sanitizeReport(entry.report);
   const recordedDecision = ["HIRE", "NO_HIRE"].includes(entry.report?.decision)
@@ -118,7 +155,8 @@ export function normalizeProgressEntry(raw) {
       ? entry.durationMin
       : null;
   return {
-    id: String(entry.id ?? wrapper.id ?? ""),
+    id: progressEntryId(raw),
+    reportRevision: normalizeReportRevision(entry.reportRevision),
     at: entryTime(raw),
     problemId: typeof entry.problemId === "string" ? entry.problemId : "",
     // Only an unchecked row with a non-blank string problem id offers a reload.

@@ -1,5 +1,9 @@
 import { clamp } from "./lib.js";
 
+function pageEnd(count, page, limit) {
+  return count - (page - 1) * limit;
+}
+
 export function mountAttemptPagination({
   controls,
   heading,
@@ -42,10 +46,16 @@ export function mountAttemptPagination({
     hasMultiplePages() {
       return pages > 1;
     },
-    items(attempts) {
+    items(attempts, targetId) {
       const focused = document.activeElement;
       const count = attempts.length;
       const limit = Number(size.value);
+      if (targetId) {
+        const index = attempts.findLastIndex(
+          (attempt) => attempt.id === targetId,
+        );
+        if (index >= 0) page = Math.floor((count - 1 - index) / limit) + 1;
+      }
       pages = Math.ceil(count / limit);
       // Keep the controls available when the list exceeds the smallest page
       // size, even if the chosen size fits every attempt on one page.
@@ -67,7 +77,8 @@ export function mountAttemptPagination({
       }
       status.textContent = count ? `Page ${page} of ${pages}` : "";
       history.start = (page - 1) * limit + 1;
-      return [...attempts].reverse().slice((page - 1) * limit, page * limit);
+      const end = pageEnd(count, page, limit);
+      return attempts.slice(Math.max(0, end - limit), end).reverse();
     },
   };
 }
