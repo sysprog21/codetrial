@@ -21,6 +21,7 @@ import {
   openPage,
   gotoInterview,
 } from "./suite.js";
+import { PYTHON_MESSY, PYTHON_TIDY } from "./source.js";
 
 const PROBLEM = "chargeback-pair-match";
 // A working answer to the problem, written with no formatting at all.
@@ -43,24 +44,30 @@ before(async () => {
 /// A window listener records whether the last F keydown had its default
 /// taken; it runs after the editor's own, so it sees the answer. Requests for
 /// the vendored formatter are counted, to show it loads only when asked for.
-async function interviewPage(t, { prepare } = {}) {
+async function interviewPage(t, { prepare, params = {} } = {}) {
   const page = await openPage(t);
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   const formatterRequests = [];
+  const ruffRequests = [];
   page.on("request", (request) => {
     if (request.url().includes("/vendor/prettier"))
       formatterRequests.push(request.url());
+    if (request.url().includes("/vendor/ruff-wasm"))
+      ruffRequests.push(request.url());
   });
   await prepare?.(page);
-  await openEditor(page);
+  await openEditor(page, params);
   await page.locator("#language-select").selectOption("javascript");
-  return { page, errors, formatterRequests };
+  return { page, errors, formatterRequests, ruffRequests };
 }
 
 /// Loads the interview page and clears the way to its editor.
-async function openEditor(page) {
-  await gotoInterview(page, `problem=${PROBLEM}`);
+async function openEditor(page, params = {}) {
+  await gotoInterview(
+    page,
+    `${new URLSearchParams({ problem: PROBLEM, ...params })}`,
+  );
   await page.waitForFunction(
     () => document.querySelector("#candidate-case-input").placeholder !== "",
   );
@@ -75,6 +82,8 @@ async function openEditor(page) {
 
 const formatButton = (page) =>
   page.getByRole("button", { name: "Format JS", exact: true });
+const pythonFormatButton = (page) =>
+  page.getByRole("button", { name: "Format Python", exact: true });
 
 /// Replaces the buffer and places the caret. One input event rather than
 /// typing, so auto-indent and bracket pairing have no say in the fixture.
@@ -100,6 +109,12 @@ const status = (page) => page.locator("#editor-format-status");
 const fDefaultPrevented = (page) =>
   page.evaluate(() => globalThis.fDefaultPrevented);
 
+/// Waits until the status line announces the formatter's answer.
+const statusShown = (page) =>
+  page.waitForFunction(
+    () => document.querySelector("#editor-format-status").textContent !== "",
+  );
+
 /// Waits until the newest format has answered, then one frame more for the
 /// status line, so an absence can be asserted without a fixed sleep.
 async function formatSettled(page) {
@@ -109,13 +124,39 @@ async function formatSettled(page) {
   await page.evaluate(() => new Promise(requestAnimationFrame));
 }
 
+/// Waits until a held Prettier load has answered and the format waiting on it
+/// is handled, then one frame more. After a tab switch the button is no longer
+/// busy, so formatSettled returns too early. Importing the same modules settles
+/// with the formatter's own import, and what follows runs in microtasks, which
+/// drain before the frame.
+async function prettierSettled(page) {
+  await page.evaluate(async () => {
+    await Promise.all(
+      [
+        "/vendor/prettier/standalone.mjs",
+        "/vendor/prettier-plugins/estree.mjs",
+        "/vendor/prettier-plugins/acorn.mjs",
+      ].map((path) => import(new URL(path, location.href).href)),
+    );
+    await new Promise(requestAnimationFrame);
+  });
+}
+
+/// Waits until a held Ruff load has answered and the format waiting on it is
+/// handled, then one frame more: holdPythonFormatter records when Ruff's
+/// WebAssembly is instantiated, and the rest runs in microtasks.
+async function ruffSettled(page) {
+  await page.evaluate(async () => {
+    await globalThis.ruffInstantiated;
+    await new Promise(requestAnimationFrame);
+  });
+}
+
 /// Presses the chord and waits for the formatter's answer, which arrives
 /// asynchronously and is always announced in the status line.
 async function formatNow(page) {
   await page.keyboard.press(CHORD);
-  await page.waitForFunction(
-    () => document.querySelector("#editor-format-status").textContent !== "",
-  );
+  await statusShown(page);
 }
 
 /// The overlay and the gutter, once the next frame has painted them. The
@@ -137,15 +178,22 @@ async function assertPainted(page, code, message) {
   );
 }
 
-it("the Format JS button formats JavaScript and is off on every other tab", async (t) => {
-  const { page, errors, formatterRequests } = await interviewPage(t);
+it("Format is available for JavaScript and Python only", async (t) => {
+  const { page, errors, formatterRequests, ruffRequests } =
+    await interviewPage(t);
   // Formatting is named only on JavaScript; completion works on every tab.
   assert.equal(
     await page.locator("#editor").getAttribute("aria-keyshortcuts"),
     "Alt+/ Shift+Alt+F",
   );
   assert.match(await formatButton(page).getAttribute("title"), /in the editor/);
-  for (const language of ["python", "c", "cpp", "java"]) {
+  await page.locator("#language-select").selectOption("python");
+  assert.equal(await pythonFormatButton(page).isDisabled(), false);
+  assert.equal(
+    await page.locator("#editor").getAttribute("aria-keyshortcuts"),
+    "Alt+/",
+  );
+  for (const language of ["c", "cpp", "java"]) {
     await page.locator("#language-select").selectOption(language);
     assert.equal(await formatButton(page).isDisabled(), true, language);
   }
@@ -153,12 +201,11 @@ it("the Format JS button formats JavaScript and is off on every other tab", asyn
   assert.equal(await formatButton(page).isDisabled(), false);
   // Nothing is downloaded until a candidate formats.
   assert.deepEqual(formatterRequests, []);
+  assert.deepEqual(ruffRequests, []);
   const caret = MESSY.indexOf("new Map") + 2;
   await setBuffer(page, MESSY, caret);
   await formatButton(page).click();
-  await page.waitForFunction(
-    () => document.querySelector("#editor-format-status").textContent !== "",
-  );
+  await statusShown(page);
   assert.equal(await buffer(page), tidy);
   await assertPainted(page, tidy, "formatted");
   assert.match(await status(page).textContent(), /^Formatted the code\./);
@@ -212,7 +259,8 @@ it("Shift+Alt+F formats JavaScript as one edit undo takes back, with the overlay
 });
 
 it("Python, C, C++ and Java keep the chord", async (t) => {
-  const { page, errors, formatterRequests } = await interviewPage(t);
+  const { page, errors, formatterRequests, ruffRequests } =
+    await interviewPage(t);
   for (const language of ["python", "c", "cpp", "java"]) {
     await page.locator("#language-select").selectOption(language);
     await setBuffer(page, "x  =  1\n");
@@ -220,12 +268,18 @@ it("Python, C, C++ and Java keep the chord", async (t) => {
     assert.equal(await fDefaultPrevented(page), false, language);
     assert.equal(await buffer(page), "x  =  1\n", language);
     assert.equal(
+      await page.locator("#editor-format").isDisabled(),
+      language !== "python",
+      language,
+    );
+    assert.equal(
       await page.locator("#editor").getAttribute("aria-keyshortcuts"),
       "Alt+/",
       language,
     );
   }
   assert.deepEqual(formatterRequests, []);
+  assert.deepEqual(ruffRequests, []);
   assert.deepEqual(errors, []);
 });
 
@@ -297,18 +351,63 @@ it("a formatter that cannot load changes nothing, and the next press loads it", 
 
 /// Holds the first formatter module until `release` is called, so a test can
 /// act while the formatter is still loading.
-function holdFormatter() {
+function holdFormatter(glob = "**/vendor/prettier/standalone.mjs") {
   let release;
   const held = new Promise((resolve) => (release = resolve));
   return {
     release,
     prepare: (page) =>
-      page.route("**/vendor/prettier/standalone.mjs", async (route) => {
+      page.route(glob, async (route) => {
         await held;
         await route.continue();
       }),
   };
 }
+
+function holdPythonFormatter() {
+  const hold = holdFormatter("**/vendor/ruff-wasm/ruff_wasm_bg.wasm");
+  return {
+    release: hold.release,
+    prepare: async (page) => {
+      await page.addInitScript(() => {
+        // Rejected when Ruff fails to instantiate, so ruffSettled throws that
+        // error rather than waiting for the file's timeout.
+        let instantiated;
+        let failed;
+        globalThis.ruffInstantiated = new Promise((resolve, reject) => {
+          instantiated = resolve;
+          failed = reject;
+        });
+        // The page instantiates other WebAssembly too; Ruff's glue streams
+        // its own from the response it fetched.
+        const original = WebAssembly.instantiateStreaming;
+        WebAssembly.instantiateStreaming = async (source, imports) => {
+          const response = await source;
+          const result = original.call(WebAssembly, response, imports);
+          if (response.url.endsWith("/ruff_wasm_bg.wasm"))
+            result.then(instantiated, failed);
+          return result;
+        };
+      });
+      await hold.prepare(page);
+    },
+  };
+}
+
+/// On the Python tab, writes `code` and presses Format Python, returning once
+/// the held Ruff download has been asked for.
+async function startHeldPythonFormat(page, code, caret = 0) {
+  await page.locator("#language-select").selectOption("python");
+  await setBuffer(page, code, caret);
+  const requested = page.waitForRequest(
+    "**/vendor/ruff-wasm/ruff_wasm_bg.wasm",
+  );
+  await pythonFormatButton(page).click();
+  await requested;
+}
+
+const isBusy = (page) =>
+  formatButton(page).evaluate((node) => node.classList.contains("busy"));
 
 it("the button shows its press, and keeps that look until the formatter answers", async (t) => {
   const hold = holdFormatter();
@@ -331,9 +430,7 @@ it("the button shows its press, and keeps that look until the formatter answers"
   await page.mouse.move(0, 0);
   assert.equal(await border(), pressed, "working");
   hold.release();
-  await page.waitForFunction(
-    () => document.querySelector("#editor-format-status").textContent !== "",
-  );
+  await statusShown(page);
   await page.mouse.move(0, 0);
   await page.evaluate(() => document.activeElement?.blur());
   assert.equal(await border(), idle, "answered");
@@ -390,7 +487,7 @@ it("a tab switch while the formatter loads drops the result", async (t) => {
   await page.locator("#language-select").selectOption("python");
   const python = await buffer(page);
   hold.release();
-  await formatSettled(page);
+  await prettierSettled(page);
   assert.equal(await buffer(page), python);
   await page.locator("#language-select").selectOption("javascript");
   assert.equal(await buffer(page), MESSY);
@@ -517,7 +614,7 @@ it("a round trip to another tab while the formatter loads drops the result", asy
   await page.locator("#language-select").selectOption("python");
   await page.locator("#language-select").selectOption("javascript");
   hold.release();
-  await formatSettled(page);
+  await prettierSettled(page);
   assert.equal(await buffer(page), MESSY);
   assert.equal(await status(page).textContent(), "");
   assert.deepEqual(errors, []);
@@ -608,13 +705,13 @@ it("a result is not announced over an editor locked before the frame", async (t)
   assert.deepEqual(errors, []);
 });
 
-it("a Format JS button that turns off hands the focus on", async (t) => {
+it("a Format button that turns off hands the focus on", async (t) => {
   const { page, errors } = await interviewPage(t);
   await formatButton(page).focus();
   // The tab changes without the select taking the focus itself.
   await page.evaluate(() => {
     const select = document.querySelector("#language-select");
-    select.value = "python";
+    select.value = "c";
     select.dispatchEvent(new Event("change", { bubbles: true }));
   });
   assert.equal(await formatButton(page).isDisabled(), true);
@@ -637,9 +734,7 @@ it("a held chord formats once", async (t) => {
   await page.keyboard.up("F");
   await page.keyboard.up("Alt");
   await page.keyboard.up("Shift");
-  await page.waitForFunction(
-    () => document.querySelector("#editor-format-status").textContent !== "",
-  );
+  await statusShown(page);
   assert.equal(await buffer(page), tidy);
   await page.keyboard.press("ControlOrMeta+Z");
   assert.equal(await buffer(page), MESSY);
@@ -752,5 +847,341 @@ it("the formatted buffer reaches the interviewer like any edit", async (t) => {
     tidy,
     { timeout: 5000 },
   );
+  assert.deepEqual(errors, []);
+});
+
+it("Format Python applies one undoable edit and leaves failures untouched", async (t) => {
+  const { page, errors, ruffRequests } = await interviewPage(t);
+  await page.locator("#language-select").selectOption("python");
+  const button = pythonFormatButton(page);
+  assert.equal(await button.isDisabled(), false);
+  assert.equal(await button.getAttribute("title"), "Format the Python code");
+  assert.deepEqual(ruffRequests, []);
+  await setBuffer(page, PYTHON_MESSY, 5, 9);
+  await button.click();
+  await statusShown(page);
+  assert.equal(await buffer(page), PYTHON_TIDY);
+  assert.deepEqual(await selection(page), [
+    PYTHON_TIDY.length,
+    PYTHON_TIDY.length,
+  ]);
+  assert.match(await status(page).textContent(), /^Formatted the code\./);
+  assert.ok(ruffRequests.some((url) => url.endsWith("ruff_wasm_bg.wasm")));
+  await page.keyboard.press("ControlOrMeta+Z");
+  assert.equal(await buffer(page), PYTHON_MESSY);
+  await page.keyboard.press("ControlOrMeta+Shift+Z");
+  assert.equal(await buffer(page), PYTHON_TIDY);
+
+  const broken = "def f(:\n  pass\n";
+  await setBuffer(page, broken, 3, 5);
+  await button.click();
+  await statusShown(page);
+  assert.equal(await buffer(page), broken);
+  assert.deepEqual(await selection(page), [3, 5]);
+  assert.match(
+    await status(page).textContent(),
+    /^Formatting failed: Expected a parameter.*at line 1, column 7\. The code was not changed\.$/,
+  );
+  await page.keyboard.press("ControlOrMeta+Z");
+  assert.equal(await buffer(page), PYTHON_TIDY);
+  await page.keyboard.press("ControlOrMeta+Shift+Z");
+  assert.equal(await buffer(page), broken);
+  assert.deepEqual(errors, []);
+});
+
+it("an edit undone while Ruff loads keeps its redo and drops the result", async (t) => {
+  const hold = holdPythonFormatter();
+  const { page, errors } = await interviewPage(t, { prepare: hold.prepare });
+  const original = "x  =  1\n";
+  await startHeldPythonFormat(page, original, original.length);
+  await page.keyboard.type("#x");
+  await page.keyboard.press("ControlOrMeta+Z");
+  assert.equal(await buffer(page), original);
+  hold.release();
+  await formatSettled(page);
+  assert.equal(await buffer(page), original);
+  assert.equal(await status(page).textContent(), "");
+  await page.keyboard.press("ControlOrMeta+Shift+Z");
+  assert.equal(await buffer(page), `${original}#x`);
+  assert.deepEqual(errors, []);
+});
+
+it("a Python tab round trip while Ruff loads drops its result", async (t) => {
+  const hold = holdPythonFormatter();
+  const { page, errors } = await interviewPage(t, { prepare: hold.prepare });
+  const original = "x  =  1\n";
+  await startHeldPythonFormat(page, original);
+  await page.locator("#language-select").selectOption("javascript");
+  await page.locator("#language-select").selectOption("python");
+  hold.release();
+  await ruffSettled(page);
+  assert.equal(await buffer(page), original);
+  assert.equal(await status(page).textContent(), "");
+  assert.deepEqual(errors, []);
+});
+
+it("a Python format still loading does not keep Format JS busy", async (t) => {
+  const hold = holdPythonFormatter();
+  const { page, errors } = await interviewPage(t, { prepare: hold.prepare });
+  const python = "x  =  1\n";
+  await startHeldPythonFormat(page, python);
+  await page.locator("#language-select").selectOption("javascript");
+  await setBuffer(page, MESSY);
+  await formatButton(page).click();
+  await statusShown(page);
+  assert.equal(await buffer(page), tidy);
+  assert.equal(await isBusy(page), false);
+  hold.release();
+  await ruffSettled(page);
+  assert.equal(await buffer(page), tidy);
+  // The late Ruff answer must not count down this tab's formats too, or the
+  // next press would leave the button busy for good.
+  await formatButton(page).click();
+  await page.waitForFunction(
+    () =>
+      document.querySelector("#editor-format-status").textContent ===
+      "The code is already formatted.",
+  );
+  assert.equal(await isBusy(page), false);
+  await page.locator("#language-select").selectOption("python");
+  assert.equal(await buffer(page), python);
+  assert.deepEqual(errors, []);
+});
+
+// The status is written a frame after the result lands. A switch to the other
+// formatting tab inside that frame, onto the same text (both tabs emptied),
+// must drop it, since setLanguage has already cleared the status.
+it("a switch to Python before the status frame drops the JavaScript status", async (t) => {
+  const hold = holdFormatter();
+  const { page, errors } = await interviewPage(t, { prepare: hold.prepare });
+  await page.locator("#language-select").selectOption("python");
+  await setBuffer(page, "");
+  await page.locator("#language-select").selectOption("javascript");
+  await setBuffer(page, "");
+  await formatButton(page).click();
+  // Frames wait in a queue from here, so the switch lands between the
+  // result and the frame that would write its status.
+  await page.evaluate(() => {
+    globalThis.heldFrames = [];
+    globalThis.realFrame = requestAnimationFrame;
+    globalThis.requestAnimationFrame = (callback) =>
+      globalThis.heldFrames.push(callback);
+  });
+  hold.release();
+  await page.waitForFunction(
+    () => !document.querySelector("#editor-format").classList.contains("busy"),
+    null,
+    { polling: 20 },
+  );
+  await page.evaluate(() => {
+    const select = document.querySelector("#language-select");
+    select.value = "python";
+    select.dispatchEvent(new Event("change"));
+    globalThis.requestAnimationFrame = globalThis.realFrame;
+    for (const callback of globalThis.heldFrames.splice(0))
+      callback(performance.now());
+  });
+  assert.equal(await buffer(page), "");
+  assert.equal(await status(page).textContent(), "");
+  assert.deepEqual(errors, []);
+});
+
+/// The leading whitespace of the line holding `text`.
+const leadOf = (value, text) => {
+  const at = value.indexOf(text);
+  return value.slice(value.lastIndexOf("\n", at) + 1, at);
+};
+
+/// A Python solution at the starters' four spaces, and as Ruff writes it under
+/// the lobby's two.
+const FOUR_SPACE_SOLUTION = "class Solution:\n    def f(self):\n        pass\n";
+const TWO_SPACE_SOLUTION = "class Solution:\n  def f(self):\n    pass\n";
+
+/// On the Python tab, writes `code`, presses Format Python and waits for its
+/// answer. Returns what the tab held first, the starter on a fresh page.
+async function pythonFormatNow(page, code) {
+  await page.locator("#language-select").selectOption("python");
+  const starter = await buffer(page);
+  await setBuffer(page, code);
+  await pythonFormatButton(page).click();
+  await statusShown(page);
+  return starter;
+}
+
+/// Puts the caret just before `text` in the editor.
+const caretBefore = (page, text) =>
+  page.evaluate((text) => {
+    const editor = document.querySelector("#editor");
+    const at = editor.value.indexOf(text);
+    editor.setSelectionRange(at, at);
+  }, text);
+
+// A Python starter indents by four, and under the lobby's two spaces the
+// editor keeps stepping by the starter's four. Ruff writes two, so once its
+// result lands the editor steps by two as well, until an undo takes the
+// buffer back to the starter's four.
+it("after Format Python under two spaces, Shift+Tab steps by two until undone", async (t) => {
+  const { page, errors } = await interviewPage(t, {
+    params: { editorIndent: "2" },
+  });
+  await pythonFormatNow(page, FOUR_SPACE_SOLUTION);
+  assert.equal(await buffer(page), TWO_SPACE_SOLUTION);
+  await caretBefore(page, "pass");
+  await page.keyboard.press("Shift+Tab");
+  assert.equal(leadOf(await buffer(page), "pass"), "  ");
+  await page.keyboard.press("Tab");
+  assert.equal(leadOf(await buffer(page), "pass"), "    ");
+  // Back past the format, the buffer is four-space again and so is a step.
+  await page.keyboard.press("ControlOrMeta+Z");
+  await page.keyboard.press("ControlOrMeta+Z");
+  await page.keyboard.press("ControlOrMeta+Z");
+  assert.equal(await buffer(page), FOUR_SPACE_SOLUTION);
+  await caretBefore(page, "pass");
+  await page.keyboard.press("Shift+Tab");
+  assert.equal(leadOf(await buffer(page), "pass"), "    ");
+  assert.deepEqual(errors, []);
+});
+
+// Format JS marks its result the same way. Every JavaScript starter indents
+// by two, so the lobby's tab is where the difference shows: Prettier writes
+// tabs, after which a step is a tab too, until an undo takes the buffer back
+// to the starter's two.
+it("after Format JS under tabs, Tab steps by a tab until undone", async (t) => {
+  const { page, errors } = await interviewPage(t, {
+    params: { editorIndent: "tab" },
+  });
+  const two = "function f() {\n  return 1;\n}\n";
+  await setBuffer(page, two);
+  await formatButton(page).click();
+  await statusShown(page);
+  assert.equal(await buffer(page), "function f() {\n\treturn 1;\n}\n");
+  await caretBefore(page, "}");
+  await page.keyboard.press("Tab");
+  assert.equal(leadOf(await buffer(page), "}"), "\t");
+  // Back past the format, the buffer is two-space again and so is a step.
+  await page.keyboard.press("ControlOrMeta+Z");
+  await page.keyboard.press("ControlOrMeta+Z");
+  assert.equal(await buffer(page), two);
+  await caretBefore(page, "}");
+  await page.keyboard.press("Tab");
+  assert.equal(leadOf(await buffer(page), "}"), "  ");
+  assert.deepEqual(errors, []);
+});
+
+// Ruff maps no caret, so a caret moved during the load changes nothing, and a
+// failed load is said once rather than retried without a press.
+it("a failed Ruff load after the caret moved is announced, not retried", async (t) => {
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  const glue = /\/vendor\/ruff-wasm\/ruff_wasm\.js(\?.*)?$/;
+  let requests = 0;
+  const ctx = await interviewPage(t, {
+    prepare: (page) =>
+      page.route(glue, async (route) => {
+        requests += 1;
+        await held;
+        await route.abort();
+      }),
+  });
+  const { page, errors } = ctx;
+  await page.locator("#language-select").selectOption("python");
+  await setBuffer(page, FOUR_SPACE_SOLUTION);
+  const requested = page.waitForRequest(glue);
+  await pythonFormatButton(page).click();
+  await requested;
+  await caretBefore(page, "pass");
+  release();
+  await statusShown(page);
+  assert.equal(
+    await status(page).textContent(),
+    "Formatting failed: The formatter could not be loaded. The code was not changed.",
+  );
+  assert.equal(requests, 1);
+  assert.equal(await buffer(page), FOUR_SPACE_SOLUTION);
+  assert.deepEqual(errors, []);
+});
+
+// Restore on the starter changes no text, so only the dropped format tells the
+// result apart from one the candidate still wants.
+it("Restore on the starter while Ruff loads keeps the starter", async (t) => {
+  const hold = holdPythonFormatter();
+  const { page, errors } = await interviewPage(t, {
+    prepare: hold.prepare,
+    params: { editorIndent: "2" },
+  });
+  await page.locator("#language-select").selectOption("python");
+  const starter = await buffer(page);
+  await startHeldPythonFormat(page, starter);
+  await page.locator("#editor-restore-starter").click();
+  hold.release();
+  await ruffSettled(page);
+  assert.equal(await buffer(page), starter);
+  assert.equal(await status(page).textContent(), "");
+  await page.locator("#editor").focus();
+  await caretBefore(page, "pass");
+  await page.keyboard.press("Shift+Tab");
+  assert.equal(leadOf(await buffer(page), "pass"), "    ");
+  assert.deepEqual(errors, []);
+});
+
+// Restore writes the four-space starter back over Ruff's two, so a step is
+// the starter's four again; undoing the Restore brings the two back.
+it("Restore after Format Python steps by the starter's four until undone", async (t) => {
+  const { page, errors } = await interviewPage(t, {
+    params: { editorIndent: "2" },
+  });
+  const starter = await pythonFormatNow(page, FOUR_SPACE_SOLUTION);
+  assert.equal(await buffer(page), TWO_SPACE_SOLUTION);
+  await page.locator("#editor-restore-starter").click();
+  assert.equal(await buffer(page), starter);
+  assert.equal(leadOf(starter, "pass"), "        ");
+  await caretBefore(page, "pass");
+  await page.keyboard.press("Shift+Tab");
+  assert.equal(leadOf(await buffer(page), "pass"), "    ");
+  await page.keyboard.press("ControlOrMeta+Z");
+  await page.keyboard.press("ControlOrMeta+Z");
+  assert.equal(await buffer(page), TWO_SPACE_SOLUTION);
+  await caretBefore(page, "pass");
+  await page.keyboard.press("Shift+Tab");
+  assert.equal(leadOf(await buffer(page), "pass"), "  ");
+  assert.deepEqual(errors, []);
+});
+
+// Pasting the starter back over Ruff's two is an ordinary edit, so the format
+// is still the newest mark. Restore then finds the starter already there,
+// and says so with the starter's width, as a Restore that wrote it would.
+it("Restore on the starter pasted back after Format Python steps by four", async (t) => {
+  const { page, errors } = await interviewPage(t, {
+    params: { editorIndent: "2" },
+  });
+  const starter = await pythonFormatNow(page, FOUR_SPACE_SOLUTION);
+  await setBuffer(page, starter);
+  await page.locator("#editor-restore-starter").click();
+  await page.waitForFunction(
+    () =>
+      document.querySelector("#editor-restore-status").textContent ===
+      "The code is already the starter code.",
+  );
+  await page.locator("#editor").focus();
+  await caretBefore(page, "pass");
+  await page.keyboard.press("Shift+Tab");
+  assert.equal(leadOf(await buffer(page), "pass"), "    ");
+  assert.deepEqual(errors, []);
+});
+
+// A buffer already at the lobby's two spaces leaves Ruff nothing to change,
+// and that answer says as much about the width as a change would.
+it("an already formatted two-space buffer steps by two", async (t) => {
+  const { page, errors } = await interviewPage(t, {
+    params: { editorIndent: "2" },
+  });
+  await pythonFormatNow(page, TWO_SPACE_SOLUTION);
+  assert.equal(
+    await status(page).textContent(),
+    "The code is already formatted.",
+  );
+  await caretBefore(page, "pass");
+  await page.keyboard.press("Shift+Tab");
+  assert.equal(leadOf(await buffer(page), "pass"), "  ");
   assert.deepEqual(errors, []);
 });
