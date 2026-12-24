@@ -177,6 +177,22 @@
         2,
         3
       ]
+    },
+    {
+      "label": "shift a zero item right by one",
+      "input": [
+        [
+          1,
+          2,
+          0
+        ],
+        1
+      ],
+      "expected": [
+        0,
+        1,
+        2
+      ]
     }
   ],
   "paramNames": [
