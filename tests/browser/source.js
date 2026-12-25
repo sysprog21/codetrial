@@ -733,6 +733,16 @@ export async function closeSetupCheck(page) {
   );
 }
 
+/// Let scroll handlers and layout observers run. With a paused clock, pass
+/// the native frame callback saved before installing the clock.
+export function settled(page, frame) {
+  return page.evaluate(
+    (next = requestAnimationFrame) =>
+      new Promise((done) => next(() => next(done))),
+    frame,
+  );
+}
+
 /// Stops a page's installed fake clock about where it stands. Playwright pauses
 /// only at a named time, and the clock keeps moving between reading the time
 /// and pausing at it: a loaded machine has spent more than 100ms there, past

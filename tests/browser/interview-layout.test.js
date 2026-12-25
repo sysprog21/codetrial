@@ -10,7 +10,12 @@
 
 import assert from "node:assert/strict";
 import { routeModelStub } from "./interview-fixture.js";
-import { closeSetupCheck, DEFAULT_RUNTIME_CONFIG, read } from "./source.js";
+import {
+  closeSetupCheck,
+  DEFAULT_RUNTIME_CONFIG,
+  read,
+  settled,
+} from "./source.js";
 import {
   base,
   browser,
@@ -72,16 +77,6 @@ async function startAvatarForLayout(page) {
 const interviewReady = (page) =>
   page.waitForFunction(
     () => document.querySelector("#candidate-case-input").placeholder !== "",
-  );
-
-// Two frames: the drawer repaints from observers a frame or two after a
-// change, and a wheel scrolls on a later frame.
-const settled = (page) =>
-  page.evaluate(
-    () =>
-      new Promise((done) =>
-        requestAnimationFrame(() => requestAnimationFrame(done)),
-      ),
   );
 
 /// What holdWorkspaceBehindDialogs in web/interview.js makes inert.

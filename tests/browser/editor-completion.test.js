@@ -10,6 +10,7 @@ import {
   FAKE_SPEECH_CAPTURE,
   fakeLiveKit,
   launchChromium,
+  settled,
   startStaticServer,
 } from "./source.js";
 
@@ -82,13 +83,19 @@ async function pageFor(t, live = false, options = {}) {
   } else await closeSetupCheck(page);
   return page;
 }
-async function open(page, source = SOURCE) {
+async function requestCompletion(page, source) {
   const editor = page.locator("#editor");
   await editor.fill(source);
   await editor.evaluate((e) =>
     e.setSelectionRange(e.value.length, e.value.length),
   );
+  // Filling a long buffer can scroll the editor. Let that scroll and any
+  // pending resize run before they can dismiss the list we are about to open.
+  await settled(page);
   await editor.press("Alt+Slash");
+}
+async function open(page, source = SOURCE) {
+  await requestCompletion(page, source);
   assert.equal(await page.locator("#editor-completions").isVisible(), true);
 }
 async function hidden(page) {
@@ -197,12 +204,7 @@ test("ordinary typing leaves the inactive completion DOM untouched", async (t) =
   if (!page) return;
   const editor = page.locator("#editor");
   await editor.fill("");
-  await page.evaluate(
-    () =>
-      new Promise((resolve) =>
-        requestAnimationFrame(() => requestAnimationFrame(resolve)),
-      ),
-  );
+  await settled(page);
   await page.evaluate(() => {
     window.completionMutations = 0;
     const observer = new MutationObserver((records) => {
@@ -230,8 +232,7 @@ test("reopening completion clears the live region until the next frame", async (
   if (!page) return;
   const editor = page.locator("#editor");
   for (const source of [SOURCE, "fresh_name"]) {
-    await editor.fill(source);
-    await editor.press("Alt+Slash");
+    await requestCompletion(page, source);
     await page.waitForFunction(
       () =>
         document.querySelector("#editor-completion-status").textContent !== "",
@@ -643,8 +644,7 @@ test(
     const page = await pageFor(t);
     if (!page) return;
     const editor = page.locator("#editor");
-    await editor.fill("fresh_name");
-    await editor.press("Alt+Slash");
+    await requestCompletion(page, "fresh_name");
     await hidden(page);
     await page.waitForFunction(
       () =>
@@ -997,12 +997,7 @@ for (const wrap of [false, true]) {
         { axis, size: before[axis] },
         { timeout: 5000 },
       );
-      await page.evaluate(
-        () =>
-          new Promise((resolve) =>
-            requestAnimationFrame(() => requestAnimationFrame(resolve)),
-          ),
-      );
+      await settled(page);
       assert.equal(
         await editor.evaluate((e) => document.activeElement === e),
         true,
