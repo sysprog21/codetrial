@@ -203,9 +203,10 @@ limits; actual size and memory use vary with the browser and captured content.
 The recording stays in tab memory until saved, so shorter recordings reduce
 memory use.
 
-The saved WebM has no duration and no seek index, so browsers cannot seek in
-it. [Local recordings](docs/task-mode.md#local-recordings) gives the one-line
-remux that makes it seekable.
+A downloaded recording normally carries its duration, so Chrome shows the
+total and its progress bar can be dragged, but it has no seek index.
+[Local recordings](docs/task-mode.md#local-recordings) lists the recordings
+saved without a duration and gives the one-line remux.
 
 For an external screen recorder, tick "I am recording this interview with a
 screen recorder" in the media preflight, then capture the
