@@ -99,7 +99,7 @@
 # counts the bytes and hands the text to a `GeminiLiveSession`, which is a live
 # socket, so no test can call it for the reason the three above give. What it
 # does is tested either side of it: `record_model_input` and
-# `EvidenceMetrics::cost_line` in tests/unit/agent/evidence.rs, and the prompts
+# `EvidenceLedger::cost_line` in tests/unit/agent/evidence.rs, and the prompts
 # it is handed in the watch, interim and report tests that build a real one.
 #
 # `publish_output_audio` and `output_audio_worker` are the two ends of playout.
@@ -311,7 +311,7 @@
 # (`phase_judgment_note`), and what the page is owed
 # (`framework_progress_unpublished`). `generate_phase_judgment_with_keys` only
 # builds the Google URL and hands the judge's system instruction to the request
-# `generate_phase_judgment_at` builds the same way, which is tested against a
+# `judgment_at` builds the same way, which is tested against a
 # local server; reaching the real one needs a live key.
 #
 # `play_tool_ack` is the room's half of the tool-round acknowledgement: it

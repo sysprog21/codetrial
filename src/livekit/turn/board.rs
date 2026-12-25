@@ -501,7 +501,7 @@ pub(in crate::livekit) fn record(
     // send is still the one `read_board` answers with. Dropping it here would
     // mean asking for the board during a busy stretch of drawing returns the
     // one before it.
-    board.hold(snapshot.bytes);
+    board.keep(snapshot);
     changed
 }
 
@@ -543,9 +543,6 @@ fn file_checkpoint(board: &mut Board, snapshot: &BoardSnapshot) -> bool {
     late
 }
 
-/// Takes in a board for a room that has no interview state to count it in, and
-/// says whether it differs from the last. What `record` does to the board
-/// itself, so a board held here is the one `resend` shows.
 impl Board {
     /// Takes a `ByteStreamOpened` event off the room and starts draining it.
     ///
@@ -607,15 +604,10 @@ impl Board {
         true
     }
 
-    pub(in crate::livekit) fn keep(&mut self, snapshot: BoardSnapshot) -> bool {
-        let changed = self.latest.as_deref() != Some(snapshot.bytes.as_slice());
-        self.hold(snapshot.bytes);
-        changed
-    }
-
-    /// Makes `bytes` the board `read_board` and the next send will show.
-    fn hold(&mut self, bytes: Vec<u8>) {
-        self.latest = Some(bytes);
+    /// Makes `snapshot` the board `read_board` and the next send will show. All
+    /// a room with no interview state to count boards in does with one.
+    pub(in crate::livekit) fn keep(&mut self, snapshot: BoardSnapshot) {
+        self.latest = Some(snapshot.bytes);
         self.unsent = true;
     }
 

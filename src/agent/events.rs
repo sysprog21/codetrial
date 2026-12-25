@@ -11,13 +11,12 @@ use super::turn_taking::{thinking_owes_context, thinking_resume, with_thinking_d
 use super::{
     DataEventResult, INTERVIEWER_SPEAKER, InterviewLoop, LanguageChoiceContext,
     LifecycleTransition, MAX_INTEGRITY_EVENTS, ROUND_TRANSITION_SKEW, RuntimeState, SincePrevious,
-    TIME_WARNING_S, TestSource, analyze_code, analyze_code_cached, behavioral_time_warning,
-    changed_excerpt, early_follow_up_due, format_test_run_for_reaction, integrity_hash,
-    language_choice, observe_code, observe_code_cached, python_truthy, round_skipped,
-    round_started, sanitize_integrity_event, sanitize_test_run, spoken_language,
-    test_reaction_decision, test_results_reaction, test_runner_outage_reaction,
-    test_runner_unavailable_reaction, test_setup_error_reaction, time_warning,
-    uncredited_test_results_reaction,
+    TIME_WARNING_S, TestSource, analyze_code, behavioral_time_warning, changed_excerpt,
+    early_follow_up_due, format_test_run_for_reaction, integrity_hash, language_choice,
+    observe_code, python_truthy, round_skipped, round_started, sanitize_integrity_event,
+    sanitize_test_run, spoken_language, test_reaction_due, test_results_reaction,
+    test_runner_outage_reaction, test_runner_unavailable_reaction, test_setup_error_reaction,
+    time_warning, uncredited_test_results_reaction,
 };
 use crate::protocol::{TOPIC_CODE_UPDATE, TOPIC_CONTROL, TOPIC_INTEGRITY, TOPIC_TEST_RESULTS};
 
@@ -57,16 +56,31 @@ pub(crate) fn apply_data_event_at(
     since_last_test_reaction_seconds: f64,
     receipt_timestamp_ms: u64,
 ) -> DataEventResult {
-    apply_data_event_at_with_received(
+    state.evidence_ledger.record_received_event();
+    let mut result = apply_server_event_at(
         state,
         topic,
         payload,
         since_last_test_reaction_seconds,
         receipt_timestamp_ms,
-        true,
-    )
+    );
+
+    // The page ends the interview three ways: its own button, its own clock,
+    // and integrity detection. Any other reason a received end names is a
+    // custom client's, and would gate the wrap-up and decide the report's
+    // account of who ended it.
+    if let Some(reason) = result.finish_interview.as_mut()
+        && !matches!(
+            reason.as_str(),
+            "candidate_ended" | "time_up" | "face_missing_severe"
+        )
+    {
+        *reason = "candidate_ended".to_string();
+    }
+    result
 }
 
+/// Applies an event this server raised, or a received one already counted.
 pub(crate) fn apply_server_event_at(
     state: &mut RuntimeState,
     topic: &str,
@@ -74,27 +88,6 @@ pub(crate) fn apply_server_event_at(
     since_last_test_reaction_seconds: f64,
     receipt_timestamp_ms: u64,
 ) -> DataEventResult {
-    apply_data_event_at_with_received(
-        state,
-        topic,
-        payload,
-        since_last_test_reaction_seconds,
-        receipt_timestamp_ms,
-        false,
-    )
-}
-
-fn apply_data_event_at_with_received(
-    state: &mut RuntimeState,
-    topic: &str,
-    payload: &serde_json::Value,
-    since_last_test_reaction_seconds: f64,
-    receipt_timestamp_ms: u64,
-    received: bool,
-) -> DataEventResult {
-    if received {
-        state.evidence_ledger.record_received_event();
-    }
     if state.behavioral_round_started && matches!(topic, TOPIC_CODE_UPDATE | TOPIC_TEST_RESULTS) {
         return DataEventResult::default();
     }
@@ -111,19 +104,6 @@ fn apply_data_event_at_with_received(
         TOPIC_INTEGRITY => apply_integrity(state, payload),
         _ => DataEventResult::default(),
     };
-
-    // The page ends the interview three ways: its own button, its own clock,
-    // and integrity detection. Any other reason a received end names is a
-    // custom client's, and would gate the wrap-up and decide the report's
-    // account of who ended it.
-    if let Some(reason) = result.finish_interview.as_mut().filter(|_| received)
-        && !matches!(
-            reason.as_str(),
-            "candidate_ended" | "time_up" | "face_missing_severe"
-        )
-    {
-        *reason = "candidate_ended".to_string();
-    }
 
     // Whether Test can be recorded is a question about the state, not about
     // which event changed it: switching back to the language of a credited run
@@ -204,7 +184,7 @@ fn apply_code_update(
     // from; letting its language through filed the old buffer under a new
     // language, so `state.code` would no longer be the code of
     // `state.language`.
-    let Some(new_code) = payload.get("code").and_then(serde_json::Value::as_str) else {
+    let Some(new_code) = payload["code"].as_str() else {
         return DataEventResult::default();
     };
 
@@ -226,9 +206,8 @@ fn apply_code_update(
     // change the state or reach a prompt. The id comes from the candidate's
     // browser and is interpolated into Gemini's instructions, so an unvalidated
     // one is a way to write into them.
-    let switching = payload
-        .get("language")
-        .and_then(serde_json::Value::as_str)
+    let switching = payload["language"]
+        .as_str()
         .filter(|language| *language != state.language)
         .and_then(offered_language);
 
@@ -359,7 +338,7 @@ fn apply_code_update(
             // `last_parseable_code` survives the switch. It is keyed by
             // language and only consulted for a matching one, so a trip to
             // another tab and back is exactly the case it should recover from.
-            observe_code_cached(&mut state.parse_cache, &state.language, new_code)
+            observe_code(&mut state.parse_cache, &state.language, new_code)
         } else {
             analyze_code_update(
                 state,
@@ -370,7 +349,7 @@ fn apply_code_update(
             )
         };
         state.evidence_ledger.record_code_with_analysis(
-            payload.get("at").and_then(serde_json::Value::as_u64),
+            payload["at"].as_u64(),
             receipt_timestamp_ms,
             state.language.as_str(),
             new_code,
@@ -423,13 +402,13 @@ impl ParseBudget {
         // further ahead than the tolerance allows was spent before such a step,
         // and is taken as spent only to the limit, so parsing resumes as it
         // refills rather than once the clock has caught up.
-        let full_at = self
+        self.full_at_ms = self
             .full_at_ms
             .clamp(now_ms, now_ms.saturating_add(PARSE_TOLERANCE_MS));
-        if full_at - now_ms + cost_ms > PARSE_TOLERANCE_MS {
+        if self.full_at_ms - now_ms + cost_ms > PARSE_TOLERANCE_MS {
             return false;
         }
-        self.full_at_ms = full_at + cost_ms;
+        self.full_at_ms += cost_ms;
         true
     }
 }
@@ -446,7 +425,7 @@ fn analyze_code_update(
     let previous_was_parsed =
         state.evidence_ledger.code.parser_observation == Some(super::CodeObservation::Parsed);
     let (analysis, current_alone) =
-        analyze_code_cached(&mut state.parse_cache, &language, previous, current);
+        analyze_code(&mut state.parse_cache, &language, previous, current);
     if analysis.observation != super::CodeObservation::SyntaxInvalid {
         // Only this language's baseline is spent. Another tab's is still the
         // buffer that tab was last known to parse, and dropping it here is what
@@ -461,7 +440,7 @@ fn analyze_code_update(
     if current_alone == super::CodeObservation::Parsed
         && let Some(baseline) = state.last_parseable_code.get(&language)
     {
-        let recovered = analyze_code(&language, baseline, current);
+        let (recovered, _) = analyze_code(&mut state.parse_cache, &language, baseline, current);
         if recovered.observation == super::CodeObservation::Parsed {
             state.last_parseable_code.remove(&language);
             return recovered;
@@ -487,9 +466,8 @@ fn analyze_code_update(
     // waiting on. `record_code_with_analysis` is only reached when the digest
     // moved, so there is no text-unchanged case for this to overstate.
     //
-    // Spelled out rather than `..observe_code(&language, current)`, which reads
-    // better and re-parses the buffer `analyze_code_cached` parsed to produce
-    // `current_alone`. That parse is the one this pair exists to remove.
+    // Spelled out rather than built from `observe_code`, which would parse
+    // again the buffer `analyze_code` parsed to produce `current_alone`.
     if current_alone == super::CodeObservation::Parsed {
         return super::CodeAnalysis {
             observation: super::CodeObservation::Parsed,
@@ -543,7 +521,7 @@ fn apply_test_results(
     // The browser timestamp is a claim stored only as evidence metadata. Read
     // it before sanitizing, because the prompt-facing test payload deliberately
     // drops fields it does not render.
-    let source_timestamp_ms = raw.get("at").and_then(serde_json::Value::as_u64);
+    let source_timestamp_ms = raw["at"].as_u64();
 
     // Bounded before it is stored, not before it is rendered. Both readers of
     // `last_test_run` put it in front of a model, so the sanitized value has to
@@ -557,11 +535,8 @@ fn apply_test_results(
     if payload.is_null() {
         return DataEventResult::default();
     }
-    let setup_error = payload.get("setupError").is_some_and(python_truthy);
-    let total = payload
-        .get("total")
-        .and_then(serde_json::Value::as_i64)
-        .unwrap_or(0);
+    let setup_error = super::evidence::run_failed_to_start(payload);
+    let total = payload["total"].as_i64().unwrap_or(0);
 
     // Credit goes to the code the runner was handed, which the browser sends
     // with the results, not to the editor as it stands when they arrive: a
@@ -570,14 +545,14 @@ fn apply_test_results(
     // is read off the raw packet because it never belongs in `last_test_run`,
     // which is put in front of a model. A language the tabs do not offer is no
     // submission at all.
-    let submitted = raw
-        .get("code")
-        .and_then(serde_json::Value::as_str)
-        .zip(raw.get("language").and_then(serde_json::Value::as_str))
+    let submitted = raw["code"]
+        .as_str()
+        .zip(raw["language"].as_str())
         .filter(|(_, language)| offered_language(language).is_some());
 
-    let all_passed =
-        total > 0 && payload.get("passed").and_then(serde_json::Value::as_i64) == Some(total);
+    // Read only for a credited run, which `real_test_run` holds to at least one
+    // case, so an empty run never reaches a use of it.
+    let all_passed = payload["passed"].as_i64() == Some(total);
 
     // How a credited run's code compares, read before it replaces the last
     // credited run: a rerun of the same code is a repeat of the result already
@@ -678,7 +653,7 @@ fn apply_test_results(
     // failing run lands inside the cooldown, and the release rides its reaction
     // rather than waiting for the gate.
     let early = early_follow_up_due(state, credited && all_passed);
-    let decision = test_reaction_decision(
+    let react = test_reaction_due(
         state.ended,
         since_last_test_reaction_seconds,
         recorded.is_some() || newly_unavailable || early.is_some(),
@@ -686,7 +661,7 @@ fn apply_test_results(
     let note = Some(super::TestRunNote {
         credited: since_previous,
     });
-    if !decision.react {
+    if !react {
         return DataEventResult {
             test_run: note,
             ..DataEventResult::default()
@@ -773,8 +748,8 @@ fn apply_test_results(
         state.analysis = state.tested_code.clone().map(super::Analysis::Of);
     }
     DataEventResult {
-        update_last_test_reaction: decision.update_last_test_reaction,
-        update_last_interjection: decision.update_last_interjection,
+        update_last_test_reaction: true,
+        update_last_interjection: true,
         generate_reply: Some(reply),
         test_run: note,
         ..DataEventResult::default()
@@ -786,7 +761,7 @@ fn apply_control(
     payload: &serde_json::Value,
     receipt_timestamp_ms: u64,
 ) -> DataEventResult {
-    match payload.get("type").and_then(serde_json::Value::as_str) {
+    match payload["type"].as_str() {
         Some("drawing_activity")
             if state.example_drawing_enabled && !state.ended && !state.behavioral_round_started =>
         {
@@ -798,8 +773,7 @@ fn apply_control(
             }
         }
         Some("thinking") if !state.ended => {
-            let Some(thinking) = payload.get("thinking").and_then(serde_json::Value::as_bool)
-            else {
+            let Some(thinking) = payload["thinking"].as_bool() else {
                 return DataEventResult::default();
             };
 
@@ -830,8 +804,7 @@ fn apply_control(
             }
         }
         Some("yield_turn") if !state.ended => {
-            let drawing =
-                payload.get("surface").and_then(serde_json::Value::as_str) == Some("example");
+            let drawing = payload["surface"].as_str() == Some("example");
             if drawing
                 && (!state.example_drawing_enabled
                     || state.interview_mode.is_whiteboard()
@@ -883,7 +856,7 @@ pub(crate) fn round_transition_due(state: &RuntimeState, payload: &serde_json::V
     !state.ended
         && state.interview_loop == InterviewLoop::CodingBehavioral
         && !state.round_transition_seen
-        && payload.get("round").and_then(serde_json::Value::as_str) == Some("behavioral")
+        && payload["round"].as_str() == Some("behavioral")
         && state.started_at.elapsed() + ROUND_TRANSITION_SKEW
             >= std::time::Duration::from_secs(u64::from(state.coding_minutes) * 60)
 }
@@ -980,7 +953,7 @@ fn control_end_interview(
     // whether the ledger has anything to record. `as_str` is already `None` for
     // a null, so a missing code and a null one are the same absence.
     let carried_code = (!state.behavioral_round_started)
-        .then(|| payload.get("code").and_then(serde_json::Value::as_str))
+        .then(|| payload["code"].as_str())
         .flatten();
     if let Some(code) = carried_code {
         state.code = code.to_string();
@@ -992,10 +965,7 @@ fn control_end_interview(
     // record. Validated for the same reason as the code path: this string
     // reaches the report prompt.
     if !state.behavioral_round_started
-        && let Some((id, _)) = payload
-            .get("language")
-            .and_then(serde_json::Value::as_str)
-            .and_then(offered_language)
+        && let Some((id, _)) = payload["language"].as_str().and_then(offered_language)
     {
         state.language = id.to_string();
     }
@@ -1020,7 +990,10 @@ fn control_end_interview(
             // Same rule as the code topic: the final buffer arrived with a tab
             // switch, so it is observed on its own rather than diffed against
             // the language it replaced, and it is not the candidate's edit.
-            (false, observe_code(&state.language, &current_code))
+            (
+                false,
+                observe_code(&mut state.parse_cache, &state.language, &current_code),
+            )
         } else {
             // Measured against the starter, not against the runtime's own
             // buffer. An interview can end before the first editor packet
@@ -1049,7 +1022,7 @@ fn control_end_interview(
             )
         };
         state.evidence_ledger.record_code_with_analysis(
-            payload.get("at").and_then(serde_json::Value::as_u64),
+            payload["at"].as_u64(),
             receipt_timestamp_ms,
             state.language.as_str(),
             state.code.as_str(),
@@ -1065,9 +1038,8 @@ fn control_end_interview(
     DataEventResult {
         thinking_changed: thinking_ended.then_some(false),
         finish_interview: Some(
-            payload
-                .get("reason")
-                .and_then(serde_json::Value::as_str)
+            payload["reason"]
+                .as_str()
                 .unwrap_or("candidate_ended")
                 .to_string(),
         ),
@@ -1079,8 +1051,8 @@ fn apply_integrity(state: &mut RuntimeState, payload: &serde_json::Value) -> Dat
     let Some(event) = sanitize_integrity_event(payload) else {
         return DataEventResult::default();
     };
-    let seq = event.get("seq").and_then(serde_json::Value::as_u64);
-    let prev_hash = event.get("prevHash").and_then(serde_json::Value::as_str);
+    let seq = event["seq"].as_u64();
+    let prev_hash = event["prevHash"].as_str();
     let (expected_seq, expected_prev_hash) = state
         .integrity_chain
         .as_ref()
@@ -1104,8 +1076,7 @@ fn apply_integrity(state: &mut RuntimeState, payload: &serde_json::Value) -> Dat
         Some(format!("sequence expected {expected_seq}, got {seq:?}"))
     } else if prev_hash != Some(expected_prev_hash) {
         Some("previous hash does not match the last accepted event".to_string())
-    } else if event.get("hash").and_then(serde_json::Value::as_str) != Some(computed_hash.as_str())
-    {
+    } else if event["hash"].as_str() != Some(computed_hash.as_str()) {
         Some("hash mismatch; the producer and this verifier disagree".to_string())
     } else {
         None
@@ -1113,10 +1084,7 @@ fn apply_integrity(state: &mut RuntimeState, payload: &serde_json::Value) -> Dat
     if let Some(reason) = refusal {
         eprintln!(
             "WARNING: integrity event refused, chain stops here: {reason} (seq={seq:?}, type={})",
-            event
-                .get("type")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("?")
+            event["type"].as_str().unwrap_or("?")
         );
         return DataEventResult::default();
     }
@@ -1165,17 +1133,14 @@ fn apply_integrity(state: &mut RuntimeState, payload: &serde_json::Value) -> Dat
 /// Liveness rather than evidence, which is what sends it to its own field
 /// instead of competing for a slot in the buffer.
 fn is_heartbeat(event: &serde_json::Value) -> bool {
-    event.get("type").and_then(serde_json::Value::as_str) == Some("INTEGRITY_HEARTBEAT")
+    event["type"].as_str() == Some("INTEGRITY_HEARTBEAT")
 }
 
 fn valid_review_sources(state: &RuntimeState, event: &serde_json::Value) -> bool {
-    if event.get("type").and_then(serde_json::Value::as_str) != Some("REVIEW_EVENT") {
+    if event["type"].as_str() != Some("REVIEW_EVENT") {
         return true;
     }
-    let Some(ids) = event
-        .get("sourceEventIds")
-        .and_then(serde_json::Value::as_array)
-    else {
+    let Some(ids) = event["sourceEventIds"].as_array() else {
         return false;
     };
     if ids.is_empty() {
@@ -1188,6 +1153,6 @@ fn valid_review_sources(state: &RuntimeState, event: &serde_json::Value) -> bool
         state
             .integrity_events
             .iter()
-            .any(|stored| stored.get("seq").and_then(serde_json::Value::as_u64) == Some(seq))
+            .any(|stored| stored["seq"].as_u64() == Some(seq))
     })
 }

@@ -451,3 +451,50 @@ fn batch_attaches_review_to_a_complete_read_not_a_later_targeted_read() {
         assert!(answers[1 - full].1.get("editorReview").is_none());
     }
 }
+
+/// A read that cut a line did not show the whole buffer: a change past the
+/// cut stays owed its review, and the read carries no review instruction for
+/// it. A line exactly at the limit is shown whole.
+#[test]
+fn a_read_that_cut_a_line_leaves_the_change_owed_its_review() {
+    for (width, whole) in [(1_000, true), (1_001, false)] {
+        for (tool, args) in [
+            (TOOL_READ_EDITOR, json!({})),
+            (TOOL_LOG_HINT, json!({"requested": true})),
+        ] {
+            let line = |end: &str| {
+                let start = "    return ";
+                format!(
+                    "def f():\n{start}{}{end}\n",
+                    "\u{3b1}".repeat(width - start.len() - end.len())
+                )
+            };
+            let mut state = RuntimeState {
+                language: "python".into(),
+                code: line("2"),
+                code_shown: line("1"),
+                hint_ladder: &["first rung"],
+                ..RuntimeState::default()
+            };
+            state.evidence_ledger.code.parser_observation =
+                Some(crate::agent::CodeObservation::Parsed);
+            state.evidence_ledger.code.substantive_revision = 2;
+            let call = GeminiFunctionCall {
+                id: "read".into(),
+                name: tool.into(),
+                args,
+            };
+            let answers = execute_tool_batch_observed(&mut state, vec![call], 1, |_, _, _| {});
+            let text = answers[0].1["result"].as_str().unwrap();
+            assert_eq!(text.contains("\u{3b1}2\n"), whole, "{tool} at {width}");
+            assert_eq!(state.code_shown == state.code, whole, "{tool} at {width}");
+            if tool == TOOL_READ_EDITOR {
+                assert_eq!(
+                    answers[0].1.get("editorReview").is_some(),
+                    whole,
+                    "{tool} at {width}"
+                );
+            }
+        }
+    }
+}

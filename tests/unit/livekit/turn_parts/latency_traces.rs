@@ -6,8 +6,9 @@ fn latency_recovery_prompt_keeps_the_wait_and_runtime_prompt_debt() {
     let mut activity = RuntimeActivity::new(start);
     let mut probes = TurnProbes::default();
     probes.latency.voice(start);
-    activity.live_socket = 2;
-    session::reset_context_observations(&mut activity, &mut probes, true);
+    activity.open_socket(true);
+    assert_eq!(activity.live_socket, 2);
+    session::trace_new_socket(&activity, &mut probes, true);
     activity.mark_recovery_prompted(start + Duration::from_secs(10), Some("owed"));
     let record = probes
         .latency

@@ -46,33 +46,28 @@ pub(super) fn record_evidence(
     args: &serde_json::Value,
     quote_verified: bool,
 ) -> Result<(FrameworkEvidence, RecordOutcome), &'static str> {
-    let phase = match args.get("phase").and_then(serde_json::Value::as_str) {
-        Some("repeat") => FrameworkPhase::Repeat,
-        Some("example") => FrameworkPhase::Example,
-        Some("algorithm") => FrameworkPhase::Algorithm,
-        Some("coding") => FrameworkPhase::Coding,
-        Some("test") => FrameworkPhase::Test,
-        Some("optimizations") => FrameworkPhase::Optimizations,
-        Some("situation") => FrameworkPhase::Situation,
-        Some("task") => FrameworkPhase::Task,
-        Some("action") => FrameworkPhase::Action,
-        Some("result") => FrameworkPhase::Result,
-        _ => return Err("invalid phase"),
-    };
-    let source = match args.get("source").and_then(serde_json::Value::as_str) {
-        Some("candidate_speech") => EvidenceSource::CandidateSpeech,
-        Some("editor_snapshot") => EvidenceSource::EditorSnapshot,
-        Some("board_snapshot") => EvidenceSource::BoardSnapshot,
-        Some("test_event") => EvidenceSource::TestEvent,
-        Some("session_timing") => EvidenceSource::SessionTiming,
-        _ => return Err("invalid source"),
-    };
-    let kind = match args.get("kind").and_then(serde_json::Value::as_str) {
-        Some("observed") => EvidenceKind::Observed,
-        Some("inferred") => EvidenceKind::Inferred,
-        Some("skipped") => EvidenceKind::Skipped,
-        _ => return Err("invalid kind"),
-    };
+    let named = |key: &str| args[key].as_str();
+    let phase = named("phase")
+        .and_then(phase_named)
+        .ok_or("invalid phase")?;
+    let source = [
+        EvidenceSource::CandidateSpeech,
+        EvidenceSource::EditorSnapshot,
+        EvidenceSource::BoardSnapshot,
+        EvidenceSource::TestEvent,
+        EvidenceSource::SessionTiming,
+    ]
+    .into_iter()
+    .find(|source| named("source") == Some(evidence_source_id(*source)))
+    .ok_or("invalid source")?;
+    let kind = [
+        EvidenceKind::Observed,
+        EvidenceKind::Inferred,
+        EvidenceKind::Skipped,
+    ]
+    .into_iter()
+    .find(|kind| named("kind") == Some(evidence_kind_id(*kind)))
+    .ok_or("invalid kind")?;
     if (source == EvidenceSource::SessionTiming) != (kind == EvidenceKind::Skipped) {
         return Err("session_timing is only valid for skipped evidence");
     }
@@ -107,14 +102,11 @@ pub(super) fn record_evidence(
     let confidence = args
         .get("confidence")
         .and_then(json_int)
-        .ok_or("invalid confidence")?;
-    let confidence = u8::try_from(confidence)
-        .ok()
+        .and_then(|confidence| u8::try_from(confidence).ok())
         .filter(|confidence| *confidence <= 100)
         .ok_or("invalid confidence")?;
-    let summary = args
-        .get("summary")
-        .and_then(serde_json::Value::as_str)
+    let summary = args["summary"]
+        .as_str()
         .map(str::trim)
         .filter(|summary| !summary.is_empty())
         .ok_or("invalid summary")
@@ -175,13 +167,10 @@ pub(super) fn record_evidence(
     if phase == FrameworkPhase::Optimizations && kind != EvidenceKind::Skipped {
         anchor_analysis(state);
     }
-    if let Some(index) = state.framework_evidence.iter().position(|item| {
+    if let Some(held) = state.framework_evidence.iter().find(|item| {
         item.phase == phase && item.source == source && item.kind == kind && item.summary == summary
     }) {
-        return Ok((
-            state.framework_evidence[index].clone(),
-            RecordOutcome::AlreadyHeld,
-        ));
+        return Ok((held.clone(), RecordOutcome::AlreadyHeld));
     }
 
     // After the duplicate check, so a resumed interviewer repeating a Test it
@@ -313,13 +302,7 @@ pub(crate) fn skip_unassessed_star(state: &mut RuntimeState, summary: &str) {
     if state.interview_loop == InterviewLoop::CodingOnly {
         return;
     }
-    let at_ms = elapsed_ms(state);
-    for phase in [
-        FrameworkPhase::Situation,
-        FrameworkPhase::Task,
-        FrameworkPhase::Action,
-        FrameworkPhase::Result,
-    ] {
+    for phase in FrameworkPhase::STAR {
         if state
             .framework_evidence
             .iter()
@@ -327,18 +310,15 @@ pub(crate) fn skip_unassessed_star(state: &mut RuntimeState, summary: &str) {
         {
             continue;
         }
-        if state.framework_evidence.len() == MAX_FRAMEWORK_EVIDENCE {
-            evict_one_observation(&mut state.framework_evidence);
-        }
-        state.framework_evidence.push(FrameworkEvidence {
-            at_ms,
+        append_framework_evidence(
+            state,
             phase,
-            source: EvidenceSource::SessionTiming,
-            kind: EvidenceKind::Skipped,
-            confidence: 100,
-            summary: summary.to_string(),
-            framework_version: FRAMEWORK_VERSION,
-        });
+            EvidenceSource::SessionTiming,
+            EvidenceKind::Skipped,
+            100,
+            summary.to_string(),
+            crate::current_epoch_millis(),
+        );
     }
 }
 
@@ -474,6 +454,13 @@ pub const REACTO_PHASE_IDS: [&str; 6] = [
     "optimizations",
 ];
 
+/// The phase `phase_id` spells as `id`.
+pub(super) fn phase_named(id: &str) -> Option<FrameworkPhase> {
+    FrameworkPhase::ALL
+        .into_iter()
+        .find(|phase| phase_id(*phase) == id)
+}
+
 pub(crate) const fn phase_id(phase: FrameworkPhase) -> &'static str {
     match phase {
         FrameworkPhase::Repeat => "repeat",
@@ -510,14 +497,11 @@ pub(crate) const fn evidence_kind_id(kind: EvidenceKind) -> &'static str {
 }
 
 pub fn framework_evidence_json(evidence: &FrameworkEvidence) -> serde_json::Value {
-    let phase = phase_id(evidence.phase);
-    let source = evidence_source_id(evidence.source);
-    let kind = evidence_kind_id(evidence.kind);
     serde_json::json!({
         "atMs": evidence.at_ms,
-        "phase": phase,
-        "source": source,
-        "kind": kind,
+        "phase": phase_id(evidence.phase),
+        "source": evidence_source_id(evidence.source),
+        "kind": evidence_kind_id(evidence.kind),
         "confidence": evidence.confidence,
         "summary": evidence.summary,
         "frameworkVersion": evidence.framework_version,

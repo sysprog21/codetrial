@@ -607,15 +607,19 @@ The labeled images attached to this message are the whiteboard at the REACTO pha
 }
 
 /// What happened in this interview: the brief the reviewer reads before the
-/// rules, and the only half of the prompt that interpolates anything.
+/// rules, and the only half of the prompt that interpolates anything. It is the
+/// request; `report_system_instruction` carries the rest.
 ///
 /// The four values that can be absent get the words the prompt uses for absence
 /// here, rather than in the caller, because "the editor was left empty" is
 /// prompt text and belongs with the rest of it.
-fn report_brief(input: &ReportPromptInput<'_>) -> String {
-    let metadata = input.problem.question_metadata();
-    let competencies = metadata.competencies.join(", ");
-    let [_, optimal_point, pitfalls_point] = metadata.expected_discussion_points;
+pub fn report_prompt(input: ReportPromptInput<'_>) -> String {
+    let competencies = input.problem.topics().join(", ");
+    let Problem {
+        optimal: optimal_point,
+        pitfalls: pitfalls_point,
+        ..
+    } = input.problem;
     let final_code = if input.final_code.is_empty() {
         EMPTY_EDITOR
     } else {
@@ -700,7 +704,7 @@ fn report_brief(input: &ReportPromptInput<'_>) -> String {
     // the contract is measured by, what the candidate produced, and what
     // account there is of it running. The editor's wording is what it always
     // was; a whiteboard's is its own paragraphs, above.
-    let follow_ups = report_follow_ups(input);
+    let follow_ups = report_follow_ups(&input);
     let whiteboard = input.interview_mode.is_whiteboard();
     let graded_by = if whiteboard {
         "Contract a correct answer meets"
@@ -853,13 +857,12 @@ const WHITEBOARD_SCORING: &str = r#"1. codingScore — the solution the candidat
 /// empty editor. It interpolates nothing else but the rubric version, and stays
 /// one string rather than fragments: a reviewer reads it end to end, and a rule
 /// that arrives in pieces is one somebody has to reassemble to check.
-pub fn report_system_instruction(mode: InterviewMode) -> String {
-    report_system_instruction_for_examples(mode, false)
-}
-
-pub fn report_system_instruction_for_examples(mode: InterviewMode, enabled: bool) -> String {
+///
+/// `example_drawings` adds the rule for example drawings a coding interview
+/// attached, which a whiteboard has none of.
+pub fn report_system_instruction(mode: InterviewMode, example_drawings: bool) -> String {
     let rubric_version = RUBRIC_VERSION;
-    let example_policy = if mode.is_whiteboard() || !enabled {
+    let example_policy = if mode.is_whiteboard() || !example_drawings {
         String::new()
     } else {
         format!(
@@ -1079,10 +1082,4 @@ clear opportunity. A zero is observed performance, never a substitute for `null`
 Evidence confidence is not
 performance and must never become a phase score."#
     )
-}
-
-/// The brief, which is the request; `report_system_instruction` carries the
-/// rest.
-pub fn report_prompt(input: ReportPromptInput<'_>) -> String {
-    report_brief(&input)
 }

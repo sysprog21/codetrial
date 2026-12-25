@@ -82,32 +82,13 @@ fn problem_bank_matches_imported_golden() {
 }
 
 #[test]
-fn every_problem_has_bounded_ordered_question_metadata() {
+fn every_problem_has_a_few_distinct_topics() {
     assert_eq!(PROBLEMS.len(), 151);
     for problem in PROBLEMS {
-        let metadata = problem.question_metadata();
-        assert_eq!(metadata.difficulty, problem.difficulty, "{}", problem.id);
-        assert!(
-            (1..=8).contains(&metadata.competencies.len()),
-            "{}",
-            problem.id
-        );
-        let unique = metadata
-            .competencies
-            .iter()
-            .collect::<std::collections::HashSet<_>>();
-        assert_eq!(unique.len(), metadata.competencies.len(), "{}", problem.id);
-        assert_eq!(metadata.reacto_stages, &ReactoStage::ALL, "{}", problem.id);
-        assert_eq!(metadata.follow_up_directions.len(), ReactoStage::ALL.len());
-        assert!(
-            metadata
-                .expected_discussion_points
-                .contains(&problem.optimal)
-        );
-        for (follow_up, stage) in metadata.follow_up_directions.iter().zip(ReactoStage::ALL) {
-            assert_eq!(follow_up.stage, stage, "{}", problem.id);
-            assert!(!follow_up.direction.trim().is_empty());
-        }
+        let topics = problem.topics();
+        assert!((1..=8).contains(&topics.len()), "{}", problem.id);
+        let unique = topics.iter().collect::<std::collections::HashSet<_>>();
+        assert_eq!(unique.len(), topics.len(), "{}", problem.id);
     }
     assert!(topics_for("not-a-problem").is_none());
 }

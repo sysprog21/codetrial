@@ -99,7 +99,9 @@ pub(in crate::livekit) enum TurnBoundary {
 ///
 /// A `TurnComplete` the interruption guard swallows ends the discard too. With
 /// both armed they wait on the same old turn, which sends one ending, and a
-/// discard left behind it eats the next reply.
+/// discard left behind it eats the next reply. So does the last ending of a
+/// stale turn. Both are decided here rather than by the caller, because the
+/// replay of startup speech judges boundaries with this alone.
 pub(in crate::livekit) fn turn_boundary(
     event: &GeminiEvent,
     socket: &mut SocketWork,
@@ -109,6 +111,9 @@ pub(in crate::livekit) fn turn_boundary(
         // An `Interrupted` is followed by the same turn's `TurnComplete`, which
         // ends the wait.
         socket.stale_turn_pending = matches!(event, GeminiEvent::Interrupted);
+        if !socket.stale_turn_pending {
+            socket.discarding_output = false;
+        }
         return TurnBoundary::Stale;
     }
     if matches!(event, GeminiEvent::Interrupted) {
@@ -127,6 +132,7 @@ pub(in crate::livekit) fn turn_boundary(
     if matches!(event, GeminiEvent::TurnComplete)
         && std::mem::take(&mut socket.interrupted_turn_pending)
     {
+        socket.discarding_output = false;
         return TurnBoundary::InterruptedTail;
     }
     TurnBoundary::Current
@@ -148,18 +154,7 @@ impl RuntimeActivity {
             self.buffered_startup_output_at = None;
         }
         match turn_boundary(event, &mut self.socket, held) {
-            TurnBoundary::Stale => {
-                // A discard armed for the same old turn ends with its last
-                // ending, or it would eat the next reply.
-                if !self.socket.stale_turn_pending {
-                    self.end_discard(false);
-                }
-                return false;
-            }
-            TurnBoundary::InterruptedTail => {
-                self.end_discard(false);
-                return false;
-            }
+            TurnBoundary::Stale | TurnBoundary::InterruptedTail => return false,
             TurnBoundary::Current => {}
         }
         if matches!(event, GeminiEvent::Interrupted) {

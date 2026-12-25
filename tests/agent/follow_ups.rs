@@ -32,24 +32,10 @@ fn gated(interview_loop: InterviewLoop, passed: i64) -> RuntimeState {
 /// `round`, the rest left empty.
 fn report_with(released: FollowUpRelease, round: BehavioralRound) -> String {
     report_prompt(ReportPromptInput {
-        problem: get_problem(Some("two-sum")),
-        interview_mode: InterviewMode::Coding,
-        board_attached: false,
-        transcript: "",
-        rolling_assessment: "",
-        final_code: "",
-        language: "python",
-        hints_used: 0,
-        hint_rung: 0,
-        volunteered_hints: 0,
-        duration_min: 45,
-        elapsed_min: 12.0,
-        test_summary: "",
-        practice_level: None,
-        evidence: "",
         behavioral_round: round,
         follow_up_release: released,
         communication_evidence: CommunicationEvidence::NoSpeech,
+        ..report_input(get_problem(Some("two-sum")))
     })
 }
 

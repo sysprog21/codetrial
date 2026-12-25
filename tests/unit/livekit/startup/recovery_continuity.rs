@@ -27,6 +27,7 @@
 
 use super::*;
 use crate::livekit::probe::{self, ContinuityProbe, DequeueGate};
+use crate::livekit::tests::startup::room_context;
 use ::livekit::options::TrackPublishOptions;
 use ::livekit::prelude::{LocalAudioTrack, LocalTrack, RtcAudioSource, TrackSource};
 use ::livekit::webrtc::audio_frame::AudioFrame;

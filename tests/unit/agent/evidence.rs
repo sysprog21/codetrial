@@ -5,12 +5,43 @@ use super::evidence::{
 };
 use super::{
     CodeChangeClass, CodeObservation, EvidenceLedger, LifecycleTransition, ModelInputKind,
-    ObservationFamily, Provenance, RuntimeState, analyze_code, apply_data_event,
-    apply_data_event_at, apply_server_event_at, record_framework_evidence, record_hint,
+    ObservationFamily, Provenance, RuntimeState, apply_data_event, apply_data_event_at,
+    apply_server_event_at, record_framework_evidence, record_hint,
 };
-use super::{
-    MAX_PARSED_BYTES, ParseCache, ViewFor, analyze_code_cached, observe_code, observe_code_cached,
-};
+use super::{MAX_PARSED_BYTES, ParseCache, ViewFor};
+
+/// An analysis with nothing cached before it.
+fn analyze_code(language: &str, previous: &str, current: &str) -> super::CodeAnalysis {
+    super::analyze_code(&mut ParseCache::default(), language, previous, current).0
+}
+
+fn observe_code(language: &str, code: &str) -> super::CodeAnalysis {
+    super::observe_code(&mut ParseCache::default(), language, code)
+}
+
+/// One editor packet, received at `at`.
+fn send_code(state: &mut RuntimeState, at: u64, language: &str, code: &str) {
+    let packet = serde_json::json!({ "code": code, "language": language });
+    apply_data_event_at(state, crate::runtime::TOPIC_CODE_UPDATE, &packet, 0.0, at);
+}
+
+/// An editor packet that names no language, and what the parser made of it.
+fn send_bare_code(state: &mut RuntimeState, at: u64, code: &str) -> Option<CodeObservation> {
+    let packet = serde_json::json!({ "code": code });
+    apply_data_event_at(state, crate::runtime::TOPIC_CODE_UPDATE, &packet, 0.0, at);
+    state.evidence_ledger.code.parser_observation.clone()
+}
+
+/// The end packet, carrying the final buffer.
+fn send_end(state: &mut RuntimeState, at: u64, language: &str, code: &str) {
+    let packet = serde_json::json!({
+        "type": "end_interview",
+        "reason": "candidate_ended",
+        "code": code,
+        "language": language,
+    });
+    apply_data_event_at(state, crate::runtime::TOPIC_CONTROL, &packet, 0.0, at);
+}
 
 /// A buffer recorded with no parse behind it, which is all a caller that never
 /// saw the prior text can honestly claim. It lived on the ledger until it had
@@ -54,6 +85,11 @@ fn every_assessment_view_keeps_the_disabled_execution_choice() {
     }
 }
 
+/// A run's counts and nothing else.
+fn ran(passed: u64, total: u64) -> serde_json::Value {
+    serde_json::json!({ "passed": passed, "total": total })
+}
+
 fn failed(label: &str) -> serde_json::Value {
     serde_json::json!({
         "passed": 1,
@@ -88,38 +124,20 @@ fn evidence_ledger_starter_code_does_not_advance_semantic_review_state() {
 #[test]
 fn a_language_switch_after_an_edit_does_not_start_another_edit_test_cycle() {
     let mut state = RuntimeState::default();
-    apply_data_event_at(
-        &mut state,
-        crate::runtime::TOPIC_CODE_UPDATE,
-        &serde_json::json!({ "code": "value = 1\n", "language": "python" }),
-        0.0,
-        100,
-    );
-    apply_data_event_at(
-        &mut state,
-        crate::runtime::TOPIC_CODE_UPDATE,
-        &serde_json::json!({ "code": "value = 2\n", "language": "python" }),
-        0.0,
-        200,
-    );
+    send_code(&mut state, 100, "python", "value = 1\n");
+    send_code(&mut state, 200, "python", "value = 2\n");
     apply_data_event_at(
         &mut state,
         crate::runtime::TOPIC_TEST_RESULTS,
-        &serde_json::json!({ "passed": 0, "total": 1 }),
+        &ran(0, 1),
         0.0,
         300,
     );
-    apply_data_event_at(
-        &mut state,
-        crate::runtime::TOPIC_CODE_UPDATE,
-        &serde_json::json!({ "code": "class Solution {}\n", "language": "java" }),
-        0.0,
-        400,
-    );
+    send_code(&mut state, 400, "java", "class Solution {}\n");
     apply_data_event_at(
         &mut state,
         crate::runtime::TOPIC_TEST_RESULTS,
-        &serde_json::json!({ "passed": 0, "total": 1 }),
+        &ran(0, 1),
         0.0,
         500,
     );
@@ -147,13 +165,7 @@ fn a_completed_edit_keeps_its_semantic_change_after_an_invalid_draft() {
         (200, "if value\n"),
         (300, "if value:\n    value = 2\n"),
     ] {
-        apply_data_event_at(
-            &mut state,
-            crate::runtime::TOPIC_CODE_UPDATE,
-            &serde_json::json!({ "code": code }),
-            0.0,
-            receipt,
-        );
+        send_bare_code(&mut state, receipt, code);
     }
     assert_eq!(
         state.evidence_ledger.code.parser_observation,
@@ -211,16 +223,8 @@ fn evidence_ledger_marks_parser_unavailable_without_a_diff_guess() {
 #[test]
 fn evidence_ledger_counts_test_delta() {
     let mut ledger = EvidenceLedger::default();
-    ledger.record_test(
-        Some(100),
-        200,
-        &serde_json::json!({ "passed": 1, "total": 3 }),
-    );
-    ledger.record_test(
-        Some(200),
-        300,
-        &serde_json::json!({ "passed": 2, "total": 3 }),
-    );
+    ledger.record_test(Some(100), 200, &ran(1, 3));
+    ledger.record_test(Some(200), 300, &ran(2, 3));
     assert_eq!(ledger.tests.newly_passed, 1);
     assert_eq!(ledger.tests.newly_failed, -1);
 }
@@ -228,11 +232,7 @@ fn evidence_ledger_counts_test_delta() {
 #[test]
 fn evidence_ledger_marks_a_test_regression() {
     let mut ledger = EvidenceLedger::default();
-    ledger.record_test(
-        Some(100),
-        200,
-        &serde_json::json!({ "passed": 3, "total": 3 }),
-    );
+    ledger.record_test(Some(100), 200, &ran(3, 3));
     ledger.record_test(Some(200), 300, &failed("case-a"));
     assert!(ledger.tests.regression);
 }
@@ -336,11 +336,7 @@ fn evidence_ledger_progress_and_stuck_signals_are_measurements() {
     let mut ledger = EvidenceLedger::default();
     record_unparsed(&mut ledger, Some(100), 200, "python", "return 1", true);
     ledger.record_test(Some(200), 300, &failed("case-a"));
-    ledger.record_test(
-        Some(300),
-        400,
-        &serde_json::json!({ "passed": 3, "total": 3 }),
-    );
+    ledger.record_test(Some(300), 400, &ran(3, 3));
     assert_eq!(ledger.progress.first_edit_ms, Some(200));
     assert!(ledger.progress.runner_attempted);
     assert!(ledger.progress.test_progress);
@@ -419,11 +415,7 @@ fn evidence_ledger_measures_reversal_and_test_progress_latency() {
         analyze_code("python", changed, starter),
     );
     for (source, receipt, passed) in [(35, 350, 0), (40, 450, 1)] {
-        ledger.record_test(
-            Some(source),
-            receipt,
-            &serde_json::json!({ "passed": passed, "total": 1 }),
-        );
+        ledger.record_test(Some(source), receipt, &ran(passed, 1));
     }
     assert_eq!(ledger.stuck.undo_redo_cycles, 1);
     assert_eq!(ledger.stuck.last_meaningful_change_ms, Some(300));
@@ -676,11 +668,7 @@ fn evidence_ledger_records_closed_turns_and_a_bounded_sequence() {
     ledger.record_conversation_turn(100, "interviewer");
     ledger.record_conversation_turn(200, "candidate");
     for receipt in 0..20 {
-        ledger.record_test(
-            Some(receipt),
-            receipt,
-            &serde_json::json!({ "passed": 0, "total": 1 }),
-        );
+        ledger.record_test(Some(receipt), receipt, &ran(0, 1));
     }
     assert_eq!(ledger.conversation.interviewer_turns, 1);
     assert_eq!(ledger.conversation.candidate_turns, 1);
@@ -995,11 +983,7 @@ fn code_analysis_does_not_read_a_local_variable_as_a_changed_signature() {
 fn a_run_that_never_executed_leaves_the_deltas_where_they_were() {
     let mut ledger = EvidenceLedger::default();
     record_unparsed(&mut ledger, Some(10), 100, "python", "value = 1\n", true);
-    ledger.record_test(
-        Some(20),
-        200,
-        &serde_json::json!({ "passed": 3, "total": 5 }),
-    );
+    ledger.record_test(Some(20), 200, &ran(3, 5));
 
     // What Compiler Explorer sends when it answers 503: an attempt, no cases.
     ledger.record_test(
@@ -1019,11 +1003,7 @@ fn a_run_that_never_executed_leaves_the_deltas_where_they_were() {
     assert!(ledger.progress.runner_attempted);
 
     // The same code run again is not three cases newly passing.
-    ledger.record_test(
-        Some(40),
-        400,
-        &serde_json::json!({ "passed": 3, "total": 5 }),
-    );
+    ledger.record_test(Some(40), 400, &ran(3, 5));
     assert_eq!(ledger.tests.newly_passed, 0);
 
     // The baseline and the unchanged rerun record no progress.
@@ -1039,20 +1019,12 @@ fn evidence_ledger_counts_an_edit_and_a_run_as_one_cycle() {
     let mut ledger = EvidenceLedger::default();
     record_unparsed(&mut ledger, Some(10), 100, "python", "value = 1\n", true);
     for receipt in [200, 300, 400] {
-        ledger.record_test(
-            Some(receipt),
-            receipt,
-            &serde_json::json!({ "passed": 1, "total": 2 }),
-        );
+        ledger.record_test(Some(receipt), receipt, &ran(1, 2));
     }
     assert_eq!(ledger.stuck.edit_test_cycles, 1);
 
     record_unparsed(&mut ledger, Some(500), 500, "python", "value = 2\n", true);
-    ledger.record_test(
-        Some(600),
-        600,
-        &serde_json::json!({ "passed": 2, "total": 2 }),
-    );
+    ledger.record_test(Some(600), 600, &ran(2, 2));
     assert_eq!(ledger.stuck.edit_test_cycles, 2);
 }
 
@@ -1085,11 +1057,7 @@ fn two_failing_runs_are_only_one_failure_when_they_failed_the_same_way() {
     // failure twice either.
     let mut unnamed = EvidenceLedger::default();
     for receipt in [100, 200] {
-        unnamed.record_test(
-            Some(receipt),
-            receipt,
-            &serde_json::json!({ "passed": 0, "total": 2 }),
-        );
+        unnamed.record_test(Some(receipt), receipt, &ran(0, 2));
     }
     assert_eq!(unnamed.tests.consecutive_identical_failures, 1);
     assert_eq!(unnamed.stuck.repeated_failure_count, 1);
@@ -1140,11 +1108,7 @@ fn unobserved_diagnostic_categories_are_not_reported_as_zero() {
 fn a_large_paste_does_not_evict_the_session_from_the_prompt() {
     let mut ledger = EvidenceLedger::default();
     for sequence in 0..30 {
-        ledger.record_test(
-            Some(sequence),
-            sequence,
-            &serde_json::json!({ "passed": 1, "total": 2 }),
-        );
+        ledger.record_test(Some(sequence), sequence, &ran(1, 2));
     }
 
     // A solution pasted over the template changes dozens of node kinds at once.
@@ -1195,13 +1159,7 @@ fn a_language_switch_leaves_the_parser_able_to_recover() {
         (100, "python", "value = 1\n"),
         (200, "cpp", "int main() { return 0; }"),
     ] {
-        apply_data_event_at(
-            &mut state,
-            crate::runtime::TOPIC_CODE_UPDATE,
-            &serde_json::json!({ "code": code, "language": language }),
-            0.0,
-            receipt,
-        );
+        send_code(&mut state, receipt, language, code);
     }
 
     // The switched-to buffer is parsed on its own. Calling the parser
@@ -1217,13 +1175,7 @@ fn a_language_switch_leaves_the_parser_able_to_recover() {
         (300, "int main() { return 0"),
         (400, "int main() { return 1; }"),
     ] {
-        apply_data_event_at(
-            &mut state,
-            crate::runtime::TOPIC_CODE_UPDATE,
-            &serde_json::json!({ "code": code, "language": "cpp" }),
-            0.0,
-            receipt,
-        );
+        send_code(&mut state, receipt, "cpp", code);
     }
     assert_eq!(
         state.evidence_ledger.code.parser_observation,
@@ -1235,28 +1187,9 @@ fn a_language_switch_leaves_the_parser_able_to_recover() {
     );
 }
 
-#[test]
-fn a_trip_to_another_tab_does_not_strand_an_invalid_draft() {
-    let mut state = RuntimeState::default();
-    for (receipt, language, code) in [
-        (100, "python", "value = 1\n"),
-        (200, "python", "if value\n"),
-        // Consulting another tab mid-error, then coming back to the draft.
-        (300, "cpp", "int main() { return 0; }"),
-        (400, "python", "if value\n"),
-        (500, "python", "if value:\n    value = 2\n"),
-    ] {
-        apply_data_event_at(
-            &mut state,
-            crate::runtime::TOPIC_CODE_UPDATE,
-            &serde_json::json!({ "code": code, "language": language }),
-            0.0,
-            receipt,
-        );
-    }
-
-    // The baseline carries the language it belongs to and is only consulted for
-    // a matching one, so the visit to the C++ tab had no reason to discard it.
+/// The draft on screen parses again, and the change from the last code that
+/// did is still seen as one.
+fn assert_recovered(state: &RuntimeState) {
     assert_eq!(
         state.evidence_ledger.code.parser_observation,
         Some(CodeObservation::Parsed)
@@ -1273,6 +1206,25 @@ fn a_trip_to_another_tab_does_not_strand_an_invalid_draft() {
 }
 
 #[test]
+fn a_trip_to_another_tab_does_not_strand_an_invalid_draft() {
+    let mut state = RuntimeState::default();
+    for (receipt, language, code) in [
+        (100, "python", "value = 1\n"),
+        (200, "python", "if value\n"),
+        // Consulting another tab mid-error, then coming back to the draft.
+        (300, "cpp", "int main() { return 0; }"),
+        (400, "python", "if value\n"),
+        (500, "python", "if value:\n    value = 2\n"),
+    ] {
+        send_code(&mut state, receipt, language, code);
+    }
+
+    // The baseline carries the language it belongs to and is only consulted for
+    // a matching one, so the visit to the C++ tab had no reason to discard it.
+    assert_recovered(&state);
+}
+
+#[test]
 fn an_undo_out_of_an_invalid_draft_counts_as_a_reversal() {
     let mut state = RuntimeState::default();
     for (receipt, code) in [
@@ -1280,13 +1232,7 @@ fn an_undo_out_of_an_invalid_draft_counts_as_a_reversal() {
         (200, "if value\n"),
         (300, "value = 1\n"),
     ] {
-        apply_data_event_at(
-            &mut state,
-            crate::runtime::TOPIC_CODE_UPDATE,
-            &serde_json::json!({ "code": code }),
-            0.0,
-            receipt,
-        );
+        send_bare_code(&mut state, receipt, code);
     }
 
     // The edit that undoes a draft the parser could not read lands back on a
@@ -1344,13 +1290,7 @@ fn clearing_the_editor_and_typing_again_is_still_the_candidate_editing() {
         (300, ""),
         (400, "total = 0\n"),
     ] {
-        apply_data_event_at(
-            &mut state,
-            crate::runtime::TOPIC_CODE_UPDATE,
-            &serde_json::json!({ "code": code, "language": "python" }),
-            0.0,
-            receipt,
-        );
+        send_code(&mut state, receipt, "python", code);
     }
     assert_eq!(state.evidence_ledger.code.candidate_edits, 3);
     assert_eq!(state.evidence_ledger.code.semantic_revision, 3);
@@ -1483,11 +1423,7 @@ fn a_structured_category_is_recorded_without_setup_text() {
 
     // Neither a category nor prose is not a diagnostic.
     let mut silent = EvidenceLedger::default();
-    silent.record_test(
-        Some(100),
-        200,
-        &serde_json::json!({ "passed": 0, "total": 1 }),
-    );
+    silent.record_test(Some(100), 200, &ran(0, 1));
     assert_eq!(silent.diagnostics.other, 0);
 }
 
@@ -1786,13 +1722,7 @@ fn an_argument_added_to_a_call_is_an_expression_change() {
 #[test]
 fn a_buffer_the_candidate_did_not_write_carries_no_structural_claim() {
     let mut state = RuntimeState::default();
-    apply_data_event_at(
-        &mut state,
-        crate::runtime::TOPIC_CODE_UPDATE,
-        &serde_json::json!({ "code": "def solve(values):\n    return []\n" }),
-        0.0,
-        100,
-    );
+    send_bare_code(&mut state, 100, "def solve(values):\n    return []\n");
     let entry = &state.evidence_ledger.entries[0].observation;
     assert_eq!(entry["classification"], serde_json::Value::Null);
     assert_eq!(entry["semanticChange"], false);
@@ -1814,11 +1744,7 @@ fn a_buffer_the_candidate_did_not_write_carries_no_structural_claim() {
 #[test]
 fn a_run_with_nothing_newly_passing_is_not_progress() {
     let mut ledger = EvidenceLedger::default();
-    ledger.record_test(
-        Some(100),
-        100,
-        &serde_json::json!({ "passed": 0, "total": 2 }),
-    );
+    ledger.record_test(Some(100), 100, &ran(0, 2));
     assert!(ledger.progress.tested);
     assert!(!ledger.progress.test_progress);
     assert_eq!(ledger.stuck.last_test_progress_ms, None);
@@ -1913,27 +1839,9 @@ fn an_edit_in_one_language_leaves_another_tab_its_baseline() {
         (500, "python", "if value\n"),
         (600, "python", "if value:\n    value = 2\n"),
     ] {
-        apply_data_event_at(
-            &mut state,
-            crate::runtime::TOPIC_CODE_UPDATE,
-            &serde_json::json!({ "code": code, "language": language }),
-            0.0,
-            receipt,
-        );
+        send_code(&mut state, receipt, language, code);
     }
-    assert_eq!(
-        state.evidence_ledger.code.parser_observation,
-        Some(CodeObservation::Parsed)
-    );
-    assert!(
-        state
-            .evidence_ledger
-            .code
-            .last_analysis
-            .as_ref()
-            .unwrap()
-            .semantic_change
-    );
+    assert_recovered(&state);
 }
 
 #[test]
@@ -1949,28 +1857,10 @@ fn invalid_drafts_in_two_languages_keep_both_recovery_baselines() {
         (500, "python", "if value\n"),
         (600, "python", "if value:\n    value = 2\n"),
     ] {
-        apply_data_event_at(
-            &mut state,
-            crate::runtime::TOPIC_CODE_UPDATE,
-            &serde_json::json!({ "code": code, "language": language }),
-            0.0,
-            receipt,
-        );
+        send_code(&mut state, receipt, language, code);
     }
 
-    assert_eq!(
-        state.evidence_ledger.code.parser_observation,
-        Some(CodeObservation::Parsed)
-    );
-    assert!(
-        state
-            .evidence_ledger
-            .code
-            .last_analysis
-            .as_ref()
-            .unwrap()
-            .semantic_change
-    );
+    assert_recovered(&state);
     assert!(state.last_parseable_code.contains_key("cpp"));
     assert!(!state.last_parseable_code.contains_key("python"));
 }
@@ -1979,30 +1869,13 @@ fn invalid_drafts_in_two_languages_keep_both_recovery_baselines() {
 #[test]
 fn the_end_packet_records_a_tab_switch_without_crediting_the_candidate() {
     let mut state = RuntimeState::default();
-    apply_data_event_at(
-        &mut state,
-        crate::runtime::TOPIC_CODE_UPDATE,
-        &serde_json::json!({ "code": "value = 1\n", "language": "python" }),
-        0.0,
-        100,
-    );
+    send_code(&mut state, 100, "python", "value = 1\n");
     let revision = state.evidence_ledger.code.revision;
     let semantic = state.evidence_ledger.code.semantic_revision;
 
     // The same buffer under a language the candidate switched to on the way out
     // is still an observation worth recording, and still not an edit.
-    apply_data_event_at(
-        &mut state,
-        crate::runtime::TOPIC_CONTROL,
-        &serde_json::json!({
-            "type": "end_interview",
-            "reason": "candidate_ended",
-            "code": "value = 1\n",
-            "language": "javascript"
-        }),
-        0.0,
-        200,
-    );
+    send_end(&mut state, 200, "javascript", "value = 1\n");
     assert_eq!(state.evidence_ledger.code.revision, revision + 1);
     assert_eq!(state.evidence_ledger.code.semantic_revision, semantic);
     assert_eq!(state.evidence_ledger.code.language, "javascript");
@@ -2013,13 +1886,7 @@ fn the_end_packet_records_a_tab_switch_without_crediting_the_candidate() {
 #[test]
 fn an_end_packet_without_code_records_no_code_observation() {
     let mut state = RuntimeState::default();
-    apply_data_event_at(
-        &mut state,
-        crate::runtime::TOPIC_CODE_UPDATE,
-        &serde_json::json!({ "code": "value = 1\n", "language": "python" }),
-        0.0,
-        100,
-    );
+    send_code(&mut state, 100, "python", "value = 1\n");
     let revision = state.evidence_ledger.code.revision;
     apply_data_event_at(
         &mut state,
@@ -2046,13 +1913,7 @@ fn an_end_packet_without_code_records_no_code_observation() {
 #[test]
 fn an_end_packet_that_only_moves_the_language_records_no_buffer() {
     let mut state = RuntimeState::default();
-    apply_data_event_at(
-        &mut state,
-        crate::runtime::TOPIC_CODE_UPDATE,
-        &serde_json::json!({ "code": "value = 1\n", "language": "python" }),
-        0.0,
-        100,
-    );
+    send_code(&mut state, 100, "python", "value = 1\n");
     let before = state.evidence_ledger.code.clone();
     apply_data_event_at(
         &mut state,
@@ -2185,13 +2046,7 @@ fn a_loop_that_binds_differently_is_a_control_flow_edit() {
 fn a_switch_carrying_the_same_text_still_moves_the_ledger_language() {
     let mut state = RuntimeState::default();
     for (receipt, language) in [(100, "python"), (200, "javascript")] {
-        apply_data_event_at(
-            &mut state,
-            crate::runtime::TOPIC_CODE_UPDATE,
-            &serde_json::json!({ "code": "value = 1\n", "language": language }),
-            0.0,
-            receipt,
-        );
+        send_code(&mut state, receipt, language, "value = 1\n");
     }
     assert_eq!(state.language, "javascript");
     assert_eq!(state.evidence_ledger.code.language, "javascript");
@@ -2217,18 +2072,7 @@ fn an_end_packet_carrying_only_the_starter_is_not_candidate_work() {
     state
         .code_templates
         .insert("python".to_string(), starter.to_string());
-    apply_data_event_at(
-        &mut state,
-        crate::runtime::TOPIC_CONTROL,
-        &serde_json::json!({
-            "type": "end_interview",
-            "reason": "candidate_ended",
-            "code": starter,
-            "language": "python"
-        }),
-        0.0,
-        200,
-    );
+    send_end(&mut state, 200, "python", starter);
     assert_eq!(state.evidence_ledger.code.candidate_edits, 0);
     assert_eq!(state.evidence_ledger.code.semantic_revision, 0);
 
@@ -2237,17 +2081,11 @@ fn an_end_packet_carrying_only_the_starter_is_not_candidate_work() {
     edited
         .code_templates
         .insert("python".to_string(), starter.to_string());
-    apply_data_event_at(
+    send_end(
         &mut edited,
-        crate::runtime::TOPIC_CONTROL,
-        &serde_json::json!({
-            "type": "end_interview",
-            "reason": "candidate_ended",
-            "code": "def solve(values):\n    return [0, 1]\n",
-            "language": "python"
-        }),
-        0.0,
         200,
+        "python",
+        "def solve(values):\n    return [0, 1]\n",
     );
     assert_eq!(edited.evidence_ledger.code.candidate_edits, 1);
 }
@@ -2291,17 +2129,11 @@ fn a_final_only_edit_is_diffed_against_the_starter_it_came_from() {
     state
         .code_templates
         .insert("python".to_string(), starter.to_string());
-    apply_data_event_at(
+    send_end(
         &mut state,
-        crate::runtime::TOPIC_CONTROL,
-        &serde_json::json!({
-            "type": "end_interview",
-            "reason": "candidate_ended",
-            "code": "def solve(values):\n    return [0, 1]\n",
-            "language": "python"
-        }),
-        0.0,
         200,
+        "python",
+        "def solve(values):\n    return [0, 1]\n",
     );
     let analysis = state.evidence_ledger.code.last_analysis.as_ref().unwrap();
     assert!(analysis.semantic_change);
@@ -2401,11 +2233,7 @@ fn a_run_that_fixed_something_is_not_the_same_failure_again() {
 #[test]
 fn a_setup_failure_carrying_the_case_count_is_still_not_a_run() {
     let mut ledger = EvidenceLedger::default();
-    ledger.record_test(
-        Some(10),
-        100,
-        &serde_json::json!({ "passed": 5, "total": 5 }),
-    );
+    ledger.record_test(Some(10), 100, &ran(5, 5));
     ledger.record_test(
         Some(20),
         200,
@@ -2433,11 +2261,7 @@ fn a_setup_failure_carrying_the_case_count_is_still_not_a_run() {
 
     // And the same code, run again once the build is fixed, is not five cases
     // newly passing.
-    ledger.record_test(
-        Some(30),
-        300,
-        &serde_json::json!({ "passed": 5, "total": 5 }),
-    );
+    ledger.record_test(Some(30), 300, &ran(5, 5));
     assert_eq!(ledger.tests.newly_passed, 0);
 }
 
@@ -2483,11 +2307,7 @@ fn renaming_a_parameter_is_not_a_signature_change() {
 #[test]
 fn a_run_reporting_no_cases_at_all_is_not_a_pass() {
     let mut ledger = EvidenceLedger::default();
-    ledger.record_test(
-        Some(100),
-        200,
-        &serde_json::json!({ "passed": 0, "total": 0 }),
-    );
+    ledger.record_test(Some(100), 200, &ran(0, 0));
     assert!(!ledger.progress.all_tests_passed_once);
     assert!(!ledger.progress.tested);
     assert!(ledger.progress.runner_attempted);
@@ -2501,11 +2321,7 @@ fn a_run_reporting_no_cases_at_all_is_not_a_pass() {
 #[test]
 fn a_run_that_never_started_reports_no_failures() {
     let mut ledger = EvidenceLedger::default();
-    ledger.record_test(
-        Some(10),
-        100,
-        &serde_json::json!({ "passed": 5, "total": 5 }),
-    );
+    ledger.record_test(Some(10), 100, &ran(5, 5));
 
     // The shape the browser actually sends: the case count comes from the judge
     // before anything ran, so `total` is five and `passed` is nought.
@@ -2683,26 +2499,14 @@ fn a_loop_is_recognized_in_each_shape_the_grammars_name() {
 #[test]
 fn a_fix_with_no_baseline_is_still_a_buffer_that_parses() {
     let mut state = RuntimeState::default();
-    apply_data_event_at(
-        &mut state,
-        crate::runtime::TOPIC_CODE_UPDATE,
-        &serde_json::json!({ "code": "def solve(:\n", "language": "python" }),
-        0.0,
-        100,
-    );
+    send_code(&mut state, 100, "python", "def solve(:\n");
     assert_eq!(
         state.evidence_ledger.code.parser_observation,
         Some(CodeObservation::SyntaxInvalid)
     );
     let semantic = state.evidence_ledger.code.semantic_revision;
 
-    apply_data_event_at(
-        &mut state,
-        crate::runtime::TOPIC_CODE_UPDATE,
-        &serde_json::json!({ "code": "def solve():\n    return 1\n", "language": "python" }),
-        0.0,
-        200,
-    );
+    send_code(&mut state, 200, "python", "def solve():\n    return 1\n");
     assert_eq!(
         state.evidence_ledger.code.parser_observation,
         Some(CodeObservation::Parsed)
@@ -2727,13 +2531,7 @@ fn a_fix_with_a_baseline_is_still_classified_against_it() {
         ("def solve(xs):\n    if xs\n", 200),
         ("def solve(xs):\n    if xs:\n        return xs\n", 300),
     ] {
-        apply_data_event_at(
-            &mut state,
-            crate::runtime::TOPIC_CODE_UPDATE,
-            &serde_json::json!({ "code": code, "language": "python" }),
-            0.0,
-            receipt,
-        );
+        send_code(&mut state, receipt, "python", code);
     }
     let analysis = state.evidence_ledger.code.last_analysis.clone().unwrap();
     assert_eq!(analysis.observation, CodeObservation::Parsed);
@@ -2761,7 +2559,7 @@ fn the_session_cost_is_written_somewhere_a_person_can_read_it() {
     ledger.record_model_input(ModelInputKind::ToolResponse, "hint");
     ledger.record_received_event();
 
-    let line = ledger.metrics.cost_line();
+    let line = ledger.cost_line();
     assert_eq!(
         line,
         "codetrial model_input_bytes total=52 setup=13/1 watch=5/1 turn=8/1 interim=7/1 \
@@ -2951,17 +2749,17 @@ fn a_cached_incremental_parse_analyzes_exactly_as_a_fresh_one() {
 
     let mut cache = ParseCache::default();
     let (mut language, mut previous) = ("python", String::new());
-    observe_code_cached(&mut cache, language, &previous);
+    super::observe_code(&mut cache, language, &previous);
     for (step, (next_language, current)) in steps.into_iter().enumerate() {
         if next_language != language {
             assert_eq!(
-                observe_code_cached(&mut cache, next_language, &current),
+                super::observe_code(&mut cache, next_language, &current),
                 observe_code(next_language, &current),
                 "step {step}"
             );
         } else {
             let (analysis, alone) =
-                analyze_code_cached(&mut cache, next_language, &previous, &current);
+                super::analyze_code(&mut cache, next_language, &previous, &current);
             assert_eq!(
                 analysis,
                 analyze_code(next_language, &previous, &current),
@@ -2983,12 +2781,12 @@ fn a_cached_incremental_parse_analyzes_exactly_as_a_fresh_one() {
 fn the_parse_cache_holds_the_last_buffer_for_its_grammar_only() {
     let mut cache = ParseCache::default();
     assert!(cache.tree_for("python", "x = 1\n").is_none());
-    observe_code_cached(&mut cache, "python", "x = 1\n");
+    super::observe_code(&mut cache, "python", "x = 1\n");
     assert!(cache.tree_for("python", "x = 1\n").is_some());
     assert!(cache.tree_for("python", "x = 2\n").is_none());
     assert!(cache.tree_for("javascript", "x = 1\n").is_none());
 
-    analyze_code_cached(&mut cache, "python", "x = 1\n", "x = 2\n");
+    super::analyze_code(&mut cache, "python", "x = 1\n", "x = 2\n");
     assert!(cache.tree_for("python", "x = 2\n").is_some());
     assert!(cache.tree_for("python", "x = 1\n").is_none());
 
@@ -3302,11 +3100,7 @@ fn the_test_line_states_differences_only_against_an_earlier_run() {
 
     // A regression, and a run where every case passed.
     let mut ledger = EvidenceLedger::default();
-    ledger.record_test(
-        Some(1),
-        1_000,
-        &serde_json::json!({"passed": 3, "total": 3}),
-    );
+    ledger.record_test(Some(1), 1_000, &ran(3, 3));
     ledger.record_test(Some(2), 2_000, &failing_run(1));
     let line = tests_line(&ledger);
     assert!(line.contains("a regression"), "{line}");
@@ -3595,22 +3389,12 @@ fn a_flood_of_editor_packets_is_parsed_at_a_bounded_rate() {
         }
         code
     };
-    let packet = |state: &mut RuntimeState, receipt: u64, code: &str| {
-        apply_data_event_at(
-            state,
-            crate::runtime::TOPIC_CODE_UPDATE,
-            &serde_json::json!({ "code": code }),
-            0.0,
-            receipt,
-        );
-        state.evidence_ledger.code.parser_observation.clone()
-    };
 
     // Small edits, however close together, are never limited.
     let mut typing = RuntimeState::default();
     for n in 0..200 {
         assert_eq!(
-            packet(&mut typing, 1_000 + n * 10, &format!("value = {n}\n")),
+            send_bare_code(&mut typing, 1_000 + n * 10, &format!("value = {n}\n")),
             Some(CodeObservation::Parsed),
             "packet {n}"
         );
@@ -3621,7 +3405,7 @@ fn a_flood_of_editor_packets_is_parsed_at_a_bounded_rate() {
     // comes back with time.
     let mut flood = RuntimeState::default();
     let observed: Vec<_> = (0..40)
-        .map(|n| packet(&mut flood, 1_000, &buffer(n)))
+        .map(|n| send_bare_code(&mut flood, 1_000, &buffer(n)))
         .collect();
     let parsed = observed
         .iter()
@@ -3630,7 +3414,7 @@ fn a_flood_of_editor_packets_is_parsed_at_a_bounded_rate() {
     assert!((8..=16).contains(&parsed), "{parsed} of 40 parsed");
     assert_eq!(observed[39], Some(CodeObservation::ParserUnavailable));
     assert_eq!(
-        packet(&mut flood, 1_000 + 4_000, &buffer(40)),
+        send_bare_code(&mut flood, 1_000 + 4_000, &buffer(40)),
         Some(CodeObservation::Parsed)
     );
 }
@@ -3638,18 +3422,8 @@ fn a_flood_of_editor_packets_is_parsed_at_a_bounded_rate() {
 #[test]
 fn an_edit_refused_by_the_parse_budget_keeps_the_recovery_baseline() {
     let mut state = RuntimeState::default();
-    let packet = |state: &mut RuntimeState, receipt: u64, code: &str| {
-        apply_data_event_at(
-            state,
-            crate::runtime::TOPIC_CODE_UPDATE,
-            &serde_json::json!({ "code": code }),
-            0.0,
-            receipt,
-        );
-        state.evidence_ledger.code.parser_observation.clone()
-    };
     assert_eq!(
-        packet(&mut state, 1_000, "value = 1\n"),
+        send_bare_code(&mut state, 1_000, "value = 1\n"),
         Some(CodeObservation::Parsed)
     );
 
@@ -3659,7 +3433,7 @@ fn an_edit_refused_by_the_parse_budget_keeps_the_recovery_baseline() {
     // Large enough to cost something; a few bytes never do.
     let edit = format!("value = 1\nif value\n{}", "# padding\n".repeat(200));
     assert_eq!(
-        packet(&mut state, 1_000, &edit),
+        send_bare_code(&mut state, 1_000, &edit),
         Some(CodeObservation::ParserUnavailable)
     );
     assert_eq!(
@@ -3677,16 +3451,7 @@ fn an_edit_refused_by_the_parse_budget_keeps_the_recovery_baseline() {
 /// never ran.
 #[test]
 fn text_the_parser_never_reads_costs_no_budget() {
-    let packet = |state: &mut RuntimeState, code: &str| {
-        apply_data_event_at(
-            state,
-            crate::runtime::TOPIC_CODE_UPDATE,
-            &serde_json::json!({ "code": code }),
-            0.0,
-            1_000,
-        );
-        state.evidence_ledger.code.parser_observation.clone()
-    };
+    let packet = |state: &mut RuntimeState, code: &str| send_bare_code(state, 1_000, code);
     let oversized = |n: usize| {
         format!(
             "value = {n}\n{}",
@@ -3721,16 +3486,7 @@ fn text_the_parser_never_reads_costs_no_budget() {
 
 #[test]
 fn no_parse_is_free_and_a_recovery_baseline_is_charged_too() {
-    let packet = |state: &mut RuntimeState, code: &str| {
-        apply_data_event_at(
-            state,
-            crate::runtime::TOPIC_CODE_UPDATE,
-            &serde_json::json!({ "code": code }),
-            0.0,
-            1_000,
-        );
-        state.evidence_ledger.code.parser_observation.clone()
-    };
+    let packet = |state: &mut RuntimeState, code: &str| send_bare_code(state, 1_000, code);
     let refused = |state: &mut RuntimeState, count: usize, edit: fn(usize) -> String| {
         (0..count)
             .filter(|n| packet(state, &edit(*n)) == Some(CodeObservation::ParserUnavailable))

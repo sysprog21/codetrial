@@ -1,11 +1,8 @@
 //! Integrity evidence: bounding what the browser reports, and hashing it into
 //! a chain the server can check.
 //!
-//! Deliberately separate from the rest of the runtime state, because this is
-//! the only place that treats browser input as hostile. Test runs are bounded
-//! here too, for the same reason and not because they are integrity evidence:
-//! they arrive on a topic the candidate publishes, and every field of them is
-//! read back to a model.
+//! Test runs are bounded here too, since every field of these browser packets
+//! is read back to a model.
 //!
 //! # What the chain proves, and what it does not
 //!
@@ -59,38 +56,11 @@ pub fn sanitize_test_run(payload: &serde_json::Value) -> serde_json::Value {
         return serde_json::Value::Null;
     }
 
-    // Line breaks go before the length bound, and they are the ones that
-    // matter: `format_test_run` builds a line per failure and joins them, and
-    // `test_results_reaction` wraps the result in a `[SYSTEM EVENT]` block. A
-    // `got` carrying its own newline therefore writes a whole line of the
-    // interviewer's prompt, and it can make that line look like ours.
-    //
-    // `is_control` is not the whole test. U+2028 and U+2029 are separators
-    // rather than controls, so they pass it, and a model reading the prompt may
-    // well break a line on them: the thing being defended is what the model
-    // sees, not what `str::lines` splits on.
-    //
-    // Each one becomes a space rather than nothing. Dropped outright, a
-    // compiler's lines ran together in the prompt and the report, so the caret
-    // and the "1 error" under it read as "^1 error".
-    //
-    // Brackets stay: "expected [1, 2, 3], got [3, 2, 1]" is the string this
-    // bound is generous enough to fit, and mangling it to protect against a
-    // delimiter the model reads as prose costs more than it buys.
+    // Test summaries reserve a line for each failure inside the event prompt.
     let text = |value: Option<&serde_json::Value>| {
-        value.and_then(serde_json::Value::as_str).map(|value| {
-            value
-                .chars()
-                .map(|c| {
-                    if super::value::breaks_a_prompt_line(c) {
-                        ' '
-                    } else {
-                        c
-                    }
-                })
-                .take(MAX_TEST_TEXT)
-                .collect::<String>()
-        })
+        value
+            .and_then(serde_json::Value::as_str)
+            .map(|value| super::bounded_model_text(value, MAX_TEST_TEXT))
     };
 
     // Clamped against each other and not only against the ceiling.
@@ -116,9 +86,8 @@ pub fn sanitize_test_run(payload: &serde_json::Value) -> serde_json::Value {
     // untrusted payload, and a bound or a stripped field applied to only one of
     // them is how candidate-controlled text reaches the report prompt.
     let reported_cases = |key: &str, limit: usize| {
-        payload
-            .get(key)
-            .and_then(serde_json::Value::as_array)
+        payload[key]
+            .as_array()
             .map(|cases| {
                 cases
                     .iter()
@@ -157,10 +126,8 @@ pub fn sanitize_test_run(payload: &serde_json::Value) -> serde_json::Value {
     // which is also the only run the browser ever attaches a category to.
     // Recording one on any other run would put a runner failure on a run that
     // reported no failure at all.
-    let diagnostic = payload
-        .get("diagnostic")
-        .and_then(|value| value.get("category"))
-        .and_then(serde_json::Value::as_str)
+    let diagnostic = payload["diagnostic"]["category"]
+        .as_str()
         .filter(|category| super::evidence::DiagnosticCategory::from_wire(category).is_some())
         .map(|category| serde_json::json!({ "category": category }));
 
@@ -186,11 +153,9 @@ pub fn sanitize_test_run(payload: &serde_json::Value) -> serde_json::Value {
         // display name, "Python" and not "python": the renderer speaks this
         // field, and the slug the rest of the runtime keys off lives in
         // `RuntimeState::language`.
-        "language": payload
-            .get("language")
-            .and_then(serde_json::Value::as_str)
+        "language": payload["language"].as_str()
             .and_then(spoken_language)
-            .unwrap_or("?"),
+            .unwrap_or(super::evidence::UNKNOWN_TEST_LANGUAGE),
         "setupError": setup_error,
         "diagnostic": diagnostic,
         "failures": failures,
@@ -238,73 +203,71 @@ fn hidden_or_reordering(character: char) -> bool {
             | '\u{FEFF}')
 }
 
+/// The event types the page sends; any other is refused.
+const EVENT_TYPES: &[&str] = &[
+    "SESSION_START",
+    "MEDIA_PREFLIGHT_PASSED",
+    "SCREEN_SHARE_STARTED",
+    "SCREEN_SHARE_STOPPED",
+    "SCREEN_SHARE_UNHEALTHY",
+    "SCREEN_SHARE_RECOVERED",
+    "SCREEN_CHANGED",
+    "FACE_DETECTED",
+    "FACE_MISSING",
+    "FACE_MISSING_SEVERE",
+    "FACE_DETECTOR_UNAVAILABLE",
+    "MULTIPLE_FACES",
+    "REVIEW_EVENT",
+    "CAMERA_STOPPED",
+    "MICROPHONE_STOPPED",
+    "INTEGRITY_HEARTBEAT",
+    "SCREEN_MUTED",
+    "SCREEN_UNMUTED",
+    "CAMERA_MUTED",
+    "CAMERA_UNMUTED",
+    "MICROPHONE_MUTED",
+    "MICROPHONE_UNMUTED",
+    "SCREEN_STATE_CHANGED",
+    "CAMERA_STATE_CHANGED",
+    // Meet presentation mode hands the camera to Google Meet, so no camera
+    // evidence exists for the rest of the session. Recorded as an event rather
+    // than silence: a report with no face events must not be mistaken for a
+    // report where the camera was watched and saw nothing.
+    "CAMERA_RELEASED_TO_PRESENTER",
+    "CAMERA_NOT_USED",
+    "MICROPHONE_STATE_CHANGED",
+    // The candidate moved the interview to another input, or the page did after
+    // the one in use ended. Without it the heartbeat goes on naming a live
+    // microphone and nothing says it is no longer the one the interview started
+    // with.
+    "MICROPHONE_SWITCHED",
+];
+const SEVERITIES: &[&str] = &["info", "warning", "high", "critical"];
+const SOURCES: &[&str] = &[
+    "media",
+    "preflight",
+    "heartbeat",
+    "screen",
+    "camera",
+    "microphone",
+    "review",
+];
+
 pub fn sanitize_integrity_event(payload: &serde_json::Value) -> Option<serde_json::Value> {
     let text = |key| {
-        payload
-            .get(key)
-            .and_then(serde_json::Value::as_str)
+        payload[key]
+            .as_str()
             .map(|value| value.chars().take(MAX_INTEGRITY_TEXT).collect::<String>())
     };
-    let event_type = match text("type")?.as_str() {
-        "SESSION_START" => "SESSION_START",
-        "MEDIA_PREFLIGHT_PASSED" => "MEDIA_PREFLIGHT_PASSED",
-        "SCREEN_SHARE_STARTED" => "SCREEN_SHARE_STARTED",
-        "SCREEN_SHARE_STOPPED" => "SCREEN_SHARE_STOPPED",
-        "SCREEN_SHARE_UNHEALTHY" => "SCREEN_SHARE_UNHEALTHY",
-        "SCREEN_SHARE_RECOVERED" => "SCREEN_SHARE_RECOVERED",
-        "SCREEN_CHANGED" => "SCREEN_CHANGED",
-        "FACE_DETECTED" => "FACE_DETECTED",
-        "FACE_MISSING" => "FACE_MISSING",
-        "FACE_MISSING_SEVERE" => "FACE_MISSING_SEVERE",
-        "FACE_DETECTOR_UNAVAILABLE" => "FACE_DETECTOR_UNAVAILABLE",
-        "MULTIPLE_FACES" => "MULTIPLE_FACES",
-        "REVIEW_EVENT" => "REVIEW_EVENT",
-        "CAMERA_STOPPED" => "CAMERA_STOPPED",
-        "MICROPHONE_STOPPED" => "MICROPHONE_STOPPED",
-        "INTEGRITY_HEARTBEAT" => "INTEGRITY_HEARTBEAT",
-        "SCREEN_MUTED" => "SCREEN_MUTED",
-        "SCREEN_UNMUTED" => "SCREEN_UNMUTED",
-        "CAMERA_MUTED" => "CAMERA_MUTED",
-        "CAMERA_UNMUTED" => "CAMERA_UNMUTED",
-        "MICROPHONE_MUTED" => "MICROPHONE_MUTED",
-        "MICROPHONE_UNMUTED" => "MICROPHONE_UNMUTED",
-        "SCREEN_STATE_CHANGED" => "SCREEN_STATE_CHANGED",
-        "CAMERA_STATE_CHANGED" => "CAMERA_STATE_CHANGED",
-
-        // Meet presentation mode hands the camera to Google Meet, so no camera
-        // evidence exists for the rest of the session. Recorded as an event
-        // rather than silence: a report with no face events must not be
-        // mistaken for a report where the camera was watched and saw nothing.
-        "CAMERA_RELEASED_TO_PRESENTER" => "CAMERA_RELEASED_TO_PRESENTER",
-        "CAMERA_NOT_USED" => "CAMERA_NOT_USED",
-        "MICROPHONE_STATE_CHANGED" => "MICROPHONE_STATE_CHANGED",
-
-        // The candidate moved the interview to another input, or the page did
-        // after the one in use ended. Without it the heartbeat goes on naming a
-        // live microphone and nothing says it is no longer the one the
-        // interview started with.
-        "MICROPHONE_SWITCHED" => "MICROPHONE_SWITCHED",
-        _ => return None,
+    let one_of = |key, known: &[&'static str]| {
+        let named = payload[key].as_str()?;
+        known.iter().copied().find(|known| *known == named)
     };
+    let event_type = one_of("type", EVENT_TYPES)?;
     let at = text("at")?;
-    let severity = match text("severity")?.as_str() {
-        "info" => "info",
-        "warning" => "warning",
-        "high" => "high",
-        "critical" => "critical",
-        _ => return None,
-    };
-    let source = match text("source")?.as_str() {
-        "media" => "media",
-        "preflight" => "preflight",
-        "heartbeat" => "heartbeat",
-        "screen" => "screen",
-        "camera" => "camera",
-        "microphone" => "microphone",
-        "review" => "review",
-        _ => return None,
-    };
-    let seq = payload.get("seq").and_then(serde_json::Value::as_u64)?;
+    let severity = one_of("severity", SEVERITIES)?;
+    let source = one_of("source", SOURCES)?;
+    let seq = payload["seq"].as_u64()?;
     let prev_hash = text("prevHash")?;
     let hash = text("hash")?;
     if hash.len() != 64 || !hash.chars().all(|char| char.is_ascii_hexdigit()) {
@@ -320,9 +283,8 @@ pub fn sanitize_integrity_event(payload: &serde_json::Value) -> Option<serde_jso
     // is kept. What is refused is what the browser strips before hashing: the
     // two must agree exactly or the hashes differ and the chain stops.
     let detail = text("detail").filter(|value| !value.chars().any(hidden_or_reordering));
-    let source_event_ids = payload
-        .get("sourceEventIds")
-        .and_then(serde_json::Value::as_array)
+    let source_event_ids = payload["sourceEventIds"]
+        .as_array()
         .map(|ids| {
             ids.iter()
                 .filter_map(serde_json::Value::as_str)
@@ -348,55 +310,23 @@ pub fn sanitize_integrity_event(payload: &serde_json::Value) -> Option<serde_jso
 
 pub(crate) fn integrity_hash(event: &serde_json::Value) -> String {
     let mut body = serde_json::json!({
-        "seq": event.get("seq").cloned().unwrap_or(serde_json::Value::Null),
-        "prevHash": event.get("prevHash").cloned().unwrap_or(serde_json::Value::Null),
-        "type": event.get("type").cloned().unwrap_or(serde_json::Value::Null),
-        "at": event.get("at").cloned().unwrap_or(serde_json::Value::Null),
-        "severity": event.get("severity").cloned().unwrap_or(serde_json::Value::Null),
-        "source": event.get("source").cloned().unwrap_or(serde_json::Value::Null),
-        "durationMs": event.get("durationMs").cloned().unwrap_or(serde_json::Value::Null),
-        "detail": event.get("detail").cloned().unwrap_or(serde_json::Value::Null),
+        "seq": event.get("seq"),
+        "prevHash": event.get("prevHash"),
+        "type": event.get("type"),
+        "at": event.get("at"),
+        "severity": event.get("severity"),
+        "source": event.get("source"),
+        "durationMs": event.get("durationMs"),
+        "detail": event.get("detail"),
     });
-    if event
-        .get("sourceEventIds")
-        .and_then(serde_json::Value::as_array)
-        .is_some_and(|ids| !ids.is_empty())
+    if let Some(ids) = event["sourceEventIds"]
+        .as_array()
+        .filter(|ids| !ids.is_empty())
     {
-        body["sourceEventIds"] = event
-            .get("sourceEventIds")
-            .cloned()
-            .unwrap_or(serde_json::Value::Null);
+        body["sourceEventIds"] = serde_json::json!(ids);
     }
-    sha256_hex(&[canonical_json(&body).as_bytes()])
-}
 
-fn canonical_json(value: &serde_json::Value) -> String {
-    match value {
-        serde_json::Value::Array(items) => format!(
-            "[{}]",
-            items
-                .iter()
-                .map(canonical_json)
-                .collect::<Vec<_>>()
-                .join(",")
-        ),
-        serde_json::Value::Object(object) => format!(
-            "{{{}}}",
-            object
-                .iter()
-                .map(|(key, value)| format!(
-                    "{}:{}",
-                    serde_json::to_string(key).unwrap_or_default(),
-                    canonical_json(value)
-                ))
-                .collect::<Vec<_>>()
-                .join(",")
-        ),
-
-        // Infallible for a `Value`: keys are always strings and a `Number`
-        // cannot hold NaN. Written as a fallback anyway, because this runs on
-        // candidate-supplied event data and a reviewer should not have to
-        // reconstruct that argument to rule out a remote panic.
-        _ => serde_json::to_string(value).unwrap_or_default(),
-    }
+    // Compact Value serialization follows the map's key order, as pinned by the
+    // browser-generated integrity fixtures.
+    sha256_hex(&[serde_json::to_string(&body).unwrap_or_default().as_bytes()])
 }

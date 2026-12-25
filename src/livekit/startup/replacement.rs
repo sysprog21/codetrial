@@ -68,8 +68,8 @@ pub(in crate::livekit) async fn end_without_interviewer(
 /// Ends what the dead socket left in flight, and reports whether the new one
 /// owes a reply and why, for the replacement log line: the candidate's turn,
 /// the number of a prompt still unanswered or `none`, and a tool continuation.
-/// The prompt's own text comes back too, so the briefing can name what to
-/// answer rather than leave the new socket to guess.
+/// The debt is left on `activity` with the prompt's own text, so the briefing
+/// can name what to answer rather than leave the new socket to guess.
 /// Everything a replacement does to the room's own state and nothing it does
 /// to the room, so a test drives the same steps production takes.
 ///
@@ -87,35 +87,29 @@ pub(in crate::livekit) fn hand_over(
     activity: &mut RuntimeActivity,
     probes: &mut TurnProbes,
     output_audio: &mut OutputAudio,
-) -> (bool, String, Option<String>) {
+) -> (bool, String) {
     let (owed, debt, owed_prompt) = activity.take_handover_debt();
     cut_off_turn(state, activity, output_audio);
     // Late fragments belong to the retired socket, never its replacement.
     state.interviewer_delivery.replace();
     clear_abandoned_socket_work(state, activity, probes);
     activity.forget_delivered_context();
-    (owed, debt, owed_prompt)
+    if owed {
+        activity.owe_prompt(Instant::now(), owed_prompt);
+    }
+    (owed, debt)
 }
 
 /// How a socket was replaced, as far as the briefing sent to it cares.
 #[derive(Clone, Copy)]
-pub(in crate::livekit) enum Replacement {
-    /// A session that remembers nothing, which always has to be briefed.
-    /// `owed` as below: the briefing alone grounds the new socket, and without
-    /// the owed-reply request it resumes the round rather than answering the
-    /// candidate who is still waiting.
-    Cold { owed: bool },
-    /// Continued from a resumption handle. `owed` when the old socket owed a
-    /// reply it never produced.
-    Resumed { owed: bool },
-}
-
-impl Replacement {
-    pub(in crate::livekit) fn owed(self) -> bool {
-        match self {
-            Self::Cold { owed } | Self::Resumed { owed } => owed,
-        }
-    }
+pub(in crate::livekit) struct Replacement {
+    /// Continued from a resumption handle. A cold session remembers nothing and
+    /// always has to be briefed.
+    pub(in crate::livekit) resumed: bool,
+    /// The old socket owed a reply it never produced. A cold briefing alone
+    /// grounds the new socket, and without the owed-reply request it resumes
+    /// the round rather than answering the candidate who is still waiting.
+    pub(in crate::livekit) owed: bool,
 }
 
 /// What made the socket be replaced.
@@ -267,129 +261,58 @@ pub(in crate::livekit) fn replacement_notice_line(handover: Handover, room: &str
     format!("{} room={room}", replacement_notice(handover))
 }
 
-/// Tells a replacement socket what it cannot know on its own, and reports
-/// whether the briefing asked for a reply.
+/// The briefing for a socket that is not taking over mid-speech.
 ///
 /// A resumed checkpoint is the last turn boundary the server marked resumable,
 /// so it may predate the latest test run or spoken answer; a cold one knows
-/// nothing. Both get the local record. Kept apart from `replace_gemini_session`
-/// so a test drives the same branch production does.
-#[cfg(test)]
-pub(in crate::livekit) async fn brief_replacement(
-    gemini: &mut GeminiLiveSession,
-    state: &mut RuntimeState,
-    activity: &mut RuntimeActivity,
-    probes: &mut TurnProbes,
-    replacement: Replacement,
-    owed_prompt: Option<&str>,
-) -> bool {
-    // Not `?`, for the reason the watch loop already gives about writes to
-    // Gemini: a socket that came up and died again reports the close through
-    // `next_event`, where this arm is waiting to restart it. Propagating here
-    // would end the interview on the one write the restart exists to make, and
-    // the write most likely to meet a socket that is already gone.
-    match send_recovery_brief(gemini, state, replacement, owed_prompt).await {
-        Ok(true) => {
-            activity.commit_silent_editor(state);
-
-            // The briefing is scaffolding, not the event: a socket that drops
-            // before answering it still owes what the briefing asked about, and
-            // naming the briefing there would nest it, transcript and all,
-            // inside the next one.
-            let now = Instant::now();
-            session::mark_recovery_prompted(activity, probes, now, owed_prompt);
-            state.recovery_reply_pending = true;
-            true
-        }
-        Ok(false) => {
-            if !state.needs_cold_brief {
-                activity.commit_silent_editor(state);
-            }
-            false
-        }
-        Err(error) => {
-            eprintln!(
-                "connection-recovery briefing failed ({error}); waiting for the close to be reported"
-            );
-            keep_recovery_debt(state, activity, replacement, owed_prompt);
-            false
-        }
-    }
-}
-
-/// A briefing that never reached the socket leaves its debt with whichever
-/// socket replaces this one. Teardown already cleared the old socket's pending
-/// work, so without this the next replacement is told nothing was owed: a cold
-/// briefing is retried as one, and an owed reply is owed again.
-#[cfg(test)]
-pub(in crate::livekit) fn keep_recovery_debt(
-    state: &mut RuntimeState,
-    activity: &mut RuntimeActivity,
-    replacement: Replacement,
-    owed_prompt: Option<&str>,
-) {
-    if matches!(replacement, Replacement::Cold { .. }) {
-        state.needs_cold_brief = true;
-    }
-    if replacement.owed() {
-        activity.owe_prompt(Instant::now(), owed_prompt.map(str::to_string));
-    }
-}
-
-pub(in crate::livekit) struct RecoveryBrief {
-    pub(in crate::livekit) input: session::PreparedInput,
-    pub(in crate::livekit) reply: bool,
-    pub(in crate::livekit) clear_debt: bool,
-    pub(in crate::livekit) clear_cold: bool,
-}
-
+/// nothing. Both get the local record.
+///
+/// A resumed socket gets its update as context. It speaks only when the old
+/// socket owed a reply, since otherwise the candidate has the floor. A cold
+/// socket always speaks, except during a thinking hold, where its reply would
+/// be discarded: it is briefed as context that asks for no answer instead. A
+/// resumed socket whose cold predecessor still owed its briefing gets that
+/// briefing, since its memory starts from the cold session.
 pub(in crate::livekit) fn prepare_recovery_brief(
     state: &mut RuntimeState,
     replacement: Replacement,
     owed_prompt: Option<&str>,
-) -> RecoveryBrief {
-    let owed = replacement.owed();
+) -> session::RecoveryBrief {
+    let Replacement { resumed, owed } = replacement;
     let held = state.interviewer_silenced();
     if owed && held {
         state.hold_owed_reply(owed_prompt);
     }
-    let (text, reply, transport, scope, clear_debt, clear_cold) =
-        if matches!(replacement, Replacement::Resumed { .. }) && !state.needs_cold_brief {
-            let reply = owed && !held;
-            let mut text = crate::agent::resumed_context(state, reply, owed_prompt);
-            if reply {
-                text = crate::agent::with_thinking_debt(state, &text);
-            }
-            (
-                text,
-                reply,
-                session::Transport::Context,
-                ContinuityScope::Resumed,
-                reply,
-                false,
-            )
-        } else if held {
-            (
+    let (text, reply, transport, scope) = if resumed && !state.needs_cold_brief {
+        let reply = owed && !held;
+        let mut text = crate::agent::resumed_context(state, reply, owed_prompt);
+        if reply {
+            text = crate::agent::with_thinking_debt(state, &text);
+        }
+        (
+            text,
+            reply,
+            session::Transport::Context,
+            ContinuityScope::Resumed,
+        )
+    } else if held {
+        (
+            crate::agent::cold_restart(state),
+            false,
+            session::Transport::Context,
+            ContinuityScope::ColdOrCheckpoint,
+        )
+    } else {
+        (
+            crate::agent::with_owed_reply(
                 crate::agent::cold_restart(state),
-                false,
-                session::Transport::Context,
-                ContinuityScope::ColdOrCheckpoint,
-                false,
-                true,
-            )
-        } else {
-            (
-                crate::agent::with_owed_reply(
-                    crate::agent::cold_restart(state),
-                    owed.then_some(owed_prompt),
-                ),
-                true,
-                session::Transport::Realtime,
-                ContinuityScope::ColdOrCheckpoint,
-                true,
-                false,
-            )
-        };
+                owed.then_some(owed_prompt),
+            ),
+            true,
+            session::Transport::Realtime,
+            ContinuityScope::ColdOrCheckpoint,
+        )
+    };
     let text = format!("{text}{}", earlier_references(&state.earlier_steps_pending));
     let text = crate::agent::with_timer(state, text);
     let input = session::prepare_input(
@@ -400,45 +323,12 @@ pub(in crate::livekit) fn prepare_recovery_brief(
         scope,
         transport,
     );
-    RecoveryBrief {
+    session::RecoveryBrief {
         input,
         reply,
-        clear_debt,
-        clear_cold,
+        pays_debt: reply,
+        shows_editor: true,
     }
-}
-
-/// Sends the briefing, and reports whether it asked for a reply.
-///
-/// A resumed socket gets its update as context. It speaks only when the old
-/// socket owed a reply, since otherwise the candidate has the floor. A cold
-/// socket always speaks, except during a thinking hold, where its reply would
-/// be discarded: it is briefed as context that asks for no answer instead. A
-/// resumed socket whose cold predecessor still owed its briefing gets that
-/// briefing, since its memory starts from the cold session.
-#[cfg(test)]
-pub(in crate::livekit) async fn send_recovery_brief(
-    gemini: &mut GeminiLiveSession,
-    state: &mut RuntimeState,
-    replacement: Replacement,
-    owed_prompt: Option<&str>,
-) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
-    let code = state.code.clone();
-    let RecoveryBrief {
-        input,
-        reply,
-        clear_debt,
-        clear_cold,
-    } = prepare_recovery_brief(state, replacement, owed_prompt);
-    input.send(gemini).await?;
-    state.code_shown = code;
-    if clear_debt {
-        state.clear_thinking_debt();
-    }
-    if clear_cold {
-        state.needs_cold_brief = false;
-    }
-    Ok(reply)
 }
 
 /// Drops work that could only have been completed by the replaced socket.

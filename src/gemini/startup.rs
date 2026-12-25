@@ -4,12 +4,13 @@
 //! the greeting and accounts for everything before it.
 
 use std::io;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use super::{
     ApiFailure, ApiSurface, CredentialFailure, FIRST_OPEN_LIMIT, GEMINI_EVENT_QUEUE, GeminiEvent,
     GeminiKeys, GeminiLiveSession, LIVE_WEBSOCKET_ENDPOINT, LiveSession, credential_failure,
-    credentials, live_session_with_keys_at,
+    credentials, live_session_with_keys_at, locked,
 };
 
 /// Bounds `open` by `limit`, the way `FIRST_OPEN_LIMIT` bounds a first open.
@@ -64,18 +65,31 @@ pub(crate) async fn check_live_session_at(
 impl GeminiLiveSession {
     /// What Gemini said about this socket's credential, if it said anything.
     fn reported_failure(&self) -> Option<CredentialFailure> {
-        *self
-            .failure
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
+        *locked(&self.failure)
     }
 
+    /// Takes this socket's key out for what Gemini said about it, once per
+    /// socket: a task room retries beside the same dead socket, and an
+    /// interview asks the one it replaces before and after the speech handoff.
+    /// Each later call would push the key's cooldown out from its own moment.
     pub(crate) fn record_failure(&self, keys: &GeminiKeys) {
         if let Some(failure) = self.reported_failure()
             && let Some(key) = &self.credential
+            && !self.failure_recorded.swap(true, Ordering::Relaxed)
         {
             keys.failed(key, failure, ApiSurface::Live);
         }
+    }
+
+    /// The key and resumption handle a replacement may resume on: none once
+    /// what Gemini said about this socket's key moved selection off it.
+    pub(crate) fn recovery_handle(&self, keys: &GeminiKeys) -> Option<(String, String)> {
+        let key = self.credential.as_ref()?;
+        self.record_failure(keys);
+        if keys.select().ok().as_ref() != Some(key) {
+            return None;
+        }
+        Some((key.clone(), self.resumption_handle()?))
     }
 
     pub(crate) fn startup_error(

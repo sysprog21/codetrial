@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 use super::{EvidenceLedger, ObservationFamily, Provenance};
 use crate::sha256_hex;
 
+pub(in crate::agent) const UNKNOWN_TEST_LANGUAGE: &str = "?";
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct TestState {
     pub total: u32,
@@ -37,7 +39,7 @@ pub(super) fn failure_signature(payload: &serde_json::Value) -> Option<String> {
     let mut material = String::new();
     for failure in failures {
         for key in ["label", "error", "expected", "got"] {
-            if let Some(value) = failure.get(key).and_then(serde_json::Value::as_str) {
+            if let Some(value) = failure[key].as_str() {
                 material.push_str(key);
                 material.push('\u{1f}');
                 material.push_str(value);
@@ -61,21 +63,17 @@ pub(super) fn failure_signature(payload: &serde_json::Value) -> Option<String> {
 /// paths that fill one return an empty `cases` array, so a run carrying this
 /// graded nothing however many cases the judge spec holds.
 pub(crate) fn run_failed_to_start(payload: &serde_json::Value) -> bool {
-    payload
-        .get("setupError")
-        .and_then(serde_json::Value::as_str)
+    payload["setupError"]
+        .as_str()
         .is_some_and(|text| !text.is_empty())
 }
 
 pub(super) fn diagnostic(payload: &serde_json::Value) -> Option<(DiagnosticCategory, String)> {
-    let structured_category = payload
-        .get("diagnostic")
-        .and_then(|value| value.get("category"))
-        .and_then(serde_json::Value::as_str)
+    let structured_category = payload["diagnostic"]["category"]
+        .as_str()
         .and_then(DiagnosticCategory::from_wire);
-    let setup_error = payload
-        .get("setupError")
-        .and_then(serde_json::Value::as_str)
+    let setup_error = payload["setupError"]
+        .as_str()
         .filter(|text| !text.is_empty());
     let category = structured_category.unwrap_or(DiagnosticCategory::Other);
     let material = setup_error
@@ -147,16 +145,13 @@ impl EvidenceLedger {
         receipt_timestamp_ms: u64,
         payload: &serde_json::Value,
     ) {
-        let total = payload
-            .get("total")
-            .and_then(serde_json::Value::as_u64)
-            .unwrap_or(0);
-        let total = u32::try_from(total).unwrap_or(u32::MAX);
-        let passed = payload
-            .get("passed")
-            .and_then(serde_json::Value::as_u64)
-            .unwrap_or(0);
-        let passed = u32::try_from(passed).map_or(total, |passed| passed.min(total));
+        let count = |key| {
+            payload[key]
+                .as_u64()
+                .map_or(0, |count| u32::try_from(count).unwrap_or(u32::MAX))
+        };
+        let total = count("total");
+        let passed = count("passed").min(total);
         let failed = total.saturating_sub(passed);
         let executed = total > 0 && !run_failed_to_start(payload);
         let signature = failure_signature(payload);
@@ -164,33 +159,27 @@ impl EvidenceLedger {
         // Two runs in different languages are different programs: the starter
         // run after a switch of tab passes nothing, and read against the run
         // that passed it is a regression of code that did not change.
-        let language = payload.get("language").and_then(serde_json::Value::as_str);
-        let switched = executed
-            && language
-                .zip(self.last_test_language.as_deref())
-                .is_some_and(|(now, before)| now != before);
-        let previous = if switched {
-            TestState::default()
-        } else {
-            self.tests.clone()
-        };
-        if executed && let Some(language) = language {
-            self.last_test_language = Some(language.to_string());
-        }
-        let newly_passed = delta(passed, previous.passed);
+        let language = payload["language"]
+            .as_str()
+            .filter(|language| *language != UNKNOWN_TEST_LANGUAGE);
         self.progress.runner_attempted = true;
         self.record_sequence("test");
         if executed {
+            let switched = language
+                .zip(self.last_test_language.as_deref())
+                .is_some_and(|(now, before)| now != before);
+            let baseline = TestState::default();
+            let previous = if switched { &baseline } else { &self.tests };
+            if let Some(language) = language {
+                self.last_test_language = Some(language.to_string());
+            }
+            let newly_passed = delta(passed, previous.passed);
             self.tests = TestState {
                 total,
                 passed,
                 failed,
 
-                // Widened before subtracting. Both operands are clamped to 99
-                // by `sanitize_test_run` on every path the browser reaches, but
-                // this reducer is public and takes the raw value, so the
-                // arithmetic holds the invariant itself rather than borrowing
-                // the caller's.
+                // Direct reducer calls can exceed the sanitizer's count bound.
                 newly_passed,
                 newly_failed: delta(failed, previous.failed),
 

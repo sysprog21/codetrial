@@ -239,8 +239,7 @@ impl<'a> LiveEffects<'a> {
 
     async fn publish(&self, topic: &str, payload: &Value) -> Result<(), String> {
         let link = self.link.as_ref().ok_or("the candidate is not connected")?;
-        let packet =
-            crate::livekit::browser_packet(topic, payload).map_err(|error| error.to_string())?;
+        let packet = crate::livekit::browser_packet(topic, payload);
         link.room
             .local_participant()
             .publish_data(packet)

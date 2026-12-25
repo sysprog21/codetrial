@@ -101,7 +101,11 @@ fn variant_input(item: &Item, variant: &Variant) -> Value {
 
 fn communication_evidence(input: &Value) -> crate::agent::CommunicationEvidence {
     let transcript = input["transcript"].as_str().unwrap();
-    crate::agent::communication_evidence(&transcript.lines().map(str::to_owned).collect::<Vec<_>>())
+    crate::agent::ReportRounds::of(&crate::agent::RuntimeState {
+        transcript: transcript.lines().map(str::to_owned).collect(),
+        ..Default::default()
+    })
+    .communication_evidence
 }
 
 fn prompt(input: &Value) -> String {
@@ -2297,55 +2301,71 @@ mod runner {
         }
     }
 
+    /// The corpus cut to its first item, run against a local server.
+    struct OneItemPlan<'a> {
+        corpus: Manifest,
+        selected: BTreeSet<&'static str>,
+        keys: GeminiKeys,
+        url: &'a str,
+        timeout: Duration,
+    }
+
+    impl<'a> OneItemPlan<'a> {
+        fn new(url: &'a str) -> Self {
+            let mut corpus = manifest();
+            corpus.items.truncate(1);
+            Self {
+                corpus,
+                selected: BTreeSet::from(["repeat"]),
+                keys: GeminiKeys::single("synthetic-local-key"),
+                url,
+                timeout: REPORT_TIMEOUT,
+            }
+        }
+
+        async fn run(
+            &self,
+            journal: &mut Journal,
+            output: &std::path::Path,
+            repeats: u64,
+            stop_after: usize,
+        ) -> io::Result<()> {
+            run_plan(
+                journal,
+                output,
+                EvalPlan {
+                    corpus: &self.corpus,
+                    selected: &self.selected,
+                    repeats,
+                    seed: GENERATION_SEED,
+                    keys: &self.keys,
+                    url: self.url,
+                    stop_after,
+                    timeout: self.timeout,
+                },
+            )
+            .await
+        }
+    }
+
     #[tokio::test]
     async fn report_eval_two_repeat_plan_resumes_without_spending_completed_rows() {
         let (url, counter, server) = counted_server(envelope(&valid_report_text(), 10)).await;
-        let mut corpus = manifest();
-        corpus.items.truncate(1);
-        let selected = BTreeSet::from(["repeat"]);
-        let keys = GeminiKeys::single("synthetic-local-key");
+        let plan = OneItemPlan::new(&url);
         let scratch = Scratch::new();
         let output = scratch.output();
         let identity = json!({"call_cap":10,"token_cap":100,"requested_rows":2,"manifest_digest":"synthetic-frozen-manifest"});
         let mut journal = Journal::open(&output, identity.clone(), false).unwrap();
-        run_plan(
-            &mut journal,
-            &output,
-            EvalPlan {
-                corpus: &corpus,
-                selected: &selected,
-                repeats: 2,
-                seed: GENERATION_SEED,
-                keys: &keys,
-                url: &url,
-                stop_after: 1,
-                timeout: REPORT_TIMEOUT,
-            },
-        )
-        .await
-        .unwrap();
+        plan.run(&mut journal, &output, 2, 1).await.unwrap();
         assert_eq!(counter.load(std::sync::atomic::Ordering::Relaxed), 1);
         drop(journal);
         let mut changed = identity.clone();
         changed["manifest_digest"] = json!("edited-manifest");
         assert!(Journal::open(&output, changed, true).is_err());
         let mut journal = Journal::open(&output, identity, true).unwrap();
-        run_plan(
-            &mut journal,
-            &output,
-            EvalPlan {
-                corpus: &corpus,
-                selected: &selected,
-                repeats: 2,
-                seed: GENERATION_SEED,
-                keys: &keys,
-                url: &url,
-                stop_after: usize::MAX,
-                timeout: REPORT_TIMEOUT,
-            },
-        )
-        .await
-        .unwrap();
+        plan.run(&mut journal, &output, 2, usize::MAX)
+            .await
+            .unwrap();
         assert_eq!(counter.load(std::sync::atomic::Ordering::Relaxed), 2);
         assert_eq!(journal.ledger.calls, 2);
         assert_eq!(journal.ledger.tokens, 20);
@@ -2375,26 +2395,13 @@ mod runner {
                 false,
             )
             .await;
-            let mut corpus = manifest();
-            corpus.items.truncate(1);
-            let selected = BTreeSet::from(["repeat"]);
-            let keys = GeminiKeys::single("synthetic-local-key");
+            let plan = OneItemPlan::new(&url);
             let scratch = Scratch::new();
             let output = scratch.output();
             let identity = json!({"call_cap":5,"token_cap":100,"requested_rows":1});
-            let plan = |stop_after| EvalPlan {
-                corpus: &corpus,
-                selected: &selected,
-                repeats: 1,
-                seed: GENERATION_SEED,
-                keys: &keys,
-                url: &url,
-                stop_after,
-                timeout: REPORT_TIMEOUT,
-            };
             let mut journal = Journal::open(&output, identity.clone(), false).unwrap();
             assert!(
-                run_plan(&mut journal, &output, plan(usize::MAX))
+                plan.run(&mut journal, &output, 1, usize::MAX)
                     .await
                     .is_err()
             );
@@ -2403,12 +2410,12 @@ mod runner {
             let resumed = Journal::open(&output, identity, true);
             assert_eq!(resumed.is_ok(), recoverable);
             if let Ok(mut journal) = resumed {
-                run_plan(&mut journal, &output, plan(usize::MAX))
+                plan.run(&mut journal, &output, 1, usize::MAX)
                     .await
                     .unwrap();
                 assert_eq!(counter.load(std::sync::atomic::Ordering::Relaxed), 2);
                 assert_eq!(journal.ledger.calls, 2, "the call cap spans the retry");
-                let summary = journal.summary(&corpus);
+                let summary = journal.summary(&plan.corpus);
                 assert_eq!(summary["completed_rows"], 1);
                 assert_eq!(summary["stopped_rows"], 0);
                 assert_eq!(summary["excluded_rows"], 0);
@@ -2442,58 +2449,26 @@ mod runner {
         raw["summary"] = json!("The implementation works. Purple invoices.");
         let response = envelope(&raw.to_string(), 10);
         let (url, counter, server) = counted_server(response).await;
-        let mut corpus = manifest();
-        corpus.items.truncate(1);
-        corpus.items[0]
+        let mut plan = OneItemPlan::new(&url);
+        plan.corpus.items[0]
             .variants
             .retain(|v| v.id == "repeat" || v.id == "unrelated");
-        let selected = BTreeSet::from(["repeat", "asr"]);
-        let keys = GeminiKeys::single("synthetic-local-key");
+        plan.selected = BTreeSet::from(["repeat", "asr"]);
         let scratch = Scratch::new();
         let output = scratch.output();
         let identity = json!({"call_cap":10,"token_cap":100,"requested_rows":4});
         let mut journal = Journal::open(&output, identity.clone(), false).unwrap();
-        assert!(
-            run_plan(
-                &mut journal,
-                &output,
-                EvalPlan {
-                    corpus: &corpus,
-                    selected: &selected,
-                    repeats: 2,
-                    seed: GENERATION_SEED,
-                    keys: &keys,
-                    url: &url,
-                    stop_after: 3,
-                    timeout: REPORT_TIMEOUT,
-                }
-            )
-            .await
-            .is_err()
-        );
+        assert!(plan.run(&mut journal, &output, 2, 3).await.is_err());
         assert_eq!(counter.load(std::sync::atomic::Ordering::Relaxed), 3);
         drop(journal);
         let mut journal = Journal::open(&output, identity, true).unwrap();
         assert!(
-            run_plan(
-                &mut journal,
-                &output,
-                EvalPlan {
-                    corpus: &corpus,
-                    selected: &selected,
-                    repeats: 2,
-                    seed: GENERATION_SEED,
-                    keys: &keys,
-                    url: &url,
-                    stop_after: usize::MAX,
-                    timeout: REPORT_TIMEOUT,
-                }
-            )
-            .await
-            .is_err()
+            plan.run(&mut journal, &output, 2, usize::MAX)
+                .await
+                .is_err()
         );
         assert_eq!(counter.load(std::sync::atomic::Ordering::Relaxed), 4);
-        let summary = journal.summary(&corpus);
+        let summary = journal.summary(&plan.corpus);
         assert_eq!(summary["failed_rows"], 2);
         assert_eq!(summary["stopped_rows"], 0);
         assert_eq!(summary["completed_rows"], 2);
@@ -2507,30 +2482,15 @@ mod runner {
         let identity = test_identity(5, 100);
         let mut journal = Journal::open(&output, identity.clone(), false).unwrap();
         let (url, _, server) = local_server(json!({}), 200, true).await;
-        let mut corpus = manifest();
-        corpus.items.truncate(1);
-        let selected = BTreeSet::from(["repeat"]);
-        let keys = GeminiKeys::single("synthetic-local-key");
+        let mut plan = OneItemPlan::new(&url);
+        plan.timeout = Duration::from_millis(50);
         assert!(
-            run_plan(
-                &mut journal,
-                &output,
-                EvalPlan {
-                    corpus: &corpus,
-                    selected: &selected,
-                    repeats: 1,
-                    seed: GENERATION_SEED,
-                    keys: &keys,
-                    url: &url,
-                    stop_after: usize::MAX,
-                    timeout: Duration::from_millis(50)
-                }
-            )
-            .await
-            .is_err()
+            plan.run(&mut journal, &output, 1, usize::MAX)
+                .await
+                .is_err()
         );
         assert!(journal.ledger.pending);
-        let summary = journal.summary(&corpus);
+        let summary = journal.summary(&plan.corpus);
         assert_eq!(summary["open_reservation"], true);
         assert_eq!(summary["interrupted_generations"], 1);
         drop(journal);
@@ -2547,31 +2507,15 @@ mod runner {
         let output = scratch.output();
         let identity = json!({"call_cap":1,"token_cap":100,"requested_rows":2});
         let mut journal = Journal::open(&output, identity.clone(), false).unwrap();
-        let mut corpus = manifest();
-        corpus.items.truncate(1);
-        let selected = BTreeSet::from(["repeat"]);
-        let keys = GeminiKeys::single("synthetic-local-key");
+        let plan = OneItemPlan::new(&url);
         assert!(
-            run_plan(
-                &mut journal,
-                &output,
-                EvalPlan {
-                    corpus: &corpus,
-                    selected: &selected,
-                    repeats: 2,
-                    seed: GENERATION_SEED,
-                    keys: &keys,
-                    url: &url,
-                    stop_after: usize::MAX,
-                    timeout: REPORT_TIMEOUT,
-                }
-            )
-            .await
-            .is_err()
+            plan.run(&mut journal, &output, 2, usize::MAX)
+                .await
+                .is_err()
         );
         assert_eq!(counter.load(std::sync::atomic::Ordering::Relaxed), 1);
         assert!(journal.budget_stopped);
-        assert_eq!(journal.summary(&corpus)["budget_stopped"], true);
+        assert_eq!(journal.summary(&plan.corpus)["budget_stopped"], true);
         drop(journal);
         assert!(
             Journal::open(&output, identity, true)
@@ -2597,30 +2541,14 @@ mod runner {
             false,
         )
         .unwrap();
-        let mut corpus = manifest();
-        corpus.items.truncate(1);
-        let selected = BTreeSet::from(["repeat"]);
-        let keys = GeminiKeys::single("synthetic-local-key");
+        let plan = OneItemPlan::new(&url);
         assert!(
-            run_plan(
-                &mut journal,
-                &output,
-                EvalPlan {
-                    corpus: &corpus,
-                    selected: &selected,
-                    repeats: 1,
-                    seed: GENERATION_SEED,
-                    keys: &keys,
-                    url: &url,
-                    stop_after: usize::MAX,
-                    timeout: REPORT_TIMEOUT
-                }
-            )
-            .await
-            .is_err()
+            plan.run(&mut journal, &output, 1, usize::MAX)
+                .await
+                .is_err()
         );
         assert_eq!(counter.load(std::sync::atomic::Ordering::Relaxed), 1);
-        let summary = journal.summary(&corpus);
+        let summary = journal.summary(&plan.corpus);
         assert_eq!(summary["completed_rows"], 0);
         assert_eq!(summary["stopped_rows"], 1);
         assert_eq!(summary["salvaged_rows"], 1);

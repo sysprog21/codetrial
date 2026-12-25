@@ -125,13 +125,7 @@ fn g2_repeated_server_end_cannot_create_a_second_finish_intent() {
 }
 
 fn g2_fixture_config() -> crate::config::AgentConfig {
-    load_from_pairs([
-        ("LIVEKIT_URL", "wss://example.livekit.cloud"),
-        ("LIVEKIT_API_KEY", "devkey"),
-        ("LIVEKIT_API_SECRET", "devsecret"),
-        ("GOOGLE_API_KEY", "g2-fixture-key"),
-    ])
-    .unwrap()
+    crate::livekit::tests::live_config("GOOGLE_API_KEY", "g2-fixture-key")
 }
 
 struct G2ReportFixture {

@@ -913,9 +913,10 @@ fn livekit_http_base_rewrites_a_scheme_in_any_case() {
 
 #[test]
 fn room_service_response_rejects_malformed_success_json() {
-    let error = parse_room_service_response("ListParticipants", "not json")
-        .unwrap_err()
-        .to_string();
+    let error =
+        crate::livekit::room_service::parse_room_service_response("ListParticipants", "not json")
+            .unwrap_err()
+            .to_string();
 
     assert!(error.contains("ListParticipants returned invalid JSON"));
 }

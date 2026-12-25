@@ -224,12 +224,10 @@ async fn a_listening_floor_hold_discards_the_tool_generation_before_a_release_re
         .output(start + Duration::from_millis(100), true);
     turn.activity.note_output(Instant::now());
     assert_eq!(turn.activity.floor, Floor::Listening);
-    let (mut output_audio, _frames) = test_output_audio();
     let (mut gemini, server) = fake_resumed_socket().await;
     let mut media = CandidateMedia::new();
     settle(
         &mut turn,
-        &mut output_audio,
         &mut gemini,
         &mut media,
         &crate::agent::DataEventResult {
@@ -411,13 +409,7 @@ fn a_replacement_drops_every_wait_the_old_socket_owed() {
 
 /// The interview a packet handler is given, for a room that never connected.
 fn packet_config() -> AgentConfig {
-    load_from_pairs([
-        ("LIVEKIT_URL", "wss://example.livekit.cloud"),
-        ("LIVEKIT_API_KEY", "devkey"),
-        ("LIVEKIT_API_SECRET", "devsecret"),
-        ("GOOGLE_API_KEY", "packet-test-key"),
-    ])
-    .unwrap()
+    live_config("GOOGLE_API_KEY", "packet-test-key")
 }
 
 #[tokio::test]
@@ -531,8 +523,7 @@ async fn an_idle_goaway_resumes_on_a_replacement_socket() {
         let config = packet_config();
         let keys = Arc::new(GeminiKeys::from_config(&config));
         let boot = crate::runtime::bootstrap(&config, "room-test", Some("two-sum"), 45);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let endpoint = format!("ws://{}/", listener.local_addr().unwrap());
+        let (listener, endpoint) = live_listener().await;
         let server = tokio::spawn(async move {
             let (socket, _) = listener.accept().await.unwrap();
             let mut first = tokio_tungstenite::accept_async(socket).await.unwrap();
@@ -578,16 +569,7 @@ async fn an_idle_goaway_resumes_on_a_replacement_socket() {
         assert!(matches!(event, GeminiEvent::GoAway { .. }));
         let (_sender, receiver) = tokio::sync::mpsc::unbounded_channel();
         let events = tokio::sync::Mutex::new(receiver.into());
-        let interview = InterviewContext {
-            config: &config,
-            keys: &keys,
-            boot: &boot,
-            live_endpoint: Some(&endpoint),
-            started_at: Instant::now(),
-            candidate_identity: "candidate",
-            events: &events,
-            slot: None,
-        };
+        let interview = InterviewContext { live_endpoint: Some(&endpoint), ..fixture_interview(&config, &keys, &boot, &events, Instant::now()) };
         let code = EDITOR_CODE;
         let mut turn = hold_turn(RuntimeState {
             code: code.into(),
@@ -662,18 +644,9 @@ async fn only_a_packet_that_starts_a_hold_flushes_the_open_floor_overlap() {
             false,
         ),
     ] {
-        let interview = InterviewContext {
-            config: &config,
-            keys: &keys,
-            boot: &boot,
-            live_endpoint: None,
-            started_at: Instant::now(),
-            candidate_identity: "candidate",
-            events: &events,
-            slot: None,
-        };
+        let interview = fixture_interview(&config, &keys, &boot, &events, Instant::now());
         let mut turn = hold_turn(RuntimeState::default());
-        turn.activity.floor_tracker.observe(
+        turn.probes.floor_tracker.observe(
             Event::Start {
                 generating: true,
                 ahead: Duration::ZERO,
@@ -701,7 +674,7 @@ async fn only_a_packet_that_starts_a_hold_flushes_the_open_floor_overlap() {
             assert!(flow.is_continue());
         }
         let mut records = Vec::new();
-        turn.activity
+        turn.probes
             .floor_tracker
             .observe(Event::Reset, Instant::now(), &mut |r| records.push(r));
         assert_eq!(
@@ -739,18 +712,33 @@ fn the_interview_length_is_counted_in_minutes() {
     let boot = candidate_bootstrap(&config, "room-test", None);
     let (_room_events, events) = tokio::sync::mpsc::unbounded_channel();
     let events = tokio::sync::Mutex::new(events.into());
-    let interview = InterviewContext {
-        config: &config,
-        keys: &keys,
-        boot: &boot,
-        live_endpoint: None,
-        started_at: Instant::now().checked_sub(Duration::from_secs(90)).unwrap(),
-        candidate_identity: "candidate",
-        events: &events,
-        slot: None,
-    };
+    let interview = fixture_interview(
+        &config,
+        &keys,
+        &boot,
+        &events,
+        Instant::now().checked_sub(Duration::from_secs(90)).unwrap(),
+    );
     let minutes = interview.elapsed_min();
     assert!((1.5..1.6).contains(&minutes), "{minutes}");
+}
+
+/// Takes the floor from Jim the way `cut` names: a thinking hold, or a socket
+/// handoff.
+fn take_floor(
+    cut: &str,
+    state: &mut RuntimeState,
+    activity: &mut RuntimeActivity,
+    output: &mut OutputAudio,
+) {
+    let mut probes = TurnProbes::default();
+    match cut {
+        "hold" => session::cut_off_for_hold(state, activity, &mut probes, output),
+        "handoff" => {
+            hand_over(state, activity, &mut probes, output);
+        }
+        _ => unreachable!(),
+    }
 }
 
 #[test]
@@ -766,23 +754,7 @@ fn delivery_uncertainty_is_shared_by_hold_and_socket_handoff() {
         output.playout_deadline = Instant::now() + Duration::from_secs(60);
         state.interviewer_delivery.transcript(0);
         state.interviewer_delivery.audio(output.playout_deadline);
-        match cut {
-            "hold" => session::cut_off_for_hold(
-                &mut state,
-                &mut activity,
-                &mut TurnProbes::default(),
-                &mut output,
-            ),
-            "handoff" => {
-                hand_over(
-                    &mut state,
-                    &mut activity,
-                    &mut TurnProbes::default(),
-                    &mut output,
-                );
-            }
-            _ => unreachable!(),
-        }
+        take_floor(cut, &mut state, &mut activity, &mut output);
         assert!(state.interviewer_delivery.uncertain.contains(&0), "{cut}");
         assert_eq!(state.transcript[0], "Interviewer: Explain the map.");
         state.interviewer_delivery.transcript(1);
@@ -815,23 +787,7 @@ fn delivery_uncertainty_marks_an_open_line_only_when_its_cut_stops_audio() {
             output.playout_deadline = Instant::now() + Duration::from_secs(60);
         }
         assert_eq!(output.is_playing(), playing);
-        match cut {
-            "hold" => session::cut_off_for_hold(
-                &mut state,
-                &mut activity,
-                &mut TurnProbes::default(),
-                &mut output,
-            ),
-            "handoff" => {
-                hand_over(
-                    &mut state,
-                    &mut activity,
-                    &mut TurnProbes::default(),
-                    &mut output,
-                );
-            }
-            _ => unreachable!(),
-        }
+        take_floor(cut, &mut state, &mut activity, &mut output);
         assert_eq!(
             state.interviewer_delivery.uncertain.contains(&0),
             playing,
@@ -911,13 +867,7 @@ fn delivery_uncertainty_after_a_stalled_hold_ends_at_the_next_audio() {
 // cursor stays where it was and the next window starts after it.
 #[test]
 fn delivery_uncertainty_does_not_rewind_an_interim_review() {
-    let config = crate::config::load_from_pairs([
-        ("LIVEKIT_URL", "wss://example.livekit.cloud"),
-        ("LIVEKIT_API_KEY", "devkey"),
-        ("LIVEKIT_API_SECRET", "devsecret"),
-        ("GOOGLE_API_KEY", "google"),
-    ])
-    .unwrap();
+    let config = live_config("GOOGLE_API_KEY", "google");
     let boot = crate::runtime::bootstrap(&config, "interview-fixed", Some("two-sum"), 45);
     let mut state = RuntimeState {
         transcript: vec![
@@ -940,13 +890,7 @@ fn delivery_uncertainty_does_not_rewind_an_interim_review() {
 
 #[test]
 fn delivery_uncertainty_reaches_interim_and_phase_judge_windows() {
-    let config = crate::config::load_from_pairs([
-        ("LIVEKIT_URL", "wss://example.livekit.cloud"),
-        ("LIVEKIT_API_KEY", "devkey"),
-        ("LIVEKIT_API_SECRET", "devsecret"),
-        ("GOOGLE_API_KEY", "google"),
-    ])
-    .unwrap();
+    let config = live_config("GOOGLE_API_KEY", "google");
     let boot = crate::runtime::bootstrap(&config, "interview-fixed", Some("two-sum"), 45);
     let mut state = RuntimeState {
         transcript: vec![
@@ -1082,28 +1026,14 @@ pub(super) async fn fake_recording_socket(
     GeminiLiveSession,
     tokio::task::JoinHandle<Vec<serde_json::Value>>,
 ) {
-    use futures_util::{SinkExt, StreamExt};
-    use tokio_tungstenite::tungstenite::Message;
+    use futures_util::StreamExt;
 
-    let config = load_from_pairs([
-        ("LIVEKIT_URL", "wss://example.livekit.cloud"),
-        ("LIVEKIT_API_KEY", "devkey"),
-        ("LIVEKIT_API_SECRET", "devsecret"),
-        ("GOOGLE_API_KEY", "sequence-test-key"),
-    ])
-    .unwrap();
+    let config = live_config("GOOGLE_API_KEY", "sequence-test-key");
     let keys = GeminiKeys::from_config(&config);
     let boot = crate::runtime::bootstrap(&config, "interview-fixed", Some("two-sum"), 45);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://{}/", listener.local_addr().unwrap());
+    let (listener, url) = live_listener().await;
     let server = tokio::spawn(async move {
-        let (socket, _) = listener.accept().await.unwrap();
-        let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
-        let _setup = socket.next().await.unwrap().unwrap();
-        socket
-            .send(Message::Text(r#"{"setupComplete":{}}"#.into()))
-            .await
-            .unwrap();
+        let mut socket = accept_live(&listener).await;
 
         // Bounded, so a write that never happens fails the test instead of
         // hanging it: under mutation testing a hang is a timeout, which is

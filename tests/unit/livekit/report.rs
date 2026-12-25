@@ -7,8 +7,9 @@
 use super::*;
 
 use crate::agent::record_framework_evidence;
-use crate::config::load_from_pairs;
+use crate::gemini::tests::serve;
 use crate::runtime::bootstrap;
+use crate::runtime::{TOPIC_CODE_UPDATE, TOPIC_CONTROL};
 use std::sync::atomic::AtomicBool;
 
 const SUFFICIENT_SPEECH: &str = "I keep each previously visited value in a map so that I \
@@ -25,13 +26,47 @@ const SUFFICIENT_SPEECH: &str = "I keep each previously visited value in a map s
 /// `bootstrap` stays at the call sites: the problem id and the duration in it
 /// are arguments a test might reasonably vary.
 pub(super) fn report_test_config() -> crate::config::AgentConfig {
-    load_from_pairs([
-        ("LIVEKIT_URL", "wss://example.livekit.cloud"),
-        ("LIVEKIT_API_KEY", "devkey"),
-        ("LIVEKIT_API_SECRET", "devsecret"),
-        ("GOOGLE_API_KEY", "google"),
-    ])
-    .unwrap()
+    crate::livekit::tests::live_config("GOOGLE_API_KEY", "google")
+}
+
+/// A whiteboard interview, which has no editor and no drawn example.
+fn board_bootstrap(config: &crate::config::AgentConfig) -> RuntimeBootstrap<'_> {
+    crate::runtime::bootstrap_with_rounds(
+        config,
+        "interview-board",
+        Some("two-sum"),
+        45,
+        crate::runtime::RuntimeOptions {
+            example_drawing_enabled: false,
+            interview_mode: crate::agent::InterviewMode::Whiteboard,
+            ..Default::default()
+        },
+    )
+}
+
+/// An interview that reached the behavioral round and said enough to assess,
+/// with its state and what the report froze of it.
+fn behavioral_assessment(boot: &RuntimeBootstrap<'_>) -> (RuntimeState, FrozenAssessment) {
+    let mut live = RuntimeState {
+        behavioral_round_started: true,
+        transcript: vec![format!("Candidate: {SUFFICIENT_SPEECH}")],
+        ..RuntimeState::default()
+    };
+    let frozen = freeze_assessment(boot, &mut live, 12.0, Vec::new());
+    (live, frozen)
+}
+
+/// The report written when the model could not be reached.
+fn fallback_report(boot: &RuntimeBootstrap<'_>, state: &RuntimeState) -> serde_json::Value {
+    final_report(
+        None,
+        0,
+        Some("model unavailable"),
+        boot.problem,
+        crate::agent::ReportRounds::of(state),
+        boot.interview_mode,
+        false,
+    )
 }
 
 #[test]
@@ -291,13 +326,7 @@ fn the_rounds_a_report_calls_complete_are_the_ones_with_evidence() {
 /// anywhere in that chain hands the server's Google key to the candidate.
 #[test]
 fn report_error_note_never_carries_the_google_api_key() {
-    let config = load_from_pairs([
-        ("LIVEKIT_URL", "wss://example.livekit.cloud"),
-        ("LIVEKIT_API_KEY", "devkey"),
-        ("LIVEKIT_API_SECRET", "devsecret"),
-        ("GOOGLE_API_KEY", "AQ.Ab8RN6secret"),
-    ])
-    .unwrap();
+    let config = crate::livekit::tests::live_config("GOOGLE_API_KEY", "AQ.Ab8RN6secret");
     let boot = bootstrap(&config, "interview-fixed", Some("two-sum"), 45);
     let leaky = std::io::Error::other(
         "HTTP status server error (503 Service Unavailable) for url \
@@ -360,7 +389,7 @@ fn report_helpers_use_report_topic_prompt_state_and_error_note() {
         boot.interview_mode,
         boot.example_drawing_enabled && state.board_snapshots > 0,
     );
-    let packet = report_data_packet(report).unwrap();
+    let packet = report_data_packet(report);
     let payload: serde_json::Value = serde_json::from_slice(&packet.payload).unwrap();
     let report = report_with_integrity_events(
         payload.clone(),
@@ -691,15 +720,7 @@ fn report_carries_the_debrief() {
     );
     assert_eq!(generated["interviewerVoice"], config.gemini_voice);
     assert_eq!(generated["interviewerAccent"], "Default");
-    let mut fallback = final_report(
-        None,
-        0,
-        Some("model unavailable"),
-        boot.problem,
-        crate::agent::ReportRounds::of(&state),
-        boot.interview_mode,
-        false,
-    );
+    let mut fallback = fallback_report(&boot, &state);
     stamp_report_debrief(&mut fallback, &boot, &state);
 
     for report in [&generated, &fallback] {
@@ -787,15 +808,7 @@ fn an_original_problem_keeps_its_debrief() {
     assert!(boot.problem.source_title().is_none());
 
     let state = RuntimeState::default();
-    let mut report = final_report(
-        None,
-        0,
-        Some("model unavailable"),
-        boot.problem,
-        crate::agent::ReportRounds::of(&state),
-        boot.interview_mode,
-        false,
-    );
+    let mut report = fallback_report(&boot, &state);
     stamp_report_debrief(&mut report, &boot, &state);
 
     assert!(report["debrief"]["scenarioContract"].is_string());
@@ -831,15 +844,7 @@ fn an_original_problem_debrief_still_refuses_a_practice_site() {
     boot.problem = Box::leak(Box::new(tampered));
 
     let state = RuntimeState::default();
-    let mut report = final_report(
-        None,
-        0,
-        Some("model unavailable"),
-        boot.problem,
-        crate::agent::ReportRounds::of(&state),
-        boot.interview_mode,
-        false,
-    );
+    let mut report = fallback_report(&boot, &state);
     stamp_report_debrief(&mut report, &boot, &state);
 
     assert!(
@@ -1014,7 +1019,7 @@ fn a_frozen_report_prompt_is_counted_and_a_missed_deadline_still_reports() {
     // Counted with the system instruction the brief goes out behind.
     assert_eq!(
         state.evidence_ledger.metrics.final_report_prompt_bytes,
-        (crate::agent::report_system_instruction(crate::agent::InterviewMode::Coding).len()
+        (crate::agent::report_system_instruction(crate::agent::InterviewMode::Coding, false).len()
             + 2
             + prompt.len()) as u64
     );
@@ -1033,8 +1038,7 @@ fn a_frozen_report_prompt_is_counted_and_a_missed_deadline_still_reports() {
         "time_up",
         &GeminiKeys::single("google"),
         Err(missed),
-    )
-    .unwrap();
+    );
     let payload: serde_json::Value = serde_json::from_slice(&packet.payload).unwrap();
     assert_eq!(payload["incomplete"], true, "{payload}");
     // The whole generation's deadline, not a claim that Gemini never answered.
@@ -1043,6 +1047,15 @@ fn a_frozen_report_prompt_is_counted_and_a_missed_deadline_still_reports() {
         summary.contains(": Report generation did not finish within 125s. "),
         "{summary}"
     );
+}
+
+/// Whether the original candidate's packet of this kind is what arrived.
+fn asks_retry(topic: Option<&str>, sender: Option<&str>, payload: &[u8]) -> bool {
+    candidate_asks("retry_report", topic, sender, "candidate-original", payload)
+}
+
+fn asks_skip(topic: Option<&str>, sender: Option<&str>, payload: &[u8]) -> bool {
+    candidate_asks("skip_report", topic, sender, "candidate-original", payload)
 }
 
 #[test]
@@ -1057,30 +1070,22 @@ fn only_the_original_candidate_can_request_report_regeneration() {
         .find(|case| case["payload"]["type"] == "retry_report")
         .expect("generated retry fixture");
     let payload = serde_json::to_vec(&retry["payload"]).unwrap();
-    assert!(recovery_request(
-        Some(crate::runtime::TOPIC_CONTROL),
+    assert!(asks_retry(
+        Some(TOPIC_CONTROL),
         Some("candidate-original"),
-        "candidate-original",
         &payload
     ));
     for sender in [None, Some("candidate-other"), Some("interviewer-room")] {
-        assert!(!recovery_request(
-            Some(crate::runtime::TOPIC_CONTROL),
-            sender,
-            "candidate-original",
-            &payload
-        ));
+        assert!(!asks_retry(Some(TOPIC_CONTROL), sender, &payload));
     }
-    assert!(!recovery_request(
-        Some(crate::runtime::TOPIC_CODE_UPDATE),
+    assert!(!asks_retry(
+        Some(TOPIC_CODE_UPDATE),
         Some("candidate-original"),
-        "candidate-original",
         &payload
     ));
-    assert!(!recovery_request(
-        Some(crate::runtime::TOPIC_CONTROL),
+    assert!(!asks_retry(
+        Some(TOPIC_CONTROL),
         Some("candidate-original"),
-        "candidate-original",
         b"not JSON"
     ));
 }
@@ -1113,36 +1118,23 @@ fn only_the_original_candidate_can_skip_the_report() {
         .find(|case| case["name"] == "skip report")
         .expect("generated skip fixture");
     let payload = serde_json::to_vec(&skip["payload"]).unwrap();
-    assert!(skip_request(
-        Some(crate::runtime::TOPIC_CONTROL),
+    assert!(asks_skip(
+        Some(TOPIC_CONTROL),
         Some("candidate-original"),
-        "candidate-original",
         &payload
     ));
     for sender in [None, Some("candidate-other"), Some("interviewer-room")] {
-        assert!(!skip_request(
-            Some(crate::runtime::TOPIC_CONTROL),
-            sender,
-            "candidate-original",
-            &payload
-        ));
+        assert!(!asks_skip(Some(TOPIC_CONTROL), sender, &payload));
     }
-    assert!(!skip_request(
-        Some(crate::runtime::TOPIC_CODE_UPDATE),
+    assert!(!asks_skip(
+        Some(TOPIC_CODE_UPDATE),
         Some("candidate-original"),
-        "candidate-original",
         &payload
     ));
-    assert!(!skip_request(
-        None,
+    assert!(!asks_skip(None, Some("candidate-original"), &payload));
+    assert!(!asks_skip(
+        Some(TOPIC_CONTROL),
         Some("candidate-original"),
-        "candidate-original",
-        &payload
-    ));
-    assert!(!skip_request(
-        Some(crate::runtime::TOPIC_CONTROL),
-        Some("candidate-original"),
-        "candidate-original",
         b"not JSON"
     ));
 
@@ -1150,17 +1142,15 @@ fn only_the_original_candidate_can_skip_the_report() {
     // not a retry: the recovery wait must not treat it as one.
     for other in ["retry_report", "end_interview", "report_received"] {
         let other = serde_json::to_vec(&serde_json::json!({ "type": other })).unwrap();
-        assert!(!skip_request(
-            Some(crate::runtime::TOPIC_CONTROL),
+        assert!(!asks_skip(
+            Some(TOPIC_CONTROL),
             Some("candidate-original"),
-            "candidate-original",
             &other
         ));
     }
-    assert!(!recovery_request(
-        Some(crate::runtime::TOPIC_CONTROL),
+    assert!(!asks_retry(
+        Some(TOPIC_CONTROL),
         Some("candidate-original"),
-        "candidate-original",
         &payload
     ));
 }
@@ -1351,13 +1341,7 @@ fn the_report_transcript_marks_where_the_round_opened() {
 fn report_metadata_uses_the_frozen_assessment() {
     let config = report_test_config();
     let boot = bootstrap(&config, "interview-fixed", Some("two-sum"), 45);
-    let mut live = RuntimeState {
-        behavioral_round_started: true,
-        ..RuntimeState::default()
-    };
-    live.transcript
-        .push(format!("Candidate: {SUFFICIENT_SPEECH}"));
-    let mut frozen = freeze_assessment(&boot, &mut live, 12.0, Vec::new());
+    let (mut live, mut frozen) = behavioral_assessment(&boot);
     live.code = "post-interview edits".into();
     live.hints_used = 5;
     assert!(!frozen.prompt.contains("post-interview edits"));
@@ -1377,8 +1361,7 @@ fn report_metadata_uses_the_frozen_assessment() {
         "interview_complete",
         &GeminiKeys::single("test"),
         Ok(Err(std::io::Error::other("503").into())),
-    )
-    .unwrap();
+    );
     let report: serde_json::Value = serde_json::from_slice(&packet.payload).unwrap();
     assert!(report["integrityEvents"].as_array().unwrap().is_empty());
     assert_ne!(
@@ -1756,19 +1739,11 @@ async fn a_report_lost_to_503s_is_regenerated_from_the_frozen_interview() {
             }
         }),
     );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (url, server) = serve(app).await;
 
     let config = report_test_config();
     let boot = bootstrap(&config, "interview-fixed", Some("two-sum"), 45);
-    let mut live = RuntimeState {
-        behavioral_round_started: true,
-        ..RuntimeState::default()
-    };
-    live.transcript
-        .push(format!("Candidate: {SUFFICIENT_SPEECH}"));
-    let mut frozen = freeze_assessment(&boot, &mut live, 12.0, Vec::new());
+    let (_, mut frozen) = behavioral_assessment(&boot);
     let keys = GeminiKeys::single("recovery-e2e");
     let (flag, again) = (AtomicBool::default(), AtomicBool::default());
     let first = generate_at(
@@ -1865,19 +1840,11 @@ async fn a_report_refused_after_both_repairs_is_regenerated_on_another_seed() {
             }
         }),
     );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (url, server) = serve(app).await;
 
     let config = report_test_config();
     let boot = bootstrap(&config, "interview-fixed", Some("two-sum"), 45);
-    let mut live = RuntimeState {
-        behavioral_round_started: true,
-        ..RuntimeState::default()
-    };
-    live.transcript
-        .push(format!("Candidate: {SUFFICIENT_SPEECH}"));
-    let mut frozen = freeze_assessment(&boot, &mut live, 12.0, Vec::new());
+    let (_, mut frozen) = behavioral_assessment(&boot);
     let keys = GeminiKeys::single("schema-recovery");
     let (flag, again) = (AtomicBool::default(), AtomicBool::default());
     let first = generate_at(
@@ -2351,7 +2318,7 @@ pub(super) fn receipt_bytes(id: &str) -> Vec<u8> {
 /// Built by the same `report_data_packet` the agent sends, so the topic and
 /// reliability under test cannot drift from the real packet's.
 pub(super) fn delivery_test_packet(payload: Vec<u8>) -> DataPacket {
-    let packet = report_data_packet(serde_json::from_slice(&payload).unwrap()).unwrap();
+    let packet = report_data_packet(serde_json::from_slice(&payload).unwrap());
     assert_eq!(packet.payload, payload, "the test bytes are the bytes sent");
     packet
 }
@@ -2699,17 +2666,7 @@ async fn presence_is_read_again_after_a_republish() {
 #[test]
 fn a_whiteboard_report_is_built_from_the_board_and_not_the_editor() {
     let config = report_test_config();
-    let boot = crate::runtime::bootstrap_with_rounds(
-        &config,
-        "interview-board",
-        Some("two-sum"),
-        45,
-        crate::runtime::RuntimeOptions {
-            example_drawing_enabled: false,
-            interview_mode: crate::agent::InterviewMode::Whiteboard,
-            ..Default::default()
-        },
-    );
+    let boot = board_bootstrap(&config);
     let state = RuntimeState {
         interview_mode: crate::agent::InterviewMode::Whiteboard,
         board_snapshots: 9,
@@ -2735,17 +2692,7 @@ fn a_whiteboard_report_is_built_from_the_board_and_not_the_editor() {
 #[test]
 fn a_frozen_assessment_keeps_its_boards_for_every_generation() {
     let config = report_test_config();
-    let boot = crate::runtime::bootstrap_with_rounds(
-        &config,
-        "interview-board",
-        Some("two-sum"),
-        45,
-        crate::runtime::RuntimeOptions {
-            example_drawing_enabled: false,
-            interview_mode: crate::agent::InterviewMode::Whiteboard,
-            ..Default::default()
-        },
-    );
+    let boot = board_bootstrap(&config);
     let state = RuntimeState {
         interview_mode: crate::agent::InterviewMode::Whiteboard,
         board_strokes: 12,

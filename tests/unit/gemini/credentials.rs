@@ -157,8 +157,11 @@ fn a_sole_key_is_never_taken_out_of_rotation() {
 /// Expires a cooldown without waiting, after checking it was armed: an insert
 /// of an already-past deadline would pass whether the failure took or not.
 fn expire_live_cooldown(key: &str) {
-    let mut cooldowns = COOLDOWNS.get().unwrap().lock().unwrap();
-    assert!(cooling_down(cooldowns[key].live, Instant::now()), "{key}");
+    let mut cooldowns = COOLDOWNS.lock().unwrap();
+    assert!(
+        cooling_down(cooldowns[key].live.until, Instant::now()),
+        "{key}"
+    );
     cooldowns.remove(key);
 }
 
@@ -492,10 +495,11 @@ fn a_rejected_key_returns_after_its_cooldown() {
         ApiSurface::Live,
     );
     let armed = {
-        let cooldowns = COOLDOWNS.get().unwrap().lock().unwrap();
+        let cooldowns = COOLDOWNS.lock().unwrap();
         let now = Instant::now();
         ["rejected-return-a", "rejected-return-b"].map(|key| {
-            cooling_down(cooldowns[key].live, now) && cooling_down(cooldowns[key].report, now)
+            cooling_down(cooldowns[key].live.until, now)
+                && cooling_down(cooldowns[key].report.until, now)
         })
     };
     assert_eq!(armed, [true, true]);
@@ -533,14 +537,14 @@ fn an_exhausted_rotation_names_its_first_quota_key_back() {
         CredentialFailure::Quota,
         ApiSurface::Live,
     );
-    let quota_back = COOLDOWNS.get().unwrap().lock().unwrap()["exhausted-wait-b"].live;
+    let quota_back = COOLDOWNS.lock().unwrap()["exhausted-wait-b"].live.until;
     assert_eq!(exhausted_until(&keys.select().unwrap_err()), quota_back);
     keys.failed(
         "exhausted-wait-b",
         CredentialFailure::Quota,
         ApiSurface::Report,
     );
-    let report_back = COOLDOWNS.get().unwrap().lock().unwrap()["exhausted-wait-b"].report;
+    let report_back = COOLDOWNS.lock().unwrap()["exhausted-wait-b"].report.until;
     assert_eq!(
         exhausted_until(&keys.select_report().unwrap_err()),
         report_back
@@ -599,7 +603,6 @@ async fn check_tries_each_key_once_even_when_cooldowns_expire() {
             let (socket, _) = listener.accept().await.unwrap();
             seen.fetch_add(1, Ordering::SeqCst);
             COOLDOWNS
-                .get_or_init(Mutex::default)
                 .lock()
                 .unwrap()
                 .retain(|key, _| !key.starts_with("check-bounded"));
@@ -635,4 +638,44 @@ fn only_a_causeless_empty_rotation_ran_dry() {
     assert!(!rotation_ran_dry(&exhausted(None, true)));
     assert!(!rotation_ran_dry(&exhausted(Some(Instant::now()), true)));
     assert!(!rotation_ran_dry(&io::Error::other("1011 Internal error")));
+}
+
+/// One socket names its refused key once. An interview's recovery asks the
+/// socket it replaces before and after the speech handoff, and a second record
+/// would push the cooldown out from the later moment. A socket Gemini said
+/// nothing about keeps its key for when it does.
+#[tokio::test]
+async fn a_socket_s_refused_key_is_recorded_once() {
+    use futures_util::StreamExt;
+
+    let config = crate::gemini::tests::live_config(&[(
+        "GOOGLE_API_KEYS",
+        "record-once-first,record-once-second",
+    )]);
+    let keys = GeminiKeys::from_config(&config);
+    let boot = crate::runtime::bootstrap(&config, "recorded-failure", Some("two-sum"), 45);
+    let (url, peer) = crate::gemini::tests::live_server(|mut socket| async move {
+        while let Some(Ok(_)) = socket.next().await {}
+    })
+    .await;
+    let mut session = crate::gemini::open_live_session_at(&url, &boot, None)
+        .await
+        .unwrap();
+    session.credential = Some(keys.select().unwrap());
+
+    session.record_failure(&keys);
+    assert_eq!(keys.select().unwrap(), "record-once-first");
+
+    *locked(&session.failure) = Some(CredentialFailure::Quota);
+    session.record_failure(&keys);
+    assert_eq!(keys.select().unwrap(), "record-once-second");
+    let until = COOLDOWNS.lock().unwrap()["record-once-first"].live.until;
+    std::thread::sleep(Duration::from_millis(2));
+    session.record_failure(&keys);
+    assert_eq!(
+        COOLDOWNS.lock().unwrap()["record-once-first"].live.until,
+        until
+    );
+    drop(session);
+    peer.await.unwrap();
 }

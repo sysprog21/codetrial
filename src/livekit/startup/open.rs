@@ -368,10 +368,8 @@ pub(in crate::livekit) async fn open_session<'a>(
     let (output_audio, gemini, media, turn, started_at, restarts) = match started {
         Ok(started) => started,
         Err(error) => {
-            if !room_closed
-                && let Ok(packet) =
-                    browser_packet(TOPIC_CONTROL, &startup_state(Some(error.as_ref())))
-            {
+            if !room_closed {
+                let packet = browser_packet(TOPIC_CONTROL, &startup_state(Some(error.as_ref())));
                 let id = crate::sha256_hex(&[&packet.payload]);
                 publish_startup_failure(
                     room.publish_data(packet),
@@ -447,28 +445,16 @@ async fn start_interview(
 
     // Generated beside the setup below and picked up whenever it lands: a tool
     // round before it is ready simply plays nothing.
-    let tool_ack = Arc::new(std::sync::OnceLock::new());
-    let mut tool_ack_task = None;
-    if config.gemini_tool_ack {
-        let (keys, slot) = (Arc::clone(keys), Arc::clone(&tool_ack));
-        let (voice, accent) = (boot.voice.to_string(), boot.accent.map(str::to_string));
-        let task = tokio::spawn(async move {
-            match crate::gemini::tool_ack_clip(
-                &keys,
-                &voice,
-                accent.as_deref(),
-                GEMINI_OUTPUT_AUDIO_SAMPLE_RATE,
-            )
-            .await
-            {
-                Ok(pcm) => {
-                    let _ = slot.set(media::trim_silence(&pcm, GEMINI_OUTPUT_AUDIO_SAMPLE_RATE));
-                }
-                Err(error) => eprintln!("tool acknowledgement not generated: {error}"),
-            }
-        });
-        tool_ack_task = Some(media::AbortOnDrop(task.abort_handle()));
-    }
+    let tool_ack = if config.gemini_tool_ack {
+        media::ToolAck::generate(
+            keys,
+            boot.voice,
+            boot.accent,
+            GEMINI_OUTPUT_AUDIO_SAMPLE_RATE,
+        )
+    } else {
+        media::ToolAck::default()
+    };
 
     // Only the Gemini session overlaps, and only because it touches nothing in
     // the room. Isolation and publication cannot: isolation exists so that one
@@ -483,11 +469,12 @@ async fn start_interview(
     let mut restarts = 0;
     let mut room_ready = Duration::ZERO;
     let mut gemini_ready = Duration::ZERO;
-    let (mut output_audio, mut gemini) = tokio::try_join!(
+    let (output_audio, mut gemini) = tokio::try_join!(
         async {
             isolate_local_agent(config, room_name, agent_identity).await;
             let published =
-                publish_output_audio(room.connected(), GEMINI_OUTPUT_AUDIO_SAMPLE_RATE).await;
+                publish_output_audio(room.connected(), GEMINI_OUTPUT_AUDIO_SAMPLE_RATE, tool_ack)
+                    .await;
             room_ready = setup_began.elapsed();
             published
         },
@@ -512,8 +499,6 @@ async fn start_interview(
             opened
         },
     )?;
-
-    output_audio.adopt_tool_ack(tool_ack, tool_ack_task);
 
     // Which branch held the greeting back: an earlier Gemini connect can only
     // help when Gemini is the later of the two.

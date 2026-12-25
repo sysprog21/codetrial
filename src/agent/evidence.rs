@@ -7,32 +7,22 @@
 use crate::sha256_hex;
 use serde::{Deserialize, Serialize};
 
+mod code_change;
 mod hint_outcome;
 mod node_kinds;
 mod run_signals;
+use code_change::classify_change;
 pub(crate) use hint_outcome::{HeldBack, HintOutcome};
+#[cfg(test)]
 pub(super) use node_kinds::comment_kind;
-use node_kinds::{
-    closure_kind, control_kind, data_structure_kind, interface_kind, loop_kind, unnest,
-};
-pub(super) use run_signals::DiagnosticCategory;
 use run_signals::TestState;
 pub(crate) use run_signals::run_failed_to_start;
+pub(super) use run_signals::{DiagnosticCategory, UNKNOWN_TEST_LANGUAGE};
 
 const LEDGER_VERSION: u32 = 1;
 const MAX_LEDGER_ENTRIES: usize = 256;
 const MAX_CONVERSATION_SEQUENCE: usize = 16;
 const MAX_CODE_DIGEST_HISTORY: usize = 16;
-/// How many changed node kinds one edit may record. A paste over the template
-/// changes dozens of kinds at once, and the list is kept twice, in
-/// `code.last_analysis` and in the entry. No prompt carries it; the ledger and
-/// its replay do.
-const MAX_CHANGED_NODE_FACTS: usize = 12;
-/// Qualifies a node kind that was found inside a closure, so that the facts can
-/// tell a lambda's parameter list from the enclosing function's. Both are
-/// spelled `formal_parameters` in Java and `parameter_list` in C++, and reading
-/// them as one kind made a sort comparator a signature change.
-const CLOSURE_PREFIX: &str = "closure.";
 /// The largest buffer the parser is asked to read. The analysis runs inline on
 /// the agent's task, and with the tree cache an edit costs about 1 ms at fifty
 /// lines and 12 ms at five hundred, measured optimized; an interview's code is
@@ -280,69 +270,6 @@ pub struct EvidenceMetrics {
     /// byte counts cannot give: two different prompts of one length count
     /// the same. Empty until something is sent.
     pub model_input_digest: String,
-}
-
-impl EvidenceMetrics {
-    /// What the session spent, for an operator, in the `codetrial <event>
-    /// key=value` shape the rest of the runtime writes its machine-readable
-    /// lines in.
-    ///
-    /// A counter nothing reads is not a measurement. Every model-bound byte was
-    /// counted, carried through the session and then dropped with the state
-    /// that held it, so the numbers existed for the tests that asserted on them
-    /// and for nothing else.
-    ///
-    /// Built as a value rather than printed, so a test can read it: the one
-    /// part of a line written with `eprintln!` alone that nothing can check is
-    /// the format string, which is the whole of what this is. Destructured
-    /// rather than passed positionally for the same reason: a line of `{}` in
-    /// bytes/count pairs put the correctness of the line in the argument order,
-    /// where swapping two adjacent ones compiles and reads wrong. A count of
-    /// them in this sentence would be one more thing to bump per field, and
-    /// the one that was here had already gone stale.
-    ///
-    /// Stderr and never the report or the projection, for the reason the
-    /// counters exist under: a model handed its own byte count is being told
-    /// something no interview should turn on.
-    pub(crate) fn cost_line(&self) -> String {
-        let Self {
-            raw_events_received,
-            code_events_emitted,
-            live_setup_count,
-            live_setup_bytes,
-            watch_prompt_count,
-            watch_prompt_bytes,
-            turn_prompt_count,
-            turn_prompt_bytes,
-            interim_prompt_count,
-            interim_prompt_bytes,
-            final_report_prompt_count,
-            final_report_prompt_bytes,
-            read_editor_calls,
-            read_editor_bytes,
-            tool_response_count,
-            tool_response_bytes,
-            model_input_digest: _,
-        } = self;
-        let total = live_setup_bytes
-            + watch_prompt_bytes
-            + turn_prompt_bytes
-            + interim_prompt_bytes
-            + final_report_prompt_bytes
-            + read_editor_bytes
-            + tool_response_bytes;
-        format!(
-            "codetrial model_input_bytes total={total} \
-             setup={live_setup_bytes}/{live_setup_count} \
-             watch={watch_prompt_bytes}/{watch_prompt_count} \
-             turn={turn_prompt_bytes}/{turn_prompt_count} \
-             interim={interim_prompt_bytes}/{interim_prompt_count} \
-             report={final_report_prompt_bytes}/{final_report_prompt_count} \
-             read_editor={read_editor_bytes}/{read_editor_calls} \
-             tool={tool_response_bytes}/{tool_response_count} \
-             events_received={raw_events_received} code_events={code_events_emitted}"
-        )
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -685,6 +612,67 @@ impl EvidenceLedger {
         self.entries.push(entry);
     }
 
+    /// What the session spent, for an operator, in the `codetrial <event>
+    /// key=value` shape the rest of the runtime writes its machine-readable
+    /// lines in.
+    ///
+    /// A counter nothing reads is not a measurement. Every model-bound byte was
+    /// counted, carried through the session and then dropped with the state
+    /// that held it, so the numbers existed for the tests that asserted on them
+    /// and for nothing else.
+    ///
+    /// Built as a value rather than printed, so a test can read it: the one
+    /// part of a line written with `eprintln!` alone that nothing can check is
+    /// the format string, which is the whole of what this is. Destructured
+    /// rather than passed positionally for the same reason: a line of `{}` in
+    /// bytes/count pairs put the correctness of the line in the argument order,
+    /// where swapping two adjacent ones compiles and reads wrong. A count of
+    /// them in this sentence would be one more thing to bump per field, and
+    /// the one that was here had already gone stale.
+    ///
+    /// Stderr and never the report or the projection, for the reason the
+    /// counters exist under: a model handed its own byte count is being told
+    /// something no interview should turn on.
+    pub(crate) fn cost_line(&self) -> String {
+        let EvidenceMetrics {
+            raw_events_received,
+            code_events_emitted,
+            live_setup_count,
+            live_setup_bytes,
+            watch_prompt_count,
+            watch_prompt_bytes,
+            turn_prompt_count,
+            turn_prompt_bytes,
+            interim_prompt_count,
+            interim_prompt_bytes,
+            final_report_prompt_count,
+            final_report_prompt_bytes,
+            read_editor_calls,
+            read_editor_bytes,
+            tool_response_count,
+            tool_response_bytes,
+            model_input_digest: _,
+        } = &self.metrics;
+        let total = live_setup_bytes
+            + watch_prompt_bytes
+            + turn_prompt_bytes
+            + interim_prompt_bytes
+            + final_report_prompt_bytes
+            + read_editor_bytes
+            + tool_response_bytes;
+        format!(
+            "codetrial model_input_bytes total={total} \
+             setup={live_setup_bytes}/{live_setup_count} \
+             watch={watch_prompt_bytes}/{watch_prompt_count} \
+             turn={turn_prompt_bytes}/{turn_prompt_count} \
+             interim={interim_prompt_bytes}/{interim_prompt_count} \
+             report={final_report_prompt_bytes}/{final_report_prompt_count} \
+             read_editor={read_editor_bytes}/{read_editor_calls} \
+             tool={tool_response_bytes}/{tool_response_count} \
+             events_received={raw_events_received} code_events={code_events_emitted}"
+        )
+    }
+
     /// Counts an event at the browser boundary before reducers accept or
     /// discard it. This is intentionally separate from ledger entries: a
     /// malformed or refused packet is still received, but is not evidence.
@@ -800,11 +788,10 @@ impl EvidenceLedger {
         // semantic change before they had typed anything. The parse itself
         // survives: a buffer either parses or it does not, whoever wrote it.
         let observed = if candidate_edit {
-            analysis.clone()
+            analysis
         } else {
-            CodeAnalysis::observed(analysis.observation.clone())
+            CodeAnalysis::observed(analysis.observation)
         };
-        self.code.last_analysis = Some(observed.clone());
         self.metrics.code_events_emitted += 1;
         if candidate_edit {
             self.record_sequence("edit");
@@ -822,12 +809,13 @@ impl EvidenceLedger {
                 "revision": self.code.revision,
                 "semanticRevision": self.code.semantic_revision,
                 "digest": digest,
-                "parser": analysis.observation,
+                "parser": observed.observation,
                 "classification": observed.classification,
                 "semanticChange": observed.semantic_change,
                 "changedNodes": observed.changed_nodes,
             }),
         );
+        self.code.last_analysis = Some(observed);
     }
 
     fn record_diagnostic(
@@ -952,13 +940,9 @@ fn state_digest(language: &str, code: &str) -> String {
     ])
 }
 
-pub(crate) fn analyze_code(language: &str, previous: &str, current: &str) -> CodeAnalysis {
-    analyze_sides(None, language, previous, current).0
-}
-
-/// The same analysis, and beside it what the current buffer is on its own.
+/// What an edit changed, and beside it what the current buffer is on its own.
 ///
-/// `analyze_code` collapses the two sides into one `syntax_invalid`, which is
+/// The analysis collapses the two sides into one `syntax_invalid`, which is
 /// the right answer to "what does this edit show" and the wrong one to "is the
 /// candidate's buffer a program now". A caller that needs the second was
 /// re-parsing `current` with [`observe_code`] to ask it, which is a third parse
@@ -979,17 +963,8 @@ pub(crate) fn analyze_code(language: &str, previous: &str, current: &str) -> Cod
 /// agent's task up to three times a second. The current buffer is parsed
 /// incrementally from the previous tree edited to match it, which tree-sitter
 /// guarantees produces the tree a fresh parse would.
-pub(crate) fn analyze_code_cached(
+pub(crate) fn analyze_code(
     cache: &mut ParseCache,
-    language: &str,
-    previous: &str,
-    current: &str,
-) -> (CodeAnalysis, CodeObservation) {
-    analyze_sides(Some(cache), language, previous, current)
-}
-
-fn analyze_sides(
-    cache: Option<&mut ParseCache>,
     language: &str,
     previous: &str,
     current: &str,
@@ -1001,10 +976,10 @@ fn analyze_sides(
     if previous.len().max(current.len()) > MAX_PARSED_BYTES {
         return unavailable();
     }
-    let cached = cache
-        .as_deref()
-        .and_then(|cache| cache.tree_for(grammar, previous));
-    let Some(previous_tree) = cached.or_else(|| parse_with(grammar, previous, None)) else {
+    let Some(previous_tree) = cache
+        .tree_for(grammar, previous)
+        .or_else(|| parse_with(grammar, previous, None))
+    else {
         return unavailable();
     };
     let mut edited = previous_tree.clone();
@@ -1012,9 +987,7 @@ fn analyze_sides(
     let Some(current_tree) = parse_with(grammar, current, Some(&edited)) else {
         return unavailable();
     };
-    if let Some(cache) = cache {
-        cache.store(grammar, current, &current_tree);
-    }
+    cache.store(grammar, current, &current_tree);
     let current_alone = if current_tree.root_node().has_error() {
         CodeObservation::SyntaxInvalid
     } else {
@@ -1026,73 +999,11 @@ fn analyze_sides(
             current_alone,
         );
     }
-    let before = syntax_facts(previous_tree.root_node(), previous, grammar);
-    let after = syntax_facts(current_tree.root_node(), current, grammar);
-    let changed_nodes = changed_node_facts(&before.node_counts, &after.node_counts);
-
-    // Read once, and read whole. The predicates below disagree on purpose about
-    // what a closure's insides mean: a loop written inside a lambda is still a
-    // loop the candidate wrote, and a dict built in one is still a dict, but a
-    // closure's parameter list is not the enclosing function's signature. So
-    // the first two are asked about the kind with its nesting stripped and the
-    // last about the kind as recorded. Spelled out here because it used to be
-    // an accident -- two predicates matched exactly and one on substrings, so
-    // the prefix blinded two of the three and not the third, and nothing said
-    // which behaviour was meant.
-    let changed_kinds = || {
-        changed_nodes
-            .iter()
-            .map(|fact| fact.split(':').next().unwrap_or_default())
-    };
-    let classification = if before.node_counts == after.node_counts
-        && before.identifiers == after.identifiers
-        && before.leaves == after.leaves
-        && before.shape == after.shape
-    {
-        if before.comments != after.comments {
-            CodeChangeClass::CommentOnly
-        } else {
-            CodeChangeClass::FormattingOnly
-        }
-    } else if before.interface_leaves != after.interface_leaves {
-        CodeChangeClass::FunctionInterface
-    } else if before.loop_bindings != after.loop_bindings {
-        CodeChangeClass::ControlFlow
-    } else if before.node_counts == after.node_counts && before.leaves == after.leaves {
-        // Same identifiers in a different order is not a rename, it is an
-        // argument swap, and calling it `identifier_only` told the report the
-        // candidate had renamed something while the call they actually changed
-        // went unmentioned. The multiset separates the two.
-        //
-        // Nor is pointing one reference at another name that already exists.
-        // `return x` becoming `return y` changes what the function returns, and
-        // read as a rename it never armed a review. A rename maps every
-        // occurrence of one name to one new name and no two names to the same
-        // one, and each changed reference has to resolve, old name and new, to
-        // the same local binding.
-        if before.shape == after.shape
-            && before.identifiers != after.identifiers
-            && sorted(&before.identifiers) != sorted(&after.identifiers)
-            && consistent_rename(&before, &after)
-        {
-            CodeChangeClass::IdentifierOnly
-        } else {
-            CodeChangeClass::Expression
-        }
-    } else if before.node_counts == after.node_counts {
-        CodeChangeClass::Expression
-    } else if changed_kinds().any(|kind| control_kind(unnest(kind))) {
-        CodeChangeClass::ControlFlow
-    } else if changed_kinds().any(|kind| data_structure_kind(unnest(kind))) {
-        CodeChangeClass::DataStructure
-    } else if changed_kinds().any(interface_kind) {
-        CodeChangeClass::FunctionInterface
-    } else {
-        // Every kind outside the three categories, however many moved. Adding
-        // `- 1` to a loop bound adds an operator and a literal, two kinds, and
-        // counting them as a mixed edit described one expression as several.
-        CodeChangeClass::Expression
-    };
+    let (classification, changed_nodes) = classify_change(
+        (previous_tree.root_node(), previous),
+        (current_tree.root_node(), current),
+        grammar,
+    );
     let semantic_change = !matches!(
         classification,
         CodeChangeClass::FormattingOnly | CodeChangeClass::CommentOnly
@@ -1102,11 +1013,7 @@ fn analyze_sides(
             observation: CodeObservation::Parsed,
             classification: Some(classification),
             semantic_change,
-
-            // Bounded after classifying, never before: the facts are ordered by
-            // node kind, so a cap applied first would decide control flow
-            // against whatever the alphabet happened to keep.
-            changed_nodes: bounded_node_facts(changed_nodes),
+            changed_nodes,
         },
         CodeObservation::Parsed,
     )
@@ -1120,21 +1027,10 @@ fn analyze_sides(
 /// only keeps a recovery baseline when the buffer before the invalid draft was
 /// seen to parse, and claiming the parser was unavailable for a language the
 /// server parses fine left that condition permanently false.
-pub(crate) fn observe_code(language: &str, code: &str) -> CodeAnalysis {
-    observe(None, language, code)
-}
-
-/// [`observe_code`], leaving the tree in `cache` so the next edit in the tab
-/// just switched to diffs against it without parsing it again.
-pub(crate) fn observe_code_cached(
-    cache: &mut ParseCache,
-    language: &str,
-    code: &str,
-) -> CodeAnalysis {
-    observe(Some(cache), language, code)
-}
-
-fn observe(cache: Option<&mut ParseCache>, language: &str, code: &str) -> CodeAnalysis {
+///
+/// The tree stays in `cache`, so the next edit in the tab just switched to
+/// diffs against it without parsing it again.
+pub(crate) fn observe_code(cache: &mut ParseCache, language: &str, code: &str) -> CodeAnalysis {
     let Some(grammar) = grammar_key(language) else {
         return parser_unavailable();
     };
@@ -1144,9 +1040,7 @@ fn observe(cache: Option<&mut ParseCache>, language: &str, code: &str) -> CodeAn
     let Some(tree) = parse_with(grammar, code, None) else {
         return parser_unavailable();
     };
-    if let Some(cache) = cache {
-        cache.store(grammar, code, &tree);
-    }
+    cache.store(grammar, code, &tree);
     CodeAnalysis::observed(if tree.root_node().has_error() {
         CodeObservation::SyntaxInvalid
     } else {
@@ -1259,108 +1153,9 @@ pub(super) fn input_edit(old: &str, new: &str) -> tree_sitter::InputEdit {
 /// The grammar a language is parsed with, spelled as the static name the parser
 /// pool is keyed by.
 pub(super) fn grammar_key(language: &str) -> Option<&'static str> {
-    Some(match language {
-        "c" => "c",
-        "cpp" => "cpp",
-        "java" => "java",
-        "javascript" => "javascript",
-        "python" => "python",
-        _ => return None,
-    })
-}
-
-/// Keeps the count of what was dropped rather than the facts themselves, so a
-/// truncated list still says it is one.
-fn bounded_node_facts(mut facts: Vec<String>) -> Vec<String> {
-    if facts.len() <= MAX_CHANGED_NODE_FACTS {
-        return facts;
-    }
-    let dropped = facts.len() - MAX_CHANGED_NODE_FACTS;
-    facts.truncate(MAX_CHANGED_NODE_FACTS);
-    facts.push(format!("+{dropped} more"));
-    facts
-}
-
-/// A spelling substitution needs a binding in the same scope. Otherwise
-/// `min(xs)` becoming `max(xs)` would suppress review of a changed computation.
-/// Unrecognized bindings and references across scopes stay substantive; this
-/// is deliberately not a name resolver for all five languages.
-fn consistent_rename(before: &SyntaxFacts<'_>, after: &SyntaxFacts<'_>) -> bool {
-    let mut forward = std::collections::HashMap::new();
-    let mut backward = std::collections::HashMap::new();
-    before.identifiers.len() == after.identifiers.len()
-        && before
-            .identifiers
-            .iter()
-            .zip(&after.identifiers)
-            .enumerate()
-            .all(|(index, (old, new))| {
-                *forward.entry(*old).or_insert(*new) == *new
-                    && *backward.entry(*new).or_insert(*old) == *old
-                    && (old == new || {
-                        let old_scope = before.identifier_scopes[index];
-                        old_scope == after.identifier_scopes[index]
-                            && old_scope.is_some_and(|scope| {
-                                let bound = before.resolve(scope, old);
-                                bound.is_some() && bound == after.resolve(scope, new)
-                            })
-                    })
-            })
-}
-
-impl SyntaxFacts<'_> {
-    /// The scope whose binding a reference to `name` in `scope` reads: the
-    /// nearest enclosing one that binds it. A reference inside a loop or a
-    /// branch reads the function's local, so requiring the binding in the
-    /// reference's own scope called every rename of a variable used in a
-    /// block a change of program. A Python class body is skipped from the
-    /// methods inside it, which cannot see its names.
-    fn resolve(&self, scope: usize, name: &str) -> Option<usize> {
-        std::iter::successors(Some(scope), |&current| self.scope_parents[current]).find(
-            |&current| {
-                (current == scope || !self.class_scopes.contains(&current))
-                    && self.local_bindings.contains(&(current, name))
-            },
-        )
-    }
-}
-
-fn local_binding(node: tree_sitter::Node<'_>) -> bool {
-    let Some(parent) = node.parent() else {
-        return false;
-    };
-    let field = |name| parent.child_by_field_name(name) == Some(node);
-    match parent.kind() {
-        "parameters" | "formal_parameters" | "lambda_parameters" => true,
-        "assignment" | "for_statement" | "for_in_clause" => field("left"),
-        "variable_declarator" | "formal_parameter" | "catch_formal_parameter" => field("name"),
-        "init_declarator" | "parameter_declaration" => field("declarator"),
-        "default_parameter" | "typed_default_parameter" => field("name"),
-
-        // Python's typed parameter names its identifier with no field.
-        "typed_parameter" => parent.named_child(0) == Some(node),
-        _ => false,
-    }
-}
-
-fn local_reference(node: tree_sitter::Node<'_>) -> bool {
-    let Some(parent) = node.parent() else {
-        return false;
-    };
-    // Member names and keyword labels do not refer to a local of that spelling.
-    !["attribute", "field", "name", "alias"]
+    ["c", "cpp", "java", "javascript", "python"]
         .into_iter()
-        .any(|field| parent.child_by_field_name(field) == Some(node))
-        && !matches!(
-            parent.kind(),
-            "dotted_name" | "global_statement" | "nonlocal_statement" | "method_reference"
-        )
-}
-
-fn sorted<'a>(identifiers: &[&'a str]) -> Vec<&'a str> {
-    let mut sorted = identifiers.to_vec();
-    sorted.sort_unstable();
-    sorted
+        .find(|grammar| *grammar == language)
 }
 
 pub(super) fn parser_language(language: &str) -> Option<tree_sitter::Language> {
@@ -1376,346 +1171,4 @@ pub(super) fn parser_language(language: &str) -> Option<tree_sitter::Language> {
 
 pub(crate) fn parser_unavailable() -> CodeAnalysis {
     CodeAnalysis::observed(CodeObservation::ParserUnavailable)
-}
-
-/// Borrowed from the trees and buffers being compared, which outlive it: the
-/// facts are only ever compared with each other inside one analysis and never
-/// stored, so hashing each token (and formatting each leaf first) bought
-/// nothing but a SHA-256 and an allocation per token per keystroke.
-struct SyntaxFacts<'a> {
-    node_counts: std::collections::BTreeMap<String, u32>,
-    identifiers: Vec<&'a str>,
-    identifier_scopes: Vec<Option<usize>>,
-    local_bindings: std::collections::HashSet<(usize, &'a str)>,
-    /// Each scope's enclosing scope, by scope number; the root has none.
-    scope_parents: Vec<Option<usize>>,
-    /// Python class bodies, whose names the methods inside cannot see.
-    class_scopes: std::collections::HashSet<usize>,
-    /// Kind and text, since `+` and a string holding "+" are different leaves.
-    leaves: Vec<(&'a str, &'a str)>,
-    comments: Vec<&'a str>,
-    /// `None` stands in for a parameter's name, so that gaining or losing a
-    /// parameter moves these and renaming one does not. Not a leaf, so it
-    /// cannot collide with the leaves it sits beside.
-    interface_leaves: Vec<Option<(&'a str, &'a str)>>,
-    /// Every named node but a comment, with its depth, in document order.
-    /// Python spells a block in whitespace alone, so dedenting a `return` out
-    /// of a loop moves no node, no identifier and no token: the counts and the
-    /// leaves above are identical, and without the nesting the edit read as a
-    /// reindent. A brace language moves a `}` for the same edit; this is the
-    /// same fact for the grammar that has none.
-    shape: Vec<(&'a str, u32)>,
-    /// Each loop's kind followed by the named kinds of what it binds, the
-    /// target of a `for ... in`, `for ... of` or `for (... : ...)`. Kinds
-    /// alone, so renaming the loop variable is still a rename, while `for i in`
-    /// becoming `for i, n in` changes what the loop iterates with: the loop
-    /// was already there, so its count never moved, and the new tuple pattern
-    /// was all the edit showed.
-    ///
-    /// Not a C-style loop's initializer, which holds the start value as well
-    /// as the variable: `int i = 0` becoming `int i = n - 1` is the same
-    /// off-by-one Python spells in `range`, and it read as control flow in C
-    /// and JavaScript while Python read it as an expression. C++ puts an
-    /// optional init-statement under the same field name ahead of a range
-    /// loop's declarator, which it would have shadowed.
-    loop_bindings: Vec<&'a str>,
-}
-
-/// Walks the tree in document order and records what a change to the code can
-/// move: the named structure, the identifiers, and every leaf token.
-///
-/// Both halves of that are load-bearing. Operators are anonymous tokens in
-/// every grammar here, so a walk that keeps only named nodes sees `a + b` and
-/// `a - b` as the same program and reports the edit as formatting; they are
-/// leaves, so collecting anonymous leaves is what makes an operator visible.
-/// Order is the other half: the facts are compared as sequences rather than
-/// sets, so swapping two arguments is a change even though the multiset of
-/// identifiers is untouched. Document order is what makes that comparison
-/// stable across runs, which is why the children go on the stack backwards.
-///
-/// A closure is walked like anything else, but everything inside one is
-/// qualified as a closure's. A comparator passed to a sort is spelled with the
-/// same node kinds a function signature is - `formal_parameters` in Java,
-/// `parameter_list` in C++ - so counting the two as one kind reported writing a
-/// comparator as changing the enclosing function's signature, and, because that
-/// branch is taken early, said nothing about the loop the candidate added
-/// beside it. The closure's own node keeps its kind, because gaining a lambda
-/// is a fact about the code the candidate wrote; only what is nested inside it
-/// is qualified.
-fn syntax_facts<'a>(
-    root: tree_sitter::Node<'a>,
-    source: &'a str,
-    grammar: &str,
-) -> SyntaxFacts<'a> {
-    struct Frame<'tree> {
-        node: tree_sitter::Node<'tree>,
-        in_parameters: bool,
-        in_closure: bool,
-        /// Parameters here belong to no signature: a closure's or a catch's.
-        opaque_parameters: bool,
-        in_binding: bool,
-        depth: u32,
-        scope: usize,
-        // Defaults and comprehension iterables can resolve outside this scope.
-        ambiguous_references: bool,
-    }
-    let mut stack = vec![Frame {
-        node: root,
-        in_parameters: false,
-        in_closure: false,
-        opaque_parameters: false,
-        in_binding: false,
-        depth: 0,
-        scope: 0,
-        ambiguous_references: false,
-    }];
-    let mut node_counts = std::collections::BTreeMap::new();
-    let mut identifiers = Vec::new();
-    let mut identifier_scopes = Vec::new();
-    let mut local_bindings = std::collections::HashSet::new();
-    let mut scope_parents = vec![None];
-    let mut class_scopes = std::collections::HashSet::new();
-    let mut next_scope = 0;
-    let mut leaves = Vec::new();
-    let mut comments = Vec::new();
-    let mut interface_leaves = Vec::new();
-    let mut shape = Vec::new();
-    let mut loop_bindings = Vec::new();
-
-    // `Node::kind` is an FFI call and a UTF-8 validation scan every time, and
-    // this loop asked for it seven times a node over a walk that runs twice per
-    // analysis.
-    let mut scratch = String::new();
-    let mut cursor = root.walk();
-    while let Some(Frame {
-        node,
-        in_parameters,
-        in_closure,
-        opaque_parameters,
-        in_binding,
-        depth,
-        mut scope,
-        ambiguous_references,
-    }) = stack.pop()
-    {
-        let kind = node.kind();
-        let nested_block = grammar != "python"
-            && matches!(kind, "block" | "statement_block" | "compound_statement")
-            && node.parent().is_some_and(|parent| {
-                !matches!(
-                    parent.kind(),
-                    "function_definition"
-                        | "function_declaration"
-                        | "method_declaration"
-                        | "lambda_expression"
-                        | "arrow_function"
-                        | "function_expression"
-                )
-            });
-        let scoped_statement = grammar != "python"
-            && matches!(
-                kind,
-                "for_statement"
-                    | "for_in_statement"
-                    | "for_range_loop"
-                    | "enhanced_for_statement"
-                    | "catch_clause"
-                    | "if_statement"
-                    | "switch_statement"
-                    | "while_statement"
-            );
-        if nested_block
-            || scoped_statement
-            || closure_kind(kind)
-            || matches!(
-                kind,
-                "function_definition"
-                    | "function_declaration"
-                    | "method_declaration"
-                    | "class_definition"
-                    | "class_declaration"
-                    | "list_comprehension"
-                    | "set_comprehension"
-                    | "dictionary_comprehension"
-                    | "generator_expression"
-            )
-        {
-            next_scope += 1;
-            scope_parents.push(Some(scope));
-            scope = next_scope;
-            if grammar == "python" && kind == "class_definition" {
-                class_scopes.insert(scope);
-            }
-        }
-
-        // A Python `\` joins two lines into one, which is layout like the
-        // newline it hides, but the grammar makes it a named token: breaking a
-        // long expression across lines read as an expression edit and moved the
-        // review gate. It is a leaf, so there is nothing beneath to walk.
-        if kind == "line_continuation" {
-            continue;
-        }
-        let is_comment = comment_kind(kind);
-        if node.is_named() && !is_comment {
-            shape.push((kind, depth));
-            if in_binding {
-                loop_bindings.push(kind);
-            }
-        }
-        let mut binding = None;
-        if loop_kind(kind) {
-            loop_bindings.push(kind);
-            binding = ["left", "declarator", "name"]
-                .into_iter()
-                .find_map(|field| node.child_by_field_name(field))
-                .map(|child| child.id());
-        }
-        if node.is_named() {
-            if is_comment {
-                if let Ok(text) = node.utf8_text(source.as_bytes()) {
-                    comments.push(text);
-                }
-            } else {
-                // Keyed by borrow, so the allocation is one per distinct kind
-                // rather than one per node: a buffer holds tens of kinds and
-                // thousands of nodes, and every one of those strings was
-                // allocated to be dropped by `entry`.
-                let counted = if in_closure {
-                    scratch.clear();
-                    scratch.push_str(CLOSURE_PREFIX);
-                    scratch.push_str(kind);
-                    scratch.as_str()
-                } else {
-                    kind
-                };
-                if let Some(count) = node_counts.get_mut(counted) {
-                    *count += 1;
-                } else {
-                    node_counts.insert(counted.to_string(), 1);
-                }
-            }
-        }
-        if node.is_named()
-            && kind == "identifier"
-            && let Ok(text) = node.utf8_text(source.as_bytes())
-        {
-            // A parameter is a bare identifier in Python and JavaScript, so a
-            // function that gains its first one gains no token at all: the
-            // parentheses were already there and the comma only arrives with
-            // the second. Leaving parameters out of the interface facts read
-            // that as an expression edit, while the same change in C, which
-            // spells a type beside the name, read as the signature change it
-            // is.
-            //
-            // A placeholder rather than the name, because the name is not the
-            // interface: positional callers cannot see it. Recording the name
-            // here made renaming `n` to `count` a signature change, and, since
-            // this branch is taken before the one that reads the changed node
-            // kinds, made any rewrite that renamed a parameter along the way
-            // report itself as a signature change and nothing else: the new
-            // loop in it went unmentioned.
-            if in_parameters {
-                interface_leaves.push(None);
-            }
-            let binding = local_binding(node);
-            if binding {
-                local_bindings.insert((scope, text));
-            }
-            identifier_scopes.push(
-                (binding || (!ambiguous_references && local_reference(node))).then_some(scope),
-            );
-            identifiers.push(text);
-        }
-        if node.child_count() == 0
-            && kind != "identifier"
-            && !is_comment
-            && let Ok(text) = node.utf8_text(source.as_bytes())
-        {
-            if in_parameters {
-                interface_leaves.push(Some((kind, text)));
-            }
-            leaves.push((kind, text));
-        }
-
-        // A closure's own parameters are not the enclosing function's, so the
-        // closure flag is resolved first and then suppresses the parameter one
-        // for the whole subtree beneath it.
-        //
-        // A catch clause's parameter is the same: Java spells it
-        // `catch_formal_parameter` and C++ a `parameter_list`, and reading it
-        // as the enclosing function's made adding a try/catch a signature
-        // change, a branch taken before the one that would have called it
-        // control flow. Only the parameter: shielding the handler too hid the
-        // signature of a function declared inside it.
-        let child_in_closure = in_closure || closure_kind(kind);
-        let child_opaque_parameters = opaque_parameters || child_in_closure;
-        let catch_body = (kind == "catch_clause")
-            .then(|| node.child_by_field_name("body").map(|body| body.id()));
-
-        // Through a cursor, not `child(index)`, which walks the siblings from
-        // the first on every call: a module of a few hundred statements made
-        // this loop quadratic in them.
-        let pushed_from = stack.len();
-        stack.extend(node.children(&mut cursor).map(|child| {
-            let opaque =
-                child_opaque_parameters || catch_body.is_some_and(|body| body != Some(child.id()));
-            Frame {
-                node: child,
-                in_parameters: !opaque && (in_parameters || kind.contains("parameter")),
-                in_closure: child_in_closure,
-                opaque_parameters: opaque,
-                in_binding: in_binding || binding == Some(child.id()),
-                depth: depth + 1,
-                scope,
-                ambiguous_references: ambiguous_references
-                    || matches!(
-                        kind,
-                        "parameters"
-                            | "formal_parameters"
-                            | "parameter_list"
-                            | "lambda_parameters"
-                            | "list_comprehension"
-                            | "set_comprehension"
-                            | "dictionary_comprehension"
-                            | "generator_expression"
-                    ),
-            }
-        }));
-        stack[pushed_from..].reverse();
-    }
-    SyntaxFacts {
-        node_counts,
-        identifiers,
-        identifier_scopes,
-        local_bindings,
-        scope_parents,
-        class_scopes,
-        leaves,
-        comments,
-        interface_leaves,
-        shape,
-        loop_bindings,
-    }
-}
-
-fn changed_node_facts(
-    before: &std::collections::BTreeMap<String, u32>,
-    after: &std::collections::BTreeMap<String, u32>,
-) -> Vec<String> {
-    let kinds = before
-        .keys()
-        .chain(after.keys())
-        .collect::<std::collections::BTreeSet<_>>();
-    kinds
-        .into_iter()
-        .filter_map(|kind| {
-            let old = before.get(kind).copied().unwrap_or(0);
-            let new = after.get(kind).copied().unwrap_or(0);
-            match new.cmp(&old) {
-                std::cmp::Ordering::Greater => Some(format!("{kind}:added:{}", new - old)),
-                std::cmp::Ordering::Less => Some(format!("{kind}:removed:{}", old - new)),
-                std::cmp::Ordering::Equal => None,
-            }
-        })
-        .collect()
 }

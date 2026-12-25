@@ -59,13 +59,25 @@ pub(in crate::livekit) fn prepare_plain_context(
     }
 }
 
+/// An input for a replacement socket, and what delivering it settles.
+pub(in crate::livekit) struct RecoveryBrief {
+    pub(in crate::livekit) input: PreparedInput,
+    /// It asks for a reply.
+    pub(in crate::livekit) reply: bool,
+    /// It carries what a Thinking hold left the interviewer owing.
+    pub(in crate::livekit) pays_debt: bool,
+    /// It carries the editor's current code.
+    pub(in crate::livekit) shows_editor: bool,
+}
+
 pub(in crate::livekit) fn prepare_listening_handoff(
     state: &mut RuntimeState,
     handoff: &SpeechHandoff,
     resumed: bool,
     owed_prompt: Option<&str>,
-) -> Result<(PreparedInput, bool), Box<dyn std::error::Error + Send + Sync>> {
-    let prefix = serde_json::to_string(&handoff.transcript_fragments.join(" "))?;
+) -> RecoveryBrief {
+    let prefix = serde_json::to_string(&handoff.transcript_fragments.join(" "))
+        .expect("a string always serializes");
 
     // Only a checkpoint taken after the cancellation resumes a handoff, so a
     // resumed socket already holds the record and needs the note alone. A cold
@@ -103,7 +115,12 @@ pub(in crate::livekit) fn prepare_listening_handoff(
         "{body}{}",
         crate::agent::earlier_references(&state.earlier_steps_pending)
     );
-    Ok((prepare_plain_context(state, &body), briefed))
+    RecoveryBrief {
+        input: prepare_plain_context(state, &body),
+        reply: false,
+        pays_debt: !state.interviewer_silenced(),
+        shows_editor: briefed,
+    }
 }
 
 pub(in crate::livekit) fn drain_retired_usage(

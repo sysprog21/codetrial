@@ -26,9 +26,9 @@ pub(crate) fn judged_probes(
         return Vec::new();
     };
     let read = |entry: &serde_json::Value| {
-        let named = entry.get("id").and_then(serde_json::Value::as_str)?;
+        let named = entry["id"].as_str()?;
         let probe = probes.iter().find(|probe| probe.id == named)?;
-        let status = entry.get("status").and_then(serde_json::Value::as_str)?;
+        let status = entry["status"].as_str()?;
         let status = ["met", "open", "declined"]
             .into_iter()
             .find(|known| *known == status)?;
@@ -37,7 +37,7 @@ pub(crate) fn judged_probes(
 
     // The first reading of each probe stands, so a repeated id neither
     // overrides it nor takes the place of a probe read after it.
-    let entries = answer.get("probes").and_then(serde_json::Value::as_array);
+    let entries = answer["probes"].as_array();
     let mut read_probes: Vec<(&'static str, &'static str)> = Vec::new();
     for (id, status) in entries.into_iter().flatten().filter_map(read) {
         if !read_probes.iter().any(|(seen, _)| *seen == id) {

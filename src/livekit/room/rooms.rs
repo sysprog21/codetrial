@@ -16,8 +16,7 @@ use crate::token::livekit_room_admin_token;
 
 use crate::livekit::DUPLICATE_AGENT_ISOLATION_ATTEMPTS;
 use crate::livekit::room_service::{
-    is_twirp_not_found, livekit_room_service_request, parse_room_service_response,
-    post_room_service, room_service_failure,
+    livekit_room_service_request, post_room_service, remove_unless_gone,
 };
 
 /// The whole duplicate check before the greeting, its removal rounds
@@ -132,21 +131,11 @@ async fn remove_room_participant(
         room_name,
         now_seconds,
     )?;
-    let (status, text) = post_room_service(
-        &livekit_http_base(&config.livekit_url),
-        &token,
-        "RemoveParticipant",
-        &serde_json::json!({ "room": room_name, "identity": identity }),
-    )
-    .await?;
-    if is_twirp_not_found(status, &text) {
+    let body = serde_json::json!({ "room": room_name, "identity": identity });
+    if !remove_unless_gone(&config.livekit_url, &token, "RemoveParticipant", body).await? {
         eprintln!("{}", participant_gone_line(room_name, identity));
-        return Ok(());
     }
-    if !status.is_success() {
-        return Err(room_service_failure("RemoveParticipant", status, &text).into());
-    }
-    parse_room_service_response("RemoveParticipant", &text).map(|_| ())
+    Ok(())
 }
 
 /// Proves credentials like `check-gemini` proves a Google key: the server

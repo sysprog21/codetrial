@@ -29,8 +29,8 @@ use observations::{
 
 use recovery::log_socket_pressure;
 pub(super) use recovery::{
-    apply_recovery_transcript, drain_retired_usage, prepare_input, prepare_listening_handoff,
-    prepare_plain_context, renew_handoff_prompt,
+    RecoveryBrief, apply_recovery_transcript, drain_retired_usage, prepare_input,
+    prepare_listening_handoff, prepare_plain_context, renew_handoff_prompt,
 };
 use tool_calls::{has_framework_state, has_tool_continuity, on_tool_calls};
 #[cfg(test)]
@@ -82,27 +82,31 @@ pub(super) async fn send_model_text(
     cause: TurnCause,
     text: &str,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    send_model_text_scoped(gemini, state, kind, cause, text, ContinuityScope::Ordinary).await
-}
-
-pub(super) async fn send_model_text_scoped(
-    gemini: &mut GeminiLiveSession,
-    state: &mut RuntimeState,
-    kind: ModelInputKind,
-    cause: TurnCause,
-    text: &str,
-    scope: ContinuityScope,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     send_input(
         gemini,
         state,
         kind,
         text,
         Some(cause),
-        scope,
+        ContinuityScope::Ordinary,
         Transport::Realtime,
     )
     .await
+}
+
+/// Asks for a turn, `what` naming it in the log. A failed write is only logged,
+/// since a replacement socket owes the same reply.
+pub(super) async fn ask_turn(
+    gemini: &mut GeminiLiveSession,
+    state: &mut RuntimeState,
+    prompt: &str,
+    what: &str,
+) {
+    if let Err(error) =
+        send_model_text(gemini, state, ModelInputKind::Turn, TurnCause::Turn, prompt).await
+    {
+        eprintln!("Gemini {what} failed ({error}); waiting for the close to be reported");
+    }
 }
 
 /// How an input without a timed reply travels: realtime text the model answers
@@ -202,23 +206,6 @@ pub(super) struct SpeechHandoff {
     /// finalized, other than usage and transcription: a tool call or reply
     /// dropped there, named on the handoff log line.
     pub(super) discarded: usize,
-}
-
-#[cfg(test)]
-pub(super) async fn send_listening_handoff(
-    gemini: &mut GeminiLiveSession,
-    state: &mut RuntimeState,
-    handoff: &SpeechHandoff,
-    resumed: bool,
-    owed_prompt: Option<&str>,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let (input, briefed) = prepare_listening_handoff(state, handoff, resumed, owed_prompt)?;
-    input.send(gemini).await?;
-    if briefed {
-        state.code_shown = state.code.clone();
-    }
-    state.needs_cold_brief = false;
-    Ok(())
 }
 
 /// Asks a speech-handoff socket for the reply it was told to wait on audio for.
@@ -424,15 +411,10 @@ pub(super) fn mark_recovery_prompted(
 /// A replacement socket took over. The reply the old one owes, if any,
 /// continues on the new one, and a cold start forgets the context the latency
 /// trace measured against.
-pub(super) fn reset_context_observations(
-    activity: &mut RuntimeActivity,
-    probes: &mut TurnProbes,
-    resumed: bool,
-) {
+pub(super) fn trace_new_socket(activity: &RuntimeActivity, probes: &mut TurnProbes, resumed: bool) {
     probes
         .latency
         .replace_socket(Instant::now(), activity.live_socket);
-    activity.reset_context_observations(resumed);
     if !resumed {
         probes.latency.forget_context();
     }
@@ -480,12 +462,6 @@ pub(super) struct GeminiEventContext<'a> {
     pub(super) transcripts: &'a mut super::transcripts::TranscriptWriter,
     pub(super) media: &'a mut CandidateMedia,
     pub(super) streams: &'a mut CandidateStreams,
-}
-
-impl GeminiEventContext<'_> {
-    pub(super) fn turns_candidate_open(&self) -> bool {
-        self.turns.candidate_is_open()
-    }
 }
 
 /// Time since the interview started, on every line a repeated-step timeline
@@ -659,7 +635,7 @@ fn observe_latency_event(
 
 /// The turn timing's reading of an event the room accepted: model output that
 /// answers a prompt is what its `wait` and `reply` offsets are measured to.
-pub(super) fn note_output_timing(probes: &mut TurnProbes, event: &GeminiEvent) {
+fn note_output_timing(probes: &mut TurnProbes, event: &GeminiEvent) {
     if !answers_prompt(event) {
         return;
     }
@@ -872,19 +848,7 @@ pub(super) async fn handle_gemini_event(
         let prompt =
             crate::agent::with_timer(context.state, context.activity.thinking_reply_prompt());
         mark_asked(context.activity, context.probes, Instant::now(), &prompt);
-        if let Err(error) = send_model_text(
-            context.gemini,
-            context.state,
-            ModelInputKind::Turn,
-            TurnCause::Turn,
-            &prompt,
-        )
-        .await
-        {
-            eprintln!(
-                "Gemini thinking reply failed ({error}); waiting for the close to be reported"
-            );
-        }
+        ask_turn(context.gemini, context.state, &prompt, "thinking reply").await;
     }
 
     // Not after a deferred thinking reply was just asked for, which already
@@ -914,19 +878,7 @@ pub(super) async fn handle_gemini_event(
         // nothing: the note is owed an answer, if only a chosen silence, so a
         // socket that sends nothing back is replaced rather than waited on.
         mark_recovery_prompted(context.activity, context.probes, now, Some(&prompt));
-        if let Err(error) = send_model_text(
-            context.gemini,
-            context.state,
-            ModelInputKind::Turn,
-            TurnCause::Turn,
-            &prompt,
-        )
-        .await
-        {
-            eprintln!(
-                "Gemini unvoiced-turn note failed ({error}); waiting for the close to be reported"
-            );
-        }
+        ask_turn(context.gemini, context.state, &prompt, "unvoiced-turn note").await;
     }
     handled
 }
@@ -984,7 +936,7 @@ pub(super) fn settle_stale_hold(
 
 /// What a turn's end settles about a hold: a spoken request whose utterance
 /// has ended stands, and a candidate holding the floor is owed no reply.
-pub(super) fn settle_hold_at_turn_end(
+fn settle_hold_at_turn_end(
     state: &mut RuntimeState,
     activity: &mut RuntimeActivity,
     probes: &mut TurnProbes,
@@ -1034,7 +986,7 @@ async fn play_tool_ack(
 /// is held, never before a goodbye, and only into idle output, so it neither
 /// plays over anything nor has any of the reply spliced onto it. Whether the
 /// candidate is owed one is `take_tool_ack`'s to say.
-pub(super) fn tool_ack_fits(
+fn tool_ack_fits(
     state: &RuntimeState,
     output_audio: &OutputAudio,
     calls: &[GeminiFunctionCall],
@@ -1248,7 +1200,20 @@ pub(super) fn finish_turn_timing(
     }
 }
 
-pub(super) fn log_turn_timing(
+/// Logs to `output` the turn timing an event finished, if it finished one.
+pub(super) fn log_timing(
+    room: &RoomLink,
+    context: &GeminiEventContext<'_>,
+    summary: Option<super::timing::TimingSummary>,
+    output: &mut impl std::io::Write,
+) {
+    if let Some(summary) = summary {
+        let clock = log_clock(context.state);
+        log_turn_timing(room.name(), context.activity, &clock, summary, output);
+    }
+}
+
+fn log_turn_timing(
     room: &str,
     activity: &RuntimeActivity,
     clock: &str,
@@ -1322,19 +1287,11 @@ async fn on_generated_audio(
     }
     let captured = context.output_audio.capture(bytes, mime_type).await?;
     let enqueued_at = Instant::now();
-    if let Some(summary) = context
+    let summary = context
         .probes
         .turn_timing
-        .note_audio(Instant::now(), captured)
-    {
-        log_turn_timing(
-            room.name(),
-            context.activity,
-            &log_clock(context.state),
-            summary,
-            &mut std::io::stderr().lock(),
-        );
-    }
+        .note_audio(Instant::now(), captured);
+    log_timing(room, context, summary, &mut std::io::stderr().lock());
     if captured {
         context_floor(room, context, super::floor::Event::Output { audio: true });
         context
@@ -1414,11 +1371,8 @@ pub(super) async fn flush_thinking_notice(room: &RoomLink, state: &mut RuntimeSt
 /// sent best effort. The state it describes is already in effect, and a failed
 /// publish used to end the room loop and with it the report.
 pub(super) async fn publish_control(room: &RoomLink, notice: &serde_json::Value, what: &str) {
-    let sent = match browser_packet(TOPIC_CONTROL, notice) {
-        Ok(packet) => room.publish_data_within_notice_limit(packet).await,
-        Err(error) => Err(error.into()),
-    };
-    if let Err(error) = sent {
+    let packet = browser_packet(TOPIC_CONTROL, notice);
+    if let Err(error) = room.publish_data_within_notice_limit(packet).await {
         eprintln!("publishing {what} failed ({error}); continuing the interview");
     }
 }
@@ -1697,6 +1651,7 @@ fn execute_tool_batch_observed(
             response.get("error").is_none()
                 && (response.get("editorUpdate").is_some()
                     || (call.name == TOOL_READ_EDITOR
+                        && state.code == state.code_shown
                         && call.args["fromLine"].as_u64().unwrap_or(1) <= 1
                         && !response["result"]
                             .as_str()
@@ -1792,13 +1747,12 @@ fn editor_page_truncated(text: &str) -> bool {
     text.contains(" more lines; call `read_editor` with fromLine ")
 }
 
-/// An editor read that moves the baseline only when it showed the whole
-/// buffer: a later-line page, one that stops where a definition ends, or one
-/// stopped at its limit has not shown every change, so the watcher still
-/// reviews what it missed.
+/// An editor read moves the baseline only when it showed the whole buffer, not
+/// a later page, one cut short, or a line cut: the watcher reviews the rest.
 fn read_editor_marking_shown(state: &mut RuntimeState, from_line: Option<usize>) -> String {
     let text = editor_read_text(state, from_line);
-    if from_line.is_none_or(|from| from <= 1) && !editor_page_truncated(&text) {
+    let whole = !editor_page_truncated(&text) && !crate::agent::cuts_a_line(&state.code);
+    if whole && from_line.is_none_or(|from| from <= 1) {
         state.code_shown = state.code.clone();
     }
     text
@@ -1862,7 +1816,7 @@ fn collapse_saves_enough(original: usize, preface: usize) -> bool {
 /// Explicit line reads still page through the original buffer.
 fn editor_read_body(state: &RuntimeState, from_line: Option<usize>) -> String {
     let read_numbered = |numbered: &str| {
-        crate::agent::read_editor_text_from_numbered(
+        crate::agent::read_editor_text(
             &state.language,
             numbered,
             state.last_test_run.as_ref(),
@@ -2250,7 +2204,7 @@ async fn publish_framework_progress(
             "type": "framework_state",
             "phases": phases,
         }),
-    )?)
+    ))
     .await?;
     Ok(())
 }
@@ -2484,7 +2438,7 @@ fn close_interviewer_turn(room: &RoomLink, context: &mut GeminiEventContext<'_>)
 /// `close_both_turns`, and the line for the cut that was waiting for these
 /// turns to close. The line is read first, because closing the candidate's turn
 /// clears the words it quotes.
-pub(super) fn close_turns_settling_cut(
+fn close_turns_settling_cut(
     turns: &mut SpeakerTurns,
     ledger: &mut crate::agent::EvidenceLedger,
     receipt_timestamp_ms: u64,

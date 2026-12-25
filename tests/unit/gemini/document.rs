@@ -4,7 +4,6 @@ use crate::gemini::GeminiKeys;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
-use tokio::net::TcpListener;
 
 fn doctor() -> Reading {
     Reading::read(ReadKind::Doctor, br#"[{"id":1,"kind":"work","text":"Raised throughput 20 percent"},{"id":2,"kind":"unknown","text":"Recognition"}]"#).unwrap()
@@ -105,9 +104,7 @@ async fn gemini_repairs_with_a_fixed_code_and_never_echoes_provider_text() {
             }
         }),
     );
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (url, server) = crate::gemini::tests::serve(app).await;
     let result = read_document_at(&GeminiKeys::single("fixture-key"), &url, &doctor()).await;
     server.abort();
     assert_eq!(result, Ok(judgement()));

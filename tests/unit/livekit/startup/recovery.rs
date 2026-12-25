@@ -1,9 +1,11 @@
 use crate::test_isolation as isolation;
 
 use super::*;
-use crate::config::load_from_pairs;
 use crate::livekit::streams::{INGRESS_AGE, INGRESS_BYTES, INGRESS_FRAMES};
-use crate::livekit::tests::{fake_recording_socket, hold_turn, test_output_audio};
+use crate::livekit::tests::startup::room_context;
+use crate::livekit::tests::{
+    fake_recording_socket, hold_turn, live_listener as listener, test_output_audio,
+};
 use ::livekit::webrtc::audio_frame::AudioFrame;
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::{mpsc, oneshot};
@@ -92,24 +94,11 @@ impl Rig {
         old_usage: Option<u64>,
         update: Option<serde_json::Value>,
     ) -> Self {
-        let config = load_from_pairs([
-            ("LIVEKIT_URL", "wss://example.livekit.cloud"),
-            ("LIVEKIT_API_KEY", "devkey"),
-            ("LIVEKIT_API_SECRET", "devsecret"),
-            ("GOOGLE_API_KEY", "sequence-test-key"),
-        ])
-        .unwrap();
+        let config = crate::livekit::tests::live_config("GOOGLE_API_KEY", "sequence-test-key");
         let keys = Arc::new(GeminiKeys::from_config(&config));
         let (old_listener, old_endpoint) = listener().await;
         let old = tokio::spawn(async move {
-            use tokio_tungstenite::tungstenite::{Error as WsError, error::ProtocolError};
-            let (socket, _) = old_listener.accept().await.unwrap();
-            let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
-            socket.next().await.unwrap().unwrap();
-            socket
-                .send(Message::Text(r#"{"setupComplete":{}}"#.into()))
-                .await
-                .unwrap();
+            let mut socket = crate::livekit::tests::accept_live(&old_listener).await;
             if let Some(prompt) = old_usage {
                 let mut observation = serde_json::json!({
                     "usageMetadata": {"promptTokenCount": prompt}
@@ -123,24 +112,7 @@ impl Rig {
                     .unwrap();
             }
             let mut messages = Vec::new();
-            while let Some(frame) = socket.next().await {
-                match frame {
-                    Ok(frame) if frame.is_close() => break,
-                    Ok(frame) => {
-                        messages.push(serde_json::from_str(frame.to_text().unwrap()).unwrap());
-                    }
-                    Err(WsError::Protocol(ProtocolError::ResetWithoutClosingHandshake)) => break,
-                    Err(WsError::Io(error))
-                        if matches!(
-                            error.kind(),
-                            std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::UnexpectedEof
-                        ) =>
-                    {
-                        break;
-                    }
-                    Err(error) => panic!("unexpected retired peer error: {error}"),
-                }
-            }
+            drain_peer(&mut socket, &mut messages).await;
             messages
         });
         let boot = crate::runtime::bootstrap(&config, "recovery-test", Some("two-sum"), 45);
@@ -191,45 +163,83 @@ impl Rig {
             .unwrap()
     }
 
-    async fn run_result(&mut self) -> Result<ControlFlow<()>, Error> {
+    /// Lends `step` this rig's room, turn and loop the way the room task does.
+    async fn on_room<T>(
+        &mut self,
+        step: impl AsyncFnOnce(
+            &RoomLink,
+            &mut GeminiEventContext<'_>,
+            &mut RoomLoop,
+            InterviewContext<'_>,
+        ) -> T,
+    ) -> T {
         let boot = crate::runtime::bootstrap(&self.config, self.room.name(), Some("two-sum"), 45);
         let interview = InterviewContext {
-            config: &self.config,
-            keys: &self.keys,
-            boot: &boot,
             live_endpoint: Some(&self.endpoint),
-            started_at: Instant::now(),
-            candidate_identity: "candidate",
-            events: &self.events,
-            slot: None,
+            ..crate::livekit::tests::fixture_interview(
+                &self.config,
+                &self.keys,
+                &boot,
+                &self.events,
+                Instant::now(),
+            )
         };
+        let mut context = room_context!(self);
+        step(&self.room, &mut context, &mut self.loops, interview).await
+    }
+
+    /// Runs `step` on a recovery driver that owns this rig's room and turn.
+    async fn drive<T>(&mut self, step: impl AsyncFnOnce(&mut Driver<'_, '_, '_>) -> T) -> T {
+        self.on_room(async |room, context, loops, interview| {
+            step(&mut Driver::new(room, context, loops, interview)).await
+        })
+        .await
+    }
+
+    async fn run_result(&mut self) -> Result<ControlFlow<()>, Error> {
         let prefix = self.prefix;
         let speech = self.speech.take();
-        async {
-            let mut context = self.turn.context(
-                &mut self.output,
-                &mut self.gemini,
-                &mut self.board,
-                &mut self.media,
-            );
-            if let Some(handoff) = speech {
-                replace_gemini_session(
-                    &self.room,
-                    &mut context,
-                    interview,
-                    &mut self.loops,
-                    Trigger::GoAway,
-                    Some(handoff),
-                )
-                .await
-            } else if prefix {
-                spend_deferred_restart(&self.room, &mut context, &mut self.loops, interview, "test")
+        self.on_room(async |room, context, loops, interview| {
+            if speech.is_some() {
+                replace_gemini_session(room, context, interview, loops, Trigger::GoAway, speech)
                     .await
+            } else if prefix {
+                spend_deferred_restart(room, context, loops, interview, "test").await
             } else {
-                on_gemini_event(&self.room, &mut context, None, &mut self.loops, interview).await
+                on_gemini_event(room, context, None, loops, interview).await
             }
-        }
+        })
         .await
+    }
+
+    /// Sends a Thinking change while the write named `phase` is held.
+    fn think_at_write(&mut self, phase: &'static str, thinking: bool) {
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let open = Arc::new(tokio::sync::Notify::new());
+        self.loops.recovery_writes.push_back(WriteBarrier {
+            phase,
+            entered: Arc::clone(&entered),
+            release: Arc::clone(&open),
+        });
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            entered.notified().await;
+            control(
+                &tx,
+                serde_json::json!({"type":"thinking", "thinking":thinking}),
+            );
+            open.notify_one();
+        });
+    }
+
+    async fn next_input(&mut self) -> CandidateInput {
+        let streams = &mut self.turn.streams;
+        next_candidate_input(&mut streams.audio, &mut streams.recovery_audio).await
+    }
+
+    async fn take_input(&mut self, input: CandidateInput) {
+        let mut context = room_context!(self);
+        on_candidate_input(&mut context, input, 1500).await;
     }
 
     /// Joins the old socket's peer and returns every frame it received.
@@ -256,10 +266,113 @@ fn control(tx: &mpsc::UnboundedSender<Packet>, payload: serde_json::Value) {
     .unwrap();
 }
 
-async fn listener() -> (tokio::net::TcpListener, String) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+/// A port whose accepted sockets take in little, so a peer that stops reading
+/// blocks the writer.
+fn narrow_listener() -> (tokio::net::TcpListener, String) {
+    let listener = tokio::net::TcpSocket::new_v4().unwrap();
+    listener.set_recv_buffer_size(1024).unwrap();
+    listener.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let listener = listener.listen(1).unwrap();
     let endpoint = format!("ws://{}/", listener.local_addr().unwrap());
     (listener, endpoint)
+}
+
+/// Fills the socket to a peer that is not reading until a write blocks.
+async fn stall_writer(gemini: &mut GeminiLiveSession) {
+    for _ in 0..64 {
+        let write = gemini
+            .writer_for_test()
+            .send(Message::Binary(vec![0; 256 * 1024].into()));
+        if tokio::time::timeout(Duration::from_millis(30), write)
+            .await
+            .is_err()
+        {
+            return;
+        }
+    }
+    panic!("the fixture must establish real writer backpressure");
+}
+
+/// Accepts a fresh socket opened with these instructions and this checkpoint,
+/// answers its setup, and reports one usage sample.
+async fn accept_briefed(
+    socket: tokio::net::TcpStream,
+    instructions: &str,
+    checkpoint: Option<&str>,
+) -> tokio_tungstenite::WebSocketStream<tokio::net::TcpStream> {
+    let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
+    let setup = socket.next().await.unwrap().unwrap();
+    let setup: serde_json::Value = serde_json::from_str(setup.to_text().unwrap()).unwrap();
+    let setup = &setup["setup"];
+    assert_eq!(setup["systemInstruction"]["parts"][0]["text"], instructions);
+    assert_eq!(
+        setup["sessionResumption"]["handle"],
+        serde_json::json!(checkpoint)
+    );
+    for answer in [
+        r#"{"setupComplete":{}}"#,
+        r#"{"usageMetadata":{"promptTokenCount":29}}"#,
+    ] {
+        socket.send(Message::Text(answer.into())).await.unwrap();
+    }
+    socket
+}
+
+/// Collects what the driver sends until it closes or drops the socket.
+async fn drain_peer(
+    socket: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
+    messages: &mut Vec<serde_json::Value>,
+) {
+    use tokio_tungstenite::tungstenite::{Error as WsError, error::ProtocolError};
+    while let Some(frame) = socket.next().await {
+        match frame {
+            Ok(frame) if frame.is_close() => break,
+            Ok(frame) => messages.push(serde_json::from_str(frame.to_text().unwrap()).unwrap()),
+            Err(WsError::Protocol(ProtocolError::ResetWithoutClosingHandshake)) => break,
+            Err(WsError::Io(error))
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::UnexpectedEof
+                ) =>
+            {
+                break;
+            }
+            Err(error) => panic!("unexpected peer error: {error}"),
+        }
+    }
+}
+
+/// Reads a stalled transport until the driver releases it, for the bytes it
+/// carried.
+async fn drained_tcp(mut socket: tokio::net::TcpStream) -> usize {
+    use tokio::io::AsyncReadExt;
+    let mut bytes = [0; 65536];
+    let mut received = 0;
+    loop {
+        match socket.read(&mut bytes).await {
+            Ok(0) => return received,
+            Ok(count) => received += count,
+            Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => return received,
+            other => panic!("a retired socket must release its transport: {other:?}"),
+        }
+    }
+}
+
+/// The lines a child process logged for `event`.
+fn log_lines<'a>(log: &'a str, event: &str) -> Vec<&'a str> {
+    log.lines().filter(|line| line.starts_with(event)).collect()
+}
+
+/// One `live_turn_usage` line, field by field.
+fn assert_usage(line: &str, socket: u64, cause: &str, prompt: u64, event: u64) {
+    for field in [
+        format!("socket={socket}"),
+        format!("cause={cause}"),
+        format!("prompt_tokens={prompt}"),
+        format!("usage_event={event}"),
+    ] {
+        assert!(has_field(line, &field), "{line}");
+    }
 }
 
 async fn closed_tcp(mut socket: tokio::net::TcpStream) {
@@ -402,56 +515,27 @@ async fn the_recovery_drivers_audio_arm_measures_the_gap_between_dequeues() {
     rig.turn.streams.audio = Some(crate::livekit::media::candidate_audio_stream(
         track.rtc_track(),
     ));
-    let boot = crate::runtime::bootstrap(&rig.config, "recovery-test", Some("two-sum"), 45);
-    for round in 0..2 {
-        source.capture_frame(&numbered_frame(7, 160)).await.unwrap();
-        let interview = InterviewContext {
-            config: &rig.config,
-            keys: &rig.keys,
-            boot: &boot,
-            live_endpoint: Some(&rig.endpoint),
-            started_at: Instant::now(),
-            candidate_identity: "candidate",
-            events: &rig.events,
-            slot: None,
-        };
-        let mut context = rig.turn.context(
-            &mut rig.output,
-            &mut rig.gemini,
-            &mut rig.board,
-            &mut rig.media,
-        );
-        let mut driver = Driver::new(&rig.room, &mut context, &mut rig.loops, interview);
-        driver
-            .wait(tokio::time::sleep(Duration::from_millis(40)))
-            .await
-            .unwrap();
-        assert_eq!(driver.ingress.frames.len(), 1, "round {round}");
-        if round == 0 {
-            // Only one frame so far: nothing is measured.
-            assert!(
-                driver
-                    .context
-                    .probes
-                    .latency
-                    .mic_gaps()
-                    .fields()
-                    .contains("mic_gap_max_ms=none"),
-            );
-            drop(driver);
-            tokio::time::sleep(Duration::from_millis(300)).await;
-        } else {
-            let fields = driver.context.probes.latency.mic_gaps().fields();
-            let max: u64 = fields
-                .split_whitespace()
-                .find_map(|t| t.strip_prefix("mic_gap_max_ms="))
-                .unwrap()
-                .parse()
-                .unwrap();
-            assert!((300..1000).contains(&max), "{fields}");
-            assert!(fields.contains("mic_gap_over_1s=0"), "{fields}");
-        }
-    }
+    let drain = async |driver: &mut Driver<'_, '_, '_>| {
+        let queued = tokio::time::sleep(Duration::from_millis(40));
+        driver.wait(queued).await.unwrap();
+        assert_eq!(driver.ingress.frames.len(), 1);
+        driver.context.probes.latency.mic_gaps().fields()
+    };
+    source.capture_frame(&numbered_frame(7, 160)).await.unwrap();
+    let fields = rig.drive(drain).await;
+    // Only one frame so far: nothing is measured.
+    assert!(fields.contains("mic_gap_max_ms=none"), "{fields}");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    source.capture_frame(&numbered_frame(7, 160)).await.unwrap();
+    let fields = rig.drive(drain).await;
+    let max: u64 = fields
+        .split_whitespace()
+        .find_map(|t| t.strip_prefix("mic_gap_max_ms="))
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((300..1000).contains(&max), "{fields}");
+    assert!(fields.contains("mic_gap_over_1s=0"), "{fields}");
     rig.finish().await;
 }
 

@@ -587,14 +587,9 @@ pub(in crate::livekit) async fn resend_startup_readiness(
         return;
     };
     let notice = startup_ready_notice(context.state.started_at, Some(started_at));
-    let sent = match browser_packet(TOPIC_CONTROL, &notice) {
-        Ok(mut packet) => {
-            packet.destination_identities = vec![candidate.into()];
-            room.publish_data_within_notice_limit(packet).await.is_ok()
-        }
-        Err(_) => false,
-    };
-    if !sent {
+    let mut packet = browser_packet(TOPIC_CONTROL, &notice);
+    packet.destination_identities = vec![candidate.into()];
+    if room.publish_data_within_notice_limit(packet).await.is_err() {
         eprintln!("startup state resync failed; room={}", room.name());
     }
 }

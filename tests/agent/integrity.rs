@@ -13,14 +13,12 @@ use super::*;
 fn severe_face_events_preserve_the_integrity_chain() {
     let mut state = RuntimeState::default();
     let severe = integrity_event(IntegrityEventInput {
-        seq: 1,
-        prev_hash: "",
         event_type: "FACE_MISSING_SEVERE",
-        at: "2026-08-15T00:00:00.000Z",
         severity: "critical",
         source: "camera",
         duration_ms: 15_000,
         detail: Some("faces=0;confidence=0.00;duration_ms=15000"),
+        ..Default::default()
     });
     apply_data_event(&mut state, "integrity", &severe, TEST_REACTION_COOLDOWN_S);
     assert_eq!(state.integrity_events.len(), 1);
@@ -31,10 +29,9 @@ fn severe_face_events_preserve_the_integrity_chain() {
         prev_hash: previous_hash,
         event_type: "FACE_DETECTED",
         at: "2026-08-15T00:00:01.000Z",
-        severity: "info",
         source: "camera",
-        duration_ms: 0,
         detail: Some("faces=1;confidence=0.99;duration_ms=0"),
+        ..Default::default()
     });
     apply_data_event(&mut state, "integrity", &next, TEST_REACTION_COOLDOWN_S);
     assert_eq!(state.integrity_events.len(), 2);
@@ -78,20 +75,13 @@ fn the_integrity_detail_bound_is_the_same_number_on_both_sides() {
 fn localized_camera_labels_survive_integrity_verification() {
     let mut state = RuntimeState::default();
     let detail = "camera=Κάμερα Café (046d:086b)";
-    apply_data_event(
+    deliver(
         &mut state,
         "integrity",
         &integrity_event(IntegrityEventInput {
-            seq: 1,
-            prev_hash: "",
-            event_type: "MEDIA_PREFLIGHT_PASSED",
-            at: "2026-08-15T00:00:00.000Z",
-            severity: "info",
-            source: "preflight",
-            duration_ms: 0,
             detail: Some(detail),
+            ..Default::default()
         }),
-        TEST_REACTION_COOLDOWN_S,
     );
     assert_eq!(state.integrity_events[0]["detail"], detail);
 }

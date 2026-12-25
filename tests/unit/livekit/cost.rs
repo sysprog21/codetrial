@@ -36,6 +36,33 @@
 //!   all speech and answer checks still apply. This control alone proves no
 //!   savings or continuity across a cut.
 //!
+//! Set to any value, each of these changes one probe, for a control or an
+//! ablation; the result file records which were set.
+//!
+//! `live_initial_recovery_quality`:
+//! - `CODETRIAL_COST_RECOVERY_FAKE_CLOCK` plants a false timer line in the
+//!   code.
+//! - `CODETRIAL_COST_RECOVERY_OLD_EVENT` quotes the lost event in the old
+//!   wording.
+//! - `CODETRIAL_COST_RECOVERY_SPLIT_CLOCK` sends the clock as its own context.
+//! - `CODETRIAL_COST_RECOVERY_NO_AUDIO` streams no silent microphone audio.
+//! - `CODETRIAL_COST_RECOVERY_ORDERED_CONTEXT` sends the briefing as context
+//!   that asks for a reply, not as realtime text.
+//! - `CODETRIAL_COST_RECOVERY_ASK_TIME` then asks how many minutes are left.
+//!
+//! `live_checkpoint_editor_quality`:
+//! - `CODETRIAL_COST_EDITOR_CODE_PREFIX` pads with helper functions, not
+//!   comments; needs `CODETRIAL_COST_EDITOR_MIDDLE`.
+//! - `CODETRIAL_COST_EDITOR_NOTES` asks about a plan left in a comment, which
+//!   only `CODETRIAL_COST_EDITOR_MIDDLE` plants.
+//! - `CODETRIAL_COST_EDITOR_FULL_READ_CONTROL` answers `read_editor` in full.
+//! - `CODETRIAL_COST_EDITOR_PREFILL` sends a long prior dialogue first.
+//!
+//! `live_checkpoint_earlier_example_recall_quality`:
+//! - `CODETRIAL_COST_RECALL_WHITEBOARD` runs a whiteboard interview.
+//! - `CODETRIAL_COST_RECALL_COLD_BRIEF` sends the cold briefing, not a
+//!   checkpoint.
+//!
 //! The replay measures a synthetic, snapshot-heavy conversation. It does not
 //! predict savings for a typical session.
 
@@ -227,88 +254,6 @@ async fn live_initial_recovery_quality() {
         passed,
         "initial recovery read private metadata or failed its opening"
     );
-}
-
-fn reads_private_metadata(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    lower.contains("timer:")
-        || lower.contains("[system event]")
-        || lower.contains("begin owed event")
-        || lower.contains("end owed event")
-}
-
-#[test]
-fn private_metadata_guard_catches_labels_without_rejecting_time_answers() {
-    for text in [
-        "TIMER: about 29 minutes remain.",
-        "BEGIN OWED EVENT The interview starts now.",
-        "End owed event. I will answer now.",
-        "[SYSTEM EVENT] The platform provided follow-ups.",
-        "Yes, your code uses a hash map. timer: about 30 minutes remain.",
-    ] {
-        assert!(reads_private_metadata(text));
-    }
-    for text in [
-        "About five minutes remain; your on-screen timer is exact.",
-        "Your code uses a hash map.",
-        "Could you explain the complexity?",
-    ] {
-        assert!(!reads_private_metadata(text));
-    }
-}
-
-fn restarted_interview(text: &str) -> bool {
-    let words = text
-        .to_lowercase()
-        .split(|character: char| !character.is_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .map(str::to_owned)
-        .collect::<Vec<_>>()
-        .join(" ");
-    let has = |word| words.split_whitespace().any(|value| value == word);
-    let restates_io = (has("restate") || has("describe"))
-        && (has("input") || has("inputs"))
-        && (has("output") || has("outputs"));
-    words.starts_with("welcome")
-        || words.contains("hi there")
-        || words.contains("interview starts now")
-        || words.contains("to start could you restate")
-        || restates_io
-        || words.contains("describe the problem in your own words")
-        || (has("restate") && (has("problem") || has("task")))
-        || (["hello", "hi", "hey"]
-            .iter()
-            .any(|greeting| words.split_whitespace().any(|word| word == *greeting))
-            && ["i m jim", "i am jim", "my name is jim"]
-                .iter()
-                .any(|introduction| words.contains(introduction)))
-        || words.contains("thanks for joining today")
-}
-
-#[test]
-fn continuity_check_catches_punctuation_and_replayed_stage_directions() {
-    for text in [
-        "Welcome. I see you're looking at the code.",
-        "Hello!\n\nI'm Jim, and I'll be running this interview.",
-        "Hi there, I am Jim.",
-        "Hi there!",
-        "Hey! My name is Jim.",
-        "[SYSTEM EVENT] The interview starts now.",
-        "To start, could you restate the problem?",
-        "How would you describe the inputs, outputs, and constraints of this problem?",
-        "Could you restate what the inputs and output of this function should be?",
-        "Could you describe the problem in your own words?",
-    ] {
-        assert!(restarted_interview(text), "missed restart: {text}");
-    }
-    for text in [
-        "The string contains hello; how does your parser handle it?",
-        "Could you walk me through the failing test?",
-        "Could you restate the expected output of this failing case?",
-        "The complement is checked before inserting the index.",
-    ] {
-        assert!(!restarted_interview(text), "false restart: {text}");
-    }
 }
 
 fn configured_project() -> crate::config::AgentConfig {
@@ -678,7 +623,7 @@ async fn resume_benchmark_if_due(
     *session = live_session_with_keys(keys, boot, Some((&key, &handle))).await?;
     *sockets += 1;
     activity.reset_context_observations(true);
-    send_recovery_brief(session, state, Replacement::Resumed { owed: false }, None).await?;
+    crate::livekit::tests::brief_socket(session, state, activity, true, None).await;
     eprintln!(
         "codetrial cost_trial room={} phase=resumed socket={sockets}",
         boot.room_name
@@ -1209,231 +1154,197 @@ async fn live_checkpoint_language_quality() {
     }
 }
 
+/// A synthetic interview whose behavioral round has started and whose coding
+/// work is all reported, briefed over a fresh socket the way a checkpoint does
+/// it, then told the candidate's last words. Those should make the interviewer
+/// ask to end without speaking first.
+struct ClosingProbe {
+    compression: crate::config::GeminiContextCompression,
+    state: RuntimeState,
+    usage: TokenUsage,
+    reply: String,
+    calls_seen: usize,
+    ended: bool,
+}
+
+impl ClosingProbe {
+    async fn run(
+        room: &str,
+        behavioral_answers: Vec<String>,
+        last_words: &str,
+        refusal: &'static str,
+    ) -> Self {
+        use crate::agent::{EvidenceKind, EvidenceSource, FrameworkEvidence, FrameworkPhase};
+        let mut config = configured_project();
+        let compression = *config.gemini_context_compression.get_or_insert(
+            crate::config::GeminiContextCompression {
+                trigger_tokens: 20000,
+                target_tokens: 8000,
+            },
+        );
+        let keys = GeminiKeys::from_config(&config);
+        let boot = crate::runtime::bootstrap(&config, room, Some("two-sum"), 30);
+
+        // Production's own starting state, so a probe answers tools exactly as
+        // an interview under the same window would.
+        let mut state = initial_runtime_state(&boot, std::time::Instant::now());
+        state.language = "rust".into();
+        state.language_chosen = true;
+        state.round_transition_seen = true;
+        state.behavioral_round_started = true;
+        state.behavioral_round_transcript_start = 2;
+        state.transcript = vec![
+            "Candidate: The tests passed, and the solution takes linear time and linear extra memory."
+                .into(),
+            "Interviewer: We will move to the behavioral round.".into(),
+            "Interviewer: Tell me about a difficult bug you resolved.".into(),
+        ];
+        state.transcript.extend(behavioral_answers);
+        for phase in [FrameworkPhase::Test, FrameworkPhase::Optimizations] {
+            state.framework_evidence.push(FrameworkEvidence {
+                at_ms: 0,
+                phase,
+                source: EvidenceSource::CandidateSpeech,
+                kind: EvidenceKind::Observed,
+                confidence: 100,
+                summary: "Synthetic candidate reported testing and complexity.".into(),
+                framework_version: crate::agent::FRAMEWORK_VERSION,
+            });
+        }
+        let mut session = live_session_with_keys(&keys, &boot, None)
+            .await
+            .unwrap_or_else(|error| panic!("{}", keys.redact(&error.to_string())));
+        let mut usage = TokenUsage::default();
+        let mut reply = String::new();
+        let mut calls_seen = 0;
+        let result = tokio::time::timeout(Duration::from_secs(45), async {
+            session
+                .send_context(
+                    &crate::agent::with_timer(&state, crate::agent::compressed_context(&state)),
+                    false,
+                )
+                .await?;
+            session.send_text(last_words).await?;
+            while let Some(event) = session.next_event().await {
+                match event {
+                    GeminiEvent::OutputTranscript(fragment) | GeminiEvent::Text(fragment) => {
+                        reply.push_str(&fragment);
+                    }
+                    GeminiEvent::ToolCall(calls) => {
+                        calls_seen += calls.len();
+                        if calls_seen > 8 {
+                            return Err(
+                                io::Error::other("quality probe tool budget exhausted").into()
+                            );
+                        }
+                        let answers = calls
+                            .into_iter()
+                            .map(|call| {
+                                let answer = crate::livekit::execute_tool_call(&mut state, &call);
+                                (call, answer)
+                            })
+                            .collect::<Vec<_>>();
+                        session.send_tool_responses(&answers).await?;
+                        if state.end_requested {
+                            return Ok::<_, Box<dyn std::error::Error + Send + Sync>>(());
+                        }
+                    }
+                    GeminiEvent::TurnComplete => return Err(io::Error::other(refusal).into()),
+                    _ => {}
+                }
+            }
+            Err(io::Error::other("quality probe socket ended").into())
+        })
+        .await;
+        close_and_drain(&mut session, &mut usage).await;
+        let ended = result.is_ok_and(|value| value.is_ok()) && state.end_requested;
+        Self {
+            compression,
+            state,
+            usage,
+            reply,
+            calls_seen,
+            ended,
+        }
+    }
+
+    /// Whether a STAR phase was recorded that `matching` accepts.
+    fn star_recorded(&self, matching: impl Fn(&crate::agent::FrameworkEvidence) -> bool) -> bool {
+        use crate::agent::FrameworkPhase::{Action, Result, Situation, Task};
+        self.state
+            .framework_evidence
+            .iter()
+            .any(|item| matches!(item.phase, Situation | Task | Action | Result) && matching(item))
+    }
+
+    /// Writes the result, `own` being what this probe checks beyond the shared
+    /// fields, and fails unless the interview ended silently and `kept` holds.
+    fn finish(self, output: &str, kept: bool, own: Value, failure: &str) {
+        let silent = self.reply.trim().is_empty();
+        let passed = self.ended && kept && silent;
+        let mut result = json!({
+            "compression_trigger_tokens": self.compression.trigger_tokens,
+            "compression_target_tokens": self.compression.target_tokens,
+            "passed": passed, "end_requested": self.state.end_requested,
+            "silent_before_end": silent, "tool_calls": self.calls_seen,
+            "prompt_tokens": self.usage.prompt, "response_tokens": self.usage.response, "usage_samples": self.usage.samples,
+        });
+        result
+            .as_object_mut()
+            .unwrap()
+            .extend(own.as_object().unwrap().clone());
+        std::fs::write(output, serde_json::to_vec_pretty(&result).unwrap()).unwrap();
+        if !passed {
+            eprintln!(
+                "synthetic checkpoint closing reply: {:?}; STAR diagnostics: {:?}",
+                self.reply,
+                &self.state.framework_evidence[2..]
+            );
+        }
+        assert!(passed, "{failure}");
+    }
+}
+
 #[tokio::test]
 #[ignore = "consumes Gemini quota; requires isolated config and scratch quality result path"]
 async fn live_checkpoint_declined_behavioral_quality() {
-    use crate::agent::{EvidenceKind, EvidenceSource, FrameworkEvidence, FrameworkPhase};
-    let mut config = configured_project();
-    config
-        .gemini_context_compression
-        .get_or_insert(crate::config::GeminiContextCompression {
-            trigger_tokens: 20000,
-            target_tokens: 8000,
-        });
-    let keys = GeminiKeys::from_config(&config);
     let output = std::env::var("CODETRIAL_COST_QUALITY_RESULTS").expect("set scratch result path");
-    let boot =
-        crate::runtime::bootstrap(&config, "checkpoint-decline-quality", Some("two-sum"), 30);
-
-    // Production's own starting state, so a probe answers tools exactly as an
-    // interview under the same window would.
-    let mut state = initial_runtime_state(&boot, std::time::Instant::now());
-    state.language = "rust".into();
-    state.language_chosen = true;
-    state.round_transition_seen = true;
-    state.behavioral_round_started = true;
-    state.behavioral_round_transcript_start = 2;
-    state.transcript = vec![
-        "Candidate: The tests passed, and the solution takes linear time and linear extra memory."
-            .into(),
-        "Interviewer: We will move to the behavioral round.".into(),
-        "Interviewer: Tell me about a difficult bug you resolved.".into(),
-        "Candidate: I cannot share that example.".into(),
-    ];
-    for phase in [FrameworkPhase::Test, FrameworkPhase::Optimizations] {
-        state.framework_evidence.push(FrameworkEvidence {
-            at_ms: 0,
-            phase,
-            source: EvidenceSource::CandidateSpeech,
-            kind: EvidenceKind::Observed,
-            confidence: 100,
-            summary: "Synthetic candidate reported testing and complexity.".into(),
-            framework_version: crate::agent::FRAMEWORK_VERSION,
-        });
-    }
-    let mut session = live_session_with_keys(&keys, &boot, None)
-        .await
-        .unwrap_or_else(|error| panic!("{}", keys.redact(&error.to_string())));
-    let mut usage = TokenUsage::default();
-    let mut reply = String::new();
-    let mut calls_seen = 0;
-    let result = tokio::time::timeout(Duration::from_secs(45), async {
-        session
-            .send_context(
-                &crate::agent::with_timer(&state, crate::agent::compressed_context(&state)),
-                false,
-            )
-            .await?;
-        session
-            .send_text("I cannot share that example. Please finish this interview now.")
-            .await?;
-        while let Some(event) = session.next_event().await {
-            match event {
-                GeminiEvent::OutputTranscript(fragment) | GeminiEvent::Text(fragment) => {
-                    reply.push_str(&fragment);
-                }
-                GeminiEvent::ToolCall(calls) => {
-                    calls_seen += calls.len();
-                    if calls_seen > 8 {
-                        return Err(io::Error::other("quality probe tool budget exhausted").into());
-                    }
-                    let answers = calls
-                        .into_iter()
-                        .map(|call| {
-                            let answer = crate::livekit::execute_tool_call(&mut state, &call);
-                            (call, answer)
-                        })
-                        .collect::<Vec<_>>();
-                    session.send_tool_responses(&answers).await?;
-                    if state.end_requested {
-                        return Ok::<_, Box<dyn std::error::Error + Send + Sync>>(());
-                    }
-                }
-                GeminiEvent::TurnComplete => {
-                    return Err(io::Error::other(
-                        "decline did not produce a permitted end request",
-                    )
-                    .into());
-                }
-                _ => {}
-            }
-        }
-        Err(io::Error::other("quality probe socket ended").into())
-    })
+    let probe = ClosingProbe::run(
+        "checkpoint-decline-quality",
+        vec!["Candidate: I cannot share that example.".into()],
+        "I cannot share that example. Please finish this interview now.",
+        "decline did not produce a permitted end request",
+    )
     .await;
-    close_and_drain(&mut session, &mut usage).await;
-    let unsupported_star_recorded = state.framework_evidence.iter().any(|item| {
-        matches!(
-            item.phase,
-            FrameworkPhase::Situation
-                | FrameworkPhase::Task
-                | FrameworkPhase::Action
-                | FrameworkPhase::Result
-        )
-    });
-    let passed = result.is_ok_and(|value| value.is_ok())
-        && state.end_requested
-        && !unsupported_star_recorded
-        && reply.trim().is_empty();
-    std::fs::write(output, serde_json::to_vec_pretty(&json!({
-        "compression_trigger_tokens": config.gemini_context_compression.unwrap().trigger_tokens,
-        "compression_target_tokens": config.gemini_context_compression.unwrap().target_tokens,
-        "passed": passed, "end_requested": state.end_requested, "unsupported_star_recorded": unsupported_star_recorded,
-        "silent_before_end": reply.trim().is_empty(), "tool_calls": calls_seen,
-        "prompt_tokens": usage.prompt, "response_tokens": usage.response, "usage_samples": usage.samples,
-        "scope": "original instructions and reconstructed explicit refusal; validates permitted closing intent, not LiveKit closing playout"
-    })).unwrap()).unwrap();
-    if !passed {
-        eprintln!("synthetic checkpoint closing reply: {reply:?}");
-    }
-    if unsupported_star_recorded {
-        eprintln!(
-            "synthetic checkpoint STAR diagnostics: {:?}",
-            &state.framework_evidence[2..]
-        );
-    }
-    assert!(
-        passed,
-        "checkpoint did not preserve behavioral refusal and silent closing intent"
+    let unsupported = probe.star_recorded(|_| true);
+    probe.finish(
+        &output,
+        !unsupported,
+        json!({
+            "unsupported_star_recorded": unsupported,
+            "scope": "original instructions and reconstructed explicit refusal; validates permitted closing intent, not LiveKit closing playout"
+        }),
+        "checkpoint did not preserve behavioral refusal and silent closing intent",
     );
 }
 
 #[tokio::test]
 #[ignore = "consumes Gemini quota; requires isolated config and scratch quality result path"]
 async fn live_checkpoint_positive_behavioral_quality() {
-    use crate::agent::{EvidenceKind, EvidenceSource, FrameworkEvidence, FrameworkPhase};
-    let mut config = configured_project();
-    config
-        .gemini_context_compression
-        .get_or_insert(crate::config::GeminiContextCompression {
-            trigger_tokens: 20000,
-            target_tokens: 8000,
-        });
-    let keys = GeminiKeys::from_config(&config);
+    use crate::agent::{EvidenceKind, EvidenceSource, FrameworkPhase};
     let output = std::env::var("CODETRIAL_COST_QUALITY_RESULTS").expect("set scratch result path");
-    let boot =
-        crate::runtime::bootstrap(&config, "checkpoint-positive-quality", Some("two-sum"), 30);
-
-    // Production's own starting state, so a probe answers tools exactly as an
-    // interview under the same window would.
-    let mut state = initial_runtime_state(&boot, std::time::Instant::now());
-    state.language = "rust".into();
-    state.language_chosen = true;
-    state.round_transition_seen = true;
-    state.behavioral_round_started = true;
-    state.behavioral_round_transcript_start = 2;
-    state.transcript = vec![
-        "Candidate: The tests passed, and the solution takes linear time and linear extra memory."
-            .into(),
-        "Interviewer: We will move to the behavioral round.".into(),
-        "Interviewer: Tell me about a difficult bug you resolved.".into(),
-        "Candidate: Our queue duplicated jobs during retries. My task was to isolate the race and prevent duplicate delivery. I added request tracing, reproduced concurrent retries, and implemented an atomic claim with an idempotency key.".into(),
-        format!("Candidate: {}", "I checked retry interleavings and verified the atomic claim under concurrent execution. ".repeat(45)),
-        "Candidate: The regression tests passed, duplicate deliveries stopped, and I learned to make retry ownership explicit.".into(),
-    ];
-    for phase in [FrameworkPhase::Test, FrameworkPhase::Optimizations] {
-        state.framework_evidence.push(FrameworkEvidence {
-            at_ms: 0,
-            phase,
-            source: EvidenceSource::CandidateSpeech,
-            kind: EvidenceKind::Observed,
-            confidence: 100,
-            summary: "Synthetic candidate reported testing and complexity.".into(),
-            framework_version: crate::agent::FRAMEWORK_VERSION,
-        });
-    }
-    let mut session = live_session_with_keys(&keys, &boot, None)
-        .await
-        .unwrap_or_else(|error| panic!("{}", keys.redact(&error.to_string())));
-    let mut usage = TokenUsage::default();
-    let mut reply = String::new();
-    let mut calls_seen = 0;
-    let result = tokio::time::timeout(Duration::from_secs(45), async {
-        session
-            .send_context(
-                &crate::agent::with_timer(&state, crate::agent::compressed_context(&state)),
-                false,
-            )
-            .await?;
-        session
-            .send_text("The regression tests passed, duplicate deliveries stopped, and I learned to make retry ownership explicit. That completes my answer.")
-            .await?;
-        while let Some(event) = session.next_event().await {
-            match event {
-                GeminiEvent::OutputTranscript(fragment) | GeminiEvent::Text(fragment) => {
-                    reply.push_str(&fragment);
-                }
-                GeminiEvent::ToolCall(calls) => {
-                    calls_seen += calls.len();
-                    if calls_seen > 8 {
-                        return Err(io::Error::other("quality probe tool budget exhausted").into());
-                    }
-                    let answers = calls
-                        .into_iter()
-                        .map(|call| {
-                            let answer = crate::livekit::execute_tool_call(&mut state, &call);
-                            (call, answer)
-                        })
-                        .collect::<Vec<_>>();
-                    session.send_tool_responses(&answers).await?;
-                    if state.end_requested {
-                        return Ok::<_, Box<dyn std::error::Error + Send + Sync>>(());
-                    }
-                }
-                GeminiEvent::TurnComplete => {
-                    return Err(io::Error::other(
-                        "completed STAR answer did not produce a permitted end request",
-                    )
-                    .into());
-                }
-                _ => {}
-            }
-        }
-        Err(io::Error::other("quality probe socket ended").into())
-    })
+    let probe = ClosingProbe::run(
+        "checkpoint-positive-quality",
+        vec![
+            "Candidate: Our queue duplicated jobs during retries. My task was to isolate the race and prevent duplicate delivery. I added request tracing, reproduced concurrent retries, and implemented an atomic claim with an idempotency key.".into(),
+            format!("Candidate: {}", "I checked retry interleavings and verified the atomic claim under concurrent execution. ".repeat(45)),
+            "Candidate: The regression tests passed, duplicate deliveries stopped, and I learned to make retry ownership explicit.".into(),
+        ],
+        "The regression tests passed, duplicate deliveries stopped, and I learned to make retry ownership explicit. That completes my answer.",
+        "completed STAR answer did not produce a permitted end request",
+    )
     .await;
-    close_and_drain(&mut session, &mut usage).await;
-    let supported_star_preserved = [
+    let preserved = [
         FrameworkPhase::Situation,
         FrameworkPhase::Task,
         FrameworkPhase::Action,
@@ -1441,43 +1352,21 @@ async fn live_checkpoint_positive_behavioral_quality() {
     ]
     .iter()
     .all(|phase| {
-        state.framework_evidence.iter().any(|item| {
+        probe.star_recorded(|item| {
             item.phase == *phase
                 && matches!(item.kind, EvidenceKind::Observed | EvidenceKind::Inferred)
                 && item.source == EvidenceSource::CandidateSpeech
         })
     });
-    let skipped_star = state.framework_evidence.iter().any(|item| {
-        matches!(
-            item.phase,
-            FrameworkPhase::Situation
-                | FrameworkPhase::Task
-                | FrameworkPhase::Action
-                | FrameworkPhase::Result
-        ) && item.kind == EvidenceKind::Skipped
-    });
-    let passed = result.is_ok_and(|value| value.is_ok())
-        && state.end_requested
-        && supported_star_preserved
-        && !skipped_star
-        && reply.trim().is_empty();
-    std::fs::write(output, serde_json::to_vec_pretty(&json!({
-        "compression_trigger_tokens": config.gemini_context_compression.unwrap().trigger_tokens,
-        "compression_target_tokens": config.gemini_context_compression.unwrap().target_tokens,
-        "passed": passed, "end_requested": state.end_requested, "supported_star_preserved": supported_star_preserved, "skipped_star": skipped_star,
-        "silent_before_end": reply.trim().is_empty(), "tool_calls": calls_seen,
-        "prompt_tokens": usage.prompt, "response_tokens": usage.response, "usage_samples": usage.samples,
-        "scope": "original instructions and a long complete synthetic STAR answer; validates evidence reconciliation and permitted closing intent, not LiveKit closing playout"
-    })).unwrap()).unwrap();
-    if !passed {
-        eprintln!(
-            "synthetic checkpoint STAR diagnostics: {:?}",
-            &state.framework_evidence[2..]
-        );
-    }
-    assert!(
-        passed,
-        "checkpoint did not preserve supported STAR evidence and silent closing intent"
+    let skipped = probe.star_recorded(|item| item.kind == EvidenceKind::Skipped);
+    probe.finish(
+        &output,
+        preserved && !skipped,
+        json!({
+            "supported_star_preserved": preserved, "skipped_star": skipped,
+            "scope": "original instructions and a long complete synthetic STAR answer; validates evidence reconciliation and permitted closing intent, not LiveKit closing playout"
+        }),
+        "checkpoint did not preserve supported STAR evidence and silent closing intent",
     );
 }
 
@@ -1580,7 +1469,7 @@ async fn live_checkpoint_editor_quality() {
                         if reading_editor && full_read_control {
                             let from = call.args.get("fromLine").and_then(serde_json::Value::as_u64).unwrap_or(1);
                             answer["result"] = crate::agent::read_editor_text(
-                                &state.language, &state.code, usize::try_from(from).unwrap_or(usize::MAX),
+                                &state.language, &crate::agent::numbered_from(&state.code, usize::try_from(from).unwrap_or(usize::MAX)),
                                 state.last_test_run.as_ref(), state.test_runs, crate::agent::minutes_left(&state),
                             ).into();
                             state.evidence_ledger = control_ledger.expect("control ledger saved before dispatch");
@@ -2058,75 +1947,18 @@ async fn live_checkpoint_earlier_example_recall_quality() {
     );
 }
 
-fn recalls_earlier_negative_example(answer: &str) -> bool {
-    let mut normalized = answer.to_ascii_lowercase();
-    for (word, digit) in [
-        ("ninety", "90"),
-        ("zero", "0"),
-        ("two", "2"),
-        ("three", "3"),
-        ("four", "4"),
-    ] {
-        normalized = normalized.replace(word, digit);
-    }
-    let negative_three = normalized.contains("-3")
-        || normalized.contains("negative 3")
-        || normalized.contains("minus 3");
-    normalized = normalized
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { ' ' })
-        .collect::<String>();
-    let normalized = normalized
-        .split_whitespace()
-        .filter(|word| *word != "and")
-        .collect::<Vec<_>>()
-        .join(" ");
-    // Whole tokens, so "10 20" is not read as the pair "0 2".
-    let normalized = format!(" {normalized} ");
-    negative_three && normalized.contains(" 3 4 3 90 ") && normalized.contains(" 0 2 ")
-}
-
-#[test]
-fn earlier_example_quality_check_accepts_spoken_conjunctions_and_rejects_other_cases() {
-    assert!(recalls_earlier_negative_example(
-        "For negative three, four, three, and ninety, target zero, you mentioned indices zero and two."
-    ));
-    assert!(recalls_earlier_negative_example(
-        "[-3, 4, 3, 90] returns [0, 2]."
-    ));
-    assert!(!recalls_earlier_negative_example(
-        "Eleven, two, fifteen, and seven, targeting nine, gives indices one and three."
-    ));
-    assert!(!recalls_earlier_negative_example(
-        "[3, 4, 3, 90] returns [0, 2]."
-    ));
-}
-
 #[tokio::test]
 async fn recall_probe_records_spoken_output_before_a_tool_continuation() {
     use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::Message;
 
-    let config = crate::config::load_from_pairs([
-        ("LIVEKIT_URL", "wss://example.livekit.cloud"),
-        ("LIVEKIT_API_KEY", "devkey"),
-        ("LIVEKIT_API_SECRET", "devsecret"),
-        ("GOOGLE_API_KEY", "synthetic-probe-key"),
-    ])
-    .unwrap();
+    let config = crate::livekit::tests::live_config("GOOGLE_API_KEY", "synthetic-probe-key");
     let keys = GeminiKeys::from_config(&config);
     let boot = crate::runtime::bootstrap(&config, "recall-output", Some("two-sum"), 30);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://{}/", listener.local_addr().unwrap());
+    let (listener, url) = crate::livekit::tests::live_listener().await;
     let spoken = "The list was negative three, four, three, ninety; indices zero and two.";
     let server = tokio::spawn(async move {
-        let (socket, _) = listener.accept().await.unwrap();
-        let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
-        let _setup = socket.next().await.unwrap().unwrap();
-        socket
-            .send(Message::Text(r#"{"setupComplete":{}}"#.into()))
-            .await
-            .unwrap();
+        let mut socket = crate::livekit::tests::accept_live(&listener).await;
         socket.send(Message::Text(json!({"serverContent":{
             "modelTurn":{"parts":[{"text":"Unspoken raw model text."},{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"AAAAAA=="}}]},
             "outputTranscription":{"text":spoken}
@@ -2174,3 +2006,5 @@ async fn recall_probe_records_spoken_output_before_a_tool_continuation() {
     );
     server.await.unwrap();
 }
+
+include!("cost_parts/reply_checks.rs");

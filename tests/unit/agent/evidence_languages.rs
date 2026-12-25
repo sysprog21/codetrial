@@ -1,6 +1,6 @@
 //! Test deltas and progress within one language and across language switches.
 
-use super::super::analyze_code;
+use super::super::{ParseCache, analyze_code};
 use super::*;
 
 fn run(language: &str, passed: u32, total: u32) -> serde_json::Value {
@@ -22,7 +22,7 @@ fn edit(
         language,
         after,
         candidate_edit,
-        analyze_code(language, before, after),
+        analyze_code(&mut ParseCache::default(), language, before, after).0,
     );
 }
 

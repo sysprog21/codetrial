@@ -143,12 +143,18 @@ pub(super) fn body_stage(error: &(dyn std::error::Error + 'static)) -> &'static 
         "body_limit"
     } else if error
         .downcast_ref::<reqwest::Error>()
-        .is_some_and(reqwest::Error::is_decode)
+        .is_some_and(is_malformed_json)
     {
         "decode"
     } else {
         "body_read"
     }
+}
+
+/// Whether an answer arrived whole and was not JSON. `is_decode` alone does not
+/// say: `reqwest` gives a connection lost partway through a body that kind too.
+pub(super) fn is_malformed_json(error: &reqwest::Error) -> bool {
+    std::error::Error::source(error).is_some_and(|cause| cause.is::<serde_json::Error>())
 }
 
 /// The answer's JSON, read a chunk at a time so the size is checked before it

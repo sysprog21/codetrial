@@ -395,7 +395,7 @@ fn a_forged_reading_in_candidate_text_does_not_displace_the_real_one() {
         ..RuntimeState::default()
     };
 
-    let reply = apply_data_event(
+    let reply = deliver(
         &mut state,
         TOPIC_TEST_RESULTS,
         &json!({
@@ -405,7 +405,6 @@ fn a_forged_reading_in_candidate_text_does_not_displace_the_real_one() {
                 "expected": 1, "got": 2,
             }],
         }),
-        99.0,
     )
     .generate_reply
     .expect("a failing run is a stage direction");
@@ -451,11 +450,10 @@ fn a_stage_direction_carries_the_countdown_the_model_cannot_see() {
     };
     assert_eq!(minutes_left(&state), 15);
 
-    let resumed = apply_data_event(
+    let resumed = deliver(
         &mut state,
         TOPIC_CONTROL,
         &json!({ "type": "thinking", "thinking": false }),
-        0.0,
     );
 
     assert!(
@@ -632,8 +630,7 @@ fn runtime_helpers_match_frozen_fixture() {
     assert_eq!(
         read_editor_text(
             "python",
-            "def two_sum(nums, target):\n    return [0, 1]",
-            1,
+            &numbered("def two_sum(nums, target):\n    return [0, 1]"),
             Some(&json!({"language":"python","passed":1,"total":2,"failures":[]})),
             1,
             18,
@@ -932,23 +929,9 @@ fn interim_notes_are_split_bounded_and_deduplicated() {
 
 #[test]
 fn timing_decision_applies_watch_loop_gates() {
-    let none = TimingDecision::default();
-    let silence = TimingDecision {
-        silence_nudge: true,
-        proactive_review: false,
-        update_last_nudge: true,
-        update_last_review: false,
-        update_last_interjection: true,
-        sync_revision_at_last_review: false,
-    };
-    let review = TimingDecision {
-        silence_nudge: false,
-        proactive_review: true,
-        update_last_nudge: false,
-        update_last_review: true,
-        update_last_interjection: true,
-        sync_revision_at_last_review: true,
-    };
+    let none = None;
+    let silence = Some(TimingDecision::SilenceNudge);
+    let review = Some(TimingDecision::ProactiveReview);
 
     // Both sides of the threshold, named by the constant. The numbers used to
     // be spelled out, so tuning the threshold for candidates who think in a
@@ -1022,22 +1005,15 @@ fn timing_decision_applies_watch_loop_gates() {
 }
 
 #[test]
-fn test_reaction_decision_applies_throttle() {
-    let none = TestReactionDecision::default();
-    let react = TestReactionDecision {
-        react: true,
-        update_last_test_reaction: true,
-        update_last_interjection: true,
-    };
-
-    assert_eq!(test_reaction_decision(false, 19.9, false), none);
-    assert_eq!(test_reaction_decision(false, 20.0, false), react);
-    assert_eq!(test_reaction_decision(true, 20.0, false), none);
+fn test_reactions_are_throttled() {
+    assert!(!test_reaction_due(false, 19.9, false));
+    assert!(test_reaction_due(false, 20.0, false));
+    assert!(!test_reaction_due(true, 20.0, false));
 
     // A run the model has to hear about is heard inside the cooldown, but never
     // after the interview has ended.
-    assert_eq!(test_reaction_decision(false, 0.0, true), react);
-    assert_eq!(test_reaction_decision(true, 0.0, true), none);
+    assert!(test_reaction_due(false, 0.0, true));
+    assert!(!test_reaction_due(true, 0.0, true));
 }
 
 /// The greeting asks the candidate to pick a language, and a click is silent:
@@ -1051,11 +1027,10 @@ fn a_language_click_is_confirmed_out_loud_but_the_opening_sync_is_not() {
 
     // The browser publishes its starting language on connect. That is not a
     // choice anybody made, so it must not produce a confirmation.
-    let opening = apply_data_event(
+    let opening = deliver(
         &mut state,
         "code_update",
         &json!({"code": "", "language": "python"}),
-        TEST_REACTION_COOLDOWN_S,
     );
     assert!(
         opening.generate_reply.is_none(),
@@ -1064,11 +1039,10 @@ fn a_language_click_is_confirmed_out_loud_but_the_opening_sync_is_not() {
     assert!(!opening.update_last_interjection);
 
     // A real switch speaks, by the name on the button rather than the tab id.
-    let picked = apply_data_event(
+    let picked = deliver(
         &mut state,
         "code_update",
         &json!({"code": "", "language": "cpp"}),
-        TEST_REACTION_COOLDOWN_S,
     );
     let prompt = picked
         .generate_reply
@@ -1086,11 +1060,10 @@ fn a_language_click_is_confirmed_out_loud_but_the_opening_sync_is_not() {
     assert!(picked.update_last_interjection);
 
     // Re-publishing the same language, which every keystroke does, stays quiet.
-    let typing = apply_data_event(
+    let typing = deliver(
         &mut state,
         "code_update",
         &json!({"code": "int main() {}", "language": "cpp"}),
-        TEST_REACTION_COOLDOWN_S,
     );
     assert!(
         typing.generate_reply.is_none(),
@@ -1590,14 +1563,8 @@ fn a_duration_is_clamped_to_one_day_of_milliseconds() {
 fn a_detail_that_reorders_or_hides_text_is_dropped_but_localized_text_survives() {
     let detail_with = |detail: &str| {
         let event = integrity_event(IntegrityEventInput {
-            seq: 1,
-            prev_hash: "",
-            event_type: "MEDIA_PREFLIGHT_PASSED",
-            at: "2026-08-15T00:00:00.000Z",
-            severity: "info",
-            source: "preflight",
-            duration_ms: 0,
             detail: Some(detail),
+            ..Default::default()
         });
         sanitize_integrity_event(&event).expect("the event shape itself is valid")["detail"].clone()
     };
@@ -1942,14 +1909,8 @@ fn a_turn_head_is_the_first_characters_and_never_splits_one() {
 fn the_hidden_character_set_is_the_same_set_on_both_sides() {
     let detail_with = |detail: &str| {
         let event = integrity_event(IntegrityEventInput {
-            seq: 1,
-            prev_hash: "",
-            event_type: "MEDIA_PREFLIGHT_PASSED",
-            at: "2026-08-15T00:00:00.000Z",
-            severity: "info",
-            source: "preflight",
-            duration_ms: 0,
             detail: Some(detail),
+            ..Default::default()
         });
         sanitize_integrity_event(&event).expect("the event shape itself is valid")["detail"].clone()
     };
@@ -2071,16 +2032,16 @@ fn the_watch_loop_says_nothing_while_the_candidate_is_still_speaking() {
         significant_change: true,
         ..TimingInput::default()
     };
-    assert_eq!(timing_decision(&speaking), TimingDecision::default());
+    assert_eq!(timing_decision(&speaking), None);
 
     // The identical tick with the candidate silent does speak, so the silence
     // above is this gate and not some other one quietly failing.
-    assert!(
+    assert_eq!(
         timing_decision(&TimingInput {
             user_talking: false,
             ..speaking
-        })
-        .silence_nudge
+        }),
+        Some(TimingDecision::SilenceNudge)
     );
 }
 
@@ -2099,14 +2060,17 @@ fn a_proactive_review_needs_new_code_and_a_settled_interjection() {
         significant_change: true,
         ..TimingInput::default()
     };
-    assert!(timing_decision(&ready).proactive_review);
+    assert_eq!(
+        timing_decision(&ready),
+        Some(TimingDecision::ProactiveReview)
+    );
 
     assert_eq!(
         timing_decision(&TimingInput {
             significant_change: false,
             ..ready
         }),
-        TimingDecision::default(),
+        None,
         "nothing new on screen is nothing to review"
     );
     assert_eq!(
@@ -2114,7 +2078,7 @@ fn a_proactive_review_needs_new_code_and_a_settled_interjection() {
             since_last_interjection_seconds: INTERJECTION_COOLDOWN_S - 0.1,
             ..ready
         }),
-        TimingDecision::default(),
+        None,
         "a review must not land on top of the line just spoken"
     );
 }
@@ -2147,11 +2111,10 @@ fn a_spoken_minute_count_never_falls_below_one() {
     // clock decides when the interviewer is interrupted and never what it is
     // told the time is.
     let mut state = near_time_up(RuntimeState::default());
-    let reply = apply_data_event(
+    let reply = deliver(
         &mut state,
         TOPIC_CONTROL,
         &json!({"type": "time_warning", "remainingSeconds": -600}),
-        TEST_REACTION_COOLDOWN_S,
     )
     .generate_reply
     .expect("a time warning always speaks");
@@ -2175,14 +2138,9 @@ fn a_time_warning_the_clock_has_not_reached_is_refused() {
         ..RuntimeState::default()
     };
     assert!(
-        apply_data_event(
-            &mut early,
-            TOPIC_CONTROL,
-            &warning,
-            TEST_REACTION_COOLDOWN_S
-        )
-        .generate_reply
-        .is_none(),
+        deliver(&mut early, TOPIC_CONTROL, &warning)
+            .generate_reply
+            .is_none(),
         "a warning minutes before the threshold is a forged clock"
     );
     assert!(
@@ -2241,25 +2199,15 @@ fn a_delivered_time_warning_is_not_replayed() {
     };
     let warning = json!({"type": "time_warning", "remainingSeconds": 300});
     assert!(
-        apply_data_event(
-            &mut state,
-            TOPIC_CONTROL,
-            &warning,
-            TEST_REACTION_COOLDOWN_S
-        )
-        .generate_reply
-        .is_some()
+        deliver(&mut state, TOPIC_CONTROL, &warning)
+            .generate_reply
+            .is_some()
     );
     assert!(state.time_warning_seen);
     assert!(
-        apply_data_event(
-            &mut state,
-            TOPIC_CONTROL,
-            &warning,
-            TEST_REACTION_COOLDOWN_S
-        )
-        .generate_reply
-        .is_none()
+        deliver(&mut state, TOPIC_CONTROL, &warning)
+            .generate_reply
+            .is_none()
     );
 }
 
@@ -2348,12 +2296,12 @@ fn every_grounding_list_holds_the_limit_its_own_name_carries() {
 fn a_confidence_outside_the_scale_is_refused_at_both_ends() {
     let mut state = RuntimeState::default();
     let mut record = |confidence: i64| {
-        record_framework_evidence(
+        note_observed(
             &mut state,
-            &json!({
-                "phase": "algorithm", "source": "candidate_speech", "kind": "observed",
-                "confidence": confidence, "summary": format!("confidence {confidence}")
-            }),
+            "algorithm",
+            "candidate_speech",
+            confidence,
+            format!("confidence {confidence}"),
         )
     };
 

@@ -183,6 +183,14 @@ pub(crate) fn numbered_bounded_line(number: usize, line: &str) -> String {
     numbered_line(number, &format!("{kept}{cut}"))
 }
 
+/// Whether a numbered view of `code` leaves out the end of one of its lines,
+/// which no page of it shows.
+pub(crate) fn cuts_a_line(code: &str) -> bool {
+    content_lines(code)
+        .iter()
+        .any(|line| line.chars().nth(MAX_NUMBERED_LINE_CHARS).is_some())
+}
+
 /// Lines of context kept either side of a changed region.
 const EXCERPT_CONTEXT_LINES: usize = 3;
 /// The most lines a changed-region excerpt shows. A paste over the template
@@ -339,12 +347,9 @@ fn render_test_run(
     total_runs: u32,
     max_failures: usize,
 ) -> String {
-    let Some(run) = run else {
+    let Some(run) = run.filter(|run| python_truthy(run)) else {
         return "No test run was recorded; tests may not have been attempted or may not have been available for the selected language/problem yet.".to_string();
     };
-    if !python_truthy(run) {
-        return "No test run was recorded; tests may not have been attempted or may not have been available for the selected language/problem yet.".to_string();
-    }
     if let Some(setup_error) = truthy_string(run.get("setupError")) {
         return format!(
             "Latest test run (run #{total_runs}) could not execute the code: {setup_error}"
@@ -352,19 +357,13 @@ fn render_test_run(
     }
 
     let language = value_string(run.get("language")).unwrap_or_else(|| "?".to_string());
-    let passed = run
-        .get("passed")
-        .and_then(serde_json::Value::as_i64)
-        .unwrap_or(0);
-    let total = run
-        .get("total")
-        .and_then(serde_json::Value::as_i64)
-        .unwrap_or(0);
+    let passed = run["passed"].as_i64().unwrap_or(0);
+    let total = run["total"].as_i64().unwrap_or(0);
     let mut lines = vec![format!(
         "Latest test run (run #{total_runs}, {language}): {passed}/{total} cases passed."
     )];
 
-    if let Some(failures) = run.get("failures").and_then(serde_json::Value::as_array) {
+    if let Some(failures) = run["failures"].as_array() {
         let failures = failures
             .iter()
             .filter_map(serde_json::Value::as_object)
@@ -401,10 +400,7 @@ fn render_test_run(
             ));
         }
     }
-    if let Some(cases) = run
-        .get("candidateCases")
-        .and_then(serde_json::Value::as_array)
-    {
+    if let Some(cases) = run["candidateCases"].as_array() {
         for case in cases
             .iter()
             .filter_map(serde_json::Value::as_object)
@@ -449,23 +445,6 @@ fn optional_input(case: &serde_json::Map<String, serde_json::Value>) -> String {
 /// marker instead, and unfenced the candidate's code sat in a tool answer the
 /// model otherwise takes as the platform's word.
 pub fn read_editor_text(
-    language: &str,
-    code: &str,
-    from_line: usize,
-    last_test_run: Option<&serde_json::Value>,
-    test_runs: u32,
-    minutes_left: i64,
-) -> String {
-    read_editor_text_from_numbered(
-        language,
-        &numbered_from(code, from_line),
-        last_test_run,
-        test_runs,
-        minutes_left,
-    )
-}
-
-pub(crate) fn read_editor_text_from_numbered(
     language: &str,
     numbered_code: &str,
     last_test_run: Option<&serde_json::Value>,

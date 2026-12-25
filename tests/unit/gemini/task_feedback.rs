@@ -1,7 +1,5 @@
 use std::sync::Arc;
 
-use tokio::net::TcpListener;
-
 use super::*;
 
 /// A refused review is the learner's to be told is unavailable, and the
@@ -231,11 +229,7 @@ async fn task_feedback_exhausts_repairs_without_reusing_rejected_provider_conten
             }
         }),
     );
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
+    let (url, server) = crate::gemini::tests::serve(app).await;
     let keys = GeminiKeys::from_config(&crate::gemini::tests::live_config(&[(
         "GOOGLE_API_KEYS",
         "task-repair-test-key",
@@ -310,11 +304,7 @@ async fn repaired(served: &[&Value]) -> (bool, Vec<String>, Vec<String>) {
             }
         }),
     );
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
+    let (url, server) = crate::gemini::tests::serve(app).await;
     let keys = GeminiKeys::from_config(&crate::gemini::tests::live_config(&[(
         "GOOGLE_API_KEYS",
         "task-review-key",

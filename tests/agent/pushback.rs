@@ -339,16 +339,9 @@ fn every_plan_and_recovery_keeps_probes_and_limits_out() {
         for mode in [InterviewMode::Coding, InterviewMode::Whiteboard] {
             for interview_loop in [InterviewLoop::CodingOnly, InterviewLoop::CodingBehavioral] {
                 let options = codetrial::runtime::RuntimeOptions {
-                    voice: None,
-                    accent: None,
-                    example_drawing_enabled: false,
-                    candidate_led_enabled: false,
-                    profile: InterviewProfile::default(),
-                    grounding: InterviewGrounding::default(),
                     interview_loop,
-                    examples_hidden: false,
                     interview_mode: mode,
-                    code_execution_disabled: false,
+                    ..Default::default()
                 };
                 texts.push(("a plan", build_instructions_for_plan(problem, 45, &options)));
             }

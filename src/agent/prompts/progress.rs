@@ -420,8 +420,7 @@ pub(super) fn coding_progress_without_presence(state: &RuntimeState) -> Option<S
         });
     };
     let tested = phases_evidenced(state, &[FrameworkPhase::Test]);
-    let failing = run.get("passed").and_then(serde_json::Value::as_i64)
-        != run.get("total").and_then(serde_json::Value::as_i64);
+    let failing = run["passed"].as_i64() != run["total"].as_i64();
 
     // The Test gate reads the same comparison: until Test is recorded, code
     // changed past the run, or never credited, still needs a run of what is on

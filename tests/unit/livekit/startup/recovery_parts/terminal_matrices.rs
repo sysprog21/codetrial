@@ -295,10 +295,7 @@ async fn cancellation_joins_live_readers_and_accounts_old_and_rejected_usage_onc
         "cancellation_joins_live_readers_and_accounts_old_and_rejected_usage_once",
         |output| {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            let lines = stderr
-                .lines()
-                .filter(|line| line.starts_with("codetrial live_turn_usage "))
-                .collect::<Vec<_>>();
+            let lines = log_lines(&stderr, "codetrial live_turn_usage ");
             assert_eq!(
                 lines.len(),
                 3,
@@ -343,13 +340,7 @@ async fn cancellation_joins_live_readers_and_accounts_old_and_rejected_usage_onc
         let server = if after_setup {
             let listener = unopened.take().unwrap();
             Some(tokio::spawn(async move {
-                let (socket, _) = listener.accept().await.unwrap();
-                let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
-                socket.next().await.unwrap().unwrap();
-                socket
-                    .send(Message::Text(r#"{"setupComplete":{}}"#.into()))
-                    .await
-                    .unwrap();
+                let mut socket = crate::livekit::tests::accept_live(&listener).await;
                 socket
                     .send(Message::Text(
                         r#"{"usageMetadata":{"promptTokenCount":29}}"#.into(),
@@ -451,69 +442,100 @@ enum OpenStop {
     Absent,
 }
 
-async fn stop_pending_open(
-    cause: OpenStop,
+/// How a test ends an open: the inputs each [`OpenStop`] acts on, held apart
+/// from the rig so one can arrive while the rig runs.
+struct Stops {
     deadline: tokio::time::Instant,
-    tx: &mpsc::UnboundedSender<Packet>,
-    room: &mut Option<mpsc::UnboundedSender<RoomEvent>>,
-    observed: &mut mpsc::UnboundedReceiver<Terminal>,
-    presence_now: &std::sync::Arc<std::sync::Mutex<Instant>>,
-) {
-    tokio::time::pause();
-    match cause {
-        OpenStop::End => control(tx, serde_json::json!({"type":"end_interview"})),
-        OpenStop::Deadline => {
-            // Account for Tokio's millisecond timer resolution at the deadline.
-            tokio::time::advance(
-                deadline.saturating_duration_since(tokio::time::Instant::now())
-                    + Duration::from_millis(1),
-            )
-            .await;
+    tx: mpsc::UnboundedSender<Packet>,
+    room: Option<mpsc::UnboundedSender<RoomEvent>>,
+    observed: mpsc::UnboundedReceiver<Terminal>,
+    presence_now: std::sync::Arc<std::sync::Mutex<Instant>>,
+}
+
+impl Rig {
+    /// Call after setting the deadline. The rig keeps no room sender, so
+    /// `EventsEof` is a real receiver closure.
+    fn stops(&mut self, cause: OpenStop) -> Stops {
+        let presence_now = std::sync::Arc::new(std::sync::Mutex::new(Instant::now()));
+        if matches!(cause, OpenStop::Absent) {
+            self.loops.presence.left(*presence_now.lock().unwrap());
+            self.loops.presence.test_now = Some(std::sync::Arc::clone(&presence_now));
         }
-        OpenStop::RoomDisconnected => room
-            .as_ref()
-            .unwrap()
-            .send(RoomEvent::Disconnected {
-                reason: DisconnectReason::ClientInitiated,
-            })
-            .unwrap(),
-        OpenStop::EventsEof => drop(room.take().unwrap()),
-        OpenStop::Absent => {
-            let mut now = presence_now.lock().unwrap();
-            *now += CANDIDATE_ABSENCE_LIMIT;
-            drop(now);
-            tx.send(Packet {
-                topic: Some(TOPIC_CONTROL.into()),
-                sender: Some("bystander".into()),
-                payload: b"{}".to_vec(),
-            })
-            .unwrap();
+        let (probe, observed) = mpsc::unbounded_channel();
+        self.loops.recovery_terminal = Some(probe);
+        let (unused, _) = mpsc::unbounded_channel();
+        Stops {
+            deadline: self.loops.deadline_at,
+            tx: self.tx.clone(),
+            room: Some(std::mem::replace(&mut self._room_sender, unused)),
+            observed,
+            presence_now,
         }
     }
-    let frozen = tokio::time::Instant::now();
-    let mut terminal = None;
-    for _ in 0..4096 {
-        if let Ok(value) = observed.try_recv() {
-            terminal = Some(value);
-            break;
-        }
-        tokio::task::yield_now().await;
-    }
-    assert_eq!(tokio::time::Instant::now(), frozen);
-    tokio::time::resume();
-    assert!(
-        matches!(
-            (cause, terminal),
-            (OpenStop::End, Some(Terminal::End { .. }))
-                | (OpenStop::Absent, Some(Terminal::Absent))
-                | (OpenStop::Deadline, Some(Terminal::Deadline))
-                | (
-                    OpenStop::RoomDisconnected | OpenStop::EventsEof,
-                    Some(Terminal::RoomClosed)
+}
+
+impl Stops {
+    async fn stop(&mut self, cause: OpenStop) {
+        tokio::time::pause();
+        match cause {
+            OpenStop::End => control(&self.tx, serde_json::json!({"type":"end_interview"})),
+            OpenStop::Deadline => {
+                // Account for Tokio's millisecond timer resolution at the
+                // deadline.
+                tokio::time::advance(
+                    self.deadline
+                        .saturating_duration_since(tokio::time::Instant::now())
+                        + Duration::from_millis(1),
                 )
-        ),
-        "the terminal must win before the held operation or timeout completes: {cause:?}"
-    );
+                .await;
+            }
+            OpenStop::RoomDisconnected => self
+                .room
+                .as_ref()
+                .unwrap()
+                .send(RoomEvent::Disconnected {
+                    reason: DisconnectReason::ClientInitiated,
+                })
+                .unwrap(),
+            OpenStop::EventsEof => drop(self.room.take().unwrap()),
+            OpenStop::Absent => {
+                let mut now = self.presence_now.lock().unwrap();
+                *now += CANDIDATE_ABSENCE_LIMIT;
+                drop(now);
+                self.tx
+                    .send(Packet {
+                        topic: Some(TOPIC_CONTROL.into()),
+                        sender: Some("bystander".into()),
+                        payload: b"{}".to_vec(),
+                    })
+                    .unwrap();
+            }
+        }
+        let frozen = tokio::time::Instant::now();
+        let mut terminal = None;
+        for _ in 0..4096 {
+            if let Ok(value) = self.observed.try_recv() {
+                terminal = Some(value);
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(tokio::time::Instant::now(), frozen);
+        tokio::time::resume();
+        assert!(
+            matches!(
+                (cause, terminal),
+                (OpenStop::End, Some(Terminal::End { .. }))
+                    | (OpenStop::Absent, Some(Terminal::Absent))
+                    | (OpenStop::Deadline, Some(Terminal::Deadline))
+                    | (
+                        OpenStop::RoomDisconnected | OpenStop::EventsEof,
+                        Some(Terminal::RoomClosed)
+                    )
+            ),
+            "the terminal must win before the held operation or timeout completes: {cause:?}"
+        );
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -522,10 +544,7 @@ async fn terminal_matrix_joins_readers_at_pending_open_boundaries() {
         "terminal_matrix_joins_readers_at_pending_open_boundaries",
         |output| {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            let usage = stderr
-                .lines()
-                .filter(|line| line.starts_with("codetrial live_turn_usage "))
-                .collect::<Vec<_>>();
+            let usage = log_lines(&stderr, "codetrial live_turn_usage ");
             let mut expected = Vec::new();
             for after_setup in [false, false, false, true, false, false, false, true] {
                 for _ in 0..5 {
@@ -537,17 +556,7 @@ async fn terminal_matrix_joins_readers_at_pending_open_boundaries() {
             }
             assert_eq!(usage.len(), 50);
             for (line, (socket, cause, prompt, event)) in usage.into_iter().zip(expected) {
-                for field in [
-                    format!("socket={socket}"),
-                    format!("cause={cause}"),
-                    format!("prompt_tokens={prompt}"),
-                    format!("usage_event={event}"),
-                ] {
-                    assert!(
-                        line.split_whitespace().any(|value| value == field),
-                        "{line}"
-                    );
-                }
+                assert_usage(line, socket, cause, prompt, event);
             }
         },
     ) {
@@ -576,15 +585,9 @@ async fn terminal_matrix_joins_readers_at_pending_open_boundaries() {
                 wait_for_received_usage(&old).await;
                 assert_eq!(rig.gemini.recovery_handle(&rig.keys).is_some(), checkpoint);
                 rig.loops.deadline_at = tokio::time::Instant::now() + Duration::from_secs(8);
-                let deadline = rig.loops.deadline_at;
-                let presence_now = std::sync::Arc::new(std::sync::Mutex::new(Instant::now()));
-                if matches!(cause, OpenStop::Absent) {
-                    rig.loops.presence.left(*presence_now.lock().unwrap());
-                    rig.loops.presence.test_now = Some(std::sync::Arc::clone(&presence_now));
-                }
+                let mut stops = rig.stops(cause);
+                let deadline = stops.deadline;
                 let after_setup = matches!(phase, Some(PendingOpen::ReconnectedNotice));
-                let (probe, mut observed) = mpsc::unbounded_channel();
-                rig.loops.recovery_terminal = Some(probe);
                 let (phase_probe, mut phases) = mpsc::unbounded_channel();
                 rig.loops.recovery_phase = Some(phase_probe);
                 let (reader, mut readers) = mpsc::unbounded_channel();
@@ -653,9 +656,6 @@ async fn terminal_matrix_joins_readers_at_pending_open_boundaries() {
                 // Move the sole sender out of the rig. EOF must be a real
                 // receiver closure, not a Disconnected event pretending to be
                 // one.
-                let (unused, _) = mpsc::unbounded_channel();
-                let mut room = Some(std::mem::replace(&mut rig._room_sender, unused));
-                let tx = rig.tx.clone();
                 let fresh_state =
                     std::cell::RefCell::new(None::<crate::gemini::LiveReaderInspection>);
                 let running = async {
@@ -689,15 +689,7 @@ async fn terminal_matrix_joins_readers_at_pending_open_boundaries() {
                         assert!(!fresh.is_finished());
                         fresh_state.replace(Some(fresh));
                     }
-                    stop_pending_open(
-                        cause,
-                        deadline,
-                        &tx,
-                        &mut room,
-                        &mut observed,
-                        &presence_now,
-                    )
-                    .await;
+                    stops.stop(cause).await;
                 };
                 let (flow, ()) = tokio::join!(running, stimulus);
                 assert!(flow.is_break());
@@ -736,7 +728,7 @@ async fn terminal_matrix_joins_readers_at_pending_open_boundaries() {
                         .is_err()
                 );
                 assert!(readers.try_recv().is_err());
-                assert!(observed.try_recv().is_err());
+                assert!(stops.observed.try_recv().is_err());
                 assert!(!rig.recorder.take().iter().any(|record| matches!(record,
                 room_link::Sent::Data { message, .. } if message["type"] == "interviewer_state" && message["reconnecting"] == false)));
                 rig.finish().await;
@@ -763,23 +755,10 @@ async fn terminal_matrix_cancels_a_physically_blocked_close() {
         "terminal_matrix_cancels_a_physically_blocked_close",
         |output| {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            let usage = stderr
-                .lines()
-                .filter(|line| line.starts_with("codetrial live_turn_usage "))
-                .collect::<Vec<_>>();
+            let usage = log_lines(&stderr, "codetrial live_turn_usage ");
             assert_eq!(usage.len(), 5);
             for line in usage {
-                for field in [
-                    "socket=1",
-                    "cause=tool",
-                    "prompt_tokens=11",
-                    "usage_event=1",
-                ] {
-                    assert!(
-                        line.split_whitespace().any(|value| value == field),
-                        "{line}"
-                    );
-                }
+                assert_usage(line, 1, "tool", 11, 1);
             }
         },
     ) {
@@ -797,38 +776,19 @@ async fn terminal_matrix_cancels_a_physically_blocked_close() {
         let mut rig = Rig::new(endpoint).await;
         rig.gemini.shutdown().await.unwrap();
         rig.old.take().unwrap().await.unwrap();
-        let listener = tokio::net::TcpSocket::new_v4().unwrap();
-        listener.set_recv_buffer_size(1024).unwrap();
-        listener.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-        let listener = listener.listen(1).unwrap();
-        let endpoint = format!("ws://{}/", listener.local_addr().unwrap());
+        let (listener, endpoint) = narrow_listener();
         let (read, reading) = oneshot::channel();
         let server = tokio::spawn(async move {
-            use tokio::io::AsyncReadExt;
-            let (socket, _) = listener.accept().await.unwrap();
-            let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
-            socket.next().await.unwrap().unwrap();
-            socket
-                .send(Message::Text(r#"{"setupComplete":{}}"#.into()))
-                .await
-                .unwrap();
+            let mut socket = crate::livekit::tests::accept_live(&listener).await;
             socket
                 .send(Message::Text(
                     r#"{"usageMetadata":{"promptTokenCount":11}}"#.into(),
                 ))
                 .await
                 .unwrap();
-            let mut socket = socket.into_inner();
+            let socket = socket.into_inner();
             reading.await.unwrap();
-            let mut bytes = [0; 65536];
-            loop {
-                match socket.read(&mut bytes).await {
-                    Ok(0) => break,
-                    Ok(_) => {}
-                    Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => break,
-                    other => panic!("cancelled close must release the transport: {other:?}"),
-                }
-            }
+            drained_tcp(socket).await;
             Vec::new()
         });
         let boot = crate::runtime::bootstrap(&rig.config, "recovery-test", Some("two-sum"), 45);
@@ -839,44 +799,17 @@ async fn terminal_matrix_cancels_a_physically_blocked_close() {
         let old = rig.gemini.inspect_reader_for_test().unwrap();
         wait_for_received_usage(&old).await;
         rig.old = Some(server);
-        let mut blocked = false;
-        for _ in 0..64 {
-            if tokio::time::timeout(
-                Duration::from_millis(30),
-                rig.gemini
-                    .writer_for_test()
-                    .send(Message::Binary(vec![0; 256 * 1024].into())),
-            )
-            .await
-            .is_err()
-            {
-                blocked = true;
-                break;
-            }
-        }
-        assert!(
-            blocked,
-            "the fixture must establish real writer backpressure"
-        );
+        stall_writer(&mut rig.gemini).await;
 
         // Unlike a before-write gate, the peer is not reading an already
         // stalled writer. The original deadline precedes its 2s close timeout.
         rig.loops.deadline_at = tokio::time::Instant::now() + Duration::from_secs(1);
-        let deadline = rig.loops.deadline_at;
-        let presence_now = std::sync::Arc::new(std::sync::Mutex::new(Instant::now()));
-        if matches!(cause, OpenStop::Absent) {
-            rig.loops.presence.left(*presence_now.lock().unwrap());
-            rig.loops.presence.test_now = Some(std::sync::Arc::clone(&presence_now));
-        }
+        let mut stops = rig.stops(cause);
+        let deadline = stops.deadline;
         let (phase, mut phases) = mpsc::unbounded_channel();
         rig.loops.recovery_phase = Some(phase);
-        let (probe, mut observed) = mpsc::unbounded_channel();
-        rig.loops.recovery_terminal = Some(probe);
         let (reader, mut readers) = mpsc::unbounded_channel();
         rig.loops.recovery_reader = Some(reader);
-        let (unused, _) = mpsc::unbounded_channel();
-        let mut room = Some(std::mem::replace(&mut rig._room_sender, unused));
-        let tx = rig.tx.clone();
         let running = async {
             let flow = rig.run().await;
             assert!(
@@ -892,15 +825,7 @@ async fn terminal_matrix_cancels_a_physically_blocked_close() {
                 tokio::time::Instant::now() < deadline,
                 "the close barrier must precede the original deadline"
             );
-            stop_pending_open(
-                cause,
-                deadline,
-                &tx,
-                &mut room,
-                &mut observed,
-                &presence_now,
-            )
-            .await;
+            stops.stop(cause).await;
             read.send(()).unwrap();
         };
         let (flow, ()) = tokio::join!(running, stimulus);
@@ -912,7 +837,7 @@ async fn terminal_matrix_cancels_a_physically_blocked_close() {
         assert_eq!(rig.turn.activity.live_usage.samples, 1);
         assert_eq!(rig.turn.activity.live_usage.prompt, 11);
         assert!(readers.try_recv().is_err());
-        assert!(observed.try_recv().is_err());
+        assert!(stops.observed.try_recv().is_err());
         assert!(
             rig.gemini
                 .send_text("no socket may be installed")
@@ -1005,10 +930,7 @@ async fn prefix_terminal_matrix_preserves_received_evidence_before_any_restart()
         "prefix_terminal_matrix_preserves_received_evidence_before_any_restart",
         |output| {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            let usage = stderr
-                .lines()
-                .filter(|line| line.starts_with("codetrial live_turn_usage "))
-                .collect::<Vec<_>>();
+            let usage = log_lines(&stderr, "codetrial live_turn_usage ");
             let mut expected = Vec::new();
             for phase in PREFIX_PHASES {
                 for _ in PREFIX_STOPS {
@@ -1020,22 +942,9 @@ async fn prefix_terminal_matrix_preserves_received_evidence_before_any_restart()
             }
             assert_eq!(usage.len(), 35);
             for (line, (prompt, event)) in usage.into_iter().zip(expected) {
-                for field in [
-                    "socket=1".to_string(),
-                    "cause=tool".to_string(),
-                    format!("prompt_tokens={prompt}"),
-                    format!("usage_event={event}"),
-                ] {
-                    assert!(
-                        line.split_whitespace().any(|value| value == field),
-                        "{line}"
-                    );
-                }
+                assert_usage(line, 1, "tool", prompt, event);
             }
-            let ingress = stderr
-                .lines()
-                .filter(|line| line.starts_with("recovery ingress: "))
-                .collect::<Vec<_>>();
+            let ingress = log_lines(&stderr, "recovery ingress: ");
             assert_eq!(ingress.len(), 25);
             for (index, line) in ingress.into_iter().enumerate() {
                 let uncertain = if PREFIX_PHASES[index / 5].physical() {
@@ -1078,22 +987,11 @@ async fn prefix_terminal_matrix_preserves_received_evidence_before_any_restart()
             let mut rig = Rig::new(endpoint).await;
             rig.gemini.shutdown().await.unwrap();
             rig.old.take().unwrap().await.unwrap();
-            let listener = tokio::net::TcpSocket::new_v4().unwrap();
-            listener.set_recv_buffer_size(1024).unwrap();
-            listener.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-            let listener = listener.listen(1).unwrap();
-            let endpoint = format!("ws://{}/", listener.local_addr().unwrap());
+            let (listener, endpoint) = narrow_listener();
             let (read, reading) = oneshot::channel();
             let (ready, entered) = oneshot::channel();
             let server = tokio::spawn(async move {
-                use tokio::io::AsyncReadExt;
-                let (socket, _) = listener.accept().await.unwrap();
-                let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
-                socket.next().await.unwrap().unwrap();
-                socket
-                    .send(Message::Text(r#"{"setupComplete":{}}"#.into()))
-                    .await
-                    .unwrap();
+                let mut socket = crate::livekit::tests::accept_live(&listener).await;
                 socket
                     .send(Message::Text(
                         r#"{"usageMetadata":{"promptTokenCount":11}}"#.into(),
@@ -1101,21 +999,9 @@ async fn prefix_terminal_matrix_preserves_received_evidence_before_any_restart()
                     .await
                     .unwrap();
                 if phase.physical() {
-                    let mut socket = socket.into_inner();
+                    let socket = socket.into_inner();
                     reading.await.unwrap();
-                    let mut bytes = [0; 65536];
-                    loop {
-                        match socket.read(&mut bytes).await {
-                            Ok(0) => break,
-                            Ok(_) => {}
-                            Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {
-                                break;
-                            }
-                            other => {
-                                panic!("cancelled prefix must release stalled transport: {other:?}")
-                            }
-                        }
-                    }
+                    drained_tcp(socket).await;
                     return Vec::new();
                 }
                 let end = socket.next().await.unwrap().unwrap();
@@ -1154,25 +1040,7 @@ async fn prefix_terminal_matrix_preserves_received_evidence_before_any_restart()
                 1
             };
             if phase.physical() {
-                let mut blocked = false;
-                for _ in 0..64 {
-                    if tokio::time::timeout(
-                        Duration::from_millis(30),
-                        rig.gemini
-                            .writer_for_test()
-                            .send(Message::Binary(vec![0; 256 * 1024].into())),
-                    )
-                    .await
-                    .is_err()
-                    {
-                        blocked = true;
-                        break;
-                    }
-                }
-                assert!(
-                    blocked,
-                    "the prefix writer must already be physically stalled"
-                );
+                stall_writer(&mut rig.gemini).await;
                 rig.media.uplink.bytes = vec![1, 2];
                 rig.media.uplink.unconfirmed = matches!(phase, PrefixPhase::EndWrite);
             }
@@ -1202,21 +1070,12 @@ async fn prefix_terminal_matrix_preserves_received_evidence_before_any_restart()
             };
             rig.loops.deadline_at = tokio::time::Instant::now()
                 + Duration::from_secs(if phase.transcribed() { 8 } else { 1 });
-            let deadline = rig.loops.deadline_at;
-            let presence_now = std::sync::Arc::new(std::sync::Mutex::new(Instant::now()));
-            if matches!(cause, OpenStop::Absent) {
-                rig.loops.presence.left(*presence_now.lock().unwrap());
-                rig.loops.presence.test_now = Some(std::sync::Arc::clone(&presence_now));
-            }
-            let (probe, mut observed) = mpsc::unbounded_channel();
-            rig.loops.recovery_terminal = Some(probe);
+            let mut stops = rig.stops(cause);
+            let deadline = stops.deadline;
             let (phase_probe, mut phases) = mpsc::unbounded_channel();
             rig.loops.recovery_phase = Some(phase_probe);
             let (reader, mut readers) = mpsc::unbounded_channel();
             rig.loops.recovery_reader = Some(reader);
-            let (unused, _) = mpsc::unbounded_channel();
-            let mut room = Some(std::mem::replace(&mut rig._room_sender, unused));
-            let tx = rig.tx.clone();
             let running = async {
                 let flow = rig.run().await;
                 assert!(
@@ -1255,15 +1114,7 @@ async fn prefix_terminal_matrix_preserves_received_evidence_before_any_restart()
                     if phase.transcribed() { 2 } else { 1 }
                 );
                 assert!(!old.is_finished());
-                stop_pending_open(
-                    cause,
-                    deadline,
-                    &tx,
-                    &mut room,
-                    &mut observed,
-                    &presence_now,
-                )
-                .await;
+                stops.stop(cause).await;
                 if phase.physical() {
                     read.send(()).unwrap();
                 }
@@ -1318,7 +1169,7 @@ async fn prefix_terminal_matrix_preserves_received_evidence_before_any_restart()
                 assert_eq!(unused.phase, "recovery_brief");
             }
             assert!(readers.try_recv().is_err());
-            assert!(observed.try_recv().is_err());
+            assert!(stops.observed.try_recv().is_err());
             assert!(
                 phases.try_recv().is_err(),
                 "no operation after the target may pend"

@@ -369,9 +369,5 @@ pub(super) fn anchor_analysis(state: &mut RuntimeState) {
 /// A test run that ran something: not a runner setup error, and not the 0/0
 /// record a packet with no counts is sanitized into.
 pub(crate) fn real_test_run(run: &serde_json::Value) -> bool {
-    !evidence::run_failed_to_start(run)
-        && run
-            .get("total")
-            .and_then(serde_json::Value::as_i64)
-            .is_some_and(|total| total > 0)
+    !evidence::run_failed_to_start(run) && run["total"].as_i64().is_some_and(|total| total > 0)
 }

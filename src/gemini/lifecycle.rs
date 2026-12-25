@@ -5,10 +5,12 @@
 use super::GeminiLiveSession;
 use super::pressure::{Pressure, SocketPressure};
 #[cfg(test)]
-use super::{ApiFailure, TokenUsage, credentials};
+use super::{ApiFailure, TokenUsage, credentials, locked};
 #[cfg(test)]
 use futures_util::stream::SplitSink;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+#[cfg(test)]
+use std::sync::Mutex;
 #[cfg(test)]
 use tokio::net::TcpStream;
 use tokio::sync::mpsc::channel;
@@ -59,10 +61,7 @@ impl LiveReaderInspection {
     }
 
     pub(crate) fn pending_usage_count(&self) -> usize {
-        self.usage
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .len()
+        locked(&self.usage).len()
     }
 }
 
@@ -78,25 +77,24 @@ impl GeminiLiveSession {
     /// Leaves a fail-fast session in the room while its owner retires the
     /// transport. Metadata and unconsumed usage stay with the returned socket.
     pub(crate) fn retire(&mut self) -> Self {
-        let (sender, events) = channel(1);
-        drop(sender);
         std::mem::replace(
             self,
             Self {
                 writer: None,
                 reader: None,
-                events,
+                events: channel(1).1,
                 pressure: Pressure::already_reported(),
                 event_received_at: None,
                 pending_events: std::collections::VecDeque::new(),
                 first_output: Arc::default(),
                 opened_at: std::time::Instant::now(),
-                resumption: Arc::new(Mutex::new(None)),
-                usage: Arc::new(Mutex::new(std::collections::VecDeque::new())),
-                checkpoint_at: Arc::new(Mutex::new(None)),
-                busy: Arc::new(Mutex::new(None)),
+                resumption: Arc::default(),
+                usage: Arc::default(),
+                checkpoint_at: Arc::default(),
+                busy: Arc::default(),
                 credential: None,
-                failure: Arc::new(Mutex::new(None)),
+                failure: Arc::default(),
+                failure_recorded: Default::default(),
                 dead: true,
                 queued_audio: false,
                 last_ping: tokio::time::Instant::now(),
@@ -150,3 +148,7 @@ impl GeminiLiveSession {
         self.pressure.peek()
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/gemini/lifecycle.rs"]
+mod tests;

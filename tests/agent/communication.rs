@@ -365,24 +365,10 @@ fn brief_distinguishes_missing_and_insufficient_without_persisting_either() {
         let transcript = transcript_for_report(&state.transcript);
         let problem = get_problem(Some("two-sum"));
         let brief = report_prompt(ReportPromptInput {
-            problem,
-            interview_mode: InterviewMode::Coding,
-            board_attached: false,
             transcript: &transcript,
-            rolling_assessment: "",
-            final_code: "",
-            language: "python",
-            hints_used: 0,
-            hint_rung: 0,
-            volunteered_hints: 0,
-            duration_min: 45,
             elapsed_min: 10.0,
-            test_summary: "",
-            practice_level: None,
-            evidence: "",
-            behavioral_round: BehavioralRound::Opened,
-            follow_up_release: codetrial::agent::FollowUpRelease::Withheld,
             communication_evidence: rounds.communication_evidence,
+            ..report_input(problem)
         });
         assert!(brief.contains(&format!("COMMUNICATION EVIDENCE: {status}.")));
         assert_eq!(

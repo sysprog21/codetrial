@@ -1,10 +1,5 @@
 async fn acquisition_receive_tool(rig: &mut Rig, id: &str, tool: &str) {
-    let mut context = rig.turn.context(
-        &mut rig.output,
-        &mut rig.gemini,
-        &mut rig.board,
-        &mut rig.media,
-    );
+    let mut context = room_context!(rig);
     session::handle_gemini_event(
         &rig.room,
         &mut context,
@@ -460,12 +455,7 @@ async fn acquisition_consumed_gate_does_not_hold_a_later_tool_batch() {
 }
 
 async fn acquisition_event(rig: &mut Rig, event: crate::gemini::GeminiEvent) {
-    let mut context = rig.turn.context(
-        &mut rig.output,
-        &mut rig.gemini,
-        &mut rig.board,
-        &mut rig.media,
-    );
+    let mut context = room_context!(rig);
     session::handle_gemini_event(&rig.room, &mut context, event, Interruptible::Yes)
         .await
         .unwrap();

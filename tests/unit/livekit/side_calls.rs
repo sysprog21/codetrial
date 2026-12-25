@@ -1,5 +1,6 @@
 use super::*;
 use crate::agent::turn_monitor::MonitorFlag;
+use crate::livekit::tests::startup::room_context;
 
 /// One watch tick's worth of the room loop around a Gemini socket that
 /// accepts what it is sent, with report keys all out on quota, so a side call
@@ -57,22 +58,14 @@ impl Rig {
     /// The side calls the room loop's watch tick starts, at `at`.
     pub(in crate::livekit) async fn tick(&mut self, presence: &CandidatePresence, at: Instant) {
         let boot = crate::runtime::bootstrap(&self.config, "side-calls-test", Some("two-sum"), 45);
-        let interview = InterviewContext {
-            config: &self.config,
-            keys: &self.keys,
-            boot: &boot,
-            live_endpoint: None,
-            started_at: Instant::now(),
-            candidate_identity: "candidate",
-            events: &self.events,
-            slot: None,
-        };
-        let mut context = self.turn.context(
-            &mut self.output,
-            &mut self.gemini,
-            &mut self.board,
-            &mut self.media,
+        let interview = crate::livekit::tests::fixture_interview(
+            &self.config,
+            &self.keys,
+            &boot,
+            &self.events,
+            Instant::now(),
         );
+        let mut context = room_context!(self);
         start_due_side_calls(&mut context, &mut self.help_grades, interview, at, presence).await;
     }
 }

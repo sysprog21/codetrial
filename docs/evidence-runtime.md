@@ -111,7 +111,9 @@ With no change the prompt says the editor is unchanged rather than sending it
 again or sending the model to read it, and the interviewer is told to call
 `read_editor` only for code nothing has shown it. `read_editor`, the hint reply
 and the cold briefing number the whole buffer up to 32,000 bytes, and a cut
-names the line `read_editor` takes as `fromLine` to show the rest. A watch
+names the line `read_editor` takes as `fromLine` to show the rest. They cut a
+line at 1,000 characters, which no page shows the rest of, so a read or a hint
+reply that cut one leaves the change to its review. A watch
 evidence line that was shown and has since gone is sent as its key with
 `none`.
 Sending only the changed lines was tried first: in a small sample against the

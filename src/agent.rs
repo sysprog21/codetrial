@@ -63,7 +63,7 @@ pub(crate) use events::round_transition_due;
 #[cfg(test)]
 pub(crate) use evidence::MAX_PARSED_BYTES;
 pub(crate) use evidence::{ModelInputKind, ViewFor};
-pub(crate) use evidence::{analyze_code, analyze_code_cached, observe_code, observe_code_cached};
+pub(crate) use evidence::{analyze_code, observe_code};
 use integrity::integrity_hash;
 pub use integrity::{sanitize_integrity_event, sanitize_test_run};
 pub(crate) use problems::variant_for;
@@ -81,24 +81,24 @@ pub use prompts::{
     log_hint_text, numbered, numbered_from, open_question_note, owed_reply, phase_judge_prompt,
     phase_judge_system_instruction, phase_judgment_note, proactive_review, read_board_text,
     read_editor_text, received_test_note, released_follow_ups, report_prompt,
-    report_system_instruction, report_system_instruction_for_examples, resumed_context,
-    rolling_assessment, round_skipped, round_started, silence_nudge, spoken_language,
-    test_results_reaction, test_runner_outage_reaction, test_runner_unavailable_reaction,
-    test_setup_error_reaction, time_warning, uncredited_test_results_reaction, unlogged_help_note,
-    unrecorded_earlier_phases, unvoiced_record_note, with_owed_reply, wrap_up,
+    report_system_instruction, resumed_context, rolling_assessment, round_skipped, round_started,
+    silence_nudge, spoken_language, test_results_reaction, test_runner_outage_reaction,
+    test_runner_unavailable_reaction, test_setup_error_reaction, time_warning,
+    uncredited_test_results_reaction, unlogged_help_note, unrecorded_earlier_phases,
+    unvoiced_record_note, with_owed_reply, wrap_up,
 };
 pub(crate) use prompts::{
-    editor_tool_continuity, editor_update_body, end_interview_refusal, evidenced_among,
-    latest_candidate_continuity, numbered_bounded_line, numbered_from_with_limit, numbered_page,
-    pending_candidate_line, read_editor_text_from_numbered, report_transcript_lines,
-    tool_editor_review, untrusted_block,
+    cuts_a_line, editor_tool_continuity, editor_update_body, end_interview_refusal,
+    evidenced_among, latest_candidate_continuity, numbered_bounded_line, numbered_from_with_limit,
+    numbered_page, pending_candidate_line, report_transcript_lines, tool_editor_review,
+    untrusted_block,
 };
 pub(crate) use report::{
     MAX_ERROR_CHARS, Sanitized, sanitize_example_drawing_candidate, sanitize_report_candidate,
 };
 pub use report::{
     MAX_SUMMARY_TEXT, ReportRounds, fallback_report, final_report, names_published_problem,
-    report_response_schema, spelled_words, validate_report_candidate, validate_report_for_round,
+    report_response_schema, spelled_words, validate_report_for_round,
 };
 
 // Only the tests read these, and a report the filter changed is the one place
@@ -118,7 +118,7 @@ pub(crate) use code_work::{
     real_test_run, rewritten, test_source, tested_code_is_current, tested_code_is_exact,
     written_in,
 };
-pub use communication::{CommunicationEvidence, communication_evidence};
+pub use communication::CommunicationEvidence;
 pub use framework::TestRecord;
 use framework::record_evidence;
 pub use framework::{
@@ -147,7 +147,6 @@ pub use transcript::{
 };
 use transcript::{is_unrecognized_turn, tail_start, tail_within};
 // Read by the test modules; nothing else needs them here.
-#[cfg(test)]
 #[cfg(test)]
 use {
     code_work::{MIN_WRITTEN_CHARS, edited_within, uncommented_chars},
@@ -321,81 +320,6 @@ pub(crate) struct Probe {
     pub criterion: &'static str,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReactoStage {
-    Repeat,
-    Example,
-    Algorithm,
-    Coding,
-    Test,
-    Optimizations,
-}
-
-impl ReactoStage {
-    pub const ALL: [Self; 6] = [
-        Self::Repeat,
-        Self::Example,
-        Self::Algorithm,
-        Self::Coding,
-        Self::Test,
-        Self::Optimizations,
-    ];
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Repeat => "repeat",
-            Self::Example => "example",
-            Self::Algorithm => "algorithm",
-            Self::Coding => "coding",
-            Self::Test => "test",
-            Self::Optimizations => "optimizations",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FollowUpDirection {
-    pub stage: ReactoStage,
-    pub direction: &'static str,
-}
-
-pub const NEUTRAL_FOLLOW_UPS: [FollowUpDirection; 6] = [
-    FollowUpDirection {
-        stage: ReactoStage::Repeat,
-        direction: "Ask the candidate to restate the inputs, outputs, constraints, and ambiguities.",
-    },
-    FollowUpDirection {
-        stage: ReactoStage::Example,
-        direction: "Ask the candidate to choose and trace an ordinary example and a boundary case.",
-    },
-    FollowUpDirection {
-        stage: ReactoStage::Algorithm,
-        direction: "Ask for the candidate's approach, correctness argument, and complexity.",
-    },
-    FollowUpDirection {
-        stage: ReactoStage::Coding,
-        direction: "Ask the candidate to implement their stated approach and explain major decisions.",
-    },
-    FollowUpDirection {
-        stage: ReactoStage::Test,
-        direction: "Ask the candidate to predict useful cases and expected results before running them.",
-    },
-    FollowUpDirection {
-        stage: ReactoStage::Optimizations,
-        direction: "Ask for complexity, an uncovered edge case, and a justified optimization or cleanup.",
-    },
-];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct QuestionMetadata<'a> {
-    pub difficulty: &'static str,
-    pub competencies: &'static [&'static str],
-    pub reacto_stages: &'static [ReactoStage],
-    pub follow_up_directions: &'static [FollowUpDirection],
-    /// Private rubric material. This type is constructed only on the server.
-    pub expected_discussion_points: [&'a str; 3],
-}
-
 impl Problem {
     /// Every problem has one: `scripts/gen-problems.py` refuses a bank entry
     /// without a variant, and `problem_bank_matches_contract` holds this table
@@ -410,14 +334,8 @@ impl Problem {
         (self.title != self.variant().title).then_some(self.title)
     }
 
-    pub fn question_metadata(&self) -> QuestionMetadata<'_> {
-        QuestionMetadata {
-            difficulty: self.difficulty,
-            competencies: topics_for(self.id).unwrap_or(&[]),
-            reacto_stages: &ReactoStage::ALL,
-            follow_up_directions: &NEUTRAL_FOLLOW_UPS,
-            expected_discussion_points: [self.summary, self.optimal, self.pitfalls],
-        }
+    pub fn topics(&self) -> &'static [&'static str] {
+        topics_for(self.id).unwrap_or(&[])
     }
 }
 
@@ -515,48 +433,43 @@ impl InterviewGrounding {
 }
 
 pub fn sanitize_interview_grounding(value: Option<&serde_json::Value>) -> InterviewGrounding {
-    let Some(object) = value.and_then(serde_json::Value::as_object) else {
-        return InterviewGrounding::default();
-    };
-    if object
-        .get("consentVersion")
-        .and_then(serde_json::Value::as_u64)
-        != Some(1)
-    {
-        return InterviewGrounding::default();
+    value.and_then(consented_grounding).unwrap_or_default()
+}
+
+fn consented_grounding(value: &serde_json::Value) -> Option<InterviewGrounding> {
+    if value["consentVersion"] != 1 {
+        return None;
     }
-    let Some(requirements) = grounding_array(object.get("requirements"), 8) else {
-        return InterviewGrounding::default();
-    };
-    let Some(skills) = grounding_array(object.get("skills"), 8) else {
-        return InterviewGrounding::default();
-    };
-    let Some(anchors) = grounding_array(object.get("anchors"), 6) else {
-        return InterviewGrounding::default();
-    };
+    let requirements = grounding_array(&value["requirements"], 8)?;
+    let skills = grounding_array(&value["skills"], 8)?;
+    let anchors = grounding_array(&value["anchors"], 6)?;
 
     // Per-item limits alone still admit 22 items of 240 characters, which is
     // four times this much once they are multi-byte. The budget is what the
     // prompt can afford to carry, so it is a property of the whole packet.
-    if requirements
-        .iter()
-        .chain(&skills)
-        .chain(&anchors)
+    let bytes = [&requirements, &skills, &anchors]
+        .into_iter()
+        .flatten()
         .map(String::len)
-        .sum::<usize>()
-        > MAX_GROUNDING_TEXT_BYTES
-    {
-        return InterviewGrounding::default();
-    }
-    InterviewGrounding {
+        .sum::<usize>();
+    (bytes <= MAX_GROUNDING_TEXT_BYTES).then_some(InterviewGrounding {
         requirements,
         skills,
         anchors,
-    }
+    })
 }
 
-fn grounding_array(value: Option<&serde_json::Value>, max: usize) -> Option<Vec<String>> {
-    let values = value?.as_array()?;
+/// `text` on one line, with every run of spaces and control characters made a
+/// single space.
+fn single_spaced(text: &str) -> String {
+    text.split(|character: char| character.is_whitespace() || character.is_control())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn grounding_array(value: &serde_json::Value, max: usize) -> Option<Vec<String>> {
+    let values = value.as_array()?;
     if values.len() > max {
         return None;
     }
@@ -566,13 +479,7 @@ fn grounding_array(value: Option<&serde_json::Value>, max: usize) -> Option<Vec<
         if raw.is_empty() || raw.chars().count() > MAX_GROUNDING_TEXT_CHARS {
             return None;
         }
-        let normalized = raw
-            .chars()
-            .map(|c| if c.is_control() { ' ' } else { c })
-            .collect::<String>()
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
+        let normalized = single_spaced(raw);
         if normalized.is_empty() || result.contains(&normalized) {
             return None;
         }
@@ -626,19 +533,12 @@ impl Seniority {
 }
 
 pub fn sanitize_interview_profile(value: Option<&serde_json::Value>) -> InterviewProfile {
-    let value = value.and_then(serde_json::Value::as_object);
+    let value = value.unwrap_or(&serde_json::Value::Null);
     InterviewProfile {
-        role: profile_text(value.and_then(|item| item.get("role"))),
-        seniority: Seniority::parse(
-            value
-                .and_then(|item| item.get("seniority"))
-                .and_then(serde_json::Value::as_str),
-        ),
-        target_company: profile_text(value.and_then(|item| item.get("targetCompany"))),
-        practice_focus: bounded_profile_text(
-            value.and_then(|item| item.get("practiceFocus")),
-            MAX_PRACTICE_FOCUS_CHARS,
-        ),
+        role: profile_text(&value["role"], MAX_PROFILE_TEXT_CHARS),
+        seniority: Seniority::parse(value["seniority"].as_str()),
+        target_company: profile_text(&value["targetCompany"], MAX_PROFILE_TEXT_CHARS),
+        practice_focus: profile_text(&value["practiceFocus"], MAX_PRACTICE_FOCUS_CHARS),
     }
 }
 
@@ -651,27 +551,9 @@ pub fn interview_profile_json(profile: &InterviewProfile) -> serde_json::Value {
     })
 }
 
-fn profile_text(value: Option<&serde_json::Value>) -> String {
-    bounded_profile_text(value, MAX_PROFILE_TEXT_CHARS)
-}
-
-fn bounded_profile_text(value: Option<&serde_json::Value>, max_chars: usize) -> String {
-    let normalized = value
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or_default()
-        .chars()
-        .map(|character| {
-            if character.is_control() {
-                ' '
-            } else {
-                character
-            }
-        })
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    normalized.chars().take(max_chars).collect()
+fn profile_text(value: &serde_json::Value, max_chars: usize) -> String {
+    let text = value.as_str().unwrap_or_default();
+    single_spaced(text).chars().take(max_chars).collect()
 }
 
 /// The state one interview carries from its first turn to its report. An open
@@ -1080,11 +962,24 @@ pub enum FrameworkPhase {
 }
 
 impl FrameworkPhase {
+    pub(crate) const ALL: [Self; 10] = [
+        Self::Repeat,
+        Self::Example,
+        Self::Algorithm,
+        Self::Coding,
+        Self::Test,
+        Self::Optimizations,
+        Self::Situation,
+        Self::Task,
+        Self::Action,
+        Self::Result,
+    ];
+
+    /// The behavioral round's steps.
+    pub(crate) const STAR: [Self; 4] = [Self::Situation, Self::Task, Self::Action, Self::Result];
+
     pub(crate) fn is_star(self) -> bool {
-        matches!(
-            self,
-            Self::Situation | Self::Task | Self::Action | Self::Result
-        )
+        Self::STAR.contains(&self)
     }
 
     /// Coding, Test and Optimizations are all about code, so none of them is
@@ -1314,23 +1209,11 @@ pub struct TimingInput {
     pub significant_change: bool,
 }
 
-/// All-false is "do nothing this tick", which is the overwhelmingly common
-/// outcome, so every field defaults to it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct TimingDecision {
-    pub silence_nudge: bool,
-    pub proactive_review: bool,
-    pub update_last_nudge: bool,
-    pub update_last_review: bool,
-    pub update_last_interjection: bool,
-    pub sync_revision_at_last_review: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct TestReactionDecision {
-    pub react: bool,
-    pub update_last_test_reaction: bool,
-    pub update_last_interjection: bool,
+/// What the interviewer says unprompted on a tick that has something to say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimingDecision {
+    SilenceNudge,
+    ProactiveReview,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -1468,35 +1351,25 @@ pub fn interviewer_accent_instruction(accent: &str) -> Option<String> {
 pub fn parse_participant_metadata(metadata: Option<&str>) -> MetadataConfig {
     let value = metadata
         .and_then(|metadata| serde_json::from_str::<serde_json::Value>(metadata).ok())
-        .unwrap_or_else(|| serde_json::json!({}));
-    let problem = get_problem(value.get("problemId").and_then(serde_json::Value::as_str));
+        .unwrap_or_default();
+    let problem = get_problem(value["problemId"].as_str());
     let duration_min = duration_from_metadata(value.get("durationMin"));
-    let interview_loop = InterviewLoop::parse(
-        value
-            .get("interviewLoop")
-            .and_then(serde_json::Value::as_str),
-    );
-    let interview_mode = InterviewMode::parse(
-        value
-            .get("interviewMode")
-            .and_then(serde_json::Value::as_str),
-    );
+    let interview_loop = InterviewLoop::parse(value["interviewLoop"].as_str());
+    let interview_mode = InterviewMode::parse(value["interviewMode"].as_str());
     let profile = sanitize_interview_profile(value.get("interviewProfile"));
     let grounding = sanitize_interview_grounding(value.get("interviewGrounding"));
-    let examples_hidden = value.get("hideExamples") == Some(&serde_json::Value::Bool(true));
-    let code_execution_disabled =
-        value.get("codeExecution") == Some(&serde_json::Value::Bool(false));
+    let examples_hidden = value["hideExamples"] == true;
+    let code_execution_disabled = value["codeExecution"] == false;
 
-    let example_drawing_enabled = !interview_mode.is_whiteboard()
-        && value.get("exampleDrawing") == Some(&serde_json::Value::Bool(true));
-    let candidate_led_enabled = value.get("candidateLed") == Some(&serde_json::Value::Bool(true));
+    let example_drawing_enabled =
+        !interview_mode.is_whiteboard() && value["exampleDrawing"] == true;
+    let candidate_led_enabled = value["candidateLed"] == true;
 
     // Checked again here although the token handler checked it: this string
     // reaches the greeting and the runtime state, and the metadata is the only
     // record of it the agent has.
-    let language = value
-        .get("language")
-        .and_then(serde_json::Value::as_str)
+    let language = value["language"]
+        .as_str()
         .filter(|language| !interview_mode.is_whiteboard() && spoken_language(language).is_some())
         .map(str::to_string);
     MetadataConfig {
@@ -1516,59 +1389,34 @@ pub fn parse_participant_metadata(metadata: Option<&str>) -> MetadataConfig {
     }
 }
 
-pub fn timing_decision(input: &TimingInput) -> TimingDecision {
+/// `None` is "do nothing this tick", the overwhelmingly common outcome.
+pub fn timing_decision(input: &TimingInput) -> Option<TimingDecision> {
     if input.agent_busy || input.user_talking {
-        return TimingDecision::default();
+        return None;
     }
 
     if input.idle_seconds >= SILENCE_THRESHOLD_S
         && input.since_last_nudge_seconds >= SILENCE_COOLDOWN_S
     {
-        return TimingDecision {
-            silence_nudge: true,
-            proactive_review: false,
-            update_last_nudge: true,
-            update_last_review: false,
-            update_last_interjection: true,
-            sync_revision_at_last_review: false,
-        };
+        return Some(TimingDecision::SilenceNudge);
     }
 
-    if input.since_last_review_seconds >= REVIEW_INTERVAL_S
+    (input.since_last_review_seconds >= REVIEW_INTERVAL_S
         && input.since_last_interjection_seconds >= INTERJECTION_COOLDOWN_S
         && input.speech_gap_seconds >= SPEECH_SETTLE_S
-        && input.significant_change
-    {
-        return TimingDecision {
-            silence_nudge: false,
-            proactive_review: true,
-            update_last_nudge: false,
-            update_last_review: true,
-            update_last_interjection: true,
-            sync_revision_at_last_review: true,
-        };
-    }
-
-    TimingDecision::default()
+        && input.significant_change)
+        .then_some(TimingDecision::ProactiveReview)
 }
 
 /// `must_react` is a run the model has to hear about whatever the cooldown
 /// says, because nothing else would tell it: one that makes Test recordable, or
 /// the first to find the runner missing for the code on screen.
-pub fn test_reaction_decision(
+pub fn test_reaction_due(
     ended: bool,
     since_last_test_reaction_seconds: f64,
     must_react: bool,
-) -> TestReactionDecision {
-    if ended || (since_last_test_reaction_seconds < TEST_REACTION_COOLDOWN_S && !must_react) {
-        return TestReactionDecision::default();
-    }
-
-    TestReactionDecision {
-        react: true,
-        update_last_test_reaction: true,
-        update_last_interjection: true,
-    }
+) -> bool {
+    !ended && (since_last_test_reaction_seconds >= TEST_REACTION_COOLDOWN_S || must_react)
 }
 
 pub(crate) fn duration_from_metadata(value: Option<&serde_json::Value>) -> u32 {

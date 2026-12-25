@@ -114,6 +114,9 @@ pub fn record_hint(state: &mut RuntimeState, requested: bool) -> String {
         state.volunteered_hints = state.volunteered_hints.saturating_add(1);
     }
     state.hints_used = state.hints_used.saturating_add(1);
+    state
+        .evidence_ledger
+        .record_hint(receipt_timestamp_ms, requested, HintOutcome::Given);
     match clue {
         Some(clue) => {
             state.hint_rungs_given += 1;
@@ -121,17 +124,9 @@ pub fn record_hint(state: &mut RuntimeState, requested: bool) -> String {
                 state.hint_attempt.mark = Some(state.hint_mark());
             }
             state.hint_attempt.held_back = None;
-            state
-                .evidence_ledger
-                .record_hint(receipt_timestamp_ms, requested, HintOutcome::Given);
             hint_rung_text(state.hints_used, state.hint_rungs_given, clue)
         }
-        None => {
-            state
-                .evidence_ledger
-                .record_hint(receipt_timestamp_ms, requested, HintOutcome::Given);
-            log_hint_text(state.hints_used)
-        }
+        None => log_hint_text(state.hints_used),
     }
 }
 

@@ -689,7 +689,14 @@ pub(super) fn is_retryable(error: &(dyn std::error::Error + 'static)) -> bool {
     let Some(error) = error.downcast_ref::<reqwest::Error>() else {
         return false;
     };
-    if error.is_timeout() || error.is_connect() {
+
+    // A connection lost while connecting, sending or reading the answer says
+    // nothing about the request. Only an answer read whole that is not JSON
+    // does.
+    if error.is_timeout()
+        || error.is_request()
+        || (error.is_decode() && !super::http_calls::is_malformed_json(error))
+    {
         return true;
     }
     error.status().is_some_and(|status| {
@@ -725,10 +732,7 @@ pub(super) fn generate_report_request(
     seed: i64,
 ) -> Value {
     let mut request = content_request(
-        &crate::agent::report_system_instruction_for_examples(
-            material.mode,
-            material.example_drawing_enabled,
-        ),
+        &crate::agent::report_system_instruction(material.mode, material.example_drawing_enabled),
         prompt,
         json!({
             "responseMimeType": "application/json",

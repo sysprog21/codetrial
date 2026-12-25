@@ -56,6 +56,33 @@ async fn an_end_control_cancels_the_initial_notice_before_it_is_released() {
     rig.finish().await;
 }
 
+/// The room can be reconnecting when the interviewer's socket fails, and a
+/// publish then waits for it. The new socket opens anyway.
+#[tokio::test]
+async fn a_stalled_reconnect_notice_does_not_hold_the_new_socket() {
+    if isolated("a_stalled_reconnect_notice_does_not_hold_the_new_socket") {
+        return;
+    }
+    let (listener, endpoint) = listener().await;
+    let mut rig = Rig::new(endpoint).await;
+    let (_entered, _release) = rig.recorder.hold_data("interviewer_state", Some(true));
+    let tx = rig.tx.clone();
+    let server = async {
+        let accepted = tokio::time::timeout(
+            RECONNECT_NOTICE_LIMIT + Duration::from_secs(5),
+            listener.accept(),
+        )
+        .await;
+        control(&tx, serde_json::json!({"type":"end_interview"}));
+        accepted
+            .expect("the replacement dials while the notice is stuck")
+            .unwrap()
+    };
+    let (flow, _socket) = tokio::join!(rig.run(), server);
+    assert!(flow.is_break());
+    rig.finish().await;
+}
+
 #[tokio::test]
 async fn an_end_after_setup_drains_and_discards_the_uncommitted_socket() {
     if isolated("an_end_after_setup_drains_and_discards_the_uncommitted_socket") {
@@ -66,13 +93,7 @@ async fn an_end_after_setup_drains_and_discards_the_uncommitted_socket() {
     let (entered, _release) = rig.recorder.hold_data("interviewer_state", Some(false));
     let tx = rig.tx.clone();
     let server = tokio::spawn(async move {
-        let (socket, _) = listener.accept().await.unwrap();
-        let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
-        socket.next().await.unwrap().unwrap();
-        socket
-            .send(Message::Text(r#"{"setupComplete":{}}"#.into()))
-            .await
-            .unwrap();
+        let socket = crate::livekit::tests::accept_live(&listener).await;
         closed_tcp(socket.into_inner()).await;
     });
     let stimulus = async {
@@ -250,13 +271,7 @@ async fn cancelling_prefix_collection_keeps_received_transcript_and_usage() {
     let (ready, entered) = oneshot::channel();
     let server = tokio::spawn(async move {
         use tokio_tungstenite::tungstenite::{Error as WsError, error::ProtocolError};
-        let (socket, _) = listener.accept().await.unwrap();
-        let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
-        socket.next().await.unwrap().unwrap();
-        socket
-            .send(Message::Text(r#"{"setupComplete":{}}"#.into()))
-            .await
-            .unwrap();
+        let mut socket = crate::livekit::tests::accept_live(&listener).await;
         let end = socket.next().await.unwrap().unwrap();
         let end: serde_json::Value = serde_json::from_str(end.to_text().unwrap()).unwrap();
         assert_eq!(end["realtimeInput"]["audioStreamEnd"], true);
@@ -323,13 +338,7 @@ async fn recovery_preserves_never_sent_tail_and_does_not_replay_an_uncertain_wri
         rig.media.uplink.bytes = vec![1, 2];
         rig.media.uplink.unconfirmed = uncertain;
         let server = tokio::spawn(async move {
-            let (socket, _) = listener.accept().await.unwrap();
-            let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
-            socket.next().await.unwrap().unwrap();
-            socket
-                .send(Message::Text(r#"{"setupComplete":{}}"#.into()))
-                .await
-                .unwrap();
+            let mut socket = crate::livekit::tests::accept_live(&listener).await;
             for _ in 0..2 {
                 socket.next().await.unwrap().unwrap();
             }
@@ -354,17 +363,7 @@ async fn recovery_preserves_never_sent_tail_and_does_not_replay_an_uncertain_wri
             num_channels: 1,
             samples_per_channel: 160,
         });
-        on_candidate_input(
-            &mut rig.turn.context(
-                &mut rig.output,
-                &mut rig.gemini,
-                &mut rig.board,
-                &mut rig.media,
-            ),
-            input,
-            1500,
-        )
-        .await;
+        rig.take_input(input).await;
         assert!(!rig.media.uplink.unconfirmed);
         assert!(rig.media.uplink.bytes.is_empty());
         rig.finish().await;
@@ -402,13 +401,7 @@ async fn buffered_audio_keeps_its_order_and_yield_without_refreshing_live_voice(
         arrived,
     );
     let server = tokio::spawn(async move {
-        let (socket, _) = listener.accept().await.unwrap();
-        let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
-        socket.next().await.unwrap().unwrap();
-        socket
-            .send(Message::Text(r#"{"setupComplete":{}}"#.into()))
-            .await
-            .unwrap();
+        let mut socket = crate::livekit::tests::accept_live(&listener).await;
         for _ in 0..2 {
             socket.next().await.unwrap().unwrap();
         }
@@ -443,22 +436,8 @@ async fn buffered_audio_keeps_its_order_and_yield_without_refreshing_live_voice(
     });
     assert!(rig.run().await.is_continue());
     for _ in 0..3 {
-        let input = next_candidate_input(
-            &mut rig.turn.streams.audio,
-            &mut rig.turn.streams.recovery_audio,
-        )
-        .await;
-        on_candidate_input(
-            &mut rig.turn.context(
-                &mut rig.output,
-                &mut rig.gemini,
-                &mut rig.board,
-                &mut rig.media,
-            ),
-            input,
-            1500,
-        )
-        .await;
+        let input = rig.next_input().await;
+        rig.take_input(input).await;
     }
     assert_eq!(rig.turn.streams.voiced_at, Some(arrived));
     assert!(rig.turn.streams.recovery_audio.is_empty());
@@ -501,32 +480,13 @@ async fn end_cancels_a_close_while_its_writer_and_timeout_remain_blocked() {
     let mut rig = Rig::new("ws://127.0.0.1:9/".into()).await;
     rig.gemini.shutdown().await.unwrap();
     rig.old.take().unwrap().await.unwrap();
-    let listener = tokio::net::TcpSocket::new_v4().unwrap();
-    listener.set_recv_buffer_size(1024).unwrap();
-    listener.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    let listener = listener.listen(1).unwrap();
-    let endpoint = format!("ws://{}/", listener.local_addr().unwrap());
+    let (listener, endpoint) = narrow_listener();
     let (read, reading) = oneshot::channel();
     let server = tokio::spawn(async move {
-        use tokio::io::AsyncReadExt;
-        let (socket, _) = listener.accept().await.unwrap();
-        let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
-        socket.next().await.unwrap().unwrap();
-        socket
-            .send(Message::Text(r#"{"setupComplete":{}}"#.into()))
-            .await
-            .unwrap();
-        let mut socket = socket.into_inner();
+        let socket = crate::livekit::tests::accept_live(&listener).await;
+        let socket = socket.into_inner();
         reading.await.unwrap();
-        let mut bytes = [0; 65536];
-        loop {
-            match socket.read(&mut bytes).await {
-                Ok(0) => break,
-                Ok(_) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => break,
-                other => panic!("closing the retired TCP stream failed: {other:?}"),
-            }
-        }
+        drained_tcp(socket).await;
         Vec::new()
     });
     let boot = crate::runtime::bootstrap(&rig.config, "recovery-test", Some("two-sum"), 45);
@@ -534,25 +494,7 @@ async fn end_cancels_a_close_while_its_writer_and_timeout_remain_blocked() {
         .await
         .unwrap();
     rig.old = Some(server);
-    let mut blocked = false;
-    for _ in 0..64 {
-        if tokio::time::timeout(
-            Duration::from_millis(30),
-            rig.gemini
-                .writer_for_test()
-                .send(Message::Binary(vec![0; 256 * 1024].into())),
-        )
-        .await
-        .is_err()
-        {
-            blocked = true;
-            break;
-        }
-    }
-    assert!(
-        blocked,
-        "the fixture must establish real writer backpressure"
-    );
+    stall_writer(&mut rig.gemini).await;
     let (phase, mut phases) = mpsc::unbounded_channel();
     rig.loops.recovery_phase = Some(phase);
     let (probe, mut observed) = mpsc::unbounded_channel();
@@ -586,25 +528,7 @@ async fn a_release_during_a_notice_requests_a_reply_when_only_markers_are_buffer
     let (mut fresh, server) = fake_recording_socket(None, 2).await;
     let (entered, release) = rig.recorder.hold_data("thinking_state", None);
     let tx = rig.tx.clone();
-    let boot = crate::runtime::bootstrap(&rig.config, "recovery-test", Some("two-sum"), 45);
-    let interview = InterviewContext {
-        config: &rig.config,
-        keys: &rig.keys,
-        boot: &boot,
-        live_endpoint: Some(&rig.endpoint),
-        started_at: Instant::now(),
-        candidate_identity: "candidate",
-        events: &rig.events,
-        slot: None,
-    };
-    {
-        let mut context = rig.turn.context(
-            &mut rig.output,
-            &mut rig.gemini,
-            &mut rig.board,
-            &mut rig.media,
-        );
-        let mut driver = Driver::new(&rig.room, &mut context, &mut rig.loops, interview);
+    rig.drive(async |driver| {
         let stimulus = async {
             entered.notified().await;
             control(
@@ -621,7 +545,8 @@ async fn a_release_during_a_notice_requests_a_reply_when_only_markers_are_buffer
         assert!(driver.context.activity.owes_prompt());
         assert!(driver.context.state.owed_reply_on_resume.is_none());
         assert!(!driver.pending());
-    }
+    })
+    .await;
     let messages = server.await.unwrap();
     assert_eq!(messages.len(), 2);
     assert_eq!(messages[0]["clientContent"]["turnComplete"], false);
@@ -647,61 +572,46 @@ async fn pending_is_true_for_each_kind_of_unfinished_work_and_false_once_it_fail
         return;
     }
     let mut rig = Rig::new("ws://127.0.0.1:9/".into()).await;
-    let boot = crate::runtime::bootstrap(&rig.config, "recovery-test", Some("two-sum"), 45);
-    let interview = InterviewContext {
-        config: &rig.config,
-        keys: &rig.keys,
-        boot: &boot,
-        live_endpoint: Some(&rig.endpoint),
-        started_at: Instant::now(),
-        candidate_identity: "candidate",
-        events: &rig.events,
-        slot: None,
-    };
-    let mut context = rig.turn.context(
-        &mut rig.output,
-        &mut rig.gemini,
-        &mut rig.board,
-        &mut rig.media,
-    );
-    let mut driver = Driver::new(&rig.room, &mut context, &mut rig.loops, interview);
-    assert!(!driver.pending(), "nothing is waiting");
+    rig.drive(async |driver| {
+        assert!(!driver.pending(), "nothing is waiting");
 
-    // A queued action is work, unless a hold means it is not to be sent yet.
-    driver.action = Some(Action {
-        sequence: 0,
-        text: "reply".into(),
-        earlier: Vec::new(),
-    });
-    assert!(driver.pending());
-    driver.context.state.thinking_hold = crate::agent::ThinkingHold::Held {
-        since: Instant::now(),
-    };
-    assert!(!driver.pending(), "a held action waits for the release");
-    driver.context.state.thinking_hold = crate::agent::ThinkingHold::default();
-    driver.action = None;
-    assert!(!driver.pending());
+        // A queued action is work, unless a hold means it is not to be sent
+        // yet.
+        driver.action = Some(Action {
+            sequence: 0,
+            text: "reply".into(),
+            earlier: Vec::new(),
+        });
+        assert!(driver.pending());
+        driver.context.state.thinking_hold = crate::agent::ThinkingHold::Held {
+            since: Instant::now(),
+        };
+        assert!(!driver.pending(), "a held action waits for the release");
+        driver.context.state.thinking_hold = crate::agent::ThinkingHold::default();
+        driver.action = None;
+        assert!(!driver.pending());
 
-    // A Thinking notice is work until it has been tried and failed.
-    driver.context.state.thinking_notice = Some(true);
-    assert!(driver.pending());
-    driver.failed_thinking = Some(true);
-    assert!(!driver.pending(), "the same notice already failed");
-    driver.failed_thinking = Some(false);
-    assert!(driver.pending(), "a different notice has not been tried");
-    driver.context.state.thinking_notice = None;
-    assert!(!driver.pending(), "no notice, nothing to publish");
-    driver.failed_thinking = None;
+        // A Thinking notice is work until it has been tried and failed.
+        driver.context.state.thinking_notice = Some(true);
+        assert!(driver.pending());
+        driver.failed_thinking = Some(true);
+        assert!(!driver.pending(), "the same notice already failed");
+        driver.failed_thinking = Some(false);
+        assert!(driver.pending(), "a different notice has not been tried");
+        driver.context.state.thinking_notice = None;
+        assert!(!driver.pending(), "no notice, nothing to publish");
+        driver.failed_thinking = None;
 
-    // The checklist is work when the page has not been told it, and not once
-    // that exact checklist failed to publish.
-    driver.context.state.framework_published = vec!["design"];
-    assert!(driver.pending());
-    driver.failed_framework = Some(Vec::new());
-    assert!(!driver.pending(), "this checklist already failed");
-    driver.failed_framework = Some(vec!["design"]);
-    assert!(driver.pending(), "a different checklist has not been tried");
-    drop(driver);
+        // The checklist is work when the page has not been told it, and not
+        // once that exact checklist failed to publish.
+        driver.context.state.framework_published = vec!["design"];
+        assert!(driver.pending());
+        driver.failed_framework = Some(Vec::new());
+        assert!(!driver.pending(), "this checklist already failed");
+        driver.failed_framework = Some(vec!["design"]);
+        assert!(driver.pending(), "a different checklist has not been tried");
+    })
+    .await;
     rig.finish().await;
 }
 
@@ -715,78 +625,64 @@ async fn a_recovery_packet_changes_only_what_it_names() {
         return;
     }
     let mut rig = Rig::new("ws://127.0.0.1:9/".into()).await;
-    let boot = crate::runtime::bootstrap(&rig.config, "recovery-test", Some("two-sum"), 45);
-    let interview = InterviewContext {
-        config: &rig.config,
-        keys: &rig.keys,
-        boot: &boot,
-        live_endpoint: Some(&rig.endpoint),
-        started_at: Instant::now(),
-        candidate_identity: "candidate",
-        events: &rig.events,
-        slot: None,
-    };
-    let mut context = rig.turn.context(
-        &mut rig.output,
-        &mut rig.gemini,
-        &mut rig.board,
-        &mut rig.media,
-    );
-    let mut driver = Driver::new(&rig.room, &mut context, &mut rig.loops, interview);
-    let control = |driver: &mut Driver<'_, '_, '_>, body: &[u8]| {
-        driver.packet(Some(TOPIC_CONTROL), Some("candidate"), body);
-    };
+    rig.drive(async |driver| {
+        let control = |driver: &mut Driver<'_, '_, '_>, body: &[u8]| {
+            driver.packet(Some(TOPIC_CONTROL), Some("candidate"), body);
+        };
 
-    // A packet that names nothing moves no revision, and leaves a reply the
-    // candidate was already waiting on exactly where it was.
-    driver.context.activity.awaiting_reply_since = Some(Instant::now() - Duration::from_secs(10));
-    let waiting = driver.context.activity.awaiting_reply_since;
-    control(&mut driver, br#"{"type":"unknown"}"#);
-    assert_eq!(driver.revision, 0);
-    assert_eq!(driver.obligation_revision, 0);
-    assert_eq!(driver.context.activity.awaiting_reply_since, waiting);
-    driver.context.activity.awaiting_reply_since = None;
+        // A packet that names nothing moves no revision, and leaves a reply the
+        // candidate was already waiting on exactly where it was.
+        driver.context.activity.awaiting_reply_since =
+            Some(Instant::now() - Duration::from_secs(10));
+        let waiting = driver.context.activity.awaiting_reply_since;
+        control(driver, br#"{"type":"unknown"}"#);
+        assert_eq!(driver.revision, 0);
+        assert_eq!(driver.obligation_revision, 0);
+        assert_eq!(driver.context.activity.awaiting_reply_since, waiting);
+        driver.context.activity.awaiting_reply_since = None;
 
-    // Taking the floor back with Thinking owes the unheard note only when the
-    // interviewer held the floor, and records no reply debt of its own.
-    assert_eq!(driver.context.activity.floor, Floor::Listening);
-    control(&mut driver, br#"{"type":"thinking","thinking":true}"#);
-    assert_eq!(
-        driver.revision, 1,
-        "a packet with an effect moves the revision"
-    );
-    assert!(!driver.context.state.thinking_unheard_reply);
-    assert!(driver.context.state.owed_reply_on_resume.is_none());
-    control(&mut driver, br#"{"type":"thinking","thinking":false}"#);
-    driver.context.activity.mark_speaking();
-    control(&mut driver, br#"{"type":"thinking","thinking":true}"#);
-    assert!(driver.context.state.thinking_unheard_reply);
+        // Taking the floor back with Thinking owes the unheard note only when
+        // the interviewer held the floor, and records no reply debt of its own.
+        assert_eq!(driver.context.activity.floor, Floor::Listening);
+        control(driver, br#"{"type":"thinking","thinking":true}"#);
+        assert_eq!(
+            driver.revision, 1,
+            "a packet with an effect moves the revision"
+        );
+        assert!(!driver.context.state.thinking_unheard_reply);
+        assert!(driver.context.state.owed_reply_on_resume.is_none());
+        control(driver, br#"{"type":"thinking","thinking":false}"#);
+        driver.context.activity.mark_speaking();
+        control(driver, br#"{"type":"thinking","thinking":true}"#);
+        assert!(driver.context.state.thinking_unheard_reply);
 
-    // A language switch alone asks for a reply, which is an obligation change.
-    driver.context.state.thinking_hold = crate::agent::ThinkingHold::default();
-    let before = driver.obligation_revision;
-    driver.packet(
-        Some(crate::runtime::TOPIC_CODE_UPDATE),
-        Some("candidate"),
-        br#"{"code":"let x = 1;","language":"javascript"}"#,
-    );
-    assert!(driver.obligation_revision > before);
-
-    // A switch of language with the same code, and an edit in the same
-    // language, each move the revision: whatever the reducer calls a change is
-    // one the driver counts.
-    let code = driver.context.state.code.clone();
-    for (code, language) in [(code.as_str(), "python"), ("let x = 2;", "python")] {
-        let before = driver.revision;
-        let body = serde_json::json!({"code": code, "language": language}).to_string();
+        // A language switch alone asks for a reply, which is an obligation
+        // change.
+        driver.context.state.thinking_hold = crate::agent::ThinkingHold::default();
+        let before = driver.obligation_revision;
         driver.packet(
             Some(crate::runtime::TOPIC_CODE_UPDATE),
             Some("candidate"),
-            body.as_bytes(),
+            br#"{"code":"let x = 1;","language":"javascript"}"#,
         );
-        assert!(driver.revision > before, "{language} {code}");
-    }
-    drop(driver);
+        assert!(driver.obligation_revision > before);
+
+        // A switch of language with the same code, and an edit in the same
+        // language, each move the revision: whatever the reducer calls a change
+        // is one the driver counts.
+        let code = driver.context.state.code.clone();
+        for (code, language) in [(code.as_str(), "python"), ("let x = 2;", "python")] {
+            let before = driver.revision;
+            let body = serde_json::json!({"code": code, "language": language}).to_string();
+            driver.packet(
+                Some(crate::runtime::TOPIC_CODE_UPDATE),
+                Some("candidate"),
+                body.as_bytes(),
+            );
+            assert!(driver.revision > before, "{language} {code}");
+        }
+    })
+    .await;
     rig.finish().await;
 }
 
@@ -798,30 +694,14 @@ async fn a_published_thinking_notice_is_neither_retried_nor_recorded_as_failed()
         return;
     }
     let mut rig = Rig::new("ws://127.0.0.1:9/".into()).await;
-    let boot = crate::runtime::bootstrap(&rig.config, "recovery-test", Some("two-sum"), 45);
-    let interview = InterviewContext {
-        config: &rig.config,
-        keys: &rig.keys,
-        boot: &boot,
-        live_endpoint: Some(&rig.endpoint),
-        started_at: Instant::now(),
-        candidate_identity: "candidate",
-        events: &rig.events,
-        slot: None,
-    };
-    let mut context = rig.turn.context(
-        &mut rig.output,
-        &mut rig.gemini,
-        &mut rig.board,
-        &mut rig.media,
-    );
-    let mut driver = Driver::new(&rig.room, &mut context, &mut rig.loops, interview);
-    driver.context.state.thinking_notice = Some(true);
-    driver.flush_notices().await.unwrap();
-    assert!(driver.context.state.thinking_notice.is_none());
-    assert!(driver.failed_thinking.is_none());
-    assert!(!driver.pending());
-    drop(driver);
+    rig.drive(async |driver| {
+        driver.context.state.thinking_notice = Some(true);
+        driver.flush_notices().await.unwrap();
+        assert!(driver.context.state.thinking_notice.is_none());
+        assert!(driver.failed_thinking.is_none());
+        assert!(!driver.pending());
+    })
+    .await;
     rig.finish().await;
 }
 
@@ -846,12 +726,7 @@ async fn prefix_speech_that_starts_a_hold_moves_an_owed_reply_into_the_resume_de
                 .activity
                 .owe_prompt(Instant::now(), Some("Answer the question.".into()));
         }
-        let mut context = rig.turn.context(
-            &mut rig.output,
-            &mut rig.gemini,
-            &mut rig.board,
-            &mut rig.media,
-        );
+        let mut context = room_context!(rig);
         assert!(!context.state.interviewer_silenced());
         let told =
             session::apply_recovery_transcript(&rig.room, &mut context, speech, Instant::now());
@@ -875,79 +750,65 @@ async fn held_contexts_are_kept_within_a_count_and_a_byte_bound() {
         return;
     }
     let mut rig = Rig::new("ws://127.0.0.1:9/".into()).await;
-    let boot = crate::runtime::bootstrap(&rig.config, "recovery-test", Some("two-sum"), 45);
-    let interview = InterviewContext {
-        config: &rig.config,
-        keys: &rig.keys,
-        boot: &boot,
-        live_endpoint: Some(&rig.endpoint),
-        started_at: Instant::now(),
-        candidate_identity: "candidate",
-        events: &rig.events,
-        slot: None,
-    };
-    let mut context = rig.turn.context(
-        &mut rig.output,
-        &mut rig.gemini,
-        &mut rig.board,
-        &mut rig.media,
-    );
-    let mut driver = Driver::new(&rig.room, &mut context, &mut rig.loops, interview);
-    let kept = |driver: &Driver<'_, '_, '_>| {
-        (
-            driver.held_contexts.len(),
-            driver.held_contexts.iter().map(String::len).sum::<usize>(),
-            driver.held_omitted,
-            driver.held_omitted_total,
-        )
-    };
+    rig.drive(async |driver| {
+        let kept = |driver: &Driver<'_, '_, '_>| {
+            (
+                driver.held_contexts.len(),
+                driver.held_contexts.iter().map(String::len).sum::<usize>(),
+                driver.held_omitted,
+                driver.held_omitted_total,
+            )
+        };
 
-    // One of exactly the bound fits; one past it is left out and counted once.
-    driver.retain_held_context("x".repeat(MAX_HELD_BYTES));
-    assert_eq!(kept(&driver), (1, MAX_HELD_BYTES, 0, 0));
-    driver.retain_held_context("y".repeat(MAX_HELD_BYTES + 1));
-    assert_eq!(kept(&driver), (1, MAX_HELD_BYTES, 1, 1));
+        // One of exactly the bound fits; one past it is left out and counted
+        // once.
+        driver.retain_held_context("x".repeat(MAX_HELD_BYTES));
+        assert_eq!(kept(driver), (1, MAX_HELD_BYTES, 0, 0));
+        driver.retain_held_context("y".repeat(MAX_HELD_BYTES + 1));
+        assert_eq!(kept(driver), (1, MAX_HELD_BYTES, 1, 1));
 
-    // A modest summary is kept, and making room for it drops the oldest.
-    driver.retain_held_context("z".repeat(2_000));
-    assert_eq!(kept(&driver), (1, 2_000, 2, 2));
-    assert_eq!(driver.held_contexts[0].len(), 2_000);
+        // A modest summary is kept, and making room for it drops the oldest.
+        driver.retain_held_context("z".repeat(2_000));
+        assert_eq!(kept(driver), (1, 2_000, 2, 2));
+        assert_eq!(driver.held_contexts[0].len(), 2_000);
 
-    // Two that together reach the bound exactly are both kept; one more byte
-    // drops the first and only the first.
-    driver.held_contexts.clear();
-    (driver.held_omitted, driver.held_omitted_total) = (0, 0);
-    driver.retain_held_context("a".repeat(40_000));
-    driver.retain_held_context("b".repeat(MAX_HELD_BYTES - 40_000));
-    assert_eq!(kept(&driver), (2, MAX_HELD_BYTES, 0, 0));
-    driver.retain_held_context("c".into());
-    assert_eq!(kept(&driver), (2, MAX_HELD_BYTES - 40_000 + 1, 1, 1));
-    assert!(driver.held_contexts[0].starts_with('b'));
+        // Two that together reach the bound exactly are both kept; one more
+        // byte drops the first and only the first.
+        driver.held_contexts.clear();
+        (driver.held_omitted, driver.held_omitted_total) = (0, 0);
+        driver.retain_held_context("a".repeat(40_000));
+        driver.retain_held_context("b".repeat(MAX_HELD_BYTES - 40_000));
+        assert_eq!(kept(driver), (2, MAX_HELD_BYTES, 0, 0));
+        driver.retain_held_context("c".into());
+        assert_eq!(kept(driver), (2, MAX_HELD_BYTES - 40_000 + 1, 1, 1));
+        assert!(driver.held_contexts[0].starts_with('b'));
 
-    // Room for one can take more than one eviction, each subtracted from the
-    // running total: dropping only the first would leave the bound exceeded.
-    driver.held_contexts.clear();
-    (driver.held_omitted, driver.held_omitted_total) = (0, 0);
-    for (fill, len) in [('a', 30_000), ('b', 30_000), ('c', 4_000)] {
-        driver.retain_held_context(fill.to_string().repeat(len));
-    }
-    driver.retain_held_context("d".repeat(40_000));
-    assert_eq!(kept(&driver), (2, 44_000, 2, 2));
-    assert!(driver.held_contexts[0].starts_with('c'));
+        // Room for one can take more than one eviction, each subtracted from
+        // the running total: dropping only the first would leave the bound
+        // exceeded.
+        driver.held_contexts.clear();
+        (driver.held_omitted, driver.held_omitted_total) = (0, 0);
+        for (fill, len) in [('a', 30_000), ('b', 30_000), ('c', 4_000)] {
+            driver.retain_held_context(fill.to_string().repeat(len));
+        }
+        driver.retain_held_context("d".repeat(40_000));
+        assert_eq!(kept(driver), (2, 44_000, 2, 2));
+        assert!(driver.held_contexts[0].starts_with('c'));
 
-    // The count bound drops the oldest, one at a time.
-    driver.held_contexts.clear();
-    (driver.held_omitted, driver.held_omitted_total) = (0, 0);
-    for n in 0..MAX_HELD_CONTEXTS {
-        driver.retain_held_context(format!("{n}"));
-    }
-    assert_eq!(driver.held_contexts.len(), MAX_HELD_CONTEXTS);
-    assert_eq!(driver.held_omitted, 0);
-    driver.retain_held_context("new".into());
-    assert_eq!(driver.held_contexts.len(), MAX_HELD_CONTEXTS);
-    assert_eq!((driver.held_omitted, driver.held_omitted_total), (1, 1));
-    assert_eq!(driver.held_contexts[0], "1");
-    drop(driver);
+        // The count bound drops the oldest, one at a time.
+        driver.held_contexts.clear();
+        (driver.held_omitted, driver.held_omitted_total) = (0, 0);
+        for n in 0..MAX_HELD_CONTEXTS {
+            driver.retain_held_context(format!("{n}"));
+        }
+        assert_eq!(driver.held_contexts.len(), MAX_HELD_CONTEXTS);
+        assert_eq!(driver.held_omitted, 0);
+        driver.retain_held_context("new".into());
+        assert_eq!(driver.held_contexts.len(), MAX_HELD_CONTEXTS);
+        assert_eq!((driver.held_omitted, driver.held_omitted_total), (1, 1));
+        assert_eq!(driver.held_contexts[0], "1");
+    })
+    .await;
     rig.finish().await;
 }
 
@@ -971,40 +832,7 @@ async fn only_a_socket_the_watchdog_did_not_find_silent_resets_the_restart_count
         wait_for_received_usage(&old).await;
         rig.loops.restarts = 3;
         let server = tokio::spawn(scripted_fresh_gemini(fresh, vec![FreshStep::Ready]));
-        let boot = crate::runtime::bootstrap(&rig.config, "recovery-test", Some("two-sum"), 45);
-        let interview = InterviewContext {
-            config: &rig.config,
-            keys: &rig.keys,
-            boot: &boot,
-            live_endpoint: Some(&rig.endpoint),
-            started_at: Instant::now(),
-            candidate_identity: "candidate",
-            events: &rig.events,
-            slot: None,
-        };
-        {
-            let mut context = rig.turn.context(
-                &mut rig.output,
-                &mut rig.gemini,
-                &mut rig.board,
-                &mut rig.media,
-            );
-            let flow = tokio::time::timeout(
-                Duration::from_secs(10),
-                replace_gemini_session(
-                    &rig.room,
-                    &mut context,
-                    interview,
-                    &mut rig.loops,
-                    trigger,
-                    None,
-                ),
-            )
-            .await
-            .expect("the replacement is bounded")
-            .unwrap();
-            assert!(flow.is_continue());
-        }
+        assert!(rig.replace_with(trigger).await.is_continue());
         assert_eq!(rig.loops.restarts, expected, "{trigger:?}");
         rig.finish().await;
         server.await.unwrap();
@@ -1018,25 +846,8 @@ async fn reference_debt_survives_noop_packets_and_action_supersession() {
     }
     let mut rig = Rig::new("ws://127.0.0.1:9/".into()).await;
     let old = rig.gemini.retire();
-    let boot = crate::runtime::bootstrap(&rig.config, "recovery-test", Some("two-sum"), 45);
-    let interview = InterviewContext {
-        config: &rig.config,
-        keys: &rig.keys,
-        boot: &boot,
-        live_endpoint: Some(&rig.endpoint),
-        started_at: Instant::now(),
-        candidate_identity: "candidate",
-        events: &rig.events,
-        slot: None,
-    };
-    {
-        let mut context = rig.turn.context(
-            &mut rig.output,
-            &mut rig.gemini,
-            &mut rig.board,
-            &mut rig.media,
-        );
-        let mut driver = Driver::new(&rig.room, &mut context, &mut rig.loops, interview);
+    let recorder = std::sync::Arc::clone(&rig.recorder);
+    rig.drive(async |driver| {
         driver.context.state.earlier_steps_pending.push("design");
         let noop = serde_json::to_vec(&serde_json::json!({"type":"unknown"})).unwrap();
         driver.packet(Some(TOPIC_CONTROL), Some("candidate"), &noop);
@@ -1049,15 +860,17 @@ async fn reference_debt_survives_noop_packets_and_action_supersession() {
             Some("bystander"),
             br#"{"type":"startup_sync"}"#,
         );
-        assert!(!rig.events.try_lock().unwrap().startup_sync_pending);
+        assert!(!driver.loops.startup_sync_pending);
+
+        // Kept even while something else holds the room's receiver.
+        let reader = driver.interview.events.try_lock().unwrap();
         driver.packet(
             Some(TOPIC_CONTROL),
             Some("candidate"),
             br#"{"type":"startup_sync"}"#,
         );
-        assert!(std::mem::take(
-            &mut rig.events.try_lock().unwrap().startup_sync_pending
-        ));
+        drop(reader);
+        assert!(std::mem::take(&mut driver.loops.startup_sync_pending));
         for sender in [None, Some("bystander")] {
             driver.packet(Some(TOPIC_CONTROL), sender, br#"{"type":"end_interview"}"#);
             assert!(driver.terminal.is_none());
@@ -1101,8 +914,7 @@ async fn reference_debt_survives_noop_packets_and_action_supersession() {
             driver.loops.pending_round_notice.is_none(),
             "the newer successful notice supersedes the older failed snapshot"
         );
-        let rounds = rig
-            .recorder
+        let rounds = recorder
             .take()
             .into_iter()
             .filter_map(|sent| match sent {
@@ -1126,7 +938,8 @@ async fn reference_debt_survives_noop_packets_and_action_supersession() {
         assert!(driver.round.is_none());
         assert!(driver.evictions.is_empty());
         assert_eq!(driver.evictions_omitted, 1);
-    }
+    })
+    .await;
     rig.gemini = old;
     rig.finish().await;
 }
@@ -1148,25 +961,7 @@ async fn a_test_summary_received_during_a_notice_is_drained_before_commit() {
     let (mut fresh, server) = fake_recording_socket(None, 1).await;
     let (entered, release) = rig.recorder.hold_data("thinking_state", None);
     let tx = rig.tx.clone();
-    let boot = crate::runtime::bootstrap(&rig.config, "recovery-test", Some("two-sum"), 45);
-    let interview = InterviewContext {
-        config: &rig.config,
-        keys: &rig.keys,
-        boot: &boot,
-        live_endpoint: Some(&rig.endpoint),
-        started_at: Instant::now(),
-        candidate_identity: "candidate",
-        events: &rig.events,
-        slot: None,
-    };
-    {
-        let mut context = rig.turn.context(
-            &mut rig.output,
-            &mut rig.gemini,
-            &mut rig.board,
-            &mut rig.media,
-        );
-        let mut driver = Driver::new(&rig.room, &mut context, &mut rig.loops, interview);
+    rig.drive(async |driver| {
         let stimulus = async {
             entered.notified().await;
             tx.send(Packet {
@@ -1187,7 +982,8 @@ async fn a_test_summary_received_during_a_notice_is_drained_before_commit() {
         assert!(!driver.ingress.has_audio());
         assert_eq!(driver.context.state.test_runs, 1);
         assert!(!driver.pending());
-    }
+    })
+    .await;
     let messages = server.await.unwrap();
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0]["clientContent"]["turnComplete"], false);
@@ -1229,13 +1025,7 @@ async fn the_last_correction_keeps_its_reply_and_preserves_newer_editor_debt() {
     }
     let tx = rig.tx.clone();
     let server = tokio::spawn(async move {
-        let (socket, _) = listener.accept().await.unwrap();
-        let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
-        socket.next().await.unwrap().unwrap();
-        socket
-            .send(Message::Text(r#"{"setupComplete":{}}"#.into()))
-            .await
-            .unwrap();
+        let mut socket = crate::livekit::tests::accept_live(&listener).await;
         let mut messages = Vec::new();
         loop {
             let frame = socket.next().await.unwrap().unwrap();
@@ -1317,12 +1107,7 @@ async fn prefix_speech_ends_the_shown_wait_and_a_hold_remembers_an_unheard_reply
         let mut rig = Rig::new("ws://127.0.0.1:9/".into()).await;
         rig.media.identity = Some("candidate".into());
         rig.turn.activity.floor = floor;
-        let mut context = rig.turn.context(
-            &mut rig.output,
-            &mut rig.gemini,
-            &mut rig.board,
-            &mut rig.media,
-        );
+        let mut context = room_context!(rig);
         context.agent_state.current = AGENT_STATE_THINKING;
         let held =
             session::apply_recovery_transcript(&rig.room, &mut context, speech, Instant::now());
@@ -1358,12 +1143,7 @@ async fn only_speech_that_ends_a_hold_releases_what_the_hold_left_owed() {
         }
         rig.turn.state.thinking_unheard_reply = true;
         rig.turn.state.owed_reply_on_resume = Some(Some("Answer the question.".into()));
-        let mut context = rig.turn.context(
-            &mut rig.output,
-            &mut rig.gemini,
-            &mut rig.board,
-            &mut rig.media,
-        );
+        let mut context = room_context!(rig);
         let released = session::apply_recovery_transcript(
             &rig.room,
             &mut context,

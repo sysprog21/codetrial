@@ -244,27 +244,13 @@ fn a_follow_up_released_into_a_lost_write_is_taken_back() {
 /// reaction reaches the model, the release stands.
 #[tokio::test]
 async fn a_follow_up_released_into_a_delivered_reaction_stands() {
-    let config = crate::config::load_from_pairs([
-        ("LIVEKIT_URL", "wss://example.livekit.cloud"),
-        ("LIVEKIT_API_KEY", "devkey"),
-        ("LIVEKIT_API_SECRET", "devsecret"),
-        ("GOOGLE_API_KEY", "packets-test-key"),
-    ])
-    .unwrap();
+    let config = crate::livekit::tests::live_config("GOOGLE_API_KEY", "packets-test-key");
     let keys = std::sync::Arc::new(crate::gemini::GeminiKeys::from_config(&config));
     let boot = crate::runtime::bootstrap(&config, "room-test", Some("two-sum"), 45);
     let (_room_events, events) = tokio::sync::mpsc::unbounded_channel();
     let events = tokio::sync::Mutex::new(events.into());
-    let interview = InterviewContext {
-        config: &config,
-        keys: &keys,
-        boot: &boot,
-        live_endpoint: None,
-        started_at: Instant::now(),
-        candidate_identity: "candidate",
-        events: &events,
-        slot: None,
-    };
+    let interview =
+        crate::livekit::tests::fixture_interview(&config, &keys, &boot, &events, Instant::now());
     let mut state = RuntimeState::for_problem(crate::agent::get_problem(Some("two-sum")));
     state.code_templates = [(state.language.clone(), String::new())].into();
     state.code = "def solve(nums):\n    return sorted(nums)\n".to_string();

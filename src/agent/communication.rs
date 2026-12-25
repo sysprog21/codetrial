@@ -62,13 +62,6 @@ pub enum CommunicationEvidence {
     Sufficient,
 }
 
-/// Classifies the same masked, byte-bounded lines that the report can read.
-/// The original lines only distinguish absence from evidence lost to masking
-/// or truncation; they cannot contribute words after being dropped.
-pub fn communication_evidence(lines: &[String]) -> CommunicationEvidence {
-    classify(lines, None, None)
-}
-
 /// Where the behavioral round begins in the transcript. An interviewer turn
 /// still in flight when the round opened keeps rewriting its own earlier line,
 /// so a change to that line since the transition moves the start back to it.
@@ -84,6 +77,9 @@ pub(crate) fn behavioral_round_start(state: &super::RuntimeState) -> usize {
         .map_or(state.behavioral_round_transcript_start, |(index, _)| *index)
 }
 
+/// Classifies the same masked, byte-bounded lines that the report can read.
+/// The original lines only distinguish absence from evidence lost to masking
+/// or truncation; they cannot contribute words after being dropped.
 pub(crate) fn report_communication_evidence(
     state: &super::RuntimeState,
     lines: &[String],
@@ -91,14 +87,6 @@ pub(crate) fn report_communication_evidence(
     let round_mark = state
         .behavioral_round_started
         .then(|| behavioral_round_start(state));
-    classify(lines, Some(&state.transcript), round_mark)
-}
-
-fn classify(
-    lines: &[String],
-    raw: Option<&[String]>,
-    round_mark: Option<usize>,
-) -> CommunicationEvidence {
     let masked = mark_unrecognized_turns(lines);
 
     // An oversized final line is shown as an unattributed suffix by
@@ -108,7 +96,7 @@ fn classify(
     let mut total = 0;
     let mut longest = 0;
     // The inserted round marker has no corresponding raw transcript line.
-    let mut raw_lines = raw.into_iter().flatten();
+    let mut raw_lines = state.transcript.iter();
     let aligned = masked.iter().enumerate().map(|(index, line)| {
         let original = (Some(index) != round_mark)
             .then(|| raw_lines.next())

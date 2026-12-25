@@ -12,7 +12,7 @@ use super::media::{
     CandidateMedia, CandidateStreams, handle_media_event, publish_output_audio, pump_audio,
 };
 use super::{
-    GEMINI_OUTPUT_AUDIO_SAMPLE_RATE, REPORT_TIMEOUT, Room, RoomEvent, browser_packet, join_room,
+    GEMINI_OUTPUT_AUDIO_SAMPLE_RATE, REPORT_TIMEOUT, RoomEvent, RoomLink, browser_packet, join_room,
 };
 use crate::config::AgentConfig;
 use crate::gemini::{GeminiEvent, GeminiKeys, GeminiLiveSession, TokenUsage};
@@ -137,6 +137,21 @@ fn recovery_conversation(session: &TaskSession, last_reply: &str, unanswered: &s
     )
 }
 
+/// Opens the socket that takes over from `failed`, or `None` when it cannot be
+/// opened in time. What Gemini said about the failed one's key is recorded
+/// first, so the replacement opens on a key that can still work.
+async fn open_replacement(
+    failed: &GeminiLiveSession,
+    keys: &GeminiKeys,
+    open: impl AsyncFnOnce() -> Result<GeminiLiveSession, Error>,
+) -> Option<GeminiLiveSession> {
+    failed.record_failure(keys);
+    tokio::time::timeout(Duration::from_secs(5), open())
+        .await
+        .ok()?
+        .ok()
+}
+
 /// Puts `replacement` in place of `gemini`, shuts the old socket down and
 /// counts its usage before it goes.
 async fn retire_socket(
@@ -183,7 +198,6 @@ async fn brief_replacement(
     Ok(())
 }
 
-/// A `task_error`, typed, so its shape is checked where it is written.
 /// The most of one spoken turn the page is sent for the transcript it keeps.
 const MAX_TRANSCRIPT_CHARS: usize = 4000;
 
@@ -199,17 +213,41 @@ fn transcript_line(role: &str, turn_id: Option<&str>, text: &str, at: u64) -> Va
     })
 }
 
-async fn publish_error(room: &Room, error: ErrorMessage) {
+/// A `task_error`, typed, so its shape is checked where it is written.
+async fn publish_error(room: &RoomLink, error: ErrorMessage) {
     publish(room, TOPIC_TASK_ERROR, &json!(error)).await;
 }
 
-/// Best effort: a packet that does not go out is logged, and the page's own
-/// timeouts recover from the loss.
-async fn publish(room: &Room, topic: &str, value: &Value) {
-    if let Ok(packet) = browser_packet(topic, value)
-        && room.local_participant().publish_data(packet).await.is_err()
-    {
+/// Best effort and bounded, since the room loop awaits it: a packet that does
+/// not go out is logged, and the page's own timeouts recover from the loss.
+/// Whether it went out.
+async fn publish(room: &RoomLink, topic: &str, value: &Value) -> bool {
+    let packet = browser_packet(topic, value);
+    sent(topic, room.publish_data_within_notice_limit(packet).await)
+}
+
+/// Whether a publish on `topic` went out, logged when it did not.
+fn sent(topic: &str, published: Result<(), Error>) -> bool {
+    let sent = published.is_ok();
+    if !sent {
         eprintln!("codetrial task_publish_degraded topic={topic}");
+    }
+    sent
+}
+
+/// Publishes the state when it changed since the last one that went out, or
+/// always when `force`, as for a learner who has just rejoined. A lost one is
+/// still owed: nothing else tells the page of the change it carried.
+async fn publish_session_state(
+    room: &RoomLink,
+    session: &TaskSession,
+    published_seq: &mut Option<u64>,
+    force: bool,
+) {
+    let seq = session.seq();
+    if force || *published_seq != Some(seq) {
+        let sent = publish(room, TOPIC_TASK_STATE, &session.snapshot_now()).await;
+        *published_seq = sent.then_some(seq);
     }
 }
 
@@ -263,7 +301,7 @@ enum Flow {
 /// source of events has a method here, so no handler is buried in the
 /// `select!`, where rustfmt cannot reach it.
 struct TaskRoom<'a> {
-    room: Room,
+    room: RoomLink,
     room_name: &'a str,
     candidate: &'a str,
     keys: GeminiKeys,
@@ -327,15 +365,9 @@ fn sync_defense_panel(session: &TaskSession) {
 }
 
 impl TaskRoom<'_> {
-    /// Publishes the state when it changed since the last publication, or
-    /// always when `force`, as for a learner who has just rejoined.
     async fn publish_state(&mut self, force: bool) {
         sync_defense_panel(&self.session);
-        let seq = self.session.seq();
-        if force || self.published_seq != Some(seq) {
-            publish(&self.room, TOPIC_TASK_STATE, &self.session.snapshot_now()).await;
-            self.published_seq = Some(seq);
-        }
+        publish_session_state(&self.room, &self.session, &mut self.published_seq, force).await;
     }
 
     /// Sends `context` to the interviewer now, or keeps it for the next socket
@@ -910,12 +942,11 @@ impl TaskRoom<'_> {
             return;
         }
         self.boot.refresh_instructions(&self.session);
-        let opened = tokio::time::timeout(
-            Duration::from_secs(5),
-            crate::gemini::live_session_with_keys(&self.keys, &self.boot, None),
-        )
+        let opened = open_replacement(&self.gemini, &self.keys, async || {
+            crate::gemini::live_session_with_keys(&self.keys, &self.boot, None).await
+        })
         .await;
-        let Ok(Ok(recovered)) = opened else {
+        let Some(recovered) = opened else {
             self.recovery.failed_attempt(Instant::now());
             return;
         };
@@ -990,7 +1021,10 @@ impl TaskRoom<'_> {
             review.clone(),
             crate::current_epoch_seconds(),
         );
-        publish(&self.room, TOPIC_TASK_REVIEW, &review).await;
+
+        // Unbounded: the loop is over, so no audio or deadline waits behind it.
+        let packet = browser_packet(TOPIC_TASK_REVIEW, &review);
+        sent(TOPIC_TASK_REVIEW, self.room.publish_data(packet).await);
     }
 
     async fn close(mut self) -> Result<(), Error> {
@@ -1030,6 +1064,7 @@ pub(crate) async fn run(
         super::MAX_BOARD_BYTES,
     )
     .await?;
+    let room = RoomLink::live(room);
     let keys = GeminiKeys::from_config(config);
     let boot = TaskLive::new(config, &task);
 
@@ -1037,23 +1072,29 @@ pub(crate) async fn run(
     // interview's first open does.
     let mut gemini = match crate::gemini::check_live_session(&keys, &boot).await {
         Ok(gemini) => gemini,
-        _ => {
+        Err(error) => {
             return fail_setup(
                 room,
                 "The task provider could not connect. Retry Start.",
-                "task provider setup failed",
+                format!("task provider setup failed: {error}"),
             )
             .await;
         }
     };
-    let output = match publish_output_audio(&room, GEMINI_OUTPUT_AUDIO_SAMPLE_RATE).await {
+    let output = match publish_output_audio(
+        room.connected(),
+        GEMINI_OUTPUT_AUDIO_SAMPLE_RATE,
+        Default::default(),
+    )
+    .await
+    {
         Ok(output) => output,
-        Err(_) => {
+        Err(error) => {
             let _ = gemini.shutdown().await;
             return fail_setup(
                 room,
                 "The task audio could not connect. Retry Start.",
-                "task audio setup failed",
+                format!("task audio setup failed: {error}"),
             )
             .await;
         }
@@ -1062,6 +1103,7 @@ pub(crate) async fn run(
     let setup_deadline =
         Instant::now() + Duration::from_secs(default_number("pendingAdmissionSeconds"));
     let connected = room
+        .connected()
         .remote_participants()
         .values()
         .any(|participant| participant.identity().0 == candidate);
@@ -1108,11 +1150,13 @@ pub(crate) async fn run(
     state.close().await
 }
 
-/// Tells the page why Start failed, then leaves the room.
-async fn fail_setup(room: Room, message: &str, reason: &str) -> Result<(), Error> {
+/// Tells the page why Start failed, then leaves the room. The page gets
+/// `message`; `reason`, with its cause, goes to the operator's
+/// `agent_failed` line.
+async fn fail_setup(room: RoomLink, message: &str, reason: String) -> Result<(), Error> {
     publish_error(&room, ErrorMessage::new("setup_failed", None, message)).await;
     let _ = room.close().await;
-    Err(std::io::Error::other(reason.to_owned()).into())
+    Err(std::io::Error::other(reason).into())
 }
 
 impl TaskRoom<'_> {

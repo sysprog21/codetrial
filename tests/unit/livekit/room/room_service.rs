@@ -421,19 +421,25 @@ fn a_fractional_timeout_rounds_up_to_whole_seconds() {
     assert_eq!(ceil(Duration::from_secs(u64::MAX)), u32::MAX);
 }
 
-#[tokio::test]
-async fn a_peer_waiting_room_has_space_for_two_members_and_a_silent_observer() {
-    let service = RoomService::start(200, "{}").await;
+async fn open_waiting_room(
+    service: &RoomService,
+    grace_secs: u64,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     create_peer_waiting_room(
         &service.url,
         STUB_API_KEY,
         STUB_API_SECRET,
         "peer-waiting",
         NOW,
-        120,
+        grace_secs,
     )
     .await
-    .unwrap();
+}
+
+#[tokio::test]
+async fn a_peer_waiting_room_has_space_for_two_members_and_a_silent_observer() {
+    let service = RoomService::start(200, "{}").await;
+    open_waiting_room(&service, 120).await.unwrap();
     let requests = service.requests();
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].path, "/twirp/livekit.RoomService/CreateRoom");
@@ -448,16 +454,7 @@ async fn a_peer_waiting_room_has_space_for_two_members_and_a_silent_observer() {
     assert_eq!(grant, serde_json::json!({"roomCreate":true}));
 
     let service = RoomService::start(200, "{}").await;
-    create_peer_waiting_room(
-        &service.url,
-        STUB_API_KEY,
-        STUB_API_SECRET,
-        "peer-waiting",
-        NOW,
-        300,
-    )
-    .await
-    .unwrap();
+    open_waiting_room(&service, 300).await.unwrap();
     assert_eq!(service.requests()[0].body["departure_timeout"], 330);
 }
 
@@ -465,30 +462,14 @@ async fn a_peer_waiting_room_has_space_for_two_members_and_a_silent_observer() {
 async fn peer_waiting_room_provisioning_reuses_idempotent_bounded_transport() {
     for (status, reply) in [(409, "conflict"), (400, r#"{"code":"already_exists"}"#)] {
         let service = RoomService::start(status, reply).await;
-        create_peer_waiting_room(
-            &service.url,
-            STUB_API_KEY,
-            STUB_API_SECRET,
-            "peer-waiting",
-            NOW,
-            120,
-        )
-        .await
-        .unwrap();
+        open_waiting_room(&service, 120).await.unwrap();
         assert_eq!(service.requests().len(), 1);
     }
     let service = RoomService::start(401, r#"{"code":"unauthenticated"}"#).await;
-    let error = create_peer_waiting_room(
-        &service.url,
-        STUB_API_KEY,
-        STUB_API_SECRET,
-        "peer-waiting",
-        NOW,
-        120,
-    )
-    .await
-    .unwrap_err()
-    .to_string();
+    let error = open_waiting_room(&service, 120)
+        .await
+        .unwrap_err()
+        .to_string();
     assert!(error.contains("CreateRoom"));
     assert_eq!(service.requests().len(), 1);
 }

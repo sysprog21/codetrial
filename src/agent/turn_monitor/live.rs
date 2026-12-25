@@ -219,11 +219,7 @@ fn spoken_by<'a>(
     line: usize,
     speaker: &str,
 ) -> Option<&'a str> {
-    state
-        .transcript
-        .get(line)?
-        .strip_prefix(speaker)?
-        .strip_prefix(": ")
+    crate::agent::speaker_speech(state.transcript.get(line)?, speaker)
 }
 
 /// Checks every closed interviewer line not checked yet, then settles what

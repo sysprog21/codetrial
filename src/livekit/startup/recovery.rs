@@ -16,6 +16,8 @@ use ::livekit::prelude::RemoteTrack;
 use std::collections::VecDeque;
 use std::future::Future;
 
+mod brief;
+
 pub(in crate::livekit) type Error = Box<dyn std::error::Error + Send + Sync>;
 
 #[derive(Debug)]
@@ -90,6 +92,15 @@ pub(in crate::livekit) async fn replace_gemini_session(
         false,
     )
     .await
+}
+
+/// Adds the steps `into` does not name yet, in order.
+fn add_missing_steps(into: &mut Vec<&'static str>, steps: impl IntoIterator<Item = &'static str>) {
+    for step in steps {
+        if !into.contains(&step) {
+            into.push(step);
+        }
+    }
 }
 
 struct Action {
@@ -184,11 +195,7 @@ impl<'r, 'c, 'i> Driver<'r, 'c, 'i> {
         // Answered once the replacement ends; the ready notice it asks for is
         // the same whichever socket the interview is on.
         if control_type(topic, &payload) == Some("startup_sync") {
-            // Outside a wait the receiver is free; inside one, its holder is
-            // this driver's own select, which has already let go.
-            if let Ok(mut events) = self.interview.events.try_lock() {
-                events.ask_startup_sync();
-            }
+            self.loops.startup_sync_pending = true;
             return;
         }
         if control_type(topic, &payload) == Some("end_interview") {
@@ -235,11 +242,7 @@ impl<'r, 'c, 'i> Driver<'r, 'c, 'i> {
         }
         if let Some(prompt) = &result.generate_reply {
             if let Some(old) = self.action.take() {
-                for step in old.earlier {
-                    if !earlier.contains(&step) {
-                        earlier.push(step);
-                    }
-                }
+                add_missing_steps(&mut earlier, old.earlier);
             }
             let text = format!("{prompt}{}", earlier_references(&earlier));
             self.context.activity.prompt_text = Some(text.clone());
@@ -253,11 +256,7 @@ impl<'r, 'c, 'i> Driver<'r, 'c, 'i> {
             self.round = Some(round);
         }
         if let Some(context) = result.held_context {
-            for step in earlier {
-                if !self.held_steps.contains(&step) {
-                    self.held_steps.push(step);
-                }
-            }
+            add_missing_steps(&mut self.held_steps, earlier);
             self.retain_held_context(context);
         }
     }
@@ -295,11 +294,7 @@ impl<'r, 'c, 'i> Driver<'r, 'c, 'i> {
     }
 
     fn restore_steps(&mut self, steps: impl IntoIterator<Item = &'static str>) {
-        for step in steps {
-            if !self.context.state.earlier_steps_pending.contains(&step) {
-                self.context.state.earlier_steps_pending.push(step);
-            }
-        }
+        add_missing_steps(&mut self.context.state.earlier_steps_pending, steps);
     }
 
     fn event(&mut self, (received_at, event): TimedRoomEvent) {
@@ -375,33 +370,6 @@ impl<'r, 'c, 'i> Driver<'r, 'c, 'i> {
                 self.context.activity.clear_candidate_voice_activity();
                 self.ingress.yielded(Instant::now());
             }
-            RoomEvent::TrackSubscribed {
-                track: RemoteTrack::Video(track),
-                participant,
-                ..
-            } if self.interview.boot.candidate_video
-                && is_interview_participant(
-                    Some(&participant.identity().0),
-                    self.interview.candidate_identity,
-                ) =>
-            {
-                self.context.streams.video = Some(
-                    ::livekit::webrtc::video_stream::native::NativeVideoStream::new(
-                        track.rtc_track(),
-                    ),
-                );
-            }
-            RoomEvent::TrackUnsubscribed {
-                track: RemoteTrack::Video(_),
-                participant,
-                ..
-            } if is_interview_participant(
-                Some(&participant.identity().0),
-                self.interview.candidate_identity,
-            ) =>
-            {
-                self.context.streams.video = None;
-            }
             RoomEvent::Disconnected { reason } => {
                 eprintln!(
                     "room disconnected during Live recovery: reason={reason:?} room={}",
@@ -409,7 +377,14 @@ impl<'r, 'c, 'i> Driver<'r, 'c, 'i> {
                 );
                 self.terminal = Some(Terminal::RoomClosed);
             }
-            _ => {}
+            event => {
+                media::follow_camera(
+                    self.context.streams,
+                    self.interview.candidate_identity,
+                    self.interview.boot.candidate_video,
+                    &event,
+                );
+            }
         }
     }
 
@@ -553,13 +528,7 @@ impl<'r, 'c, 'i> Driver<'r, 'c, 'i> {
     }
 
     async fn notice(&mut self, message: &serde_json::Value, what: &str) -> Result<bool, Cancelled> {
-        let packet = match browser_packet(TOPIC_CONTROL, message) {
-            Ok(packet) => packet,
-            Err(error) => {
-                eprintln!("publishing {what} failed ({error}); continuing the interview");
-                return Ok(false);
-            }
-        };
+        let packet = browser_packet(TOPIC_CONTROL, message);
         let room = self.room;
         match self.wait(room.publish_data(packet)).await? {
             Ok(()) => Ok(true),
@@ -572,8 +541,7 @@ impl<'r, 'c, 'i> Driver<'r, 'c, 'i> {
 
     async fn flush_notices(&mut self) -> Result<(), Cancelled> {
         if let Some(round) = self.round {
-            let message =
-                serde_json::json!({"type":"round_state", "round":"behavioral", "status":round});
+            let message = packets::behavioral_round_notice(round);
             if self.notice(&message, "the recovered round state").await? {
                 if self.round == Some(round) {
                     self.round = None;
@@ -635,6 +603,15 @@ impl<'r, 'c, 'i> Driver<'r, 'c, 'i> {
         }
         Ok(())
     }
+
+    /// Clears the debt a delivered input carried. The code it showed is what
+    /// `code_shown` already says, not an edit made during the write.
+    fn pay_thinking_debt(&mut self) {
+        let sent_code = self.context.state.code_shown.clone();
+        self.context.state.clear_thinking_debt();
+        self.context.state.code_shown = sent_code;
+    }
+
     async fn flush_contexts(&mut self, session: &mut GeminiLiveSession) -> Result<bool, Cancelled> {
         while !self.held_contexts.is_empty() || self.held_omitted != 0 {
             let contexts = std::mem::take(&mut self.held_contexts);
@@ -655,11 +632,7 @@ impl<'r, 'c, 'i> Driver<'r, 'c, 'i> {
                 session::Transport::Context,
             );
             if self.send("held_context", input, session).await?.is_ok() {
-                for step in steps {
-                    if !self.context.state.earlier_steps_named.contains(&step) {
-                        self.context.state.earlier_steps_named.push(step);
-                    }
-                }
+                add_missing_steps(&mut self.context.state.earlier_steps_named, steps);
             } else {
                 self.context.state.needs_cold_brief = true;
                 self.restore_steps(steps);
@@ -723,15 +696,9 @@ impl<'r, 'c, 'i> Driver<'r, 'c, 'i> {
                 );
             }
             if self.obligation_revision == revision {
-                let sent_code = self.context.state.code_shown.clone();
-                self.context.state.clear_thinking_debt();
-                self.context.state.code_shown = sent_code;
+                self.pay_thinking_debt();
             }
-            for step in action.earlier {
-                if !self.context.state.earlier_steps_named.contains(&step) {
-                    self.context.state.earlier_steps_named.push(step);
-                }
-            }
+            add_missing_steps(&mut self.context.state.earlier_steps_named, action.earlier);
             if deferred {
                 let now = Instant::now();
                 self.ingress.yielded(now);
@@ -949,7 +916,7 @@ pub(in crate::livekit) async fn replace(
     // A page that resumed while the socket was being replaced asked for the
     // ready notice it may have missed, whichever path asked for the
     // replacement.
-    if interview.events.lock().await.take_startup_sync_request() {
+    if std::mem::take(&mut loops.startup_sync_pending) {
         crate::livekit::readiness::resend_startup_readiness(
             room,
             context,
@@ -994,7 +961,7 @@ async fn replace_once(
         &mut std::io::stderr().lock(),
     );
     if context.gemini.closed_for_billing(interview.keys) {
-        context.activity.live_exit = LiveOutcome::Billing;
+        loops.exit = LiveOutcome::Billing;
         EpisodeTail {
             start: episode_start,
             attempt: loops.restarts,
@@ -1013,15 +980,12 @@ async fn replace_once(
     let handle = context.gemini.recovery_handle(interview.keys);
     let had_handle = handle.is_some();
     let old = context.gemini.retire();
-    let (owed, debt, original_prompt) = hand_over(
+    let (owed, debt) = hand_over(
         context.state,
         context.activity,
         context.probes,
         context.output_audio,
     );
-    if owed {
-        context.activity.owe_prompt(Instant::now(), original_prompt);
-    }
 
     // A previous write may have reached Gemini. Do not retry its bytes during
     // prefix finalization or carry them onto a second socket.
@@ -1138,8 +1102,12 @@ impl Driver<'_, '_, '_> {
             _ => "inherited".into(),
         };
         close_turns(room, self.context);
-        let message = interviewer_state(true);
-        let _ = self.notice(&message, "the reconnect notice").await?;
+
+        // Bounded, unlike the notices below: the old socket is still open and
+        // the new one waits behind this, so a reconnecting room must not hold
+        // the interviewer's own recovery.
+        let notice = interviewer_state(true);
+        self.wait(session::publish_control(room, &notice, "the reconnect notice")).await?;
         marks.notice_ms = since_start(Instant::now());
         let _ = self.step("close", old.shutdown()).await?;
         session::drain_retired_usage(
@@ -1183,86 +1151,20 @@ impl Driver<'_, '_, '_> {
             #[cfg(not(test))]
             let _ = session;
             self.context.state.evidence_ledger.record_model_input(ModelInputKind::LiveSetup, &interview.boot.instructions);
-            self.context.activity.live_socket += 1;
+            self.context.activity.open_socket(resumed);
             marks.setup_ms = Some(crate::agent::saturating_ms(setup_started.elapsed()));
         }
         if let Err(error) = opened? { return Ok(Opened::Failed(error)); }
         let session = fresh.as_mut().expect("opened transport is owned before another wait");
-        session::reset_context_observations(self.context.activity, self.context.probes, resumed);
+        session::trace_new_socket(self.context.activity, self.context.probes, resumed);
         self.context.activity.sync_cut_plausible(self.context.state);
         let connected = Instant::now();
         marks.connected_ms = since_start(connected);
         self.wait(std::future::ready(())).await?;
         let message = interviewer_state(false);
         let _ = self.notice(&message, "the reconnected notice").await?;
-        let mut spoke = false;
-        for correction in 0..2 {
-            let revision = self.revision;
-            let obligation_revision = self.obligation_revision;
-            let was_held = self.context.state.interviewer_silenced();
-            let sequence = self.context.activity.prompt_sequence;
-            let owed = self.context.activity.reply_unfinished();
-            initial_owed = owed;
-            let prompt = self.context.activity.prompt_text.clone();
-            let code = self.context.state.code.clone();
-            let editor = (self.context.state.evidence_ledger.code.substantive_revision, self.context.state.language.clone());
-            let (input, reply, clear_debt, clear_cold, listening) = if let Some(h) = &handoff {
-                match session::prepare_listening_handoff(self.context.state, h, resumed, prompt.as_deref()) {
-                    Ok((input, briefed)) => (input, false, !self.context.state.interviewer_silenced(), true, briefed),
-                    Err(error) => { eprintln!("preparing speech handoff failed ({error})"); self.context.state.needs_cold_brief = true; break; }
-                }
-            } else {
-                let plan = prepare_recovery_brief(self.context.state,
-                    if resumed { Replacement::Resumed { owed } } else { Replacement::Cold { owed } }, prompt.as_deref());
-                (plan.input, plan.reply, plan.clear_debt, plan.clear_cold, false)
-            };
-            let mut earlier = if self.action.as_ref().is_some_and(|action| action.sequence == sequence) {
-                self.action.take().map_or_else(Vec::new, |action| action.earlier)
-            } else { Vec::new() };
-            for step in std::mem::take(&mut self.context.state.earlier_steps_pending) {
-                if !earlier.contains(&step) { earlier.push(step); }
-            }
-            let sent = self
-                .send(
-                    if handoff.is_some() { "listening_brief" } else { "recovery_brief" },
-                    input,
-                    session,
-                )
-                .await?;
-            if sent.is_ok() {
-                if handoff.is_none() || listening {
-                    self.context.activity.record_editor_delivered(self.context.state, editor, code);
-                }
-                if self.obligation_revision == obligation_revision {
-                    if clear_debt {
-                        let sent_code = self.context.state.code_shown.clone();
-                        self.context.state.clear_thinking_debt();
-                        self.context.state.code_shown = sent_code;
-                    }
-                    if clear_cold { self.context.state.needs_cold_brief = false; }
-                }
-                for step in earlier { if !self.context.state.earlier_steps_named.contains(&step) { self.context.state.earlier_steps_named.push(step); } }
-                if sequence == self.context.activity.prompt_sequence {
-                    if reply && !self.context.state.interviewer_silenced() {
-                        session::mark_recovery_prompted(self.context.activity, self.context.probes, Instant::now(), prompt.as_deref());
-                        self.context.state.recovery_reply_pending = true;
-                        spoke = true;
-                    } else if handoff.is_some() && owed {
-                        self.context.activity.owe_handoff_reply(Instant::now(), prompt);
-                    }
-                }
-            } else {
-                self.restore_steps(earlier);
-                if !resumed || handoff.is_some() { self.context.state.needs_cold_brief = true; }
-                if sequence == self.context.activity.prompt_sequence && owed {
-                    self.context.activity.owe_prompt(Instant::now(), prompt);
-                }
-                break;
-            }
-            if self.revision == revision || (self.action.is_none() && was_held == self.context.state.interviewer_silenced()) { break; }
-            if correction == 1 { break; }
-            if reply { self.context.activity.socket.discarding_output = true; }
-        }
+        let (owed, mut spoke) = self.brief(session, handoff.as_ref(), resumed).await?;
+        initial_owed = owed;
         if handoff.is_some() && resumed
             && let Some(body) = crate::agent::editor_update_body(self.context.state) {
                 let code = self.context.state.code.clone();
@@ -1371,7 +1273,7 @@ impl Driver<'_, '_, '_> {
                         .await
                     }
                     Terminal::Deadline => {
-                        on_hard_deadline(room, self.context, self.loops, interview).await
+                        packets::on_hard_deadline(room, self.context, self.loops, interview).await
                     }
                     Terminal::Absent | Terminal::RoomClosed => {
                         room.leave().await;
@@ -1391,9 +1293,9 @@ impl Driver<'_, '_, '_> {
                     self.context.probes.latency.interview_ms(Instant::now()),
                     marks,
                 );
-                self.context.activity.live_exit =
+                self.loops.exit =
                     LiveOutcome::from_error(error.as_ref(), LiveOutcome::GeminiUnreachable);
-                if self.context.activity.live_exit == LiveOutcome::Billing {
+                if self.loops.exit == LiveOutcome::Billing {
                     room.leave().await;
                     Ok(ControlFlow::Break(()))
                 } else {

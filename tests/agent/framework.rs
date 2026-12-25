@@ -49,20 +49,19 @@ fn star_evidence_requires_the_platform_round_start() {
 
     let mut state = with_written_code(RuntimeState::default());
     past_the_coding_gate(&mut state);
-    apply_data_event(
+    deliver(
         &mut state,
         TOPIC_CONTROL,
         &json!({"type": "round_transition", "round": "behavioral"}),
-        99.0,
     );
     assert!(state.behavioral_round_started);
     for phase in ["situation", "task", "action", "result"] {
-        record_framework_evidence(
+        note_observed(
             &mut state,
-            &json!({
-                "phase": phase, "source": "candidate_speech", "kind": "observed",
-                "confidence": 100, "summary": "Candidate described the outage."
-            }),
+            phase,
+            "candidate_speech",
+            100,
+            "Candidate described the outage.",
         )
         .unwrap();
     }
@@ -84,15 +83,12 @@ fn cold_restart_keeps_the_active_behavioral_round() {
     // round's evidence to Jim as part of the behavioral answer, so he would
     // stop asking for the STAR parts that are actually missing.
     for phase in ["coding", "situation", "action"] {
-        record_framework_evidence(
+        note_observed(
             &mut state,
-            &json!({
-                "phase": phase,
-                "source": "candidate_speech",
-                "kind": "observed",
-                "confidence": 100,
-                "summary": "Candidate covered this part."
-            }),
+            phase,
+            "candidate_speech",
+            100,
+            "Candidate covered this part.",
         )
         .unwrap();
     }
@@ -141,11 +137,10 @@ fn a_cold_restart_with_nothing_said_yet_says_so() {
 fn code_phases_need_code_the_candidate_wrote() {
     let starter = "class Solution:\n    def solve(self, nums):\n        # Think out loud as you go!\n        pass\n";
     let code = |state: &mut RuntimeState, text: &str, language: &str| {
-        apply_data_event(
+        deliver(
             state,
             TOPIC_CODE_UPDATE,
             &json!({"code": text, "language": language}),
-            99.0,
         );
     };
     let record = |state: &mut RuntimeState, phase: &str, kind: &str| {
@@ -248,12 +243,11 @@ fn code_phases_need_code_the_candidate_wrote() {
         .map(|(_, code)| *code)
         .expect("every problem has a C starter");
     let mut raced_switch = RuntimeState::for_problem(problem);
-    apply_data_event(
+    deliver(
         &mut raced_switch,
         TOPIC_CODE_UPDATE,
         &json!({"code": c_starter.replace("return NULL;", "return pairOf(nums);"),
                 "language": "c", "starterCode": ""}),
-        99.0,
     );
     assert_eq!(raced_switch.code_templates["c"], c_starter);
     assert!(
@@ -261,11 +255,10 @@ fn code_phases_need_code_the_candidate_wrote() {
         "an edited first switch packet is work"
     );
     let mut forged = RuntimeState::for_problem(problem);
-    apply_data_event(
+    deliver(
         &mut forged,
         TOPIC_CODE_UPDATE,
         &json!({"code": c_starter, "language": "c", "starterCode": ""}),
-        99.0,
     );
     assert!(
         !code_written(&forged),
@@ -282,11 +275,10 @@ fn code_phases_need_code_the_candidate_wrote() {
     // language's code filed under a language with no starter to measure it by.
     let mut bare_switch = RuntimeState::default();
     code(&mut bare_switch, starter, "python");
-    apply_data_event(
+    deliver(
         &mut bare_switch,
         TOPIC_CODE_UPDATE,
         &json!({"language": "cpp"}),
-        99.0,
     );
     assert_eq!(bare_switch.language, "python");
     assert!(!code_written(&bare_switch));
@@ -331,15 +323,12 @@ fn cold_restart_names_the_reacto_steps_evidenced_rather_than_assuming_them() {
 
     state.behavioral_round_started = true;
     for phase in ["repeat", "example", "situation"] {
-        record_framework_evidence(
+        note_observed(
             &mut state,
-            &json!({
-                "phase": phase,
-                "source": "candidate_speech",
-                "kind": "observed",
-                "confidence": 100,
-                "summary": "Candidate covered this part."
-            }),
+            phase,
+            "candidate_speech",
+            100,
+            "Candidate covered this part.",
         )
         .unwrap();
     }
@@ -593,11 +582,10 @@ fn recovery_includes_a_refusal_interleaved_before_the_round_transition() {
     );
     let refusal = "I cannot share that experience.";
     SpeakerTurn::default().record(&mut state.transcript, "Candidate", refusal);
-    let transition = apply_data_event(
+    let transition = deliver(
         &mut state,
         TOPIC_CONTROL,
         &json!({"type": "round_transition", "round": "behavioral"}),
-        0.0,
     );
     assert_eq!(transition.round_changed, Some("started"));
     assert_eq!(state.behavioral_round_transcript_start, 3);
@@ -636,30 +624,20 @@ fn framework_report_cases_are_grounded_and_keep_the_public_contract() {
         let final_code = case["finalCode"].as_str().expect("case has code");
         let test_summary = case["testSummary"].as_str().expect("case has tests");
         let prompt = model_report_input(report_prompt(ReportPromptInput {
-            problem: get_problem(Some("two-sum")),
-            interview_mode: InterviewMode::Coding,
-            board_attached: false,
             transcript,
-            rolling_assessment: "",
             final_code,
-            language: "python",
-            hints_used: 0,
-            hint_rung: 0,
-            volunteered_hints: 0,
             duration_min: 15,
             elapsed_min: 15.0,
             test_summary,
-            practice_level: None,
-            evidence: "",
             behavioral_round: if case["behavioralAsked"].as_bool().unwrap_or(false) {
                 BehavioralRound::Opened
             } else {
                 BehavioralRound::NeverOpened
             },
-            follow_up_release: codetrial::agent::FollowUpRelease::Withheld,
             communication_evidence: communication_evidence(
                 &transcript.lines().map(str::to_owned).collect::<Vec<_>>(),
             ),
+            ..report_input(get_problem(Some("two-sum")))
         }));
 
         assert!(prompt.contains(transcript), "{name}: transcript was lost");
@@ -825,12 +803,7 @@ fn framework_evaluation_scenarios_exercise_reactions_evidence_and_reports() {
             );
         }
         if round_gate && case["round"] == "skipped" {
-            apply_data_event(
-                &mut state,
-                TOPIC_CONTROL,
-                &json!({"type": "end_interview"}),
-                99.0,
-            );
+            deliver(&mut state, TOPIC_CONTROL, &json!({"type": "end_interview"}));
         }
         if round_gate && case["round"] == "started" {
             for item in evidence.iter().filter(|item| {
@@ -1118,20 +1091,18 @@ fn round_transition_is_one_shot_plan_scoped_and_evidence_gated() {
     assert!(complete.behavioral_round_started);
     assert_eq!(complete.behavioral_round_transcript_start, 2);
     complete.code = "frozen".to_string();
-    let ignored = apply_data_event(
+    let ignored = deliver(
         &mut complete,
         TOPIC_CODE_UPDATE,
         &json!({"code":"changed after coding closed","language":"javascript"}),
-        99.0,
     );
     assert_eq!(complete.code, "frozen");
     assert_eq!(complete.language, "python");
     assert!(ignored.generate_reply.is_none());
-    let warning = apply_data_event(
+    let warning = deliver(
         &mut complete,
         TOPIC_CONTROL,
         &json!({"type":"time_warning","remainingSeconds":300}),
-        99.0,
     )
     .generate_reply
     .unwrap();
@@ -1141,11 +1112,10 @@ fn round_transition_is_one_shot_plan_scoped_and_evidence_gated() {
             && warning.contains("only if it has not already been used and not when the candidate cannot recall an example")
             && warning.contains("Never reopen an abandoned behavioral probe")
     );
-    let end = apply_data_event(
+    let end = deliver(
         &mut complete,
         TOPIC_CONTROL,
         &json!({"type":"end_interview","reason":"time_up","code":"late overwrite","language":"javascript"}),
-        99.0,
     );
     assert_eq!(end.finish_interview.as_deref(), Some("time_up"));
     assert_eq!(complete.code, "frozen");
@@ -1190,10 +1160,12 @@ fn the_platform_closes_unasked_star_steps_itself() {
 
     // The cutoff closes the round's steps; it does not open the round, so a
     // STAR answer the interviewer asks for after it is still refused.
-    let refused = record_framework_evidence(
+    let refused = note_observed(
         &mut state,
-        &json!({"phase":"situation","source":"candidate_speech","kind":"observed",
-                "confidence":90,"summary":"Named an outage."}),
+        "situation",
+        "candidate_speech",
+        90,
+        "Named an outage.",
     );
     assert!(refused.unwrap_err().contains("return to the coding round"));
     assert_eq!(skips(&state), star);
@@ -1228,10 +1200,12 @@ fn the_platform_closes_unasked_star_steps_itself() {
             star_declined: declined,
             ..RuntimeState::default()
         };
-        record_framework_evidence(
+        note_observed(
             &mut ended,
-            &json!({"phase":"situation","source":"candidate_speech","kind":"observed",
-                    "confidence":80,"summary":"Described the outage."}),
+            "situation",
+            "candidate_speech",
+            80,
+            "Described the outage.",
         )
         .unwrap();
         apply_data_event(&mut ended, TOPIC_CONTROL, &end, 99.0);
@@ -1259,10 +1233,12 @@ fn the_platform_closes_unasked_star_steps_itself() {
         interview_loop: InterviewLoop::CodingOnly,
         ..RuntimeState::default()
     }));
-    record_framework_evidence(
+    note_observed(
         &mut coding_only,
-        &json!({"phase":"algorithm","source":"candidate_speech","kind":"observed",
-                "confidence":90,"summary":"Chose a hash map."}),
+        "algorithm",
+        "candidate_speech",
+        90,
+        "Chose a hash map.",
     )
     .unwrap();
     let before = coding_only.framework_evidence.clone();
@@ -1297,12 +1273,12 @@ fn framework_evidence_is_server_stamped_validated_deduplicated_and_capped() {
     );
 
     assert!(
-        record_framework_evidence(
+        note_observed(
             &mut state,
-            &json!({
-                "phase":"situation", "source":"session_timing", "kind":"observed",
-                "confidence":100, "summary":"wrong pairing"
-            })
+            "situation",
+            "session_timing",
+            100,
+            "wrong pairing"
         )
         .is_err()
     );
@@ -1318,12 +1294,12 @@ fn framework_evidence_is_server_stamped_validated_deduplicated_and_capped() {
     );
 
     for index in 0..=MAX_FRAMEWORK_EVIDENCE {
-        record_framework_evidence(
+        note_observed(
             &mut state,
-            &json!({
-                "phase":"coding", "source":"editor_snapshot", "kind":"observed",
-                "confidence":90, "summary":format!("snapshot {index}")
-            }),
+            "coding",
+            "editor_snapshot",
+            90,
+            format!("snapshot {index}"),
         )
         .unwrap();
     }
@@ -1347,12 +1323,12 @@ fn the_evidence_cap_never_evicts_a_phases_only_observation() {
     // finished round as incomplete and refuses the interviewer its own ending.
     let mut mixed = with_written_code(RuntimeState::default());
     receive_test_run(&mut mixed);
-    record_framework_evidence(
+    note_observed(
         &mut mixed,
-        &json!({
-            "phase":"test", "source":"test_event", "kind":"observed",
-            "confidence":90, "summary":"the only real test note"
-        }),
+        "test",
+        "test_event",
+        90,
+        "the only real test note",
     )
     .unwrap();
     record_framework_evidence(
@@ -1364,12 +1340,12 @@ fn the_evidence_cap_never_evicts_a_phases_only_observation() {
     )
     .unwrap();
     for index in 0..(MAX_FRAMEWORK_EVIDENCE * 2) {
-        record_framework_evidence(
+        note_observed(
             &mut mixed,
-            &json!({
-                "phase":"coding", "source":"editor_snapshot", "kind":"observed",
-                "confidence":90, "summary":format!("filler {index}")
-            }),
+            "coding",
+            "editor_snapshot",
+            90,
+            format!("filler {index}"),
         )
         .unwrap();
     }
@@ -1386,13 +1362,12 @@ fn the_evidence_cap_never_evicts_a_phases_only_observation() {
     let mut state = with_written_code(RuntimeState::default());
     receive_test_run(&mut state);
     for phase in ["repeat", "example", "algorithm", "test", "optimizations"] {
-        record_framework_evidence(
+        note_observed(
             &mut state,
-            &json!({
-                "phase":phase,
-                "source":observed_source(phase),
-                "kind":"observed", "confidence":90, "summary":format!("the only {phase} note")
-            }),
+            phase,
+            observed_source(phase),
+            90,
+            format!("the only {phase} note"),
         )
         .unwrap();
     }
@@ -1400,12 +1375,12 @@ fn the_evidence_cap_never_evicts_a_phases_only_observation() {
     // The phase a candidate spends most of the interview in, recorded far past
     // the cap.
     for index in 0..(MAX_FRAMEWORK_EVIDENCE * 3) {
-        record_framework_evidence(
+        note_observed(
             &mut state,
-            &json!({
-                "phase":"coding", "source":"editor_snapshot", "kind":"observed",
-                "confidence":90, "summary":format!("snapshot {index}")
-            }),
+            "coding",
+            "editor_snapshot",
+            90,
+            format!("snapshot {index}"),
         )
         .unwrap();
     }
@@ -1460,13 +1435,12 @@ fn complete_partial_and_skipped_framework_sessions_remain_distinct() {
     receive_test_run(&mut complete);
     complete.behavioral_round_started = true;
     for phase in phases {
-        record_framework_evidence(
+        note_observed(
             &mut complete,
-            &json!({
-                "phase":phase,
-                "source":observed_source(phase),
-                "kind":"observed", "confidence":90, "summary":format!("Evidence for {phase}")
-            }),
+            phase,
+            observed_source(phase),
+            90,
+            format!("Evidence for {phase}"),
         )
         .unwrap();
     }
@@ -1500,22 +1474,14 @@ fn complete_partial_and_skipped_framework_sessions_remain_distinct() {
 fn camera_not_used_is_accepted_as_evidence() {
     let mut state = RuntimeState::default();
     let event = integrity_event(IntegrityEventInput {
-        seq: 1,
-        prev_hash: "",
         event_type: "CAMERA_NOT_USED",
         at: "2026-09-16T00:00:00.000Z",
-        severity: "info",
         source: "camera",
-        duration_ms: 0,
         detail: Some("denied"),
+        ..Default::default()
     });
 
-    apply_data_event(
-        &mut state,
-        TOPIC_INTEGRITY,
-        &event,
-        TEST_REACTION_COOLDOWN_S,
-    );
+    deliver(&mut state, TOPIC_INTEGRITY, &event);
 
     assert_eq!(state.integrity_events.len(), 1);
     assert_eq!(state.integrity_events[0]["type"], "CAMERA_NOT_USED");
@@ -1644,17 +1610,8 @@ fn framework_progress_reports_phases_once_and_nothing_else() {
         ("algorithm", "described a hash map pass"),
         ("repeat", "restated the constraints again"),
     ] {
-        record_framework_evidence(
-            &mut state,
-            &json!({
-                "phase": phase,
-                "source": "candidate_speech",
-                "kind": "observed",
-                "confidence": 80,
-                "summary": summary,
-            }),
-        )
-        .expect("evidence should record");
+        note_observed(&mut state, phase, "candidate_speech", 80, summary)
+            .expect("evidence should record");
     }
 
     // In the order banked, and once each: the checklist is a set of ticks, and
@@ -1703,15 +1660,9 @@ fn framework_progress_reports_phases_once_and_nothing_else() {
 fn a_framework_summary_is_bounded_and_cannot_write_its_own_line() {
     let mut state = RuntimeState::default();
     let mut recorded = |summary: String| {
-        record_framework_evidence(
-            &mut state,
-            &json!({
-                "phase": "algorithm", "source": "candidate_speech", "kind": "observed",
-                "confidence": 90, "summary": summary
-            }),
-        )
-        .expect("a well formed call")
-        .summary
+        note_observed(&mut state, "algorithm", "candidate_speech", 90, summary)
+            .expect("a well formed call")
+            .summary
     };
 
     assert_eq!(recorded("x".repeat(240)).chars().count(), 240);
@@ -1763,11 +1714,10 @@ fn test_evidence_requires_execution_even_when_the_model_claims_it_happened() {
 
         // A failing run is still testing, and one that never says how many
         // passed failed them all. Scores must not control progress.
-        apply_data_event(
+        deliver(
             &mut state,
             TOPIC_TEST_RESULTS,
             &json!({"total": 2, "code": code, "language": "python"}),
-            99.0,
         );
         for source in ["candidate_speech", "editor_snapshot"] {
             let refused = record(&mut state, source, kind).unwrap_err();
@@ -1795,15 +1745,14 @@ fn tested(state: &mut RuntimeState) -> Result<FrameworkEvidence, &'static str> {
     probe
         .framework_evidence
         .retain(|row| row.phase != FrameworkPhase::Test || row.source != EvidenceSource::TestEvent);
-    record_framework_evidence(
+    note_observed(
         &mut probe,
-        &json!({"phase": "test", "source": "test_event", "kind": "observed", "confidence": 90, "summary": "Probe current execution credit."}),
+        "test",
+        "test_event",
+        90,
+        "Probe current execution credit.",
     )?;
-    record_framework_evidence(
-        state,
-        &json!({"phase": "test", "source": "test_event", "kind": "observed",
-            "confidence": 90, "summary": "Candidate ran the cases."}),
-    )
+    note_observed(state, "test", "test_event", 90, "Candidate ran the cases.")
 }
 
 #[test]
@@ -1828,10 +1777,12 @@ fn disabled_execution_credits_traces_but_never_test_packets() {
             .unwrap_err()
             .contains("execution is disabled")
     );
-    record_framework_evidence(
+    note_observed(
         &mut state,
-        &json!({"phase": "test", "source": "candidate_speech", "kind": "observed",
-        "confidence": 90, "summary": "Candidate traced an ordinary and a boundary case."}),
+        "test",
+        "candidate_speech",
+        90,
+        "Candidate traced an ordinary and a boundary case.",
     )
     .unwrap();
     assert_eq!(framework_progress(&state), ["test"]);
@@ -1867,10 +1818,12 @@ fn disabled_execution_keeps_the_written_code_gate_across_language_switches() {
     }
     let mut normal = with_written_code(RuntimeState::default());
     assert!(
-        record_framework_evidence(
+        note_observed(
             &mut normal,
-            &json!({"phase": "test", "source": "candidate_speech", "kind": "observed",
-        "confidence": 90, "summary": "Candidate traced code without running it."})
+            "test",
+            "candidate_speech",
+            90,
+            "Candidate traced code without running it."
         )
         .is_err()
     );
@@ -1903,12 +1856,11 @@ fn a_compile_error_withdraws_the_credit_an_earlier_run_gave() {
     receive_test_run(&mut state);
     let broken = state.code.replace("sorted(nums)", "sorted(nums");
     type_code(&mut state, "python", &broken);
-    apply_data_event(
+    deliver(
         &mut state,
         TOPIC_TEST_RESULTS,
         &json!({"total": 0, "setupError": "SyntaxError: '(' was never closed",
             "code": broken, "language": "python"}),
-        99.0,
     );
     assert!(state.tested_code.is_none());
     assert!(tested(&mut state).is_err());
@@ -1916,12 +1868,11 @@ fn a_compile_error_withdraws_the_credit_an_earlier_run_gave() {
     // A failure in another language says nothing about this one's run.
     let mut state = with_written_code(RuntimeState::default());
     receive_test_run(&mut state);
-    apply_data_event(
+    deliver(
         &mut state,
         TOPIC_TEST_RESULTS,
         &json!({"total": 0, "setupError": "error: expected ';'",
             "code": "int f() { return 1 }", "language": "cpp"}),
-        99.0,
     );
     tested(&mut state).unwrap();
 }
@@ -2151,11 +2102,10 @@ fn a_run_is_credited_to_the_code_submitted_not_the_editor_it_lands_in() {
         "python",
         "def solve(nums):\n    return sorted(nums)\n",
     );
-    apply_data_event(
+    deliver(
         &mut state,
         TOPIC_TEST_RESULTS,
         &json!({"passed": 0, "total": 3, "code": starter, "language": "python"}),
-        99.0,
     );
     assert!(state.tested_code.is_none());
     assert!(tested(&mut state).is_err());
@@ -2165,11 +2115,10 @@ fn a_run_is_credited_to_the_code_submitted_not_the_editor_it_lands_in() {
     let mut state = with_written_code(RuntimeState::default());
     let written = state.code.clone();
     type_code(&mut state, "javascript", "function solve(nums) {}");
-    apply_data_event(
+    deliver(
         &mut state,
         TOPIC_TEST_RESULTS,
         &json!({"passed": 1, "total": 3, "code": written, "language": "python"}),
-        99.0,
     );
     assert!(state.tested_code.is_some());
     type_code(&mut state, "python", &written);
@@ -2288,24 +2237,20 @@ fn switching_back_to_a_tested_language_records_test_from_the_earlier_run() {
         starter("python")
     );
     let update = |state: &mut RuntimeState, code: &str, language: &str| {
-        apply_data_event(
+        deliver(
             state,
             TOPIC_CODE_UPDATE,
             &json!({"code": code, "language": language}),
-            99.0,
         )
     };
     update(&mut state, &python, "python");
     assert!(code_written(&state));
-    record_framework_evidence(
+    note_observed(
         &mut state,
-        &json!({
-            "phase": "optimizations",
-            "source": "candidate_speech",
-            "kind": "observed",
-            "confidence": 80,
-            "summary": "Linear time with a hash map of seen values.",
-        }),
+        "optimizations",
+        "candidate_speech",
+        80,
+        "Linear time with a hash map of seen values.",
     )
     .unwrap();
 
@@ -2313,11 +2258,10 @@ fn switching_back_to_a_tested_language_records_test_from_the_earlier_run() {
     // results arrived.
     update(&mut state, starter("c"), "c");
     assert!(!code_written(&state));
-    apply_data_event(
+    deliver(
         &mut state,
         TOPIC_TEST_RESULTS,
         &json!({"passed": 2, "total": 2, "code": python, "language": "python"}),
-        99.0,
     );
     assert_eq!(
         framework_progress(&state),
@@ -2493,11 +2437,10 @@ fn a_late_outage_from_a_language_left_behind_invites_no_trace() {
 fn malformed_setup_errors_do_not_sound_like_completed_runs() {
     for error in [json!(true), json!("\n")] {
         let mut state = with_written_code(RuntimeState::default());
-        let result = apply_data_event(
+        let result = deliver(
             &mut state,
             TOPIC_TEST_RESULTS,
             &json!({"total": 2, "passed": 2, "setupError": error}),
-            99.0,
         );
         let reply = result.generate_reply.unwrap();
         assert!(reply.contains("could not execute the code"));
@@ -2531,10 +2474,12 @@ fn a_passing_rerun_after_the_analysis_does_not_reopen_optimizations() {
     assert!(first.contains("move to Optimizations"), "{first}");
     assert!(first.contains("do not ask them to repeat it; the platform records it"));
 
-    record_framework_evidence(
+    note_observed(
         &mut state,
-        &json!({"phase": "optimizations", "source": "candidate_speech", "kind": "observed",
-            "confidence": 90, "summary": "Candidate gave O(n) time and space and an empty-input edge case."}),
+        "optimizations",
+        "candidate_speech",
+        90,
+        "Candidate gave O(n) time and space and an empty-input edge case.",
     )
     .unwrap();
     let rerun = run_tests(&mut state, 3, 3).generate_reply.unwrap();
@@ -2584,10 +2529,12 @@ fn a_rewrite_after_the_analysis_asks_whether_it_still_holds() {
         .push_str(&"for i in range(len(nums)):\n    for j in range(i):\n        pass\n".repeat(3));
 
     // Evidence for another step is not an analysis, so it anchors nothing.
-    record_framework_evidence(
+    note_observed(
         &mut state,
-        &json!({"phase": "algorithm", "source": "candidate_speech", "kind": "observed",
-            "confidence": 90, "summary": "Explained the nested loop."}),
+        "algorithm",
+        "candidate_speech",
+        90,
+        "Explained the nested loop.",
     )
     .unwrap();
     let before_any_run = state.clone();
@@ -2730,10 +2677,12 @@ fn cold_restart_keeps_test_results_and_answers_without_evidence_rows() {
 #[test]
 fn covered_steps_count_without_a_run_and_repeats_are_named() {
     let mut state = with_written_code(RuntimeState::default());
-    record_framework_evidence(
+    note_observed(
         &mut state,
-        &json!({"phase": "optimizations", "source": "candidate_speech", "kind": "observed",
-            "confidence": 90, "summary": "Candidate gave O(n) time and space."}),
+        "optimizations",
+        "candidate_speech",
+        90,
+        "Candidate gave O(n) time and space.",
     )
     .unwrap();
     let nudge = silence_nudge(&state, "", None);
@@ -2801,12 +2750,12 @@ fn resumed_context_names_the_rounds_own_steps_and_none() {
     let mut state = with_written_code(state);
     state.behavioral_round_started = true;
     for phase in ["example", "situation"] {
-        record_framework_evidence(
+        note_observed(
             &mut state,
-            &json!({
-                "phase": phase, "source": "candidate_speech", "kind": "observed",
-                "confidence": 100, "summary": "Candidate covered this step."
-            }),
+            phase,
+            "candidate_speech",
+            100,
+            "Candidate covered this step.",
         )
         .unwrap();
     }
@@ -2998,10 +2947,12 @@ fn test_progress_states_whether_the_code_changed_since_the_run() {
         "{nudge}"
     );
     assert!(
-        record_framework_evidence(
+        note_observed(
             &mut state.clone(),
-            &json!({"phase": "test", "source": "test_event", "kind": "observed",
-            "confidence": 90, "summary": "Ran the tests."}),
+            "test",
+            "test_event",
+            90,
+            "Ran the tests."
         )
         .is_ok(),
         "outcome provenance must not change evidence credit"
@@ -3017,12 +2968,7 @@ fn test_progress_states_whether_the_code_changed_since_the_run() {
     // With Test recorded from that run, the change only calls for a rerun if it
     // could affect the result.
     state.code = tested.clone();
-    record_framework_evidence(
-        &mut state,
-        &json!({"phase": "test", "source": "test_event", "kind": "observed",
-            "confidence": 90, "summary": "Ran the tests."}),
-    )
-    .unwrap();
+    note_observed(&mut state, "test", "test_event", 90, "Ran the tests.").unwrap();
     state.code.push_str("\nreturn None\n");
     let changed = silence_nudge(&state, "", None);
     assert!(
@@ -3046,10 +2992,12 @@ fn test_progress_states_whether_the_code_changed_since_the_run() {
 fn the_time_warning_does_not_reask_recorded_complexity() {
     let mut state = with_written_code(RuntimeState::default());
     run_tests(&mut state, 3, 3);
-    record_framework_evidence(
+    note_observed(
         &mut state,
-        &json!({"phase": "optimizations", "source": "candidate_speech", "kind": "observed",
-            "confidence": 90, "summary": "Candidate gave O(n) time and space."}),
+        "optimizations",
+        "candidate_speech",
+        90,
+        "Candidate gave O(n) time and space.",
     )
     .unwrap();
     let warning = time_warning(&state);
@@ -3105,10 +3053,12 @@ fn the_reported_timeline_asks_for_nothing_already_done() {
     // or for the analysis.
     for recorded in [false, true] {
         if recorded {
-            record_framework_evidence(
+            note_observed(
                 &mut state,
-                &json!({"phase": "optimizations", "source": "candidate_speech", "kind": "observed",
-                    "confidence": 90, "summary": "Gave O(n) time and space and a duplicate edge case."}),
+                "optimizations",
+                "candidate_speech",
+                90,
+                "Gave O(n) time and space and a duplicate edge case.",
             )
             .unwrap();
         }
@@ -3162,12 +3112,7 @@ fn a_test_result_notes_its_credit_and_comparison() {
 
     // Inside the reaction cooldown, with Test recorded so nothing must be
     // heard, a rerun gets no reaction but keeps its note for the log.
-    record_framework_evidence(
-        &mut state,
-        &json!({"phase": "test", "source": "test_event", "kind": "observed",
-            "confidence": 90, "summary": "Ran the tests."}),
-    )
-    .unwrap();
+    note_observed(&mut state, "test", "test_event", 90, "Ran the tests.").unwrap();
     let packet = json!({
         "language": state.language, "passed": 3, "total": 3, "code": state.code,
     });
@@ -3276,10 +3221,12 @@ fn a_late_result_for_superseded_code_leaves_a_rerun_open() {
 #[test]
 fn an_analysis_of_a_draft_covers_the_finished_code() {
     let mut state = with_written_code(RuntimeState::default());
-    record_framework_evidence(
+    note_observed(
         &mut state,
-        &json!({"phase": "optimizations", "source": "candidate_speech", "kind": "observed",
-            "confidence": 90, "summary": "Gave O(n) time and space for the planned approach."}),
+        "optimizations",
+        "candidate_speech",
+        90,
+        "Gave O(n) time and space for the planned approach.",
     )
     .unwrap();
     state.code.push_str(&"    total += len(nums)\n".repeat(8));
@@ -3365,10 +3312,12 @@ fn an_analysis_of_the_rewrite_is_not_asked_for_again() {
 
     // Instead, the candidate gives the complexity for the new code before
     // running it: the run is judged against that analysis, not the first.
-    record_framework_evidence(
+    note_observed(
         &mut state,
-        &json!({"phase": "optimizations", "source": "candidate_speech", "kind": "observed",
-            "confidence": 90, "summary": "Gave the complexity of the rewritten solution."}),
+        "optimizations",
+        "candidate_speech",
+        90,
+        "Gave the complexity of the rewritten solution.",
     )
     .unwrap();
     let rerun = run_tests(&mut state, 3, 3).generate_reply.unwrap();
@@ -3717,11 +3666,10 @@ fn automatic_test_credit_obeys_submission_and_session_gates() {
     }
 
     let mut held = with_written_code(RuntimeState::default());
-    apply_data_event(
+    deliver(
         &mut held,
         TOPIC_CONTROL,
         &json!({"type": "thinking", "thinking": true}),
-        0.0,
     );
     assert!(held.thinking_hold.is_active());
     let result = run_tests(&mut held, 0, 3);
@@ -3733,12 +3681,12 @@ fn automatic_test_credit_obeys_submission_and_session_gates() {
 #[test]
 fn automatic_test_record_retains_reconciliation_and_follow_ups() {
     let mut state = with_written_code(RuntimeState::for_problem(get_problem(Some("two-sum"))));
-    record_framework_evidence(
+    note_observed(
         &mut state,
-        &json!({
-            "phase": "optimizations", "source": "candidate_speech", "kind": "observed",
-            "confidence": 90, "summary": "Explained linear time and space for a hash map."
-        }),
+        "optimizations",
+        "candidate_speech",
+        90,
+        "Explained linear time and space for a hash map.",
     )
     .unwrap();
     let reply = run_tests(&mut state, 3, 3).generate_reply.unwrap();
@@ -3755,11 +3703,10 @@ fn automatic_test_record_retains_reconciliation_and_follow_ups() {
     assert!(!next.contains("Unrecorded earlier"), "{next}");
     assert!(!next.contains("Follow-ups you may"), "{next}");
     past_the_coding_round(&mut state);
-    apply_data_event(
+    deliver(
         &mut state,
         TOPIC_CONTROL,
         &json!({"type": "round_transition", "round": "behavioral"}),
-        99.0,
     );
     assert!(state.behavioral_round_started);
 }
@@ -3768,11 +3715,10 @@ fn automatic_test_record_retains_reconciliation_and_follow_ups() {
 fn a_held_run_keeps_its_reconciliation_and_released_follow_ups() {
     let mut state = with_written_code(RuntimeState::for_problem(get_problem(Some("two-sum"))));
     record_framework_evidence(&mut state, &json!({"phase": "optimizations", "source": "candidate_speech", "kind": "observed", "confidence": 90, "summary": "Explained linear complexity for the written code."})).unwrap();
-    apply_data_event(
+    deliver(
         &mut state,
         TOPIC_CONTROL,
         &json!({"type": "thinking", "thinking": true}),
-        99.0,
     );
     let result = run_tests(&mut state, 1, 3);
     assert!(result.generate_reply.is_none());
@@ -3914,12 +3860,7 @@ fn the_phase_judge_is_refused_anything_it_cannot_ground() {
         ..RuntimeState::default()
     };
     take_phase_judge_window(&mut state, get_problem(Some("insert-interval")));
-    record_framework_evidence(
-        &mut state,
-        &json!({"phase": "repeat", "source": "candidate_speech", "kind": "observed",
-            "confidence": 90, "summary": "Restated."}),
-    )
-    .unwrap();
+    note_observed(&mut state, "repeat", "candidate_speech", 90, "Restated.").unwrap();
     let steps = judged(json!([{"step": "repeat",
         "quote": "we need the merged intervals back", "summary": "again"}]));
     assert!(apply_phase_judgment(&mut state, &steps).is_empty());
@@ -4031,11 +3972,10 @@ fn opening_the_round_has_the_judge_read_it_from_the_question() {
     ]);
     take_phase_judge_window(&mut state, get_problem(Some("insert-interval")));
     assert!(!phase_judge_due(&state));
-    apply_data_event(
+    deliver(
         &mut state,
         TOPIC_CONTROL,
         &json!({"type": "round_transition", "round": "behavioral"}),
-        99.0,
     );
     assert!(state.behavioral_round_started);
     assert!(!phase_judge_due(&state), "nothing is said in the round yet");
@@ -4066,12 +4006,7 @@ fn a_hand_trace_is_judged_with_the_code_in_view() {
     let mut state = with_written_code(RuntimeState::default());
     state.code_execution_disabled = true;
     for phase in ["repeat", "example", "algorithm", "coding", "optimizations"] {
-        record_framework_evidence(
-            &mut state,
-            &json!({"phase": phase, "source": observed_source(phase), "kind": "observed",
-                "confidence": 90, "summary": "Done."}),
-        )
-        .unwrap();
+        note_observed(&mut state, phase, observed_source(phase), 90, "Done.").unwrap();
     }
     assert_eq!(phase_judge_open(&state), ["test"]);
     let window = take_phase_judge_window(&mut state, get_problem(Some("insert-interval")));
@@ -4158,12 +4093,7 @@ fn a_step_explained_in_a_typed_comment_is_the_candidates_own() {
 
     // A comment typed after Coding is recorded is judged without waiting for
     // the candidate to speak again; other edits are not.
-    record_framework_evidence(
-        &mut typed,
-        &json!({"phase": "coding", "source": "editor_snapshot", "kind": "observed",
-            "confidence": 90, "summary": "Wrote it."}),
-    )
-    .unwrap();
+    note_observed(&mut typed, "coding", "editor_snapshot", 90, "Wrote it.").unwrap();
     take_phase_judge_window(&mut typed, get_problem(Some("insert-interval")));
     typed.code.push_str("x = 1\n");
     assert_eq!(phase_judge_need(&typed), PhaseJudgeDue::No);
@@ -4178,12 +4108,7 @@ fn a_step_explained_in_a_typed_comment_is_the_candidates_own() {
         PhaseJudgeDue::No,
         "STAR is not typed"
     );
-    record_framework_evidence(
-        &mut typed,
-        &json!({"phase": "optimizations", "source": "candidate_speech", "kind": "observed",
-            "confidence": 90, "summary": "O(n)."}),
-    )
-    .unwrap();
+    note_observed(&mut typed, "optimizations", "candidate_speech", 90, "O(n).").unwrap();
     assert_eq!(
         phase_judge_need(&typed),
         PhaseJudgeDue::No,
@@ -4366,22 +4291,12 @@ fn the_phase_judge_is_due_only_for_what_it_has_not_read() {
 
     // Recorded Coding leaves the spoken steps open only beside a step about the
     // code, since at an editor nobody else records one explained late.
-    record_framework_evidence(
-        &mut state,
-        &json!({"phase": "coding", "source": "editor_snapshot", "kind": "observed",
-            "confidence": 90, "summary": "Wrote it."}),
-    )
-    .unwrap();
+    note_observed(&mut state, "coding", "editor_snapshot", 90, "Wrote it.").unwrap();
     assert_eq!(
         phase_judge_open(&state),
         ["repeat", "example", "algorithm", "optimizations"]
     );
-    record_framework_evidence(
-        &mut state,
-        &json!({"phase": "optimizations", "source": "candidate_speech", "kind": "observed",
-            "confidence": 90, "summary": "O(n)."}),
-    )
-    .unwrap();
+    note_observed(&mut state, "optimizations", "candidate_speech", 90, "O(n).").unwrap();
     state
         .transcript
         .push("Candidate: anything else to add here".to_string());
@@ -4476,12 +4391,7 @@ fn steps_in_one_judgment_are_judged_against_the_steps_open_when_it_was_asked() {
             &["coding"]
         };
         for phase in phases {
-            record_framework_evidence(
-                &mut state,
-                &json!({"phase": phase, "source": "editor_snapshot", "kind": "observed",
-                    "confidence": 90, "summary": "Done."}),
-            )
-            .unwrap();
+            note_observed(&mut state, phase, "editor_snapshot", 90, "Done.").unwrap();
         }
         let late = json!([{"step": "example",
             "quote": "target five it returns one and two", "summary": "Worked a case."}]);
@@ -4620,17 +4530,15 @@ fn a_whiteboard_records_no_test_from_a_run() {
         ..RuntimeState::for_problem(problem)
     };
     let code = "class Solution:\n    def twoSum(self, nums, target):\n        seen = {}\n        for i, n in enumerate(nums):\n            if target - n in seen:\n                return [seen[target - n], i]\n            seen[n] = i\n";
-    apply_data_event(
+    deliver(
         &mut state,
         TOPIC_CODE_UPDATE,
         &json!({"code": code, "language": "python"}),
-        99.0,
     );
-    let reply = apply_data_event(
+    let reply = deliver(
         &mut state,
         TOPIC_TEST_RESULTS,
         &json!({"passed": 3, "total": 3, "code": code, "language": "python"}),
-        99.0,
     )
     .generate_reply
     .unwrap_or_default();

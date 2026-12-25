@@ -249,6 +249,7 @@ pub(in crate::livekit) struct Recorder {
 
 #[cfg(test)]
 struct DataGate {
+    /// The packet's `type`, or its topic for one that carries no type.
     message_type: &'static str,
     reconnecting: Option<bool>,
     wait_seconds: Option<bool>,
@@ -339,7 +340,8 @@ impl Recorder {
         let message: serde_json::Value = serde_json::from_slice(&packet.payload).ok()?;
         let mut gates = self.gates.lock().unwrap();
         let index = gates.iter().position(|gate| {
-            message["type"] == gate.message_type
+            (message["type"] == gate.message_type
+                || packet.topic.as_deref() == Some(gate.message_type))
                 && gate
                     .reconnecting
                     .is_none_or(|value| message["reconnecting"].as_bool() == Some(value))
