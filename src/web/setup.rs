@@ -791,43 +791,42 @@ fn validated_fields(submission: &Value) -> Result<SetupFields, String> {
             .trim()
             .to_string()
     };
+    let fields = SetupFields {
+        livekit_url: field("livekitUrl"),
+        livekit_api_key: field("livekitApiKey"),
+        livekit_api_secret: field("livekitApiSecret"),
+        google_api_key: field("googleApiKey"),
+    };
 
-    if submission["taskMode"].as_bool() == Some(true) && field("googleApiKey").is_empty() {
+    if submission["taskMode"].as_bool() == Some(true) && fields.google_api_key.is_empty() {
         return Err("googleApiKey is required for assignments".into());
     }
 
-    // Field order, so the first missing one is reported. `googleApiKey` is
-    // optional outside assignments, as in an operator's config: empty means
+    // Field order, so the first missing one is reported. `googleApiKey`, last,
+    // is optional outside assignments, as in an operator's config: empty means
     // web-only, no interviewer hosted by this process.
-    for key in ["livekitUrl", "livekitApiKey", "livekitApiSecret"] {
+    let named = [
+        ("livekitUrl", &fields.livekit_url),
+        ("livekitApiKey", &fields.livekit_api_key),
+        ("livekitApiSecret", &fields.livekit_api_secret),
+        ("googleApiKey", &fields.google_api_key),
+    ];
+    for (key, value) in &named[..3] {
         // A value of spaces is empty by now, which is what it has to be:
         // `read_config_file` trims when it reads this back and `nonempty` then
         // calls it missing, so accepting one here would write a file the launch
         // on the other side of this page refuses.
-        if field(key).is_empty() {
+        if value.is_empty() {
             return Err(format!("{key} is required"));
         }
     }
 
     // Every field, including the optional one, and before anything is sent
     // anywhere.
-    for key in [
-        "livekitUrl",
-        "livekitApiKey",
-        "livekitApiSecret",
-        "googleApiKey",
-    ] {
-        if let Some(error) = unwritable(key, &field(key)) {
-            return Err(error);
-        }
+    if let Some(error) = named.iter().find_map(|(key, value)| unwritable(key, value)) {
+        return Err(error);
     }
-
-    Ok(SetupFields {
-        livekit_url: field("livekitUrl"),
-        livekit_api_key: field("livekitApiKey"),
-        livekit_api_secret: field("livekitApiSecret"),
-        google_api_key: field("googleApiKey"),
-    })
+    Ok(fields)
 }
 
 /// The config file Setup would write, from credentials that are already in
@@ -1017,7 +1016,6 @@ fn write_config_file(path: &Path, contents: &str) -> Option<Response> {
     ))
 }
 
-/// One submission: checked, probed, written, and the app let out behind it.
 /// The keys in an offered config, as the form would submit them, with what of
 /// the LiveKit URL the page may show and a note for it.
 ///
@@ -1108,6 +1106,7 @@ fn offer_summary(offer: Option<&Path>) -> Response {
     }
 }
 
+/// One submission: checked, probed, written, and the app let out behind it.
 async fn submit_setup(
     Json(submission): Json<Value>,
     ready: Arc<Notify>,

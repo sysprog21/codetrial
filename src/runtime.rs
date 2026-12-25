@@ -75,44 +75,32 @@ pub fn bootstrap_with_rounds<'a>(
     room_name: &'a str,
     problem_id: Option<&str>,
     duration_min: u32,
-    options: RuntimeOptions,
+    mut options: RuntimeOptions,
 ) -> RuntimeBootstrap<'a> {
+    options.example_drawing_enabled &= !options.interview_mode.is_whiteboard();
+    options.profile = sanitize_interview_profile(Some(&interview_profile_json(&options.profile)));
+    options.grounding =
+        sanitize_interview_grounding(Some(&interview_grounding_json(&options.grounding)));
+    let problem = get_problem(problem_id);
+    let duration_min = duration_min.clamp(MIN_DURATION_MIN, MAX_DURATION_MIN);
+    let behavioral_minutes = options
+        .interview_loop
+        .behavioral_minutes()
+        .min(duration_min);
+    let coding_minutes = duration_min.saturating_sub(behavioral_minutes);
+    let instructions = build_instructions_for_plan(problem, duration_min, &options);
     let RuntimeOptions {
         voice,
         accent,
         profile,
         grounding,
         interview_loop,
-        examples_hidden,
+        examples_hidden: _,
         interview_mode,
         code_execution_disabled,
         example_drawing_enabled,
         candidate_led_enabled,
     } = options;
-    let example_drawing_enabled = example_drawing_enabled && !interview_mode.is_whiteboard();
-    let problem = get_problem(problem_id);
-    let duration_min = duration_min.clamp(MIN_DURATION_MIN, MAX_DURATION_MIN);
-    let profile = sanitize_interview_profile(Some(&interview_profile_json(&profile)));
-    let grounding = sanitize_interview_grounding(Some(&interview_grounding_json(&grounding)));
-    let behavioral_minutes = interview_loop.behavioral_minutes().min(duration_min);
-    let coding_minutes = duration_min.saturating_sub(behavioral_minutes);
-
-    let instructions = build_instructions_for_plan(
-        problem,
-        duration_min,
-        &RuntimeOptions {
-            voice,
-            accent,
-            profile: profile.clone(),
-            grounding: grounding.clone(),
-            interview_loop,
-            examples_hidden,
-            interview_mode,
-            code_execution_disabled,
-            example_drawing_enabled,
-            candidate_led_enabled,
-        },
-    );
 
     RuntimeBootstrap {
         room_name,

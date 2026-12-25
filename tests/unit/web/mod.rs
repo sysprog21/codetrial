@@ -141,3 +141,14 @@ async fn a_cancelled_report_save_keeps_its_permit_until_the_save_ends() {
     .await;
     assert!(freed.is_ok(), "the permit came back once the save ended");
 }
+
+#[test]
+fn a_percent_escape_takes_two_hex_digits_and_nothing_else() {
+    assert_eq!(query_unescape("a%41b+c").as_deref(), Some("aAb c"));
+
+    // u8::from_str_radix reads a leading sign, so "+f" parsed as 15 and an
+    // escape no browser writes decoded to a control byte.
+    assert_eq!(query_unescape("%+f"), None);
+    assert_eq!(query_unescape("%-1"), None);
+    assert_eq!(query_unescape("%4"), Some("%4".to_owned()));
+}

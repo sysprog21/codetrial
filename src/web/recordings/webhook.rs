@@ -99,6 +99,7 @@ pub(crate) async fn recording_webhook_handler(
     // below is idempotent by the table, so the outcome is the same one twice.
     let fresh = {
         let accounts = Arc::clone(&accounts);
+        let event_id = event_id.clone();
         let now = recorder.clock.now();
         blocking(move || crate::recording::claim_webhook_event(&accounts, &event_id, now)).await
     };
@@ -131,11 +132,6 @@ pub(crate) async fn recording_webhook_handler(
 
     let applied = {
         let accounts = Arc::clone(&accounts);
-        let event_id = event
-            .get("id")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
         let now = recorder.clock.now();
         blocking(move || crate::recording::mark_webhook_applied(&accounts, &event_id, now)).await
     };
@@ -219,7 +215,8 @@ pub(super) fn signed_by_the_rooms_project(
 
 /// Whether the event was dealt with.
 ///
-/// `false` asks the caller to give the claim back so LiveKit delivers it again.
+/// `false` leaves the claim unapplied and answers 503, so LiveKit delivers it
+/// again.
 /// The case that matters is an egress event arriving before this server has
 /// written down the egress id it names: dropping it there would lose the only
 /// notice that a recording started, ended, or failed.

@@ -68,7 +68,17 @@ impl SelectionError {
     }
 }
 
-/// Missing means Practice for old pages, bookmarks and API clients.
+/// Whether the request asks for Strict Interview. Missing means Practice for
+/// old pages, bookmarks and API clients.
+pub(super) fn strict(request: &Value) -> Result<bool, SelectionError> {
+    match request.get("selectionMode") {
+        None => Ok(false),
+        Some(Value::String(mode)) if mode == "practice" => Ok(false),
+        Some(Value::String(mode)) if mode == "strict" => Ok(true),
+        _ => Err(SelectionError::Mode),
+    }
+}
+
 pub(super) fn assign(
     request: &Value,
     owner: i64,
@@ -87,11 +97,8 @@ fn assign_with_entropy(
     secret: &str,
     fill: impl FnMut(&mut [u8]) -> Result<(), SelectionError>,
 ) -> Result<Option<Assignment>, SelectionError> {
-    match request.get("selectionMode") {
-        None => return Ok(None),
-        Some(Value::String(mode)) if mode == "practice" => return Ok(None),
-        Some(Value::String(mode)) if mode == "strict" => {}
-        _ => return Err(SelectionError::Mode),
+    if !strict(request)? {
+        return Ok(None);
     }
     if request.get("problemId").is_some() {
         return Err(SelectionError::Problem);

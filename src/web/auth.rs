@@ -19,9 +19,9 @@ use crate::accounts::{
 };
 
 use super::limits::{default_duration, duration_ceiling, read_body_or_refuse};
-use super::owner::{
-    SESSION_COOKIE, cookie_value, current_user, verified_cookie, verified_cookie_value,
-};
+#[cfg(test)]
+use super::owner::verified_cookie_value;
+use super::owner::{SESSION_COOKIE, current_user, verified_cookie};
 use super::{
     AppState, MAX_BODY_BYTES, WebServerConfig, client_ip, json_response,
     oauth_not_configured_response, query_pairs, rate_limited_response,
@@ -574,9 +574,11 @@ pub(crate) async fn device_poll_handler(
     let Some(client_id) = device_client_id(&state.config) else {
         return oauth_not_configured_response();
     };
-    let Some(device_code) = cookie_value(request.headers(), DEVICE_COOKIE).and_then(|value| {
-        verified_cookie_value(DEVICE_COOKIE, &value, &accounts.config().session_secret)
-    }) else {
+    let Some(device_code) = verified_cookie(
+        request.headers(),
+        DEVICE_COOKIE,
+        &accounts.config().session_secret,
+    ) else {
         return json_response(
             StatusCode::BAD_REQUEST,
             json!({ "error": "Start the sign-in again.", "restart": true }),
@@ -693,58 +695,35 @@ pub(crate) async fn session_handler(
         .dispatcher
         .as_ref()
         .and_then(|dispatcher| dispatcher.candidate_video());
-    match current_user(state.accounts.as_ref(), request.headers()).await {
-        Ok(Some(user)) => json_response(
-            StatusCode::OK,
-            super::tasks::with_built_in_task(
-                &state,
-                with_peer_flags(
-                    &state,
-                    json!({
-                        "signedIn": true,
-                        "recordingAvailable": state.recorder.is_some() && user.verified_email.is_some(),
-                        "identityVerified": user.identity_verified,
-
-                        // Task mode admits only a login GitHub vouched for; the
-                        // task page asks before the learner types a PIN.
-                        "githubSignedIn": user.github_id.is_some(),
-                        "loginRequired": login_required,
-                        "guestModeAvailable": state.guest_mode_available(),
-                        "deviceLogin": device_client_id(&state.config).is_some(),
-                        "maxDurationMin": max_duration_min,
-                        "defaultDurationMin": default_duration_min,
-                        "candidateVideo": candidate_video,
-                        "user": {
-                            "login": user.login,
-                            "avatarUrl": user.avatar_url
-                        }
-                    }),
-                ),
-            ),
-        ),
-        Ok(None) => json_response(
-            StatusCode::OK,
-            super::tasks::with_built_in_task(
-                &state,
-                with_peer_flags(
-                    &state,
-                    json!({
-                        "signedIn": false,
-                        "loginRequired": login_required,
-                        "guestModeAvailable": state.guest_mode_available(),
-                        "deviceLogin": device_client_id(&state.config).is_some(),
-                        "maxDurationMin": max_duration_min,
-                        "defaultDurationMin": default_duration_min,
-                        "candidateVideo": candidate_video,
-                    }),
-                ),
-            ),
-        ),
-        Err(_) => json_response(
+    let Ok(user) = current_user(state.accounts.as_ref(), request.headers()).await else {
+        return json_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             json!({ "error": "Could not read account session." }),
-        ),
+        );
+    };
+    let mut session = json!({
+        "signedIn": user.is_some(),
+        "loginRequired": login_required,
+        "guestModeAvailable": state.guest_mode_available(),
+        "deviceLogin": device_client_id(&state.config).is_some(),
+        "maxDurationMin": max_duration_min,
+        "defaultDurationMin": default_duration_min,
+        "candidateVideo": candidate_video,
+    });
+    if let Some(user) = user {
+        session["recordingAvailable"] =
+            json!(state.recorder.is_some() && user.verified_email.is_some());
+        session["identityVerified"] = json!(user.identity_verified);
+
+        // Task mode admits only a login GitHub vouched for; the task page asks
+        // before the learner types a PIN.
+        session["githubSignedIn"] = json!(user.github_id.is_some());
+        session["user"] = json!({ "login": user.login, "avatarUrl": user.avatar_url });
     }
+    json_response(
+        StatusCode::OK,
+        super::tasks::with_built_in_task(&state, with_peer_flags(&state, session)),
+    )
 }
 
 pub(crate) async fn logout_handler(
@@ -766,12 +745,11 @@ pub(crate) async fn logout_handler(
         }
     }
     (
-        StatusCode::OK,
         [(
             header::SET_COOKIE,
             clear_cookie(SESSION_COOKIE, state.config.production),
         )],
-        json!({ "ok": true }).to_string(),
+        json_response(StatusCode::OK, json!({ "ok": true })),
     )
         .into_response()
 }
@@ -849,18 +827,16 @@ pub(crate) async fn github_access_token(
     oauth: &GitHubOauth,
     code: &str,
 ) -> GitHubResult<String> {
-    let request = crate::no_redirect_http_client()
-        .post(format!(
-            "{}/login/oauth/access_token",
-            config.oauth_base_url.trim_end_matches('/')
-        ))
-        .header(header::ACCEPT, "application/json")
-        .json(&json!({
+    let body = github_oauth_post(
+        config,
+        "login/oauth/access_token",
+        &json!({
             "client_id": oauth.client_id,
             "client_secret": oauth.client_secret,
             "code": code,
-        }));
-    let body = github_json(request).await?;
+        }),
+    )
+    .await?;
     if let Some(token) = body
         .get("access_token")
         .and_then(Value::as_str)

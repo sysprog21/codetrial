@@ -231,29 +231,17 @@ pub fn token_response(
         "candidateIdentity": default_identity,
     });
     if !grounding.is_empty() {
-        metadata
-            .as_object_mut()
-            .expect("metadata is an object")
-            .insert(
-                "interviewGrounding".to_string(),
-                crate::agent::interview_grounding_json(&grounding),
-            );
+        metadata["interviewGrounding"] = crate::agent::interview_grounding_json(&grounding);
     }
 
     // Only a literal true hides them, and an absent key means shown, so a
     // session that never ticked the box mints the same metadata as before.
     if request.get("hideExamples") == Some(&Value::Bool(true)) {
-        metadata
-            .as_object_mut()
-            .expect("metadata is an object")
-            .insert("hideExamples".to_string(), Value::Bool(true));
+        metadata["hideExamples"] = Value::Bool(true);
     }
     if !interview_mode.is_whiteboard() && request.get("exampleDrawing") == Some(&Value::Bool(true))
     {
-        metadata
-            .as_object_mut()
-            .expect("metadata is an object")
-            .insert("exampleDrawing".to_string(), Value::Bool(true));
+        metadata["exampleDrawing"] = Value::Bool(true);
     }
 
     // Only an id the language tabs offer: the agent interpolates it into the
@@ -264,22 +252,13 @@ pub fn token_response(
             .and_then(Value::as_str)
             .filter(|language| crate::agent::spoken_language(language).is_some())
     {
-        metadata
-            .as_object_mut()
-            .expect("metadata is an object")
-            .insert("language".to_string(), json!(language));
+        metadata["language"] = json!(language);
     }
     if request.get("codeExecution") == Some(&Value::Bool(false)) {
-        metadata
-            .as_object_mut()
-            .expect("metadata is an object")
-            .insert("codeExecution".to_string(), Value::Bool(false));
+        metadata["codeExecution"] = Value::Bool(false);
     }
     if request.get("candidateLed") == Some(&Value::Bool(true)) {
-        metadata
-            .as_object_mut()
-            .expect("metadata is an object")
-            .insert("candidateLed".to_string(), Value::Bool(true));
+        metadata["candidateLed"] = Value::Bool(true);
     }
     for (field, choices) in interviewer_choices() {
         if let Some(choice) = resolve_interviewer_choice(request.get(field), choices, || {
@@ -624,7 +603,7 @@ fn minted_token(
     room_name: &str,
     identity: &str,
 ) -> Result<TokenResponse, String> {
-    match token_response(
+    token_response(
         &TokenConfig {
             api_key: &provider.api_key,
             api_secret: &provider.api_secret,
@@ -636,17 +615,14 @@ fn minted_token(
         room_name,
         identity,
         current_epoch_seconds(),
-    ) {
-        Ok(response) => Ok(response),
-
-        // No arm for a parse failure. `token_response` parses only a body that
-        // is not empty, and `token_handler` has already refused a non-empty
-        // body that will not parse, with the same call and the same 400. An arm
-        // here could only answer a request that cannot reach it, which is why
-        // both of its mutants survived the gate: nothing distinguishes a guard
-        // that is never true from one that is never false.
-        Err(error) => Err(error.to_string()),
-    }
+    )
+    // No arm for a parse failure. `token_response` parses only a body that is
+    // not empty, and `token_handler` has already refused a non-empty body that
+    // will not parse, with the same call and the same 400. An arm here could
+    // only answer a request that cannot reach it, which is why both of its
+    // mutants survived the gate: nothing distinguishes a guard that is never
+    // true from one that is never false.
+    .map_err(|error| error.to_string())
 }
 
 pub(crate) async fn token_handler(
@@ -676,28 +652,27 @@ pub(crate) async fn token_handler(
 
     // Before the token is minted, and therefore before any Egress call can be
     // made for this room. A recorded interview with no persisted consent is the
-    // one state this whole feature exists to make impossible. Ahead of the
-    // consent check, because that check reads the body too and answers 403 to
-    // anything it cannot parse. A malformed body is a client error whether or
-    // not this server records, and turning it into "you did not consent" sends
-    // the candidate looking for a checkbox they already ticked.
-    if !body.is_empty() && serde_json::from_slice::<Value>(body.as_ref()).is_err() {
+    // one state this whole feature exists to make impossible. The parse comes
+    // ahead of the consent check, which answers 403 to a body naming no
+    // interview. A malformed body is a client error whether or not this server
+    // records, and turning it into "you did not consent" sends the candidate
+    // looking for a checkbox they already ticked.
+    let mut request = if body.is_empty() {
+        json!({})
+    } else if let Ok(request) = serde_json::from_slice::<Value>(&body) {
+        request
+    } else {
         return json_response(
             StatusCode::BAD_REQUEST,
             json!({ "error": "Session request must be JSON." }),
         );
-    }
-    let mut request = if body.is_empty() {
-        json!({})
-    } else {
-        serde_json::from_slice::<Value>(&body).expect("JSON was checked above")
     };
     if let Err(error) = validate_interviewer_selections(&request) {
         return json_response(StatusCode::BAD_REQUEST, json!({ "error": error }));
     }
 
     let interview = if let Some(owner) = owner.as_ref() {
-        match checked_consent(&state, &owner.accounts, &owner.user, body.as_ref()).await {
+        match checked_consent(&state, &owner.accounts, &owner.user, &request).await {
             Ok(interview) => interview,
             Err(response) => return response,
         }
@@ -718,10 +693,9 @@ pub(crate) async fn token_handler(
     } else {
         // Strict receipts authenticate an account's preceding assignment.
         // Practice guests need neither an account nor a receipt secret.
-        match request.get("selectionMode") {
-            None => None,
-            Some(Value::String(mode)) if mode == "practice" => None,
-            Some(Value::String(mode)) if mode == "strict" => {
+        match super::selection::strict(&request) {
+            Ok(false) => None,
+            Ok(true) => {
                 return json_response(
                     StatusCode::UNAUTHORIZED,
                     json!({
@@ -730,7 +704,7 @@ pub(crate) async fn token_handler(
                     }),
                 );
             }
-            _ => return super::selection::SelectionError::Mode.response(),
+            Err(error) => return error.response(),
         }
     };
 
@@ -762,14 +736,11 @@ pub(crate) async fn token_handler(
     // task, so this pair finishes even when the browser has gone away.
     let startup = tokio::spawn(claim_and_dispatch(
         state.clone(),
-        owner.as_ref().map(|owner| Owner {
-            accounts: Arc::clone(&owner.accounts),
-            user: owner.user.clone(),
-        }),
-        interview.clone(),
+        owner.clone(),
+        interview,
         room_name.clone(),
         provider.clone(),
-        identity.clone(),
+        identity,
     ));
     match startup.await {
         Ok(Some(refusal)) => return refusal,

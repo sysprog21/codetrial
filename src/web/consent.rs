@@ -128,22 +128,22 @@ pub(crate) async fn checked_consent(
     state: &AppState,
     accounts: &Arc<Accounts>,
     user: &SignedInUser,
-    body: &[u8],
+    request: &Value,
 ) -> Result<Option<String>, Response> {
     if state.config.recording.is_none() {
         return Ok(None);
     }
-    let Some(interview_id) = serde_json::from_slice::<Value>(body)
-        .ok()
-        .and_then(|body| body.get("interviewId")?.as_str().map(str::to_string))
+    let Some(interview_id) = request
+        .get("interviewId")
+        .and_then(Value::as_str)
         .filter(|id| !id.is_empty())
+        .map(str::to_string)
     else {
         return Err(recording_requires_consent());
     };
     let owner = user.id;
     let lookup = {
         let accounts = Arc::clone(accounts);
-        let interview_id = interview_id.clone();
         blocking(move || interview_for_account(&accounts, &interview_id, owner)).await
     };
     match lookup {

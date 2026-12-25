@@ -308,14 +308,22 @@ impl std::fmt::Display for WebhookRejection {
 /// Nothing here is trusted. The value chooses which secret to try, and the
 /// signature check is what decides.
 pub fn livekit_token_issuer(authorization: &str) -> Option<String> {
-    let (signing_input, _) = authorization.rsplit_once('.')?;
-    let (_, payload) = signing_input.split_once('.')?;
-    let claims: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).ok()?).ok()?;
+    let (_, _, claims) = unverified_parts(authorization)?;
     claims
         .get("iss")
         .and_then(Value::as_str)
         .filter(|key| !key.is_empty())
         .map(str::to_string)
+}
+
+/// A JWT's signing input, signature and claims, none of them checked yet: the
+/// one parse both the issuer lookup and the verification read, so the two
+/// cannot disagree about what the token says.
+fn unverified_parts(token: &str) -> Option<(&str, &str, Value)> {
+    let (signing_input, signature) = token.rsplit_once('.')?;
+    let (_, payload) = signing_input.split_once('.')?;
+    let claims = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).ok()?).ok()?;
+    Some((signing_input, signature, claims))
 }
 
 /// How far `exp` and `nbf` are stretched to forgive the sender's clock. LiveKit
@@ -353,15 +361,8 @@ fn verified_claims(
     token: &str,
     now_seconds: u64,
 ) -> Result<Value, WebhookRejection> {
-    let (signing_input, signature) = token.rsplit_once('.').ok_or(WebhookRejection::Malformed)?;
-    let (_, payload) = signing_input
-        .split_once('.')
-        .ok_or(WebhookRejection::Malformed)?;
-    let claims: Value = URL_SAFE_NO_PAD
-        .decode(payload)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .ok_or(WebhookRejection::Malformed)?;
+    let (signing_input, signature, claims) =
+        unverified_parts(token).ok_or(WebhookRejection::Malformed)?;
 
     if claims.get("iss").and_then(Value::as_str) != Some(api_key) {
         return Err(WebhookRejection::UnknownKey);

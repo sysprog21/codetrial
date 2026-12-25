@@ -463,6 +463,11 @@ async fn login_endpoint_rate_limits_a_noisy_client() {
         .unwrap();
     assert_eq!(blocked.status(), 429);
     assert_eq!(blocked.headers().get("retry-after").unwrap(), "60");
+    assert_eq!(
+        blocked.headers()["cache-control"],
+        "no-store",
+        "a refusal is a JSON answer like any other and stays out of shared caches"
+    );
 
     server.shutdown().await;
     remove_database(path).await;
@@ -849,6 +854,8 @@ async fn account_reports_are_scoped_to_the_signed_in_user() {
         .await
         .unwrap();
     assert_eq!(logout.status(), 200);
+    assert_eq!(logout.headers()["content-type"], "application/json");
+    assert_eq!(logout.headers()["cache-control"], "no-store");
     let signed_out = client
         .get(format!("{base}/api/session"))
         .header("cookie", &user_one_cookie)

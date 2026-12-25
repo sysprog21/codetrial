@@ -92,10 +92,7 @@ pub(crate) async fn start_recording_handler(
     Owner { accounts, user }: Owner,
 ) -> Response {
     let Some(recorder) = state.recorder.clone() else {
-        return json_response(
-            StatusCode::NOT_FOUND,
-            json!({ "code": "recording_not_enabled", "error": "This server does not record interviews." }),
-        );
+        return super::recording_not_enabled();
     };
 
     // The address is read from the account rather than from the request, and
@@ -628,9 +625,6 @@ pub(crate) async fn recording_replay_handler(
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default()
         .to_string();
-    let Some(key) = crate::token::livekit_token_issuer(&authorization) else {
-        return refused();
-    };
     let Some((api_key, api_secret)) = webhook_credentials(&state, &recorder, &authorization) else {
         return refused();
     };
@@ -646,7 +640,7 @@ pub(crate) async fn recording_replay_handler(
 
     // The same rule the webhook route applies: a credential from one project
     // must not read another project's room.
-    if !signed_by_the_rooms_project(&state, &recorder, Some(&room_name), &key) {
+    if !signed_by_the_rooms_project(&state, &recorder, Some(&room_name), &api_key) {
         return refused();
     }
 

@@ -24,6 +24,7 @@ pub(crate) const SESSION_COOKIE: &str = "codetrial_session";
 /// handler either asks for an owner and runs after one was established, or it
 /// has no account to act on. Rejections are the responses those twelve copies
 /// already returned.
+#[derive(Clone)]
 pub(crate) struct Owner {
     pub(crate) accounts: Arc<Accounts>,
     pub(crate) user: SignedInUser,

@@ -15,7 +15,7 @@ use axum::{
 };
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
-use std::sync::{Arc, atomic::Ordering};
+use std::sync::Arc;
 mod audio;
 mod auth;
 pub(crate) mod observer;
@@ -373,18 +373,6 @@ async fn token(
 
 /// The next pool provider, in rotation, whose quota still admits a room.
 pub(super) async fn pick_available_provider(state: &AppState) -> Option<(String, String)> {
-    for _ in 0..state.config.pool.providers.len() {
-        let counter = state.provider_counter.fetch_add(1, Ordering::Relaxed);
-        let (room, provider) = super::pool::room_and_provider(&state.config, counter);
-        if let Some(provider) = provider
-            && state
-                .provider_quota
-                .verdict_for(provider)
-                .await
-                .is_available()
-        {
-            return Some((room, provider.id.clone()));
-        }
-    }
-    None
+    let (room, provider) = super::pool::rotate_to_available(state).await.ok()?;
+    Some((room, provider.id.clone()))
 }

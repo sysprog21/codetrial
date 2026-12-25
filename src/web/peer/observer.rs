@@ -31,9 +31,6 @@ pub(crate) struct PeerObservers {
     tasks: Mutex<HashMap<String, Actor>>,
 }
 impl PeerObservers {
-    pub(crate) fn new() -> Self {
-        Self::default()
-    }
     pub(crate) fn start(
         &self,
         accounts: Arc<Accounts>,
@@ -217,7 +214,7 @@ async fn load(accounts: &Arc<Accounts>, id: &str) -> Result<Session, &'static st
     .ok_or("session_unavailable")
 }
 
-pub(super) fn member_slot(s: &Session, identity: &str) -> Option<usize> {
+fn member_slot(s: &Session, identity: &str) -> Option<usize> {
     if s.observer_consented != [true, true] || s.members.len() != 2 {
         return None;
     }

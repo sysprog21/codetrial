@@ -681,7 +681,7 @@ pub(crate) fn web_router(
             read_limit: TokenRateLimit::with_limit(recordings::READ_RATE_LIMIT),
             peer_limit: TokenRateLimit::with_limit(PEER_RATE_LIMIT),
             peer_snapshot_limit: TokenRateLimit::with_limit(PEER_SNAPSHOT_RATE_LIMIT),
-            peer_observers: Arc::new(peer::observer::PeerObservers::new()),
+            peer_observers: Arc::new(peer::observer::PeerObservers::default()),
             provider_counter: Arc::new(AtomicUsize::new(0)),
             provider_quota,
             background: Arc::new(background),
@@ -970,6 +970,14 @@ pub(crate) fn unauthorized_response() -> Response {
     )
 }
 
+/// What every recording route answers on a server that records nothing.
+pub(crate) fn recording_not_enabled() -> Response {
+    json_response(
+        StatusCode::NOT_FOUND,
+        json!({ "code": "recording_not_enabled", "error": "This server does not record interviews." }),
+    )
+}
+
 pub(crate) fn account_disabled_response() -> Response {
     json_response(
         StatusCode::NOT_FOUND,
@@ -997,12 +1005,7 @@ pub(crate) fn retry_after() -> HeaderValue {
 }
 
 pub(crate) fn rate_limited_response(message: &str) -> Response {
-    let mut response = (
-        StatusCode::TOO_MANY_REQUESTS,
-        [(header::CONTENT_TYPE, "application/json")],
-        json!({ "error": message }).to_string(),
-    )
-        .into_response();
+    let mut response = json_response(StatusCode::TOO_MANY_REQUESTS, json!({ "error": message }));
     response
         .headers_mut()
         .insert(header::RETRY_AFTER, retry_after());
@@ -1030,8 +1033,9 @@ pub(crate) fn query_unescape(value: &str) -> Option<String> {
                 index += 1;
             }
             b'%' if index + 2 < bytes.len() => {
-                let hex = std::str::from_utf8(&bytes[index + 1..index + 3]).ok()?;
-                output.push(u8::from_str_radix(hex, 16).ok()?);
+                let digit = |byte: u8| char::from(byte).to_digit(16);
+                let value = digit(bytes[index + 1])? * 16 + digit(bytes[index + 2])?;
+                output.push(u8::try_from(value).expect("two hex digits fit a byte"));
                 index += 3;
             }
             byte => {
@@ -1109,14 +1113,11 @@ fn forwarded_client(headers: &header::HeaderMap, peer: SocketAddr, hops: u32) ->
     // Every line, in order: HTTP reads repeated lines as one list, and a proxy
     // may add its own line rather than append to the client's, so the first
     // line alone is the client's to write.
-    let forwarded = headers
+    let entries = headers
         .get_all("x-forwarded-for")
         .iter()
         .filter_map(|value| value.to_str().ok())
-        .collect::<Vec<_>>()
-        .join(",");
-    let entries = forwarded
-        .split(',')
+        .flat_map(|line| line.split(','))
         .map(str::trim)
         .filter(|entry| !entry.is_empty())
         .collect::<Vec<_>>();

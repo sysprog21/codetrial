@@ -265,7 +265,7 @@ async fn dropping_observers_cancels_owned_provider_work() {
     let flag = Arc::clone(&cancelled);
     let started = Arc::new(tokio::sync::Notify::new());
     let task_started = Arc::clone(&started);
-    let observers = PeerObservers::new();
+    let observers = PeerObservers::default();
     let task = tokio::spawn(async move {
         let _cancelled = Cancelled(flag);
         task_started.notify_one();
@@ -732,7 +732,12 @@ fn start_fixture() -> (
         api_secret: "s".into(),
         google_api_keys: vec!["g".into()],
     };
-    (PeerObservers::new(), Arc::new(accounts), config, provider)
+    (
+        PeerObservers::default(),
+        Arc::new(accounts),
+        config,
+        provider,
+    )
 }
 
 /// An observer that is already in the room, with the outcome of its join.

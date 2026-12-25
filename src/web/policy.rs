@@ -26,10 +26,6 @@ const AVATAR_MODEL_ORIGIN: &str = "https://raw.githubusercontent.com";
 /// `url_origin` rejects anything that is not header-safe, so the fallback
 /// below is unreachable and exists only so a bad origin costs the LiveKit host
 /// rather than the policy.
-pub(crate) fn content_security_policy_header(config: &WebServerConfig) -> HeaderValue {
-    policy_header(&content_security_policy(config))
-}
-
 fn policy_header(policy: &str) -> HeaderValue {
     HeaderValue::from_str(policy).unwrap_or_else(|_| HeaderValue::from_static("default-src 'self'"))
 }
@@ -48,10 +44,6 @@ fn policy_header(policy: &str) -> HeaderValue {
 /// and it answers with a verdict; it evaluates its own bundle, never a caller's
 /// string. Injected script on the page can start it, and gets face detection.
 pub(crate) const EVAL_WORKER_PATH: &str = "/face-worker.js";
-
-pub(crate) fn eval_worker_policy_header(config: &WebServerConfig) -> HeaderValue {
-    policy_header(&policy_with_eval(config, true))
-}
 
 /// `script-src` withholds `'unsafe-eval'` and grants `'wasm-unsafe-eval'`
 /// instead, which is the narrower permission Pyodide actually needs: it allows
@@ -193,7 +185,9 @@ fn csp_origin(url: &str) -> Option<String> {
     let origin = url_origin(url)?;
     crate::config::livekit_scheme(&origin)?;
     let (scheme, authority) = origin.split_once("://")?;
-    let host = authority.rsplit('@').next()?;
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
     crate::config::livekit_host_is_csp_safe(host).then(|| format!("{scheme}://{host}"))
 }
 
@@ -229,12 +223,11 @@ pub(crate) fn livekit_cloud_domain(url: &str) -> Option<&'static str> {
     let origin = url_origin(url)?;
     let (_, authority) = origin.split_once("://")?;
     let host = authority
-        .rsplit('@')
-        .next()
-        .unwrap_or(authority)
-        .split(':')
-        .next()
-        .unwrap_or(authority)
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    let host = host
+        .split_once(':')
+        .map_or(host, |(host, _)| host)
         .to_ascii_lowercase();
     LIVEKIT_CLOUD_DOMAINS.into_iter().find(|domain| {
         host.strip_suffix(*domain)
@@ -314,8 +307,8 @@ pub(crate) struct SecurityHeaders {
 /// there is no way to serve the retraction over the scheme it now refuses.
 pub(crate) fn security_header_state(config: &WebServerConfig) -> SecurityHeaders {
     SecurityHeaders {
-        policy: content_security_policy_header(config),
-        eval_worker_policy: eval_worker_policy_header(config),
+        policy: policy_header(&content_security_policy(config)),
+        eval_worker_policy: policy_header(&policy_with_eval(config, true)),
         strict_transport: config
             .production
             .then(|| HeaderValue::from_static(STRICT_TRANSPORT)),

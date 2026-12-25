@@ -330,15 +330,8 @@ async fn settle_interview(
     if outcome.as_ref().is_ok_and(no_show_release_required) {
         release_no_show(no_show, &slot.room_name).await;
     }
-    match outcome {
-        Ok(crate::livekit::RoomRunOutcome::NoCandidate) => {}
-        Ok(crate::livekit::RoomRunOutcome::FailedBeforeCandidate(error)) => {
-            eprintln!("codetrial agent_failed room={}: {error}", slot.room_name);
-        }
-        Ok(crate::livekit::RoomRunOutcome::Completed) => {}
-        Err(error) => {
-            eprintln!("codetrial agent_failed room={}: {error}", slot.room_name);
-        }
+    if let Ok(crate::livekit::RoomRunOutcome::FailedBeforeCandidate(error)) | Err(error) = outcome {
+        eprintln!("codetrial agent_failed room={}: {error}", slot.room_name);
     }
 }
 

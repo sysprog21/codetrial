@@ -21,7 +21,10 @@ use crate::current_epoch_seconds_i64;
 
 use super::limits::{TokenRateLimit, read_body_or_refuse, read_body_with};
 use super::owner::Owner;
-use super::{AppState, MAX_BODY_BYTES, json_response, json_text_response, rate_limited_response};
+use super::{
+    AppState, MAX_BODY_BYTES, json_response, json_text_response, rate_limited_response,
+    recording_not_enabled,
+};
 
 /// What one account posting replay events may spend in a window.
 ///
@@ -269,10 +272,7 @@ pub(crate) async fn create_interview_handler(
     // A server that records nothing has no consent to take. Refusing keeps a
     // stale page from writing rows that mean nothing.
     if state.config.recording.is_none() {
-        return json_response(
-            StatusCode::NOT_FOUND,
-            json!({ "code": "recording_not_enabled", "error": "This server does not record interviews." }),
-        );
+        return recording_not_enabled();
     }
     let body = match read_body_or_refuse(request.into_body(), MAX_BODY_BYTES).await {
         Ok(body) => body,
@@ -360,10 +360,7 @@ pub(crate) async fn replay_events_handler(
     use crate::recording::{Ingest, MAX_REPLAY_BATCH, MAX_REPLAY_BATCH_BYTES};
 
     if state.recorder.is_none() {
-        return json_response(
-            StatusCode::NOT_FOUND,
-            json!({ "code": "recording_not_enabled", "error": "This server does not record interviews." }),
-        );
+        return recording_not_enabled();
     }
 
     // Before the body, so a refused batch costs less than an accepted one: the
@@ -391,7 +388,7 @@ pub(crate) async fn replay_events_handler(
     };
     let Some(events) = serde_json::from_slice::<Value>(&body)
         .ok()
-        .and_then(|body| body.get("events")?.as_array().cloned())
+        .and_then(|mut body| body.get_mut("events")?.as_array_mut().map(std::mem::take))
     else {
         return json_response(
             StatusCode::BAD_REQUEST,
