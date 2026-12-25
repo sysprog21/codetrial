@@ -1,4 +1,4 @@
-use super::{PeerResult, Session, entropy, round_idx};
+use super::{PeerResult, Session, entropy, stored_index};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
@@ -77,7 +77,7 @@ pub(crate) fn read_snapshot(
     if s.current_round.is_none_or(|current| index > current) || s.rounds.get(index).is_none() {
         return Ok(Err("round_unavailable"));
     }
-    let snapshot=c.query_row("SELECT revision,language,code,test_summary_json,updated_at FROM peer_snapshots WHERE session_id=?1 AND round_idx=?2",params![s.id,round_idx(index)?],|row|{
+    let snapshot=c.query_row("SELECT revision,language,code,test_summary_json,updated_at FROM peer_snapshots WHERE session_id=?1 AND round_idx=?2",params![s.id,stored_index(index)?],|row|{
         let tests:String=row.get(3)?;
         Ok(json!({"revision":row.get::<_,i64>(0)?,"language":row.get::<_,String>(1)?,"code":row.get::<_,String>(2)?,"tests":serde_json::from_str::<Value>(&tests).unwrap_or(Value::Null),"updatedAt":row.get::<_,i64>(4)?}))
     }).optional()?.unwrap_or_else(||json!({"revision":0,"language":s.settings.language,"code":"","tests":null}));
@@ -122,7 +122,7 @@ pub(crate) fn snapshot(
     let previous: i64 = c
         .query_row(
             "SELECT revision FROM peer_snapshots WHERE session_id=?1 AND round_idx=?2",
-            params![s.id, round_idx(index)?],
+            params![s.id, stored_index(index)?],
             |row| row.get(0),
         )
         .optional()?
@@ -133,7 +133,7 @@ pub(crate) fn snapshot(
     let revision = previous
         .checked_add(1)
         .ok_or(rusqlite::Error::InvalidQuery)?;
-    c.execute("INSERT INTO peer_snapshots (session_id,round_idx,revision,language,code,test_summary_json,updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(session_id,round_idx) DO UPDATE SET revision=excluded.revision,language=excluded.language,code=excluded.code,test_summary_json=excluded.test_summary_json,updated_at=excluded.updated_at",params![s.id,round_idx(index)?,revision,language,code,tests.to_string(),now])?;
+    c.execute("INSERT INTO peer_snapshots (session_id,round_idx,revision,language,code,test_summary_json,updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(session_id,round_idx) DO UPDATE SET revision=excluded.revision,language=excluded.language,code=excluded.code,test_summary_json=excluded.test_summary_json,updated_at=excluded.updated_at",params![s.id,stored_index(index)?,revision,language,code,tests.to_string(),now])?;
     let r = &mut s.rounds[index];
     r.writer_lease_until = now + 120;
     if final_capture && r.status == "finishing" {
@@ -205,11 +205,11 @@ pub(crate) fn feedback(
     }
     // Only the rubric fields are kept; any other key in the request is dropped.
     let payload = json!({"submitted":submitted,"dimensions":fields.iter().map(|(name,field)|(name.clone(),json!({"score":field["score"],"example":field["example"],"improvement":field["improvement"]}))).collect::<serde_json::Map<_,_>>()});
-    let already:Option<i64>=c.query_row("SELECT submitted_at FROM peer_feedback WHERE session_id=?1 AND round_idx=?2 AND author_slot=?3",params![s.id,round_idx(index)?,u8::try_from(slot).map_err(crate::accounts::unwritable)?],|row|row.get(0)).optional()?.flatten();
+    let already:Option<i64>=c.query_row("SELECT submitted_at FROM peer_feedback WHERE session_id=?1 AND round_idx=?2 AND author_slot=?3",params![s.id,stored_index(index)?,stored_index(slot)?],|row|row.get(0)).optional()?.flatten();
     if already.is_some() {
         return Ok(Err("feedback_submitted"));
     }
-    c.execute("INSERT INTO peer_feedback (session_id,round_idx,author_slot,kind,rubric_version,payload_json,submitted_at) VALUES (?1,?2,?3,?4,'peer-rubric-v1',?5,?6) ON CONFLICT(session_id,round_idx,author_slot) DO UPDATE SET payload_json=excluded.payload_json,submitted_at=excluded.submitted_at",params![s.id,round_idx(index)?,u8::try_from(slot).map_err(crate::accounts::unwritable)?,if candidate{"candidate"}else{"interviewer"},payload.to_string(),submitted.then_some(now)])?;
+    c.execute("INSERT INTO peer_feedback (session_id,round_idx,author_slot,kind,rubric_version,payload_json,submitted_at) VALUES (?1,?2,?3,?4,'peer-rubric-v1',?5,?6) ON CONFLICT(session_id,round_idx,author_slot) DO UPDATE SET payload_json=excluded.payload_json,submitted_at=excluded.submitted_at",params![s.id,stored_index(index)?,stored_index(slot)?,if candidate{"candidate"}else{"interviewer"},payload.to_string(),submitted.then_some(now)])?;
     Ok(Ok(json!({"saved":true,"submitted":submitted})))
 }
 
@@ -223,9 +223,9 @@ pub(crate) fn read_feedback(
     let Some(r) = s.rounds.get(index) else {
         return Ok(Err("round_unavailable"));
     };
-    let count:i64=c.query_row("SELECT count(*) FROM peer_feedback WHERE session_id=?1 AND round_idx=?2 AND submitted_at IS NOT NULL",params![s.id,round_idx(index)?],|row|row.get(0))?;
+    let count:i64=c.query_row("SELECT count(*) FROM peer_feedback WHERE session_id=?1 AND round_idx=?2 AND submitted_at IS NOT NULL",params![s.id,stored_index(index)?],|row|row.get(0))?;
     let revealed = count == 2 || r.sealed_at.is_some_and(|sealed| now >= sealed + 86400);
-    let rows=c.prepare("SELECT author_slot,kind,payload_json,submitted_at FROM peer_feedback WHERE session_id=?1 AND round_idx=?2 ORDER BY author_slot")?.query_map(params![s.id,round_idx(index)?],|row|Ok((usize::from(row.get::<_,u8>(0)?),row.get::<_,String>(1)?,row.get::<_,String>(2)?,row.get::<_,Option<i64>>(3)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let rows=c.prepare("SELECT author_slot,kind,payload_json,submitted_at FROM peer_feedback WHERE session_id=?1 AND round_idx=?2 ORDER BY author_slot")?.query_map(params![s.id,stored_index(index)?],|row|Ok((usize::from(row.get::<_,u8>(0)?),row.get::<_,String>(1)?,row.get::<_,String>(2)?,row.get::<_,Option<i64>>(3)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
     let feedback=rows.into_iter().filter(|(author,_,_,submitted)|*author==slot || (revealed && submitted.is_some())).map(|(author,kind,payload,submitted)|json!({"authorSlot":author,"kind":kind,"submitted":submitted.is_some(),"payload":serde_json::from_str::<Value>(&payload).unwrap_or(Value::Null)})).collect::<Vec<_>>();
     Ok(Ok(
         json!({"feedback":feedback,"revealed":revealed,"rubricVersion":"peer-rubric-v1"}),

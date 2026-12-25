@@ -21,6 +21,12 @@ pub(crate) fn kill_group(child: &mut Child) {
     let _killed = child.kill();
 }
 
+/// Kills the child's group and reaps its leader, for a child given up on.
+pub(crate) fn kill_and_reap(child: &mut Child) {
+    kill_group(child);
+    let _reaped = child.wait();
+}
+
 /// Waits for `child` until `deadline`: its status, or `None` once the
 /// deadline passed and its group was killed and reaped. The group is
 /// signalled while its leader is still unreaped, so the group id cannot have
@@ -35,8 +41,7 @@ pub(crate) fn wait_until(
         match child.try_wait() {
             Ok(Some(status)) => return Ok(Some(status)),
             Ok(None) if Instant::now() >= deadline => {
-                kill_group(child);
-                let _reaped = child.wait();
+                kill_and_reap(child);
                 return Ok(None);
             }
             Ok(None) => std::thread::sleep(
@@ -49,9 +54,23 @@ pub(crate) fn wait_until(
     }
 }
 
-/// `binary` on the search path `path`, as the file it is.
+/// `binary` on the search path `path`, as the file it is: the first one that
+/// is executable, as a shell would pick, since a file without the bit earlier
+/// on the path is not what running the name runs.
 pub(crate) fn find_on(binary: &str, path: &OsStr) -> Option<PathBuf> {
     std::env::split_paths(path)
         .map(|dir| dir.join(binary))
-        .find(|candidate| candidate.is_file())
+        .find(|candidate| {
+            std::fs::metadata(candidate).is_ok_and(|meta| {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    meta.is_file() && meta.permissions().mode() & 0o111 != 0
+                }
+                #[cfg(not(unix))]
+                {
+                    meta.is_file()
+                }
+            })
+        })
 }

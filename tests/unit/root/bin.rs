@@ -977,6 +977,29 @@ fn peer_is_offered_once_oauth_and_observer_keys_exist() {
     }
 }
 
+/// A server that does not offer reciprocal practice does not read its
+/// settings, so a typo in one cannot stop it from starting; one that offers it
+/// still refuses the typo rather than run on a default nobody chose.
+#[test]
+fn a_peer_setting_nothing_reads_cannot_stop_the_server() {
+    let typo = ("CODETRIAL_PEER_ROUND_MINUTES", "soon");
+    for (settings, oauth) in [
+        (&[typo][..], true),
+        (&[typo, ("GOOGLE_API_KEY", "test-key")][..], false),
+    ] {
+        assert_eq!(
+            codetrial::launch::peer_services(&values(settings), oauth).map(|peer| peer.is_none()),
+            Ok(true),
+            "oauth={oauth}"
+        );
+    }
+    assert!(
+        codetrial::launch::peer_services(&values(&[typo, ("GOOGLE_API_KEY", "test-key")]), true)
+            .unwrap_err()
+            .contains("CODETRIAL_PEER_ROUND_MINUTES")
+    );
+}
+
 #[test]
 fn peer_observer_rejects_sessions_longer_than_its_two_hour_capture() {
     let long = values(&[

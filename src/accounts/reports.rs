@@ -110,9 +110,9 @@ pub fn list_reports(accounts: &Accounts, user_id: i64) -> rusqlite::Result<Vec<u
             id: &id,
             payload: ListedPayload {
                 stored: &payload,
-                page: &page,
+                page,
             },
-            problem_id: &page,
+            problem_id: page,
             updated_at,
         };
         serde_json::to_writer(&mut body, &listed)
@@ -178,10 +178,8 @@ impl Serialize for ListedPayload<'_> {
 /// it
 /// by a browser that had no page names; an id matches no lobby card. A name the
 /// bank does not know is returned as it is.
-fn page_named(problem_id: &str) -> String {
-    crate::agent::find_problem(problem_id)
-        .map_or(problem_id, |problem| problem.variant().page)
-        .to_string()
+fn page_named(problem_id: &str) -> &str {
+    crate::agent::find_problem(problem_id).map_or(problem_id, |problem| problem.variant().page)
 }
 
 /// The published id a report is stored under, whatever name it arrived with.
@@ -190,10 +188,8 @@ fn page_named(problem_id: &str) -> String {
 /// title, which can be edited. Stored as the id, which never changes, a report
 /// is read back under whatever the page is called then; stored as the page
 /// name, a renamed scenario would leave it naming nothing.
-fn stored_id(problem_id: &str) -> String {
-    crate::agent::find_problem(problem_id)
-        .map_or(problem_id, |problem| problem.id)
-        .to_string()
+fn stored_id(problem_id: &str) -> &str {
+    crate::agent::find_problem(problem_id).map_or(problem_id, |problem| problem.id)
 }
 
 /// Deletes every saved report owned by one account and returns the row count.
@@ -229,7 +225,7 @@ pub fn save_report(
 ) -> rusqlite::Result<ReportSave> {
     let problem_id = stored_id(problem_id);
     if payload.get("problemId").is_some() {
-        payload["problemId"] = problem_id.as_str().into();
+        payload["problemId"] = problem_id.into();
     }
     let mut stored = Capped(Vec::new());
 
@@ -275,7 +271,7 @@ pub fn save_report(
             updated_at = excluded.updated_at
         WHERE reports.user_id = excluded.user_id
         ",
-            (id, user_id, problem_id.as_str(), payload.as_str(), now),
+            (id, user_id, problem_id, payload.as_str(), now),
         )?;
         Ok(if changed > 0 {
             ReportSave::Saved

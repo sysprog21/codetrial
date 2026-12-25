@@ -5,8 +5,8 @@ use std::fmt;
 use std::path::Path;
 
 use super::{
-    google_api_keys, host_of, livekit_authority, read_config_file, same_livekit_project,
-    validate_livekit_url,
+    google_api_keys, google_api_keys_overlap, host_of, livekit_authority, read_config_file,
+    same_livekit_project, validate_livekit_url,
 };
 
 /// The credentials that came from the process environment, or from
@@ -337,7 +337,7 @@ pub fn discover_providers(dir: &Path, production: bool) -> (Vec<Provider>, Vec<S
     let providers = files
         .into_iter()
         .filter_map(
-            |(id, path)| match provider_from_file(&id, &path, production) {
+            |(id, path)| match provider_from_file(&id, &path, production, &mut warnings) {
                 Ok(provider) => Some(provider),
                 Err(warning) => {
                     warnings.push(warning);
@@ -349,17 +349,20 @@ pub fn discover_providers(dir: &Path, production: bool) -> (Vec<Provider>, Vec<S
     (providers, warnings)
 }
 
-fn provider_from_file(id: &str, path: &Path, production: bool) -> Result<Provider, String> {
+fn provider_from_file(
+    id: &str,
+    path: &Path,
+    production: bool,
+    warnings: &mut Vec<String>,
+) -> Result<Provider, String> {
     let values = read_config_file(path)
         .map_err(|message| format!("{}: skipped, {message}", path.display()))?
         .into_iter()
         .collect::<BTreeMap<_, _>>();
-    let value = |key: &str| {
-        values
-            .get(key)
-            .map(|value| value.trim())
-            .filter(|value| !value.is_empty())
-    };
+    if let Some(overlap) = google_api_keys_overlap(&values) {
+        warnings.push(format!("{}: {overlap}", path.display()));
+    }
+    let value = |key: &str| super::present(&values, key);
     let (Some(url), Some(api_key), Some(api_secret)) = (
         value("LIVEKIT_URL"),
         value("LIVEKIT_API_KEY"),

@@ -380,6 +380,6 @@ fn a_stored_session_that_does_not_parse_says_so() {
 
 #[test]
 fn a_round_index_past_the_stored_width_names_the_overflow() {
-    let error = round_idx(300).unwrap_err().to_string();
+    let error = stored_index(300).unwrap_err().to_string();
     assert!(error.contains("too large"), "{error}");
 }

@@ -282,7 +282,7 @@ fn bind_web_listener(addr: &str) -> Result<std::net::TcpListener, String> {
         .map_err(|error| format!("failed to bind {addr}: {error}"))?;
     listener
         .set_nonblocking(true)
-        .expect("web listener should become nonblocking");
+        .map_err(|error| format!("could not make {addr} nonblocking: {error}"))?;
     Ok(listener)
 }
 
@@ -447,9 +447,9 @@ fn serve_setup(
     // `run_web` needs it true on this descriptor.
     retained
         .set_nonblocking(true)
-        .expect("retained web listener should become nonblocking");
+        .map_err(|error| format!("could not make the Setup listener nonblocking: {error}"))?;
 
-    let runtime = tokio::runtime::Runtime::new().expect("tokio runtime should start");
+    let runtime = codetrial::launch::runtime()?;
     runtime
         .block_on(async {
             let ready = Arc::new(tokio::sync::Notify::new());
@@ -548,7 +548,7 @@ fn web_error_log_path(options: &CliOptions) -> std::path::PathBuf {
 
 fn run_livekit(config: AgentConfig, room_name: &str) -> Result<(), String> {
     let config = select_provider(config, room_name)?;
-    let runtime = tokio::runtime::Runtime::new().expect("tokio runtime should start");
+    let runtime = codetrial::launch::runtime()?;
     runtime
         .block_on(codetrial::livekit::run_room(
             &config,
@@ -568,7 +568,7 @@ fn run_livekit(config: AgentConfig, room_name: &str) -> Result<(), String> {
 fn run_gemini_check(config: AgentConfig, room_name: &str) -> Result<(), String> {
     let config = select_provider(config, room_name)?;
     let duration_min = config.default_duration_min;
-    let runtime = tokio::runtime::Runtime::new().expect("tokio runtime should start");
+    let runtime = codetrial::launch::runtime()?;
     let result = runtime.block_on(async {
         let boot = codetrial::runtime::bootstrap(&config, room_name, None, duration_min);
         let keys = codetrial::gemini::GeminiKeys::from_config(&config);

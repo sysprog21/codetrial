@@ -240,12 +240,13 @@ async fn task_feedback_exhausts_repairs_without_reusing_rejected_provider_conten
         "GOOGLE_API_KEYS",
         "task-repair-test-key",
     )]));
-    let review = generate_task_feedback_at(
+    let review = reviewed_at(
         &keys,
         &url,
         &session,
         "private reference",
         "task-repair-room",
+        |_| {},
     )
     .await;
     server.abort();

@@ -112,7 +112,12 @@ terminal = dict(threadId="thread", turn=dict(id="turn", items=snapshot, status="
 if mode == "truncated":
     sys.stdout.write(json.dumps(dict(method="turn/completed", params=terminal)))
     sys.exit()
-notify("turn/completed", **terminal)
+if mode == "duplicate-key":
+    sys.stdout.write('{"method":"turn/completed","params":{"threadId":"thread","turn":'
+                     '{"id":"turn","items":[],"status":"failed","status":"completed"}}}\n')
+    sys.stdout.flush()
+else:
+    notify("turn/completed", **terminal)
 if mode == "exit":
     sys.exit(1)
 assert not sys.stdin.read()
@@ -187,6 +192,7 @@ fn only_one_final_answer_of_the_completed_turn_is_a_judgment() {
         "duplicate",
         "truncated",
         "failed",
+        "duplicate-key",
     ] {
         assert!(call(mode, timeout).is_err(), "{mode}");
     }

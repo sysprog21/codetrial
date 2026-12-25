@@ -128,8 +128,8 @@ fn one_chunk_is_bounded_at_thirty_seconds_of_samples() {
 fn the_duration_bound_accepts_its_limit_and_refuses_zero_and_beyond() {
     let path = dir();
     assert!(PeerAudioWriter::begin(&path, "zero", 0).is_err());
-    assert!(PeerAudioWriter::begin(&path, "over", MAX_AUDIO_SECONDS + 1).is_err());
-    assert!(PeerAudioWriter::begin(&path, "limit", MAX_AUDIO_SECONDS).is_ok());
+    assert!(PeerAudioWriter::begin(&path, "over", crate::config::MAX_CAPTURE_SECONDS + 1).is_err());
+    assert!(PeerAudioWriter::begin(&path, "limit", crate::config::MAX_CAPTURE_SECONDS).is_ok());
     fs::remove_dir_all(path).unwrap();
 }
 

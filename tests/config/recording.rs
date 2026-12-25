@@ -700,3 +700,37 @@ fn recording_redacts_secrets() {
         );
     }
 }
+
+/// The switch is read in any case among its words, and a value outside them is
+/// refused rather than read as off, the safe direction arrived at by accident.
+#[test]
+fn a_recording_switch_outside_its_words_is_refused() {
+    let on = load_recording(
+        &values([("CODETRIAL_RECORDING_ENABLED", " YES ")]),
+        &pool(),
+        45,
+        false,
+    );
+    assert!(matches!(on, Ok(Some(_))), "an uppercase yes turns it on");
+    assert_eq!(
+        load_recording(
+            &values([("CODETRIAL_RECORDING_ENABLED", "Off")]),
+            &pool(),
+            45,
+            false
+        ),
+        Ok(None)
+    );
+    for (key, value) in [
+        ("CODETRIAL_RECORDING_ENABLED", "ture"),
+        ("CODETRIAL_RECORDING_KILL_SWITCH", "maybe"),
+    ] {
+        let refused = load_recording(&values([(key, value)]), &pool(), 45, false)
+            .expect_err("an unrecognized switch is refused");
+        assert_eq!(
+            refused.invalid_entries,
+            vec![format!("{key} must be true or false")],
+            "{key}"
+        );
+    }
+}

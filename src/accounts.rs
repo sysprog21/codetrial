@@ -147,6 +147,14 @@ pub fn normalized_github_login(value: &str) -> String {
 
 pub use crate::config::valid_github_login;
 
+/// `bytes` filled from the operating system's generator, which every token and
+/// account id here is drawn from.
+pub(crate) fn fill_random(bytes: &mut [u8]) -> std::io::Result<()> {
+    ring::rand::SystemRandom::new()
+        .fill(bytes)
+        .map_err(|_| std::io::Error::other("could not read system entropy"))
+}
+
 /// rusqlite is synchronous, so every account query runs on the blocking pool
 /// instead of parking an async worker on disk I/O.
 pub async fn blocking<T, F>(task: F) -> rusqlite::Result<T>

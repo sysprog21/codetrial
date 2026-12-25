@@ -17,24 +17,8 @@ pub(crate) async fn generate_task_feedback(
     reference: &str,
     room: &str,
 ) -> Option<Value> {
-    generate_task_feedback_at(
-        keys,
-        &gemini_generate_content_url(model),
-        session,
-        reference,
-        room,
-    )
-    .await
-}
-
-async fn generate_task_feedback_at(
-    keys: &GeminiKeys,
-    url: &str,
-    session: &crate::tasks::session::TaskSession,
-    reference: &str,
-    room: &str,
-) -> Option<Value> {
-    reviewed_at(keys, url, session, reference, room, |line| {
+    let url = gemini_generate_content_url(model);
+    reviewed_at(keys, &url, session, reference, room, |line| {
         eprintln!("{line}");
     })
     .await

@@ -123,7 +123,7 @@ fn discover(
     }
     let candidate = |tool| {
         let program = path
-            .and_then(|path| executable_on(tool, path))
+            .and_then(|path| crate::child::find_on(tool, path))
             .and_then(|p| p.canonicalize().ok())
             .ok_or(Failure::Unavailable("not installed"))?;
         if tool == "agy" {
@@ -171,24 +171,6 @@ fn discover(
     eligible
         .map(Some)
         .ok_or(Failure::Unavailable("no eligible CLI"))
-}
-
-fn executable_on(name: &str, path: &OsStr) -> Option<PathBuf> {
-    std::env::split_paths(path)
-        .map(|dir| dir.join(name))
-        .find(|file| {
-            std::fs::metadata(file).is_ok_and(|meta| {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    meta.is_file() && meta.permissions().mode() & 0o111 != 0
-                }
-                #[cfg(not(unix))]
-                {
-                    meta.is_file()
-                }
-            })
-        })
 }
 
 /// The longest discovery waits on one tool's version check.
@@ -343,7 +325,7 @@ impl Runner {
             .map_err(|_| Failure::Unavailable("not logged in"))?;
         let model = required(lookup, "CODETRIAL_SECOND_OPINION_MODEL", "no pinned model")?;
         let boundary = path
-            .and_then(|path| executable_on("bwrap", path))
+            .and_then(|path| crate::child::find_on("bwrap", path))
             .ok_or(Failure::Unavailable("no process boundary"))?;
         let timeout = in_range(
             lookup,
@@ -457,12 +439,16 @@ impl Runner {
 
     fn check_version(&self, deadline: Instant) -> Result<(), Failure> {
         // A call that finds a check under way falls back at once rather than
-        // spend its own time waiting on another's.
+        // spend its own time waiting on another's. A poisoned lock is
+        // recovered: the cached answer is written whole, in one assignment.
         let (checked, supported) = {
-            let mut cached = self
-                .version_check
-                .try_lock()
-                .map_err(|_| Failure::Unavailable("version check under way"))?;
+            let mut cached = match self.version_check.try_lock() {
+                Ok(cached) => cached,
+                Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    return Err(Failure::Unavailable("version check under way"));
+                }
+            };
             match *cached {
                 Some(known) => known,
                 None => {
@@ -525,19 +511,11 @@ impl Runner {
     }
 
     fn spawn_configured(
-        mut command: Command,
+        command: Command,
         input: &str,
         deadline: Instant,
     ) -> Result<Vec<u8>, Failure> {
-        command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        #[cfg(unix)]
-        std::os::unix::process::CommandExt::process_group(&mut command, 0);
-        let mut child = command
-            .spawn()
-            .map_err(|_| Failure::Unavailable("could not start"))?;
+        let mut child = spawn_piped(command)?;
 
         // Output is read and input written on threads of their own, so a tool
         // that writes before it reads cannot stall either pipe. Both pipes end
@@ -550,13 +528,11 @@ impl Runner {
         });
         let remaining = deadline.saturating_duration_since(Instant::now());
         let Ok(bytes) = output.recv_timeout(remaining) else {
-            crate::child::kill_group(&mut child);
-            let _reaped = child.wait();
+            crate::child::kill_and_reap(&mut child);
             return Err(Failure::Timeout);
         };
         if bytes.len() > MAX_OUTPUT {
-            crate::child::kill_group(&mut child);
-            let _reaped = child.wait();
+            crate::child::kill_and_reap(&mut child);
             return Err(Failure::Overflow);
         }
         let Some(status) = wait_until(&mut child, deadline).map_err(|_| Failure::Exited(None))?
@@ -577,6 +553,28 @@ impl Runner {
     }
 }
 
+/// Starts `command` as the leader of its own group, with its input and output
+/// piped and its errors discarded.
+fn spawn_piped(mut command: Command) -> Result<std::process::Child, Failure> {
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    command
+        .spawn()
+        .map_err(|_| Failure::Unavailable("could not start"))
+}
+
+/// One byte past [`MAX_OUTPUT`], so a read that reaches it shows the tool
+/// wrote too much.
+fn output_read_limit() -> u64 {
+    u64::try_from(MAX_OUTPUT)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1)
+}
+
 /// Reads `stdout` on its own thread, at most one byte past [`MAX_OUTPUT`], and
 /// sends what it read.
 fn drain(stdout: Option<std::process::ChildStdout>) -> Receiver<Vec<u8>> {
@@ -584,8 +582,7 @@ fn drain(stdout: Option<std::process::ChildStdout>) -> Receiver<Vec<u8>> {
     std::thread::spawn(move || {
         let mut bytes = Vec::new();
         if let Some(stdout) = stdout {
-            let limit = u64::try_from(MAX_OUTPUT).unwrap_or(u64::MAX) + 1;
-            let _read = stdout.take(limit).read_to_end(&mut bytes);
+            let _read = stdout.take(output_read_limit()).read_to_end(&mut bytes);
         }
         let _sent = sender.send(bytes);
     });

@@ -1,5 +1,5 @@
 //! Member-only observation records are separate from AI interview reports.
-use super::{Accounts, PeerResult, load};
+use super::{Accounts, PeerResult, load, stored_index};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -58,7 +58,7 @@ pub(crate) fn append(
         if usize::try_from(bytes).unwrap_or(usize::MAX).saturating_add(segment.text.len())>MAX_TRANSCRIPT_BYTES {
             return Err(rusqlite::Error::InvalidQuery);
         }
-        c.execute("INSERT INTO peer_transcripts(session_id,seq,slot,round_idx,started_at,ended_at,text) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![id,seq,u8::try_from(segment.slot).map_err(crate::accounts::unwritable)?,segment.round_index.and_then(|i|u8::try_from(i).ok()),segment.started_at,segment.ended_at,segment.text])?;
+        c.execute("INSERT INTO peer_transcripts(session_id,seq,slot,round_idx,started_at,ended_at,text) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![id,seq,stored_index(segment.slot)?,segment.round_index.and_then(|i|u8::try_from(i).ok()),segment.started_at,segment.ended_at,segment.text])?;
         Ok(())
     })
 }

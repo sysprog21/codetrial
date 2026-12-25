@@ -286,6 +286,7 @@ fn only_credential_or_quota_errors_disable_a_key() {
         "API_KEY_INVALID",
         "API key was reported as leaked",
         "API key has expired",
+        "API key expired. Please renew the API key.",
         "API key is disabled",
         "API_KEY_EXPIRED",
         "API_KEY_SERVICE_BLOCKED",
@@ -335,6 +336,17 @@ fn a_project_that_cannot_pay_is_a_billing_failure() {
     assert_eq!(
         ApiFailure::from_response(400, &json!({"error":{"message": rate_limit}})).credential,
         Some(CredentialFailure::Quota)
+    );
+
+    // The reason code alone, under a message that names no cause, is the same
+    // verdict the close-frame reader gives it.
+    assert_eq!(
+        ApiFailure::from_response(
+            403,
+            &json!({"error":{"message":"Permission denied","details":[{"reason":"BILLING_DISABLED"}]}})
+        )
+        .credential,
+        Some(CredentialFailure::Billing)
     );
     let failure = ApiFailure::from_response(402, &json!({}));
     assert_eq!(failure.credential, Some(CredentialFailure::Billing));

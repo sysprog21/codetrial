@@ -5,7 +5,6 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 const SAMPLE_RATE: u64 = 16_000;
-pub(crate) const MAX_AUDIO_SECONDS: u64 = crate::config::MAX_CAPTURE_SECONDS;
 
 pub(crate) struct PeerAudioArtifact {
     pub bytes: u64,
@@ -38,7 +37,7 @@ pub(crate) fn audio_path(dir: &Path, id: &str) -> io::Result<PathBuf> {
 
 impl PeerAudioWriter {
     pub(crate) fn begin(dir: &Path, id: &str, seconds: u64) -> io::Result<Self> {
-        if seconds == 0 || seconds > MAX_AUDIO_SECONDS {
+        if seconds == 0 || seconds > crate::config::MAX_CAPTURE_SECONDS {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "peer audio duration exceeds its bound",

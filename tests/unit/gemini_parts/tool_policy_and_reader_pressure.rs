@@ -1367,7 +1367,8 @@ async fn stopping_a_reader_parked_on_a_full_channel_accounts_usage_exactly() {
 /// Only a message that says setup is complete ends the wait, whether it
 /// arrives as text or as a binary frame, and a frame that says anything else
 /// is read past: stopping at the first one would open a session the provider
-/// has not accepted.
+/// has not accepted. A binary frame that is not UTF-8 fails the wait instead:
+/// it is not a message the provider can mean, so the open is retried.
 #[tokio::test]
 async fn only_a_setup_complete_message_ends_the_setup_wait() {
     use futures_util::stream;
@@ -1389,6 +1390,13 @@ async fn only_a_setup_complete_message_ends_the_setup_wait() {
             "the wait read past the frame that was not setupComplete"
         );
     }
+    let mut stream = stream::iter([Ok(Message::Binary(vec![0xff, 0xfe].into())), text(complete)]);
+    assert!(
+        super::setup::wait_for_setup_complete(&mut stream, &[])
+            .await
+            .is_err(),
+        "a binary frame that is not UTF-8 must fail the setup"
+    );
 }
 
 /// Joins a fake provider's task, failing the test when the client never gave

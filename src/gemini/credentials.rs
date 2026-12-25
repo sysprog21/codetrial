@@ -18,9 +18,11 @@ const INVALID_COOLDOWN: Duration = Duration::from_secs(60);
 // it can panic, so a poisoned lock never holds a half-updated map.
 static COOLDOWNS: OnceLock<Mutex<HashMap<String, Cooldown>>> = OnceLock::new();
 
-/// The reasons Google gives for refusing a key, and for refusing it on quota.
-/// A response carries them as `details[].reason`, a Live close frame only
-/// inside its reason text, so both classifiers read these lists.
+/// The reasons Google gives for refusing a key, for refusing it on quota, and
+/// for a project that cannot pay. A response carries them as
+/// `details[].reason`, a Live close frame only inside its reason text, so both
+/// classifiers read these lists.
+const BILLING_REASONS: &[&str] = &["BILLING_DISABLED"];
 const INVALID_REASONS: &[&str] = &[
     "API_KEY_INVALID",
     "API_KEY_EXPIRED",
@@ -46,7 +48,6 @@ const BILLING_PHRASES: &[&str] = &[
     "billing is not enabled",
     "billing has not been enabled",
     "billing account",
-    "billing_disabled",
 ];
 const QUOTA_PHRASES: &[&str] = &[
     "resource_exhausted",
@@ -58,6 +59,7 @@ const INVALID_PHRASES: &[&str] = &[
     "api key not valid",
     "api key was reported as leaked",
     "api key has expired",
+    "api key expired",
     "api key is disabled",
 ];
 
@@ -115,7 +117,8 @@ impl GeminiKeys {
         Self::new(config.google_api_keys.clone())
     }
 
-    pub fn single(key: &str) -> Self {
+    #[cfg(test)]
+    pub(crate) fn single(key: &str) -> Self {
         Self::new(if key.is_empty() {
             Vec::new()
         } else {
@@ -422,9 +425,20 @@ impl ApiFailure {
         // Billing first, as `failure_from_reason` reads it: a depleted project
         // can answer 429 or RESOURCE_EXHAUSTED, and a quota cooldown on the
         // same key would never bring it back.
+        let error = &body["error"];
+        let gives = |reasons: &[&str]| {
+            error["details"].as_array().is_some_and(|details| {
+                details.iter().any(|detail| {
+                    detail["reason"]
+                        .as_str()
+                        .is_some_and(|reason| reasons.contains(&reason))
+                })
+            })
+        };
         let billing = matches!(status, 400 | 403 | 429)
-            && failure_from_reason(body["error"]["message"].as_str().unwrap_or_default())
-                == Some(CredentialFailure::Billing);
+            && (gives(BILLING_REASONS)
+                || failure_from_reason(error["message"].as_str().unwrap_or_default())
+                    == Some(CredentialFailure::Billing));
         let credential = if status == 402 || billing {
             Some(CredentialFailure::Billing)
         } else if status == 429 {
@@ -432,16 +446,6 @@ impl ApiFailure {
         } else if status == 401 {
             Some(CredentialFailure::Invalid)
         } else if matches!(status, 400 | 403) {
-            let error = &body["error"];
-            let gives = |reasons: &[&str]| {
-                error["details"].as_array().is_some_and(|details| {
-                    details.iter().any(|detail| {
-                        detail["reason"]
-                            .as_str()
-                            .is_some_and(|reason| reasons.contains(&reason))
-                    })
-                })
-            };
             if gives(INVALID_REASONS) {
                 Some(CredentialFailure::Invalid)
             } else if error["status"].as_str() == Some("RESOURCE_EXHAUSTED") || gives(QUOTA_REASONS)
@@ -475,7 +479,7 @@ impl ApiFailure {
         // message with something in it, or the card reads "(status=503):."
         // where the status-only wording would have done.
         let detail = (status >= 500)
-            .then(|| body["error"]["message"].as_str())
+            .then(|| error["message"].as_str())
             .flatten()
             .map(|message| {
                 message
@@ -502,7 +506,7 @@ pub(super) fn failure_from_reason(reason: &str) -> Option<CredentialFailure> {
     let names = |reasons: &[&str]| reasons.iter().any(|reason| code.contains(reason));
     let reason = reason.to_ascii_lowercase();
     let says = |phrases: &[&str]| phrases.iter().any(|phrase| reason.contains(phrase));
-    if says(BILLING_PHRASES) {
+    if says(BILLING_PHRASES) || names(BILLING_REASONS) {
         Some(CredentialFailure::Billing)
     } else if says(QUOTA_PHRASES) || names(QUOTA_REASONS) {
         Some(CredentialFailure::Quota)
@@ -516,8 +520,17 @@ pub(super) fn failure_from_reason(reason: &str) -> Option<CredentialFailure> {
 pub(super) fn credential_failure(
     error: &(dyn std::error::Error + 'static),
 ) -> Option<CredentialFailure> {
+    status_and_credential(error).1
+}
+
+/// The HTTP status an error carries and what it says of the key: an
+/// `ApiFailure`'s own, or what a rejected WebSocket handshake answered. Status
+/// 0 when it carries neither.
+pub(super) fn status_and_credential(
+    error: &(dyn std::error::Error + 'static),
+) -> (u16, Option<CredentialFailure>) {
     if let Some(error) = error.downcast_ref::<ApiFailure>() {
-        return error.credential;
+        return (error.status, error.credential);
     }
     if let Some(tokio_tungstenite::tungstenite::Error::Http(response)) =
         error.downcast_ref::<tokio_tungstenite::tungstenite::Error>()
@@ -527,9 +540,10 @@ pub(super) fn credential_failure(
             .as_deref()
             .and_then(|body| serde_json::from_slice(body).ok())
             .unwrap_or(Value::Null);
-        return ApiFailure::from_response(response.status().as_u16(), &body).credential;
+        let status = response.status().as_u16();
+        return (status, ApiFailure::from_response(status, &body).credential);
     }
-    None
+    (0, None)
 }
 
 #[cfg(test)]

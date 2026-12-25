@@ -69,18 +69,11 @@ pub fn web_server_config(
     let (default_duration_min, _) = crate::config::configured_duration(values)?;
     let recording = crate::config::load_recording(values, &pool, default_duration_min, production)
         .map_err(|error| error.to_string())?;
-    recording_needs_verified_identity(
-        recording.is_some(),
-        nonempty(values, "GITHUB_CLIENT_ID").is_some()
-            && nonempty(values, "GITHUB_CLIENT_SECRET").is_some(),
-    )?;
+    let oauth = nonempty(values, "GITHUB_CLIENT_ID").is_some()
+        && nonempty(values, "GITHUB_CLIENT_SECRET").is_some();
+    recording_needs_verified_identity(recording.is_some(), oauth)?;
     recording_can_deliver(recording.as_ref())?;
-    let (peer, peer_observer) = peer::peer_services(
-        values,
-        nonempty(values, "GITHUB_CLIENT_ID").is_some()
-            && nonempty(values, "GITHUB_CLIENT_SECRET").is_some(),
-    )?
-    .unzip();
+    let (peer, peer_observer) = peer::peer_services(values, oauth)?.unzip();
 
     let config = WebServerConfig {
         tasks: None,
@@ -272,6 +265,9 @@ pub fn load_values(options: &CliOptions) -> Result<(BTreeMap<String, String>, Pa
     let mut values = environment(options);
     let path = primary_config_path(options)?;
     crate::config::apply_config_file(&mut values, crate::config::read_config_file(&path)?);
+    if let Some(overlap) = crate::config::google_api_keys_overlap(&values) {
+        eprintln!("{overlap}");
+    }
     apply_options(&mut values, options);
     if let Some(dir) = &options.data_dir
         && nonempty(&values, "SESSION_SECRET").is_none()
@@ -465,9 +461,8 @@ pub fn extend_pool(
     }
     pool.providers.extend(providers);
 
-    // Outside the `discover` guard: an order naming the environment provider is
-    // still an order, and a deployment with discovery off should not silently
-    // ignore the one it was given.
+    // After the discovered providers join the pool: an order may name the
+    // environment provider as well as a discovered one.
     for warning in crate::config::order_providers(&mut pool.providers, order) {
         eprintln!("{warning}");
     }
@@ -526,17 +521,6 @@ fn read_max_concurrent(values: &BTreeMap<String, String>) -> usize {
     max_concurrent
 }
 
-/// Recording without an OAuth app is a server that refuses every interview.
-///
-/// The delivery target is the primary verified address GitHub returns, and
-/// without the OAuth flow every account is self-declared, so `/api/token`
-/// answers 403 to all of them. Said at startup, where an operator can act on
-/// it, rather than one candidate at a time.
-///
-/// `oauth` is both credentials, not just the id. `login_config` enables OAuth
-/// only when it has the pair, so an id with no secret is exactly as unable to
-/// verify anyone as no id at all, and would have started a server that refused
-/// every interview while looking configured.
 /// A deployment that records has to be able to hand the file over.
 ///
 /// The key is parsed here, before the listener does any work, because the
@@ -559,6 +543,17 @@ pub fn recording_can_deliver(
     .map_err(|error| format!("CODETRIAL_RECORDING_SERVICE_ACCOUNT_JSON: {error}"))
 }
 
+/// Recording without an OAuth app is a server that refuses every interview.
+///
+/// The delivery target is the primary verified address GitHub returns, and
+/// without the OAuth flow every account is self-declared, so `/api/token`
+/// answers 403 to all of them. Said at startup, where an operator can act on
+/// it, rather than one candidate at a time.
+///
+/// `oauth` is both credentials, not just the id. `login_config` enables OAuth
+/// only when it has the pair, so an id with no secret is exactly as unable to
+/// verify anyone as no id at all, and would have started a server that refused
+/// every interview while looking configured.
 pub fn recording_needs_verified_identity(recording: bool, oauth: bool) -> Result<(), String> {
     if recording && !oauth {
         return Err(
@@ -634,26 +629,6 @@ pub fn relaxed_for_local_use(values: &BTreeMap<String, String>) -> Vec<String> {
     warnings
 }
 
-/// Why the built-in `SESSION_SECRET` may not sign cookies on `bound`, or `None`
-/// where it may.
-///
-/// Split out for the reason `relaxed_for_local_use` is: the caller can only
-/// return the string, and a refusal reachable solely by starting a process that
-/// otherwise never exits is a branch no test can assert on without hanging.
-///
-/// `NODE_ENV` is a claim; the address this process bound is a fact. A server
-/// other machines can reach is not the local run the published default exists
-/// for, whether or not anyone remembered to say so, which is the mistake the
-/// warning in `relaxed_for_local_use` can name but not prevent.
-///
-/// Unspecified addresses (`0.0.0.0`, `::`) are not loopback and must not be
-/// treated as such: binding every interface is how a container serves the
-/// world.
-///
-/// `to_canonical` before the test, because `Ipv6Addr::is_loopback` is true of
-/// `::1` and of nothing else: a dual-stack socket that landed on
-/// `::ffff:127.0.0.1`, which is a name for the same interface, would otherwise
-/// be refused an address only this machine can reach.
 /// How a listener on `bound` can be reached from somewhere other than this
 /// machine, or `None` where it cannot.
 ///
@@ -672,6 +647,14 @@ pub enum Reachable {
     DeclaredProxy,
 }
 
+/// Unspecified addresses (`0.0.0.0`, `::`) are not loopback and must not be
+/// treated as such: binding every interface is how a container serves the
+/// world.
+///
+/// `to_canonical` before the test, because `Ipv6Addr::is_loopback` is true of
+/// `::1` and of nothing else: a dual-stack socket that landed on
+/// `::ffff:127.0.0.1`, which is a name for the same interface, would otherwise
+/// be refused an address only this machine can reach.
 pub fn reachable_from_elsewhere(
     values: &BTreeMap<String, String>,
     bound: std::net::SocketAddr,
@@ -722,6 +705,17 @@ pub fn task_mode_enabled(
     requested && task_mode_allowed(reachable, fixed_room, recording)
 }
 
+/// Why the built-in `SESSION_SECRET` may not sign cookies on `bound`, or `None`
+/// where it may.
+///
+/// Split out for the reason `relaxed_for_local_use` is: the caller can only
+/// return the string, and a refusal reachable solely by starting a process that
+/// otherwise never exits is a branch no test can assert on without hanging.
+///
+/// `NODE_ENV` is a claim; the address this process bound is a fact. A server
+/// other machines can reach is not the local run the published default exists
+/// for, whether or not anyone remembered to say so, which is the mistake the
+/// warning in `relaxed_for_local_use` can name but not prevent.
 pub fn published_secret_refusal(
     values: &BTreeMap<String, String>,
     bound: std::net::SocketAddr,
@@ -767,16 +761,13 @@ pub fn guest_mode_enabled(values: &BTreeMap<String, String>) -> bool {
     )
 }
 
+/// `config::present`, owned, for the binary, which cannot reach it.
 pub fn nonempty(values: &BTreeMap<String, String>, key: &str) -> Option<String> {
-    values
-        .get(key)
-        .map(|value| value.trim())
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
+    crate::config::present(values, key).map(str::to_string)
 }
 
 pub fn value_or(values: &BTreeMap<String, String>, key: &str, default: &str) -> String {
-    nonempty(values, key).unwrap_or_else(|| default.to_string())
+    crate::config::optional(values, key, default)
 }
 
 /// One place decides where accounts live, because `web` and `serve` both open
@@ -997,6 +988,12 @@ pub struct Bounds {
     pub settle: Option<std::time::Duration>,
 }
 
+/// A multi-threaded Tokio runtime, or why one could not start: a host out of
+/// threads or file descriptors is a startup failure to report, not a panic.
+pub fn runtime() -> Result<tokio::runtime::Runtime, String> {
+    tokio::runtime::Runtime::new().map_err(|error| format!("tokio runtime did not start: {error}"))
+}
+
 /// Serves the web service, and the local interviewer when there is an agent
 /// config, until `shutdown` resolves and the connections in flight have
 /// finished. `codetrial web` passes a future that never resolves and no
@@ -1012,7 +1009,7 @@ pub fn serve(
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
     bounds: Bounds,
 ) -> Result<(), String> {
-    let runtime = tokio::runtime::Runtime::new().expect("tokio runtime should start");
+    let runtime = runtime()?;
     let dispatcher = agent_config.map(|config| {
         std::sync::Arc::new(crate::dispatch::LocalDispatcher {
             config,
@@ -1033,7 +1030,7 @@ pub fn serve_with(
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
     bounds: Bounds,
 ) -> Result<(), String> {
-    let runtime = tokio::runtime::Runtime::new().expect("tokio runtime should start");
+    let runtime = runtime()?;
     runtime.block_on(run(listener, config, setup, dispatcher, shutdown, bounds))
 }
 
