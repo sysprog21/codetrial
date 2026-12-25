@@ -743,6 +743,15 @@ export function settled(page, frame) {
   );
 }
 
+export async function holdDivider(page, selector) {
+  const box = await page.locator(selector).boundingBox();
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  return { x, y };
+}
+
 /// Stops a page's installed fake clock about where it stands. Playwright pauses
 /// only at a named time, and the clock keeps moving between reading the time
 /// and pausing at it: a loaded machine has spent more than 100ms there, past

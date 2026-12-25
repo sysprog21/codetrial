@@ -37,12 +37,12 @@ export function movedSize(size, delta, side) {
 /// The size a key press asks for, or `null` for a key that does not move the
 /// divider. Home and End go to the two bounds, as the ARIA window splitter
 /// pattern has them.
-export function keyedSize(key, axis, side, size, bounds) {
+export function keyedSize(key, axis, side, size, bounds, step = KEY_STEP_PX) {
   const { back, forward } = AXES[axis];
   if (key === "Home") return bounds.min;
   if (key === "End") return bounds.max;
   if (key !== back && key !== forward) return null;
-  const delta = key === forward ? KEY_STEP_PX : -KEY_STEP_PX;
+  const delta = key === forward ? step : -step;
   return clampSize(movedSize(size, delta, side), bounds);
 }
 
@@ -61,7 +61,17 @@ export function storedSize(key, storage) {
 /// length means and what applies while there is none. `bounds()` answers
 /// `{ min, max }` in pixels for the window as it is now. Elements in
 /// `resizeTargets` can change that room without resizing the window, so they
-/// trigger the same reclamping when their boxes change.
+/// trigger the same reclamping when their boxes change. Call the returned
+/// function when a layout switch hides the divider or brings it back.
+///
+/// A pane with its own layout can supply `applySize(pixels, limits)` instead
+/// of a CSS property. It receives null for automatic sizing and can return
+/// { min, now } to announce when collapsed. `onResize` runs only for a new
+/// pointer or keyboard choice, never for a layout refresh. Omit `storageKey`
+/// to keep that choice local to this page.
+///
+/// By default arrows move 16px, Enter and double-click reset the pane, and
+/// pointer moves share a frame. A drawing updates its surface on each move.
 ///
 /// The candidate's choice and the size on show are kept apart. A window that
 /// shrinks clamps what is shown and leaves the choice alone, so widening it
@@ -78,9 +88,14 @@ export function attachSplitter({
   bounds,
   storage,
   resizeTargets = [],
+  keyStep,
+  resettable = true,
+  deferDrag = true,
+  onResize,
+  applySize,
 }) {
   const { client, extent } = AXES[axis];
-  let chosen = storedSize(storageKey, storage);
+  let chosen = storageKey ? storedSize(storageKey, storage) : null;
   let drag = null;
   let frame = 0;
 
@@ -95,13 +110,17 @@ export function attachSplitter({
   /// range is one a screen reader has no position for; the bounds a choice is
   /// held to are not moved by it.
   function show(limits = bounds()) {
+    if (frame) cancelAnimationFrame(frame);
     frame = 0;
-    if (chosen === null) target.style.removeProperty(property);
-    else target.style.setProperty(property, `${clampSize(chosen, limits)}px`);
-    const now = Math.round(measured());
+    const size = chosen === null ? null : clampSize(chosen, limits);
+    let range;
+    if (applySize) range = applySize(size, limits);
+    else if (size === null) target.style.removeProperty(property);
+    else target.style.setProperty(property, `${size}px`);
+    const now = Math.round(range?.now ?? measured());
     handle.setAttribute(
       "aria-valuemin",
-      String(Math.min(Math.round(limits.min), now)),
+      String(Math.min(Math.round(range?.min ?? limits.min), now)),
     );
     handle.setAttribute(
       "aria-valuemax",
@@ -112,8 +131,29 @@ export function attachSplitter({
 
   function choose(size) {
     chosen = size;
-    writeStored(storageKey, size === null ? "" : String(size), storage);
-    show();
+    onResize?.();
+  }
+
+  function finish(limits) {
+    // A key can make a choice while the pointer is still down. A later
+    // move must not resize the pane from the drag's original position.
+    if (drag) {
+      const { id } = drag;
+      drag = null;
+      if (handle.hasPointerCapture?.(id)) handle.releasePointerCapture(id);
+    }
+    if (storageKey)
+      writeStored(storageKey, chosen === null ? "" : String(chosen), storage);
+    show(limits);
+  }
+
+  function reset() {
+    chosen = null;
+    finish();
+  }
+
+  function scheduleRefresh() {
+    frame ||= requestAnimationFrame(refresh);
   }
 
   handle.addEventListener("pointerdown", (event) => {
@@ -122,67 +162,75 @@ export function attachSplitter({
     // press from moving the focus, which is wanted: a candidate who drags
     // while typing goes on typing, and the keyboard reaches the handle by Tab.
     event.preventDefault();
-    // The bounds are read once here. Reading them per move would measure the
-    // layout between two writes to it, and a window does not change size
-    // under a pointer that is held down.
     drag = {
       id: event.pointerId,
       origin: event[client],
+      last: event[client],
       size: measured(),
-      limits: bounds(),
+      pending: null,
     };
     handle.setPointerCapture(event.pointerId);
   });
+  function track(event) {
+    if (drag?.id !== event.pointerId || drag.last === event[client])
+      return false;
+    drag.last = event[client];
+    drag.pending = movedSize(drag.size, drag.last - drag.origin, side);
+    return true;
+  }
   handle.addEventListener("pointermove", (event) => {
-    if (drag?.id !== event.pointerId) return;
-    chosen = clampSize(
-      movedSize(drag.size, event[client] - drag.origin, side),
-      drag.limits,
-    );
-    // One layout per frame however many moves the pointer reports in it.
-    frame ||= requestAnimationFrame(() => show(drag?.limits));
+    if (!track(event)) return;
+    if (deferDrag) scheduleRefresh();
+    else updateDrag(false);
   });
-  for (const ending of ["pointerup", "pointercancel"]) {
+  function updateDrag(released) {
+    // A release can beat the resize observer. Only a new move on a visible
+    // divider may replace the last choice, using the room available now.
+    // Expanding the drawing hides the divider but keeps its layout box.
+    const visible =
+      handle.getClientRects().length > 0 &&
+      getComputedStyle(handle).visibility === "visible";
+    const limits = bounds();
+    if (visible && drag.pending !== null) {
+      choose(clampSize(drag.pending, limits));
+      drag.pending = null;
+    }
+    if (visible && !released) return show(limits);
+    finish(limits);
+  }
+  for (const ending of ["pointerup", "pointercancel", "lostpointercapture"]) {
     handle.addEventListener(ending, (event) => {
       if (drag?.id !== event.pointerId) return;
-      drag = null;
-      cancelAnimationFrame(frame);
-      if (handle.hasPointerCapture?.(event.pointerId)) {
-        handle.releasePointerCapture(event.pointerId);
-      }
-      // A press that never moved chose nothing, so it must not turn the
-      // stylesheet's sizing into a saved pixel width.
-      choose(chosen);
+      if (ending === "pointerup") track(event);
+      updateDrag(true);
     });
   }
   handle.addEventListener("keydown", (event) => {
     // A chord is the page's or the browser's: Alt+Enter yields the turn and
     // Alt+ArrowLeft goes back, and neither is a request to move the divider.
     if (event.altKey || event.ctrlKey || event.metaKey) return;
-    if (event.key === "Enter") {
+    if (resettable && event.key === "Enter") {
       event.preventDefault();
-      choose(null);
+      reset();
       return;
     }
     const limits = bounds();
-    const size = keyedSize(
-      event.key,
-      axis,
-      side,
-      clampSize(chosen ?? measured(), limits),
-      limits,
-    );
+    const size = keyedSize(event.key, axis, side, measured(), limits, keyStep);
     if (size === null) return;
     event.preventDefault();
     choose(size);
+    finish(limits);
   });
-  handle.addEventListener("dblclick", () => choose(null));
-  window.addEventListener("resize", () => show());
+  if (resettable) handle.addEventListener("dblclick", reset);
+  function refresh() {
+    if (drag) updateDrag(false);
+    else show();
+  }
+  window.addEventListener("resize", refresh);
   show();
   if (window.ResizeObserver && resizeTargets.length) {
-    const observer = new ResizeObserver(() => {
-      frame ||= requestAnimationFrame(() => show());
-    });
+    const observer = new ResizeObserver(scheduleRefresh);
     for (const element of resizeTargets) observer.observe(element);
   }
+  return refresh;
 }
