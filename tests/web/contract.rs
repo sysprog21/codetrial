@@ -661,6 +661,8 @@ fn static_problem_bank_and_judges_cover_each_problem() {
         ("longest-common-prefix", "matching column after mismatch"),
         ("reverse-words-in-a-string", "collapse internal spaces"),
         ("zigzag-conversion", "single row"),
+        ("zigzag-conversion", "one row, fourteen letters"),
+        ("zigzag-conversion", "five rows, six characters"),
         (
             "find-the-index-of-the-first-occurrence-in-a-string",
             "later occurrence",

@@ -2674,6 +2674,22 @@
           2
         ],
         "expected": "ACEBD"
+      },
+      {
+        "label": "one row, fourteen letters",
+        "input": [
+          "PAYPALISHIRING",
+          1
+        ],
+        "expected": "PAYPALISHIRING"
+      },
+      {
+        "label": "five rows, six characters",
+        "input": [
+          "AB.D,F",
+          5
+        ],
+        "expected": "AB.DF,"
       }
     ],
     "paramNames": [
