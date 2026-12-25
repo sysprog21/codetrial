@@ -12096,6 +12096,148 @@
         "expected": [
           0.5
         ]
+      },
+      {
+        "label": "three links joined out of order",
+        "input": [
+          [
+            [
+              "a",
+              "c"
+            ],
+            [
+              "b",
+              "d"
+            ],
+            [
+              "d",
+              "c"
+            ]
+          ],
+          [
+            2,
+            4,
+            0.125
+          ],
+          [
+            [
+              "a",
+              "b"
+            ],
+            [
+              "b",
+              "a"
+            ]
+          ]
+        ],
+        "expected": [
+          4,
+          0.25
+        ]
+      },
+      {
+        "label": "one unit linked to two others",
+        "input": [
+          [
+            [
+              "a",
+              "b"
+            ],
+            [
+              "a",
+              "c"
+            ]
+          ],
+          [
+            2,
+            4
+          ],
+          [
+            [
+              "a",
+              "b"
+            ],
+            [
+              "a",
+              "c"
+            ],
+            [
+              "b",
+              "c"
+            ]
+          ]
+        ],
+        "expected": [
+          2,
+          4,
+          2
+        ]
+      },
+      {
+        "label": "a later pair joins a linked unit",
+        "input": [
+          [
+            [
+              "b",
+              "c"
+            ],
+            [
+              "a",
+              "b"
+            ]
+          ],
+          [
+            2,
+            4
+          ],
+          [
+            [
+              "c",
+              "a"
+            ]
+          ]
+        ],
+        "expected": [
+          0.125
+        ]
+      },
+      {
+        "label": "a loop apart from another pair",
+        "input": [
+          [
+            [
+              "a",
+              "b"
+            ],
+            [
+              "b",
+              "c"
+            ],
+            [
+              "c",
+              "a"
+            ],
+            [
+              "d",
+              "e"
+            ]
+          ],
+          [
+            2,
+            4,
+            0.125,
+            2
+          ],
+          [
+            [
+              "a",
+              "d"
+            ]
+          ]
+        ],
+        "expected": [
+          -1
+        ]
       }
     ],
     "paramNames": [
