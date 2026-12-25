@@ -4,9 +4,9 @@
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use codetrial::token::{
-    LivekitTokenInput, TOKEN_TTL_SECONDS, WebhookRejection, livekit_egress_token,
-    livekit_join_from_token, livekit_observer_token, livekit_room_admin_token,
-    livekit_room_create_token, livekit_room_from_token, livekit_room_list_token, livekit_token,
+    LivekitTokenInput, OBSERVER_TOKEN_TTL_SECONDS, TOKEN_TTL_SECONDS, WebhookRejection,
+    livekit_egress_token, livekit_join_from_token, livekit_observer_token,
+    livekit_room_admin_token, livekit_room_create_token, livekit_room_list_token, livekit_token,
     livekit_token_issuer, sign_hs256, verify_hs256, verify_livekit_webhook,
 };
 use serde_json::{Value, json};
@@ -198,7 +198,9 @@ fn every_token_expires() {
         ];
         for (token, (identity, ttl)) in tokens.into_iter().zip([
             ("candidate-1", TOKEN_TTL_SECONDS),
-            ("observer-1", TOKEN_TTL_SECONDS),
+            // Ten minutes, written out: the constant compared with itself would
+            // let any value pass.
+            ("observer-1", 600),
             ("room-admin", 300),
             ("recording", 300),
             ("credential-check", 300),
@@ -228,8 +230,9 @@ fn a_token_whose_expiry_overflows_is_refused() {
     assert!(livekit_room_create_token(KEY, SECRET, management).is_err());
     assert!(livekit_room_admin_token(KEY, SECRET, "r", management).is_err());
     assert!(livekit_egress_token(KEY, SECRET, "r", management).is_err());
+    let observed = u64::MAX - OBSERVER_TOKEN_TTL_SECONDS + 1;
+    assert!(livekit_observer_token(KEY, SECRET, "o", "r", observed).is_err());
     let now_seconds = u64::MAX - TOKEN_TTL_SECONDS + 1;
-    assert!(livekit_observer_token(KEY, SECRET, "o", "r", now_seconds).is_err());
     assert!(
         livekit_token(LivekitTokenInput {
             api_key: KEY,
@@ -274,21 +277,24 @@ fn a_recorder_token_proves_its_room_and_nothing_else_does() {
     })
     .unwrap();
     assert_eq!(
-        livekit_room_from_token(KEY, SECRET, &token, NOW + 60).unwrap(),
+        livekit_join_from_token(KEY, SECRET, &token, NOW + 60)
+            .map(|(room, _)| room)
+            .unwrap(),
         "interview-eu-west-a1b2c3d4"
     );
 
     // Signed by another project, so this server's secret must not vouch for it.
     assert_eq!(
-        livekit_room_from_token(KEY, "other-secret", &token, NOW + 60),
+        livekit_join_from_token(KEY, "other-secret", &token, NOW + 60).map(|(room, _)| room),
         Err(WebhookRejection::BadSignature)
     );
     assert_eq!(
-        livekit_room_from_token("OTHERkey", SECRET, &token, NOW + 60),
+        livekit_join_from_token("OTHERkey", SECRET, &token, NOW + 60).map(|(room, _)| room),
         Err(WebhookRejection::UnknownKey)
     );
     assert_eq!(
-        livekit_room_from_token(KEY, SECRET, &token, NOW + TOKEN_TTL_SECONDS + LEEWAY),
+        livekit_join_from_token(KEY, SECRET, &token, NOW + TOKEN_TTL_SECONDS + LEEWAY)
+            .map(|(room, _)| room),
         Err(WebhookRejection::Expired)
     );
 
@@ -296,7 +302,7 @@ fn a_recorder_token_proves_its_room_and_nothing_else_does() {
     // whatever room it names.
     let admin = livekit_room_admin_token(KEY, SECRET, "interview-a1b2c3d4", NOW).unwrap();
     assert_eq!(
-        livekit_room_from_token(KEY, SECRET, &admin, NOW + 60),
+        livekit_join_from_token(KEY, SECRET, &admin, NOW + 60).map(|(room, _)| room),
         Err(WebhookRejection::Malformed),
         "roomAdmin without roomJoin must not pass as a recorder"
     );
@@ -317,7 +323,7 @@ fn a_recorder_token_proves_its_room_and_nothing_else_does() {
     })
     .unwrap();
     assert_eq!(
-        livekit_room_from_token(KEY, SECRET, &unnamed, NOW + 60),
+        livekit_join_from_token(KEY, SECRET, &unnamed, NOW + 60).map(|(room, _)| room),
         Err(WebhookRejection::Malformed),
         "an empty room name is not a room"
     );
@@ -403,7 +409,9 @@ fn a_join_token_is_not_a_webhook_signature() {
     // Everything before the digest accepts it, so the refusal below is the
     // digest check and cannot be an earlier one passing for it.
     assert_eq!(
-        livekit_room_from_token(KEY, SECRET, &join, NOW + 60).unwrap(),
+        livekit_join_from_token(KEY, SECRET, &join, NOW + 60)
+            .map(|(room, _)| room)
+            .unwrap(),
         "interview-a1b2c3d4"
     );
     assert_eq!(

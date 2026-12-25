@@ -70,8 +70,14 @@ async fn remove_duplicate_agents(
         }
         for identity in &duplicate_agents {
             eprintln!("{}", removing_duplicate_line(room_name, identity));
-            remove_room_participant(config, room_name, identity, crate::current_epoch_seconds())
-                .await?;
+            remove_room_participant(
+                config,
+                room_name,
+                identity,
+                crate::current_epoch_seconds(),
+                &mut std::io::stderr(),
+            )
+            .await?;
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
@@ -124,6 +130,7 @@ async fn remove_room_participant(
     room_name: &str,
     identity: &str,
     now_seconds: u64,
+    output: &mut (impl std::io::Write + Send),
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let token = livekit_room_admin_token(
         &config.livekit_api_key,
@@ -133,9 +140,67 @@ async fn remove_room_participant(
     )?;
     let body = serde_json::json!({ "room": room_name, "identity": identity });
     if !remove_unless_gone(&config.livekit_url, &token, "RemoveParticipant", body).await? {
-        eprintln!("{}", participant_gone_line(room_name, identity));
+        writeln!(output, "{}", participant_gone_line(room_name, identity))
+            .expect("failed to write the departed participant line");
     }
     Ok(())
+}
+
+/// Removes every interviewer observer still in `room_name` and returns how
+/// many it found.
+///
+/// A pinned room passes from one interview to the next, and an observer who
+/// joined the interview before stays connected through the change of owner:
+/// ending their grant only stops them minting another seat. One that left
+/// between the listing and its removal is not an error, and one that could not
+/// be removed does not keep the rest in the room: every one is tried, and the
+/// first failure is what is returned.
+pub(crate) async fn remove_observers(
+    provider: &crate::config::Provider,
+    room_name: &str,
+    now_seconds: u64,
+) -> Result<usize, Box<dyn std::error::Error + Send + Sync>> {
+    let participants = livekit_room_service_request(
+        &provider.url,
+        &provider.api_key,
+        &provider.api_secret,
+        room_name,
+        "ListParticipants",
+        serde_json::json!({ "room": room_name }),
+        now_seconds,
+    )
+    .await?;
+    let observers = observer_identities(&participants);
+    if observers.is_empty() {
+        return Ok(0);
+    }
+    let token = livekit_room_admin_token(
+        &provider.api_key,
+        &provider.api_secret,
+        room_name,
+        now_seconds,
+    )?;
+    let mut first_failure = None;
+    for identity in &observers {
+        let body = serde_json::json!({ "room": room_name, "identity": identity });
+        if let Err(error) =
+            remove_unless_gone(&provider.url, &token, "RemoveParticipant", body).await
+        {
+            first_failure.get_or_insert(error);
+        }
+    }
+    first_failure.map_or(Ok(observers.len()), Err)
+}
+
+fn observer_identities(participants: &serde_json::Value) -> Vec<&str> {
+    participants
+        .get("participants")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|participant| participant.get("identity")?.as_str())
+        .filter(|identity| identity.starts_with(crate::token::OBSERVER_IDENTITY_PREFIX))
+        .collect()
 }
 
 /// Proves credentials like `check-gemini` proves a Google key: the server
@@ -250,7 +315,14 @@ pub(in crate::livekit) async fn evict_duplicate_agent(
     now_seconds: u64,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     eprintln!("{}", eviction_line(room_name, identity));
-    remove_room_participant(config, room_name, identity, now_seconds).await
+    remove_room_participant(
+        config,
+        room_name,
+        identity,
+        now_seconds,
+        &mut std::io::stderr(),
+    )
+    .await
 }
 
 /// Evicts a duplicate agent from a task of its own. The room loop calls this

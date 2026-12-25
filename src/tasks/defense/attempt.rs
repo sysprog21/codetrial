@@ -230,6 +230,9 @@ pub struct Attempt {
     /// Their files as they were then: both models run these, whatever the
     /// student rebuilds later. None when the copy could not be made.
     program_files: Option<Scratch>,
+    /// Which of them could not be copied, and why: the student built them, so
+    /// a list that is only shorter would leave them looking for a reason.
+    uncopied: Option<String>,
     /// When the learner opened each item, by id (`bug` for the bug item):
     /// an item's overview comes first, and nothing acts on it before.
     begun: BTreeMap<String, u64>,
@@ -266,24 +269,15 @@ impl Attempt {
             .unwrap_or_default();
 
         // The names and the files are taken together, now: a program is the one
-        // the attempt began with, and only a regular file is copied, so a link
-        // cannot lead the copy out of the checkout.
-        let program_files = built.and_then(|from| {
-            let scratch = scratch_dir().ok()?;
-            programs.retain(|name| {
-                let source = from.join(name);
-                std::fs::symlink_metadata(&source).is_ok_and(|meta| meta.is_file())
-                    && std::fs::copy(&source, scratch.0.join(name)).is_ok()
-            });
-            Some(scratch)
+        // the attempt began with.
+        let (program_files, uncopied) = built.map_or((None, None), |from| {
+            copy_programs(&from, &mut programs, scratch_dir())
         });
-        if program_files.is_none() {
-            programs.clear();
-        }
         Self {
             specs,
             programs,
             program_files,
+            uncopied,
             tools,
             config,
             checkout,
@@ -368,7 +362,7 @@ impl Attempt {
             variant: self.plan.bug.variant.clone(),
             programs: self.programs.clone(),
             built: self.models.len() == 2,
-            build_error: self.build_error.clone(),
+            build_error: self.build_error.clone().or_else(|| self.uncopied.clone()),
         }
     }
 
@@ -777,7 +771,8 @@ impl Attempt {
             copy_tree(
                 &self.checkout.root().join("build/sw"),
                 &worktree.dir().join("build/sw"),
-            );
+            )
+            .map_err(|error| format!("your built programs could not be copied: {error}"))?;
             self.worktree = Some(worktree);
         }
         self.worktree
@@ -907,39 +902,100 @@ fn find_model(
 }
 
 /// Copies the directories and regular files under `from` to `to`, leaving
-/// links behind; what cannot be copied is left out.
-fn copy_tree(from: &Path, to: &Path) {
-    let Ok(entries) = std::fs::read_dir(from) else {
-        return;
+/// links behind. What is not there is not copied: a student may never have
+/// built any program, or be rebuilding one now. Anything else that keeps a
+/// file from being copied is an error.
+pub(super) fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    let Some(entries) = present(std::fs::read_dir(from))? else {
+        return Ok(());
     };
-    let _made = std::fs::create_dir_all(to);
-    for entry in entries.flatten() {
-        let Ok(kind) = entry.file_type() else {
+    std::fs::create_dir_all(to)?;
+    for entry in entries {
+        let entry = entry?;
+        let Some(kind) = present(entry.file_type())? else {
             continue;
         };
         let target = to.join(entry.file_name());
         if kind.is_dir() {
-            copy_tree(&entry.path(), &target);
+            copy_tree(&entry.path(), &target)?;
         } else if kind.is_file() {
-            let _copied = std::fs::copy(entry.path(), target);
+            present(std::fs::copy(entry.path(), target))?;
         }
+    }
+    Ok(())
+}
+
+/// `read`, or `None` when what it reads does not exist.
+fn present<T>(read: std::io::Result<T>) -> std::io::Result<Option<T>> {
+    match read {
+        Ok(found) => Ok(Some(found)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
     }
 }
 
-/// A file a run wrote, read back whole. One over [`MAX_LOG_BYTES`] is
-/// `too_long`
-/// unless `error` already says what went wrong; one not written, or gone before
-/// it could be read, is only absent.
+/// The files of `programs` under `from`, copied aside into `scratch`, with
+/// the ones that could not be dropped from the list and named in the message.
+/// A scratch directory that could not be made drops them all.
+///
+/// Only a regular file is copied, so a link cannot lead the copy out of the
+/// checkout.
+pub(super) fn copy_programs(
+    from: &Path,
+    programs: &mut Vec<String>,
+    scratch: std::io::Result<Scratch>,
+) -> (Option<Scratch>, Option<String>) {
+    let scratch = match scratch {
+        Ok(scratch) => scratch,
+        Err(error) => {
+            let why = (!programs.is_empty())
+                .then(|| format!("your programs could not be copied: {error}"));
+            programs.clear();
+            return (None, why);
+        }
+    };
+    let mut failed = Vec::new();
+    programs.retain(|name| {
+        let source = from.join(name);
+        let copied = present(std::fs::symlink_metadata(&source)).and_then(|meta| {
+            Ok(meta.is_some_and(|meta| meta.is_file())
+                && present(std::fs::copy(&source, scratch.0.join(name)))?.is_some())
+        });
+        copied.unwrap_or_else(|error| {
+            failed.push(format!("{name} ({error})"));
+            false
+        })
+    });
+    let why = (!failed.is_empty()).then(|| {
+        format!(
+            "these programs could not be copied, so they cannot be run: {}",
+            failed.join(", ")
+        )
+    });
+    (Some(scratch), why)
+}
+
+/// A file a run wrote, read back whole. One over [`MAX_LOG_BYTES`], or there
+/// but unreadable, goes into `error` unless that already says what went wrong;
+/// one the run did not write is only absent.
 fn read_bounded(path: &Path, too_long: &str, error: &mut Option<String>) -> Option<Vec<u8>> {
-    if std::fs::metadata(path).ok()?.len() > MAX_LOG_BYTES {
-        error.get_or_insert_with(|| too_long.to_owned());
-        return None;
-    }
-    std::fs::read(path).ok()
+    let read = std::fs::metadata(path).and_then(|metadata| {
+        (metadata.len() <= MAX_LOG_BYTES)
+            .then(|| std::fs::read(path))
+            .transpose()
+    });
+    let why = match read {
+        Ok(Some(bytes)) => return Some(bytes),
+        Ok(None) => too_long,
+        Err(why) if why.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(_) => "a file the run wrote could not be read",
+    };
+    error.get_or_insert_with(|| why.to_owned());
+    None
 }
 
 /// A temporary directory removed when dropped.
-struct Scratch(PathBuf);
+pub(super) struct Scratch(PathBuf);
 
 impl Drop for Scratch {
     fn drop(&mut self) {

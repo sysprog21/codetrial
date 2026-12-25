@@ -22,7 +22,8 @@ fn attempt_over(repo: &Repo, config: Config, tools: Tools) -> Attempt {
 
 /// A model that retires three instructions, the bug model's third differing.
 /// A program that reads `long` pads the log with a few megabytes of marks;
-/// one that reads `quiet` writes no log, and one that reads `huge` writes a
+/// one that reads `quiet` writes no log, one that reads `blocked` leaves a
+/// directory in its place, and one that reads `huge` writes a
 /// sparse trace one byte past the largest read back. Each run adds the paths
 /// of its log and its program to `paths`.
 #[cfg(unix)]
@@ -33,6 +34,7 @@ for a; do case $a in +elf=*) elf=${{a#+elf=}};; +retire-log=*) log=${{a#+retire-
 printf '%s\n%s\n' "$log" "$elf" >> '{paths}'
 what=$(cat "$elf")
 [ "$what" = quiet ] && exit 0
+[ "$what" = blocked ] && mkdir "$log" && exit 0
 [ "$what" = huge ] && dd if=/dev/null of="$trace" bs=1 seek=268435457 2>/dev/null
 case $0 in *-no-flush/Vsim) third='pc=0000000c x';; *) third='pc=00000008 c';; esac
 {{ echo 'pc=00000000 a'; [ "$what" = long ] && yes 'mark padding' | head -n 200000; echo 'pc=00000004 b'; echo "$third"; echo 'end cycles=3 instret=3 exit=0'; }} > "$log"
@@ -109,6 +111,28 @@ fn a_simulation_refuses_a_trace_past_the_bound() {
     );
     assert_eq!(huge.table, None);
     assert_eq!(huge.retire.first(), Some(&(0, "pc=00000000 a".to_owned())));
+}
+
+/// A log that is there but cannot be read is a failure of the run, not a run
+/// that retired nothing.
+#[cfg(unix)]
+#[test]
+fn a_simulation_reports_a_log_it_cannot_read() {
+    let repo = student_repo("sim-blocked-log");
+    repo.write("build/sw/mycpu/rv32im_zicsr/blocked.elf", "blocked");
+    let tools = bug_tools(&repo);
+    let mut attempt = attempt_over(&repo, Config::parse(&config()).unwrap(), tools);
+    attempt.begin("bug", 1).unwrap();
+    attempt.build_models(|| true).unwrap();
+
+    let blocked = attempt
+        .simulate(Model::Clean, "blocked.elf", 0, 8, 2)
+        .unwrap();
+    assert_eq!(
+        blocked.error.as_deref(),
+        Some("a file the run wrote could not be read")
+    );
+    assert!(blocked.retire.is_empty());
 }
 
 /// A retire log of a few megabytes is read whole, a run that wrote none is
@@ -438,4 +462,83 @@ fn a_trace_without_its_end_is_cut_off() {
     small.extend(u64::try_from(trailer.len()).unwrap().to_le_bytes());
     small.extend(b"OBSEND01");
     assert_ne!(read_trace(&small).map(|t| t.first), cut);
+}
+
+/// Only a source that is not there copies as nothing: a student who has built
+/// no program has nothing to bring. A copy that fails says so, or every spec
+/// that needs the program fails for a reason nobody is told.
+#[cfg(unix)]
+#[test]
+fn a_tree_that_cannot_be_copied_is_an_error_and_a_missing_one_is_not() {
+    use super::attempt::copy_tree;
+
+    let scratch = student_repo("copy-tree");
+    let (from, to) = (scratch.path().join("from"), scratch.path().join("to"));
+    copy_tree(&from, &to).unwrap();
+    assert!(!to.exists());
+
+    std::fs::create_dir_all(from.join("rv32")).unwrap();
+    std::fs::write(from.join("rv32/fib.elf"), "fib").unwrap();
+    copy_tree(&from, &to).unwrap();
+    assert_eq!(std::fs::read(to.join("rv32/fib.elf")).unwrap(), b"fib");
+
+    // A directory in the program's place stops the copy for any user.
+    let blocked = scratch.path().join("blocked");
+    std::fs::create_dir_all(blocked.join("rv32/fib.elf")).unwrap();
+    assert!(copy_tree(&from, &blocked).is_err());
+}
+
+/// A program the student built and CodeTrial could not copy leaves the list
+/// with its reason, which the bug item shows.
+#[cfg(unix)]
+#[test]
+fn a_program_that_cannot_be_copied_is_named_with_the_reason() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let repo = student_repo("sealed-program");
+    repo.write("build/sw/mycpu/rv32im_zicsr/fib.elf", "fib");
+    repo.write("build/sw/mycpu/rv32im_zicsr/sealed.elf", "sealed");
+    let from = repo.path().join("build/sw/mycpu/rv32im_zicsr");
+    let sealed = from.join("sealed.elf");
+    std::fs::set_permissions(&sealed, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+    // Root reads a file whatever its mode, so there is nothing to refuse.
+    if std::fs::read(&sealed).is_ok() {
+        return;
+    }
+    let tools = bug_tools(&repo);
+    let attempt = attempt_over(&repo, Config::parse(&config()).unwrap(), tools);
+    let brief = attempt.bug_brief();
+    assert_eq!(brief.programs, ["fib.elf"]);
+    let why = brief.build_error.expect("the missing program is explained");
+    assert!(why.contains("sealed.elf"), "{why}");
+
+    // Not a model build that failed: a student who claims nothing still earns
+    // the bug item's 0 rather than a gap.
+    let facts = attempt.facts();
+    assert_eq!(facts["bug"]["buildError"], serde_json::Value::Null);
+    assert_eq!(
+        super::record::bug_mark(&facts["bug"]),
+        (serde_json::json!(0), serde_json::Value::Null)
+    );
+}
+
+/// Without a scratch directory nothing can be copied: every program is dropped
+/// and the reason given, unless there was none to drop, which needs no word.
+#[test]
+fn no_scratch_directory_drops_every_program_and_says_why_only_if_any() {
+    let unmade = || Err(std::io::Error::other("no room for a scratch directory"));
+    let from = std::path::Path::new("unread");
+
+    let mut none = Vec::new();
+    let (scratch, why) = super::attempt::copy_programs(from, &mut none, unmade());
+    assert!(scratch.is_none());
+    assert_eq!(why, None);
+
+    let mut some = vec!["fib.elf".to_string()];
+    let (scratch, why) = super::attempt::copy_programs(from, &mut some, unmade());
+    assert!(scratch.is_none());
+    assert!(some.is_empty());
+    let why = why.expect("dropped programs are explained");
+    assert!(why.contains("no room for a scratch directory"), "{why}");
 }

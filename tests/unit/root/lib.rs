@@ -126,3 +126,17 @@ fn dates_agree_with_chrono_on_every_day_across_six_centuries() {
         assert_eq!(super::rfc3339(at), expected, "epoch second {at}");
     }
 }
+
+#[test]
+fn a_time_chrono_cannot_hold_reads_as_the_nearest_one_it_can() {
+    let format =
+        |at: chrono::DateTime<chrono::Utc>| at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    assert_eq!(
+        super::rfc3339(i64::MIN),
+        format(chrono::DateTime::<chrono::Utc>::MIN_UTC)
+    );
+    assert_eq!(
+        super::rfc3339(i64::MAX),
+        format(chrono::DateTime::<chrono::Utc>::MAX_UTC)
+    );
+}

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use crate::accounts::{Accounts, blocking};
 
-use super::store::{on_row, recordings_where, wrote};
+use super::store::{on_row, recordings_where};
 use super::summary::deletion_reason;
 use super::{
     Clock, EVENT_RETENTION_SECONDS, Failure, Recorder, Recording, RecordingState, StartEgress,
@@ -237,12 +237,12 @@ pub fn mark_stopped(
     recording_id: &str,
 ) -> rusqlite::Result<()> {
     let now = clock.now();
-    wrote(
-        accounts,
-        "UPDATE recordings SET stopped_at = ?2 WHERE id = ?1 AND stopped_at IS NULL",
-        (recording_id, now),
-    )?;
-    Ok(())
+    accounts
+        .wrote(
+            "UPDATE recordings SET stopped_at = ?2 WHERE id = ?1 AND stopped_at IS NULL",
+            (recording_id, now),
+        )
+        .map(drop)
 }
 
 /// Recordings whose provider job should not be running and is not known to have
@@ -281,8 +281,7 @@ pub fn claim_retry(
     seen_updated_at: i64,
 ) -> rusqlite::Result<bool> {
     let now = clock.now();
-    wrote(
-        accounts,
+    accounts.wrote(
         "
         UPDATE recordings SET updated_at = ?3
         WHERE id = ?1
@@ -348,12 +347,12 @@ pub fn bump_retry(
     recording_id: &str,
 ) -> rusqlite::Result<()> {
     let now = clock.now();
-    wrote(
-        accounts,
-        "UPDATE recordings SET retries = retries + 1, updated_at = ?2 WHERE id = ?1",
-        (recording_id, now),
-    )?;
-    Ok(())
+    accounts
+        .wrote(
+            "UPDATE recordings SET retries = retries + 1, updated_at = ?2 WHERE id = ?1",
+            (recording_id, now),
+        )
+        .map(drop)
 }
 
 /// What one sweep did, so the caller can say so rather than sweeping silently.

@@ -21,7 +21,9 @@ use crate::accounts::{
 use super::limits::{default_duration, duration_ceiling, read_body_or_refuse};
 #[cfg(test)]
 use super::owner::verified_cookie_value;
-use super::owner::{SESSION_COOKIE, current_user, verified_cookie};
+use super::owner::{
+    SESSION_COOKIE, fetched_from_this_site, origin_is_this_server, signed_in, verified_cookie,
+};
 use super::{
     AppState, MAX_BODY_BYTES, WebServerConfig, client_ip, error_response, json_response,
     oauth_not_configured_response, query_pairs, rate_limited_response, server_error,
@@ -100,10 +102,10 @@ pub(crate) async fn login_handler(
     State(state): State<AppState>,
     request: Request<Body>,
 ) -> Response {
-    let Some(accounts) = state.accounts.clone() else {
+    let Some((_, github)) = state.accounts_and_login() else {
         return state.accounts_error();
     };
-    let Some(oauth) = &accounts.config().oauth else {
+    let Some(oauth) = &github.oauth else {
         return oauth_not_configured_response();
     };
     let Ok(state_token) = random_token(24) else {
@@ -115,7 +117,7 @@ pub(crate) async fn login_handler(
         &signed_cookie_value(
             OAUTH_STATE_COOKIE,
             &format!("{}:{state_token}", crate::current_epoch_seconds_i64()),
-            &accounts.config().session_secret,
+            &github.session_secret,
         ),
         OAUTH_STATE_TTL_SECONDS,
         state.config.production,
@@ -126,7 +128,7 @@ pub(crate) async fn login_handler(
     // than written literally: the value now contains a space.
     let location = format!(
         "{}/login/oauth/authorize?client_id={}&state={}&scope={}",
-        accounts.config().oauth_base_url.trim_end_matches('/'),
+        github.oauth_base_url.trim_end_matches('/'),
         percent_encode_component(&oauth.client_id),
         percent_encode_component(&state_token),
         percent_encode_component(github_oauth_scope(state.config.recording.is_some()))
@@ -148,7 +150,7 @@ pub(crate) async fn login_handler(
             &signed_cookie_value(
                 OAUTH_RETURN_COOKIE,
                 &format!("{state_token}:{path}"),
-                &accounts.config().session_secret,
+                &github.session_secret,
             ),
             OAUTH_RETURN_TTL_SECONDS,
             state.config.production,
@@ -187,7 +189,7 @@ pub(crate) async fn record_login_handler(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     request: Request<Body>,
 ) -> Response {
-    let Some(accounts) = state.accounts.clone() else {
+    let Some((accounts, github)) = state.accounts_and_login() else {
         return state.accounts_error();
     };
 
@@ -221,7 +223,6 @@ pub(crate) async fn record_login_handler(
     let Ok(github_id) = recorded_account_id() else {
         return server_error("Could not record GitHub login.");
     };
-    let session_secret = accounts.config().session_secret.clone();
     let profile = GitHubProfile {
         github_id,
         login,
@@ -243,7 +244,7 @@ pub(crate) async fn record_login_handler(
     // Through `json_response` so the no-store policy it documents stays in one
     // place; this route only adds the cookie on top.
     let mut response = json_response(StatusCode::OK, json!({ "ok": true }));
-    let cookie = session_cookie(&session_id, &session_secret, state.config.production);
+    let cookie = session_cookie(&session_id, &github.session_secret, state.config.production);
     if let Ok(cookie) = HeaderValue::from_str(&cookie) {
         response.headers_mut().insert(header::SET_COOKIE, cookie);
     }
@@ -289,9 +290,9 @@ pub(crate) async fn callback_handler(
     let mut response = match result {
         Ok(response) => response,
         Err((status, message)) => {
-            let retry_href = state.accounts.as_ref().map_or_else(
+            let retry_href = state.accounts_and_login().map_or_else(
                 || "/api/login".to_owned(),
-                |accounts| oauth_retry_href(&request.headers, &accounts.config().session_secret),
+                |(_, github)| oauth_retry_href(&request.headers, &github.session_secret),
             );
             oauth_callback_error_page(status, message, retry_href)
         }
@@ -378,11 +379,11 @@ async fn callback_response(
     state: &AppState,
     request: &axum::http::request::Parts,
 ) -> Result<Response, (StatusCode, &'static str)> {
-    let Some(accounts) = state.accounts.clone() else {
+    let Some((accounts, github)) = state.accounts_and_login() else {
         return Ok(state.accounts_error());
     };
     // Without an OAuth app there is no code to exchange.
-    let Some(oauth) = accounts.config().oauth.clone() else {
+    let Some(oauth) = github.oauth.clone() else {
         return Ok(oauth_not_configured_response());
     };
     let query = query_pairs(request.uri.query().unwrap_or(""));
@@ -408,12 +409,10 @@ async fn callback_response(
         ));
     };
 
-    let Some(cookie_state) = verified_cookie(
-        &request.headers,
-        OAUTH_STATE_COOKIE,
-        &accounts.config().session_secret,
-    )
-    .and_then(|payload| unexpired_state(&payload, crate::current_epoch_seconds_i64())) else {
+    let Some(cookie_state) =
+        verified_cookie(&request.headers, OAUTH_STATE_COOKIE, &github.session_secret)
+            .and_then(|payload| unexpired_state(&payload, crate::current_epoch_seconds_i64()))
+    else {
         return Err((
             StatusCode::UNAUTHORIZED,
             "Your GitHub sign-in expired, or it started at a different address of this site. Use the link below to sign in again from this address.",
@@ -427,7 +426,7 @@ async fn callback_response(
         ));
     }
 
-    let access_token = match github_access_token(accounts.config(), &oauth, code).await {
+    let access_token = match github_access_token(&github, &oauth, code).await {
         Ok(access_token) => access_token,
         Err(error) => return Err(github_failure("GitHub token exchange failed.", error)),
     };
@@ -435,7 +434,7 @@ async fn callback_response(
     let return_path = verified_cookie(
         &request.headers,
         OAUTH_RETURN_COOKIE,
-        &accounts.config().session_secret,
+        &github.session_secret,
     )
     .and_then(|payload| {
         let (return_state, path) = oauth_return_destination(&payload)?;
@@ -443,7 +442,7 @@ async fn callback_response(
     })
     .unwrap_or_else(|| "/".to_owned());
 
-    let session = sign_in(state, accounts, &access_token).await?;
+    let session = sign_in(state, accounts, &github, &access_token).await?;
 
     Ok((
         StatusCode::FOUND,
@@ -482,23 +481,41 @@ fn device_client_id(config: &WebServerConfig) -> Option<String> {
     .map(str::to_owned)
 }
 
+/// What both halves of a device sign-in need, or why this request gets none.
+///
+/// The refusals keep their order: a server without accounts says so before it
+/// asks where the request came from, and only the page itself learns whether
+/// there is an app to sign in with.
+#[expect(
+    clippy::result_large_err,
+    reason = "the error is the response sent to the client"
+)]
+fn device_client(
+    state: &AppState,
+    headers: &header::HeaderMap,
+) -> Result<(Arc<Accounts>, Arc<GitHubLoginConfig>, String), Response> {
+    let Some((accounts, github)) = state.accounts_and_login() else {
+        return Err(state.accounts_error());
+    };
+    if let Some(refusal) = super::tasks::device_refusal(headers) {
+        return Err(refusal);
+    }
+    let client_id = device_client_id(&state.config).ok_or_else(oauth_not_configured_response)?;
+    Ok((accounts, github, client_id))
+}
+
 /// Starts a GitHub device authorization: the page shows the user code and
 /// sends the learner to github.com to approve it.
 pub(crate) async fn device_start_handler(
     State(state): State<AppState>,
     request: Request<Body>,
 ) -> Response {
-    let Some(accounts) = state.accounts.clone() else {
-        return state.accounts_error();
-    };
-    if let Some(refusal) = super::tasks::device_refusal(request.headers()) {
-        return refusal;
-    }
-    let Some(client_id) = device_client_id(&state.config) else {
-        return oauth_not_configured_response();
+    let (_, github, client_id) = match device_client(&state, request.headers()) {
+        Ok(client) => client,
+        Err(refusal) => return refusal,
     };
     let Ok(body) = github_oauth_post(
-        accounts.config(),
+        &github,
         "login/device/code",
         &json!({"client_id": client_id,
             "scope": github_oauth_scope(state.config.recording.is_some())}),
@@ -517,11 +534,7 @@ pub(crate) async fn device_start_handler(
     let expires_in = body["expires_in"].as_i64().unwrap_or(900).clamp(60, 1800);
     let cookie = set_cookie(
         DEVICE_COOKIE,
-        &signed_cookie_value(
-            DEVICE_COOKIE,
-            device_code,
-            &accounts.config().session_secret,
-        ),
+        &signed_cookie_value(DEVICE_COOKIE, device_code, &github.session_secret),
         expires_in,
         state.config.production,
     );
@@ -544,27 +557,20 @@ pub(crate) async fn device_poll_handler(
     State(state): State<AppState>,
     request: Request<Body>,
 ) -> Response {
-    let Some(accounts) = state.accounts.clone() else {
-        return state.accounts_error();
+    let (accounts, github, client_id) = match device_client(&state, request.headers()) {
+        Ok(client) => client,
+        Err(refusal) => return refusal,
     };
-    if let Some(refusal) = super::tasks::device_refusal(request.headers()) {
-        return refusal;
-    }
-    let Some(client_id) = device_client_id(&state.config) else {
-        return oauth_not_configured_response();
-    };
-    let Some(device_code) = verified_cookie(
-        request.headers(),
-        DEVICE_COOKIE,
-        &accounts.config().session_secret,
-    ) else {
+    let Some(device_code) =
+        verified_cookie(request.headers(), DEVICE_COOKIE, &github.session_secret)
+    else {
         return json_response(
             StatusCode::BAD_REQUEST,
             json!({ "error": "Start the sign-in again.", "restart": true }),
         );
     };
     let Ok(body) = github_oauth_post(
-        accounts.config(),
+        &github,
         "login/oauth/access_token",
         &json!({
             "client_id": client_id,
@@ -594,7 +600,7 @@ pub(crate) async fn device_poll_handler(
             ),
         };
     };
-    let session = match sign_in(&state, accounts, access_token).await {
+    let session = match sign_in(&state, accounts, &github, access_token).await {
         Ok(session) => session,
         Err((status, message)) => return error_response(status, message),
     };
@@ -618,21 +624,16 @@ pub(crate) async fn device_poll_handler(
 async fn sign_in(
     state: &AppState,
     accounts: Arc<Accounts>,
+    github: &GitHubLoginConfig,
     access_token: &str,
 ) -> Result<String, (StatusCode, &'static str)> {
-    let profile = match github_profile(
-        accounts.config(),
-        access_token,
-        state.config.recording.is_some(),
-    )
-    .await
+    let profile = match github_profile(github, access_token, state.config.recording.is_some()).await
     {
         Ok(profile) => profile,
         Err(error) => {
             return Err(github_failure("GitHub profile request failed.", error));
         }
     };
-    let session_secret = accounts.config().session_secret.clone();
     let Ok(session_id) = blocking(move || create_session(&accounts, &profile)).await else {
         return Err((
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -641,7 +642,7 @@ async fn sign_in(
     };
     Ok(session_cookie(
         &session_id,
-        &session_secret,
+        &github.session_secret,
         state.config.production,
     ))
 }
@@ -653,7 +654,7 @@ pub(crate) async fn session_handler(
     // Never a constant: a server with no cookie secret and no database cannot
     // record a login at all, and telling the page to demand one anyway leaves
     // the candidate typing a username into an endpoint that answers 404.
-    let login_required = state.accounts_required;
+    let login_required = state.accounts_required();
 
     // The lobby offers lengths this deployment may not be able to record, and
     // only the server knows the recording cap. Answered on both branches
@@ -669,8 +670,9 @@ pub(crate) async fn session_handler(
         .dispatcher
         .as_ref()
         .and_then(|dispatcher| dispatcher.candidate_video());
-    let Ok(user) = current_user(state.accounts.as_ref(), request.headers()).await else {
-        return server_error("Could not read account session.");
+    let user = match signed_in(&state, request.headers()).await {
+        Ok(user) => user,
+        Err(refusal) => return refusal,
     };
     let mut session = json!({
         "signedIn": user.is_some(),
@@ -697,16 +699,24 @@ pub(crate) async fn session_handler(
     )
 }
 
+/// Refuses another site's page before the cookie is read or cleared: a form
+/// post needs no CORS preflight, so any page a signed-in person opened could
+/// otherwise sign them out of an interview under way.
 pub(crate) async fn logout_handler(
     State(state): State<AppState>,
     request: Request<Body>,
 ) -> Response {
-    if let Some(accounts) = state.accounts.clone()
-        && let Some(session_id) = verified_cookie(
-            request.headers(),
-            SESSION_COOKIE,
-            &accounts.config().session_secret,
-        )
+    let headers = request.headers();
+    let ours = fetched_from_this_site(headers).unwrap_or_else(|| {
+        !headers.contains_key(header::ORIGIN)
+            || origin_is_this_server(headers, request.uri(), state.config.production)
+    });
+    if !ours {
+        return error_response(StatusCode::FORBIDDEN, "Sign out from this site's own page.");
+    }
+    if let Some((accounts, github)) = state.accounts_and_login()
+        && let Some(session_id) =
+            verified_cookie(request.headers(), SESSION_COOKIE, &github.session_secret)
     {
         // The cookie is cleared below either way, so a failure here does not
         // change the answer. It does leave a live session row behind until it

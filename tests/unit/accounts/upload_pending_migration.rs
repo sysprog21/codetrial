@@ -3,7 +3,6 @@
 //! `schema.migration_tests.rs` to its committed size.
 
 use super::*;
-use crate::accounts::{Accounts, GitHubLoginConfig};
 
 /// A version 15 database already holds delivered recordings. Their files were
 /// written down only after the upload finished, so the upgrade must keep each
@@ -13,14 +12,7 @@ use crate::accounts::{Accounts, GitHubLoginConfig};
 /// file it already names.
 #[test]
 fn an_existing_recording_keeps_its_file_and_owes_no_upload() {
-    let accounts = Accounts::open(GitHubLoginConfig {
-        oauth: None,
-        session_secret: "migration".into(),
-        db_path: ":memory:".into(),
-        oauth_base_url: String::new(),
-        api_base_url: String::new(),
-    })
-    .unwrap();
+    let accounts = crate::accounts::fixture::unmigrated_accounts();
     accounts
         .with(|connection| {
             for migration in &ACCOUNT_MIGRATIONS[..15] {

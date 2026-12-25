@@ -4,7 +4,6 @@
 # change: run `check-structure --update-allow` on this file, which adds nothing new.
 # Each entry ends with ` # ` and why it is allowed; a new one is added
 # by hand, with its reason, in a commit that says why.
-field-leak codetrial::accounts::Accounts::config # recorded when the gate was added
 field-leak codetrial::livekit::InterviewContext::boot # a Copy bundle of borrows every room handler reads; its only field of its own is a test endpoint
 field-leak codetrial::livekit::InterviewContext::config # a Copy bundle of borrows every room handler reads; its only field of its own is a test endpoint
 field-leak codetrial::livekit::InterviewContext::events # a Copy bundle of borrows every room handler reads; its only field of its own is a test endpoint

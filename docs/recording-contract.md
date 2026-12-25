@@ -732,7 +732,7 @@ review without a recording to review it beside.
 | `413 replay_event_too_large` | one payload over 64 KiB |
 | `413 replay_batch_too_large` | over 32 events, or over 256 KiB of body |
 | `413 replay_quota_exceeded` | the interview is at one of its two ceilings |
-| `404 recording_not_found` | no such interview, not this account's, or consent withdrawn |
+| `404 recording_not_found` | no such interview, not this account's, consent withdrawn, or its recording deleted |
 | `404 recording_not_enabled` | this server records nothing |
 
 A batch is all of its events or none. A batch that stored its first half and
@@ -802,14 +802,14 @@ signed it has to belong to the project that owns that room, the same rule the
 webhook route applies. The room then names the recording, which names the
 interview, which is whose replay is returned.
 
-The rule this enforces, stated plainly, is that a participant of a room may read
-that room's replay. It is not narrower than that, and the ceiling is worth
-writing down: a candidate's own join token and an observer token would pass it
-too. Today that grants nothing, because every join token for an interview room
-belongs either to the account that owns the interview or to this server's own
-agent, and the observer route only issues one to the interview's owner. A
-credential handed to anyone else, a reviewer's viewing token among them, would
-have to narrow this check first. Whether the Egress token carries a
+The rule this enforces, stated plainly, is that a participant of a room other
+than the pages this server serves may read that room's replay. A candidate's
+join token and an observer token are refused by their identity, because a
+pinned development room is handed from one interview to the next and a token
+kept from an earlier one names it too. Egress chooses the recorder's identity,
+so the check turns away the identities this server mints rather than requiring
+the recorder's. A credential handed to anyone else, a reviewer's viewing token
+among them, would have to narrow this check first. Whether the Egress token carries a
 distinguishing grant, `hidden` or `recorder`, that this check could require is
 not known: it can only be read from a token LiveKit issues to a real Egress, and
 no check here records one.
@@ -1093,9 +1093,9 @@ never stored, which finishes a file with a hole in it.
 queue row by hand. The worker reopens a `drive_failed` recording when it claims
 one, guarded in the statement rather than in the transition table: "failed for
 this one reason" is not a state the table has, and giving it one would make every
-other failure re-openable too. A reopen the database fails to write leaves the
-claim to expire rather than releasing it, since releasing would delete the queue
-row and the retry with it. The bytes never left the staging bucket, which is
+other failure re-openable too. When the database fails to write the reopen, the
+claim is left to expire rather than released, since releasing would delete the
+queue row and the retry with it. The bytes never left the staging bucket, which is
 why this is a delivery to retry rather than an interview to record again.
 The sweeper and the worker run side by side, so a deletion claims its row
 before it deletes anything, by writing `expires_at` on a row in `ready`,

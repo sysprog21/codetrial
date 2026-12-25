@@ -6,6 +6,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { failFetchWith, stallFetch } from "./source.js";
 
 const replayFeed = await import("../../web/replay-feed.js");
 
@@ -384,4 +385,36 @@ test("replay-feed keeps a batch of exactly the keepalive budget in one post", as
     clock.restore();
     delete globalThis.fetch;
   }
+});
+
+test("a batch the server never answers does not stop the feed", async (t) => {
+  // Flushes are chained, so every later batch waits behind this one.
+  const feed = await import("../../web/replay-feed.js?stalled");
+  const stall = stallFetch(t);
+  const posts = [];
+  const restore = failFetchWith((_url, init) => {
+    posts.push(JSON.parse(init.body).events.map(({ payload }) => payload.text));
+    return posts.length === 1
+      ? stall.untilAborted(init.signal)
+      : Promise.resolve({ status: 204, headers: { get: () => null } });
+  });
+  t.after(() => {
+    feed.closeReplay();
+    restore();
+  });
+  feed.initReplay({
+    state: { interviewId: "i1" },
+    nodes: {},
+    recordingEnabled: true,
+    consentVersion: "v1",
+    replayVersion: 1,
+  });
+  feed.recordReplay("transcript", { text: "stalled" });
+  void feed.flushReplay();
+  await new Promise(setImmediate);
+  feed.recordReplay("transcript", { text: "next" });
+  const second = feed.flushReplay();
+  stall.expire();
+  await second;
+  assert.deepEqual(posts, [["stalled"], ["next"]], "dropped, not sent twice");
 });

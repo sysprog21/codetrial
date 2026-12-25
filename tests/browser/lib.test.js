@@ -1069,7 +1069,7 @@ test("ending waits for a report only after startup and while the interviewer rem
   assert.match(end, /nodes\.forceReport\.hidden = reportComing;/);
   assert.match(
     end,
-    /if \(!reportComing\)\s+void activeRun\s*\.catch\(\(\) => \{\}\)\s*\.then\(\(\) => setTimeout\(showReport, /,
+    /if \(!reportComing\)\s+void Promise\.race\(\[\s*activeRun\.catch\(\(\) => \{\}\),[^\]]+OFFLINE_RUN_WAIT_MS\)\),\s*\]\)\.then\(\(\) => setTimeout\(showReport, /,
   );
   assert.doesNotMatch(
     end,

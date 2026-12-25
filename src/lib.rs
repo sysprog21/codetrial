@@ -22,6 +22,10 @@ pub mod web;
 #[path = "../tests/unit/root/isolation.rs"]
 mod test_isolation;
 
+#[cfg(test)]
+#[path = "../tests/unit/root/scratch.rs"]
+pub(crate) mod scratch;
+
 /// Lives here rather than in one of the modules because `accounts` stamps rows
 /// with it and `web` stamps tokens with it, and neither should have to depend
 /// on the other for a clock.
@@ -66,10 +70,17 @@ pub fn current_epoch_millis() -> u64 {
 ///
 /// Lives here for the same reason the clocks above do: `recording` and `tasks`
 /// both format with it, and neither should depend on the other for it. A time
-/// past what `chrono` can hold reads as the last one it can.
+/// past what `chrono` can hold reads as the nearest one it can, so one far in
+/// the past stays in the past.
 pub fn rfc3339(epoch_seconds: i64) -> String {
-    chrono::DateTime::from_timestamp(epoch_seconds, 0)
-        .unwrap_or(chrono::DateTime::<chrono::Utc>::MAX_UTC)
+    use chrono::{DateTime, Utc};
+    let nearest = if epoch_seconds.is_negative() {
+        DateTime::<Utc>::MIN_UTC
+    } else {
+        DateTime::<Utc>::MAX_UTC
+    };
+    DateTime::from_timestamp(epoch_seconds, 0)
+        .unwrap_or(nearest)
         .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 

@@ -125,6 +125,14 @@ fn audio_storage_cannot_be_served_under_the_static_web_root() {
         &outside,
         &base.join("missing-web")
     ));
+
+    // A web root that cannot be listed may hold a link to the audio, so it is
+    // not taken as proof that there is none.
+    let unlisted = base.join("web-file");
+    std::fs::write(&unlisted, "").unwrap();
+    assert!(!codetrial::config::peer_audio_storage_is_private(
+        &outside, &unlisted
+    ));
     #[cfg(unix)]
     {
         let link = base.join("audio-link");

@@ -22,6 +22,8 @@ mod late_create;
 mod reopen_retry;
 #[path = "replay_retention.rs"]
 mod replay_retention;
+#[path = "start_retry.rs"]
+mod start_retry;
 use crate::failure::{FakeDelivery, deliver, exhaust, transferring};
 use crate::lifecycle::{FakeProvider, harness, recorded, start, state_of};
 

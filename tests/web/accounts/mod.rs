@@ -133,12 +133,8 @@ async fn account_routes_record_interviewee_github_login() {
                 "peerEnabled": false, "peerMaxRoundMinutes": null, "peerObserverAvailable": false, "peerAudioAvailable": false, "candidateVideo": null})
     );
 
-    let signed_in = client
-        .get(format!("{base}/api/session"))
-        .header("cookie", session_cookie)
-        .send()
+    let signed_in = get(&client, &format!("{base}/api/session"), &session_cookie)
         .await
-        .unwrap()
         .json::<Value>()
         .await
         .unwrap();
@@ -266,12 +262,8 @@ async fn a_claimed_handle_does_not_reach_an_earlier_candidates_reports() {
     let second = record_login(&client, &base, "octocat").await;
     assert_ne!(first, second, "each recorded login is its own account");
 
-    let reports = client
-        .get(format!("{base}/api/reports"))
-        .header("cookie", &second)
-        .send()
+    let reports = get(&client, &format!("{base}/api/reports"), &second)
         .await
-        .unwrap()
         .json::<Value>()
         .await
         .unwrap();
@@ -281,12 +273,8 @@ async fn a_claimed_handle_does_not_reach_an_earlier_candidates_reports() {
         "claiming a handle must not inherit the reports filed under it"
     );
 
-    let mine = client
-        .get(format!("{base}/api/reports"))
-        .header("cookie", &first)
-        .send()
+    let mine = get(&client, &format!("{base}/api/reports"), &first)
         .await
-        .unwrap()
         .json::<Value>()
         .await
         .unwrap();
@@ -523,12 +511,8 @@ async fn a_forged_session_cookie_is_not_a_session() {
         ),
     ] {
         let forged = format!("codetrial_session={value}");
-        let session = client
-            .get(format!("{base}/api/session"))
-            .header("cookie", &forged)
-            .send()
+        let session = get(&client, &format!("{base}/api/session"), &forged)
             .await
-            .unwrap()
             .json::<Value>()
             .await
             .unwrap();
@@ -548,12 +532,8 @@ async fn a_forged_session_cookie_is_not_a_session() {
 
     // And the cookie the server signed still works, so the four refusals are a
     // check rather than a server that refuses every cookie.
-    let signed_in = client
-        .get(format!("{base}/api/session"))
-        .header("cookie", &cookie)
-        .send()
+    let signed_in = get(&client, &format!("{base}/api/session"), &cookie)
         .await
-        .unwrap()
         .json::<Value>()
         .await
         .unwrap();
@@ -660,24 +640,16 @@ async fn account_reports_are_scoped_to_the_signed_in_user() {
     let user_one_cookie = session_cookie("session-one");
     let user_two_cookie = session_cookie("session-two");
 
-    let session = client
-        .get(format!("{base}/api/session"))
-        .header("cookie", &user_one_cookie)
-        .send()
+    let session = get(&client, &format!("{base}/api/session"), &user_one_cookie)
         .await
-        .unwrap()
         .json::<Value>()
         .await
         .unwrap();
     assert_eq!(session["signedIn"], true);
     assert_eq!(session["user"]["login"], "one");
 
-    let reports = client
-        .get(format!("{base}/api/reports"))
-        .header("cookie", &user_one_cookie)
-        .send()
+    let reports = get(&client, &format!("{base}/api/reports"), &user_one_cookie)
         .await
-        .unwrap()
         .json::<Value>()
         .await
         .unwrap();
@@ -751,23 +723,15 @@ async fn account_reports_are_scoped_to_the_signed_in_user() {
         json!({ "deleted": 2 })
     );
 
-    let user_one_reports = client
-        .get(format!("{base}/api/reports"))
-        .header("cookie", &user_one_cookie)
-        .send()
+    let user_one_reports = get(&client, &format!("{base}/api/reports"), &user_one_cookie)
         .await
-        .unwrap()
         .json::<Value>()
         .await
         .unwrap();
     assert!(user_one_reports["reports"].as_array().unwrap().is_empty());
 
-    let user_two_reports = client
-        .get(format!("{base}/api/reports"))
-        .header("cookie", &user_two_cookie)
-        .send()
+    let user_two_reports = get(&client, &format!("{base}/api/reports"), &user_two_cookie)
         .await
-        .unwrap()
         .json::<Value>()
         .await
         .unwrap();
@@ -788,12 +752,8 @@ async fn account_reports_are_scoped_to_the_signed_in_user() {
     assert_eq!(logout.status(), 200);
     assert_eq!(logout.headers()["content-type"], "application/json");
     assert_eq!(logout.headers()["cache-control"], "no-store");
-    let signed_out = client
-        .get(format!("{base}/api/session"))
-        .header("cookie", &user_one_cookie)
-        .send()
+    let signed_out = get(&client, &format!("{base}/api/session"), &user_one_cookie)
         .await
-        .unwrap()
         .json::<Value>()
         .await
         .unwrap();
@@ -885,14 +845,11 @@ async fn github_callback_stores_only_the_primary_verified_email() {
     assert_eq!(response.status(), 302);
     let session_cookie = cookie_pair(response.headers(), "codetrial_session");
 
-    let (email, verified): (Option<String>, i64) = rusqlite::Connection::open(&path)
-        .unwrap()
-        .query_row(
-            "SELECT email, email_verified FROM users WHERE github_id = 303",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .unwrap();
+    let (email, verified): (Option<String>, i64) = row(
+        &path,
+        "SELECT email, email_verified FROM users WHERE github_id = 303",
+        [],
+    );
     assert_eq!(
         email.as_deref(),
         Some("octocat@example.test"),
@@ -1038,14 +995,11 @@ async fn a_failed_email_lookup_does_not_unverify_an_account() {
     );
     assert!(body.contains("href=\"/api/login\""));
 
-    let (email, verified): (Option<String>, i64) = rusqlite::Connection::open(&path)
-        .unwrap()
-        .query_row(
-            "SELECT email, email_verified FROM users WHERE github_id = 303",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .unwrap();
+    let (email, verified): (Option<String>, i64) = row(
+        &path,
+        "SELECT email, email_verified FROM users WHERE github_id = 303",
+        [],
+    );
     assert_eq!(email.as_deref(), Some("octocat@example.test"));
     assert_eq!(verified, 1, "the address survives the outage");
 
@@ -1130,12 +1084,7 @@ async fn typed_handle_does_not_inherit_oauth_identity() {
         ("OAuth", oauth_cookie, true),
         ("typed", typed_cookie, false),
     ] {
-        let response = client
-            .get(format!("{base}/api/session"))
-            .header("cookie", cookie)
-            .send()
-            .await
-            .unwrap();
+        let response = get(&client, &format!("{base}/api/session"), &cookie).await;
         assert_eq!(response.status(), 200, "{label} session should be readable");
 
         let session = response.json::<Value>().await.unwrap();
@@ -1175,21 +1124,11 @@ async fn oauth_session_is_identity_verified_without_email() {
 
     let cookie = cookie_pair(response.headers(), "codetrial_session");
 
-    let response = client
-        .get(format!("{base}/api/session"))
-        .header("cookie", cookie)
-        .send()
-        .await
-        .unwrap();
+    let response = get(&client, &format!("{base}/api/session"), &cookie).await;
     assert_eq!(response.status(), 200);
     let session = response.json::<Value>().await.unwrap();
 
-    let email: Option<String> = rusqlite::Connection::open(&path)
-        .unwrap()
-        .query_row("SELECT email FROM users WHERE github_id = 303", [], |row| {
-            row.get(0)
-        })
-        .unwrap();
+    let email: Option<String> = cell(&path, "SELECT email FROM users WHERE github_id = 303", []);
 
     server.shutdown().await;
     github_server.shutdown().await;
@@ -1217,12 +1156,7 @@ async fn zero_github_id_is_not_identity_verified() {
         assert_eq!(updated, 1);
     }
 
-    let response = client
-        .get(format!("{base}/api/session"))
-        .header("cookie", cookie)
-        .send()
-        .await
-        .unwrap();
+    let response = get(&client, &format!("{base}/api/session"), &cookie).await;
     assert_eq!(response.status(), 200);
 
     let session = response.json::<Value>().await.unwrap();

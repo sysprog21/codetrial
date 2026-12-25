@@ -11,7 +11,7 @@ use std::net::SocketAddr;
 use crate::tasks::access::{AccessError, Admission, Preparation, ResultLookup, TaskService};
 use crate::tasks::package::Assignment;
 
-use super::limits::read_body_with;
+use super::limits::{BODY_TIMED_OUT, read_body_with};
 use super::owner::Owner;
 use super::{AppState, MAX_BODY_BYTES, json_response};
 
@@ -432,10 +432,7 @@ pub(crate) fn task_csrf(headers: &HeaderMap) -> bool {
     {
         return false;
     }
-    headers
-        .get("sec-fetch-site")
-        .and_then(|v| v.to_str().ok())
-        .is_none_or(|site| matches!(site, "same-origin" | "none"))
+    super::owner::fetched_from_this_site(headers).unwrap_or(true)
 }
 
 #[derive(Deserialize)]
@@ -462,7 +459,7 @@ pub(crate) async fn task_unlock_handler(
     if learner.github_id.is_none() {
         return refuse("authentication_required");
     }
-    let bytes = match read_body_with(request.into_body(), MAX_BODY_BYTES, || {
+    let bytes = match read_body_with(request.into_body(), MAX_BODY_BYTES, BODY_TIMED_OUT, || {
         refuse("request_too_large")
     })
     .await
@@ -594,7 +591,7 @@ pub(crate) async fn task_start_handler(
             retry_after: Some(60),
         });
     }
-    let bytes = match read_body_with(request.into_body(), MAX_BODY_BYTES, || {
+    let bytes = match read_body_with(request.into_body(), MAX_BODY_BYTES, BODY_TIMED_OUT, || {
         refuse("request_too_large")
     })
     .await

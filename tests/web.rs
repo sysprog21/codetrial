@@ -171,6 +171,33 @@ fn insert_session(connection: &rusqlite::Connection, token: &str, user_id: i64) 
         .unwrap();
 }
 
+/// Runs one statement on the server's own database.
+fn run(path: &Path, sql: &str, params: impl rusqlite::Params) {
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .execute(sql, params)
+        .unwrap();
+}
+
+/// The first column of the one row a query answers with.
+fn cell<T: rusqlite::types::FromSql>(path: &Path, sql: &str, params: impl rusqlite::Params) -> T {
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .query_row(sql, params, |row| row.get(0))
+        .unwrap()
+}
+
+/// The one row a query answers with, as a tuple of its columns.
+fn row<T>(path: &Path, sql: &str, params: impl rusqlite::Params) -> T
+where
+    T: for<'a> TryFrom<&'a rusqlite::Row<'a>, Error = rusqlite::Error>,
+{
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .query_row(sql, params, |row| T::try_from(row))
+        .unwrap()
+}
+
 /// The cookie a browser holding the session `token` sends to a server built on
 /// these fixtures' secret.
 fn session_cookie(token: &str) -> String {
@@ -178,6 +205,16 @@ fn session_cookie(token: &str) -> String {
         "codetrial_session={}",
         signed_cookie("codetrial_session", token, "session-secret")
     )
+}
+
+/// Reads `url` as the browser holding `cookie`.
+async fn get(client: &reqwest::Client, url: &str, cookie: &str) -> reqwest::Response {
+    client
+        .get(url)
+        .header("cookie", cookie)
+        .send()
+        .await
+        .unwrap()
 }
 
 /// Asks for an interview token with `body` as the request.

@@ -4,7 +4,9 @@ use std::num::IntErrorKind;
 use std::path::Path;
 
 mod peer_observer;
-pub(crate) use peer_observer::ensure_private_directory;
+pub(crate) use peer_observer::{
+    AUDIO_DIR_SERVED, ensure_private_directory, planned_audio_storage_is_served,
+};
 pub use peer_observer::{MAX_CAPTURE_SECONDS, peer_audio_storage_is_private};
 
 mod peer;
@@ -957,8 +959,8 @@ const _: () = assert!(
     DEFAULT_DURATION_MIN <= DEFAULT_RECORDING_MAX_MINUTES,
     "the default recording cap is below the default interview length"
 );
-/// Kilobits per second. The contract's ceiling, written down in one place:
-/// `recording::OUTPUT_VIDEO_BITRATE` is this value.
+/// Kilobits per second: the video bitrate the output contract agreed to, which
+/// a deployment may set otherwise.
 pub const DEFAULT_RECORDING_BITRATE: u32 = 2000;
 /// Bounds, not preferences. Below the floor the 720p output is unwatchable and
 /// the recording is worthless; above the ceiling an operator has quietly

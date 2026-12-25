@@ -230,10 +230,9 @@ impl LocalDispatcher {
                 );
                 return Err(DispatchRefusal::AtCapacity);
             }
-            Reservation::GuestRoomInUse => {
+            Reservation::RoomInUse => {
                 eprintln!(
-                    "codetrial dispatch_refused room={room_name} \
-                     reason=guest_room_in_use guest=true"
+                    "codetrial dispatch_refused room={room_name} reason=room_in_use guest={guest}"
                 );
                 return Err(DispatchRefusal::AtCapacity);
             }
@@ -374,7 +373,8 @@ enum Reservation {
     },
     /// The account already holds as many unjoined starts as it may.
     TooManyWaiting,
-    GuestRoomInUse,
+    /// Live, and held by someone else: a guest, or another account.
+    RoomInUse,
     Finalizing,
     Closed,
 }
@@ -405,8 +405,19 @@ impl LocalDispatcher {
             {
                 return Reservation::Finalizing;
             }
-            if guest || state.guest_live.contains(room_name) {
-                return Reservation::GuestRoomInUse;
+
+            // Only the start's own account may have it again. A second account
+            // would be handed a seat in someone else's interview, and its grant
+            // would let it observe the rest; a pinned room gives every account
+            // the same name.
+            if guest
+                || state.guest_live.contains(room_name)
+                || state
+                    .starts
+                    .get(room_name)
+                    .is_some_and(|start| start.owner != owner)
+            {
+                return Reservation::RoomInUse;
             }
 
             return if *assessing {

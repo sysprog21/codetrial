@@ -11,7 +11,7 @@ use crate::accounts::Accounts;
 
 use super::store::{
     CONSENT_PRESENT, DELIVERY_CLAIM_SECONDS, DeliveryHandles, FORGET_DRIVE_FILE, delivery_handles,
-    on_row, wrote,
+    on_row,
 };
 use super::{
     Clock, CreateFailure, DeliveryProvider, Failure, Recorder, Recording, RecordingState, audit,
@@ -554,7 +554,13 @@ struct CleanupScope {
     keep_permission: Option<String>,
 }
 
-async fn cleanup_scope(accounts: &Arc<Accounts>, recording_id: &str) -> CleanupScope {
+/// Nothing where the row is gone, and an error where it could not be read:
+/// neither is permission to delete, and only the second leaves files behind
+/// that nobody was told about.
+async fn cleanup_scope(
+    accounts: &Arc<Accounts>,
+    recording_id: &str,
+) -> rusqlite::Result<CleanupScope> {
     let row = on_row(accounts, recording_id, |accounts, id| {
         accounts.with(|connection| {
             connection
@@ -567,14 +573,12 @@ async fn cleanup_scope(accounts: &Arc<Accounts>, recording_id: &str) -> CleanupS
                 .optional()
         })
     })
-    .await;
-    let Ok(Some((state, error, keep_file, keep_permission))) = row else {
-        return CleanupScope::default();
+    .await?;
+    let Some((state, error, keep_file, keep_permission)) = row else {
+        return Ok(CleanupScope::default());
     };
     let retried = error.as_deref().and_then(Failure::parse) == Some(Failure::Drive);
-    match RecordingState::parse(&state) {
-        None => CleanupScope::default(),
-
+    Ok(match RecordingState::parse(&state) {
         // A delivery another worker is still making, or one the queue will come
         // back to. Its staged object stays; the file this invocation uploaded
         // and never recorded does not belong to that retry and would be
@@ -597,8 +601,8 @@ async fn cleanup_scope(accounts: &Arc<Accounts>, recording_id: &str) -> CleanupS
                 ..CleanupScope::default()
             }
         }
-        Some(_) => CleanupScope::default(),
-    }
+        Some(_) | None => CleanupScope::default(),
+    })
 }
 
 /// The cleanup one lost delivery is allowed to perform.
@@ -617,7 +621,13 @@ async fn clean_up_after_losing(
     create_sent_at: Option<i64>,
     gcs_object: &str,
 ) {
-    let scope = cleanup_scope(accounts, recording_id).await;
+    let scope = match cleanup_scope(accounts, recording_id).await {
+        Ok(scope) => scope,
+        Err(error) => {
+            let unread = format!("nothing was deleted, the recording could not be read: {error}");
+            return report_cleanup(recording_id, step, Err(unread));
+        }
+    };
     let (drive_file_id, permission) = if scope.mine { mine } else { (None, None) };
     let drive_file_id = drive_file_id.filter(|file| Some(*file) != scope.keep_file.as_deref());
     let permission = permission.filter(|&(file, permission)| {
@@ -679,15 +689,15 @@ async fn clean_up_after_losing(
 /// carrying any other time is left as it is, since that create may still
 /// land and a deletion has to search for its file.
 fn end_create_wait(accounts: &Accounts, recording_id: &str, sent_at: i64) -> rusqlite::Result<()> {
-    wrote(
-        accounts,
-        "
+    accounts
+        .wrote(
+            "
         UPDATE recordings SET drive_create_sent_at = NULL
         WHERE id = ?1 AND drive_create_sent_at = ?2
         ",
-        (recording_id, sent_at),
-    )?;
-    Ok(())
+            (recording_id, sent_at),
+        )
+        .map(drop)
 }
 
 /// Give up a Drive handle whose file is gone.
@@ -696,18 +706,18 @@ fn forget_drive_file(
     recording_id: &str,
     drive_file_id: &str,
 ) -> rusqlite::Result<()> {
-    wrote(
-        accounts,
-        &format!(
-            "
+    accounts
+        .wrote(
+            &format!(
+                "
         UPDATE recordings
         SET {FORGET_DRIVE_FILE}, drive_permission_id = NULL
         WHERE id = ?1 AND drive_file_id = ?2 AND deleted_at IS NULL
         "
-        ),
-        (recording_id, drive_file_id),
-    )?;
-    Ok(())
+            ),
+            (recording_id, drive_file_id),
+        )
+        .map(drop)
 }
 
 /// A cleanup that itself failed, said out loud.
@@ -744,8 +754,7 @@ async fn record_delivery_failure(
 ) {
     let now = recorder.clock.now();
     let _ = on_row(accounts, recording_id, move |accounts, id| {
-        wrote(
-            accounts,
+        accounts.wrote(
             &format!(
                 "
         UPDATE recordings
@@ -761,8 +770,7 @@ async fn record_delivery_failure(
 
 /// Writes down that a Drive create is about to be sent.
 fn mark_create_sent(accounts: &Accounts, recording_id: &str, now: i64) -> rusqlite::Result<bool> {
-    wrote(
-        accounts,
+    accounts.wrote(
         &format!(
             "
         UPDATE recordings SET drive_create_sent_at = ?2
@@ -791,8 +799,7 @@ fn reserve_drive_file(
     drive_file_id: &str,
     sent_at: Option<i64>,
 ) -> rusqlite::Result<bool> {
-    wrote(
-        accounts,
+    accounts.wrote(
         &format!(
             "
         UPDATE recordings
@@ -812,8 +819,7 @@ fn mark_file_uploaded(
     recording_id: &str,
     drive_file_id: &str,
 ) -> rusqlite::Result<bool> {
-    wrote(
-        accounts,
+    accounts.wrote(
         &format!(
             "
         UPDATE recordings SET drive_upload_pending = 0
@@ -831,8 +837,7 @@ fn set_drive_permission(
     recording_id: &str,
     permission_id: &str,
 ) -> rusqlite::Result<bool> {
-    wrote(
-        accounts,
+    accounts.wrote(
         &format!(
             "
         UPDATE recordings SET drive_permission_id = ?2
@@ -851,8 +856,7 @@ fn set_gcs_object(
     recording_id: &str,
     gcs_object: &str,
 ) -> rusqlite::Result<bool> {
-    wrote(
-        accounts,
+    accounts.wrote(
         &format!(
             "UPDATE recordings SET gcs_object = ?2
                  WHERE id = ?1 AND state = 'transferring' AND {CONSENT_PRESENT}"
@@ -870,8 +874,7 @@ fn finish_delivery(
     expires_at: i64,
 ) -> rusqlite::Result<bool> {
     let now = clock.now();
-    wrote(
-        accounts,
+    accounts.wrote(
         &format!(
             "
         UPDATE recordings
@@ -889,3 +892,7 @@ fn finish_delivery(
         (recording_id, expires_at, now),
     )
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/recording/transfer.rs"]
+mod tests;

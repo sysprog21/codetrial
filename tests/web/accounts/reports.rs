@@ -230,15 +230,13 @@ async fn a_listed_report_is_its_stored_text() {
     let zeros = vec!["0"; (MAX_REPORT_BYTES - 200) / 2].join(",");
     let payload = format!(r#"{{"big":{big},"dense":[{zeros}],"problemId":"two-sum"}}"#);
     assert!(payload.len() <= MAX_REPORT_BYTES);
-    rusqlite::Connection::open(&path)
-        .unwrap()
-        .execute(
-            "INSERT INTO reports (id, user_id, problem_id, payload, created_at, updated_at)
+    run(
+        &path,
+        "INSERT INTO reports (id, user_id, problem_id, payload, created_at, updated_at)
              VALUES ('dense', 1, 'two-sum', ?1, 1, 2), ('listed', 1, 'two-sum', '[1,2]', 1, 1),
                     ('edited', 1, 'two-sum', 'not json', 1, 0)",
-            [&payload],
-        )
-        .unwrap();
+        [&payload],
+    );
     let (base, server) = spawn_web_server(config).await;
 
     let listed = http_client()
@@ -300,12 +298,8 @@ async fn post_report(
 /// The ids `/api/reports` lists for the account `cookie` signs in, in the
 /// order listed.
 async fn listed_ids(client: &reqwest::Client, base: &str, cookie: &str) -> Vec<String> {
-    let listed = client
-        .get(format!("{base}/api/reports"))
-        .header("cookie", cookie)
-        .send()
+    let listed = get(client, &format!("{base}/api/reports"), cookie)
         .await
-        .unwrap()
         .json::<Value>()
         .await
         .unwrap();
@@ -315,4 +309,26 @@ async fn listed_ids(client: &reqwest::Client, base: &str, cookie: &str) -> Vec<S
         .iter()
         .map(|report| report["id"].as_str().unwrap().to_string())
         .collect()
+}
+
+/// A row keeps the report's id and problem beside the payload that names them,
+/// so a body that is mostly an id stored nearly twice the ceiling.
+#[tokio::test]
+async fn a_report_that_is_mostly_its_id_is_held_to_the_ceiling() {
+    let (config, cookie, path) = signed_in_web_config("report-long-id");
+    let (base, server) = spawn_web_server(config).await;
+    let client = http_client();
+    let long = "i".repeat(MAX_REPORT_BYTES * 2 / 3);
+    for (id, problem) in [(long.as_str(), "two-sum"), ("short", long.as_str())] {
+        let body = json!({ "id": id, "problemId": problem }).to_string();
+        assert!(
+            body.len() < MAX_REPORT_BYTES,
+            "the body is inside the limit"
+        );
+        let refused = post_report(&client, &base, &cookie, body).await;
+        assert_eq!(refused.status(), 413);
+    }
+    assert!(listed_ids(&client, &base, &cookie).await.is_empty());
+    server.shutdown().await;
+    remove_database(path).await;
 }

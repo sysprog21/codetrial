@@ -976,6 +976,30 @@ it("an offline End waits for the run in flight before the summary", async (t) =>
   );
 });
 
+// A judge that never arrives leaves the run open, and the summary goes without
+// it rather than never.
+it("an offline End does not wait for ever on a stalled run", async (t) => {
+  const page = await openPage(t);
+  page.on("dialog", (dialog) => dialog.accept());
+  await page.clock.install();
+  await page.route("**/judges/chargeback-pair-match.json", () => {});
+  await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
+    waitUntil: "domcontentloaded",
+  });
+  await closeSetupCheck(page);
+  await page.locator("#language-select").selectOption("javascript");
+  await page.evaluate(() => document.querySelector("#run-tests").click());
+  await page.waitForFunction(
+    () => document.querySelector("#run-tests").textContent === "Running...",
+  );
+  await page.evaluate(() => document.querySelector("#end").click());
+  const summary = page.locator("#report-modal");
+  await page.clock.runFor(5_000);
+  assert.equal(await summary.isVisible(), false, "a run still has time");
+  await page.clock.runFor(6_000);
+  await summary.waitFor({ timeout: 5_000 });
+});
+
 const SAVED_KEY = "codetrial.candidateCases.distinct-keystroke-stretch";
 
 /// Opens a page whose tab storage holds a valid case, then one holding NUL and

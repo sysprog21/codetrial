@@ -625,7 +625,8 @@ fn the_room_loop_evicts_a_duplicate_only_through_the_helper() {
 ///
 /// The predicate is unit tested above; this is the path that consults it,
 /// which is where losing the race with a departing agent used to end the
-/// interview.
+/// interview. Only the participant that had already left is logged as gone:
+/// one actually removed says nothing more.
 #[tokio::test]
 async fn a_removal_consults_the_predicate_before_giving_up() {
     let gone = RoomService::start(vec![(
@@ -633,16 +634,36 @@ async fn a_removal_consults_the_predicate_before_giving_up() {
         r#"{"code":"not_found","msg":"participant does not exist"}"#,
     )])
     .await;
+    let mut logged = Vec::new();
     remove_room_participant(
         &gone.config(),
         "interview-abc12345",
         "agent-old",
         1_700_000_000,
+        &mut logged,
     )
     .await
     .expect("a participant that already left is not a failure");
     let (path, _) = gone.requests().into_iter().next().unwrap();
     assert_eq!(path, "/twirp/livekit.RoomService/RemoveParticipant");
+    assert_eq!(
+        String::from_utf8(logged).unwrap(),
+        "duplicate LiveKit agent participant already gone \
+         room=interview-abc12345 identity=agent-old\n"
+    );
+
+    let removed = RoomService::start(vec![(200, r#"{}"#)]).await;
+    let mut logged = Vec::new();
+    remove_room_participant(
+        &removed.config(),
+        "interview-abc12345",
+        "agent-old",
+        1_700_000_000,
+        &mut logged,
+    )
+    .await
+    .expect("a removal LiveKit accepts is done");
+    assert!(logged.is_empty(), "{}", String::from_utf8_lossy(&logged));
 
     let refused = RoomService::start(vec![(401, r#"{"code":"unauthenticated"}"#)]).await;
     remove_room_participant(
@@ -650,6 +671,7 @@ async fn a_removal_consults_the_predicate_before_giving_up() {
         "interview-abc12345",
         "agent-old",
         1_700_000_000,
+        &mut Vec::new(),
     )
     .await
     .expect_err("a refusal that is not a departed participant stays fatal");
@@ -919,4 +941,63 @@ fn room_service_response_rejects_malformed_success_json() {
             .to_string();
 
     assert!(error.contains("ListParticipants returned invalid JSON"));
+}
+
+/// Only the observers are removed, and one that cannot be removed keeps no
+/// other in the room: every removal is tried, and the first failure is what
+/// the caller logs.
+#[tokio::test]
+async fn every_observer_is_tried_and_only_observers() {
+    let service = RoomService::start(vec![
+        (
+            200,
+            r#"{"participants":[{"identity":"observer-a"},{"identity":"agent-x","kind":"AGENT"},{"identity":"candidate-y"},{"identity":"observer-b"}]}"#,
+        ),
+        (500, r#"{"code":"internal","msg":"stalled"}"#),
+        (200, r#"{}"#),
+    ])
+    .await;
+    let provider = crate::config::Provider {
+        id: "primary".to_string(),
+        url: service.url.clone(),
+        api_key: STUB_API_KEY.to_string(),
+        api_secret: STUB_API_SECRET.to_string(),
+        google_api_keys: Vec::new(),
+    };
+
+    let error = remove_observers(&provider, "interview-local", crate::current_epoch_seconds())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("RemoveParticipant"), "{error}");
+    let removed: Vec<String> = service
+        .requests()
+        .into_iter()
+        .filter(|(path, _)| path.ends_with("/RemoveParticipant"))
+        .map(|(_, body)| {
+            serde_json::from_str::<serde_json::Value>(&body).unwrap()["identity"].to_string()
+        })
+        .collect();
+    assert_eq!(removed, [r#""observer-a""#, r#""observer-b""#]);
+
+    let quiet = RoomService::start(vec![(
+        200,
+        r#"{"participants":[{"identity":"candidate-y"}]}"#,
+    )])
+    .await;
+    let provider = crate::config::Provider {
+        url: quiet.url.clone(),
+        ..provider
+    };
+    assert_eq!(
+        remove_observers(&provider, "interview-local", crate::current_epoch_seconds())
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        quiet.requests().len(),
+        1,
+        "a room with no observer is only listed"
+    );
 }

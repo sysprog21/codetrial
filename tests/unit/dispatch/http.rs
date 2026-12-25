@@ -462,11 +462,14 @@ async fn signed_in_pinned_reuse_and_strict_fresh_rooms_are_distinct() {
                 .token("192.0.2.2", Some(&other_owner), selection)
                 .await;
             assert_eq!(reload.0, 200);
-            assert_eq!(cross_account.0, 200);
             let reuse = pinned && selection == "practice";
+
+            // A pinned room is the same name for every account, so while the
+            // first account's interview holds it a second is refused rather
+            // than seated in that interview.
+            assert_eq!(cross_account.0, if reuse { 503 } else { 200 });
             if reuse {
                 assert_eq!(first.1["roomName"], reload.1["roomName"]);
-                assert_eq!(first.1["roomName"], cross_account.1["roomName"]);
                 assert_eq!(probe.token("192.0.2.3", None, "practice").await.0, 503);
             } else {
                 assert_ne!(first.1["roomName"], reload.1["roomName"]);
@@ -478,7 +481,7 @@ async fn signed_in_pinned_reuse_and_strict_fresh_rooms_are_distinct() {
             let mut row = probe.counts(expected, 0, expected);
             row["pinned"] = json!(pinned);
             row["selection"] = json!(selection);
-            row["cross_account_reuse"] = json!(reuse);
+            row["cross_account_refused"] = json!(reuse);
             rows.push(row);
             probe.close().await;
         }

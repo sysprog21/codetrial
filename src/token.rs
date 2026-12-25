@@ -38,6 +38,21 @@ pub fn verify_hs256(secret: &str, value: &str, signature: &str) -> bool {
 
 pub const TOKEN_TTL_SECONDS: u64 = 2 * 60 * 60;
 
+/// How long an observer token admits a join. A connected observer is sent
+/// refreshed tokens by LiveKit and keeps them for its reconnects, so this
+/// bounds only how long a token kept after its holder was removed can let
+/// them back in, which is what a reused room needs: the earlier owner's seat
+/// lapses within minutes of the next interview taking the room.
+pub const OBSERVER_TOKEN_TTL_SECONDS: u64 = 10 * 60;
+
+/// The identity prefix of every candidate token the server mints. The agent
+/// takes no one else as its candidate, and the replay route no one with it.
+pub const CANDIDATE_IDENTITY_PREFIX: &str = "candidate-";
+
+/// The identity prefix of every interviewer observer token. Nothing else in
+/// an interview room is named this way.
+pub const OBSERVER_IDENTITY_PREFIX: &str = "observer-";
+
 /// No `Debug`: `api_secret` is the key every token in this file is signed
 /// with, so printing one instance of this leaks more than any single token.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -74,7 +89,7 @@ fn participant_token(
     input: LivekitTokenInput<'_>,
     ttl_seconds: u64,
 ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
-    let mut claims = livekit_claims_with_ttl(
+    let mut claims = livekit_claims(
         input.api_key,
         input.identity,
         input.now_seconds,
@@ -109,6 +124,7 @@ pub fn livekit_peer_observer_token(
         api_key,
         identity,
         now_seconds,
+        TOKEN_TTL_SECONDS,
         json!({
             "room":room,"roomJoin":true,"canPublish":false,"canSubscribe":true,
             "canPublishData":false,"canUpdateOwnMetadata":false,"agent":true,
@@ -133,6 +149,7 @@ pub fn livekit_observer_token(
         api_key,
         identity,
         now_seconds,
+        OBSERVER_TOKEN_TTL_SECONDS,
         json!({
             "room": room,
             "roomJoin": true,
@@ -205,15 +222,6 @@ fn livekit_claims(
     api_key: &str,
     identity: &str,
     now_seconds: u64,
-    video: Value,
-) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
-    livekit_claims_with_ttl(api_key, identity, now_seconds, TOKEN_TTL_SECONDS, video)
-}
-
-fn livekit_claims_with_ttl(
-    api_key: &str,
-    identity: &str,
-    now_seconds: u64,
     ttl_seconds: u64,
     video: Value,
 ) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
@@ -243,7 +251,7 @@ fn sign_livekit_claims(
 ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
     sign_jwt(
         api_secret,
-        &livekit_claims_with_ttl(
+        &livekit_claims(
             api_key,
             identity,
             now_seconds,
@@ -419,28 +427,6 @@ pub fn verify_livekit_webhook(
     Ok(())
 }
 
-/// The room a LiveKit join token was minted for, once the signature says the
-/// token is real.
-///
-/// This is how the recording template proves who it is. It carries no session
-/// cookie, only the token Egress minted for it, and that token is signed with
-/// the project's own secret, which this server holds. Verifying it is the
-/// difference between "the recorder of this room" and "anyone who guessed a
-/// room name".
-///
-/// The room, not the identity: an Egress recorder joins hidden and its identity
-/// is the provider's to choose, so the grant is what says which room this
-/// credential is good for.
-pub fn livekit_room_from_token(
-    api_key: &str,
-    api_secret: &str,
-    token: &str,
-    now_seconds: u64,
-) -> Result<String, WebhookRejection> {
-    let claims = verified_claims(api_key, api_secret, token, now_seconds)?;
-    joined_room(&claims)
-}
-
 /// The room a LiveKit join token was minted for and the identity it joins as,
 /// once the signature says the token is real.
 ///
@@ -448,6 +434,12 @@ pub fn livekit_room_from_token(
 /// does not say that: a fixed development room is handed out again and again,
 /// and every one of those tokens names it. The identity is minted fresh for
 /// each start, so it is what tells this start's token from an earlier one.
+///
+/// It is also how the recording template proves it is the recorder of a room:
+/// it carries no session cookie, only the token Egress minted for it, signed
+/// with the project's own secret. Egress chooses the recorder's identity, so
+/// the replay route reads the room from the grant and uses the identity only
+/// to turn away the tokens this server mints for pages.
 pub fn livekit_join_from_token(
     api_key: &str,
     api_secret: &str,

@@ -94,8 +94,17 @@ impl RoomDispatcher for OrderRecordingDispatcher {
     }
 }
 
-/// A LiveKit RoomService that logs each CreateRoom body into `events` and
-/// answers with `status`. Returns the `ws://` URL a provider would be
+/// A room the interview before left behind: its observer, its agent and its
+/// candidate.
+const OCCUPIED_ROOM: &str = r#"{"participants":[
+    {"identity":"observer-earlier"},
+    {"identity":"agent-earlier","kind":"AGENT"},
+    {"identity":"candidate-earlier"}
+]}"#;
+
+/// A LiveKit RoomService that logs each CreateRoom and RemoveParticipant body
+/// and each listing into `events`, lists `OCCUPIED_ROOM`, and answers with
+/// `status`. Returns the `ws://` URL a provider would be
 /// configured with.
 async fn spawn_create_room_stub(
     events: RoomEvents,
@@ -106,10 +115,22 @@ async fn spawn_create_room_stub(
     let router = axum::Router::new().fallback(move |uri: axum::http::Uri, body: String| {
         let events = std::sync::Arc::clone(&events);
         async move {
-            if uri.path() == "/twirp/livekit.RoomService/CreateRoom" {
-                events.lock().unwrap().push(format!("create {body}"));
-            }
-            (status, [("content-type", "application/json")], "{}")
+            let reply = match uri.path().rsplit('/').next().unwrap_or_default() {
+                "CreateRoom" => {
+                    events.lock().unwrap().push(format!("create {body}"));
+                    "{}"
+                }
+                "ListParticipants" => {
+                    events.lock().unwrap().push("list".to_string());
+                    OCCUPIED_ROOM
+                }
+                "RemoveParticipant" => {
+                    events.lock().unwrap().push(format!("remove {body}"));
+                    "{}"
+                }
+                _ => "{}",
+            };
+            (status, [("content-type", "application/json")], reply)
         }
     });
     let server = spawn_test_server(
@@ -236,4 +257,61 @@ async fn token_makes_no_room_service_call_unless_provisioning_is_enabled() {
     server.shutdown().await;
     stub.shutdown().await;
     remove_database(db_path).await;
+}
+
+/// A pinned room passes from one interview to the next, and an observer of
+/// the one before would otherwise go on listening: the start removes every
+/// observer in it, and only the observers, once the room is the new
+/// interview's. The owner asking again for the interview they are in keeps
+/// the observers they admitted. A room made for one interview holds no one to
+/// remove and is not listed.
+#[tokio::test]
+async fn a_start_in_the_pinned_room_removes_the_observers_left_in_it() {
+    for (pinned, expected) in [
+        (
+            true,
+            vec![
+                "dispatch interview-local".to_string(),
+                "list".to_string(),
+                r#"remove {"identity":"observer-earlier","room":"interview-local"}"#.to_string(),
+                "dispatch interview-local".to_string(),
+            ],
+        ),
+        (false, Vec::new()),
+    ] {
+        let events = RoomEvents::default();
+        let (provider_url, stub) =
+            spawn_create_room_stub(std::sync::Arc::clone(&events), axum::http::StatusCode::OK)
+                .await;
+        let (mut config, cookie, db_path) = signed_in_web_config("pinned-observers");
+        config.provision_rooms = true;
+        config.pool = primary_pool(&provider_url, "devkey", "devsecret");
+        if pinned {
+            config.fixed_room_name = Some("interview-local".to_string());
+        }
+        let (base, server) = spawn_web_server_with_dispatcher(
+            config,
+            std::sync::Arc::new(OrderRecordingDispatcher(std::sync::Arc::clone(&events))),
+        )
+        .await;
+
+        for _ in 0..2 {
+            let response = post_token(&http_client(), &base, &cookie, &json!({})).await;
+            assert_eq!(response.status(), 200);
+        }
+
+        let seen: Vec<String> = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|event| !event.starts_with("create "))
+            .filter(|event| pinned || !event.starts_with("dispatch "))
+            .cloned()
+            .collect();
+        assert_eq!(seen, expected, "pinned={pinned}");
+
+        server.shutdown().await;
+        stub.shutdown().await;
+        remove_database(db_path).await;
+    }
 }

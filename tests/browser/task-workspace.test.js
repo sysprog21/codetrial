@@ -2913,6 +2913,36 @@ it("a Finish dialog open when the attempt ends closes and finishes nothing", asy
   );
 });
 
+it("a result poll the server never answers is given up on and repeated", async (t) => {
+  const { page } = await pageFor(t);
+  await start(page);
+  await page.evaluate(() => {
+    AbortSignal.timeout = () => {
+      const controller = new AbortController();
+      globalThis.expirePoll = () => controller.abort();
+      return controller.signal;
+    };
+  });
+  let polls = 0;
+  await page.route("**/api/task-reviews/**", async (route) => {
+    polls += 1;
+    if (polls > 1) await route.fulfill({ json: result("completed") });
+  });
+  const polled = page.waitForRequest("**/api/task-reviews/**");
+  await page.evaluate(() => document.exitFullscreen());
+  await page.clock.runFor(301000);
+  await polled;
+  await page.evaluate(() => globalThis.expirePoll?.());
+  await page.waitForFunction(() =>
+    /did not answer in time/.test(
+      document.getElementById("message-text").textContent,
+    ),
+  );
+  await page.clock.runFor(5000);
+  await page.locator("#review").waitFor({ state: "visible" });
+  assert.equal(polls, 2);
+});
+
 it(
   "a result poll still on its way neither repeats nor replaces the delivered result",
   { timeout: 60000 },
@@ -2926,6 +2956,12 @@ it(
     });
     try {
       await start(page);
+      // The poll is held across the whole delivery window, longer than a
+      // request may take; the deadline is the test above, and here it would
+      // end the poll this one is about.
+      await page.evaluate(() => {
+        AbortSignal.timeout = () => new AbortController().signal;
+      });
       await page.route("**/api/task-reviews/**", async (route) => {
         held += 1;
         polling();

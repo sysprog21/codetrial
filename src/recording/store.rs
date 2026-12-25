@@ -385,15 +385,6 @@ where
     blocking(move || task(&accounts, &id)).await
 }
 
-/// Runs one write, and says whether any row met its conditions.
-pub(super) fn wrote(
-    accounts: &Accounts,
-    sql: &str,
-    params: impl rusqlite::Params,
-) -> rusqlite::Result<bool> {
-    accounts.with(|connection| Ok(connection.execute(sql, params)? > 0))
-}
-
 /// Every recording the `WHERE` clause `filter` names over `params`.
 pub(super) fn recordings_where(
     accounts: &Accounts,
@@ -444,11 +435,25 @@ pub fn recording_for_interview(
     )
 }
 
+/// The recording a room is on now: the newest one still in progress, or the
+/// newest of all once none is.
+///
+/// A pinned development room is handed to one interview after another, so its
+/// name stands on several rows and an old one may belong to another account. A
+/// finished row still answers, because the recorder has to be told that its
+/// replay expired rather than that there was none.
 pub fn recording_for_room(
     accounts: &Accounts,
     room_name: &str,
 ) -> rusqlite::Result<Option<Recording>> {
-    one_recording(accounts, "room_name = ?1", [room_name])
+    one_recording(
+        accounts,
+        "room_name = ?1
+         ORDER BY state IN ('starting', 'recording', 'finalizing', 'transferring') DESC,
+                  created_at DESC, rowid DESC
+         LIMIT 1",
+        [room_name],
+    )
 }
 
 pub fn recording_for_egress(
@@ -527,12 +532,12 @@ pub fn mark_webhook_applied(
     event_id: &str,
     applied_at: i64,
 ) -> rusqlite::Result<()> {
-    wrote(
-        accounts,
-        "UPDATE recording_events SET applied_at = ?2 WHERE event_id = ?1",
-        (event_id, applied_at),
-    )?;
-    Ok(())
+    accounts
+        .wrote(
+            "UPDATE recording_events SET applied_at = ?2 WHERE event_id = ?1",
+            (event_id, applied_at),
+        )
+        .map(drop)
 }
 
 /// How long the ledger remembers. LiveKit gives up retrying long before this,
@@ -613,10 +618,14 @@ pub(super) fn clear_handle(
         Handle::DriveFile => FORGET_DRIVE_FILE,
         Handle::GcsObject => "gcs_object = NULL",
     };
-    wrote(
-        accounts,
-        &format!("UPDATE recordings SET {cleared} WHERE id = ?1"),
-        [recording_id],
-    )?;
-    Ok(())
+    accounts
+        .wrote(
+            &format!("UPDATE recordings SET {cleared} WHERE id = ?1"),
+            [recording_id],
+        )
+        .map(drop)
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/recording/store.rs"]
+mod tests;

@@ -9,29 +9,13 @@ use crate::config::{PRIMARY_PROVIDER_ID, Provider, ProviderPool};
 const NEW_KEY: &str = "new-key";
 const NEW_SECRET: &str = "new-secret";
 
-struct Scratch(PathBuf);
+use crate::scratch::Scratch;
 
-impl Scratch {
-    fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "codetrial-setup-edit-{}",
-            crate::accounts::random_token(12).unwrap()
-        ));
-        std::fs::create_dir(&path).unwrap();
-        Self(path)
-    }
-
-    fn config(&self, contents: &str) -> PathBuf {
-        let path = self.0.join("codetrial.env.local");
-        std::fs::write(&path, contents).unwrap();
-        path
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
+/// Writes the config file of a launch into `dir`.
+fn config_file(dir: &Path, contents: &str) -> PathBuf {
+    let path = dir.join("codetrial.env.local");
+    std::fs::write(&path, contents).unwrap();
+    path
 }
 
 #[test]
@@ -112,8 +96,8 @@ fn a_tab_after_export_names_the_same_key() {
 
 #[test]
 fn only_a_loopback_launch_with_a_code_and_without_a_proxy_may_change_keys() {
-    let scratch = Scratch::new();
-    let path = scratch.config("LIVEKIT_API_KEY=old\n");
+    let scratch = Scratch::dir("setup-edit");
+    let path = config_file(&scratch, "LIVEKIT_API_KEY=old\n");
     let context = |path: &Path, bound: &str, standalone: bool, hops| {
         SetupContext::new(
             path.to_path_buf(),
@@ -137,7 +121,7 @@ fn only_a_loopback_launch_with_a_code_and_without_a_proxy_may_change_keys() {
     }
     #[cfg(unix)]
     {
-        let link = scratch.0.join("link.env");
+        let link = scratch.join("link.env");
         std::os::unix::fs::symlink(&path, &link).unwrap();
         assert!(context(&link, "127.0.0.1:3000", true, 0).is_none());
     }
@@ -224,12 +208,12 @@ impl Server {
     /// A running server whose config names the LiveKit project at `livekit`
     /// with keys that project refuses, so a save has to bring the new pair.
     async fn start(livekit: &str, dispatcher: Option<Arc<dyn RoomDispatcher>>) -> Self {
-        let scratch = Scratch::new();
+        let scratch = Scratch::dir("setup-edit");
         let contents = format!(
             "# keep this\nLIVEKIT_URL={livekit}\nLIVEKIT_API_KEY=old-key\n\
              LIVEKIT_API_SECRET=old-secret\nSESSION_SECRET=keep-session\n"
         );
-        let path = scratch.config(&contents);
+        let path = config_file(&scratch, &contents);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let bound = listener.local_addr().unwrap();
         let values = crate::config::parse_config(&contents)
@@ -294,7 +278,7 @@ impl Server {
     /// The config as it was, and nothing left beside it.
     fn unchanged(&self) {
         assert_eq!(std::fs::read_to_string(&self.path).unwrap(), self.contents);
-        assert_eq!(std::fs::read_dir(&self.scratch.0).unwrap().count(), 1);
+        assert_eq!(std::fs::read_dir(&*self.scratch).unwrap().count(), 1);
     }
 }
 
@@ -399,7 +383,7 @@ async fn a_save_writes_only_the_new_keys_and_this_process_keeps_the_old_ones() {
              LIVEKIT_API_SECRET={NEW_SECRET}\nSESSION_SECRET=keep-session\n"
         )
     );
-    assert_eq!(std::fs::read_dir(&server.scratch.0).unwrap().count(), 1);
+    assert_eq!(std::fs::read_dir(&*server.scratch).unwrap().count(), 1);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -465,6 +449,42 @@ impl RoomDispatcher for Unknown {
     }
 }
 
+/// A file that cannot be read has not been seen to change. Restarting, which a
+/// changed one asks for, would only fail on the same file.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_config_that_cannot_be_read_is_not_called_changed() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (livekit, _livekit) = livekit().await;
+    let server = Server::start(&livekit, Some(Arc::new(Idle))).await;
+    std::fs::set_permissions(&server.path, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+    // Root reads a file whatever its mode, so there is nothing to refuse.
+    if std::fs::read(&server.path).is_ok() {
+        return;
+    }
+    let (status, body) = server
+        .save(json!({ "code": server.code, "livekitApiKey": NEW_KEY }))
+        .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    let error = body["error"].as_str().unwrap();
+    assert!(error.starts_with("could not read "), "{error}");
+}
+
+/// A config removed since launch is not what this launch read, so the save is
+/// refused as changed, the way an edited one is, rather than as unreadable.
+#[tokio::test]
+async fn a_config_removed_since_launch_is_called_changed() {
+    let (livekit, _livekit) = livekit().await;
+    let server = Server::start(&livekit, Some(Arc::new(Idle))).await;
+    std::fs::remove_file(&server.path).unwrap();
+    let (status, body) = server
+        .save(json!({ "code": server.code, "livekitApiKey": NEW_KEY }))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+}
+
 /// A save waits until no interview is running, and a dispatcher that cannot
 /// tell is taken to have one. `LocalDispatcher` can, and how it counts its
 /// rooms is tested in `tests/unit/dispatch/mod.rs`.
@@ -512,7 +532,7 @@ async fn an_edit_saved_while_the_keys_are_checked_is_kept() {
         std::fs::read_to_string(&server.path).unwrap(),
         server.contents.replace("keep-session", "edited-session")
     );
-    assert_eq!(std::fs::read_dir(&server.scratch.0).unwrap().count(), 1);
+    assert_eq!(std::fs::read_dir(&*server.scratch).unwrap().count(), 1);
 }
 
 #[cfg(windows)]
@@ -522,8 +542,8 @@ fn windows_replacement_is_owner_only_in_a_folder_everyone_can_read() {
     use windows_permissions::wrappers::{GetNamedSecurityInfo, SetNamedSecurityInfo};
     use windows_permissions::{LocalBox, SecurityDescriptor};
 
-    let scratch = Scratch::new();
-    let path = scratch.config("LIVEKIT_API_KEY=old\n");
+    let scratch = Scratch::dir("setup-edit");
+    let path = config_file(&scratch, "LIVEKIT_API_KEY=old\n");
     let owner = GetNamedSecurityInfo(
         &path,
         SeObjectType::SE_FILE_OBJECT,
@@ -569,11 +589,11 @@ fn windows_replacement_is_owner_only_in_a_folder_everyone_can_read() {
 
     // Everyone may read what the folder holds, and the config is its owner's.
     protect(
-        &scratch.0,
+        &scratch,
         format!("D:P(A;OICI;FA;;;{owner})(A;OICI;FR;;;WD)"),
     );
     protect(&path, format!("D:P(A;;FA;;;{owner})"));
-    assert!(dacl(&scratch.0).1.contains(";WD)"));
+    assert!(dacl(&scratch).1.contains(";WD)"));
 
     replace_file(&path, "LIVEKIT_API_KEY=new\n").unwrap();
     let (_, owner_only) = split(

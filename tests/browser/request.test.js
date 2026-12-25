@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fetchJsonWithin } from "../../web/request-json.js";
+import { fetchJsonWithin } from "../../web/request.js";
 import { deadline } from "./source.js";
 
 test("a caller-specified deadline covers the JSON body", async (t) => {

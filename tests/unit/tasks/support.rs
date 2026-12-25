@@ -123,19 +123,13 @@ pub(crate) fn admit_defense(
 
 /// A throwaway git repository, as a student's checkout is, removed when
 /// dropped. Its commits are made without the user's hooks or signing.
-pub(crate) struct Repo(std::path::PathBuf);
+pub(crate) struct Repo(crate::scratch::Scratch);
 
 impl Repo {
     /// An empty repository on `main` in a directory of its own, named by
     /// `label`.
     pub(crate) fn new(label: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!(
-            "codetrial-defense-test-{label}-{}",
-            std::process::id()
-        ));
-        let _gone = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let repo = Self(dir);
+        let repo = Self(crate::scratch::Scratch::dir(label));
         repo.git(&["init", "-q", "-b", "main"]);
         repo
     }
@@ -143,7 +137,7 @@ impl Repo {
     pub(crate) fn git(&self, args: &[&str]) -> String {
         let output = std::process::Command::new("git")
             .arg("-C")
-            .arg(&self.0)
+            .arg(&*self.0)
             .args(["-c", "user.name=T", "-c", "user.email=t@example.invalid"])
             .args([
                 "-c",
@@ -172,12 +166,6 @@ impl Repo {
 
     pub(crate) fn path(&self) -> &std::path::Path {
         &self.0
-    }
-}
-
-impl Drop for Repo {
-    fn drop(&mut self) {
-        let _gone = std::fs::remove_dir_all(&self.0);
     }
 }
 

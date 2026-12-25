@@ -168,7 +168,7 @@ use {
 
 // Re-exported rather than merely used: `web::setup` calls this to check the
 // credentials a Setup form was given, and it names it through this module.
-pub(crate) use rooms::validate_livekit_credentials;
+pub(crate) use rooms::{remove_observers, validate_livekit_credentials};
 
 pub(crate) use room_service::{create_interview_room, create_peer_waiting_room, delete_room};
 

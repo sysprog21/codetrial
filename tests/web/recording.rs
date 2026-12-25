@@ -6,22 +6,6 @@
 
 use super::*;
 
-/// Runs one statement on the server's own database.
-fn run(path: &Path, sql: &str, params: impl rusqlite::Params) {
-    rusqlite::Connection::open(path)
-        .unwrap()
-        .execute(sql, params)
-        .unwrap();
-}
-
-/// The first column of the one row a query answers with.
-fn cell<T: rusqlite::types::FromSql>(path: &Path, sql: &str, params: impl rusqlite::Params) -> T {
-    rusqlite::Connection::open(path)
-        .unwrap()
-        .query_row(sql, params, |row| row.get(0))
-        .unwrap()
-}
-
 fn room_of(path: &Path, interview: &str) -> Option<String> {
     cell(
         path,
@@ -84,15 +68,6 @@ fn verified_recording_config(label: &str) -> (WebServerConfig, String, std::path
         [],
     );
     (config, cookie, path)
-}
-
-async fn get(client: &reqwest::Client, url: &str, cookie: &str) -> reqwest::Response {
-    client
-        .get(url)
-        .header("cookie", cookie)
-        .send()
-        .await
-        .unwrap()
 }
 
 /// Asks for an interview to be recorded.
@@ -293,14 +268,11 @@ async fn consent_withdrawal_stops_egress() {
     // The recording is abandoned, not finished: `failed` with the reason a
     // later deletion is justified by, and the provider told to stop.
     assert_eq!(provider.stops().len(), 1, "the Egress job is stopped");
-    let (state, error): (String, Option<String>) = rusqlite::Connection::open(&path)
-        .unwrap()
-        .query_row(
-            "SELECT state, error FROM recordings WHERE interview_id = ?1",
-            [&interview],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .unwrap();
+    let (state, error): (String, Option<String>) = row(
+        &path,
+        "SELECT state, error FROM recordings WHERE interview_id = ?1",
+        [&interview],
+    );
     assert_eq!(state, "failed");
     assert_eq!(error.as_deref(), Some("consent_withdrawn"));
 
@@ -468,14 +440,11 @@ async fn a_completion_with_no_file_fails_the_recording() {
     let response = post_webhook(&client, &base, &ended).await;
     assert_eq!(response.status(), 200);
 
-    let (state, error): (String, Option<String>) = rusqlite::Connection::open(&path)
-        .unwrap()
-        .query_row(
-            "SELECT state, error FROM recordings WHERE interview_id = ?1",
-            [&interview],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .unwrap();
+    let (state, error): (String, Option<String>) = row(
+        &path,
+        "SELECT state, error FROM recordings WHERE interview_id = ?1",
+        [&interview],
+    );
     assert_eq!(state, "failed");
     assert_eq!(error.as_deref(), Some("partial_output"));
 
@@ -812,17 +781,13 @@ async fn token_stalls_before_and_after_dispatch_have_different_side_effects() {
             .await
             .unwrap()
     );
-    let (room_while_pending, pending_room): (Option<String>, Option<String>) =
-        rusqlite::Connection::open(&path)
-            .unwrap()
-            .query_row(
-                "SELECT claimed.room_name, pending.room_name
+    let (room_while_pending, pending_room): (Option<String>, Option<String>) = row(
+        &path,
+        "SELECT claimed.room_name, pending.room_name
                  FROM interviews AS claimed, interviews AS pending
                  WHERE claimed.id = ?1 AND pending.id = ?2",
-                rusqlite::params![&dispatched_interview, &pending_after_reload],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .unwrap();
+        rusqlite::params![&dispatched_interview, &pending_after_reload],
+    );
     assert_eq!(
         room_while_pending.as_deref(),
         Some(dispatched_room.as_str())
@@ -1057,14 +1022,11 @@ async fn replay_events_are_owner_scoped() {
         over.json::<Value>().await.unwrap()["code"],
         "replay_quota_exceeded"
     );
-    let (state, flag): (String, i64) = rusqlite::Connection::open(&path)
-        .unwrap()
-        .query_row(
-            "SELECT state, quota_exceeded FROM recordings WHERE id = 'rec-replay'",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .unwrap();
+    let (state, flag): (String, i64) = row(
+        &path,
+        "SELECT state, quota_exceeded FROM recordings WHERE id = 'rec-replay'",
+        [],
+    );
     assert_eq!(
         (state.as_str(), flag),
         ("recording", 1),
@@ -1677,56 +1639,6 @@ async fn the_server_starts_the_recording_workers() {
     panic!("the sweeper never ran: the recording is still {reached}");
 }
 
-/// A storage failure is not the same answer as no such recording.
-///
-/// This route is what the recording template asks before it decides a replay
-/// exists. A read that failed used to arrive as `404`, which tells the template
-/// the recording is gone: a permanent answer to a temporary condition, and one
-/// no caller retries.
-#[tokio::test]
-async fn a_replay_read_that_fails_is_not_reported_as_missing() {
-    let (base, server, path, client, cookie) = recorded_server("replay-read-error").await;
-    let interview = start_interview(&client, &base, &cookie).await;
-    let room = "interview-abc12345";
-    insert_recording(&path, "rec-err", &interview, "recording");
-    let token = recorder_token(room, "devsecret");
-    let replay = |token: String| {
-        let url = format!("{base}/api/recording/replay");
-        let client = client.clone();
-        async move {
-            client
-                .get(url)
-                .header("authorization", token)
-                .send()
-                .await
-                .unwrap()
-        }
-    };
-
-    assert_eq!(
-        replay(token.clone()).await.status(),
-        200,
-        "the room this token names has a recording to read"
-    );
-
-    // The table out from under the read, which is the shape a storage failure
-    // takes here: the query errors rather than returning no rows.
-    rusqlite::Connection::open(&path)
-        .unwrap()
-        .execute_batch("DROP TABLE recordings")
-        .unwrap();
-
-    let broken = replay(token).await;
-    assert_eq!(
-        broken.status(),
-        500,
-        "a failed read is not the answer 'no such recording'"
-    );
-
-    server.shutdown().await;
-    remove_database(path).await;
-}
-
 /// The template is told when the replay it asks for has expired.
 ///
 /// This route has no `gone_response` ahead of it, so the `410` comes from the
@@ -2035,3 +1947,5 @@ async fn history_events_avatar_history_returns_every_state() {
     server.shutdown().await;
     remove_database(path).await;
 }
+
+include!("recording_parts/replay_route.rs");

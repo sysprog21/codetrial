@@ -13,7 +13,7 @@ use serde_json::json;
 
 use crate::tasks::defense::{Attempt, Model, Outcome, Slot};
 
-use super::limits::read_body_with;
+use super::limits::{BODY_TIMED_OUT, read_body_with};
 use super::tasks::{TaskOwner, refuse, service, task_csrf, unavailable};
 use super::{AppState, MAX_BODY_BYTES, json_response};
 
@@ -45,7 +45,7 @@ fn slot(
     reason = "the error is the response sent to the client"
 )]
 async fn body<T: DeserializeOwned>(request: Request<Body>) -> Result<T, Response> {
-    let bytes = read_body_with(request.into_body(), MAX_BODY_BYTES, || {
+    let bytes = read_body_with(request.into_body(), MAX_BODY_BYTES, BODY_TIMED_OUT, || {
         refuse("request_too_large")
     })
     .await?;

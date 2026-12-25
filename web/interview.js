@@ -37,6 +37,7 @@ import {
   loadPageMapWithin,
   loadProblem,
 } from "./problem-data.js";
+import { requestDeadline } from "./request.js";
 import { downloadMarkdown, reportFilename } from "./download.js";
 import { createMutedSpeechWatch } from "./muted-speech.js";
 import {
@@ -378,7 +379,7 @@ const strict = params.get("selection") === "strict";
 // gate, and a problem that fails to load throws out of the top-level await
 // below so nothing ever will, leaving a rejected promise no handler ever
 // claims. Null means "no answer", which is not a reason to bounce anyone.
-const sessionPromise = fetch("/api/session")
+const sessionPromise = fetch("/api/session", { signal: requestDeadline() })
   .then((response) => (response.ok ? response.json() : null))
   .catch(() => null);
 /// Read once, through `storageArea`: at module scope a blocked `sessionStorage`
@@ -5144,7 +5145,8 @@ function endInterview(reason) {
     Boolean(roomInterviewer(roomParticipants(), state.agentIdentity));
   nodes.forceReport.hidden = reportComing;
   // Only while an agent is writing a report there is something to skip; with
-  // none in the room the offline summary follows within a moment instead.
+  // none in the room the offline summary follows by itself, once a run still
+  // going has finished or OFFLINE_RUN_WAIT_MS has passed.
   nodes.skipReport.hidden = !reportComing;
   startEndingClock();
   if (reportComing) {
@@ -5204,9 +5206,12 @@ function endInterview(reason) {
     });
   }
   // The offline summary is built from the page's own results, so a run still
-  // going is waited for, as the end the agent receives waits for it above.
+  // going is waited for, though not for ever: its judge may never arrive.
   if (!reportComing)
-    void activeRun.catch(() => {}).then(() => setTimeout(showReport, 300));
+    void Promise.race([
+      activeRun.catch(() => {}),
+      new Promise((done) => setTimeout(done, OFFLINE_RUN_WAIT_MS)),
+    ]).then(() => setTimeout(showReport, 300));
 }
 
 /// How long the candidate has been waiting, counted up rather than promised.
@@ -5777,6 +5782,11 @@ function dropPendingPublishes() {
 /// payload carries the final buffer, so a send still stuck past this has lost
 /// its race with the end, not the candidate's work.
 const RESULTS_BEFORE_END_MS = 2000;
+
+/// How long an offline End waits for a run before the summary goes without it.
+/// Longer than the wait above, since here the run is all the summary has to
+/// show, and enough for an ordinary run, compiled ones included.
+const OFFLINE_RUN_WAIT_MS = 10_000;
 
 /// The send, or one that settles when the outage queue drains: resolved once
 /// it went, rejected when the queue was full or its send failed. Marked

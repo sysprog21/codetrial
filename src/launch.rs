@@ -73,22 +73,28 @@ pub fn web_server_config(
         && nonempty(values, "GITHUB_CLIENT_SECRET").is_some();
     recording_needs_verified_identity(recording.is_some(), oauth)?;
     recording_can_deliver(recording.as_ref())?;
-    let (peer, peer_observer) = peer::peer_services(values, oauth)?.unzip();
+    let web_dir = match nonempty(values, "CODETRIAL_WEB_DIR") {
+        Some(dir) => PathBuf::from(dir),
 
-    let config = WebServerConfig {
+        // Under the data directory rather than the working one, which a
+        // launcher does not choose: a `web/` that happens to sit where the app
+        // was started would otherwise replace the embedded pages.
+        None => match &options.data_dir {
+            Some(dir) => dir.join(DEFAULT_WEB_DIR),
+            None => PathBuf::from(DEFAULT_WEB_DIR),
+        },
+    };
+    let trusted_proxy_hops = trusted_proxy_hops(values)?;
+    let allowed_hosts = allowed_hosts(values)?;
+
+    // Last of what can refuse the start, since it creates the peer audio
+    // directory.
+    let (peer, peer_observer) = peer::peer_services(values, oauth, &web_dir)?.unzip();
+
+    Ok(WebServerConfig {
         tasks: None,
         task_mode_requested: options.task_mode,
-        web_dir: match nonempty(values, "CODETRIAL_WEB_DIR") {
-            Some(dir) => PathBuf::from(dir),
-
-            // Under the data directory rather than the working one, which a
-            // launcher does not choose: a `web/` that happens to sit where the
-            // app was started would otherwise replace the embedded pages.
-            None => match &options.data_dir {
-                Some(dir) => dir.join(DEFAULT_WEB_DIR),
-                None => PathBuf::from(DEFAULT_WEB_DIR),
-            },
-        },
+        web_dir,
         github_client_id: nonempty(values, "GITHUB_CLIENT_ID"),
         github_client_secret: nonempty(values, "GITHUB_CLIENT_SECRET"),
         session_secret: Some(value_or(values, "SESSION_SECRET", DEFAULT_SESSION_SECRET)),
@@ -98,8 +104,8 @@ pub fn web_server_config(
         room_prefix: value_or(values, "CODETRIAL_ROOM_PREFIX", DEFAULT_ROOM_PREFIX),
         fixed_room_name: nonempty(values, "INTERVIEW_ROOM_NAME"),
         production,
-        trusted_proxy_hops: trusted_proxy_hops(values)?,
-        allowed_hosts: allowed_hosts(values)?,
+        trusted_proxy_hops,
+        allowed_hosts,
         compiler_explorer_enabled: compiler_explorer_enabled(values),
         guest_mode_enabled: guest_mode_enabled(values),
         default_duration_min,
@@ -118,11 +124,7 @@ pub fn web_server_config(
         ),
         provision_rooms: true,
         document_models: None,
-    };
-    if let Some(observer) = &config.peer_observer {
-        observer.validate_audio_storage(&config.web_dir)?;
-    }
-    Ok(config)
+    })
 }
 
 /// The pool this deployment will serve.

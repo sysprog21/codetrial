@@ -9,6 +9,8 @@
 //! declaration; it is repeated here because this is the file whose name
 //! looks like a mistake.
 
+use std::path::Path;
+
 fn values(pairs: &[(&str, &str)]) -> super::BTreeMap<String, String> {
     pairs
         .iter()
@@ -929,15 +931,21 @@ fn task_mode_runs_only_on_a_private_server_that_neither_records_nor_shares_a_roo
     }
 }
 
+/// The peer services of `settings`, on a server whose web root is not on disk.
+fn peer_services(
+    settings: &super::BTreeMap<String, String>,
+    oauth: bool,
+) -> Result<codetrial::launch::PeerServices, String> {
+    codetrial::launch::peer_services(settings, oauth, Path::new("no-such-web-root"))
+}
+
 #[test]
 fn peer_is_offered_once_oauth_and_observer_keys_exist() {
-    let oauth = |settings: &[(&str, &str)]| {
-        codetrial::launch::peer_services(&values(settings), true).unwrap()
-    };
+    let oauth = |settings: &[(&str, &str)]| peer_services(&values(settings), true).unwrap();
     assert!(oauth(&[]).is_none());
     assert!(oauth(&[("GOOGLE_API_KEY", "test-key")]).is_some());
     assert!(
-        codetrial::launch::peer_services(&values(&[("GOOGLE_API_KEY", "test-key")]), false)
+        peer_services(&values(&[("GOOGLE_API_KEY", "test-key")]), false)
             .unwrap()
             .is_none()
     );
@@ -988,16 +996,88 @@ fn a_peer_setting_nothing_reads_cannot_stop_the_server() {
         (&[typo, ("GOOGLE_API_KEY", "test-key")][..], false),
     ] {
         assert_eq!(
-            codetrial::launch::peer_services(&values(settings), oauth).map(|peer| peer.is_none()),
+            peer_services(&values(settings), oauth).map(|peer| peer.is_none()),
             Ok(true),
             "oauth={oauth}"
         );
     }
     assert!(
-        codetrial::launch::peer_services(&values(&[typo, ("GOOGLE_API_KEY", "test-key")]), true)
+        peer_services(&values(&[typo, ("GOOGLE_API_KEY", "test-key")]), true)
             .unwrap_err()
             .contains("CODETRIAL_PEER_ROUND_MINUTES")
     );
+}
+
+/// A start refused over a peer setting leaves no audio directory behind.
+#[test]
+fn a_refused_peer_setting_creates_no_audio_directory() {
+    let dir = std::env::temp_dir().join(format!(
+        "codetrial-bin-peer-audio-{}-{}",
+        std::process::id(),
+        codetrial::current_epoch_millis()
+    ));
+    let path = dir.display().to_string();
+    let settings = [
+        ("GOOGLE_API_KEY", "test-key"),
+        ("CODETRIAL_PEER_AUDIO_DIR", path.as_str()),
+        ("CODETRIAL_PEER_ROUND_MINUTES", "soon"),
+    ];
+    let refused = peer_services(&values(&settings), true).unwrap_err();
+    assert!(
+        refused.contains("CODETRIAL_PEER_ROUND_MINUTES"),
+        "{refused}"
+    );
+    assert!(!dir.exists());
+    assert!(peer_services(&values(&settings[..2]), true).is_ok());
+    assert!(dir.is_dir());
+    std::fs::remove_dir(&dir).unwrap();
+}
+
+/// A start refused for any reason leaves no audio directory behind: not for a
+/// setting read after the peer ones, and not for a directory the web root would
+/// serve, which is refused before it is made.
+#[test]
+fn a_refused_start_creates_no_audio_directory() {
+    let base = std::env::temp_dir().join(format!(
+        "codetrial-bin-refused-audio-{}-{}",
+        std::process::id(),
+        codetrial::current_epoch_millis()
+    ));
+    let web = base.join("web");
+    std::fs::create_dir_all(&web).unwrap();
+    let start = |audio: &Path, hops: &str| {
+        super::web_server_config(
+            &values(&[
+                ("GOOGLE_API_KEY", "test-key"),
+                ("GITHUB_CLIENT_ID", "id"),
+                ("GITHUB_CLIENT_SECRET", "secret"),
+                ("CODETRIAL_WEB_DIR", &web.display().to_string()),
+                ("CODETRIAL_PEER_AUDIO_DIR", &audio.display().to_string()),
+                ("CODETRIAL_TRUSTED_PROXY_HOPS", hops),
+            ]),
+            codetrial::config::ProviderPool { providers: vec![] },
+            false,
+            &super::CliOptions::default(),
+        )
+        .map(|_| ())
+    };
+    let outside = base.join("private/audio");
+    let served = web.join("private/audio");
+
+    let refused = start(&outside, "abc").unwrap_err();
+    assert!(
+        refused.contains("CODETRIAL_TRUSTED_PROXY_HOPS"),
+        "{refused}"
+    );
+    assert!(!base.join("private").exists());
+
+    let refused = start(&served, "0").unwrap_err();
+    assert!(refused.contains("outside CODETRIAL_WEB_DIR"), "{refused}");
+    assert!(!web.join("private").exists());
+
+    start(&outside, "0").unwrap();
+    assert!(outside.is_dir());
+    std::fs::remove_dir_all(&base).unwrap();
 }
 
 #[test]
@@ -1007,7 +1087,7 @@ fn peer_observer_rejects_sessions_longer_than_its_two_hour_capture() {
         ("CODETRIAL_PEER_HARD_MAX_MINUTES", "150"),
     ]);
     assert!(
-        codetrial::launch::peer_services(&long, true)
+        peer_services(&long, true)
             .unwrap_err()
             .contains("at most 120")
     );
@@ -1015,7 +1095,7 @@ fn peer_observer_rejects_sessions_longer_than_its_two_hour_capture() {
         ("GOOGLE_API_KEY", "test-key"),
         ("CODETRIAL_PEER_HARD_MAX_MINUTES", "120"),
     ]);
-    assert!(codetrial::launch::peer_services(&limit, true).is_ok());
+    assert!(peer_services(&limit, true).is_ok());
 }
 
 /// A folder with an empty config file in it and values pointing the account

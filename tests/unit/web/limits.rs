@@ -119,14 +119,16 @@ fn rate_limit_is_per_client_and_prunes_expired_windows() {
 async fn a_route_keeps_its_own_oversize_answer_and_gets_the_timeout() {
     let own = || StatusCode::CONFLICT.into_response();
     let stalled = futures_util::stream::pending::<Result<Bytes, std::io::Error>>();
-    let refusal = read_body_with(Body::from_stream(stalled), 8, own)
+    let refusal = read_body_with(Body::from_stream(stalled), 8, BODY_TIMED_OUT, own)
         .await
         .expect_err("a body that never finishes is refused");
     assert_eq!(refusal.status(), StatusCode::REQUEST_TIMEOUT);
-    let refusal = read_body_with(Body::from(vec![0_u8; 9]), 8, own)
+    let refusal = read_body_with(Body::from(vec![0_u8; 9]), 8, BODY_TIMED_OUT, own)
         .await
         .expect_err("a body past the cap is refused");
     assert_eq!(refusal.status(), StatusCode::CONFLICT);
-    let body = read_body_with(Body::from("{}"), 8, own).await.unwrap();
+    let body = read_body_with(Body::from("{}"), 8, BODY_TIMED_OUT, own)
+        .await
+        .unwrap();
     assert_eq!(&body[..], b"{}");
 }

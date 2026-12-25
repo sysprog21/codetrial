@@ -1,21 +1,26 @@
 //! The account database and peer sessions the peer tests start from, declared
 //! by path from `src/accounts.rs`.
 
+use super::Accounts;
 use super::peer::{Round, Session, Settings, accept, create, load};
-use super::{Accounts, GitHubLoginConfig};
 use crate::config::PeerConfig;
+
+/// A database in memory at version 0, for a migration test to bring up to the
+/// version it starts from.
+pub(crate) fn unmigrated_accounts() -> Accounts {
+    Accounts::open(":memory:").unwrap()
+}
+
+/// A database in memory with the schema and no rows.
+pub(crate) fn empty_accounts() -> Accounts {
+    let accounts = unmigrated_accounts();
+    accounts.initialize_schema().unwrap();
+    accounts
+}
 
 /// A database in memory holding accounts 1 to 3: alice, bob and eve.
 pub(crate) fn memory_accounts() -> Accounts {
-    let accounts = Accounts::open(GitHubLoginConfig {
-        oauth: None,
-        session_secret: "unit-test".into(),
-        db_path: ":memory:".into(),
-        oauth_base_url: String::new(),
-        api_base_url: String::new(),
-    })
-    .unwrap();
-    accounts.initialize_schema().unwrap();
+    let accounts = empty_accounts();
     accounts
         .with(|c| {
             c.execute_batch(

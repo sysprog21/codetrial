@@ -124,14 +124,11 @@ async fn a_late_provider_failure_does_not_fail_a_queued_recording() {
         202
     );
 
-    let recording_id: String = rusqlite::Connection::open(&path)
-        .unwrap()
-        .query_row(
-            "SELECT id FROM recordings WHERE interview_id = ?1",
-            [&interview],
-            |row| row.get(0),
-        )
-        .unwrap();
+    let recording_id: String = cell(
+        &path,
+        "SELECT id FROM recordings WHERE interview_id = ?1",
+        [&interview],
+    );
 
     // The object this recording is going to transfer, named the way the webhook
     // predicate expects it, so this is a completion that really carries a file.
@@ -152,14 +149,11 @@ async fn a_late_provider_failure_does_not_fail_a_queued_recording() {
     assert_eq!(post_webhook(&client, &base, &complete).await.status(), 200);
 
     let state = |path: &std::path::Path| -> (String, Option<String>) {
-        rusqlite::Connection::open(path)
-            .unwrap()
-            .query_row(
-                "SELECT state, error FROM recordings WHERE id = ?1",
-                [&recording_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .unwrap()
+        row(
+            path,
+            "SELECT state, error FROM recordings WHERE id = ?1",
+            [&recording_id],
+        )
     };
     assert_eq!(
         state(&path).0,
@@ -171,14 +165,11 @@ async fn a_late_provider_failure_does_not_fail_a_queued_recording() {
     // delivery worker looks for, and the queue entry is what tells it to look:
     // without it the recording waits for the sweeper to notice it was orphaned.
     let queued = |path: &std::path::Path| -> i64 {
-        rusqlite::Connection::open(path)
-            .unwrap()
-            .query_row(
-                "SELECT count(*) FROM delivery_queue WHERE recording_id = ?1",
-                [&recording_id],
-                |row| row.get(0),
-            )
-            .unwrap()
+        cell(
+            path,
+            "SELECT count(*) FROM delivery_queue WHERE recording_id = ?1",
+            [&recording_id],
+        )
     };
     assert_eq!(queued(&path), 1, "the completion queued the delivery");
 

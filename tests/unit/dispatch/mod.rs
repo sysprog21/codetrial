@@ -171,16 +171,7 @@ fn claimed_interview(
 ) -> (Scratch, Arc<crate::accounts::Accounts>, i64) {
     let path = Scratch::new(label);
     crate::accounts::initialize_account_database(&path.0).unwrap();
-    let accounts = Arc::new(
-        crate::accounts::Accounts::open(crate::accounts::GitHubLoginConfig {
-            oauth: None,
-            session_secret: "session".into(),
-            db_path: path.0.clone(),
-            oauth_base_url: String::new(),
-            api_base_url: String::new(),
-        })
-        .unwrap(),
-    );
+    let accounts = Arc::new(crate::accounts::Accounts::open(&path.0).unwrap());
     let session = crate::accounts::create_session(
         &accounts,
         &crate::accounts::GitHubProfile {
@@ -334,7 +325,7 @@ async fn a_concurrent_burst_never_overbooks_and_released_capacity_returns() {
             match dispatcher.reserve_for(&format!("interview-burst-{index}"), false, None, None) {
                 Reservation::New(slot) => Some(slot),
                 Reservation::Full { .. } => None,
-                Reservation::GuestRoomInUse => {
+                Reservation::RoomInUse => {
                     panic!("signed-in reservations must not hit the guest room limit")
                 }
                 Reservation::Existing
@@ -462,7 +453,7 @@ async fn guest_and_signed_in_interviews_cannot_share_a_live_room() {
     };
     assert!(matches!(
         dispatcher.reserve_for("shared-room", true, None, None),
-        Reservation::GuestRoomInUse
+        Reservation::RoomInUse
     ));
     drop(signed_in_slot);
 
@@ -473,12 +464,42 @@ async fn guest_and_signed_in_interviews_cannot_share_a_live_room() {
     };
     assert!(matches!(
         dispatcher.reserve_for("shared-room", false, None, None),
-        Reservation::GuestRoomInUse
+        Reservation::RoomInUse
     ));
     drop(guest_slot);
 
     assert!(state.lock().unwrap().live.is_empty());
     assert!(state.lock().unwrap().guest_live.is_empty());
+}
+
+/// A live room belongs to the account that started it. Asking again is that
+/// account's reload and gets the room back; another account is refused rather
+/// than seated in it, and so is a caller with no account.
+#[tokio::test]
+async fn a_live_room_is_refused_to_every_account_but_its_own() {
+    let state = Arc::new(Mutex::new(DispatchState::default()));
+    let dispatcher = dispatcher_with(Arc::clone(&state), 4);
+    let Reservation::New(slot) = dispatcher.reserve_for("pinned-room", false, None, Some(7)) else {
+        panic!("the first start should be reserved");
+    };
+    assert!(matches!(
+        dispatcher.reserve_for("pinned-room", false, None, Some(7)),
+        Reservation::Existing
+    ));
+    for other in [Some(8), None] {
+        assert!(
+            matches!(
+                dispatcher.reserve_for("pinned-room", false, None, other),
+                Reservation::RoomInUse
+            ),
+            "{other:?}"
+        );
+    }
+    drop(slot);
+    assert!(matches!(
+        dispatcher.reserve_for("pinned-room", false, None, Some(8)),
+        Reservation::New(_)
+    ));
 }
 
 #[tokio::test]
@@ -537,7 +558,7 @@ async fn released_guest_room_can_be_reserved_again_without_losing_its_marker() {
 
     assert!(matches!(
         dispatcher.reserve_for("guest-reused-room", false, None, None),
-        Reservation::GuestRoomInUse
+        Reservation::RoomInUse
     ));
 
     drop(second_slot);

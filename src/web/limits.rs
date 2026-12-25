@@ -22,6 +22,9 @@ pub(crate) const TOKEN_RATE_WINDOW: Duration = Duration::from_secs(60);
 /// ends before any room is reserved, consent is claimed, or agent is started.
 pub(crate) const TOKEN_BODY_READ_LIMIT: Duration = Duration::from_secs(10);
 
+/// What a stalled client is told on a route with nothing more to say.
+pub(crate) const BODY_TIMED_OUT: &str = "Request body timed out.";
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum TokenBodyReadError {
     TimedOut,
@@ -36,15 +39,15 @@ pub(crate) enum TokenBodyReadError {
     reason = "the error is the response sent to the client"
 )]
 pub(crate) async fn read_body_or_refuse(body: Body, max_bytes: usize) -> Result<Bytes, Response> {
-    read_body_with(body, max_bytes, || {
+    read_body_with(body, max_bytes, BODY_TIMED_OUT, || {
         StatusCode::PAYLOAD_TOO_LARGE.into_response()
     })
     .await
 }
 
-/// The same read for a route that answers an oversized body in a shape of its
-/// own: the stalled client still gets the timeout, so no route holds a
-/// connection open for a body that is never finished.
+/// The same read for a route that words the timeout, or answers an oversized
+/// body, in its own way: the stalled client still gets the 408, so no route
+/// holds a connection open for a body that is never finished.
 #[expect(
     clippy::result_large_err,
     reason = "the error is the response sent to the client"
@@ -52,14 +55,13 @@ pub(crate) async fn read_body_or_refuse(body: Body, max_bytes: usize) -> Result<
 pub(crate) async fn read_body_with(
     body: Body,
     max_bytes: usize,
+    timed_out: &str,
     too_large: impl FnOnce() -> Response,
 ) -> Result<Bytes, Response> {
     read_token_body(body, TOKEN_BODY_READ_LIMIT, max_bytes)
         .await
         .map_err(|error| match error {
-            TokenBodyReadError::TimedOut => {
-                error_response(StatusCode::REQUEST_TIMEOUT, "Request body timed out.")
-            }
+            TokenBodyReadError::TimedOut => error_response(StatusCode::REQUEST_TIMEOUT, timed_out),
             TokenBodyReadError::Rejected => too_large(),
         })
 }

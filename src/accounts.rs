@@ -13,7 +13,7 @@ pub use reports::*;
 pub use schema::*;
 pub use sessions::*;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use std::sync::Mutex;
 
@@ -25,6 +25,9 @@ use rusqlite::OptionalExtension;
 
 use serde_json::Value;
 
+/// What the web server signs people in with. [`Accounts`] needs only the path
+/// and is not given the rest.
+///
 /// No Debug: signing secrets and OAuth credentials must stay out of logs.
 #[derive(Clone, PartialEq, Eq)]
 pub struct GitHubLoginConfig {
@@ -77,8 +80,6 @@ pub struct GitHubProfile {
 /// One connection per server, with foreign keys enabled on every query.
 /// Queries run on the blocking pool and serialize through this connection.
 pub struct Accounts {
-    config: GitHubLoginConfig,
-
     // A poisoned lock is recovered: a `transaction` that panics rolls back as
     // it unwinds. A `with` closure that panics between two plain statements
     // would not, so a write of more than one statement belongs in
@@ -87,17 +88,12 @@ pub struct Accounts {
 }
 
 impl Accounts {
-    pub fn open(config: GitHubLoginConfig) -> rusqlite::Result<Self> {
-        let connection = rusqlite::Connection::open(&config.db_path)?;
+    pub fn open(db_path: impl AsRef<Path>) -> rusqlite::Result<Self> {
+        let connection = rusqlite::Connection::open(db_path)?;
         connection.execute_batch("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;")?;
         Ok(Self {
-            config,
             connection: Mutex::new(connection),
         })
-    }
-
-    pub fn config(&self) -> &GitHubLoginConfig {
-        &self.config
     }
 
     /// Runs the migrations on the connection the server will keep using, so a
@@ -121,6 +117,11 @@ impl Accounts {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         task(&connection)
+    }
+
+    /// Runs one write, and says whether any row met its conditions.
+    pub(crate) fn wrote(&self, sql: &str, params: impl rusqlite::Params) -> rusqlite::Result<bool> {
+        self.with(|connection| Ok(connection.execute(sql, params)? > 0))
     }
 
     /// Reserves the writer before reads that control a write, across server

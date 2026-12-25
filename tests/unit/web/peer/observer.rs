@@ -879,7 +879,7 @@ async fn at_most_four_transcriptions_run_at_once() {
 #[tokio::test]
 async fn a_failed_audio_write_marks_the_capture_incomplete_and_drops_the_writer() {
     let (mut observation, _, server) = observation_with_provider().await;
-    let dir = std::env::temp_dir().join(format!("codetrial-observation-{}", std::process::id()));
+    let dir = crate::scratch::Scratch::new("observation");
     crate::peer_audio::ensure_private_directory(&dir).unwrap();
     let writer = PeerAudioWriter::begin(&dir, "failing", 60).unwrap();
     *observation.audio.lock().unwrap() = Some(writer);
@@ -887,7 +887,6 @@ async fn a_failed_audio_write_marks_the_capture_incomplete_and_drops_the_writer(
     observation.chunk(speech(2, 0, 160), &mut jobs).await;
     assert!(observation.incomplete);
     assert!(observation.audio.lock().unwrap().is_none());
-    std::fs::remove_dir_all(dir).unwrap();
     server.abort();
 }
 
@@ -897,7 +896,7 @@ async fn a_failed_audio_write_marks_the_capture_incomplete_and_drops_the_writer(
 #[test]
 fn a_writer_that_cannot_be_created_fails_the_audio_and_not_the_observation() {
     let (accounts, session) = fixture();
-    let dir = std::env::temp_dir().join(format!("codetrial-open-writer-{}", std::process::id()));
+    let dir = crate::scratch::Scratch::new("open-writer");
     crate::peer_audio::ensure_private_directory(&dir).unwrap();
     crate::peer_audio::mark_started(&accounts, &session.id, 100, 60).unwrap();
     let first = open_audio_writer(&accounts, &dir, &session.id, 60);
@@ -912,7 +911,6 @@ fn a_writer_that_cannot_be_created_fails_the_audio_and_not_the_observation() {
         "failed"
     );
     drop(first);
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[tokio::test]
@@ -1081,7 +1079,7 @@ fn a_chunk_belongs_to_the_round_that_began_before_it_and_to_none_that_changes_in
 async fn withdrawing_audio_closes_the_open_writer() {
     let (observers, _, _, _) = start_fixture();
     let sender = resident(&observers, "s", Some(Ok(())));
-    let dir = std::env::temp_dir().join(format!("codetrial-withdraw-{}", std::process::id()));
+    let dir = crate::scratch::Scratch::new("withdraw");
     crate::peer_audio::ensure_private_directory(&dir).unwrap();
     let writer = PeerAudioWriter::begin(&dir, "withdrawn", 60).unwrap();
     let slot = Arc::clone(&observers.tasks.lock().unwrap()["s"].audio);
@@ -1092,7 +1090,6 @@ async fn withdrawing_audio_closes_the_open_writer() {
     assert!(!dir.join("withdrawn.wav.part").exists());
     assert!(observers.withdraw_audio("unknown").await);
     drop(sender);
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[tokio::test]
@@ -1397,4 +1394,79 @@ fn every_status_write_the_observer_makes_is_reported() {
         !production.contains("let _ = db(&accounts"),
         "a status write's result is not discarded"
     );
+}
+
+/// A stopped capture still hands over its last chunk, which waits while a
+/// transcription is slow, so a member who republishes a few times has several
+/// draining at once. Counted against the live ones, they left the track that
+/// replaced them unheard.
+#[tokio::test]
+async fn a_republished_track_is_captured_while_earlier_ones_drain() {
+    let mut captures = Captures::default();
+    let mut stops = Vec::new();
+    for track in 0..MAX_CAPTURES {
+        let started = captures.start(0, format!("track-{track}"), |stop| {
+            stops.push(stop);
+            std::future::pending()
+        });
+        assert!(started, "track {track}");
+    }
+    assert_eq!(captures.live.len(), 1, "one live capture a member");
+    let stopped: Vec<_> = stops.iter().map(|stop| *stop.borrow()).collect();
+    assert_eq!(stopped.iter().filter(|stopped| !**stopped).count(), 1);
+    assert!(
+        !stopped[MAX_CAPTURES - 1],
+        "the newest track is the live one"
+    );
+
+    // The track already captured is not started twice, whatever the count.
+    let newest = format!("track-{}", MAX_CAPTURES - 1);
+    assert!(captures.start(0, newest.clone(), |_| async { unreachable!() }));
+    assert!(!*stops[MAX_CAPTURES - 1].borrow());
+
+    // An unpublish that names an earlier track ends nothing.
+    captures.unpublished(0, "track-0");
+    assert_eq!(captures.live.len(), 1);
+    captures.unpublished(0, &newest);
+    assert!(captures.live.is_empty());
+    assert!(*stops[MAX_CAPTURES - 1].borrow());
+
+    // And the tasks are bounded: past the bound a track is refused.
+    assert!(!captures.start(1, "one-more".into(), |_| async {}));
+    assert!(captures.live.is_empty());
+}
+
+/// The room loop waits on `ended` beside its other events, so it must not
+/// return while a capture is still running, nor at all with none, and it does
+/// return once one finishes. Closing the room then hands the captures still
+/// running to the drain, after telling each one to stop.
+#[tokio::test]
+async fn captures_report_an_ending_and_hand_over_what_still_runs() {
+    let until_stopped = |mut stop: watch::Receiver<bool>| async move {
+        let _stopped = stop.wait_for(|stopped| *stopped).await;
+    };
+    let mut captures = Captures::default();
+    let soon = std::time::Duration::from_millis(50);
+    assert!(
+        tokio::time::timeout(soon, captures.ended()).await.is_err(),
+        "no capture, no ending"
+    );
+
+    assert!(captures.start(0, "track-a".into(), until_stopped));
+    assert!(
+        tokio::time::timeout(soon, captures.ended()).await.is_err(),
+        "a running capture has not ended"
+    );
+    captures.unpublished(0, "track-a");
+    tokio::time::timeout(std::time::Duration::from_secs(5), captures.ended())
+        .await
+        .expect("a stopped capture ends");
+
+    assert!(captures.start(1, "track-b".into(), until_stopped));
+    let mut handed = captures.stop_all();
+    tokio::time::timeout(std::time::Duration::from_secs(5), handed.join_next())
+        .await
+        .expect("the capture was told to stop")
+        .expect("the running capture is handed over")
+        .expect("the capture finished");
 }

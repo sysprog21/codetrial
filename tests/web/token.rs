@@ -1272,12 +1272,8 @@ async fn recorded_typed_and_guest_starts_cannot_claim_a_room() {
     let client = http_client();
     let cookie = record_login(&client, &base, "fixture-typed").await;
     let cookie = cookie.as_str();
-    let session: Value = client
-        .get(format!("{base}/api/session"))
-        .header("cookie", cookie)
-        .send()
+    let session: Value = get(&client, &format!("{base}/api/session"), cookie)
         .await
-        .unwrap()
         .json()
         .await
         .unwrap();
@@ -1298,14 +1294,11 @@ async fn recorded_typed_and_guest_starts_cannot_claim_a_room() {
             "recording_requires_verified_identity"
         );
     }
-    let room: Option<String> = rusqlite::Connection::open(&path)
-        .unwrap()
-        .query_row(
-            "SELECT room_name FROM interviews WHERE id = ?1",
-            [&pending],
-            |row| row.get(0),
-        )
-        .unwrap();
+    let room: Option<String> = cell(
+        &path,
+        "SELECT room_name FROM interviews WHERE id = ?1",
+        [&pending],
+    );
     assert_eq!(room, None);
     assert_eq!(start_interview(&client, &base, cookie).await, pending);
     let anonymous: Value = client

@@ -61,3 +61,51 @@ async fn the_callback_is_charged_to_the_login_bucket() {
     server.shutdown().await;
     remove_database(&path).await;
 }
+
+/// Another site can post a form here with no preflight, and a sign-out needs
+/// nothing in its body, so the route has to ask where the request came from.
+/// Refused, it clears no cookie and the session goes on.
+#[tokio::test]
+async fn another_sites_page_cannot_sign_a_visitor_out() {
+    let (base, server, path, client) = account_server("logout-form").await;
+    let cookie = record_login(&client, &base, "octocat").await;
+    let logout = |headers: &[(&'static str, &str)]| {
+        let mut request = client
+            .post(format!("{base}/api/logout"))
+            .header("cookie", &cookie);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        async move { request.send().await.unwrap() }
+    };
+    for headers in [
+        &[("sec-fetch-site", "cross-site")][..],
+        &[("sec-fetch-site", "same-site")],
+        // The browser's own word goes before an origin that would pass.
+        &[("sec-fetch-site", "cross-site"), ("origin", &base)],
+        &[("origin", "https://elsewhere.example")],
+        &[("origin", "null")],
+        &[("origin", "http://127.0.0.1:1")],
+    ] {
+        let refused = logout(headers).await;
+        assert_eq!(refused.status(), 403, "{headers:?}");
+        assert!(refused.headers().get("set-cookie").is_none(), "{headers:?}");
+    }
+    let session = get(&client, &format!("{base}/api/session"), &cookie).await;
+    assert_eq!(session.json::<Value>().await.unwrap()["signedIn"], true);
+
+    // The page itself, a browser too old to say, and a client that is no
+    // browser. The refusals above did not end the session these then end.
+    for headers in [
+        &[("sec-fetch-site", "same-origin")][..],
+        &[("sec-fetch-site", "none")],
+        &[("origin", &base)],
+        &[],
+    ] {
+        let signed_out = logout(headers).await;
+        assert_eq!(signed_out.status(), 200, "{headers:?}");
+        assert!(signed_out.headers().contains_key("set-cookie"));
+    }
+    server.shutdown().await;
+    remove_database(&path).await;
+}

@@ -150,8 +150,7 @@ async fn send(
 /// while it is open, and tell Jim what each step showed.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_panel_routes_act_on_the_signed_in_learners_open_attempt() {
-    let base =
-        std::env::temp_dir().join(format!("codetrial-defense-routes-{}", std::process::id()));
+    let base = crate::scratch::Scratch::new("defense-routes");
     let repo = student_repo();
     let tools = base.join("tools");
     std::fs::create_dir_all(&tools).unwrap();
@@ -252,5 +251,4 @@ async fn the_panel_routes_act_on_the_signed_in_learners_open_attempt() {
 
     drop(router);
     drop(repo);
-    let _gone = std::fs::remove_dir_all(&base);
 }

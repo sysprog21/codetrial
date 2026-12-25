@@ -17,6 +17,7 @@ import {
   initialisedModules,
   interviewSource,
   root,
+  stallFetch,
 } from "./source.js";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -234,6 +235,36 @@ test("an unreachable bank is reported as unreachable, not as an empty one", asyn
     restore();
   }
 });
+
+for (const stage of ["headers", "body"])
+  test(`a judge that stalls at its ${stage} is given up on and asked for again`, async (t) => {
+    // Every run joins the one cached request, so one that never settles would
+    // leave Run dead for the rest of the interview.
+    const stall = stallFetch(t);
+    const judge = { cases: [] };
+    let stalled = true;
+    const restore = failFetchWith(async (_url, { signal }) => {
+      if (stalled && stage === "headers") return stall.untilAborted(signal);
+      return {
+        ok: true,
+        status: 200,
+        json: () => (stalled ? stall.untilAborted(signal) : judge),
+      };
+    });
+    t.after(restore);
+    const { loadJudge } = await import(
+      `${webUrl("problem-data.js")}?stalled-${stage}`
+    );
+    const first = loadJudge("two-sum");
+    // Each of the two attempts has its own deadline.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await new Promise(setImmediate);
+      stall.expire();
+    }
+    await assert.rejects(first, /timed out/);
+    stalled = false;
+    assert.equal(await loadJudge("two-sum"), judge);
+  });
 
 test("a page map that could not be fetched is asked for again", async () => {
   const served = [];

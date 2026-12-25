@@ -16,7 +16,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 
-use super::{AppState, RoomDispatcher, error_response, json_response};
+use super::{AppState, RoomDispatcher, error_response, json_response, server_error};
 
 /// What Change keys needs of the launch serving it. No `Debug`: it holds keys.
 pub struct SetupContext {
@@ -54,7 +54,7 @@ impl SetupContext {
         trusted_proxy_hops: u32,
     ) -> Option<Self> {
         let code = code.filter(|_| bound.ip().is_loopback() && trusted_proxy_hops == 0)?;
-        let contents = regular_file(&path)?;
+        let contents = String::from_utf8(regular_file(&path).ok()??).ok()?;
         Some(Self {
             path,
             contents,
@@ -77,8 +77,27 @@ impl SetupContext {
             "configured": true,
             "livekitEndpoint": super::setup::public_endpoint(value("LIVEKIT_URL")),
             "googleApiKey": !value("GOOGLE_API_KEY").is_empty() || !value("GOOGLE_API_KEYS").is_empty(),
-            "restartPending": regular_file(&self.path).as_deref() != Some(self.contents.as_str()),
+            "restartPending": !self.unchanged().unwrap_or(false),
         })
+    }
+
+    /// Whether the config file still holds what this launch read.
+    fn unchanged(&self) -> std::io::Result<bool> {
+        Ok(regular_file(&self.path)?.is_some_and(|contents| contents == self.contents.as_bytes()))
+    }
+
+    /// Refuses a save over a file that is not what this launch read, with
+    /// `changed`, or with the reason one could not be read: restarting, which
+    /// is what `changed` asks for, would not help with that.
+    fn refuse_changed(&self, changed: &str) -> Option<Response> {
+        match self.unchanged() {
+            Ok(true) => None,
+            Ok(false) => Some(error_response(StatusCode::CONFLICT, changed)),
+            Err(error) => Some(server_error(&format!(
+                "could not read {}: {error}",
+                self.path.display()
+            ))),
+        }
     }
 
     async fn save(&self, submission: &Value, dispatcher: Option<&dyn RoomDispatcher>) -> Response {
@@ -98,12 +117,11 @@ impl SetupContext {
         // is what the running config was validated from. Once the file differs,
         // by a save here or an edit elsewhere, it is not what this process runs
         // on, and only a restart makes it so again.
-        if regular_file(&self.path).as_deref() != Some(self.contents.as_str()) {
-            return error_response(
-                StatusCode::CONFLICT,
-                "The config file has changed since this server started. Restart the \
-                              server before changing keys again.",
-            );
+        if let Some(refusal) = self.refuse_changed(
+            "The config file has changed since this server started. Restart the \
+             server before changing keys again.",
+        ) {
+            return refusal;
         }
 
         // Read the way a first-time submission is, a missing or blank field
@@ -169,29 +187,28 @@ impl SetupContext {
                               Save again once it has ended.",
             );
         }
-        if regular_file(&self.path).as_deref() != Some(self.contents.as_str()) {
-            return error_response(
-                StatusCode::CONFLICT,
-                "The config file changed while the new keys were being checked. \
-                              Restart the server before changing keys again.",
-            );
+        if let Some(refusal) = self.refuse_changed(
+            "The config file changed while the new keys were being checked. \
+             Restart the server before changing keys again.",
+        ) {
+            return refusal;
         }
         if let Err(error) = replace_file(&self.path, &contents) {
-            return json_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                json!({ "error": format!("could not write {}: {error}", self.path.display()) }),
-            );
+            return server_error(&format!("could not write {}: {error}", self.path.display()));
         }
         json_response(StatusCode::OK, json!({ "saved": true }))
     }
 }
 
-/// The file's text, when `path` is a regular file and not a symlink to one.
-fn regular_file(path: &Path) -> Option<String> {
-    std::fs::symlink_metadata(path)
-        .ok()
-        .filter(std::fs::Metadata::is_file)
-        .and_then(|_| std::fs::read_to_string(path).ok())
+/// What the file at `path` holds; `None` when there is none, or it is not a
+/// regular file but, say, a symlink to one.
+fn regular_file(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    let read = std::fs::symlink_metadata(path)
+        .and_then(|metadata| metadata.is_file().then(|| std::fs::read(path)).transpose());
+    match read {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        read => read,
+    }
 }
 
 /// `contents` with every `KEY=value` line of a replaced key rewritten and a

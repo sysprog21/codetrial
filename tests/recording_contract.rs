@@ -231,7 +231,7 @@ fn contract_start_egress_decodes_as_the_message_livekit_expects() {
             i32::try_from(recording::OUTPUT_WIDTH).unwrap(),
             i32::try_from(recording::OUTPUT_HEIGHT).unwrap(),
             i32::try_from(recording::OUTPUT_FRAMERATE).unwrap(),
-            i32::try_from(recording::OUTPUT_VIDEO_BITRATE).unwrap(),
+            i32::try_from(codetrial::config::DEFAULT_RECORDING_BITRATE).unwrap(),
             i32::try_from(recording::OUTPUT_AUDIO_BITRATE).unwrap(),
         )
     );
@@ -337,12 +337,12 @@ fn contract_start_egress() {
     // expects` already read, and a third copy of the list is a third place a
     // new field is forgotten. Measured, one constant at a time: drift in
     // `OUTPUT_WIDTH`, `OUTPUT_HEIGHT`, `OUTPUT_FRAMERATE` or
-    // `OUTPUT_AUDIO_BITRATE` fails both of those; `OUTPUT_VIDEO_BITRATE` fails
-    // the decode test, which is the one that does not read it back out of the
-    // fixture; `OUTPUT_FILE_TYPE` fails the body comparison. What is left here
-    // is what neither of them says: that the request is snake_case, that the
-    // encode is spelled out rather than named by a preset, and where the file
-    // goes.
+    // `OUTPUT_AUDIO_BITRATE` fails both of those; `DEFAULT_RECORDING_BITRATE`
+    // fails the decode test, which is the one that does not read it back out of
+    // the fixture; `OUTPUT_FILE_TYPE` fails the body comparison. What is left
+    // here is what neither of them says: that the request is snake_case, that
+    // the encode is spelled out rather than named by a preset, and where the
+    // file goes.
     let output = &field(&request, "file_outputs")[0];
     assert!(
         output["gcp"]["bucket"].is_string(),

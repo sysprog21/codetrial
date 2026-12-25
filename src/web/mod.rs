@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -247,12 +247,12 @@ pub(crate) struct AppState {
     web_dir_exists: bool,
     /// `None` when this server has no cookie secret and no database, and also
     /// when it has both but the database would not open. Those are different
-    /// problems, so `accounts_required` separates them.
+    /// problems, so `accounts_required()` separates them.
     accounts: Option<Arc<Accounts>>,
-    /// Whether accounts are configured at all, which is what the browser needs
-    /// to know: a server whose database is merely broken still requires a
-    /// login, and must not answer as though anyone may start an interview.
-    accounts_required: bool,
+    /// What signs a visitor in: the cookie secret and any OAuth app. `None`
+    /// when accounts are not configured. Kept beside the database rather than
+    /// in it, since no query needs a credential.
+    login: Option<Arc<GitHubLoginConfig>>,
     /// Absent in a web-only deployment, where agents are started elsewhere.
     dispatcher: Option<Arc<dyn RoomDispatcher>>,
     /// Change keys, present only for the launch `SetupContext::new` allows.
@@ -329,8 +329,8 @@ pub(crate) struct AppState {
 /// through lock contention, so reaching a failure arm means something is wrong
 /// with the database itself, and saying so once at startup beats one log line
 /// per request.
-pub(crate) fn open_accounts(login: GitHubLoginConfig) -> Option<Arc<Accounts>> {
-    let accounts = Accounts::open(login)
+pub(crate) fn open_accounts(db_path: &Path) -> Option<Arc<Accounts>> {
+    let accounts = Accounts::open(db_path)
         .inspect_err(|error| {
             eprintln!("account database will not open, refusing account requests: {error}");
         })
@@ -480,7 +480,6 @@ pub(crate) fn web_router(
         eprintln!("peer audio storage is publicly served or unavailable; refusing audio capture");
     }
     let login = login_config(&config);
-    let accounts_required = login.is_some();
 
     // The binaries refuse to start in this state, because an operator can fix
     // it. This constructor is also public, and an embedder reaching it with the
@@ -508,7 +507,9 @@ pub(crate) fn web_router(
              self-declared and /api/token will refuse every interview"
         );
     }
-    let accounts = login.and_then(open_accounts);
+    let accounts = login
+        .as_ref()
+        .and_then(|login| open_accounts(&login.db_path));
     let mut background = BackgroundTasks::default();
     if let (Some(accounts), Some(recorder)) = (&accounts, &recorder) {
         background.absorb(spawn_recording_workers(
@@ -666,7 +667,7 @@ pub(crate) fn web_router(
                 .map(|models| Arc::new(models.keys())),
             config: Arc::new(config),
             accounts,
-            accounts_required,
+            login: login.map(Arc::new),
             dispatcher,
             setup,
             recorder,
@@ -719,18 +720,32 @@ impl AppState {
     fn guest_mode_available(&self) -> bool {
         self.config.guest_mode_enabled
             && self.config.recording.is_none()
-            && (!self.accounts_required || self.accounts.is_some())
+            && (!self.accounts_required() || self.accounts.is_some())
             && self
                 .dispatcher
                 .as_ref()
                 .is_some_and(|dispatcher| dispatcher.supports_guest_admission())
     }
 
+    /// Whether accounts are configured at all, which is what the browser needs
+    /// to know: a server whose database is merely broken still requires a
+    /// login, and must not answer as though anyone may start an interview.
+    fn accounts_required(&self) -> bool {
+        self.login.is_some()
+    }
+
+    /// The account database and what signs people in to it, for the routes that
+    /// need both. `None` where either is missing, as [`Self::accounts_error`]
+    /// then explains.
+    fn accounts_and_login(&self) -> Option<(Arc<Accounts>, Arc<GitHubLoginConfig>)> {
+        self.accounts.clone().zip(self.login.clone())
+    }
+
     /// The response for a request that needed accounts when there are none.
     /// Not configured and configured-but-unreachable are different operator
     /// problems and must not answer alike.
     fn accounts_error(&self) -> Response {
-        if self.accounts_required {
+        if self.accounts_required() {
             accounts_unavailable_response()
         } else {
             account_disabled_response()

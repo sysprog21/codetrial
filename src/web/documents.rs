@@ -80,7 +80,7 @@ impl DocumentModels {
     reason = "the error is the response sent to the client"
 )]
 async fn admit(state: &AppState, headers: &axum::http::HeaderMap) -> Result<(), Response> {
-    let user = super::owner::current_user(state.accounts.as_ref(), headers)
+    let user = super::owner::current_user(state, headers)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?;
     let recording = state.config.recording.is_some();
@@ -89,7 +89,9 @@ async fn admit(state: &AppState, headers: &axum::http::HeaderMap) -> Result<(), 
             Err(StatusCode::FORBIDDEN.into_response())
         }
         Some(_) => Ok(()),
-        None if state.accounts_required && state.accounts.is_none() => Err(state.accounts_error()),
+        None if state.accounts_required() && state.accounts.is_none() => {
+            Err(state.accounts_error())
+        }
         None if state.guest_mode_available() => Ok(()),
         None => Err(super::unauthorized_response()),
     }

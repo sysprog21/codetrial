@@ -90,6 +90,32 @@ fn an_observation_grant_expires_whether_or_not_the_sweep_has_run() {
     assert!(!edge.allows("interview-edge", 7, 1_000 + TOKEN_TTL_SECONDS));
 }
 
+/// A grant says whether the room changed hands, which is what decides that
+/// the observers already in it belong to someone else: a first grant, another
+/// account's and one made after the holder's own lapsed all did; the holder
+/// asking again inside their grant did not.
+#[test]
+fn a_grant_says_whether_the_room_changed_hands() {
+    let mut rooms = RoomAuthorizations::default();
+    assert!(
+        rooms.grant("interview-local".to_string(), 7, 1_000),
+        "first"
+    );
+    assert!(
+        !rooms.grant("interview-local".to_string(), 7, 1_001),
+        "again"
+    );
+    assert!(
+        rooms.grant("interview-local".to_string(), 8, 1_002),
+        "another"
+    );
+    let lapsed = 1_002 + TOKEN_TTL_SECONDS;
+    assert!(
+        rooms.grant("interview-local".to_string(), 8, lapsed),
+        "lapsed"
+    );
+}
+
 #[test]
 fn client_ip_reads_the_hop_the_operator_declared() {
     // Each proxy appends the address it saw, so the client sits `hops` from the

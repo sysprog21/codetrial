@@ -9,7 +9,7 @@
 // declares fifteen `async function`s, so that was one edit away from happening.
 
 import assert from "node:assert/strict";
-import { REQUEST_TIMEOUT_MS } from "../../web/request-json.js";
+import { REQUEST_TIMEOUT_MS } from "../../web/request.js";
 import { createServer } from "node:http";
 import {
   existsSync,
@@ -466,6 +466,29 @@ export function failFetchWith(handler) {
   globalThis.fetch = handler;
   return () => {
     globalThis.fetch = previous;
+  };
+}
+
+/// A fetch that is accepted and never answered: it settles only when its
+/// deadline does. `expire` passes every deadline the page asked for.
+export function stallFetch(t) {
+  const deadlines = [];
+  t.mock.method(AbortSignal, "timeout", () => {
+    const controller = new AbortController();
+    deadlines.push(controller);
+    return controller.signal;
+  });
+  const untilAborted = (signal) =>
+    new Promise((_, reject) => {
+      if (signal?.aborted) reject(signal.reason);
+      signal?.addEventListener("abort", () => reject(signal.reason));
+    });
+  return {
+    untilAborted,
+    expire() {
+      const late = new DOMException("The operation timed out", "TimeoutError");
+      for (const controller of deadlines.splice(0)) controller.abort(late);
+    },
   };
 }
 

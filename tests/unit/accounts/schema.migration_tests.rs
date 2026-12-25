@@ -48,7 +48,7 @@ fn failed_session_insert_rolls_back_account_changes() {
 /// row each, forever. Rate limiting bounds the rate, not the total.
 #[test]
 fn sweeping_removes_expired_throwaways_and_keeps_everything_earned() {
-    let path = scratch("sweep");
+    let path = Scratch::new("sweep");
     initialize_account_database(&path).unwrap();
     let accounts = accounts_at(&path);
 
@@ -116,52 +116,7 @@ fn sweeping_removes_expired_throwaways_and_keeps_everything_earned() {
     assert_eq!(remaining, vec![-4, -3, -2, 7]);
 }
 
-/// A scratch database that removes itself, WAL sidecars included, when the
-/// test ends. Drop rather than a call at the end of each test, because a
-/// test that ends by panicking is exactly the one whose leftovers you want
-/// gone.
-///
-/// The path used to be the label alone. That bounded the mess, since each
-/// run overwrote the last, but it also let two concurrent `cargo test` runs
-/// migrate each other's database. Making it unique without also cleaning up
-/// traded a rare race for an unbounded pile in the system temp directory.
-struct Scratch(PathBuf);
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        // Both shapes, because one test wants a directory to assert about what
-        // the sweep left on disk and the rest want a single database. A scratch
-        // path is whatever the test made of it.
-        for suffix in ["", "-wal", "-shm"] {
-            let _ = std::fs::remove_file(format!("{}{suffix}", self.0.display()));
-        }
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-impl AsRef<Path> for Scratch {
-    fn as_ref(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl std::ops::Deref for Scratch {
-    type Target = Path;
-    fn deref(&self) -> &Path {
-        &self.0
-    }
-}
-
-fn scratch(label: &str) -> Scratch {
-    Scratch(std::env::temp_dir().join(format!(
-        "codetrial-migration-{label}-{}-{}.db",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    )))
-}
+use crate::scratch::Scratch;
 
 fn user_version(path: &Path) -> i64 {
     rusqlite::Connection::open(path)
@@ -219,7 +174,7 @@ fn the_session_lifetime_is_the_thirty_days_it_claims() {
 /// `create_session` says it must never do.
 #[test]
 fn only_a_github_id_adopts_the_row_it_already_owns() {
-    let dir = scratch("adopt-existing");
+    let dir = Scratch::new("adopt-existing");
     initialize_account_database(dir.as_ref()).unwrap();
 
     // Positive: GitHub vouched for it, so signing in again updates the row
@@ -258,7 +213,7 @@ fn only_a_github_id_adopts_the_row_it_already_owns() {
 /// because nothing read the row the session actually got.
 #[test]
 fn a_session_expires_one_lifetime_after_it_was_created() {
-    let dir = scratch("session-expiry");
+    let dir = Scratch::new("session-expiry");
     initialize_account_database(dir.as_ref()).unwrap();
     let before = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -292,7 +247,7 @@ fn a_session_expires_one_lifetime_after_it_was_created() {
 /// never confirmed.
 #[test]
 fn a_zero_github_id_adopts_its_row_and_earns_no_verified_address() {
-    let dir = scratch("zero-github-id");
+    let dir = Scratch::new("zero-github-id");
     initialize_account_database(dir.as_ref()).unwrap();
     let profile = |login: &str| GitHubProfile {
         github_id: 0,
@@ -321,7 +276,7 @@ fn a_zero_github_id_adopts_its_row_and_earns_no_verified_address() {
 /// replaced another account's report with this one's.
 #[test]
 fn a_report_id_another_account_holds_is_refused() {
-    let dir = scratch("report-owner");
+    let dir = Scratch::new("report-owner");
     initialize_account_database(dir.as_ref()).unwrap();
     let accounts = accounts_at(dir.as_ref());
     let holder = user_id_for(&accounts, &sign_in_as(dir.as_ref(), "holder", -1));
@@ -365,7 +320,7 @@ fn a_report_id_another_account_holds_is_refused() {
 /// handed two tokens the same interview.
 #[test]
 fn an_interview_room_is_claimed_once() {
-    let dir = scratch("claim-room");
+    let dir = Scratch::new("claim-room");
     initialize_account_database(dir.as_ref()).unwrap();
     let accounts = accounts_at(dir.as_ref());
     let account = user_id_for(&accounts, &sign_in(dir.as_ref(), "claimer"));
@@ -379,14 +334,7 @@ fn an_interview_room_is_claimed_once() {
 }
 
 fn accounts_at(path: &Path) -> Accounts {
-    Accounts::open(GitHubLoginConfig {
-        oauth: None,
-        session_secret: "migration-test".to_string(),
-        db_path: path.to_path_buf(),
-        oauth_base_url: String::new(),
-        api_base_url: String::new(),
-    })
-    .unwrap()
+    Accounts::open(path).unwrap()
 }
 
 fn sign_in(path: &Path, login: &str) -> String {
@@ -419,7 +367,7 @@ fn sign_in_as(path: &Path, login: &str, github_id: i64) -> String {
 /// session that just went away are reclaimed.
 #[test]
 fn the_upgrade_and_the_sweep_together_spare_real_accounts_and_reports() {
-    let path = scratch("upgrade-sweep");
+    let path = Scratch::new("upgrade-sweep");
     initialize_account_database(&path).unwrap();
     let real = sign_in_as(&path, "real-candidate", 4242);
     let throwaway = sign_in_as(&path, "unverified", -7);
@@ -470,7 +418,7 @@ fn the_upgrade_and_the_sweep_together_spare_real_accounts_and_reports() {
 /// and in the payload, so a signed-in lobby never fetches the page map for it.
 #[test]
 fn reports_saved_under_published_ids_are_read_under_page_names() {
-    let path = scratch("page-names");
+    let path = Scratch::new("page-names");
     initialize_account_database(&path).unwrap();
     let author = sign_in_as(&path, "page-names", 4343);
     let accounts = accounts_at(&path);
@@ -544,7 +492,7 @@ fn user_id_for_login(path: &Path, login: &str) -> i64 {
 /// it without losing anyone's account.
 #[test]
 fn an_existing_database_gains_the_verified_email_columns() {
-    let path = scratch("verified-email");
+    let path = Scratch::new("verified-email");
     initialize_account_database(&path).unwrap();
     sign_in_as(&path, "early-candidate", 4242);
     rewind_to(&path, 3);
@@ -579,7 +527,7 @@ fn an_existing_database_gains_the_verified_email_columns() {
 /// table before the index existed.
 #[test]
 fn an_existing_database_gains_the_room_lookup_index() {
-    let path = scratch("room-index");
+    let path = Scratch::new("room-index");
     initialize_account_database(&path).unwrap();
     rewind_to(&path, 9);
     assert!(!index_names(&path).contains(&"recordings_by_room".to_string()));
@@ -598,7 +546,7 @@ fn an_existing_database_gains_the_room_lookup_index() {
 /// so the upgrade has to widen the list without losing the rows already there.
 #[test]
 fn an_existing_database_accepts_board_replay_events_on_upgrade() {
-    let path = scratch("replay-board");
+    let path = Scratch::new("replay-board");
     initialize_account_database(&path).unwrap();
     let insert = |connection: &rusqlite::Connection, seq: i64, kind: &str| {
         connection.execute(
@@ -646,7 +594,10 @@ fn query_plan(path: &Path) -> String {
     rusqlite::Connection::open(path)
         .unwrap()
         .query_row(
-            "EXPLAIN QUERY PLAN SELECT id FROM recordings WHERE room_name = ?1",
+            "EXPLAIN QUERY PLAN SELECT id FROM recordings WHERE room_name = ?1
+             ORDER BY state IN ('starting', 'recording', 'finalizing', 'transferring') DESC,
+                      created_at DESC, rowid DESC
+             LIMIT 1",
             ["interview-anything"],
             |row| row.get::<_, String>(3),
         )
@@ -671,7 +622,7 @@ fn columns(path: &Path, table: &str) -> Vec<String> {
 /// something the OAuth path would never produce.
 #[test]
 fn a_blank_address_is_not_a_verified_one() {
-    let path = scratch("blank-address");
+    let path = Scratch::new("blank-address");
     initialize_account_database(&path).unwrap();
     let accounts = accounts_at(&path);
     create_session(
@@ -703,7 +654,7 @@ fn a_blank_address_is_not_a_verified_one() {
 /// runs alone against rows that are already there.
 #[test]
 fn an_existing_database_gains_the_recordings_table_on_upgrade() {
-    let path = scratch("recordings-upgrade");
+    let path = Scratch::new("recordings-upgrade");
     initialize_account_database(&path).unwrap();
     let accounts = accounts_at(&path);
     create_session(
@@ -753,7 +704,7 @@ fn an_existing_database_gains_the_recordings_table_on_upgrade() {
 /// already current, and it has to leave the rows alone.
 #[test]
 fn re_initialising_is_a_no_op_and_keeps_existing_rows() {
-    let path = scratch("idempotent");
+    let path = Scratch::new("idempotent");
     initialize_account_database(&path).unwrap();
     let session = sign_in(&path, "returning-candidate");
 
@@ -773,7 +724,7 @@ fn re_initialising_is_a_no_op_and_keeps_existing_rows() {
 /// refusing to start.
 #[test]
 fn a_database_from_a_future_version_is_refused() {
-    let path = scratch("future");
+    let path = Scratch::new("future");
     initialize_account_database(&path).unwrap();
     let session = sign_in(&path, "someone");
     set_user_version(&path, ACCOUNT_SCHEMA_VERSION + 1);
@@ -795,7 +746,7 @@ fn a_database_from_a_future_version_is_refused() {
 /// binary spends three timeouts discovering it.
 #[test]
 fn only_lock_contention_is_treated_as_worth_retrying() {
-    let path = scratch("locked");
+    let path = Scratch::new("locked");
     initialize_account_database(&path).unwrap();
 
     let holder = rusqlite::Connection::open(&path).unwrap();
@@ -816,7 +767,7 @@ fn only_lock_contention_is_treated_as_worth_retrying() {
 /// and panic inside the slice. Refusing names the problem instead.
 #[test]
 fn a_corrupt_schema_counter_is_refused_rather_than_panicking() {
-    let path = scratch("corrupt");
+    let path = Scratch::new("corrupt");
     initialize_account_database(&path).unwrap();
     set_user_version(&path, -1);
 
@@ -856,7 +807,7 @@ fn session_ids(path: &Path) -> Vec<String> {
 /// agreeing with itself.
 #[test]
 fn the_database_never_holds_the_cookie_it_handed_out() {
-    let path = scratch("hashed");
+    let path = Scratch::new("hashed");
     initialize_account_database(&path).unwrap();
     let session = sign_in(&path, "candidate");
     let stored = session_ids(&path);
@@ -899,7 +850,7 @@ fn logins(path: &Path) -> Vec<String> {
 /// than the tokens.
 #[test]
 fn an_existing_database_gains_the_report_index_on_upgrade() {
-    let path = scratch("upgrade");
+    let path = Scratch::new("upgrade");
     initialize_account_database(&path).unwrap();
     let session = sign_in(&path, "early-candidate");
     assert!(user_id_for(&accounts_at(&path), &session) > 0);
@@ -922,7 +873,7 @@ fn an_existing_database_gains_the_report_index_on_upgrade() {
 
 #[test]
 fn a_full_account_refuses_new_reports_but_still_rewrites_its_own() {
-    let path = scratch("quota");
+    let path = Scratch::new("quota");
     initialize_account_database(&path).unwrap();
     let accounts = accounts_at(&path);
     let user = user_id_for(&accounts, &sign_in(&path, "prolific"));
@@ -952,7 +903,7 @@ fn a_full_account_refuses_new_reports_but_still_rewrites_its_own() {
 
 #[test]
 fn deleting_reports_is_scoped_idempotent_and_reclaims_quota() {
-    let path = scratch("delete-reports");
+    let path = Scratch::new("delete-reports");
     initialize_account_database(&path).unwrap();
     let accounts = accounts_at(&path);
     let deleting = user_id_for(&accounts, &sign_in_as(&path, "deleting", -1));
@@ -984,7 +935,7 @@ fn deleting_reports_is_scoped_idempotent_and_reclaims_quota() {
 
 #[test]
 fn deleting_one_report_takes_only_that_report_of_its_owner() {
-    let path = scratch("delete-report");
+    let path = Scratch::new("delete-report");
     initialize_account_database(&path).unwrap();
     let accounts = accounts_at(&path);
     let deleting = user_id_for(&accounts, &sign_in_as(&path, "deleting", -1));
@@ -1011,7 +962,7 @@ fn deleting_one_report_takes_only_that_report_of_its_owner() {
 /// reading the list as a chronology needs it to be the same answer twice.
 #[test]
 fn reports_saved_in_the_same_second_come_back_in_a_stable_order() {
-    let path = scratch("report-order");
+    let path = Scratch::new("report-order");
     initialize_account_database(&path).unwrap();
     let accounts = accounts_at(&path);
     let user = user_id_for(&accounts, &sign_in(&path, "quick"));
@@ -1039,7 +990,7 @@ fn reports_saved_in_the_same_second_come_back_in_a_stable_order() {
 /// anyone else, and it must not change who owns which id.
 #[test]
 fn the_quota_is_per_account_and_does_not_leak_ownership() {
-    let path = scratch("quota-scope");
+    let path = Scratch::new("quota-scope");
     initialize_account_database(&path).unwrap();
     let accounts = accounts_at(&path);
     let full = user_id_for(&accounts, &sign_in_as(&path, "full-account", -1));
@@ -1079,7 +1030,7 @@ fn the_quota_is_per_account_and_does_not_leak_ownership() {
 /// expiry guard if something had quietly deleted the session first.
 #[test]
 fn a_session_stops_working_once_its_expiry_has_passed() {
-    let path = scratch("expired-session");
+    let path = Scratch::new("expired-session");
     initialize_account_database(&path).unwrap();
     let accounts = accounts_at(&path);
     let session = sign_in(&path, "late-candidate");
@@ -1116,7 +1067,7 @@ fn a_session_stops_working_once_its_expiry_has_passed() {
 /// they disagree.
 #[test]
 fn an_address_the_flag_no_longer_vouches_for_is_not_handed_back() {
-    let path = scratch("unvouched-address");
+    let path = Scratch::new("unvouched-address");
     initialize_account_database(&path).unwrap();
     let accounts = accounts_at(&path);
     let session = create_session(
@@ -1180,7 +1131,7 @@ fn an_address_the_flag_no_longer_vouches_for_is_not_handed_back() {
 /// issued, which adopts the row it already owns.
 #[test]
 fn signing_one_account_out_leaves_every_other_signed_in() {
-    let path = scratch("scoped-logout");
+    let path = Scratch::new("scoped-logout");
     initialize_account_database(&path).unwrap();
     let accounts = accounts_at(&path);
     let leaving = sign_in_as(&path, "leaving", 7);
@@ -1226,7 +1177,7 @@ fn signing_one_account_out_leaves_every_other_signed_in() {
 /// refused everyone would satisfy the first assertion on its own.
 #[test]
 fn a_room_claim_is_refused_to_an_account_that_does_not_hold_the_interview() {
-    let path = scratch("claim-owner");
+    let path = Scratch::new("claim-owner");
     initialize_account_database(&path).unwrap();
     let accounts = accounts_at(&path);
     let holder = user_id_for(&accounts, &sign_in_as(&path, "holder", -1));
@@ -1275,7 +1226,7 @@ fn the_schema_version_is_the_number_of_migrations_there_are() {
 
 #[test]
 fn interview_lookup_is_scoped_to_its_account() {
-    let path = scratch("lookup-owner");
+    let path = Scratch::new("lookup-owner");
     initialize_account_database(&path).unwrap();
     let accounts = accounts_at(&path);
     let holder = user_id_for(&accounts, &sign_in_as(&path, "holder", -1));
@@ -1345,7 +1296,7 @@ fn race_account_writes<T: Send>(
 
 #[test]
 fn concurrent_report_saves_cannot_overshoot_the_account_quota() {
-    let path = scratch("concurrent-report-quota");
+    let path = Scratch::new("concurrent-report-quota");
     initialize_account_database(&path).unwrap();
     let accounts = accounts_at(&path);
     let user = user_id_for(&accounts, &sign_in(&path, "candidate"));
@@ -1392,7 +1343,7 @@ fn concurrent_report_saves_cannot_overshoot_the_account_quota() {
 
 #[test]
 fn account_transactions_reserve_the_writer_and_rollback_on_error() {
-    let path = scratch("transaction");
+    let path = Scratch::new("transaction");
     initialize_account_database(&path).unwrap();
     let accounts = accounts_at(&path);
     let other = rusqlite::Connection::open(&path).unwrap();
@@ -1428,7 +1379,7 @@ fn account_transactions_reserve_the_writer_and_rollback_on_error() {
 
 #[test]
 fn concurrent_interview_creation_reuses_the_original_consent() {
-    let path = scratch("concurrent-interview");
+    let path = Scratch::new("concurrent-interview");
     initialize_account_database(&path).unwrap();
     let accounts = accounts_at(&path);
     let user = user_id_for(&accounts, &sign_in(&path, "candidate"));
@@ -1462,7 +1413,7 @@ fn concurrent_interview_creation_reuses_the_original_consent() {
 
 #[test]
 fn concurrent_interview_creation_cannot_overshoot_the_account_quota() {
-    let path = scratch("concurrent-interview-quota");
+    let path = Scratch::new("concurrent-interview-quota");
     initialize_account_database(&path).unwrap();
     let accounts = accounts_at(&path);
     let user = user_id_for(&accounts, &sign_in(&path, "candidate"));
@@ -1488,7 +1439,7 @@ fn concurrent_interview_creation_cannot_overshoot_the_account_quota() {
 /// self-declared login are no one's.
 #[test]
 fn only_a_positive_github_id_is_reported_on_the_session() {
-    let dir = scratch("session-github-id");
+    let dir = Scratch::new("session-github-id");
     initialize_account_database(dir.as_ref()).unwrap();
     let accounts = accounts_at(dir.as_ref());
     for (login, github_id, expected) in [

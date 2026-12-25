@@ -188,12 +188,12 @@ async fn the_oauth_callback_requires_the_state_it_minted() {
     // A code with no state, and a state with no code, are the client's mistake
     // rather than a forgery, and answer as one.
     for query in ["code=ok", "state=whatever", ""] {
-        let incomplete = client
-            .get(format!("{base}/api/callback?{query}"))
-            .header("cookie", &minted_cookie)
-            .send()
-            .await
-            .unwrap();
+        let incomplete = get(
+            &client,
+            &format!("{base}/api/callback?{query}"),
+            &minted_cookie,
+        )
+        .await;
 
         assert!(clears_state_cookie(incomplete.headers()), "{query:?}");
         let body = failure_page(incomplete, 400).await;
@@ -227,16 +227,16 @@ async fn the_oauth_callback_requires_the_state_it_minted() {
     // every value this server mints is already unreserved and is echoed back
     // verbatim. GitHub is under no obligation to echo it back that way.
     let percent_first = |value: &str| format!("%{:02X}{}", value.as_bytes()[0], &value[1..]);
-    let encoded = client
-        .get(format!(
+    let encoded = get(
+        &client,
+        &format!(
             "{base}/api/callback?code={}&state={}",
             percent_first(MOCK_GITHUB_CODE),
             percent_first(&minted)
-        ))
-        .header("cookie", &minted_cookie)
-        .send()
-        .await
-        .unwrap();
+        ),
+        &minted_cookie,
+    )
+    .await;
     assert_eq!(
         encoded.status(),
         302,
@@ -309,13 +309,11 @@ async fn a_server_that_does_not_record_caps_nothing_beyond_the_range() {
 async fn session_reports_recording_availability_for_signed_in_accounts() {
     for (has_recorder, has_verified_email) in [(false, true), (true, false), (true, true)] {
         let (config, cookie, path) = signed_in_web_config("session-recording");
-        rusqlite::Connection::open(&path)
-            .unwrap()
-            .execute(
-                "UPDATE users SET email = 'one@example.test', email_verified = ?1 WHERE id = 1",
-                [has_verified_email],
-            )
-            .unwrap();
+        run(
+            &path,
+            "UPDATE users SET email = 'one@example.test', email_verified = ?1 WHERE id = 1",
+            [has_verified_email],
+        );
 
         // Inject the recorder with no recording config on the router, so a
         // check against configuration instead of the running service fails.
@@ -335,12 +333,8 @@ async fn session_reports_recording_availability_for_signed_in_accounts() {
         };
         let client = http_client();
         let url = format!("{base}/api/session");
-        let signed_in = client
-            .get(&url)
-            .header("cookie", cookie)
-            .send()
+        let signed_in = get(&client, &url, &cookie)
             .await
-            .unwrap()
             .error_for_status()
             .unwrap()
             .json::<Value>()
@@ -542,4 +536,55 @@ async fn an_owner_route_without_accounts_says_so_instead_of_asking_to_sign_in() 
         response.json::<Value>().await.unwrap()["error"],
         "GitHub username recording is not configured."
     );
+}
+
+/// A server with no recording configured answers every recording route a
+/// signed-in caller reaches with the same coded 404, before reading a body.
+#[tokio::test]
+async fn a_server_that_records_nothing_says_so_on_its_recording_routes() {
+    let (config, cookie, path) = signed_in_web_config("records-nothing");
+    let (base, server) = spawn_web_server(config).await;
+    let client = http_client();
+    for route in ["/api/interviews", "/api/interviews/none/recording"] {
+        let response = client
+            .post(format!("{base}{route}"))
+            .header("cookie", &cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 404, "{route}");
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["code"], "recording_not_enabled", "{route}");
+    }
+    server.shutdown().await;
+    remove_database(path).await;
+}
+
+/// The batch cap is a count the page can fill exactly: a batch of
+/// `MAX_REPLAY_BATCH` events is stored, and only one more is refused.
+#[tokio::test]
+async fn a_replay_batch_of_exactly_the_cap_is_stored() {
+    let (base, server, path, client, cookie) = recorded_server("replay-batch-cap").await;
+    let interview = start_interview(&client, &base, &cookie).await;
+    let event = json!({
+        "v": codetrial::recording::REPLAY_VERSION,
+        "kind": "transcript",
+        "at": 1_770_000_000_000i64,
+        "payload": { "text": "hello" }
+    });
+    for (count, status) in [
+        (codetrial::recording::MAX_REPLAY_BATCH, 200),
+        (codetrial::recording::MAX_REPLAY_BATCH + 1, 413),
+    ] {
+        let response = client
+            .post(format!("{base}/api/interviews/{interview}/events"))
+            .header("cookie", &cookie)
+            .json(&json!({ "events": vec![event.clone(); count] }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status, "{count} events");
+    }
+    server.shutdown().await;
+    remove_database(path).await;
 }

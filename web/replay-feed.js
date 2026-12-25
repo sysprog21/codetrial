@@ -11,6 +11,8 @@
 /// names, so the queue reads the same state object the rest of the interview
 /// does rather than a copy that drifts from it.
 
+import { requestDeadline } from "./request.js";
+
 let state = null;
 let nodes = null;
 let recordingEnabled = false;
@@ -131,7 +133,8 @@ export function closeReplay() {
 /// Dropped rather than retried when the network fails. The events describe an
 /// interview that is still happening, and a queue that grew through an outage
 /// would deliver a burst of stale state after it, on top of the newer state
-/// that had already arrived. A refusal to serve for a minute is not an outage:
+/// that had already arrived. A batch the server never answers is dropped the
+/// same way, since every later one waits behind it. A refusal to serve for a minute is not an outage:
 /// that batch is kept and sent when the minute is up.
 /// One flush at a time, in the order they were asked for.
 ///
@@ -179,12 +182,13 @@ async function sendQueuedBatch() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body,
+        signal: requestDeadline(),
         keepalive:
           new TextEncoder().encode(body).length <= REPLAY_KEEPALIVE_MAX_BYTES,
       },
     );
-    // 404 is an interview whose consent has been withdrawn, and quota is an
-    // interview that has recorded all it may. Both mean the server will refuse
+    // 404 is an interview whose consent was withdrawn or whose recording was
+    // deleted, and quota is one that has recorded all it may. Both mean the server will refuse
     // everything after this, and a producer that kept posting would spend the
     // rest of the interview being told so.
     //

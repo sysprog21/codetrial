@@ -1,6 +1,5 @@
 //! The delivery queue: the work between a recording that has a file and one
-//! that
-//! has been handed to the person it belongs to.
+//! that has been handed to the person it belongs to.
 //!
 //! One row per recording that still owes a delivery, and none for one that does
 //! not. Success deletes the row; giving up deletes it too, because
@@ -16,7 +15,7 @@ use crate::accounts::{Accounts, blocking};
 
 use super::store::{
     CONSENT_PRESENT, CREATE_UNSETTLED, DELIVERY_CLAIM_SECONDS, SELECT_RECORDING, on_row,
-    row_to_recording, wrote,
+    row_to_recording,
 };
 use super::{
     Clock, DeliveryProvider, Failure, Recorder, Recording, RecordingState, audit,
@@ -36,16 +35,16 @@ pub const DELIVERY_BACKOFF_SECONDS: [i64; 2] = [60, 300];
 /// LiveKit sent twice must not become two deliveries. `run_after` is now,
 /// because the first attempt is the delivery itself rather than a retry.
 pub fn enqueue_delivery(accounts: &Accounts, recording_id: &str, now: i64) -> rusqlite::Result<()> {
-    wrote(
-        accounts,
-        "
+    accounts
+        .wrote(
+            "
         INSERT INTO delivery_queue (recording_id, attempts, run_after, created_at, updated_at)
         VALUES (?1, 0, ?2, ?2, ?2)
         ON CONFLICT (recording_id) DO NOTHING
         ",
-        (recording_id, now),
-    )?;
-    Ok(())
+            (recording_id, now),
+        )
+        .map(drop)
 }
 
 /// Take one due row, or nothing.
@@ -128,12 +127,12 @@ pub fn finish_delivery_work(
     recording_id: &str,
     claim: &str,
 ) -> rusqlite::Result<()> {
-    wrote(
-        accounts,
-        "DELETE FROM delivery_queue WHERE recording_id = ?1 AND claim = ?2",
-        (recording_id, claim),
-    )?;
-    Ok(())
+    accounts
+        .wrote(
+            "DELETE FROM delivery_queue WHERE recording_id = ?1 AND claim = ?2",
+            (recording_id, claim),
+        )
+        .map(drop)
 }
 
 /// Release a failed claim so the next attempt can happen later.

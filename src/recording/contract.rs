@@ -42,8 +42,9 @@ pub fn gcs_object_path(prefix: &str, recording_id: &str) -> String {
 pub const OUTPUT_WIDTH: u32 = 1280;
 pub const OUTPUT_HEIGHT: u32 = 720;
 pub const OUTPUT_FRAMERATE: u32 = 30;
-/// Kilobits per second, which is the unit `EncodingOptions` uses.
-pub const OUTPUT_VIDEO_BITRATE: u32 = crate::config::DEFAULT_RECORDING_BITRATE;
+/// Kilobits per second, which is the unit `EncodingOptions` uses. The video
+/// bitrate is the deployment's `RecordingConfig::bitrate`, so it has no
+/// constant here.
 pub const OUTPUT_AUDIO_BITRATE: u32 = 128;
 pub const OUTPUT_FILE_TYPE: &str = "MP4";
 pub const OUTPUT_VIDEO_CODEC: &str = "H264_MAIN";

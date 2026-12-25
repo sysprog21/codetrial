@@ -250,6 +250,27 @@ for (const query of [
   });
 }
 
+it("a session check that is never answered does not hold up the page", async (t) => {
+  const page = await openPage(t);
+  await page.addInitScript(() => {
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    AbortSignal.timeout = () => timeout(200);
+  });
+  await page.route("**/api/session", () => {});
+  await page.goto(
+    `${base}/interview.html?problem=chargeback-pair-match&loop=coding_only`,
+    { waitUntil: "domcontentloaded" },
+  );
+  await page.waitForFunction(
+    () =>
+      /45 minute coding budget/.test(
+        document.querySelector("#round-plan-summary").textContent,
+      ),
+    null,
+    { timeout: 10_000 },
+  );
+});
+
 it("the round plan for a URL with a duration is drawn at once", async (t) => {
   const page = await openPage(t);
   await page.route("**/api/session", (route) =>

@@ -526,7 +526,7 @@ fn recording_schema_reopen() {
 pub(crate) mod lifecycle {
     use std::sync::{Arc, Mutex};
 
-    use codetrial::accounts::{Accounts, GitHubLoginConfig};
+    use codetrial::accounts::Accounts;
     use codetrial::config::RecordingConfig;
     use codetrial::recording::{
         BoxFuture, Clock, Recorder, Recording, RecordingProvider, RecordingState, StartEgress,
@@ -664,16 +664,7 @@ pub(crate) mod lifecycle {
                 )
                 .unwrap();
         }
-        let accounts = Arc::new(
-            Accounts::open(GitHubLoginConfig {
-                oauth: None,
-                session_secret: "lifecycle".to_string(),
-                db_path: scratch.path().to_path_buf(),
-                oauth_base_url: String::new(),
-                api_base_url: String::new(),
-            })
-            .unwrap(),
-        );
+        let accounts = Arc::new(Accounts::open(scratch.path()).unwrap());
         let provider = FakeProvider::arc();
         let clock = TestClock::new(1_000);
         let recorder = Recorder {
@@ -1318,6 +1309,8 @@ pub(crate) mod lifecycle {
 mod after_the_end;
 #[path = "recording/cleanup_script.rs"]
 mod cleanup_script;
+#[path = "recording/deletion_reason.rs"]
+mod deletion_reason;
 
 /// Every way a recording can fail, driven through an injected provider.
 ///
@@ -2599,7 +2592,7 @@ mod replay {
     mod ingest {
         use std::sync::Arc;
 
-        use codetrial::accounts::{Accounts, GitHubLoginConfig};
+        use codetrial::accounts::Accounts;
         use codetrial::recording::{
             Ingest, MAX_REPLAY_EVENT_BYTES, MAX_REPLAY_EVENTS, MAX_REPLAY_STRING, ReplayEvent,
             ReplayKind, ReplayRejection, SnapshotView, append_replay_events, parse_replay_event,
@@ -2624,16 +2617,7 @@ mod replay {
                     )
                     .unwrap();
             }
-            let accounts = Arc::new(
-                Accounts::open(GitHubLoginConfig {
-                    oauth: None,
-                    session_secret: "replay".to_string(),
-                    db_path: scratch.path().to_path_buf(),
-                    oauth_base_url: String::new(),
-                    api_base_url: String::new(),
-                })
-                .unwrap(),
-            );
+            let accounts = Arc::new(Accounts::open(scratch.path()).unwrap());
             (scratch, accounts)
         }
 
@@ -3079,16 +3063,7 @@ mod replay {
             // SELECT-then-INSERT allocation loses a race almost every run.
             let writers: Vec<_> = (0..4)
                 .map(|_| {
-                    let accounts = Arc::new(
-                        Accounts::open(GitHubLoginConfig {
-                            oauth: None,
-                            session_secret: "replay".to_string(),
-                            db_path: scratch.path().to_path_buf(),
-                            oauth_base_url: String::new(),
-                            api_base_url: String::new(),
-                        })
-                        .unwrap(),
-                    );
+                    let accounts = Arc::new(Accounts::open(scratch.path()).unwrap());
                     std::thread::spawn(move || {
                         for round in 0..5 {
                             append(

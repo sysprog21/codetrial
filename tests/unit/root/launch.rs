@@ -14,14 +14,11 @@ fn unfinished_rooms_are_reported_together_with_the_shutdowns_own_error() {
 }
 
 /// A config directory holding one provider file per id, removed on drop.
-struct Providers(std::path::PathBuf);
+struct Providers(crate::scratch::Scratch);
 
 impl Providers {
     fn new(label: &str, ids: &[&str]) -> Self {
-        let dir =
-            std::env::temp_dir().join(format!("codetrial-launch-{label}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::scratch::Scratch::dir(label);
         for id in ids {
             std::fs::write(
                 dir.join(format!("codetrial.env.{id}")),
@@ -32,12 +29,6 @@ impl Providers {
             .unwrap();
         }
         Self(dir)
-    }
-}
-
-impl Drop for Providers {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 

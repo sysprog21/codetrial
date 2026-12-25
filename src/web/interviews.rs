@@ -19,7 +19,7 @@ use crate::accounts::{
 };
 use crate::current_epoch_seconds_i64;
 
-use super::limits::{TokenRateLimit, read_body_or_refuse, read_body_with};
+use super::limits::{BODY_TIMED_OUT, TokenRateLimit, read_body_or_refuse, read_body_with};
 use super::owner::Owner;
 use super::{
     AppState, MAX_BODY_BYTES, coded_error, error_response, json_response, json_text_response,
@@ -201,9 +201,9 @@ pub(crate) async fn save_report_handler(
 
         // Not 429: waiting does not help, and telling a client to retry a
         // request that can never succeed is worse than saying it is full.
-        Ok(ReportSave::AtCapacity) => json_response(
+        Ok(ReportSave::AtCapacity) => error_response(
             StatusCode::INSUFFICIENT_STORAGE,
-            json!({ "error": format!("This account is at its limit of {MAX_REPORTS_PER_USER} saved reports.") }),
+            &format!("This account is at its limit of {MAX_REPORTS_PER_USER} saved reports."),
         ),
 
         // The answer an over-limit body gets, since the stored form is what the
@@ -305,12 +305,10 @@ pub(crate) async fn create_interview_handler(
         // Not 429, for the same reason `/api/reports` is not: waiting does not
         // help, and telling a client to retry a request that can never succeed
         // is worse than saying it is full.
-        Ok(None) => json_response(
+        Ok(None) => coded_error(
             StatusCode::INSUFFICIENT_STORAGE,
-            json!({
-                "code": "interview_limit_reached",
-                "error": format!("This account is at its limit of {MAX_INTERVIEWS_PER_USER} interviews.")
-            }),
+            "interview_limit_reached",
+            &format!("This account is at its limit of {MAX_INTERVIEWS_PER_USER} interviews."),
         ),
         Err(error) => {
             eprintln!("could not record interview consent: {error}");
@@ -356,7 +354,14 @@ pub(crate) async fn replay_events_handler(
             "Too much replay at once.",
         )
     };
-    let body = match read_body_with(request.into_body(), MAX_REPLAY_BATCH_BYTES, too_large).await {
+    let body = match read_body_with(
+        request.into_body(),
+        MAX_REPLAY_BATCH_BYTES,
+        BODY_TIMED_OUT,
+        too_large,
+    )
+    .await
+    {
         Ok(body) => body,
         Err(refusal) => return refusal,
     };
@@ -393,13 +398,14 @@ pub(crate) async fn replay_events_handler(
         match crate::recording::parse_replay_event(event) {
             Ok(event) => parsed.push(event),
             Err(rejection) => {
-                return json_response(
+                return coded_error(
                     if rejection == crate::recording::ReplayRejection::Oversize {
                         StatusCode::PAYLOAD_TOO_LARGE
                     } else {
                         StatusCode::BAD_REQUEST
                     },
-                    json!({ "code": rejection.as_str(), "error": "That is not a replay event." }),
+                    rejection.as_str(),
+                    "That is not a replay event.",
                 );
             }
         }

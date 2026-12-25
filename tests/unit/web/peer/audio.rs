@@ -18,9 +18,9 @@ async fn the_retention_task_removes_an_expired_record_without_being_asked() {
     let (accounts, id) = audio_session();
     peer_audio::mark_started(&accounts, &id, 100, 60).unwrap();
     peer_audio::mark_failed(&accounts, &id, 101).unwrap();
-    let dir = std::env::temp_dir().join(format!("codetrial-retention-{}", std::process::id()));
+    let dir = crate::scratch::Scratch::new("retention");
     let accounts = Arc::new(accounts);
-    let _tasks = spawn_audio_retention(Arc::clone(&accounts), dir);
+    let _tasks = spawn_audio_retention(Arc::clone(&accounts), dir.to_path_buf());
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
             let record = peer_audio::record(&accounts, &id).unwrap().unwrap();

@@ -1,5 +1,6 @@
 //! Peer routes never enter the AI token dispatcher. SQLite owns admission and
 //! rounds; LiveKit carries only the two fixed members' audio and previews.
+use super::limits::{BODY_TIMED_OUT, read_body_with};
 use super::{AppState, BackgroundTasks, json_response};
 use crate::accounts::{
     Accounts, blocking,
@@ -86,14 +87,15 @@ async fn handle(
     } else {
         super::MAX_BODY_BYTES
     };
-    let bytes = match axum::body::to_bytes(request.into_body(), limit).await {
-        Ok(b) => b,
-        Err(_) => {
-            return json_response(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                json!({"code":"body_too_large"}),
-            );
-        }
+    let too_large = || {
+        json_response(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            json!({"code":"body_too_large"}),
+        )
+    };
+    let bytes = match read_body_with(request.into_body(), limit, BODY_TIMED_OUT, too_large).await {
+        Ok(bytes) => bytes,
+        Err(refusal) => return refusal,
     };
     let body = if bytes.is_empty() {
         json!({})

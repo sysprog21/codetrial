@@ -606,7 +606,7 @@ pub(crate) async fn recording_replay_handler(
         return refused();
     };
     let now = recorder.clock.now().max(0);
-    let Ok(room_name) = crate::token::livekit_room_from_token(
+    let Ok((room_name, identity)) = crate::token::livekit_join_from_token(
         &api_key,
         &api_secret,
         &authorization,
@@ -614,6 +614,20 @@ pub(crate) async fn recording_replay_handler(
     ) else {
         return refused();
     };
+
+    // The recorder's, not a page's. A pinned room is handed to one interview
+    // after another, and a candidate or observer token kept from an earlier one
+    // names it too: without this it would read the replay of whichever
+    // interview holds the room now.
+    if [
+        crate::token::CANDIDATE_IDENTITY_PREFIX,
+        crate::token::OBSERVER_IDENTITY_PREFIX,
+    ]
+    .iter()
+    .any(|prefix| identity.starts_with(prefix))
+    {
+        return refused();
+    }
 
     // The same rule the webhook route applies: a credential from one project
     // must not read another project's room.

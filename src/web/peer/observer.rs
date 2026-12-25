@@ -19,6 +19,12 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::{JoinHandle, JoinSet};
 
 const MAX_OBSERVERS: usize = 128;
+
+/// Captures one observer holds at once, the ones stopped and still handing
+/// over their last chunk included. Two members publish one track each, so the
+/// rest is room for tracks republished faster than transcription takes their
+/// chunks.
+const MAX_CAPTURES: usize = 16;
 type AudioSlot = Arc<Mutex<Option<PeerAudioWriter>>>;
 struct Actor {
     task: JoinHandle<()>,
@@ -321,6 +327,73 @@ fn audio_writer_wanted(save_audio: bool, withdrawn: bool) -> bool {
 fn interrupted(cancelled: bool, failure: Option<&str>) -> bool {
     cancelled || failure.is_some()
 }
+/// The capture tasks: the one live track of each member, and the stopped ones
+/// that have not handed over their last chunk yet.
+#[derive(Default)]
+struct Captures {
+    tasks: JoinSet<()>,
+    live: HashMap<usize, (String, watch::Sender<bool>)>,
+}
+
+impl Captures {
+    /// Starts `capture` on member `slot`'s track `sid`, ending the track it
+    /// replaces; nothing for a track already captured. False when too many
+    /// earlier captures are still draining to take another.
+    ///
+    /// Only the tasks are counted: `live` has one entry a member, and a
+    /// stopped capture waiting on a slow transcription must not cost the
+    /// member who republished their next words.
+    fn start<F>(
+        &mut self,
+        slot: usize,
+        sid: String,
+        capture: impl FnOnce(watch::Receiver<bool>) -> F,
+    ) -> bool
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        if self.live.get(&slot).is_some_and(|(live, _)| *live == sid) {
+            return true;
+        }
+        self.stop(slot);
+        if self.tasks.len() >= MAX_CAPTURES {
+            return false;
+        }
+        let (stop, stopped) = watch::channel(false);
+        self.live.insert(slot, (sid, stop));
+        self.tasks.spawn(capture(stopped));
+        true
+    }
+
+    fn stop(&mut self, slot: usize) {
+        if let Some((_, stop)) = self.live.remove(&slot) {
+            let _ = stop.send(true);
+        }
+    }
+
+    /// Stops member `slot`'s capture if it is still the one of track `sid`.
+    fn unpublished(&mut self, slot: usize, sid: &str) {
+        if self.live.get(&slot).is_some_and(|(live, _)| live == sid) {
+            self.stop(slot);
+        }
+    }
+
+    /// Waits for a capture task to end, and never returns while there is none.
+    async fn ended(&mut self) {
+        if self.tasks.join_next().await.is_none() {
+            std::future::pending::<()>().await;
+        }
+    }
+
+    /// Stops every live capture, and hands over the tasks still to finish.
+    fn stop_all(self) -> JoinSet<()> {
+        for (_, stop) in self.live.values() {
+            let _ = stop.send(true);
+        }
+        self.tasks
+    }
+}
+
 /// Collects what the capture tasks still have to say once the room is closed.
 async fn drain_tracks(
     tracks: &mut JoinSet<()>,
@@ -629,9 +702,8 @@ async fn run(
         incomplete: false,
     };
     let (sender, mut chunks) = mpsc::channel(4);
-    let mut tracks = JoinSet::new();
+    let mut captures = Captures::default();
     let mut jobs = JoinSet::new();
-    let mut publishers: HashMap<usize, (String, watch::Sender<bool>)> = HashMap::new();
     let mut tick = tokio::time::interval(Duration::from_secs(2));
     let mut cancelled = false;
     let mut failure = None;
@@ -646,18 +718,14 @@ async fn run(
                 Some(RoomEvent::TrackSubscribed{track:RemoteTrack::Audio(track),participant,..})=>{
                     if let Some(slot)=member_slot(&observation.session,&participant.identity().0){
                         let sid=track.sid().to_string();
-                        if publishers.get(&slot).is_some_and(|(old,_)|old==&sid){continue;}
-                        if let Some((_,previous))=publishers.remove(&slot){let _=previous.send(true);}
-                        if tracks.len()>=4{observation.incomplete=true;continue;}
-                        let (track_stop,receiver)=watch::channel(false);
-                        publishers.insert(slot,(sid,track_stop));
-                        tracks.spawn(capture::capture(track,slot,origin,sender.clone(),receiver));
+                        let started=captures.start(slot,sid,|stop|capture::capture(track,slot,origin,sender.clone(),stop));
+                        if !started{observation.incomplete=true;}
                     }
                 }
                 Some(RoomEvent::TrackUnsubscribed{track:RemoteTrack::Audio(track),participant,..})=>{
-                    if let Some(slot)=member_slot(&observation.session,&participant.identity().0)
-                        && publishers.get(&slot).is_some_and(|(sid,_)|*sid==track.sid().to_string())
-                        && let Some((_,sender))=publishers.remove(&slot){let _=sender.send(true);}
+                    if let Some(slot)=member_slot(&observation.session,&participant.identity().0){
+                        captures.unpublished(slot,&track.sid().to_string());
+                    }
                 }
                 Some(RoomEvent::Disconnected{..})|None=>{
                     observation.session=load(&accounts,&id).await?;
@@ -666,7 +734,7 @@ async fn run(
                 _=>{}
             },
             Some(chunk)=chunks.recv()=>observation.chunk(chunk,&mut jobs).await,
-            Some(_)=tracks.join_next(),if !tracks.is_empty()=>{},
+            ()=captures.ended()=>{},
             Some(result)=jobs.join_next(),if !jobs.is_empty()=>observation.segment(result).await,
             _=tick.tick()=>{
                 let (key,now)=(id.clone(),crate::current_epoch_seconds_i64());
@@ -676,9 +744,7 @@ async fn run(
             }
         }
     }
-    for (_, sender) in publishers.values() {
-        let _ = sender.send(true);
-    }
+    let mut tracks = captures.stop_all();
     let _ = tokio::time::timeout(Duration::from_secs(3), room.close()).await;
     drain_tracks(&mut tracks, &mut chunks, &mut observation, &mut jobs).await;
     drop(sender);

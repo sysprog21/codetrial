@@ -120,6 +120,27 @@ fn a_provider_file_with_both_key_names_says_which_one_it_ignored() {
     );
 }
 
+/// Either key name alone is no overlap, so nothing is said about precedence.
+#[test]
+fn one_gemini_key_name_alone_says_nothing_about_precedence() {
+    let values = |pairs: &[(&str, &str)]| {
+        pairs
+            .iter()
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let overlap = codetrial::config::google_api_keys_overlap;
+    assert_eq!(overlap(&values(&[("GOOGLE_API_KEYS", "listed")])), None);
+    assert_eq!(overlap(&values(&[("GOOGLE_API_KEY", "single")])), None);
+    assert!(
+        overlap(&values(&[
+            ("GOOGLE_API_KEYS", "listed"),
+            ("GOOGLE_API_KEY", "single")
+        ]))
+        .is_some()
+    );
+}
+
 /// Silence here is the failure mode the whole feature is trying to avoid: an
 /// operator who believes a project is in the pool, and rooms that never reach
 /// it. Anything named like a provider file that will not be loaded says so.
@@ -269,4 +290,21 @@ fn the_primary_id_is_reserved_whatever_the_casing() {
             "no warning names {spelling}: {warnings:?}"
         );
     }
+}
+
+/// A server with no config directory has no extra projects, and says nothing.
+/// One whose directory is there and cannot be listed may have some, so an
+/// operator is told the pool may be short.
+#[test]
+fn a_directory_that_cannot_be_listed_is_reported_and_a_missing_one_is_not() {
+    let dir = provider_fixture("unlisted", &[("not-a-directory", "")]);
+    let (providers, warnings) =
+        codetrial::config::discover_providers(&dir.join("no-such-directory"), false);
+    assert!(providers.is_empty() && warnings.is_empty(), "{warnings:?}");
+
+    let (providers, warnings) =
+        codetrial::config::discover_providers(&dir.join("not-a-directory"), false);
+    assert!(providers.is_empty());
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("not-a-directory"), "{warnings:?}");
 }

@@ -24,11 +24,12 @@ pub const MAX_REPORTS_PER_USER: i64 = 200;
 /// report entry the page can save fits the server's ceiling" builds that entry
 /// and reads this constant.
 ///
-/// It bounds both the body read and the copy stored. What is stored is the
-/// server's own serialization of the parsed body, which can be several times
-/// longer than what was sent (`1e15` is written back as `1000000000000000.0`),
-/// so the stored form is measured again. With `MAX_REPORTS_PER_USER` (200) per
-/// user, an account holds at most 75 MiB of reports.
+/// It bounds both the body read and the row stored, ids past `ID_ALLOWANCE`
+/// included. What is stored is the server's own serialization of the parsed
+/// body, which can be several times longer than what was sent (`1e15` is
+/// written back as `1000000000000000.0`), so the stored form is measured again.
+/// With `MAX_REPORTS_PER_USER` (200) per user, an account holds at most 75 MiB
+/// of reports.
 ///
 /// The parsed body is larger again, up to tens of MiB for a body of this size
 /// made of small numbers, so the route bounds that too: one account may save
@@ -49,7 +50,7 @@ pub enum ReportSave {
     Saved,
     NotOwner,
     AtCapacity,
-    /// The stored form would be longer than `MAX_REPORT_BYTES`.
+    /// The stored row would be longer than `MAX_REPORT_BYTES`.
     TooLarge,
 }
 
@@ -234,6 +235,14 @@ pub fn save_report(
     if serde_json::to_writer(&mut stored, &payload).is_err() {
         return Ok(ReportSave::TooLarge);
     }
+
+    // Both ids are the client's text, and a row keeps them beside the payload
+    // that names them already: a body that is mostly an id would store as much
+    // again outside the ceiling.
+    let ids = (id.len() + problem_id.len()).saturating_sub(ID_ALLOWANCE);
+    if stored.0.len() + ids > MAX_REPORT_BYTES {
+        return Ok(ReportSave::TooLarge);
+    }
     let payload = String::from_utf8(stored.0).expect("serde_json writes UTF-8");
     accounts.transaction(|connection| {
         let now = crate::current_epoch_seconds_i64();
@@ -280,6 +289,11 @@ pub fn save_report(
         })
     })
 }
+
+/// What a row's two id columns may hold without counting against
+/// `MAX_REPORT_BYTES`. The ids the page sends fit, so a payload of exactly the
+/// ceiling is still saved.
+const ID_ALLOWANCE: usize = 128;
 
 /// The stored form of a report, as it is written, up to `MAX_REPORT_BYTES`.
 ///
