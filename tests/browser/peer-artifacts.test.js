@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { base, browserSuite, it, openPage } from "./suite.js";
+import { base, browserSuite, it, openPage, waitForWords } from "./suite.js";
 browserSuite();
 it("completed practice shows member advice and only the chosen saved artifacts", async (t) => {
   const page = await openPage(t);
@@ -65,11 +65,7 @@ it("completed practice shows member advice and only the chosen saved artifacts",
   });
   await page.goto(`${base}/peer-interview.html?session=done`);
   await page.locator("#peer-advice-panel").waitFor({ state: "visible" });
-  await page.waitForFunction(() =>
-    document
-      .getElementById("peer-advice")
-      .textContent.includes("Explained the invariant."),
-  );
+  await waitForWords(page, "#peer-advice", "Explained the invariant.");
   assert.match(
     await page.locator("#peer-advice").textContent(),
     /Try a boundary case/,
@@ -173,9 +169,7 @@ it("expired practice artifacts say so instead of offering a retry", async (t) =>
     route.fulfill({ status: 404, json: { code: "not_found" } }),
   );
   await page.goto(`${base}/peer-interview.html?session=gone`);
-  await page.waitForFunction(() =>
-    document.getElementById("peer-advice").textContent.includes("have expired"),
-  );
+  await waitForWords(page, "#peer-advice", "have expired");
   assert.equal(
     await page.locator("#peer-download-transcript").isVisible(),
     false,
@@ -222,11 +216,7 @@ it("a withdrawn transcript drops only its own controls", async (t) => {
   })(t);
   const refreshed = page.waitForResponse((r) => r.url().endsWith("/advice"));
   await page.locator("#peer-download-transcript").click();
-  await page.waitForFunction(() =>
-    document
-      .getElementById("peer-transcript-note")
-      .textContent.includes("no longer available"),
-  );
+  await waitForWords(page, "#peer-transcript-note", "no longer available");
   await refreshed;
   assert.equal(
     await page.locator("#peer-download-transcript").isVisible(),
@@ -250,9 +240,7 @@ it("a transcript that expired before download says so and drops every control", 
     route.fulfill({ status: 404, json: { code: "not_found" } }),
   );
   await page.locator("#peer-download-transcript").click();
-  await page.waitForFunction(() =>
-    document.getElementById("peer-advice").textContent.includes("have expired"),
-  );
+  await waitForWords(page, "#peer-advice", "have expired");
   for (const id of [
     "peer-download-transcript",
     "peer-withdraw-transcript",
@@ -268,10 +256,10 @@ it("an unavailable transcript with no segments offers no blank download", async 
   let downloads = 0;
   page.on("download", () => downloads++);
   await page.locator("#peer-download-transcript").click();
-  await page.waitForFunction(() =>
-    document
-      .getElementById("peer-transcript-note")
-      .textContent.includes("No transcript is available"),
+  await waitForWords(
+    page,
+    "#peer-transcript-note",
+    "No transcript is available",
   );
   assert.equal(
     await page.locator("#peer-download-transcript").isVisible(),

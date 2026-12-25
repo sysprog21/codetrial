@@ -74,6 +74,14 @@ export async function mediaBrowser(t) {
   return media;
 }
 
+/// Serves `body` in place of the LiveKit SDK: nothing by default, for a page
+/// whose init script already made the room classes.
+export function serveLiveKit(page, body = "") {
+  return page.route("**/vendor/livekit-client.js", (route) =>
+    route.fulfill({ contentType: "text/javascript", body }),
+  );
+}
+
 /// Puts the page in a room of `livekit`'s making: no SDK loads, and the token
 /// names a server that does not exist.
 export async function fakeRoom(
@@ -81,9 +89,7 @@ export async function fakeRoom(
   livekit = fakeLiveKit({ startupReady: true }),
 ) {
   await page.addInitScript(livekit);
-  await page.route("**/vendor/livekit-client.js", (route) =>
-    route.fulfill({ contentType: "text/javascript", body: "" }),
-  );
+  await serveLiveKit(page);
   await page.route("**/api/token", (route) =>
     route.fulfill({
       json: {
@@ -122,3 +128,59 @@ export async function joinRoom(page) {
     (window.__published || []).some(({ topic }) => topic === "code_update"),
   );
 }
+
+/// Waits until the element at `selector` reads exactly `text`, or matches it
+/// where `text` is a RegExp, for `timeout` milliseconds if given. These waits
+/// also wait for the element itself, which a page may render late.
+export const waitForText = (page, selector, text, timeout) =>
+  page.waitForFunction(
+    ([selector, text, flags]) => {
+      const shown = document.querySelector(selector)?.textContent;
+      if (shown === undefined) return false;
+      return flags === undefined
+        ? shown === text
+        : new RegExp(text, flags).test(shown);
+    },
+    text instanceof RegExp
+      ? [selector, text.source, text.flags]
+      : [selector, text],
+    { timeout },
+  );
+
+/// Waits until `words` appear anywhere in the text of the element at `selector`.
+export const waitForWords = (page, selector, words) =>
+  page.waitForFunction(
+    ([selector, words]) =>
+      document.querySelector(selector)?.textContent.includes(words),
+    [selector, words],
+  );
+
+/// Waits until the control at `selector` can be used, for `timeout`
+/// milliseconds if given.
+export const waitForEnabled = (page, selector, timeout) =>
+  page.waitForFunction(
+    (selector) => {
+      const control = document.querySelector(selector);
+      return control !== null && !control.disabled;
+    },
+    selector,
+    { timeout },
+  );
+
+/// Opens the interview page with `query`, a string without its "?". Its avatar
+/// and vendored files can take longer to load than anything under test does.
+export const gotoInterview = (page, query = "") =>
+  page.goto(`${base}/interview.html${query && `?${query}`}`, {
+    waitUntil: "domcontentloaded",
+  });
+
+/// Puts the page in the back/forward cache, as far as its handlers can tell.
+export const suspendPage = (page) => transition(page, "pagehide");
+
+/// Brings a page back from the back/forward cache.
+export const restorePage = (page) => transition(page, "pageshow");
+
+const transition = (page, type) =>
+  page.evaluate((type) => {
+    window.dispatchEvent(new PageTransitionEvent(type, { persisted: true }));
+  }, type);

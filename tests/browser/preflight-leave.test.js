@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 
 import { DEFAULT_RUNTIME_CONFIG } from "./source.js";
-import { base, browserSuite, it, openPage } from "./suite.js";
+import { base, browserSuite, it, openPage, gotoInterview } from "./suite.js";
 
 browserSuite({ runtimeConfig: DEFAULT_RUNTIME_CONFIG });
 
@@ -81,9 +81,7 @@ it("the preflight's way back returns to the lobby and stops every device it hold
     await route.continue();
   });
   await page.addInitScript(fakeMedia);
-  await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
-    waitUntil: "domcontentloaded",
-  });
+  await gotoInterview(page, "problem=chargeback-pair-match");
   await page.waitForFunction(
     () =>
       typeof window.releaseCamera === "function" &&

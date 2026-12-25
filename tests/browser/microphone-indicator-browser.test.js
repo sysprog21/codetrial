@@ -8,6 +8,7 @@ import {
   fakeRoom,
   it,
   openPage,
+  serveLiveKit,
 } from "./suite.js";
 
 browserSuite({ args: FAKE_MEDIA });
@@ -662,9 +663,7 @@ it("no watch starts again once the room has dropped", async (t) => {
 it("the consent is not carried into a revisited page", async (t) => {
   const page = await openPage(t);
   await page.addInitScript(ROOM);
-  await page.route("**/vendor/livekit-client.js", (route) =>
-    route.fulfill({ contentType: "text/javascript", body: "" }),
-  );
+  await serveLiveKit(page);
   await page.goto(`${base}/interview.html?problem=chargeback-pair-match`);
   await page.check("#muted-speech-consent");
   await page.goto(`${base}/`);

@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 
 import { DEFAULT_RUNTIME_CONFIG } from "./source.js";
-import { base, browserSuite, it, openPage } from "./suite.js";
+import { browserSuite, it, openPage, gotoInterview } from "./suite.js";
 
 browserSuite({ runtimeConfig: DEFAULT_RUNTIME_CONFIG });
 
@@ -38,10 +38,7 @@ const ringed = (page) =>
 
 it("each pen is named by its color and says whether it is the one in hand", async (t) => {
   const page = await openPage(t);
-  await page.goto(
-    `${base}/interview.html?problem=chargeback-pair-match&mode=whiteboard`,
-    { waitUntil: "domcontentloaded" },
-  );
+  await gotoInterview(page, "problem=chargeback-pair-match&mode=whiteboard");
   await page.locator("#board-panel").waitFor({ state: "visible" });
   await page.evaluate(() => {
     document.querySelector("#audio-check").hidden = true;

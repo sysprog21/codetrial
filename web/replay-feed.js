@@ -27,6 +27,8 @@ export function initReplay(deps) {
 // consent, or finish claim and dispatch, after the browser has given up and
 // fallen back to offline practice.
 const START_REQUEST_TIMEOUT_MS = 20_000;
+// Batched, because an event per keystroke is a request per keystroke. Thirty
+// two events and a second are both the server's limits, not guesses.
 const REPLAY_FLUSH_MS = 1000;
 const REPLAY_MAX_BATCH = 32;
 const REPLAY_RETRY_MS = 60_000;

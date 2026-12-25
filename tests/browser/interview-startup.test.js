@@ -10,6 +10,10 @@ import {
   browserSuite,
   it,
   openPage,
+  waitForEnabled,
+  waitForText,
+  waitForWords,
+  serveLiveKit,
 } from "./suite.js";
 
 const replayEvidence = new WeakMap();
@@ -453,12 +457,7 @@ async function joinedPage(
           });
     });
   }
-  await page.route("**/vendor/livekit-client.js", (route) =>
-    route.fulfill({
-      contentType: "text/javascript",
-      body: `(${sdkFixture.toString()})();`,
-    }),
-  );
+  await serveLiveKit(page, `(${sdkFixture.toString()})();`);
   // Readiness must also work in voice-only mode. Loading a VRM and software
   // WebGL here made Join clicks compete with rendering unrelated to this suite.
   await routeModelStub(
@@ -492,9 +491,7 @@ async function joinedPage(
   await page.locator("#audio-heard").click();
   if (recording) await page.locator("#recording-consent").check();
   phase = "waiting for Join readiness";
-  await page.waitForFunction(
-    () => !document.querySelector("#audio-check-join").disabled,
-  );
+  await waitForEnabled(page, "#audio-check-join");
   if (beforeJoin) return page;
   phase = "clicking Join";
   await page.locator("#audio-check-join").click();
@@ -1786,9 +1783,7 @@ for (const strict of [false, true]) {
         ({ ready, topic }) => window.testRoom.startup(ready, topic),
         { ready, topic: topics.control },
       );
-      await page.waitForFunction(
-        () => document.querySelector("#timer").textContent === "45:00",
-      );
+      await waitForText(page, "#timer", "45:00");
       await page.clock.fastForward(1000);
       assert.equal(await page.locator("#timer").textContent(), "44:59");
       await page.evaluate(
@@ -2002,9 +1997,7 @@ it(
       "the final editor snapshot precedes the end",
     );
     await recordingRoute.fulfill({ json: { state: "ready" } });
-    await page.waitForFunction(() =>
-      document.querySelector("#recording-state").textContent.includes("saved"),
-    );
+    await waitForWords(page, "#recording-state", "saved");
     assert.match(await page.locator("#presence-banner").textContent(), /quota/);
     assert.equal(await page.evaluate(() => window.testRoom.disconnectCalls), 1);
   },
@@ -2025,10 +2018,10 @@ it(
     });
     await page.clock.pauseAt(new Date("2030-01-01T00:01:00Z"));
     await page.evaluate(() => window.testRoom.releasePublication());
-    await page.waitForFunction(() =>
-      document
-        .querySelector("#presence-banner")
-        .textContent.includes("microphone could not be connected"),
+    await waitForWords(
+      page,
+      "#presence-banner",
+      "microphone could not be connected",
     );
     assert.equal(await page.locator("#timer").textContent(), "00:00");
     await page.clock.fastForward(60_000);
@@ -2169,11 +2162,7 @@ for (const replayOutcome of [404, 503, "offline"]) {
           ),
         );
       }
-      await page.waitForFunction(() =>
-        document
-          .querySelector("#recording-state")
-          .textContent.includes("saved"),
-      );
+      await waitForWords(page, "#recording-state", "saved");
       assert.equal(await page.evaluate(() => window.testInterviewClocks), 1);
       assert.deepEqual(
         await page.evaluate(() => window.testUnhandledRejections),
@@ -2419,9 +2408,7 @@ it(
     assert.equal(await page.locator("#timer").textContent(), "00:00");
     assert.equal(await page.evaluate(() => window.testRoom.disconnectCalls), 0);
     await page.evaluate(() => window.testRoom.releasePublication());
-    await page.waitForFunction(
-      () => document.querySelector("#timer").textContent === "44:59",
-    );
+    await waitForText(page, "#timer", "44:59");
     assert.deepEqual(
       await page.evaluate(() => window.testRoom.trackPublications),
       ["audio", "video"],
@@ -2654,9 +2641,7 @@ it(
       expectEndDisabled: false,
     });
     await agentStartup(page, { startup: "ready" });
-    await page.waitForFunction(
-      () => document.querySelector("#timer").textContent === "45:00",
-    );
+    await waitForText(page, "#timer", "45:00");
     assert.equal(await page.locator("#end").isDisabled(), false);
     assert.equal(await page.locator("#pause").count(), 0);
     await page.clock.fastForward(60_000);
@@ -3019,11 +3004,7 @@ it(
     assert.equal(await page.locator("#skip-report").isVisible(), true);
     page.on("dialog", (dialog) => dialog.accept());
     await page.locator("#skip-report").click();
-    await page.waitForFunction(
-      () =>
-        document.querySelector("#ending-title").textContent ===
-        "Skipping report...",
-    );
+    await waitForText(page, "#ending-title", "Skipping report...");
     const controls = () =>
       page.evaluate(() =>
         window.testRoom.published

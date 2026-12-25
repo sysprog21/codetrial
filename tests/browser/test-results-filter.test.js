@@ -5,7 +5,7 @@ import {
   DEFAULT_RUNTIME_CONFIG,
   pauseClock,
 } from "./source.js";
-import { base, browserSuite, it, openPage } from "./suite.js";
+import { base, browserSuite, it, openPage, waitForText } from "./suite.js";
 
 browserSuite({ runtimeConfig: DEFAULT_RUNTIME_CONFIG });
 
@@ -45,9 +45,7 @@ async function openInterview(t, { clock = false } = {}) {
 }
 
 async function waitForRun(page) {
-  await page.waitForFunction(
-    () => document.querySelector("#run-tests").textContent === "Run tests",
-  );
+  await waitForText(page, "#run-tests", "Run tests");
 }
 
 async function run(page, code) {

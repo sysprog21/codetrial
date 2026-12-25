@@ -342,10 +342,6 @@ const JIM_STAGE_PHONE_WINDOW = "(max-width: 480px)";
 const JIM_DRAWING_RESERVED_REM = 21;
 // Match the compact self view's fixed width in styles.css.
 const JIM_SELF_VIEW_WIDTH_PX = 120;
-/// In rem. A fixed ladder rather than a free number, so a stored value is
-/// either one of these or ignored, and every size the page can show is one the
-/// browser check has seen keep the three editor layers in line.
-
 /// In px, between the editor toolbar's bottom and the top of Jim's stage.
 const JIM_STAGE_TOOLBAR_GAP_PX = 6;
 /// In px, between the last row the page scrolls into view and the card below.
@@ -2572,12 +2568,6 @@ async function connect(preflight, presenting, liveKitSdkReady) {
   return offlineStartup;
 }
 
-// The replay: what the candidate was looking at, sent to the server so the
-// recording template can render it and the replay page can play it back. The
-// video is the provider's; this is the part CodeTrial owns.
-//
-// Batched, because an event per keystroke is a request per keystroke. Thirty
-// two events and a second are both the server's limits, not guesses.
 /// `presenting` is threaded through explicitly. It was read here while only
 /// `connect` had it in scope, so every single interview threw
 /// `ReferenceError: presenting is not defined` immediately after joining the
@@ -3367,18 +3357,22 @@ function openAudioTiming() {
 function dropRemoteAudio(track) {
   if (track.kind !== "audio") return;
   audioTiming?.detach(track);
-  // Cleared only if the element that went away was Jim's. Any other remote
+  // Cleared only if the track that went away was Jim's. Any other remote
   // audio track unsubscribing -- a second participant leaving -- would
   // otherwise drop the handle while the element is still playing, and
-  // setSinkId would have nothing to route for the rest of the session.
-  for (const element of track.detach?.() || []) {
+  // setSinkId would have nothing to route for the rest of the session. Known
+  // by jimTrack, not by track.detach(): the SDK detaches a track before it
+  // announces the unsubscription, so by then detach() names no elements.
+  // jimTrack is the one-entry form of web/remote-audio.js, kept apart because
+  // the one element passes from track to track across a reconnect.
+  if (track === jimTrack && jimAudio) {
+    const element = jimAudio;
+    jimTrack.detach?.(element);
     audioPlayback.forget(element);
     element.remove();
-    if (element === jimAudio) {
-      jimAudio = jimTrack = null;
-      jimVolume.setRoutingHeld(false);
-      setBanner("output", "");
-    }
+    jimAudio = jimTrack = null;
+    jimVolume.setRoutingHeld(false);
+    setBanner("output", "");
   }
   // Only if it was the analyser's own track. The guard above already refuses to
   // drop Jim's element for someone else's track; without the same guard here, a
@@ -3392,10 +3386,6 @@ function dropRemoteAudio(track) {
   releaseAvatarAnalyser();
 }
 
-/// Presentation only. The renderer is imported here and nowhere else, so a
-/// session that never reaches this point never downloads Three.js, and a
-/// browser without WebGL, or a model that cannot be fetched or verified, lands on
-/// the neutral panel that web/interview.html already carries.
 async function consumeTranscript(room, reader, participant) {
   const attrs = reader.info?.attributes || {};
   const id = attrs["lk.segment_id"] || reader.info?.id || randomId();

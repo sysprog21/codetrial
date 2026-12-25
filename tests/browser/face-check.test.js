@@ -2,6 +2,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { createFaceCheck } from "../../web/face-check.js";
+import {
+  createFacePresenceDetector,
+  facePresenceVerdict,
+} from "../../web/face-presence.js";
 
 globalThis.MediaStream = class {
   constructor(tracks) {
@@ -130,4 +134,33 @@ test("a second start while one is running does nothing", async () => {
   await Promise.all([check.start(), check.start()]);
 
   assert.equal(built, 1);
+});
+
+// The browser's own detector rejects an image it cannot read, and the first
+// sample is taken as the camera starts, when that is likeliest.
+test("a frame the native detector refuses does not end the check", async () => {
+  let samples = 0;
+  class FaceDetector {
+    async detect() {
+      samples += 1;
+      if (samples === 1) throw new Error("InvalidStateError");
+      return samples === 2 ? [{}, {}] : [{}];
+    }
+  }
+  const { promise, resolve } = Promise.withResolvers();
+  const { check } = harness({
+    createDetector: () =>
+      createFacePresenceDetector({ scope: { FaceDetector } }),
+    verdictOf: facePresenceVerdict,
+    onVerdict: () => {
+      if (samples === 3) resolve();
+    },
+  });
+
+  await check.start();
+  await promise;
+
+  assert.equal(check.ready, true);
+  assert.equal(check.error, null);
+  check.reset();
 });

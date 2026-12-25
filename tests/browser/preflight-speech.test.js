@@ -8,6 +8,9 @@ import {
   it,
   openPage,
   readyToStart,
+  waitForText,
+  waitForWords,
+  waitForEnabled,
 } from "./suite.js";
 
 browserSuite({ args: FAKE_MEDIA, runtimeConfig: DEFAULT_RUNTIME_CONFIG });
@@ -113,11 +116,7 @@ for (const reset of [false, true]) {
         "headphones",
       );
       await page.locator("#audio-test-tone").click();
-      await page.waitForFunction(
-        () =>
-          document.querySelector("#audio-test-tone").textContent ===
-          "Play it again",
-      );
+      await waitForText(page, "#audio-test-tone", "Play it again");
       assert.deepEqual(
         await page.evaluate(() =>
           window.probeRoutes.filter(([sound]) => sound === "tone"),
@@ -156,10 +155,10 @@ for (const reset of [false, true]) {
       await page.evaluate(() => window.grantMicrophone());
       await page.waitForFunction(() => window.microphoneGranted);
       if (listing !== "failure") {
-        await page.waitForFunction(
-          () =>
-            document.querySelector("#preflight-output option[value=headphones]")
-              ?.textContent === "Headphones",
+        await waitForText(
+          page,
+          "#preflight-output option[value=headphones]",
+          "Headphones",
         );
       }
       for (const selector of ["#preflight-output", "#meet-output-select"])
@@ -247,11 +246,7 @@ it("system-default test sounds leave already-default sinks unchanged", async (t)
     AudioContext.prototype.setSinkId = route;
   });
   await page.locator("#audio-test-tone").click();
-  await page.waitForFunction(
-    () =>
-      document.querySelector("#audio-test-tone").textContent ===
-      "Play it again",
-  );
+  await waitForText(page, "#audio-test-tone", "Play it again");
   await page.locator("#audio-test-speech").click();
   await page.waitForFunction(
     () => document.querySelector("#audio-test-voice").ended,
@@ -331,11 +326,7 @@ it("a refused Jim route restores both selectors to the actual previous sink", as
     window.refusedOutput = "headphones";
   });
   await page.locator("#preflight-output").selectOption("headphones");
-  await page.waitForFunction(() =>
-    document
-      .querySelector("#preflight-output-note")
-      .textContent.includes("refused"),
-  );
+  await waitForWords(page, "#preflight-output-note", "refused");
   for (const id of ["preflight-output", "meet-output-select"]) {
     assert.equal(await page.locator(`#${id}`).inputValue(), "speakers");
   }
@@ -427,11 +418,7 @@ it("a refused Jim route returns to default when its previous sink was unplugged"
     window.holdRoute = false;
     window.releaseRoute();
   });
-  await page.waitForFunction(() =>
-    document
-      .querySelector("#preflight-output-note")
-      .textContent.includes("refused"),
-  );
+  await waitForWords(page, "#preflight-output-note", "refused");
   for (const id of ["preflight-output", "meet-output-select"]) {
     assert.equal(await page.locator(`#${id}`).inputValue(), "");
   }
@@ -583,11 +570,7 @@ it("output permission hint appears without specific devices and clears when they
       { kind: "audiooutput", deviceId: "", label: "" },
     ];
   });
-  await page.waitForFunction(() =>
-    document
-      .querySelector("#preflight-output-note")
-      .textContent.includes("microphone access"),
-  );
+  await waitForWords(page, "#preflight-output-note", "microphone access");
   assert.deepEqual(
     await page.locator("#preflight-output option").allTextContents(),
     ["System default"],
@@ -638,11 +621,7 @@ it("output enumeration recovers and ignores an older failed refresh", async (t) 
       throw new Error("Device list unavailable");
     };
   });
-  await page.waitForFunction(() =>
-    document
-      .querySelector("#preflight-output-note")
-      .textContent.includes("could not be listed"),
-  );
+  await waitForWords(page, "#preflight-output-note", "could not be listed");
   await page.evaluate(() => {
     window.lists = [];
     window.holdLists = true;
@@ -777,11 +756,7 @@ for (const sound of ["tone", "speech"]) {
     );
     await page.locator("#preflight-output").selectOption("headphones");
     await page.locator(`#audio-test-${sound}`).click();
-    await page.waitForFunction(() =>
-      document
-        .querySelector("#audio-check-status")
-        .textContent.includes("Could not"),
-    );
+    await waitForWords(page, "#audio-check-status", "Could not");
     assert.equal(
       await page.locator("#audio-heard").textContent(),
       "I heard it",
@@ -845,11 +820,7 @@ it("preflight speech reports a rejected play and lets the candidate retry", asyn
       Promise.reject(new DOMException("Autoplay blocked", "NotAllowedError"));
   });
   await page.locator("#audio-test-speech").click();
-  await page.waitForFunction(() =>
-    document
-      .querySelector("#audio-check-status")
-      .textContent.includes("Could not play"),
-  );
+  await waitForWords(page, "#audio-check-status", "Could not play");
   assert.equal(await page.locator("#audio-test-speech").isEnabled(), true);
   assert.equal(await page.locator("#audio-heard").textContent(), "I heard it");
   await page.evaluate(() => {
@@ -878,11 +849,7 @@ it("preflight retries a failed speech load without confirming output", async (t)
   await page.waitForFunction(
     () => document.querySelector("#audio-test-voice").error?.code === 4,
   );
-  await page.waitForFunction(() =>
-    document
-      .querySelector("#audio-check-status")
-      .textContent.includes("Could not"),
-  );
+  await waitForWords(page, "#audio-check-status", "Could not");
   assert.equal(await page.locator("#audio-test-speech").isEnabled(), true);
   assert.equal(requests, 1);
   await page.locator("#audio-test-speech").click();
@@ -916,9 +883,7 @@ it("switching to the tone cancels pending speech without reporting a playback fa
     await page.locator("#audio-test-speech").click();
     assert.equal(await page.locator("#audio-test-speech").isDisabled(), true);
     await page.locator("#audio-test-tone").click();
-    await page.waitForFunction(
-      () => !document.querySelector("#audio-test-speech").disabled,
-    );
+    await waitForEnabled(page, "#audio-test-speech");
     assert.equal(
       await page.locator("#audio-test-voice").evaluate((audio) => audio.paused),
       true,

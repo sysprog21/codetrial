@@ -12,63 +12,74 @@ import {
 } from "./compiler-explorer-toolchain.js";
 
 describe("toolchain harnesses: class judges", { concurrency: 4 }, () => {
-  it(
-    "C Merge k Sorted Lists harness can produce passing Compiler Explorer JSON",
-    { skip: noCc },
-    async () => {
-      const results = await runCompiled(
-        "c",
-        judges["merge-k-sorted-lists"],
-        candidateSource(
-          "compiler-explorer-toolchain-class-judges/merge-k-sorted-lists.c",
-        ),
-      );
+  for (const [title, skip, language, id, candidate] of [
+    [
+      "C Merge k Sorted Lists harness can produce passing Compiler Explorer JSON",
+      noCc,
+      "c",
+      "merge-k-sorted-lists",
+      candidateSource(
+        "compiler-explorer-toolchain-class-judges/merge-k-sorted-lists.c",
+      ),
+    ],
+    [
+      "C Construct Quad Tree harness can produce passing Compiler Explorer JSON",
+      noCc,
+      "c",
+      "construct-quad-tree",
+      candidateSource(
+        "compiler-explorer-toolchain-class-judges/construct-quad-tree.c",
+      ),
+    ],
+    [
+      "C++ BidLedger class harness can produce passing Compiler Explorer JSON",
+      noGpp,
+      "cpp",
+      "min-stack",
+      candidateSource("compiler-explorer-toolchain-class-judges/min-stack.cpp"),
+    ],
+    [
+      "Java OrderedCursor class harness can produce passing Compiler Explorer JSON",
+      noJava,
+      "java",
+      "binary-search-tree-iterator",
+      candidateSource(
+        "compiler-explorer-toolchain-class-judges/binary-search-tree-iterator.java",
+      ),
+    ],
+    [
+      "C++ Construct Quad Tree harness can produce passing Compiler Explorer JSON",
+      noGpp,
+      "cpp",
+      "construct-quad-tree",
+      candidateSource(
+        "compiler-explorer-toolchain-class-judges/construct-quad-tree.cpp",
+      ),
+    ],
+    [
+      "C++ ThumbnailStore class harness supports standard list-based solutions",
+      noGpp,
+      "cpp",
+      "lru-cache",
+      candidateSource("compiler-explorer-toolchain-class-judges/lru-cache.cpp"),
+    ],
+    [
+      "C++ EventQueue original class judge runs end to end",
+      noGpp,
+      "cpp",
+      "fixed-capacity-ring-buffer",
+      candidateSource(
+        "compiler-explorer-toolchain-class-judges/fixed-capacity-ring-buffer.cpp",
+      ),
+    ],
+  ])
+    it(title, { skip }, async () => {
+      const results = await runJudge(language, id, candidate);
       assert.deepEqual(
         results.map((result) => result.actual),
-        judges["merge-k-sorted-lists"].cases.map(
-          (testCase) => testCase.expected,
-        ),
+        judges[id].cases.map((testCase) => testCase.expected),
       );
-    },
-  );
-
-  it(
-    "C Construct Quad Tree harness can produce passing Compiler Explorer JSON",
-    { skip: noCc },
-    async () => {
-      const results = await runCompiled(
-        "c",
-        judges["construct-quad-tree"],
-        candidateSource(
-          "compiler-explorer-toolchain-class-judges/construct-quad-tree.c",
-        ),
-      );
-      assert.deepEqual(
-        results.map((result) => result.actual),
-        judges["construct-quad-tree"].cases.map(
-          (testCase) => testCase.expected,
-        ),
-      );
-    },
-  );
-
-  it(
-    "C++ BidLedger class harness can produce passing Compiler Explorer JSON",
-    { skip: noGpp },
-    async () => {
-      const results = await runCompiled(
-        "cpp",
-        judges["min-stack"],
-        candidateSource(
-          "compiler-explorer-toolchain-class-judges/min-stack.cpp",
-        ),
-      );
-      assert.deepEqual(
-        results.map((result) => result.actual),
-        judges["min-stack"].cases.map((testCase) => testCase.expected),
-      );
-    },
-  );
+    });
 
   const minStack = candidateSource(
     "compiler-explorer-toolchain-class-judges/min-stack.cpp",
@@ -104,26 +115,6 @@ ${minStack}`,
       assert.equal(await cppStatusOnFullStdout("min-stack", minStack), 1),
   );
 
-  it(
-    "Java OrderedCursor class harness can produce passing Compiler Explorer JSON",
-    { skip: noJava },
-    async () => {
-      const results = await runCompiled(
-        "java",
-        judges["binary-search-tree-iterator"],
-        candidateSource(
-          "compiler-explorer-toolchain-class-judges/binary-search-tree-iterator.java",
-        ),
-      );
-      assert.deepEqual(
-        results.map((result) => result.actual),
-        judges["binary-search-tree-iterator"].cases.map(
-          (testCase) => testCase.expected,
-        ),
-      );
-    },
-  );
-
   // 2147483648 is a valid double but too large for an int, and javac refuses
   // it as an int literal even when the variable it initializes is a double.
   it(
@@ -144,64 +135,6 @@ ${minStack}`,
       assert.deepEqual(
         results.map((result) => result.actual),
         [2147483648],
-      );
-    },
-  );
-
-  it(
-    "C++ Construct Quad Tree harness can produce passing Compiler Explorer JSON",
-    { skip: noGpp },
-    async () => {
-      const results = await runCompiled(
-        "cpp",
-        judges["construct-quad-tree"],
-        candidateSource(
-          "compiler-explorer-toolchain-class-judges/construct-quad-tree.cpp",
-        ),
-      );
-      assert.deepEqual(
-        results.map((result) => result.actual),
-        judges["construct-quad-tree"].cases.map(
-          (testCase) => testCase.expected,
-        ),
-      );
-    },
-  );
-
-  it(
-    "C++ ThumbnailStore class harness supports standard list-based solutions",
-    { skip: noGpp },
-    async () => {
-      const results = await runCompiled(
-        "cpp",
-        judges["lru-cache"],
-        candidateSource(
-          "compiler-explorer-toolchain-class-judges/lru-cache.cpp",
-        ),
-      );
-      assert.deepEqual(
-        results.map((result) => result.actual),
-        judges["lru-cache"].cases.map((testCase) => testCase.expected),
-      );
-    },
-  );
-
-  it(
-    "C++ EventQueue original class judge runs end to end",
-    { skip: noGpp },
-    async () => {
-      const results = await runCompiled(
-        "cpp",
-        judges["fixed-capacity-ring-buffer"],
-        candidateSource(
-          "compiler-explorer-toolchain-class-judges/fixed-capacity-ring-buffer.cpp",
-        ),
-      );
-      assert.deepEqual(
-        results.map((result) => result.actual),
-        judges["fixed-capacity-ring-buffer"].cases.map(
-          (testCase) => testCase.expected,
-        ),
       );
     },
   );

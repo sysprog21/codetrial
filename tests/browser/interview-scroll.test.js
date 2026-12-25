@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 
 import { DEFAULT_RUNTIME_CONFIG, reaches } from "./source.js";
-import { base, browserSuite, it, openPage } from "./suite.js";
+import { browserSuite, it, openPage, gotoInterview } from "./suite.js";
 
 browserSuite({ runtimeConfig: DEFAULT_RUNTIME_CONFIG });
 
@@ -185,9 +185,7 @@ it("caption changes after panel scrolling keep Jim's top reachable", async (t) =
 });
 
 async function openInterview(page) {
-  await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
-    waitUntil: "domcontentloaded",
-  });
+  await gotoInterview(page, "problem=chargeback-pair-match");
   await page.waitForSelector("#editor:not([disabled])");
   await page.evaluate(() => {
     document.querySelector("#audio-check").hidden = true;

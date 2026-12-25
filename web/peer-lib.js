@@ -70,9 +70,10 @@ const PEER_ERRORS = {
   database_unavailable: "The service is busy. Try again in a moment.",
 };
 
-export async function peerApi(path, body, method = "POST") {
+export async function peerApi(path, body, method = "POST", signal) {
   const response = await fetch(path, {
     credentials: "same-origin",
+    signal,
     method: body === undefined ? "GET" : method,
     headers: {
       accept: "application/json",
@@ -81,6 +82,7 @@ export async function peerApi(path, body, method = "POST") {
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   const payload = await response.json().catch(() => ({}));
+  signal?.throwIfAborted();
   if (!response.ok) {
     const error = new Error(
       PEER_ERRORS[payload.code] ??

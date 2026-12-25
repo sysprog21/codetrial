@@ -10,7 +10,7 @@
 import assert from "node:assert/strict";
 
 import { closeSetupCheck, DEFAULT_RUNTIME_CONFIG } from "./source.js";
-import { base, browserSuite, it, openPage } from "./suite.js";
+import { base, browserSuite, it, openPage, gotoInterview } from "./suite.js";
 
 browserSuite({ runtimeConfig: DEFAULT_RUNTIME_CONFIG });
 
@@ -96,9 +96,7 @@ it("the light practice entrance does not change the live interview palette", asy
     background: "rgb(246, 246, 249)",
   });
 
-  await page.goto(`${base}/interview.html`, {
-    waitUntil: "domcontentloaded",
-  });
+  await gotoInterview(page);
   await openEditor(page);
   assert.deepEqual(await bodyPalette(page), {
     scheme: "dark",
@@ -109,9 +107,7 @@ it("the light practice entrance does not change the live interview palette", asy
 it("the theme toggle switches every editor surface and is remembered", async (t) => {
   const page = await openPage(t);
   await page.emulateMedia({ colorScheme: "dark" });
-  await page.goto(`${base}/interview.html`, {
-    waitUntil: "domcontentloaded",
-  });
+  await gotoInterview(page);
   await openEditor(page);
   await fillKeyword(page);
 
@@ -145,9 +141,7 @@ it("the theme toggle switches every editor surface and is remembered", async (t)
 it("with no stored choice, the editor follows the system theme from the stylesheet, not from interview.js", async (t) => {
   const page = await openPage(t);
   await page.emulateMedia({ colorScheme: "light" });
-  await page.goto(`${base}/interview.html`, {
-    waitUntil: "domcontentloaded",
-  });
+  await gotoInterview(page);
   await openEditor(page);
   await fillKeyword(page);
   const metrics = await themeMetrics(page);
@@ -171,9 +165,7 @@ it("with no stored choice, the editor follows the system theme from the styleshe
 it("with no stored choice, a system theme change reaches the editor without a reload", async (t) => {
   const page = await openPage(t);
   await page.emulateMedia({ colorScheme: "dark" });
-  await page.goto(`${base}/interview.html`, {
-    waitUntil: "domcontentloaded",
-  });
+  await gotoInterview(page);
   await openEditor(page);
   const dark = await themeMetrics(page);
   assert.equal(dark.stackBg, "rgb(30, 30, 30)");
@@ -216,9 +208,7 @@ it("a prefers-color-scheme change event re-applies the theme", async (t) => {
     window.__lightQueryStub = stub;
     window.matchMedia = (query) => (query === stub.media ? stub : real(query));
   });
-  await page.goto(`${base}/interview.html`, {
-    waitUntil: "domcontentloaded",
-  });
+  await gotoInterview(page);
   await openEditor(page);
   assert.equal((await themeMetrics(page)).togglePressed, "false");
 
@@ -247,9 +237,7 @@ it("an explicit dark choice overrides a light system theme", async (t) => {
     localStorage.setItem("codetrial:editorTheme", "dark"),
   );
   await page.emulateMedia({ colorScheme: "light" });
-  await page.goto(`${base}/interview.html`, {
-    waitUntil: "domcontentloaded",
-  });
+  await gotoInterview(page);
   await openEditor(page);
   const metrics = await themeMetrics(page);
   assert.equal(metrics.dataTheme, "dark");
@@ -258,9 +246,7 @@ it("an explicit dark choice overrides a light system theme", async (t) => {
 
 it("switching themes changes neither the code nor the cursor position", async (t) => {
   const page = await openPage(t);
-  await page.goto(`${base}/interview.html`, {
-    waitUntil: "domcontentloaded",
-  });
+  await gotoInterview(page);
   await openEditor(page);
 
   await page.evaluate(() => {

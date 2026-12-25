@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 
 import { DEFAULT_RUNTIME_CONFIG } from "./source.js";
-import { base, browserSuite, it, openPage } from "./suite.js";
+import { browserSuite, it, openPage, gotoInterview } from "./suite.js";
 
 browserSuite({ runtimeConfig: DEFAULT_RUNTIME_CONFIG });
 
@@ -26,7 +26,7 @@ const STAGE_LAYOUTS = [
 /// Reads the turn row out of a browser with the countdown showing.
 async function turnRowBoxes(page, { width, compact }) {
   await page.setViewportSize({ width, height: 900 });
-  await page.goto(`${base}/interview.html`, { waitUntil: "domcontentloaded" });
+  await gotoInterview(page);
   // The placeholder `init()` sets, so the stage has been placed and its width
   // observer has already run: the class added below is not undone afterwards.
   await page.waitForFunction(

@@ -8,7 +8,7 @@ import {
   pauseClock,
   reaches,
 } from "./source.js";
-import { base, browserSuite, it, openPage } from "./suite.js";
+import { browserSuite, it, openPage, gotoInterview } from "./suite.js";
 
 browserSuite({ runtimeConfig: DEFAULT_RUNTIME_CONFIG });
 
@@ -79,9 +79,7 @@ for (const [width, height] of [
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
     const query = new URLSearchParams({ problem: "chargeback-pair-match" });
-    await page.goto(`${base}/interview.html?${query}`, {
-      waitUntil: "domcontentloaded",
-    });
+    await gotoInterview(page, query);
     await page.waitForFunction(
       () => document.querySelector("#round-plan-summary").textContent !== "",
     );

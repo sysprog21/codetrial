@@ -3,10 +3,10 @@ import assert from "node:assert/strict";
 import { closeSetupCheck } from "./source.js";
 import {
   COMPILER_RUNTIME_CONFIG,
-  base,
   browserSuite,
   it,
   openPage,
+  gotoInterview,
 } from "./suite.js";
 
 // Bound each interaction independently of the runner's cumulative file limit.
@@ -34,9 +34,7 @@ async function editorPage(t, platform) {
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   t.after(() => assert.deepEqual(errors, []));
-  await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
-    waitUntil: "domcontentloaded",
-  });
+  await gotoInterview(page, "problem=chargeback-pair-match");
   await page.waitForFunction(
     () => document.querySelector("#candidate-case-input").placeholder !== "",
   );
@@ -277,19 +275,30 @@ for (const chord of ["Tab", "Shift+Tab", "Control+/"]) {
   }
 }
 
+/// Grouping is a 750 ms idle window on Date.now(), and a slow runner can stall
+/// between two keystrokes of one word and split it. A frozen clock leaves a
+/// test asserting only the rule it names.
+const freezeClock = (page) =>
+  page.evaluate(() => {
+    const frozen = Date.now();
+    Date.now = () => frozen;
+  });
+
 test("typing groups until the caret moves", async (t) => {
   const ctx = await editorPage(t);
+  await freezeClock(ctx.page);
   await ctx.append("\n");
   const before = await ctx.value();
   await ctx.page.keyboard.type("abc");
-  await ctx.undo();
-  assert.equal(await ctx.value(), before);
-  await ctx.redo();
-  assert.equal(await ctx.value(), `${before}abc`);
   await ctx.page.keyboard.press("ArrowLeft");
   await ctx.page.keyboard.type("X");
   await ctx.undo();
   assert.equal(await ctx.value(), `${before}abc`);
+  await ctx.undo();
+  assert.equal(await ctx.value(), before);
+  await ctx.redo();
+  await ctx.redo();
+  assert.equal(await ctx.value(), `${before}abXc`);
 });
 
 test("paste and cut each undo and redo as one edit", async (t) => {
@@ -442,13 +451,7 @@ for (const inputType of ["historyUndo", "historyRedo"]) {
 for (const separator of [" ", "\n"]) {
   test(`typing across ${JSON.stringify(separator)} splits undo groups`, async (t) => {
     const ctx = await editorPage(t);
-    // Grouping is a 750 ms idle window on Date.now(); a slow runner can stall
-    // between two keystrokes of one word and split it. Freeze the clock so
-    // the test asserts the separator rule alone.
-    await ctx.page.evaluate(() => {
-      const frozen = Date.now();
-      Date.now = () => frozen;
-    });
+    await freezeClock(ctx.page);
     await ctx.append("\n");
     const before = await ctx.value();
     await ctx.page.keyboard.type(`alpha${separator}beta`);

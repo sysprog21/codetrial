@@ -918,53 +918,39 @@ test("each worker is built from its own source", () => {
   );
 });
 
-test("both runners refuse a returned list that loops back into itself", () => {
-  // Stopping at the first revisited node prints a cycle as the acyclic list it
-  // loops over, which the exact checker then accepts as a correct answer.
-  const javascript = runners.slice(
-    runners.indexOf("const listToArray"),
-    runners.indexOf("};", runners.indexOf("const listToArray")),
-  );
-  assert.match(
-    javascript,
-    /if \(seen\.has\(node\)\)\s*throw new TypeError\("Returned list must not reach a node twice\."\)/,
-  );
-  assert.doesNotMatch(javascript, /while \(node && !seen\.has\(node\)\)/);
+// Stopping at the first revisited node prints a cycle as the acyclic list it
+// loops over, which the exact checker then accepts as a correct answer. A
+// copied random list whose last node links back to the first holds every value
+// and random pointer, so it would read as correct the same way.
+for (const [kind, inJavaScript, inPython, pythonEnd] of [
+  ["returned", "const listToArray", "def _list_to_array", "return values"],
+  [
+    "copied random",
+    "const randomListToArray",
+    "def _random_list_to_array",
+    "def _graph_to_adjacency",
+  ],
+]) {
+  test(`both runners refuse a ${kind} list that loops back into itself`, () => {
+    const between = (start, end) => {
+      const from = runners.indexOf(start);
+      return runners.slice(from, runners.indexOf(end, from));
+    };
+    const javascript = between(inJavaScript, "};");
+    assert.match(
+      javascript,
+      /if \(seen\.has\(node\)\)\s*throw new TypeError\("Returned list must not reach a node twice\."\)/,
+    );
+    assert.doesNotMatch(javascript, /while \(node && !seen\.has\(node\)\)/);
 
-  const python = runners.slice(
-    runners.indexOf("def _list_to_array"),
-    runners.indexOf("return values", runners.indexOf("def _list_to_array")),
-  );
-  assert.match(
-    python,
-    /if id\(node\) in seen:\s*raise _HarnessCheck\("Returned list must not reach a node twice\."\)/,
-  );
-  assert.doesNotMatch(python, /id\(node\) not in seen/);
-});
-
-test("both runners refuse a copied random list that loops back into itself", () => {
-  // A copy whose last node links back to the first holds every value and
-  // random pointer, so stopping at the revisit would print a correct answer.
-  const javascript = runners.slice(
-    runners.indexOf("const randomListToArray"),
-    runners.indexOf("};", runners.indexOf("const randomListToArray")),
-  );
-  assert.match(
-    javascript,
-    /if \(seen\.has\(node\)\)\s*throw new TypeError\("Returned list must not reach a node twice\."\)/,
-  );
-  assert.doesNotMatch(javascript, /while \(node && !seen\.has\(node\)\)/);
-
-  const python = runners.slice(
-    runners.indexOf("def _random_list_to_array"),
-    runners.indexOf("def _graph_to_adjacency"),
-  );
-  assert.match(
-    python,
-    /if id\(node\) in seen:\s*raise _HarnessCheck\("Returned list must not reach a node twice\."\)/,
-  );
-  assert.doesNotMatch(python, /id\(node\) not in seen/);
-});
+    const python = between(inPython, pythonEnd);
+    assert.match(
+      python,
+      /if id\(node\) in seen:\s*raise _HarnessCheck\("Returned list must not reach a node twice\."\)/,
+    );
+    assert.doesNotMatch(python, /id\(node\) not in seen/);
+  });
+}
 
 test("the runner evaluates no string, so the page needs no unsafe-eval", () => {
   // The candidate's code is the first statements of the worker, not an

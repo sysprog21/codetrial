@@ -21,6 +21,9 @@ import {
   moveSelectedText,
 } from "./editor.js";
 
+/// In rem. A fixed ladder rather than a free number, so a stored value is
+/// either one of these or ignored, and every size the page can show is one the
+/// browser check has seen keep the three editor layers in line.
 export const EDITOR_FONT_SIZES = ["0.75", "0.875", "1", "1.125", "1.25", "1.5"];
 export const DEFAULT_EDITOR_FONT_SIZE = "0.875";
 

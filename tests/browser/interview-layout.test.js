@@ -11,7 +11,15 @@
 import assert from "node:assert/strict";
 import { routeModelStub } from "./interview-fixture.js";
 import { closeSetupCheck, DEFAULT_RUNTIME_CONFIG, read } from "./source.js";
-import { base, browser, browserSuite, it, openPage } from "./suite.js";
+import {
+  base,
+  browser,
+  browserSuite,
+  it,
+  openPage,
+  gotoInterview,
+  waitForWords,
+} from "./suite.js";
 
 browserSuite({ runtimeConfig: DEFAULT_RUNTIME_CONFIG });
 
@@ -49,10 +57,7 @@ async function openInterview(
         body: unlocked,
       }),
     );
-  await page.goto(
-    `${base}/interview.html?problem=chargeback-pair-match${query}`,
-    { waitUntil: "domcontentloaded" },
-  );
+  await gotoInterview(page, `problem=chargeback-pair-match${query}`);
   await interviewReady(page);
   return page;
 }
@@ -617,10 +622,7 @@ it("the whiteboard page keeps Jim's full stage in a wide window", async (t) => {
   const page = await openPage(t, {
     viewport: { width: 1440, height: 900 },
   });
-  await page.goto(
-    `${base}/interview.html?problem=chargeback-pair-match&mode=whiteboard`,
-    { waitUntil: "domcontentloaded" },
-  );
+  await gotoInterview(page, "problem=chargeback-pair-match&mode=whiteboard");
   await page.waitForFunction(
     () => document.querySelector(".editor-panel") === null,
   );
@@ -1517,11 +1519,7 @@ it("Move stage keeps its side across a reload in the same tab", async () => {
     const problemJson = /\/problems\/[^/]+\.json$/;
     await page.route(problemJson, (route) => route.fulfill({ status: 500 }));
     await page.goto(page.url(), { waitUntil: "domcontentloaded" });
-    await page.waitForFunction(() =>
-      document
-        .querySelector("#problem-title")
-        ?.textContent.includes("could not load its problem"),
-    );
+    await waitForWords(page, "#problem-title", "could not load its problem");
     await page.unroute(problemJson);
     await reloadInterview(
       page,

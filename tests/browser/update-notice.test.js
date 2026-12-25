@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { base, browser, browserSuite, it } from "./suite.js";
+import { base, browser, browserSuite, it, restorePage } from "./suite.js";
 import {
   UPDATE_DISMISSED_KEY,
   mountUpdateNotice,
@@ -452,10 +452,6 @@ it("coming back to the lobby from an interview checks again", async (t) => {
 
   // Leaving an interview restores the cached lobby rather than loading it.
   update = newer("0123456");
-  await page.evaluate(() =>
-    window.dispatchEvent(
-      new PageTransitionEvent("pageshow", { persisted: true }),
-    ),
-  );
+  await restorePage(page);
   await notice.getByRole("status").filter({ hasText: "0123456" }).waitFor();
 });

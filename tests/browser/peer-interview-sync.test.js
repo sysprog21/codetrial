@@ -1,5 +1,16 @@
 import assert from "node:assert/strict";
-import { base, browserSuite, it, openPage } from "./suite.js";
+import {
+  base,
+  browserSuite,
+  it,
+  openPage,
+  waitForWords,
+  waitForEnabled,
+  suspendPage,
+  restorePage,
+  waitForText,
+  serveLiveKit,
+} from "./suite.js";
 import { until } from "./wait.js";
 browserSuite();
 async function fixture(t, role, deferredRun = false, options = {}) {
@@ -40,7 +51,7 @@ async function fixture(t, role, deferredRun = false, options = {}) {
     revision: options.emptyInitial ? 0 : 2,
     language: "javascript",
     code: options.emptyInitial ? "" : "const initial = 1;",
-    tests: null,
+    tests: options.tests ?? null,
   };
   let reads = 0,
     owner = "original",
@@ -101,19 +112,18 @@ async function fixture(t, role, deferredRun = false, options = {}) {
       }),
     );
   if (options.audio)
-    await page.route("**/vendor/livekit-client.js", (r) =>
-      r.fulfill({
-        contentType: "text/javascript",
-        body: `window.connectionAttempts=0;window.LivekitClient={RoomEvent:{},Room:class{localParticipant={trackPublications:new Map(),setMicrophoneEnabled:async()=>{}};on(){}async connect(){window.connectionAttempts++}async disconnect(){}}};`,
-      }),
+    await serveLiveKit(
+      page,
+      `window.connectionAttempts=0;window.roomHandlers={};window.LivekitClient={RoomEvent:{DataReceived:"data",Disconnected:"disconnected"},Room:class{localParticipant={trackPublications:new Map(),setMicrophoneEnabled:async()=>{}};on(event,handler){window.roomHandlers[event]=handler}async connect(){window.connectionAttempts++}async disconnect(){}}};`,
     );
+  if (options.snapshotTimeout)
+    await page.addInitScript((ms) => {
+      const timeout = AbortSignal.timeout.bind(AbortSignal);
+      AbortSignal.timeout = () => timeout(ms);
+    }, options.snapshotTimeout);
   await page.goto(`${base}/peer-interview.html?session=s`);
   if (options.failInitial)
-    await page.waitForFunction(() =>
-      document
-        .getElementById("peer-error")
-        .textContent.includes("The service is busy"),
-    );
+    await waitForWords(page, "#peer-error", "The service is busy");
   else
     await page.waitForFunction(
       () =>
@@ -135,6 +145,26 @@ async function fixture(t, role, deferredRun = false, options = {}) {
       owner = "other";
     },
   };
+}
+// Runs one session poll to its end. refresh() writes the language after
+// updateEditing and before it paints the notice and the advance button, with
+// no await between, so a language written again means those ran too. A tick
+// that lands while another poll is in flight does nothing, so this ticks until
+// one gets through, and never once the language is back.
+async function pollThrough(page) {
+  await page.evaluate(() => {
+    document.querySelector("#peer-language").textContent = "";
+  });
+  await until(
+    () =>
+      page.evaluate(() => {
+        if (document.querySelector("#peer-language").textContent !== "")
+          return true;
+        window.peerTicks[0]();
+        return false;
+      }),
+    "a session poll that ran to its end",
+  );
 }
 it("interviewer polling refreshes authoritative code and test results", async (t) => {
   const f = await fixture(t, "interviewer");
@@ -165,9 +195,7 @@ for (const replaced of [false, true])
     await f.page.evaluate(() => window.peerTicks[1]());
     await f.page.locator("#peer-download").waitFor({ state: "visible" });
     await f.page.locator("#peer-recover-writer").click({ timeout: 3000 });
-    await f.page.waitForFunction(
-      () => !document.getElementById("peer-recover-writer").disabled,
-    );
+    await waitForEnabled(f.page, "#peer-recover-writer");
     assert.deepEqual(f.writerRequests, [{}, { previousLease: "original" }]);
     assert.equal(
       await f.page.locator("#editor").inputValue(),
@@ -183,17 +211,9 @@ for (const replaced of [false, true])
 it("persisted page restoration resumes polling and preserves unsaved candidate code", async (t) => {
   const f = await fixture(t, "candidate");
   await f.page.locator("#editor").fill("const retained = 7;");
-  await f.page.evaluate(() =>
-    window.dispatchEvent(
-      new PageTransitionEvent("pagehide", { persisted: true }),
-    ),
-  );
+  await suspendPage(f.page);
   f.state.members[1].nickname = "Restored7";
-  await f.page.evaluate(() =>
-    window.dispatchEvent(
-      new PageTransitionEvent("pageshow", { persisted: true }),
-    ),
-  );
+  await restorePage(f.page);
   await f.page.waitForFunction(
     () =>
       document
@@ -210,11 +230,7 @@ it("persisted page restoration resumes polling and preserves unsaved candidate c
 
 it("persisted page restoration restarts its timers even when the first refresh fails", async (t) => {
   const f = await fixture(t, "candidate");
-  await f.page.evaluate(() =>
-    window.dispatchEvent(
-      new PageTransitionEvent("pagehide", { persisted: true }),
-    ),
-  );
+  await suspendPage(f.page);
   const before = await f.page.evaluate(() => window.peerTicks.length);
   let failures = 1;
   await f.page.route("**/api/peer/sessions/s", (r) =>
@@ -222,11 +238,7 @@ it("persisted page restoration restarts its timers even when the first refresh f
       ? r.fulfill({ status: 503, json: { code: "database_unavailable" } })
       : r.fallback(),
   );
-  await f.page.evaluate(() =>
-    window.dispatchEvent(
-      new PageTransitionEvent("pageshow", { persisted: true }),
-    ),
-  );
+  await restorePage(f.page);
   await f.page.waitForFunction(
     (count) => window.peerTicks.length === count + 2,
     before,
@@ -243,9 +255,7 @@ it("sealed round loads final empty code and clears prior test results", async (t
     cases: [{ label: "prior case", pass: true }],
   };
   await f.page.evaluate(() => window.peerTicks[0]());
-  await f.page.waitForFunction(() =>
-    document.getElementById("peer-results").textContent.includes("prior case"),
-  );
+  await waitForWords(f.page, "#peer-results", "prior case");
   await f.page.route("**/api/peer/sessions/s/rounds/0/feedback", (r) =>
     r.fulfill({ json: {} }),
   );
@@ -270,9 +280,7 @@ it("test completion for older code does not publish stale results or save newer 
   );
   await f.page.locator("#editor").fill("const newer = 3;");
   await f.page.evaluate(() => window.finishPeerRun());
-  await f.page.waitForFunction(
-    () => !document.getElementById("peer-run").disabled,
-  );
+  await waitForEnabled(f.page, "#peer-run");
   assert.equal(f.writes, 0);
   assert.doesNotMatch(
     await f.page.locator("#peer-results").textContent(),
@@ -325,15 +333,9 @@ it("token resolution during persisted suspension does not reconnect audio", asyn
   });
   await f.page.locator("#peer-connect").click();
   await pending;
-  await f.page.evaluate(() =>
-    dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })),
-  );
+  await suspendPage(f.page);
   await release();
-  await f.page.waitForFunction(
-    () => !document.getElementById("peer-connect").disabled,
-    {},
-    { timeout: 3000 },
-  );
+  await waitForEnabled(f.page, "#peer-connect", 3000);
   assert.equal(await f.page.evaluate(() => window.connectionAttempts), 0);
 });
 
@@ -455,9 +457,7 @@ it("finishing a round reads the session again even when the final save is refuse
   });
   // The fixture refuses every snapshot write with lease_lost.
   await f.page.locator("#peer-finish").click();
-  await f.page.waitForFunction(() =>
-    document.getElementById("peer-save-status").textContent.includes("expired"),
-  );
+  await waitForWords(f.page, "#peer-save-status", "expired");
   await until(() => reads > 0, "a session read after the refused save");
 });
 
@@ -474,9 +474,7 @@ it("a snapshot reload that fails after a save conflict is shown, not swallowed",
       : r.fallback(),
   );
   await f.page.evaluate(() => window.peerTicks[0]());
-  await f.page.waitForFunction(() =>
-    document.getElementById("peer-error").textContent.includes("busy"),
-  );
+  await waitForWords(f.page, "#peer-error", "busy");
 });
 
 it("a message from an action survives the next poll", async (t) => {
@@ -487,20 +485,7 @@ it("a message from an action survives the next poll", async (t) => {
     () => document.getElementById("peer-error").textContent !== "",
   );
   const message = await f.page.locator("#peer-error").textContent();
-  // A tick is skipped while another poll is in flight, so keep ticking until
-  // a session response lands after the click.
-  let polled = 0;
-  f.page.on("response", (r) => {
-    if (r.url().endsWith("/api/peer/sessions/s")) polled++;
-  });
-  for (let attempt = 0; attempt < 50 && polled === 0; attempt++) {
-    await f.page.evaluate(() => window.peerTicks[0]());
-    // Give the response a moment to arrive before ticking again.
-    await f.page.evaluate(() => new Promise((done) => setTimeout(done, 100)));
-  }
-  assert.ok(polled > 0, "the session was never polled after the click");
-  // The response arriving is not the handler finishing; give it a turn.
-  await f.page.evaluate(() => new Promise((done) => setTimeout(done, 200)));
+  await pollThrough(f.page);
   assert.equal(await f.page.locator("#peer-error").textContent(), message);
 });
 
@@ -529,10 +514,10 @@ it("the partner's feedback is read as fields, not as raw data", async (t) => {
   );
   f.state.currentRound.status = "feedback";
   await f.page.evaluate(() => window.peerTicks[0]());
-  await f.page.waitForFunction(() =>
-    document
-      .getElementById("peer-feedback-results")
-      .textContent.includes("Named the invariant early"),
+  await waitForWords(
+    f.page,
+    "#peer-feedback-results",
+    "Named the invariant early",
   );
   const text = await f.page.locator("#peer-feedback-results").textContent();
   assert.match(text, /Your partner's feedback/);
@@ -549,11 +534,7 @@ it("a cancelled practice says so instead of asking to prepare", async (t) => {
   f.state.status = "cancelled";
   f.state.currentRound = null;
   await f.page.evaluate(() => window.peerTicks[0]());
-  await f.page.waitForFunction(
-    () =>
-      document.getElementById("peer-title").textContent ===
-      "Practice cancelled",
-  );
+  await waitForText(f.page, "#peer-title", "Practice cancelled");
   assert.match(
     await f.page.locator("#peer-error").textContent(),
     /cancelled\. Start another from the lobby/,
@@ -573,28 +554,15 @@ it("confirming the swap shows that the partner is awaited", async (t) => {
     return r.fulfill({ json: {} });
   });
   await f.page.evaluate(() => window.peerTicks[0]());
-  await f.page.waitForFunction(
-    () => !document.getElementById("peer-advance").disabled,
-  );
+  await waitForEnabled(f.page, "#peer-advance");
   await f.page.locator("#peer-advance").click();
-  await f.page.waitForFunction(
-    () =>
-      document.getElementById("peer-advance").textContent ===
-      "Waiting for your partner to confirm",
+  await waitForText(
+    f.page,
+    "#peer-advance",
+    "Waiting for your partner to confirm",
   );
   // The next poll must keep waiting, not offer the button again.
-  // A tick that lands while the click's own refresh is running does nothing,
-  // so keep ticking until a poll actually goes out.
-  let polled = 0;
-  f.page.on("response", (r) => {
-    if (r.url().endsWith("/api/peer/sessions/s")) polled++;
-  });
-  await until(async () => {
-    await f.page.evaluate(() => window.peerTicks[0]());
-    return polled > 0;
-  }, "a session poll after the click");
-  // The response arriving is not the handler finishing; give it a turn.
-  await f.page.evaluate(() => new Promise((done) => setTimeout(done, 200)));
+  await pollThrough(f.page);
   assert.equal(await f.page.locator("#peer-advance").isDisabled(), true);
   assert.equal(
     await f.page.locator("#peer-advance").textContent(),
@@ -632,11 +600,7 @@ it("a partner who submits after the practice ended is still shown", async (t) =>
   await f.page.waitForFunction(() => window.watchTicks.length === 1);
   partner = true;
   await f.page.evaluate(() => window.watchTicks[0]());
-  await f.page.waitForFunction(() =>
-    document
-      .getElementById("peer-feedback-results")
-      .textContent.includes("Late note"),
-  );
+  await waitForWords(f.page, "#peer-feedback-results", "Late note");
 });
 
 it("the late-feedback watch spends nothing while hidden and reads one at a time", async (t) => {
@@ -685,4 +649,387 @@ it("the late-feedback watch spends nothing while hidden and reads one at a time"
     await f.page.evaluate(() => window.watchTicks[0]());
     return reads > baseline + 1;
   }, "a read after the first finished, and a budget that hidden ticks left");
+});
+
+/// Delivers a candidate's live preview to an interviewer's page.
+async function preview(page, revision, seq, code) {
+  await page.evaluate(
+    ({ revision, seq, code }) =>
+      window.roomHandlers.data(
+        new TextEncoder().encode(
+          JSON.stringify({
+            kind: "preview",
+            round: 0,
+            revision,
+            seq,
+            language: "javascript",
+            code,
+          }),
+        ),
+        { identity: "candidate" },
+        undefined,
+        "peer.workspace.preview.v1",
+      ),
+    { revision, seq, code },
+  );
+}
+
+it("a preview typed on a later save outlasts an older poll that matches it", async (t) => {
+  const f = await fixture(t, "interviewer", false, { audio: true });
+  f.state.members[1].identity = "candidate";
+  await f.page.route("**/api/peer/sessions/s/token", (r) =>
+    r.fulfill({ json: { url: "wss://example", token: "token" } }),
+  );
+  await f.page.evaluate(() => document.querySelector("#peer-connect").click());
+  await f.page.waitForFunction(() => window.roomHandlers.data);
+  const code = () => f.page.locator("#editor").inputValue();
+  // The candidate saved other code as revision 3 and typed back to the code
+  // of revision 2; the poll that answers next was read before that save.
+  await preview(f.page, 3, 1, "const initial = 1;");
+  await pollThrough(f.page);
+  assert.equal(await code(), "const initial = 1;");
+  f.snapshot.revision = 3;
+  f.snapshot.code = "const saved = 3;";
+  await pollThrough(f.page);
+  assert.equal(await code(), "const initial = 1;");
+});
+
+it("a poll does not take the interviewer back behind the live preview", async (t) => {
+  const f = await fixture(t, "interviewer", false, { audio: true });
+  f.state.members[1].identity = "candidate";
+  await f.page.route("**/api/peer/sessions/s/token", (r) =>
+    r.fulfill({ json: { url: "wss://example", token: "token" } }),
+  );
+  await f.page.evaluate(() => document.querySelector("#peer-connect").click());
+  await f.page.waitForFunction(() => window.roomHandlers.data);
+  const code = () => f.page.locator("#editor").inputValue();
+  const poll = async () => {
+    // The refresh names the language again once it has read the snapshot.
+    await f.page.evaluate(() => {
+      document.querySelector("#peer-language").textContent = "";
+      window.peerTicks[0]();
+    });
+    await f.page.waitForFunction(
+      () => document.querySelector("#peer-language").textContent !== "",
+    );
+  };
+  await f.page.evaluate(() =>
+    window.roomHandlers.data(
+      new TextEncoder().encode(
+        JSON.stringify({
+          kind: "preview",
+          round: 0,
+          revision: 2,
+          seq: 1,
+          language: "javascript",
+          code: "const typed = 2;",
+        }),
+      ),
+      { identity: "candidate" },
+      undefined,
+      "peer.workspace.preview.v1",
+    ),
+  );
+  assert.equal(await code(), "const typed = 2;");
+  await poll();
+  assert.equal(await code(), "const typed = 2;");
+  // Typed back to the saved code at the saved revision, the preview gives way
+  // and the saved results show.
+  f.snapshot.tests = {
+    passed: 1,
+    total: 1,
+    cases: [{ label: "saved test result", pass: true }],
+  };
+  await preview(f.page, 2, 2, "const initial = 1;");
+  await poll();
+  await waitForWords(f.page, "#peer-results", "saved test result");
+  assert.equal(await code(), "const initial = 1;");
+
+  f.snapshot.revision = 3;
+  f.snapshot.code = "const saved = 3;";
+  await poll();
+  assert.equal(await code(), "const saved = 3;");
+});
+
+it("an audio drop holds the candidate's editor until audio connects again", async (t) => {
+  const f = await fixture(t, "candidate", false, { audio: true });
+  await f.page.route("**/api/peer/sessions/s/token", (r) =>
+    r.fulfill({ json: { url: "wss://example", token: "token" } }),
+  );
+  const readOnly = () =>
+    f.page.evaluate(() => document.getElementById("editor").readOnly);
+  await f.page.locator("#peer-connect").click();
+  await f.page.waitForFunction(() => window.roomHandlers.disconnected);
+  await f.page.evaluate(() => window.roomHandlers.disconnected());
+  assert.equal(await readOnly(), true);
+  // The poll that once gave the editor back with no audio connected.
+  await f.page.evaluate(() => {
+    document.querySelector("#peer-language").textContent = "";
+    window.peerTicks[0]();
+  });
+  await f.page.waitForFunction(
+    () => document.querySelector("#peer-language").textContent !== "",
+  );
+  assert.equal(await readOnly(), true);
+  await f.page.locator("#peer-connect").click();
+  await f.page.waitForFunction(
+    () => !document.getElementById("editor").readOnly,
+    {},
+    { timeout: 3000 },
+  );
+});
+
+// Holds snapshot writes until released, on top of the fixture's own answers.
+// `sent` records each write as it leaves the page.
+async function holdWrites(f) {
+  const held = { sent: [], release: [] };
+  await f.page.route("**/api/peer/sessions/s/rounds/0/snapshot", async (r) => {
+    if (r.request().method() !== "PUT") return r.fallback();
+    held.sent.push(r.request().postDataJSON());
+    await new Promise((done) => held.release.push(done));
+    return r.fallback();
+  });
+  return held;
+}
+const editorReadOnly = (page) =>
+  page.waitForFunction(
+    () => document.getElementById("editor").readOnly,
+    {},
+    { timeout: 3000 },
+  );
+async function countLeaves(f, answer = { json: {} }) {
+  const leaves = [];
+  await f.page.route("**/api/peer/sessions/s/leave", (r) => {
+    leaves.push(f.snapshot.code);
+    return r.fulfill(answer);
+  });
+  return leaves;
+}
+
+it("leaving waits for the autosave in flight and then saves newer edits", async (t) => {
+  const f = await fixture(t, "candidate", false, { cas: true });
+  const held = await holdWrites(f);
+  const leaves = await countLeaves(f);
+  await f.page.locator("#editor").fill("const first = 1;");
+  await f.page.evaluate(() => window.peerTicks[1]());
+  await until(() => held.release.length === 1, "the autosave");
+  await f.page.locator("#editor").fill("const newest = 2;");
+  await f.page.locator("#peer-exit").click();
+  await editorReadOnly(f.page);
+  // A poll that still reports an active round must not reopen the editor.
+  await pollThrough(f.page);
+  assert.equal(
+    await f.page.evaluate(() => document.getElementById("editor").readOnly),
+    true,
+  );
+  assert.deepEqual(leaves, [], "it does not leave over a pending save");
+  held.release[0]();
+  await until(() => held.release.length === 2, "the save of the newest code");
+  held.release[1]();
+  await until(() => leaves.length === 1, "leaving");
+  assert.deepEqual(leaves, ["const newest = 2;"]);
+  await f.page.waitForURL(/peer-lobby/);
+});
+
+it("a stalled autosave cannot block leaving with saved code", async (t) => {
+  const f = await fixture(t, "candidate", false, { snapshotTimeout: 500 });
+  const held = await holdWrites(f);
+  t.after(() => held.release.forEach((release) => release()));
+  const leaves = await countLeaves(f);
+  await f.page.evaluate(() => window.peerTicks[1]());
+  await until(() => held.sent.length === 1, "the stalled autosave");
+  await f.page.locator("#peer-exit").click();
+  await f.page.waitForURL(/peer-lobby/, { timeout: 3000 });
+  assert.deepEqual(leaves, ["const initial = 1;"]);
+});
+
+it("timed-out saves give the editor back when there is unsaved code", async (t) => {
+  const f = await fixture(t, "candidate", false, { snapshotTimeout: 500 });
+  const held = await holdWrites(f);
+  t.after(() => held.release.forEach((release) => release()));
+  const leaves = await countLeaves(f);
+  const editor = f.page.locator("#editor");
+  await editor.fill("const unsaved = 4;");
+  await f.page.locator("#peer-exit").click();
+  await waitForWords(f.page, "#peer-error", "Saving the code timed out");
+  assert.equal(await editor.inputValue(), "const unsaved = 4;");
+  assert.equal(await editor.evaluate((el) => el.readOnly), false);
+  assert.deepEqual(leaves, []);
+});
+
+it("leaving saves again after a revision conflict", async (t) => {
+  const f = await fixture(t, "candidate", false, { cas: true });
+  const leaves = await countLeaves(f);
+  f.snapshot.revision++;
+  await f.page.locator("#editor").fill("const kept = 3;");
+  await f.page.locator("#peer-exit").click();
+  await until(() => leaves.length === 1, "leaving");
+  assert.deepEqual(leaves, ["const kept = 3;"]);
+});
+
+it("test results finished during an autosave are saved after it", async (t) => {
+  const f = await fixture(t, "candidate", true, { cas: true });
+  // The server commits the write, and only its answer is late.
+  const sent = [];
+  let answer;
+  await f.page.route("**/api/peer/sessions/s/rounds/0/snapshot", async (r) => {
+    if (r.request().method() !== "PUT") return r.fallback();
+    const body = r.request().postDataJSON();
+    sent.push(body);
+    f.snapshot.revision++;
+    f.snapshot.code = body.code;
+    f.snapshot.tests = body.tests;
+    const revision = f.snapshot.revision;
+    await new Promise((done) => (answer = done));
+    return r.fulfill({ json: { revision } });
+  });
+  t.after(() => answer?.());
+  await f.page.evaluate(() => window.peerTicks[1]());
+  await until(() => sent.length === 1, "the autosave");
+  assert.equal(sent[0].tests, null);
+  // The run ends while that write is out, with the code it carried unchanged:
+  // its answer must not count the results as saved.
+  await f.page.locator("#peer-run").click();
+  await f.page.waitForFunction(() => window.finishPeerRun);
+  await f.page.evaluate(() => window.finishPeerRun());
+  await waitForWords(f.page, "#peer-results", "obsolete result");
+  answer();
+  await waitForWords(f.page, "#peer-save-status", "Unsaved changes");
+  await f.page.evaluate(() => window.peerTicks[1]());
+  await until(() => sent.length === 2, "the save of the results");
+  assert.equal(sent[1].tests.passed, 1);
+});
+
+it("a save answered without its revision is not taken as saved", async (t) => {
+  const f = await fixture(t, "candidate");
+  await f.page.route("**/api/peer/sessions/s/rounds/0/snapshot", (r) =>
+    r.request().method() === "PUT" ? r.fulfill({ json: {} }) : r.fallback(),
+  );
+  await f.page.locator("#editor").fill("const unsaved = 4;");
+  await f.page.evaluate(() => window.peerTicks[1]());
+  await waitForWords(f.page, "#peer-save-status", "Could not save");
+});
+
+it("a save that keeps failing can still be left after confirming", async (t) => {
+  const f = await fixture(t, "candidate", false, { snapshotTimeout: 500 });
+  const held = await holdWrites(f);
+  t.after(() => held.release.forEach((release) => release()));
+  const leaves = await countLeaves(f);
+  await f.page.locator("#editor").fill("const unsaved = 4;");
+  const asked = f.page.waitForEvent("dialog");
+  await f.page.locator("#peer-exit").click();
+  const dialog = await asked;
+  assert.equal(dialog.type(), "confirm");
+  assert.match(dialog.message(), /could not be saved/);
+  await dialog.accept();
+  await f.page.waitForURL(/peer-lobby/, { timeout: 3000 });
+  assert.deepEqual(leaves, ["const initial = 1;"]);
+});
+
+it("a lease lost by the pending autosave keeps the page open", async (t) => {
+  const f = await fixture(t, "candidate");
+  const held = await holdWrites(f);
+  const leaves = await countLeaves(f);
+  await f.page.locator("#editor").fill("const unsaved = 4;");
+  await f.page.evaluate(() => window.peerTicks[1]());
+  await until(() => held.release.length === 1, "the autosave");
+  await f.page.locator("#peer-exit").click();
+  await editorReadOnly(f.page);
+  // The fixture refuses the write with lease_lost.
+  held.release[0]();
+  await waitForWords(f.page, "#peer-error", "not saved");
+  await f.page.locator("#peer-download").waitFor({ state: "visible" });
+  const stay = f.page.waitForEvent("dialog");
+  await f.page.evaluate(() =>
+    setTimeout(() => document.querySelector("#peer-exit").click(), 0),
+  );
+  const dismissed = await stay;
+  assert.equal(dismissed.type(), "confirm");
+  await dismissed.dismiss();
+  assert.deepEqual(leaves, []);
+
+  const leave = f.page.waitForEvent("dialog");
+  await f.page.evaluate(() =>
+    setTimeout(() => document.querySelector("#peer-exit").click(), 0),
+  );
+  const confirmed = await leave;
+  assert.equal(confirmed.type(), "confirm");
+  await confirmed.accept();
+  await f.page.waitForURL(/peer-lobby/, { timeout: 3000 });
+  assert.deepEqual(leaves, ["const initial = 1;"]);
+});
+
+it("test completion during Leave does not start a new snapshot", async (t) => {
+  const f = await fixture(t, "candidate", true, { cas: true });
+  let finishLeave;
+  await f.page.route("**/api/peer/sessions/s/leave", async (r) => {
+    await new Promise((resolve) => (finishLeave = resolve));
+    return r.fulfill({ json: {} });
+  });
+  t.after(() => finishLeave?.());
+  await f.page.locator("#peer-run").click();
+  await f.page.waitForFunction(() => window.finishPeerRun);
+  await f.page.locator("#peer-exit").click();
+  await until(() => finishLeave, "the leave request");
+  await f.page.evaluate(() => window.finishPeerRun());
+  await waitForWords(f.page, "#peer-results", "obsolete result");
+  assert.equal(f.writes, 0);
+  finishLeave();
+  await f.page.waitForURL(/peer-lobby/, { timeout: 3000 });
+});
+
+it("a refused leave gives the editor back", async (t) => {
+  const f = await fixture(t, "candidate", false, { cas: true });
+  const leaves = await countLeaves(f, {
+    status: 503,
+    json: { code: "database_unavailable" },
+  });
+  await f.page.locator("#editor").fill("const more = 5;");
+  await f.page.locator("#peer-exit").click();
+  await waitForWords(f.page, "#peer-error", "busy");
+  assert.deepEqual(leaves, ["const more = 5;"]);
+  assert.equal(
+    await f.page.evaluate(() => document.getElementById("editor").readOnly),
+    false,
+  );
+});
+
+it("finishing freezes the editor and seals the newest code", async (t) => {
+  const f = await fixture(t, "candidate", false, { cas: true });
+  const held = await holdWrites(f);
+  await f.page.route("**/api/peer/sessions/s/rounds/0/finish", (r) =>
+    r.fulfill({ json: {} }),
+  );
+  await f.page.locator("#editor").fill("const first = 1;");
+  await f.page.evaluate(() => window.peerTicks[1]());
+  await until(() => held.release.length === 1, "the autosave");
+  await f.page.locator("#editor").fill("const last = 2;");
+  await f.page.locator("#peer-finish").click();
+  await editorReadOnly(f.page);
+  // A poll answered from before the finish must not reopen the editor.
+  await pollThrough(f.page);
+  assert.equal(
+    await f.page.evaluate(() => document.getElementById("editor").readOnly),
+    true,
+  );
+  held.release[0]();
+  await until(() => held.release.length === 2, "the final save");
+  assert.equal(held.sent[1].final, true);
+  assert.equal(held.sent[1].code, "const last = 2;");
+  held.release[1]();
+  await waitForWords(f.page, "#peer-save-status", "Saved to session");
+  assert.equal(f.snapshot.code, "const last = 2;");
+});
+
+it("a refused finish gives the editor back", async (t) => {
+  const f = await fixture(t, "candidate", false, { cas: true });
+  await f.page.route("**/api/peer/sessions/s/rounds/0/finish", (r) =>
+    r.fulfill({ status: 503, json: { code: "database_unavailable" } }),
+  );
+  await f.page.locator("#peer-finish").click();
+  await waitForWords(f.page, "#peer-error", "busy");
+  assert.equal(
+    await f.page.evaluate(() => document.getElementById("editor").readOnly),
+    false,
+  );
 });

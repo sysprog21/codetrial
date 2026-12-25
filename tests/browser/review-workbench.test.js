@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { read, root } from "./source.js";
-import { browser, browserSuite, it, openPage } from "./suite.js";
+import { browser, browserSuite, it, openPage, waitForText } from "./suite.js";
 
 const helper = join(root, ".claude/skills/codetrial-review/workbench.py");
 const python = process.env.PYTHON || "python3";
@@ -537,11 +537,7 @@ it(
     await page.locator("#send").click();
     await page.locator('#answer-coach[data-refused="true"]').waitFor();
     // The message is said again a frame later, so wait for the words.
-    await page.waitForFunction(() =>
-      /at least 12 words/.test(
-        document.getElementById("coach-message").textContent,
-      ),
-    );
+    await waitForText(page, "#coach-message", /at least 12 words/);
     assert.equal(await page.locator("#error").isVisible(), false);
     assert.equal(
       await box.evaluate((node) => node === document.activeElement),
@@ -2103,11 +2099,7 @@ it(
     assert.equal(await step("keep").getAttribute("data-state"), "current");
     // Cmd with Enter saves as Ctrl does.
     await page.locator("#intent-goal").press("Meta+Enter");
-    await page.waitForFunction(() =>
-      /· saved$/.test(
-        document.getElementById("intent-summary-state").textContent,
-      ),
-    );
+    await waitForText(page, "#intent-summary-state", /· saved$/);
     assert.match(
       await page.locator("#intent-summary-state").textContent(),
       /^2 of \d+ answered · saved$/,
@@ -2125,11 +2117,7 @@ it(
       document.getElementById("rail-live").textContent = "";
     });
     await box.press("Meta+Enter");
-    await page.waitForFunction(() =>
-      /Reviewer feedback arrived/.test(
-        document.getElementById("rail-live").textContent,
-      ),
-    );
+    await waitForText(page, "#rail-live", /Reviewer feedback arrived/);
     assert.equal(await page.locator("#yours-note").textContent(), "");
     // On a narrow screen the explanation follows the reference instead.
     await page.setViewportSize({ width: 600, height: 900 });

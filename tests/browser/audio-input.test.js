@@ -7,6 +7,9 @@ import {
   it,
   openPage,
   readyToStart,
+  waitForEnabled,
+  waitForWords,
+  waitForText,
 } from "./suite.js";
 
 browserSuite({ args: FAKE_MEDIA, runtimeConfig: DEFAULT_RUNTIME_CONFIG });
@@ -140,9 +143,7 @@ it("switching microphones closes the gate until the replacement proves sound", a
     window.heldInput = null;
     window.releaseInput();
   });
-  await page.waitForFunction(
-    () => !document.querySelector("#audio-check-join").disabled,
-  );
+  await waitForEnabled(page, "#audio-check-join");
   assert.equal(await page.locator("#audio-heard").textContent(), "Confirmed");
 });
 
@@ -212,10 +213,10 @@ it("a refused microphone blocks preflight until a different device succeeds", as
     window.refusedInput = "usb";
   });
   await page.locator("#preflight-input").selectOption("usb");
-  await page.waitForFunction(() =>
-    document
-      .querySelector("#audio-check-status")
-      .textContent.includes("Selected microphone refused"),
+  await waitForWords(
+    page,
+    "#audio-check-status",
+    "Selected microphone refused",
   );
   assert.equal(await page.locator("#audio-check-join").isDisabled(), true);
   assert.equal(
@@ -264,20 +265,20 @@ it("failed capture retries preserve device menus until a grant or devicechange",
       "Granted headset";
   });
   await page.locator("#preflight-input").selectOption("headset");
-  await page.waitForFunction(
-    () =>
-      document.querySelector('#preflight-input option[value="headset"]')
-        .textContent === "Granted headset",
+  await waitForText(
+    page,
+    '#preflight-input option[value="headset"]',
+    "Granted headset",
   );
   await page.evaluate(() => {
     window.inputs.find((device) => device.deviceId === "usb").label =
       "Reconnected USB";
     navigator.mediaDevices.dispatchEvent(new Event("devicechange"));
   });
-  await page.waitForFunction(
-    () =>
-      document.querySelector('#preflight-input option[value="usb"]')
-        .textContent === "Reconnected USB",
+  await waitForText(
+    page,
+    '#preflight-input option[value="usb"]',
+    "Reconnected USB",
   );
 });
 
@@ -325,11 +326,7 @@ it("microphone enumeration errors recover and ignore an older reply", async (t) 
     };
     navigator.mediaDevices.dispatchEvent(new Event("devicechange"));
   });
-  await page.waitForFunction(() =>
-    document
-      .querySelector("#preflight-input-note")
-      .textContent.includes("could not be listed"),
-  );
+  await waitForWords(page, "#preflight-input-note", "could not be listed");
   assert.equal(
     await page.locator("#preflight-input-note").textContent(),
     "Microphones could not be listed. Check your browser permissions and reload the page.",

@@ -1,5 +1,12 @@
 import assert from "node:assert/strict";
-import { base, browserSuite, it, openPage } from "./suite.js";
+import {
+  base,
+  browserSuite,
+  it,
+  openPage,
+  waitForWords,
+  serveLiveKit,
+} from "./suite.js";
 import { until } from "./wait.js";
 browserSuite();
 async function fixture(t) {
@@ -20,11 +27,9 @@ async function fixture(t) {
   await page.route("**/api/peer/sessions", (route) =>
     route.fulfill({ json: { sessions: [] } }),
   );
-  await page.route("**/vendor/livekit-client.js", (route) =>
-    route.fulfill({
-      contentType: "text/javascript",
-      body: `window.waitingConnects=0;window.waitingDisconnects=0;window.LivekitClient={Room:class{async connect(){window.waitingConnects++}async disconnect(){window.waitingDisconnects++}}};`,
-    }),
+  await serveLiveKit(
+    page,
+    `window.waitingConnects=0;window.waitingDisconnects=0;window.LivekitClient={Room:class{async connect(){window.waitingConnects++}async disconnect(){window.waitingDisconnects++}}};`,
   );
   return page;
 }
@@ -66,11 +71,7 @@ it("availability requires opt-in and opting out leaves the waiting room", async 
   await page.locator("#peer-opt-in").check();
   await page.locator("#peer-available").click();
   await page.waitForFunction(() => window.waitingConnects === 1);
-  await page.waitForFunction(() =>
-    document
-      .getElementById("peer-presence-status")
-      .textContent.includes("You are visible"),
-  );
+  await waitForWords(page, "#peer-presence-status", "You are visible");
   assert.equal(removed, 0);
   assert.equal(published, 1);
   await page.locator("#peer-opt-in").uncheck();
@@ -246,10 +247,10 @@ it("roster join request needs both confirmations and explicit observer consent",
     path: "/tmp/codetrial-reciprocal-lobby-mobile.png",
     fullPage: true,
   });
-  await page.waitForFunction(() =>
-    document
-      .getElementById("peer-requests")
-      .textContent.includes("Waiting for partner confirmation"),
+  await waitForWords(
+    page,
+    "#peer-requests",
+    "Waiting for partner confirmation",
   );
 });
 
@@ -290,11 +291,7 @@ it("nickname is required before roster and rejects non-alphanumeric or digit-onl
   await page.locator("#peer-nickname").fill("Lucky7");
   await page.locator("#peer-profile-save").click();
   await page.locator("#peer-content").waitFor({ state: "visible" });
-  await page.waitForFunction(() =>
-    document
-      .getElementById("peer-available-list")
-      .textContent.includes("No partners"),
-  );
+  await waitForWords(page, "#peer-available-list", "No partners");
   assert.ok(rosterReads > 0);
 });
 
@@ -326,11 +323,7 @@ it("historical paired requests do not reopen completed sessions", async (t) => {
     return route.fulfill({ status: 404, json: {} });
   });
   await page.goto(`${base}/peer-lobby.html`);
-  await page.waitForFunction(() =>
-    document
-      .getElementById("peer-requests")
-      .textContent.includes("Both participants confirmed"),
-  );
+  await waitForWords(page, "#peer-requests", "Both participants confirmed");
   assert.equal(staleReads, 0);
   assert.equal(await page.locator("#peer-session").isHidden(), true);
 });
@@ -339,11 +332,9 @@ it("waiting room reconnect obtains a fresh token with immutable settings", async
   const page = await fixture(t);
   const proposals = [];
   let active = false;
-  await page.route("**/vendor/livekit-client.js", (route) =>
-    route.fulfill({
-      contentType: "text/javascript",
-      body: `window.waitingRooms=[];window.LivekitClient={RoomEvent:{Disconnected:'disconnected'},Room:class{handlers=new Map();constructor(){window.waitingRooms.push(this)}on(k,f){this.handlers.set(k,f)}async connect(url,token){this.token=token}async disconnect(){this.closed=true;this.handlers.get('disconnected')?.()}}};`,
-    }),
+  await serveLiveKit(
+    page,
+    `window.waitingRooms=[];window.LivekitClient={RoomEvent:{Disconnected:'disconnected'},Room:class{handlers=new Map();constructor(){window.waitingRooms.push(this)}on(k,f){this.handlers.set(k,f)}async connect(url,token){this.token=token}async disconnect(){this.closed=true;this.handlers.get('disconnected')?.()}}};`,
   );
   await page.route("**/api/peer/lobby", (route) =>
     route.fulfill({

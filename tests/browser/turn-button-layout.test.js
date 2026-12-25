@@ -9,7 +9,14 @@
 import assert from "node:assert/strict";
 
 import { DEFAULT_RUNTIME_CONFIG, closeSetupCheck } from "./source.js";
-import { AUTOPLAY, base, browserSuite, it, openPage } from "./suite.js";
+import {
+  AUTOPLAY,
+  browserSuite,
+  it,
+  openPage,
+  waitForWords,
+  gotoInterview,
+} from "./suite.js";
 
 // The recorder resumes an AudioContext before a take starts.
 browserSuite({ args: [AUTOPLAY], runtimeConfig: DEFAULT_RUNTIME_CONFIG });
@@ -97,11 +104,7 @@ const PHASES = [
       await page.evaluate(() =>
         window.picker.refuse(new DOMException("Denied", "NotAllowedError")),
       );
-      await page.waitForFunction(() =>
-        document
-          .querySelector("[data-local-status]")
-          .textContent.includes("denied"),
-      );
+      await waitForWords(page, "[data-local-status]", "denied");
     },
   ],
   [
@@ -200,9 +203,7 @@ function ranges(widths) {
 it("Your turn is done keeps its whole label in every recording phase", async (t) => {
   const page = await openPage(t);
   await page.setViewportSize({ width: 1900, height: 900 });
-  await page.goto(`${base}/interview.html`, {
-    waitUntil: "domcontentloaded",
-  });
+  await gotoInterview(page);
   await page.waitForFunction(
     () => document.querySelector("#candidate-case-input").placeholder !== "",
   );

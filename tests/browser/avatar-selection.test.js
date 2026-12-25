@@ -12,6 +12,10 @@ import {
   it,
   openPage,
   readyToStart,
+  gotoInterview,
+  waitForWords,
+  waitForEnabled,
+  serveLiveKit,
 } from "./suite.js";
 
 browserSuite({
@@ -79,9 +83,7 @@ bounded(
       requested.push(route.request().url());
       await route.abort();
     });
-    await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
-      waitUntil: "domcontentloaded",
-    });
+    await gotoInterview(page, "problem=chargeback-pair-match");
     const avatar = page.getByLabel("Jim's appearance", { exact: true });
     const voice = page.getByLabel("Jim's voice", { exact: true });
     await page.waitForFunction(
@@ -101,11 +103,7 @@ bounded(
       await avatar.getAttribute("aria-describedby"),
       "avatar-voice-suggestion",
     );
-    await page.waitForFunction(() =>
-      document
-        .querySelector("#avatar-voice-suggestion")
-        .textContent.includes("Puck"),
-    );
+    await waitForWords(page, "#avatar-voice-suggestion", "Puck");
     for (const choice of ["", "Random", "Kore", "Orus", "Puck", "Charon"]) {
       await voice.selectOption(choice);
       for (const [id, suggested] of [
@@ -174,12 +172,7 @@ for (const event of ["pagehide", "Leave"]) {
         await route.fulfill({ body: "Left preflight" }).catch(() => {});
       });
       try {
-        await page.goto(
-          `${base}/interview.html?problem=chargeback-pair-match`,
-          {
-            waitUntil: "domcontentloaded",
-          },
-        );
+        await gotoInterview(page, "problem=chargeback-pair-match");
         await page.waitForFunction(() => window.modelFetch !== null);
         const observed = await page.evaluate((event) => {
           if (event === "pagehide")
@@ -226,9 +219,7 @@ for (const model of SUPPORTED_MODELS) {
           body: JSON.stringify({ error: "Token request captured" }),
         }),
       );
-      await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
-        waitUntil: "domcontentloaded",
-      });
+      await gotoInterview(page, "problem=chargeback-pair-match");
       const avatar = page.getByLabel("Jim's appearance", { exact: true });
       await avatar.waitFor({ timeout: 5000 });
       assert.deepEqual(
@@ -377,9 +368,7 @@ for (const [storage, expectedRequests, expectedState] of [
       await page.route("**/api/token", (route) =>
         route.fulfill({ status: 503, json: { error: "Fixture has no room" } }),
       );
-      await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
-        waitUntil: "domcontentloaded",
-      });
+      await gotoInterview(page, "problem=chargeback-pair-match");
       await until(
         () => requests.length >= 1,
         "default bytes prefetched before Start",
@@ -581,9 +570,7 @@ for (const [width, widening] of [
           json: { error: "Fixture has no room" },
         }),
       );
-      await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
-        waitUntil: "domcontentloaded",
-      });
+      await gotoInterview(page, "problem=chargeback-pair-match");
       await readyToStart(page);
       const choice = page.locator("#interviewer-avatar");
       for (const id of [
@@ -839,9 +826,7 @@ for (const preparation of ["downloading", "parsing", "ready"]) {
       await page.route("**/api/token", (route) =>
         route.fulfill({ status: 503, json: { error: "Fixture has no room" } }),
       );
-      await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
-        waitUntil: "domcontentloaded",
-      });
+      await gotoInterview(page, "problem=chargeback-pair-match");
       await until(() => requested.length === 1, "initial avatar preparation");
       if (preparation === "parsing")
         await page.waitForFunction(
@@ -855,9 +840,7 @@ for (const preparation of ["downloading", "parsing", "ready"]) {
         );
       await page.locator("#audio-heard").click();
       await page.locator("#camera-skip").click();
-      await page.waitForFunction(
-        () => !document.querySelector("#local-recording-join").disabled,
-      );
+      await waitForEnabled(page, "#local-recording-join");
       await page.locator("#local-recording-join").click();
       await page.waitForFunction(
         () => typeof window.finishRecordingStart === "function",
@@ -928,16 +911,12 @@ for (const started of [true, false]) {
           json: { error: "Fixture has no room" },
         }),
       );
-      await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
-        waitUntil: "domcontentloaded",
-      });
+      await gotoInterview(page, "problem=chargeback-pair-match");
       const choice = page.locator("#interviewer-avatar");
       await page.locator("#audio-heard").click();
       await page.locator("#camera-skip").click();
       const join = page.locator("#local-recording-join");
-      await page.waitForFunction(
-        () => !document.querySelector("#local-recording-join").disabled,
-      );
+      await waitForEnabled(page, "#local-recording-join");
       await join.click();
       await page.waitForFunction(
         () => typeof window.finishRecordingStart === "function",
@@ -990,9 +969,7 @@ for (const started of [true, false]) {
           "the Start-time appearance remains committed",
         );
       } else {
-        await page.waitForFunction(
-          () => !document.querySelector("#local-recording-join").disabled,
-        );
+        await waitForEnabled(page, "#local-recording-join");
         assert.equal(
           await choice.isDisabled(),
           false,
@@ -1050,14 +1027,12 @@ bounded(
     let polls = 0;
     const { promise: secondSnapshot, resolve: release } =
       Promise.withResolvers();
-    await page.route("**/vendor/livekit-client.js", (route) =>
-      route.fulfill({
-        contentType: "text/javascript",
-        body: `window.LivekitClient = {
+    await serveLiveKit(
+      page,
+      `window.LivekitClient = {
       Room: class { remoteParticipants = new Map(); on() { return this; } async connect() {} },
       RoomEvent: {}, Track: { Source: { Camera: "camera" } }
     };`,
-      }),
     );
     await page.route("https://raw.githubusercontent.com/**", async (route) => {
       requested.push(route.request().url());

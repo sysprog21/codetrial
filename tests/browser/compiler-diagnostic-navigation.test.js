@@ -5,12 +5,13 @@ import assert from "node:assert/strict";
 import { closeSetupCheck } from "./source.js";
 import {
   FAKE_MEDIA,
-  base,
   browser,
   browserSuite,
   fakeRoom,
   it,
   joinRoom,
+  gotoInterview,
+  waitForWords,
 } from "./suite.js";
 
 let compilerReply = null;
@@ -83,10 +84,7 @@ async function interviewPage(
   if (connected) {
     await fakeRoom(page);
   }
-  await page.goto(
-    `${base}/interview.html?problem=${problem}&language=${language}`,
-    { waitUntil: "domcontentloaded" },
-  );
+  await gotoInterview(page, `problem=${problem}&language=${language}`);
   // The first judge case's input, shown once the page has loaded the judge,
   // is the readiness signal. This wait has timed out at Playwright's 30 s
   // default on a busy gate; 120 s is headroom, not a measured load time.
@@ -239,11 +237,7 @@ it("multiple C diagnostics navigate by keyboard without editing or publishing co
     stderr: [{ text: "<source>:1:2: candidate runtime text" }],
   });
   await page.click("#run-tests");
-  await page.waitForFunction(() =>
-    document
-      .querySelector("#results-content pre")
-      ?.textContent.includes("candidate runtime text"),
-  );
+  await waitForWords(page, "#results-content pre", "candidate runtime text");
   assert.equal(await page.locator("[data-diagnostic-line]").count(), 0);
   assert.deepEqual(errors, []);
 });
@@ -300,11 +294,7 @@ it("Java locations without columns use the pending run snapshot and newer runs r
     compilerReply = (source) =>
       javaLocationsIn(source, ["missing_first", "missing_second"]);
     await page.click("#run-tests");
-    await page.waitForFunction(() =>
-      document
-        .querySelector('[data-diagnostic-line="4"]')
-        ?.textContent.includes("<source>:4"),
-    );
+    await waitForWords(page, '[data-diagnostic-line="4"]', "<source>:4");
     assert.match(
       await page.locator("#results-content pre").innerText(),
       /<source>:1:2: candidate source text/,

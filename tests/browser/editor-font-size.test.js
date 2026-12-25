@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 
 import { DEFAULT_RUNTIME_CONFIG } from "./source.js";
-import { base, browserSuite, it, openPage } from "./suite.js";
+import { browserSuite, it, openPage, gotoInterview } from "./suite.js";
 
 browserSuite({ runtimeConfig: DEFAULT_RUNTIME_CONFIG });
 
@@ -104,9 +104,7 @@ async function stepThrough(page, direction, sizes) {
 
 it("every offered code font size keeps the editor layers in line, and is remembered", async (t) => {
   const page = await openPage(t);
-  await page.goto(`${base}/interview.html`, {
-    waitUntil: "domcontentloaded",
-  });
+  await gotoInterview(page);
   await openEditor(page);
   await fillLongBuffer(page);
 
@@ -138,9 +136,7 @@ it("a stored size the page does not offer falls back to the default", async (t) 
   await page.addInitScript(() =>
     localStorage.setItem("codetrial:editorFontSize", "9"),
   );
-  await page.goto(`${base}/interview.html`, {
-    waitUntil: "domcontentloaded",
-  });
+  await gotoInterview(page);
   await openEditor(page);
   const metrics = await editorMetrics(page);
   assert.equal(metrics.sizes[0], "14px");
@@ -155,9 +151,7 @@ it("a stored size the page does not offer falls back to the default", async (t) 
 // here, between the input and the frame that paints it.
 it("a scroll before the repaint leaves the overlay on its rows", async (t) => {
   const page = await openPage(t);
-  await page.goto(`${base}/interview.html`, {
-    waitUntil: "domcontentloaded",
-  });
+  await gotoInterview(page);
   await openEditor(page);
   await fillLongBuffer(page);
   for (let line = 0; line < 3; line += 1) {
@@ -185,9 +179,7 @@ it("a scroll before the repaint leaves the overlay on its rows", async (t) => {
 
 it("the active line highlight tracks the caret and clears on blur or selection", async (t) => {
   const page = await openPage(t);
-  await page.goto(`${base}/interview.html`, {
-    waitUntil: "domcontentloaded",
-  });
+  await gotoInterview(page);
   await openEditor(page);
   await fillLongBuffer(page);
 

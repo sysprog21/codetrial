@@ -11,6 +11,11 @@ import {
   browserSuite,
   it,
   openPage,
+  waitForWords,
+  waitForText,
+  gotoInterview,
+  waitForEnabled,
+  serveLiveKit,
 } from "./suite.js";
 import { withBackstop } from "./wait.js";
 
@@ -264,11 +269,7 @@ const headerRead = (page) => page.waitForFunction(() => window.headerReads > 0);
 
 async function record(page) {
   await page.locator(start).click();
-  await page.waitForFunction(() =>
-    document
-      .querySelector("[data-local-status]")
-      .textContent.includes("Recording locally"),
-  );
+  await waitForWords(page, "[data-local-status]", "Recording locally");
   await chunkRecorded(page);
 }
 async function ready(page) {
@@ -579,11 +580,7 @@ it("local recording status is accessible before its first instruction and error"
     });
     window.allowCapture();
   });
-  await page.waitForFunction(() =>
-    document
-      .querySelector("[data-local-status]")
-      .textContent.includes("No tab audio"),
-  );
+  await waitForWords(page, "[data-local-status]", "No tab audio");
   assert.match(await page.getByRole("status").textContent(), /No tab audio/);
 });
 
@@ -695,9 +692,7 @@ it("explicit Start mixes tab audio and the existing mic into a downloadable WebM
     ]),
     [1, 1, 1],
   );
-  await page.waitForFunction(() =>
-    /00:01/.test(document.querySelector("[data-local-stop]").textContent),
-  );
+  await waitForText(page, "[data-local-stop]", /00:01/);
   assert.match(await page.locator(stop).textContent(), /End recording 00:01/);
   assert.equal(await page.locator(start).isHidden(), true);
   const saved = page.waitForEvent("download");
@@ -756,11 +751,7 @@ it("explicit Start mixes tab audio and the existing mic into a downloadable WebM
   const old = await page.locator(download).getAttribute("href");
   await page.evaluate(() => (window.rejectCapture = true));
   await page.locator(start).click();
-  await page.waitForFunction(() =>
-    document
-      .querySelector("[data-local-status]")
-      .textContent.includes("permission was denied"),
-  );
+  await waitForWords(page, "[data-local-status]", "permission was denied");
   assert.equal(await page.locator(download).getAttribute("href"), old);
   assert.deepEqual(await page.evaluate(() => window.revoked), []);
   await page.evaluate(() => (window.rejectCapture = false));
@@ -1866,10 +1857,7 @@ for (const outcome of [
     }, outcome);
     const joinedRoom =
       outcome.includes("disconnect") || outcome.includes("switched microphone");
-    if (publishFailure || joinedRoom)
-      await page.route("**/vendor/livekit-client.js", (route) =>
-        route.fulfill({ contentType: "application/javascript", body: "" }),
-      );
+    if (publishFailure || joinedRoom) await serveLiveKit(page);
     let releaseConnection;
     const connectionHeld = new Promise(
       (resolve) => (releaseConnection = resolve),
@@ -1904,9 +1892,9 @@ for (const outcome of [
             : { error: "Disposable test" },
       });
     });
-    await page.goto(
-      `${base}/interview.html?${strict ? "selection=strict" : "problem=permission-flag-counter"}`,
-      { waitUntil: "domcontentloaded" },
+    await gotoInterview(
+      page,
+      `${strict ? "selection=strict" : "problem=permission-flag-counter"}`,
     );
     if (outcome === "dock recording survives disconnect")
       await page.evaluate(() => {
@@ -1915,9 +1903,7 @@ for (const outcome of [
     await page.locator("#camera-skip").click();
     await page.locator("#audio-heard").click();
     await page.locator("#local-recording-join").waitFor({ state: "visible" });
-    await page.waitForFunction(
-      () => !document.querySelector("#local-recording-join").disabled,
-    );
+    await waitForEnabled(page, "#local-recording-join");
     if (
       outcome === "starts before joining" ||
       outcome === "publish failure keeps local recording available" ||
@@ -1992,11 +1978,7 @@ for (const outcome of [
             await page.evaluate(() => window.finishedRecordingBytes[0] > 0),
           );
         } else {
-          await page.waitForFunction(() =>
-            document
-              .querySelector("#mic-input-note")
-              .textContent.includes("moved to the default"),
-          );
+          await waitForWords(page, "#mic-input-note", "moved to the default");
           assert.equal(
             await page.evaluate(() => window.recordingRecorder.state),
             "recording",
@@ -2241,11 +2223,7 @@ for (const outcome of [
       window.allowCapture();
     }, outcome);
     if (outcome.startsWith("denial")) {
-      await page.waitForFunction(() =>
-        document
-          .querySelector("[data-local-status]")
-          .textContent.includes("permission was denied"),
-      );
+      await waitForWords(page, "[data-local-status]", "permission was denied");
       assert.equal(await page.locator("#audio-check").isVisible(), true);
       assert.equal(
         await page.locator("#local-recording-join").isEnabled(),
@@ -2284,10 +2262,10 @@ for (const outcome of [
       return;
     }
     if (outcome === "lost mic stays in setup") {
-      await page.waitForFunction(() =>
-        document
-          .querySelector("[data-local-status]")
-          .textContent.includes("needs the interview microphone"),
+      await waitForWords(
+        page,
+        "[data-local-status]",
+        "needs the interview microphone",
       );
       assert.equal(await page.locator("#audio-check").isVisible(), true);
       assert.equal(
@@ -2317,9 +2295,7 @@ for (const outcome of [
         window.deferPreflightStop = false;
         window.finishPreflightStop();
       });
-      await page.waitForFunction(
-        () => !document.querySelector("#local-recording-join").disabled,
-      );
+      await waitForEnabled(page, "#local-recording-join");
       assert.equal(await page.evaluate(() => window.recordedStops), 1);
       assert.equal(await page.locator(stop).isHidden(), true);
       assert.equal(
@@ -2439,11 +2415,7 @@ for (const outcome of [
             ? ["capture", "record", "capture", "record", "join"]
             : ["capture", "record", "join"],
     );
-    await page.waitForFunction(() =>
-      document
-        .querySelector("#transcript-panel")
-        .textContent.includes("Offline mode is ready"),
-    );
+    await waitForWords(page, "#transcript-panel", "Offline mode is ready");
     if (outcome === "denial uses plain join") {
       await page.waitForFunction(
         () => window.preflightMic.readyState === "ended",
@@ -2539,10 +2511,10 @@ for (const outcome of [
             name,
           );
           await restart();
-          await page.waitForFunction(() =>
-            document
-              .querySelector("[data-local-status]")
-              .textContent.includes("microphone could not be reopened"),
+          await waitForWords(
+            page,
+            "[data-local-status]",
+            "microphone could not be reopened",
           );
           assert.deepEqual(
             await page.evaluate(

@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 
 import { closeSetupCheck, DEFAULT_RUNTIME_CONFIG } from "./source.js";
-import { base, browser, browserSuite, it, openPage } from "./suite.js";
+import {
+  base,
+  browser,
+  browserSuite,
+  it,
+  openPage,
+  waitForText,
+} from "./suite.js";
 
 browserSuite({
   runtimeConfig:
@@ -129,11 +136,7 @@ it("an interview loads only selected grammars and Enter works during a switch", 
       const { prepareLanguage } = await import("/syntax-parser.js");
       await prepareLanguage("javascript");
     });
-    await page.waitForFunction(
-      () =>
-        document.querySelector("#editor-highlight .tok-string")?.textContent ===
-        "/\\/*/",
-    );
+    await waitForText(page, "#editor-highlight .tok-string", "/\\/*/");
     assert.equal(
       await page.locator("#editor-highlight .tok-comment").count(),
       0,

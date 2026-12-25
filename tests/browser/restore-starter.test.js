@@ -5,13 +5,13 @@ import { readFileSync } from "node:fs";
 
 import {
   COMPILER_RUNTIME_CONFIG,
-  base,
   browser,
   browserSuite,
   fakeRoom,
   it,
   joinRoom,
   mediaBrowser,
+  gotoInterview,
 } from "./suite.js";
 import { animationsFinished } from "./wait.js";
 
@@ -55,9 +55,7 @@ async function connectedPage(t, { withoutEditingCommand = false } = {}) {
   const watched = watch(page);
   if (withoutEditingCommand) await page.addInitScript(WITHOUT_EDITING_COMMAND);
   await fakeRoom(page);
-  await page.goto(`${base}/interview.html?problem=${PROBLEM}`, {
-    waitUntil: "domcontentloaded",
-  });
+  await gotoInterview(page, `problem=${PROBLEM}`);
   await page.waitForFunction(
     () => document.querySelector("#candidate-case-input").placeholder !== "",
   );
@@ -114,9 +112,7 @@ async function openPage(
   const { errors, dialogs } = watch(page);
   if (withoutEditingCommand) await page.addInitScript(WITHOUT_EDITING_COMMAND);
   const query = new URLSearchParams({ problem: PROBLEM, ...params });
-  await page.goto(`${base}/interview.html?${query}`, {
-    waitUntil: "domcontentloaded",
-  });
+  await gotoInterview(page, query);
   if (params.mode === "whiteboard") return { page, errors, dialogs };
   // The placeholder is written from inside bindEvents, so waiting on it means
   // the click handlers exist. The editor itself looks ready long before.

@@ -13,13 +13,13 @@ import assert from "node:assert/strict";
 import { createJavaScriptFormatter } from "../../web/format.js";
 import {
   COMPILER_RUNTIME_CONFIG,
-  base,
   browserSuite,
   fakeRoom,
   it,
   joinRoom,
   mediaBrowser,
   openPage,
+  gotoInterview,
 } from "./suite.js";
 
 const PROBLEM = "chargeback-pair-match";
@@ -60,9 +60,7 @@ async function interviewPage(t, { prepare } = {}) {
 
 /// Loads the interview page and clears the way to its editor.
 async function openEditor(page) {
-  await page.goto(`${base}/interview.html?problem=${PROBLEM}`, {
-    waitUntil: "domcontentloaded",
-  });
+  await gotoInterview(page, `problem=${PROBLEM}`);
   await page.waitForFunction(
     () => document.querySelector("#candidate-case-input").placeholder !== "",
   );
@@ -735,9 +733,7 @@ it("the formatted buffer reaches the interviewer like any edit", async (t) => {
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await fakeRoom(page);
-  await page.goto(`${base}/interview.html?problem=${PROBLEM}`, {
-    waitUntil: "domcontentloaded",
-  });
+  await gotoInterview(page, `problem=${PROBLEM}`);
   await page.waitForFunction(
     () => document.querySelector("#candidate-case-input").placeholder !== "",
   );

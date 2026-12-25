@@ -7,6 +7,7 @@ import {
   it,
   openPage,
   readyToStart,
+  serveLiveKit,
 } from "./suite.js";
 
 browserSuite({
@@ -82,10 +83,9 @@ it("interview reconnect wiring recovers blocked Jim audio and clears on disconne
         : nativePlay.call(this);
     };
   });
-  await page.route("**/vendor/livekit-client.js", (route) =>
-    route.fulfill({
-      contentType: "text/javascript",
-      body: `
+  await serveLiveKit(
+    page,
+    `
       class Room {
         constructor() {
           window.testRoom = this;
@@ -105,7 +105,6 @@ it("interview reconnect wiring recovers blocked Jim audio and clears on disconne
       const RoomEvent = Object.fromEntries(['DataReceived','ParticipantAttributesChanged','ParticipantConnected','ParticipantDisconnected','TrackSubscribed','TrackUnsubscribed','Reconnecting','Reconnected','Disconnected','AudioPlaybackStatusChanged'].map(name => [name, name]));
       window.LivekitClient = { Room, RoomEvent, Track: {Source: {Microphone: 'mic', Camera: 'camera'}} };
     `,
-    }),
   );
   await page.route("**/api/token", (route) =>
     route.fulfill({

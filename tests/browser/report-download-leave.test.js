@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 
 import { closeSetupCheck, DEFAULT_RUNTIME_CONFIG } from "./source.js";
-import { base, browser, browserSuite, it } from "./suite.js";
+import {
+  base,
+  browser,
+  browserSuite,
+  it,
+  gotoInterview,
+  waitForText,
+  waitForEnabled,
+} from "./suite.js";
 
 browserSuite({ runtimeConfig: DEFAULT_RUNTIME_CONFIG });
 
@@ -30,9 +38,7 @@ for (const saveOrder of [
     });
     try {
       if (saveOrder === "before download") saved.resolve();
-      await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
-        waitUntil: "domcontentloaded",
-      });
+      await gotoInterview(page, "problem=chargeback-pair-match");
       await page.waitForFunction(
         () =>
           document.querySelector("#candidate-case-input").placeholder !== "",
@@ -48,11 +54,7 @@ for (const saveOrder of [
       const downloadButton = page.locator("#report-modal #download-report");
       await done.waitFor();
       const waitForSave = () =>
-        page.waitForFunction(
-          () =>
-            document.querySelector("#report-save-status").textContent ===
-            "Saved to your account",
-        );
+        waitForText(page, "#report-save-status", "Saved to your account");
       if (saveOrder === "before download") {
         await waitForSave();
         assert.equal(await done.isEnabled(), true);
@@ -83,9 +85,7 @@ for (const saveOrder of [
       );
       assert.equal(await download.failure(), null);
       assert.equal(downloads.length, 1);
-      await page.waitForFunction(
-        () => !document.querySelector("#download-report").disabled,
-      );
+      await waitForEnabled(page, "#download-report");
       if (saveOrder === "after download") {
         assert.equal(await done.isDisabled(), true);
         saved.resolve();

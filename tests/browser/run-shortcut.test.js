@@ -8,7 +8,14 @@ import {
   DEFAULT_RUNTIME_CONFIG,
   pauseClock,
 } from "./source.js";
-import { base, browser, browserSuite, it, mediaBrowser } from "./suite.js";
+import {
+  browser,
+  browserSuite,
+  it,
+  mediaBrowser,
+  gotoInterview,
+  waitForEnabled,
+} from "./suite.js";
 
 browserSuite({ runtimeConfig: DEFAULT_RUNTIME_CONFIG });
 
@@ -60,9 +67,7 @@ async function interviewPage(
       }),
     );
   }
-  await page.goto(`${base}/interview.html?${query}`, {
-    waitUntil: "domcontentloaded",
-  });
+  await gotoInterview(page, query);
   if (params.mode === "whiteboard") {
     await page.locator("#board-panel").waitFor({ state: "visible" });
     if (started)
@@ -271,24 +276,19 @@ it("a disabled-execution interview sends its choice with the token request", asy
 /// a press that came too soon would fail it. This wait skips past that
 /// refusal, so the in-flight case presses without it, and it is what pins the
 /// refusal.
-const runButtonReady = (page) =>
-  page.waitForFunction(() => !document.querySelector("#run-tests").disabled);
+const runButtonReady = (page) => waitForEnabled(page, "#run-tests");
 
 /// The preflight cleared the way a candidate clears it, as clearMediaGate in
 /// scripts/browser-check.cjs does, then a wait for the clock to start.
 async function clearPreflight(page) {
   await page.getByRole("button", { name: "Play test tone" }).click();
   await page.getByRole("button", { name: "I heard it" }).click();
-  await page
-    .waitForFunction(
-      () => !document.querySelector("#audio-check-join").disabled,
-    )
-    .catch(async (error) => {
-      throw new Error(
-        `Media preflight blocked: ${await page.locator("#audio-check-status").textContent()}`,
-        { cause: error },
-      );
-    });
+  await waitForEnabled(page, "#audio-check-join").catch(async (error) => {
+    throw new Error(
+      `Media preflight blocked: ${await page.locator("#audio-check-status").textContent()}`,
+      { cause: error },
+    );
+  });
   await page.click("#audio-check-join");
   await page.waitForFunction(
     () => document.querySelector("#timer").textContent !== "00:00",

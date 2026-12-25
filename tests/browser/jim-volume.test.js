@@ -216,6 +216,58 @@ test("interview attach, replacement and drop/resubscribe reapply volume and mute
   assert.equal(own.jimAudio.muted, true);
 });
 
+// The vendored SDK detaches a track before it announces the unsubscription
+// (RemoteTrackPublication.setTrack), so by then track.detach() names nothing.
+test("Jim's element goes on unsubscribe although the SDK already detached it", () => {
+  const forgotten = [];
+  const banners = [];
+  const held = [];
+  const own = {
+    jimAudio: null,
+    jimTrack: null,
+    isCurrentAgent: () => true,
+    isAvatarAnalyserTrack: () => false,
+    audioPlayback: {
+      play: () => Promise.resolve(),
+      forget: (element) => forgotten.push(element),
+    },
+    jimVolume: {
+      setRoutingHeld: (value) => held.push(value),
+      apply() {},
+    },
+    setBanner: (name, text) => banners.push([name, text]),
+    document: {
+      createElement: () => ({
+        isConnected: false,
+        remove() {
+          this.isConnected = false;
+        },
+      }),
+      body: {
+        appendChild: (element) => {
+          element.isConnected = true;
+        },
+      },
+    },
+  };
+  const { playRemoteAudio: play, dropRemoteAudio: drop } = loadInterview(
+    ["playRemoteAudio", "dropRemoteAudio"],
+    own,
+    { stubMissing: true },
+  );
+  const track = { kind: "audio", attach() {}, detach: () => [] };
+  play(track, {});
+  const element = own.jimAudio;
+  held.length = 0;
+  drop(track);
+  assert.equal(own.jimAudio, null);
+  assert.equal(own.jimTrack, null);
+  assert.equal(element.isConnected, false);
+  assert.deepEqual(forgotten, [element]);
+  assert.deepEqual(held, [false]);
+  assert.deepEqual(banners.at(-1), ["output", ""]);
+});
+
 test("unsupported setter UI hides its slider, keeps mute and moves focus before hiding", () => {
   const nodes = {
     jimVolumeRange: {

@@ -204,12 +204,19 @@ export async function createFacePresenceDetector({
       return {
         available: true,
         async detect(image) {
-          const detections = await detector.detect(image);
-          return {
-            available: true,
-            count: detections.length,
-            confidence: detections.length ? 1 : 0,
-          };
+          // It rejects an image it cannot read, such as a video that lost its
+          // frame. That is a sample not taken, and left to reject it ended the
+          // preflight's check loop with Start still disabled.
+          try {
+            const detections = await detector.detect(image);
+            return {
+              available: true,
+              count: detections.length,
+              confidence: detections.length ? 1 : 0,
+            };
+          } catch {
+            return FACE_SAMPLE_UNAVAILABLE;
+          }
         },
         close() {},
       };

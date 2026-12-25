@@ -10,15 +10,23 @@ import {
   loadInterview,
   startStaticServer,
 } from "./source.js";
-import { base, browser, browserSuite, it, openPage } from "./suite.js";
+import {
+  base,
+  browser,
+  browserSuite,
+  it,
+  openPage,
+  gotoInterview,
+  waitForEnabled,
+  waitForWords,
+  waitForText,
+} from "./suite.js";
 import { COMPILED_LANGUAGES } from "../../web/compiler-explorer.js";
-import { grant, openInterview } from "./interview-fixture.js";
+import { granting, openInterview } from "./interview-fixture.js";
 
 /// Opens the interview with the candidate's case editor unfolded.
 async function openCaseEditor(page) {
-  await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
-    waitUntil: "domcontentloaded",
-  });
+  await gotoInterview(page, "problem=chargeback-pair-match");
   await candidateCasesReady(page);
   await closeSetupCheck(page);
   await page.locator("#candidate-case").evaluate((element) => {
@@ -207,9 +215,7 @@ it("rejected additions and canceled edits preserve the removed case for Undo", a
   );
   await page.locator("#candidate-case-input").fill("not JSON");
   await page.locator("#candidate-case-add").click();
-  await page.waitForFunction(
-    () => !document.querySelector("#candidate-case-add").disabled,
-  );
+  await waitForEnabled(page, "#candidate-case-add");
   assert.equal(await page.locator("#candidate-case-undo").isVisible(), true);
   await page.locator("#candidate-case-cancel").click();
   await page.locator("#candidate-case-undo").click();
@@ -232,9 +238,7 @@ it("pending addition explains refused removal and defers Undo until it finishes"
         ),
       ),
     );
-    await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
-      waitUntil: "domcontentloaded",
-    });
+    await gotoInterview(page, "problem=chargeback-pair-match");
     await closeSetupCheck(page);
     await page.locator("#candidate-case").evaluate((node) => {
       node.open = true;
@@ -256,9 +260,7 @@ it("pending addition explains refused removal and defers Undo until it finishes"
       /Wait for the case addition/,
     );
     release();
-    await page.waitForFunction(
-      () => !document.querySelector("#candidate-case-add").disabled,
-    );
+    await waitForEnabled(page, "#candidate-case-add");
     assert.equal(await page.locator("#candidate-case-list > li").count(), 5);
     assert.equal(
       await page
@@ -326,8 +328,7 @@ it("Undo follows Practice persistence and Strict memory-only case storage", asyn
       strict
         ? "selection=strict&language=javascript"
         : "problem=chargeback-pair-match&language=javascript",
-      (route) =>
-        route.fulfill({ json: grant("chargeback-pair-match", "undo-storage") }),
+      granting("undo-storage"),
     );
     try {
       await page.locator("#audio-heard").click();
@@ -359,9 +360,7 @@ it("Undo follows Practice persistence and Strict memory-only case storage", asyn
         .locator("#candidate-case-expected")
         .fill("abc Undo available.");
       await page.locator("#candidate-case-add").click();
-      await page.waitForFunction(
-        () => !document.querySelector("#candidate-case-add").disabled,
-      );
+      await waitForEnabled(page, "#candidate-case-add");
       const statusBeforeClosure = await page
         .locator("#candidate-case-status")
         .textContent();
@@ -502,9 +501,7 @@ it("candidate cases run when session storage cannot be written", async (t) => {
       return setItem.call(this, key, value);
     };
   });
-  await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
-    waitUntil: "domcontentloaded",
-  });
+  await gotoInterview(page, "problem=chargeback-pair-match");
   await closeSetupCheck(page);
   await candidateCasesReady(page);
   await page.evaluate(() => {
@@ -520,9 +517,7 @@ it("candidate cases run when session storage cannot be written", async (t) => {
   await page.evaluate(() => {
     document.querySelector("#run-tests").click();
   });
-  await page.waitForFunction(() =>
-    document.querySelector("#results-body").textContent.includes("Your case 1"),
-  );
+  await waitForWords(page, "#results-body", "Your case 1");
 });
 
 // Blocked site data fails a step earlier than a refused write: reading the
@@ -538,9 +533,7 @@ it("candidate cases run when session storage cannot be reached", async (t) => {
       },
     });
   });
-  await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
-    waitUntil: "domcontentloaded",
-  });
+  await gotoInterview(page, "problem=chargeback-pair-match");
   await closeSetupCheck(page);
   await candidateCasesReady(page);
   await page.locator("#language-select").selectOption("javascript");
@@ -548,9 +541,7 @@ it("candidate cases run when session storage cannot be reached", async (t) => {
     document.querySelector("#candidate-case-input").value = "[[2,7,11,15],9]";
     document.querySelector("#run-tests").click();
   });
-  await page.waitForFunction(() =>
-    document.querySelector("#results-body").textContent.includes("Your case 1"),
-  );
+  await waitForWords(page, "#results-body", "Your case 1");
   assert.equal(
     await page
       .locator("#candidate-case-list")
@@ -566,9 +557,7 @@ it("candidate cases run when session storage cannot be reached", async (t) => {
 // with a parse error.
 it("rapid add clicks add one case and keep its status", async (t) => {
   const page = await openPage(t);
-  await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
-    waitUntil: "domcontentloaded",
-  });
+  await gotoInterview(page, "problem=chargeback-pair-match");
   await candidateCasesReady(page);
   await page.evaluate(() => {
     const input = document.querySelector("#candidate-case-input");
@@ -605,9 +594,7 @@ it("rapid add clicks add one case and keep its status", async (t) => {
 it("adding then running during judge load shares one addition", async (t) => {
   const page = await openPage(t);
   const releaseJudge = await holdJudge(page);
-  await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
-    waitUntil: "domcontentloaded",
-  });
+  await gotoInterview(page, "problem=chargeback-pair-match");
   await closeSetupCheck(page);
   // `candidateCasesReady` is no use here: it waits on the judge, which this
   // test is holding. Retry the click instead and let the guard report its
@@ -627,9 +614,7 @@ it("adding then running during judge load shares one addition", async (t) => {
     document.querySelector("#run-tests").click();
   });
   releaseJudge();
-  await page.waitForFunction(() =>
-    document.querySelector("#results-body").textContent.includes("Your case 1"),
-  );
+  await waitForWords(page, "#results-body", "Your case 1");
   assert.equal(
     await page.locator("#candidate-case-status").textContent(),
     "1/5 cases ready.",
@@ -667,9 +652,7 @@ it("code that never runs is reported, not swallowed", async (t) => {
 
 it("a malformed candidate case stops the run it was typed into", async (t) => {
   const page = await openPage(t);
-  await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
-    waitUntil: "domcontentloaded",
-  });
+  await gotoInterview(page, "problem=chargeback-pair-match");
   await closeSetupCheck(page);
   await candidateCasesReady(page);
   // The opposite of the cap below. A case the cap turned away still lets the
@@ -703,9 +686,7 @@ it("a malformed candidate case stops the run it was typed into", async (t) => {
 
 it("a sixth candidate case is refused without blocking the run", async (t) => {
   const page = await openPage(t);
-  await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
-    waitUntil: "domcontentloaded",
-  });
+  await gotoInterview(page, "problem=chargeback-pair-match");
   await closeSetupCheck(page);
   await candidateCasesReady(page);
   // Fill the allowance, then type one more and run. The sixth is refused on
@@ -736,9 +717,7 @@ it("a sixth candidate case is refused without blocking the run", async (t) => {
     document.querySelector("#candidate-case-input").value = "[[9,9,9,9],18]";
     document.querySelector("#run-tests").click();
   });
-  await page.waitForFunction(() =>
-    document.querySelector("#results-body").textContent.includes("Your case 5"),
-  );
+  await waitForWords(page, "#results-body", "Your case 5");
   assert.match(
     await page.locator("#candidate-case-status").textContent(),
     /up to 5 cases/,
@@ -751,9 +730,7 @@ it("a sixth candidate case is refused without blocking the run", async (t) => {
 
 it("removing a saved candidate case frees its slot and persists", async (t) => {
   const page = await openPage(t);
-  await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
-    waitUntil: "domcontentloaded",
-  });
+  await gotoInterview(page, "problem=chargeback-pair-match");
   await candidateCasesReady(page);
   // Where focus goes after a removal is part of this test, and nothing under
   // the setup check can hold focus while it is open.
@@ -874,9 +851,7 @@ it("a case cannot be removed while tests are running", async (t) => {
     );
   });
   const releaseJudge = await holdJudge(page);
-  await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
-    waitUntil: "domcontentloaded",
-  });
+  await gotoInterview(page, "problem=chargeback-pair-match");
   await closeSetupCheck(page);
   // candidateCasesReady waits on the judge this test is holding, so the
   // rendered rows are the ready signal instead: bindEvents registers the
@@ -909,9 +884,7 @@ it("a case cannot be removed while tests are running", async (t) => {
   // promise, the parked add and the run. The typed case lands on the answer,
   // per the same contract the add button has, and the list ends at three.
   releaseJudge();
-  await page.waitForFunction(() =>
-    document.querySelector("#results-body").textContent.includes("Your case 1"),
-  );
+  await waitForWords(page, "#results-body", "Your case 1");
   assert.equal(
     await page.locator("#candidate-case-list").locator("li").count(),
     3,
@@ -940,15 +913,11 @@ it("an offline End waits for the run in flight before the summary", async (t) =>
   const page = await openPage(t);
   page.on("dialog", (dialog) => dialog.accept());
   const releaseJudge = await holdJudge(page);
-  await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
-    waitUntil: "domcontentloaded",
-  });
+  await gotoInterview(page, "problem=chargeback-pair-match");
   await closeSetupCheck(page);
   await page.locator("#language-select").selectOption("javascript");
   await page.evaluate(() => document.querySelector("#run-tests").click());
-  await page.waitForFunction(
-    () => document.querySelector("#run-tests").textContent === "Running...",
-  );
+  await waitForText(page, "#run-tests", "Running...");
   await page.evaluate(() => document.querySelector("#end").click());
   // Past the 300 ms the summary used to wait, so a summary that does not
   // wait for the run is already on screen here.
@@ -956,10 +925,10 @@ it("an offline End waits for the run in flight before the summary", async (t) =>
   releaseJudge();
   const summary = page.locator("#report-modal");
   await summary.waitFor();
-  await page.waitForFunction(() =>
-    /Offline mode recorded local activity|No interviewer joined/.test(
-      document.querySelector("#report-modal").textContent,
-    ),
+  await waitForText(
+    page,
+    "#report-modal",
+    /Offline mode recorded local activity|No interviewer joined/,
   );
   assert.match(
     await summary.textContent(),
@@ -974,15 +943,11 @@ it("an offline End does not wait for ever on a stalled run", async (t) => {
   page.on("dialog", (dialog) => dialog.accept());
   await page.clock.install();
   await page.route("**/judges/chargeback-pair-match.json", () => {});
-  await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
-    waitUntil: "domcontentloaded",
-  });
+  await gotoInterview(page, "problem=chargeback-pair-match");
   await closeSetupCheck(page);
   await page.locator("#language-select").selectOption("javascript");
   await page.evaluate(() => document.querySelector("#run-tests").click());
-  await page.waitForFunction(
-    () => document.querySelector("#run-tests").textContent === "Running...",
-  );
+  await waitForText(page, "#run-tests", "Running...");
   await page.evaluate(() => document.querySelector("#end").click());
   const summary = page.locator("#report-modal");
   await page.clock.runFor(5_000);
@@ -1009,9 +974,7 @@ async function openWithRefusedSavedCases(page) {
       ),
     SAVED_KEY,
   );
-  await page.goto(`${base}/interview.html?problem=distinct-keystroke-stretch`, {
-    waitUntil: "domcontentloaded",
-  });
+  await gotoInterview(page, "problem=distinct-keystroke-stretch");
   await page.waitForFunction(
     () => document.querySelector("#candidate-case-list").children.length === 1,
   );
@@ -1047,9 +1010,7 @@ it("a saved entry that is not a case is dropped and the panel still works", asyn
       ),
     SAVED_KEY,
   );
-  await page.goto(`${base}/interview.html?problem=distinct-keystroke-stretch`, {
-    waitUntil: "domcontentloaded",
-  });
+  await gotoInterview(page, "problem=distinct-keystroke-stretch");
   await page.waitForFunction(
     () => document.querySelector("#candidate-case-list").children.length === 1,
   );
@@ -1146,9 +1107,7 @@ it("disabled compiled runners cannot be selected while the judge loads", async (
   let releaseJudge = () => {};
   try {
     releaseJudge = await holdJudge(page);
-    await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
-      waitUntil: "domcontentloaded",
-    });
+    await gotoInterview(page, "problem=chargeback-pair-match");
     await closeSetupCheck(page);
     await page.waitForFunction(
       () => document.querySelector('[data-language="c"]').disabled,
@@ -1265,41 +1224,28 @@ async function addCase(page, input) {
   assert.ok(stored?.includes(input));
 }
 
-it("ending an interview clears candidate cases from session storage", async (t) => {
-  const page = await openPage(t);
-  await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
-    waitUntil: "domcontentloaded",
-  });
-  await candidateCasesReady(page);
-  await addCase(page, "[[2,7,11,15],9]");
+for (const [leaving, button] of [
+  ["ending an interview", "#end"],
+  ["rendering a report", "#force-report"],
+]) {
+  it(`${leaving} clears candidate cases from session storage`, async (t) => {
+    const page = await openPage(t);
+    await gotoInterview(page, "problem=chargeback-pair-match");
+    await candidateCasesReady(page);
+    await addCase(page, "[[2,7,11,15],9]");
 
-  await page.evaluate(() => document.querySelector("#end").click());
-  await page.waitForFunction(
-    () =>
-      sessionStorage.getItem(
-        "codetrial.candidateCases.chargeback-pair-match",
-      ) === null,
-  );
-});
-
-it("rendering a report clears candidate cases from session storage", async (t) => {
-  const page = await openPage(t);
-  await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
-    waitUntil: "domcontentloaded",
+    await page.evaluate(
+      (button) => document.querySelector(button).click(),
+      button,
+    );
+    await page.waitForFunction(
+      () =>
+        sessionStorage.getItem(
+          "codetrial.candidateCases.chargeback-pair-match",
+        ) === null,
+    );
   });
-  await candidateCasesReady(page);
-  await addCase(page, "[[2,7,11,15],9]");
-
-  await page.evaluate(() => {
-    document.querySelector("#force-report").click();
-  });
-  await page.waitForFunction(
-    () =>
-      sessionStorage.getItem(
-        "codetrial.candidateCases.chargeback-pair-match",
-      ) === null,
-  );
-});
+}
 
 it("in-flight candidate case additions are refused when interview leaves live", async () => {
   const page = await browser.newPage();
@@ -1307,9 +1253,7 @@ it("in-flight candidate case additions are refused when interview leaves live", 
   try {
     releaseJudge = await holdJudge(page);
 
-    await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
-      waitUntil: "domcontentloaded",
-    });
+    await gotoInterview(page, "problem=chargeback-pair-match");
 
     await page.waitForFunction(() => {
       const add = document.querySelector("#candidate-case-add");
@@ -1324,9 +1268,7 @@ it("in-flight candidate case additions are refused when interview leaves live", 
       return true;
     });
     releaseJudge();
-    await page.waitForFunction(
-      () => !document.querySelector("#candidate-case-add").disabled,
-    );
+    await waitForEnabled(page, "#candidate-case-add");
     const stored = await page.evaluate(() =>
       sessionStorage.getItem("codetrial.candidateCases.chargeback-pair-match"),
     );
@@ -1347,9 +1289,7 @@ it("in-flight candidate case additions are refused when interview leaves live", 
 
 it("ending an interview empties the candidate case list", async (t) => {
   const page = await openPage(t);
-  await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
-    waitUntil: "domcontentloaded",
-  });
+  await gotoInterview(page, "problem=chargeback-pair-match");
   await candidateCasesReady(page);
   await addCase(page, "[[2,7,11,15],9]");
   await addCase(page, "[[1,2,3],5]");
@@ -1364,16 +1304,12 @@ it("ending an interview empties the candidate case list", async (t) => {
 
 it("candidate cases do not persist across new interview sessions in the same tab", async (t) => {
   const page = await openPage(t);
-  await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
-    waitUntil: "domcontentloaded",
-  });
+  await gotoInterview(page, "problem=chargeback-pair-match");
   await candidateCasesReady(page);
   await addCase(page, "[[2,7,11,15],9]");
 
   await page.goto(`${base}/`, { waitUntil: "domcontentloaded" });
-  await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
-    waitUntil: "domcontentloaded",
-  });
+  await gotoInterview(page, "problem=chargeback-pair-match");
   await candidateCasesReady(page);
 
   const count = await page.locator("#candidate-case-list > li").count();
@@ -1387,9 +1323,7 @@ it("candidate cases do not persist across new interview sessions in the same tab
 
 it("candidate cases are preserved on page reload", async (t) => {
   const page = await openPage(t);
-  await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
-    waitUntil: "domcontentloaded",
-  });
+  await gotoInterview(page, "problem=chargeback-pair-match");
   await candidateCasesReady(page);
   await addCase(page, "[[2,7,11,15],9]");
 
@@ -1462,9 +1396,7 @@ it("ending before a requested C judge loads keeps Python", async () => {
 it("running before a requested C judge loads keeps Python", async () => {
   await withHeldRequestedC(async (page, releaseJudge) => {
     await page.evaluate(() => document.querySelector("#run-tests").click());
-    await page.waitForFunction(
-      () => document.querySelector("#run-tests").textContent === "Running...",
-    );
+    await waitForText(page, "#run-tests", "Running...");
     releaseJudge();
     await candidateCasesReady(page);
     assert.equal(await page.locator("#language-select").inputValue(), "python");
@@ -1485,9 +1417,7 @@ it("saved candidate cases display their expected output safely", async () => {
   for (const scenario of scenarios) {
     const page = await browser.newPage();
     try {
-      await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
-        waitUntil: "domcontentloaded",
-      });
+      await gotoInterview(page, "problem=chargeback-pair-match");
       await candidateCasesReady(page);
 
       await page.evaluate((expected) => {
@@ -1564,11 +1494,7 @@ it("editing a saved case at the limit preserves order and persists", async (t) =
   await page.locator("#candidate-case-expected").fill("[1,0]");
   await page.locator("#candidate-case-add").click();
 
-  await page.waitForFunction(
-    () =>
-      document.querySelector("#candidate-case-status").textContent ===
-      "Case 3 updated.",
-  );
+  await waitForText(page, "#candidate-case-status", "Case 3 updated.");
 
   assert.equal(
     await page
@@ -1631,9 +1557,7 @@ it("invalid edits preserve the saved case and Cancel restores the draft", async 
   await page.locator("#candidate-case-input").fill("not JSON");
   await page.locator("#candidate-case-add").click();
 
-  await page.waitForFunction(
-    () => !document.querySelector("#candidate-case-add").disabled,
-  );
+  await waitForEnabled(page, "#candidate-case-add");
 
   assert.equal(await row.textContent(), original);
   assert.equal(
@@ -1766,9 +1690,7 @@ async function openCandidateEditPage(problem = "conveyor-grid-routing") {
   const page = await browser.newPage({
     viewport: { width: 1280, height: 900 },
   });
-  await page.goto(`${base}/interview.html?problem=${problem}`, {
-    waitUntil: "domcontentloaded",
-  });
+  await gotoInterview(page, `problem=${problem}`);
   await page.waitForFunction(
     () => document.querySelector("#candidate-case-input")?.placeholder,
   );
@@ -1793,11 +1715,7 @@ async function saveEditedCandidateCase(page, input, expected = "") {
   await page.locator("#candidate-case-input").fill(input);
   await page.locator("#candidate-case-expected").fill(expected);
   await page.locator("#candidate-case-add").click();
-  await page.waitForFunction(
-    () =>
-      document.querySelector("#candidate-case-status").textContent ===
-      "Case 1 updated.",
-  );
+  await waitForText(page, "#candidate-case-status", "Case 1 updated.");
 }
 /// A run executes the candidate's code in the page's runner, which the gate
 /// starts beside every other suite: on a loaded machine a run has outlasted
@@ -1896,9 +1814,7 @@ it("invalid expected JSON and repeated saves cannot corrupt or duplicate a saved
   await page.locator('[data-edit-case="0"]').click();
   await page.locator("#candidate-case-expected").fill("not JSON");
   await page.locator("#candidate-case-add").click();
-  await page.waitForFunction(
-    () => !document.querySelector("#candidate-case-add").disabled,
-  );
+  await waitForEnabled(page, "#candidate-case-add");
   assert.equal(
     await page.locator("#candidate-case-list > li span").nth(1).textContent(),
     "Expected: 1",
@@ -1914,11 +1830,7 @@ it("invalid expected JSON and repeated saves cannot corrupt or duplicate a saved
     button.click();
     button.dispatchEvent(new MouseEvent("click", { bubbles: true }));
   });
-  await page.waitForFunction(
-    () =>
-      document.querySelector("#candidate-case-status").textContent ===
-      "Case 1 updated.",
-  );
+  await waitForText(page, "#candidate-case-status", "Case 1 updated.");
   assert.equal(await page.locator("#candidate-case-list > li").count(), 1);
   assert.equal(
     await page.locator("#candidate-case-list > li span").first().textContent(),
@@ -1950,9 +1862,7 @@ it("editing is refused during an active run", async () => {
       await held;
       await route.continue();
     });
-    await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
-      waitUntil: "domcontentloaded",
-    });
+    await gotoInterview(page, "problem=chargeback-pair-match");
     await page.waitForFunction(
       () =>
         document.querySelector("#candidate-case-list").children.length === 1,
@@ -1992,10 +1902,10 @@ it("editing retains the palindrome expectation restriction", async (t) => {
     await page.locator("#candidate-case-expected").fill(value);
     await page.locator("#candidate-case-add").focus();
     await page.keyboard.press("Enter");
-    await page.waitForFunction(
-      () =>
-        document.querySelector("#candidate-case-status").textContent ===
-        "A palindrome expectation must be a string, or leave it blank to observe the result.",
+    await waitForText(
+      page,
+      "#candidate-case-status",
+      "A palindrome expectation must be a string, or leave it blank to observe the result.",
     );
     assert.equal(
       await page.locator("#candidate-case-list").textContent(),
@@ -2192,11 +2102,7 @@ it("a failed judge load returns keyboard focus to Save and allows retry", async 
   await page.locator("#candidate-case-expected").fill("2");
   await page.locator("#candidate-case-add").focus();
   await page.keyboard.press("Enter");
-  await page.waitForFunction(() =>
-    document
-      .querySelector("#candidate-case-status")
-      .textContent.includes("503"),
-  );
+  await waitForWords(page, "#candidate-case-status", "503");
   assert.equal(
     await page
       .locator("#candidate-case-add")
@@ -2215,11 +2121,7 @@ it("a failed judge load returns keyboard focus to Save and allows retry", async 
   );
   fail = false;
   await page.keyboard.press("Enter");
-  await page.waitForFunction(
-    () =>
-      document.querySelector("#candidate-case-status").textContent ===
-      "Case 1 updated.",
-  );
+  await waitForText(page, "#candidate-case-status", "Case 1 updated.");
   assert.equal(
     await page
       .locator('[data-edit-case="0"]')

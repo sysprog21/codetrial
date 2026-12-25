@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 
 import { DEFAULT_RUNTIME_CONFIG } from "./source.js";
-import { base, browserSuite, it, openPage } from "./suite.js";
+import { browserSuite, it, openPage, gotoInterview } from "./suite.js";
 import { animationsFinished } from "./wait.js";
 
 browserSuite({ runtimeConfig: DEFAULT_RUNTIME_CONFIG });
@@ -15,9 +15,7 @@ async function waitForTransformTransition(marker, action) {
 
 it("drawer headers share typography and toggle their chevrons", async (t) => {
   const page = await openPage(t);
-  await page.goto(`${base}/interview.html`, {
-    waitUntil: "domcontentloaded",
-  });
+  await gotoInterview(page);
   await page.waitForFunction(
     () => document.querySelector("#candidate-case-input").placeholder !== "",
   );

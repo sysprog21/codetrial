@@ -4,11 +4,12 @@ import { DEFAULT_RUNTIME_CONFIG, read } from "./source.js";
 import {
   AUTOPLAY,
   FAKE_MEDIA,
-  base,
   browserSuite,
   it,
   openPage,
   readyToStart,
+  gotoInterview,
+  waitForText,
 } from "./suite.js";
 
 const html = read("web/interview.html");
@@ -69,9 +70,7 @@ for (const [voice, accent] of selections) {
         }),
       }),
     );
-    await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
-      waitUntil: "domcontentloaded",
-    });
+    await gotoInterview(page, "problem=chargeback-pair-match");
     const select = page.getByLabel("Jim's voice", { exact: true });
     assert.equal(await select.inputValue(), "");
     // Returning to Default must clear an explicit override too.
@@ -101,9 +100,7 @@ it("the interviewer controls fit narrow and desktop preflights", async (t) => {
   const page = await openPage(t);
   for (const width of [320, 360, 480, 481, 768, 1280]) {
     await page.setViewportSize({ width, height: 800 });
-    await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
-      waitUntil: "domcontentloaded",
-    });
+    await gotoInterview(page, "problem=chargeback-pair-match");
     const bounds = await page
       .locator(".interviewer-style-controls")
       .evaluate((controls) => {
@@ -169,10 +166,7 @@ for (const [query, sent] of [
         }),
       }),
     );
-    await page.goto(
-      `${base}/interview.html?problem=chargeback-pair-match${query}`,
-      { waitUntil: "domcontentloaded" },
-    );
+    await gotoInterview(page, `problem=chargeback-pair-match${query}`);
     await readyToStart(page);
     const request = page.waitForRequest((r) => r.url().endsWith("/api/token"));
     await page.locator("#audio-check-join").click();
@@ -195,9 +189,9 @@ for (const query of ["", "&duration=", "&duration=abc"]) {
         json: { signedIn: false, defaultDurationMin: 30, maxDurationMin: 90 },
       });
     });
-    await page.goto(
-      `${base}/interview.html?problem=chargeback-pair-match&loop=coding_only${query}`,
-      { waitUntil: "domcontentloaded" },
+    await gotoInterview(
+      page,
+      `problem=chargeback-pair-match&loop=coding_only${query}`,
     );
     const plan = page.locator("#round-plan-summary");
     // `renderProblem` writes the title in the same task as `bindEvents`; the
@@ -209,11 +203,7 @@ for (const query of ["", "&duration=", "&duration=abc"]) {
     );
     assert.equal(await plan.textContent(), "");
     release();
-    await page.waitForFunction(() =>
-      /30 minute coding budget/.test(
-        document.querySelector("#round-plan-summary").textContent,
-      ),
-    );
+    await waitForText(page, "#round-plan-summary", /30 minute coding budget/);
   });
 }
 
@@ -231,15 +221,11 @@ for (const query of [
     await page.route("**/api/session", (route) =>
       route.fulfill({ status: 500, body: "nope" }),
     );
-    await page.goto(
-      `${base}/interview.html?problem=chargeback-pair-match&loop=coding_only${query}`,
-      { waitUntil: "domcontentloaded" },
+    await gotoInterview(
+      page,
+      `problem=chargeback-pair-match&loop=coding_only${query}`,
     );
-    await page.waitForFunction(() =>
-      /45 minute coding budget/.test(
-        document.querySelector("#round-plan-summary").textContent,
-      ),
-    );
+    await waitForText(page, "#round-plan-summary", /45 minute coding budget/);
   });
 }
 
@@ -250,10 +236,7 @@ it("a session check that is never answered does not hold up the page", async (t)
     AbortSignal.timeout = () => timeout(200);
   });
   await page.route("**/api/session", () => {});
-  await page.goto(
-    `${base}/interview.html?problem=chargeback-pair-match&loop=coding_only`,
-    { waitUntil: "domcontentloaded" },
-  );
+  await gotoInterview(page, "problem=chargeback-pair-match&loop=coding_only");
   await page.waitForFunction(
     () =>
       /45 minute coding budget/.test(
@@ -271,13 +254,9 @@ it("the round plan for a URL with a duration is drawn at once", async (t) => {
       json: { signedIn: false, defaultDurationMin: 30, maxDurationMin: 90 },
     }),
   );
-  await page.goto(
-    `${base}/interview.html?problem=chargeback-pair-match&loop=coding_only&duration=60`,
-    { waitUntil: "domcontentloaded" },
+  await gotoInterview(
+    page,
+    "problem=chargeback-pair-match&loop=coding_only&duration=60",
   );
-  await page.waitForFunction(() =>
-    /60 minute coding budget/.test(
-      document.querySelector("#round-plan-summary").textContent,
-    ),
-  );
+  await waitForText(page, "#round-plan-summary", /60 minute coding budget/);
 });

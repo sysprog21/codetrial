@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { pauseClock, reaches, read } from "./source.js";
-import { base, browserSuite, it, openPage } from "./suite.js";
+import {
+  base,
+  browserSuite,
+  it,
+  openPage,
+  waitForEnabled,
+  waitForText,
+  waitForWords,
+  serveLiveKit,
+} from "./suite.js";
 import { readZip, sha256 } from "./zip-reader.js";
 import {
   apply,
@@ -210,10 +219,7 @@ async function pageFor(
   await page.route(/\/t\/[^/]+\/[^/?]+/, (route) =>
     route.fulfill({ contentType: "text/html", body: read("web/task.html") }),
   );
-  if (!realLivekit)
-    await page.route("**/vendor/livekit-client.js", (route) =>
-      route.fulfill({ contentType: "text/javascript", body: sdk }),
-    );
+  if (!realLivekit) await serveLiveKit(page, sdk);
   await page.route("**/face-presence.js", (route) =>
     route.fulfill({ contentType: "text/javascript", body: detector }),
   );
@@ -327,17 +333,20 @@ async function calibrationPhases(page) {
   await page.clock.runFor(10500);
 }
 
+/// Accepts the rules and grants the camera and microphone.
+async function grantDevices(page) {
+  await page.check("#acknowledge");
+  await page.click("#devices");
+  await waitForEnabled(page, "#calibrate");
+}
+
 /// Rules, devices, calibration and connection: everything before Start.
 async function prepare(page, alreadyUnlocked = false) {
   if (!alreadyUnlocked) await unlock(page);
-  await page.check("#acknowledge");
-  await page.click("#devices");
-  await page.waitForFunction(
-    () => !document.getElementById("calibrate").disabled,
-  );
+  await grantDevices(page);
   await page.click("#calibrate");
   await calibrationPhases(page);
-  await page.waitForFunction(() => !document.getElementById("start").disabled);
+  await waitForEnabled(page, "#start");
 }
 
 /// Prepares and sends Start, which the harness holds unacknowledged until
@@ -364,7 +373,7 @@ const freshCamera = (page) =>
 async function start(page) {
   await prepare(page);
   await page.click("#start");
-  await page.waitForFunction(() => !document.getElementById("code").disabled);
+  await waitForEnabled(page, "#code");
 }
 
 /// One stroke across the open whiteboard.
@@ -433,7 +442,7 @@ it("task setup and work keep their reading order when the columns stack", async 
   await page.setViewportSize({ width: 1280, height: 900 });
   await prepare(page, true);
   await page.click("#start");
-  await page.waitForFunction(() => !document.getElementById("code").disabled);
+  await waitForEnabled(page, "#code");
   assert.match(
     await page.locator("#public-cases").textContent(),
     /nested delimiters/,
@@ -772,11 +781,7 @@ it("the default task opens straight into preparation with no sign-in or PIN", as
     taskOverrides: { title: "Cube Solve Planner" },
   });
   await page.locator("#prepare").waitFor({ state: "visible" });
-  await page.waitForFunction(
-    () =>
-      document.getElementById("prepare-title").textContent ===
-      "Cube Solve Planner",
-  );
+  await waitForText(page, "#prepare-title", "Cube Solve Planner");
   for (const hidden of ["#signin", "#unlock", "#server", "#task"])
     assert.equal(await page.locator(hidden).isVisible(), false, hidden);
   // One task, so nothing to pick; and a way to the instructor's tasks.
@@ -875,11 +880,7 @@ it("a learner already signed in goes straight to the server, and can come back t
   assert.equal(await page.locator("#signin").isVisible(), false);
   await page.click("#server-back");
   await page.locator("#prepare").waitFor({ state: "visible" });
-  await page.waitForFunction(
-    () =>
-      document.getElementById("prepare-title").textContent ===
-      "Cube Solve Planner",
-  );
+  await waitForText(page, "#prepare-title", "Cube Solve Planner");
   assert.equal(new URL(page.url()).pathname, "/t/default/rubik");
   assert.equal(await page.locator("#instructor-offer").isVisible(), true);
 });
@@ -1010,7 +1011,7 @@ it("a defense's setup moves on by itself from the rules to Start", async (t) => 
   // Accepting the rules is the only press before the typed line and Start.
   await page.check("#acknowledge");
   await calibrationPhases(page);
-  await page.waitForFunction(() => !document.getElementById("start").disabled);
+  await waitForEnabled(page, "#start");
   assert.equal(await page.evaluate(() => document.activeElement?.id), "start");
   assert.equal(
     await page.$eval(
@@ -1124,7 +1125,7 @@ it("a task's languages are chosen before the room joins, and the editor follows 
   // The room was admitted for C++; the choice holds from here.
   assert.equal(await page.locator("#language").isDisabled(), true);
   await page.click("#start");
-  await page.waitForFunction(() => !document.getElementById("code").disabled);
+  await waitForEnabled(page, "#code");
   assert.equal((await editor()).label, "C++ implementation");
 });
 
@@ -1146,14 +1147,10 @@ it("rules, devices and calibration come before Start, and Start alone starts the
   );
   assert.equal(await page.locator("#devices").isDisabled(), true);
   assert.equal(await page.locator("#start").isDisabled(), true);
-  await page.check("#acknowledge");
-  await page.click("#devices");
-  await page.waitForFunction(
-    () => !document.getElementById("calibrate").disabled,
-  );
+  await grantDevices(page);
   await page.click("#calibrate");
   await calibrationPhases(page);
-  await page.waitForFunction(() => !document.getElementById("start").disabled);
+  await waitForEnabled(page, "#start");
   assert.equal(admissions.length, 1);
   // One language is no choice to offer.
   assert.equal(await page.locator("#language-choice").isHidden(), true);
@@ -1169,7 +1166,7 @@ it("rules, devices and calibration come before Start, and Start alone starts the
     false,
   );
   await page.click("#start");
-  await page.waitForFunction(() => !document.getElementById("code").disabled);
+  await waitForEnabled(page, "#code");
   assert.equal(
     await page.evaluate(
       () =>
@@ -1184,18 +1181,10 @@ it("rules, devices and calibration come before Start, and Start alone starts the
 it("a calibration where nothing was typed is refused", async (t) => {
   const { page, admissions } = await pageFor(t);
   await unlock(page);
-  await page.check("#acknowledge");
-  await page.click("#devices");
-  await page.waitForFunction(
-    () => !document.getElementById("calibrate").disabled,
-  );
+  await grantDevices(page);
   await page.click("#calibrate");
   for (let i = 0; i < 2; i += 1) await page.clock.runFor(10500);
-  await page.waitForFunction(() =>
-    /Type the line/.test(
-      document.getElementById("calibration-result").textContent,
-    ),
-  );
+  await waitForText(page, "#calibration-result", /Type the line/);
   assert.equal(await page.locator("#start").isDisabled(), true);
   assert.equal(admissions.length, 0);
 });
@@ -1203,11 +1192,7 @@ it("a calibration where nothing was typed is refused", async (t) => {
 it("a calibration without a steady face is refused and can be retried", async (t) => {
   const { page, admissions } = await pageFor(t);
   await unlock(page);
-  await page.check("#acknowledge");
-  await page.click("#devices");
-  await page.waitForFunction(
-    () => !document.getElementById("calibrate").disabled,
-  );
+  await grantDevices(page);
   await page.evaluate(() => {
     globalThis.faceSample = {
       available: true,
@@ -1218,11 +1203,7 @@ it("a calibration without a steady face is refused and can be retried", async (t
   });
   await page.click("#calibrate");
   await calibrationPhases(page);
-  await page.waitForFunction(() =>
-    /not steadily/.test(
-      document.getElementById("calibration-result").textContent,
-    ),
-  );
+  await waitForText(page, "#calibration-result", /not steadily/);
   assert.equal(admissions.length, 0);
   assert.equal(await page.locator("#start").isDisabled(), true);
   assert.equal(await page.locator("#calibrate").isDisabled(), false);
@@ -1464,21 +1445,11 @@ it("the face model's download and start are shown, and calibration waits for the
   await page.check("#acknowledge");
   await page.evaluate(() => (globalThis.faceFirstDelay = 9000));
   await page.click("#devices");
-  await page.waitForFunction(() =>
-    /Starting the face detector/.test(
-      document.getElementById("detector-status").textContent,
-    ),
-  );
+  await waitForText(page, "#detector-status", /Starting the face detector/);
   assert.equal(await page.locator("#calibrate").isDisabled(), true);
   await page.clock.runFor(9500);
-  await page.waitForFunction(() =>
-    /Face detector ready/.test(
-      document.getElementById("detector-status").textContent,
-    ),
-  );
-  await page.waitForFunction(
-    () => !document.getElementById("calibrate").disabled,
-  );
+  await waitForText(page, "#detector-status", /Face detector ready/);
+  await waitForEnabled(page, "#calibrate");
 });
 
 it("a detector that stops answering interrupts the attempt instead", async (t) => {
@@ -1560,7 +1531,7 @@ it("once connected the task cannot change, and a departed interviewer frees the 
   );
   await page.click("#calibrate");
   await calibrationPhases(page);
-  await page.waitForFunction(() => !document.getElementById("start").disabled);
+  await waitForEnabled(page, "#start");
   assert.equal(admissions.length, 2);
   assert.notEqual(admissions[0].requestKey, admissions[1].requestKey);
 });
@@ -1573,11 +1544,7 @@ it("an ending that cannot be sent leaves the room instead of running unwatched",
     document.exitFullscreen();
   });
   // Leaving the room is what tells the server to end the attempt.
-  await page.waitForFunction(() =>
-    /Waiting for your result/.test(
-      document.getElementById("message-text").textContent,
-    ),
-  );
+  await waitForText(page, "#message-text", /Waiting for your result/);
 });
 
 it("the interviewer leaving mid-attempt turns the page to collecting the result", async (t) => {
@@ -1722,9 +1689,7 @@ it("runs report practice evidence and outages as telemetry gaps", async (t) => {
     try {
       await start(page);
       await page.click("#run");
-      await page.waitForFunction(() =>
-        /\S/.test(document.getElementById("results").textContent),
-      );
+      await waitForText(page, "#results", /\S/);
       assert.match(await page.locator("#results").textContent(), expected);
     } finally {
       await page.close();
@@ -1741,13 +1706,11 @@ it("a rejected capture or one that never left frees the next Run", async (t) => 
     }, flag);
     await page.click("#run");
     await page.locator("#message").waitFor({ state: "visible" });
-    await page.waitForFunction(() => !document.getElementById("run").disabled);
+    await waitForEnabled(page, "#run");
     await page.click("#recovery");
   }
   await page.click("#run");
-  await page.waitForFunction(() =>
-    document.getElementById("results").textContent.includes("1/2"),
-  );
+  await waitForWords(page, "#results", "1/2");
 });
 
 it("code over the server's byte limit is refused on the page, never sent", async (t) => {
@@ -1905,7 +1868,7 @@ it("changed task and expired polling budget still recover a retained result", as
   await page.selectOption("#task-picker", "second-task");
   await prepare(page, true);
   await page.click("#start");
-  await page.waitForFunction(() => !document.getElementById("code").disabled);
+  await waitForEnabled(page, "#code");
   // Expired as the reloaded page starts, after the old page's `pagehide`
   // has written the record on its way out.
   await page.addInitScript(() => {
@@ -1937,9 +1900,7 @@ it("restored attempt waits for pending finalization without a leave prompt", asy
   });
   await start(page);
   await page.reload();
-  await page.waitForFunction(() =>
-    document.getElementById("clock").textContent.includes("Retrieving"),
-  );
+  await waitForWords(page, "#clock", "Retrieving");
   assert.equal(
     await page.evaluate(() => {
       const event = new Event("beforeunload", { cancelable: true });
@@ -2068,11 +2029,7 @@ it("a connection lost while Start is acknowledged asks the server whether the at
       await page.evaluate((loss) => globalThis.taskHarness[loss](), loss);
       // Nothing retained for the room: the Start never arrived, so the
       // learner prepares again, with the devices let go of meanwhile.
-      await page.waitForFunction(() =>
-        /did not start/.test(
-          document.getElementById("message-text").textContent,
-        ),
-      );
+      await waitForText(page, "#message-text", /did not start/);
       assert.ok(reviewRequests.length > 0);
       assert.equal(await page.locator("#prepare").isVisible(), true);
       assert.equal(await page.locator("#start").isDisabled(), true);
@@ -2099,14 +2056,10 @@ it("a connection lost while Start is acknowledged asks the server whether the at
       // The camera the page let go of is asked for anew.
       await freshCamera(page);
       await page.click("#recovery");
-      await page.waitForFunction(
-        () => !document.getElementById("calibrate").disabled,
-      );
+      await waitForEnabled(page, "#calibrate");
       await page.click("#calibrate");
       await calibrationPhases(page);
-      await page.waitForFunction(
-        () => !document.getElementById("start").disabled,
-      );
+      await waitForEnabled(page, "#start");
       assert.equal(admissions.length, 2);
       assert.notEqual(admissions[0].requestKey, admissions[1].requestKey);
       await page.evaluate(() => {
@@ -2117,9 +2070,7 @@ it("a connection lost while Start is acknowledged asks the server whether the at
       assert.equal(await page.locator("#start").isDisabled(), false);
       assert.match(await page.locator("#phase").textContent(), /ready/);
       await page.click("#start");
-      await page.waitForFunction(
-        () => !document.getElementById("code").disabled,
-      );
+      await waitForEnabled(page, "#code");
       assert.deepEqual(errors, []);
     });
     await t.test(`${loss}, after the server started it`, async (t) => {
@@ -2168,11 +2119,7 @@ it("a reload after an unacknowledged Start the server never ran prepares again",
 it("a ready snapshot followed by setup loss cannot enable Start", async (t) => {
   const { page } = await pageFor(t);
   await unlock(page);
-  await page.check("#acknowledge");
-  await page.click("#devices");
-  await page.waitForFunction(
-    () => !document.getElementById("calibrate").disabled,
-  );
+  await grantDevices(page);
   await page.evaluate(() => {
     globalThis.loseTaskAfterReady = true;
   });
@@ -2259,9 +2206,9 @@ it("an old fullscreen request completing after replacement Start cannot disturb 
   await page.evaluate(() => globalThis.taskHarness.disconnect());
   await page.click("#calibrate");
   await calibrationPhases(page);
-  await page.waitForFunction(() => !document.getElementById("start").disabled);
+  await waitForEnabled(page, "#start");
   await page.click("#start");
-  await page.waitForFunction(() => !document.getElementById("code").disabled);
+  await waitForEnabled(page, "#code");
   await page.evaluate(() => globalThis.releaseOldFullscreen());
   await page.clock.runFor(500);
   assert.equal(admissions.length, 2);
@@ -2284,19 +2231,15 @@ it("an old Start publication finishing after replacement cannot overwrite recove
   await page.waitForFunction(() => globalThis.taskHarness.releaseStartPublish);
   await page.evaluate(() => globalThis.taskHarness.disconnect());
   await page.locator("#devices").waitFor({ state: "visible" });
-  await page.waitForFunction(
-    () => !document.getElementById("devices").disabled,
-  );
+  await waitForEnabled(page, "#devices");
   await freshCamera(page);
   await page.click("#devices");
-  await page.waitForFunction(
-    () => !document.getElementById("calibrate").disabled,
-  );
+  await waitForEnabled(page, "#calibrate");
   await page.click("#calibrate");
   await calibrationPhases(page);
-  await page.waitForFunction(() => !document.getElementById("start").disabled);
+  await waitForEnabled(page, "#start");
   await page.click("#start");
-  await page.waitForFunction(() => !document.getElementById("code").disabled);
+  await waitForEnabled(page, "#code");
   const saved = await page.evaluate(() => JSON.stringify(sessionStorage));
   await page.evaluate(() => globalThis.oldTaskHarness.releaseStartPublish());
   await page.clock.runFor(500);
@@ -2314,11 +2257,7 @@ it("task loading blocks calibration and a failed load cannot admit the previous 
   let release;
   try {
     await unlock(page);
-    await page.check("#acknowledge");
-    await page.click("#devices");
-    await page.waitForFunction(
-      () => !document.getElementById("calibrate").disabled,
-    );
+    await grantDevices(page);
     await page.route("**/tasks/second-task?**", async (route) => {
       await new Promise((resolve) => {
         release = resolve;
@@ -2338,14 +2277,10 @@ it("task loading blocks calibration and a failed load cannot admit the previous 
     await page.locator("#message").waitFor({ state: "visible" });
     assert.equal(await page.locator("#calibrate").isDisabled(), true);
     await page.selectOption("#task-picker", "delimiter-closer");
-    await page.waitForFunction(
-      () => !document.getElementById("calibrate").disabled,
-    );
+    await waitForEnabled(page, "#calibrate");
     await page.click("#calibrate");
     await calibrationPhases(page);
-    await page.waitForFunction(
-      () => !document.getElementById("start").disabled,
-    );
+    await waitForEnabled(page, "#start");
     assert.equal(admissions.length, 1);
     assert.equal(admissions[0].taskId, "delimiter-closer");
   } finally {
@@ -2382,11 +2317,7 @@ it("a stale task load failure cannot replace the current assignment's state", as
     });
     await pending;
     await page.selectOption("#task-picker", "delimiter-closer");
-    await page.waitForFunction(
-      () =>
-        document.getElementById("prepare-title").textContent ===
-        "Delimiter exercise",
-    );
+    await waitForText(page, "#prepare-title", "Delimiter exercise");
     const response = page.waitForResponse((response) =>
       response.url().includes("/tasks/second-task?"),
     );
@@ -2425,10 +2356,7 @@ it("recovery retries the same failed assignment load", async (t) => {
   await page.selectOption("#task-picker", "second-task");
   await page.locator("#message").waitFor({ state: "visible" });
   await page.click("#recovery");
-  await page.waitForFunction(
-    () =>
-      document.getElementById("prepare-title").textContent === "Second task",
-  );
+  await waitForText(page, "#prepare-title", "Second task");
   assert.equal(requests, 2);
   assert.equal(await page.locator("#calibrate").isDisabled(), false);
   assert.equal(await page.locator("#prepare").isVisible(), true);
@@ -2438,11 +2366,7 @@ it("recovery retries the same failed assignment load", async (t) => {
 it("clearing rules acknowledgment blocks calibration even with granted devices", async (t) => {
   const { page, admissions } = await pageFor(t);
   await unlock(page);
-  await page.check("#acknowledge");
-  await page.click("#devices");
-  await page.waitForFunction(
-    () => !document.getElementById("calibrate").disabled,
-  );
+  await grantDevices(page);
   await page.uncheck("#acknowledge");
   assert.equal(await page.locator("#calibrate").isDisabled(), true);
   await page.evaluate(() => document.getElementById("calibrate").onclick());
@@ -2461,11 +2385,7 @@ it("clearing rules acknowledgment blocks calibration even with granted devices",
 it("rules changes during calibration cannot start a second admission", async (t) => {
   const { page, admissions } = await pageFor(t);
   await unlock(page);
-  await page.check("#acknowledge");
-  await page.click("#devices");
-  await page.waitForFunction(
-    () => !document.getElementById("calibrate").disabled,
-  );
+  await grantDevices(page);
   await page.click("#calibrate");
   // The acknowledgement the admission records cannot be withdrawn mid-way.
   assert.equal(await page.locator("#acknowledge").isDisabled(), true);
@@ -2474,7 +2394,7 @@ it("rules changes during calibration cannot start a second admission", async (t)
     document.getElementById("calibrate").onclick();
   });
   await calibrationPhases(page);
-  await page.waitForFunction(() => !document.getElementById("start").disabled);
+  await waitForEnabled(page, "#start");
   assert.equal(admissions.length, 1);
   assert.equal(await page.locator("#acknowledge").isDisabled(), true);
 });
@@ -2579,12 +2499,10 @@ it("a room dropped before Start keeps the microphone for the next one", async (t
   const { page } = await pageFor(t);
   await prepare(page);
   await page.evaluate(() => globalThis.taskHarness.disconnect());
-  await page.waitForFunction(
-    () => !document.getElementById("calibrate").disabled,
-  );
+  await waitForEnabled(page, "#calibrate");
   await page.click("#calibrate");
   await calibrationPhases(page);
-  await page.waitForFunction(() => !document.getElementById("start").disabled);
+  await waitForEnabled(page, "#start");
   const state = await page.evaluate(() => {
     const granted = globalThis.cameraStream.getAudioTracks()[0];
     return {
@@ -2614,9 +2532,7 @@ it("the camera recovery button asks for the devices again", async (t) => {
     navigator.mediaDevices.getUserMedia = globalThis.grant;
   });
   await page.click("#recovery");
-  await page.waitForFunction(
-    () => !document.getElementById("calibrate").disabled,
-  );
+  await waitForEnabled(page, "#calibrate");
 });
 
 it("an attempt that ends early is collected within the delivery window", async (t) => {
@@ -2718,9 +2634,7 @@ it("the workspace lists the public cases, and a failing run says what went wrong
     'boundary: input ["(("], expected false',
   ]);
   await page.click("#run");
-  await page.waitForFunction(() =>
-    /1\/3/.test(document.getElementById("results").textContent),
-  );
+  await waitForText(page, "#results", /1\/3/);
   const results = await page.locator("#results").textContent();
   assert.match(results, /OK: ordinary/);
   assert.ok(
@@ -2823,11 +2737,7 @@ it("each recovery button does what its label says", async (t) => {
       "Return to task list",
     );
     await page.click("#recovery");
-    await page.waitForFunction(
-      () =>
-        document.getElementById("prepare-title").textContent ===
-        "Delimiter exercise",
-    );
+    await waitForText(page, "#prepare-title", "Delimiter exercise");
     assert.equal(await page.inputValue("#task-picker"), "second-task");
     assert.match(page.url(), /\/t\/classroom\/second-task\?/);
   });
@@ -2846,7 +2756,7 @@ it("each recovery button does what its label says", async (t) => {
     await page.locator("#message").waitFor({ state: "visible" });
     assert.equal(await page.locator("#recovery").textContent(), "Retry Start");
     await page.click("#recovery");
-    await page.waitForFunction(() => !document.getElementById("code").disabled);
+    await waitForEnabled(page, "#code");
   });
   await t.test(
     "an uncoded failure mid-attempt is only dismissed",
@@ -2933,11 +2843,7 @@ it("a result poll the server never answers is given up on and repeated", async (
   await page.clock.runFor(301000);
   await polled;
   await page.evaluate(() => globalThis.expirePoll?.());
-  await page.waitForFunction(() =>
-    /did not answer in time/.test(
-      document.getElementById("message-text").textContent,
-    ),
-  );
+  await waitForText(page, "#message-text", /did not answer in time/);
   await page.clock.runFor(5000);
   await page.locator("#review").waitFor({ state: "visible" });
   assert.equal(polls, 2);
@@ -3090,7 +2996,7 @@ it("a request key refused once is not reused for another language", async (t) =>
   await page.selectOption("#language", "javascript");
   await page.click("#calibrate");
   await calibrationPhases(page);
-  await page.waitForFunction(() => !document.getElementById("start").disabled);
+  await waitForEnabled(page, "#start");
   assert.equal(admissions.length, 2);
   assert.equal(admissions[1].language, "javascript");
   assert.notEqual(admissions[0].requestKey, admissions[1].requestKey);
@@ -3104,7 +3010,7 @@ it("a revision that never left reports no run gap for it", async (t) => {
   });
   await page.click("#run");
   await page.locator("#message").waitFor({ state: "visible" });
-  await page.waitForFunction(() => !document.getElementById("run").disabled);
+  await waitForEnabled(page, "#run");
   assert.equal(
     await page.evaluate(() =>
       globalThis.taskHarness.messages.some((row) => row.topic === "task_run"),
@@ -3131,18 +3037,16 @@ function beforeUnloadPrevented(page) {
 async function recordAgainAndStart(page) {
   await freshCamera(page);
   await page.click("#devices");
-  await page.waitForFunction(
-    () => !document.getElementById("calibrate").disabled,
-  );
+  await waitForEnabled(page, "#calibrate");
   await page.click("#calibrate");
   await calibrationPhases(page);
-  await page.waitForFunction(() => !document.getElementById("start").disabled);
+  await waitForEnabled(page, "#start");
   await page.click("[data-local-start]");
   await page.waitForFunction(
     () => !document.querySelector("[data-local-stop]").hidden,
   );
   await page.click("#start");
-  await page.waitForFunction(() => !document.getElementById("code").disabled);
+  await waitForEnabled(page, "#code");
 }
 
 // A recorder that hands over its data when stopped, and a tab-capture
@@ -3200,9 +3104,7 @@ async function prepareLocalRecording(page) {
   await prepare(page);
   await installFakeRecorder(page);
   await page.click("[data-local-start]");
-  await page.waitForFunction(() =>
-    document.querySelector("[data-local-stop]").textContent.includes("00:"),
-  );
+  await waitForWords(page, "[data-local-stop]", "00:");
 }
 
 for (const ending of [
@@ -3223,7 +3125,7 @@ for (const ending of [
     );
     await prepareLocalRecording(page);
     await page.click("#start");
-    await page.waitForFunction(() => !document.getElementById("code").disabled);
+    await waitForEnabled(page, "#code");
     const download = page.waitForEvent("download");
     if (ending === "stop_then_look_down") {
       await page.click("[data-local-stop]");
@@ -3347,7 +3249,7 @@ it("a defense can be recorded locally, and its result says what Download saves",
   await installFakeRecorder(page);
   await page.check("#acknowledge");
   await calibrationPhases(page);
-  await page.waitForFunction(() => !document.getElementById("start").disabled);
+  await waitForEnabled(page, "#start");
   // Offered as in every task, with the language choice still left out.
   assert.equal(await page.locator("#language-choice").isVisible(), false);
   await page
@@ -3358,9 +3260,7 @@ it("a defense can be recorded locally, and its result says what Download saves",
     false,
   );
   await page.click("[data-local-start]");
-  await page.waitForFunction(() =>
-    document.querySelector("[data-local-stop]").textContent.includes("00:"),
-  );
+  await waitForWords(page, "[data-local-stop]", "00:");
   await page.click("#start");
   await page.waitForFunction(() => !document.getElementById("task").hidden);
   const download = page.waitForEvent("download");
@@ -3440,7 +3340,7 @@ it("a link that is not a YouTube video is refused, and none is allowed", async (
   await unlock(page);
   await page.check("#acknowledge");
   await calibrationPhases(page);
-  await page.waitForFunction(() => !document.getElementById("start").disabled);
+  await waitForEnabled(page, "#start");
   await page.click("#start");
   await page.waitForFunction(() => !document.getElementById("task").hidden);
   await page.evaluate(() => {
@@ -3453,11 +3353,7 @@ it("a link that is not a YouTube video is refused, and none is allowed", async (
   );
   await page.fill("#recording-url", "https://example.com/watch?v=0MiU9z_UDc8");
   await page.locator("#export-submission").click();
-  await page.waitForFunction(() =>
-    /could not be made/.test(
-      document.getElementById("submission-status").textContent,
-    ),
-  );
+  await waitForText(page, "#submission-status", /could not be made/);
   await page.fill("#recording-url", "");
   const handed = page.waitForEvent("download");
   await page.locator("#export-submission").click();
@@ -3474,7 +3370,7 @@ it("a task that is not a defense offers no submission", async (t) => {
   const { page } = await pageFor(t);
   await prepare(page);
   await page.click("#start");
-  await page.waitForFunction(() => !document.getElementById("code").disabled);
+  await waitForEnabled(page, "#code");
   await page.evaluate(() => {
     globalThis.taskHarness.state.phase = "feedback";
     globalThis.taskHarness.publish();
@@ -3493,11 +3389,7 @@ it("task recording finalizes before stopped camera devices are replaced", async 
   await prepareLocalRecording(page);
   await page.evaluate(() => globalThis.cameraStream.getVideoTracks()[0].stop());
   await page.click("#start");
-  await page.waitForFunction(() =>
-    document
-      .getElementById("message-text")
-      .textContent.includes("camera stopped"),
-  );
+  await waitForWords(page, "#message-text", "camera stopped");
   assert.equal(await page.locator("[data-local-stop]").isHidden(), true);
   assert.equal(
     await page.locator("#prepare [data-local-download]").isVisible(),
@@ -3521,11 +3413,7 @@ it("task recording can restart after an unconfirmed Start never arrived", async 
   await page.click("#start");
   await page.waitForFunction(() => globalThis.taskHarness.releaseStart);
   await page.evaluate(() => globalThis.taskHarness.disconnect());
-  await page.waitForFunction(() =>
-    document
-      .getElementById("message-text")
-      .textContent.includes("did not start"),
-  );
+  await waitForWords(page, "#message-text", "did not start");
   assert.equal(
     await page.locator("#prepare [data-local-start]").isVisible(),
     true,
@@ -3551,11 +3439,7 @@ it("task recording can restart after a rule broken during an unconfirmed Start t
   await page.waitForFunction(() => globalThis.taskHarness.releaseStart);
   await page.evaluate(() => document.exitFullscreen());
   await page.evaluate(() => globalThis.taskHarness.disconnect());
-  await page.waitForFunction(() =>
-    document
-      .getElementById("message-text")
-      .textContent.includes("did not start"),
-  );
+  await waitForWords(page, "#message-text", "did not start");
   assert.equal(
     await page.locator("#prepare [data-local-start]").isVisible(),
     true,
@@ -3601,7 +3485,7 @@ it("an empty task recording returns focus to a visible workspace control", async
   const { page } = await pageFor(t);
   await prepareLocalRecording(page);
   await page.click("#start");
-  await page.waitForFunction(() => !document.getElementById("code").disabled);
+  await waitForEnabled(page, "#code");
   await page.evaluate(() => {
     globalThis.taskRecorder.stop = function () {
       this.state = "inactive";
@@ -3647,7 +3531,7 @@ it("fullscreen entry blocks a new task recording picker until Start settles", as
   await page.click("[data-local-start]");
   assert.equal(await page.evaluate(() => globalThis.taskCaptureRequests), 0);
   await page.evaluate(() => globalThis.releaseRecordingFullscreen());
-  await page.waitForFunction(() => !document.getElementById("code").disabled);
+  await waitForEnabled(page, "#code");
 });
 
 for (const browserOffset of [-600000, 0, 600000]) {

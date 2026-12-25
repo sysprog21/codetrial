@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { DEFAULT_RUNTIME_CONFIG } from "./source.js";
-import { FAKE_MEDIA, base, browserSuite, it, openPage } from "./suite.js";
+import {
+  FAKE_MEDIA,
+  base,
+  browserSuite,
+  it,
+  openPage,
+  waitForEnabled,
+} from "./suite.js";
 
 browserSuite({ args: FAKE_MEDIA, runtimeConfig: DEFAULT_RUNTIME_CONFIG });
 
@@ -120,9 +127,7 @@ it("starting the interview clears the camera preview", async (t) => {
 
   await page.locator("#audio-heard").click();
 
-  await page.waitForFunction(
-    () => !document.querySelector("#audio-check-join").disabled,
-  );
+  await waitForEnabled(page, "#audio-check-join");
 
   await page.locator("#audio-check-join").click();
 
@@ -171,9 +176,7 @@ it("Meet presentation keeps the preflight preview until joining", async (t) => {
 
   await page.locator("#audio-heard").click();
 
-  await page.waitForFunction(
-    () => !document.querySelector("#audio-check-join").disabled,
-  );
+  await waitForEnabled(page, "#audio-check-join");
 
   await page.locator("#audio-check-join").click();
 

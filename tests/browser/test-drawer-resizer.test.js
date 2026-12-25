@@ -3,16 +3,14 @@
 import assert from "node:assert/strict";
 
 import { DEFAULT_RUNTIME_CONFIG } from "./source.js";
-import { base, browserSuite, it, openPage } from "./suite.js";
+import { browserSuite, it, openPage, gotoInterview } from "./suite.js";
 
 const STORAGE_KEY = "codetrial:testDrawerHeight";
 
 browserSuite({ runtimeConfig: DEFAULT_RUNTIME_CONFIG });
 
 async function openInterview(page) {
-  await page.goto(`${base}/interview.html`, {
-    waitUntil: "domcontentloaded",
-  });
+  await gotoInterview(page);
   await page.waitForFunction(
     () => document.querySelector("#test-drawer-resizer").ariaValueNow !== null,
   );
@@ -238,9 +236,7 @@ it("automatic drawer sizing keeps a usable editor", async (t) => {
 
 it("disabled execution hides the test drawer divider", async (t) => {
   const page = await openPage(t);
-  await page.goto(`${base}/interview.html?editorExecution=0`, {
-    waitUntil: "domcontentloaded",
-  });
+  await gotoInterview(page, "editorExecution=0");
   // Waited for, not read once: init() hides both only after the module's
   // top-level await on the problem fetch, which DOMContentLoaded does not
   // wait for, so a single read races it on a loaded runner.

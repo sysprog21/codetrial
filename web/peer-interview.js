@@ -37,20 +37,32 @@ let revision = 0;
 // predecessor; received ones are ordered against the newest seen this round.
 let previewSeq = 0;
 let lastPreviewSeq = -1;
+// The revision the preview on screen was typed on top of, or -1 for none.
+let previewRevision = -1;
 let lease;
 let previousLease;
 let editVersion = 0;
+let testVersion = 0;
 let snapshotRequest = 0;
 let language = "python";
 let problem;
 let tests = null;
 let testStatus = null;
 let dirty = false;
-let saveBusy = false;
+// The snapshot write in flight, or null.
+let saving = null;
+const SNAPSHOT_TIMEOUT_MS = 10_000;
+// Leaving, and the round this member finished, both hold the editor still: an
+// edit made while the last save is out would never reach the session.
+let leaving = false;
+let finishedRound = -1;
 let pollBusy = false;
 let previewTimer;
 let room;
 let audioConnected = false;
+// Audio that dropped holds the editor until it connects again. Not
+// !audioConnected: a candidate who has not connected audio yet may edit.
+let audioDropped = false;
 let offset = 0;
 let stopped = false;
 let paused = false;
@@ -121,10 +133,12 @@ const workspace = mountWorkspace({
     );
     if (!currentRun()) return;
     tests = result;
+    testVersion++;
     testStatus = finalRunnerStatus(tests, testStatus);
     renderWorkspaceResults(nodes, tests, { status: testStatus });
     dirty = true;
-    await save(false);
+    // The write reports its own failure; the run is over either way.
+    if (!leaving) await save(false).catch(() => {});
   },
 });
 const audio = createPeerAudio({
@@ -133,6 +147,9 @@ const audio = createPeerAudio({
   enableSound: byId("peer-enable-sound"),
   onError: error,
   async onReconnect() {
+    // Outside updateEditing on purpose: held only until connect() reads the
+    // session again. Kept past a reconnect that failed at the token, it would
+    // lock a candidate whose old room still carries the audio.
     workspace.setReadOnly(true);
     await connect();
     notice("Reconnected.");
@@ -147,7 +164,8 @@ const audio = createPeerAudio({
         ready: false,
         expectedVersion: state.version,
       }).catch(error);
-    workspace.setReadOnly(true);
+    audioDropped = true;
+    updateEditing();
     notice("Audio disconnected. Connect audio to rejoin.", 30000, "error");
   },
 });
@@ -171,55 +189,106 @@ function publishPreview() {
 function leaseLost() {
   previousLease = lease ?? previousLease;
   lease = null;
-  workspace.setReadOnly(true);
+  updateEditing();
   updateRecovery();
   byId("peer-download").hidden = !dirty;
   byId("peer-save-status").textContent =
     "Edit access expired or moved to another tab. Recover access or download your unsaved code.";
 }
+/// The one rule for whether the candidate may type; every lock goes through it,
+/// or the next refresh undoes a lock it does not know about.
+function updateEditing() {
+  workspace.setReadOnly(
+    stopped ||
+      paused ||
+      audioDropped ||
+      leaving ||
+      finishedRound === round ||
+      state?.currentRound?.status !== "active" ||
+      peerRole(state) !== "candidate" ||
+      !lease,
+  );
+}
+/// Writes the editor to the session, or does nothing while another write is in
+/// flight. A caller that needs the newest code saved awaits savesSettled first.
 async function save(final) {
-  if (!lease || saveBusy) return;
-  saveBusy = true;
+  if (!lease || saving) return;
+  saving = writeSnapshot(final).finally(() => {
+    saving = null;
+  });
+  await saving;
+}
+async function savesSettled() {
+  // Whoever started the write reports its failure.
+  while (saving) await saving.catch(() => {});
+}
+async function saveBeforeLeaving() {
+  await savesSettled();
+  // A revision conflict only reconciles the revision, so it takes a second
+  // write. Final, because the partner may have finished the round already.
+  for (let attempt = 0; attempt < 2 && lease && dirty; attempt++) {
+    await save(true);
+    await savesSettled();
+  }
+  if (dirty)
+    throw new Error("Your latest code is not saved, so you are still here.");
+}
+async function writeSnapshot(final) {
   const code = nodes.editor.value;
+  const savingEdit = editVersion;
+  const savingTest = testVersion;
   const savingRound = round;
   const savingLease = lease;
+  const currentWrite = () =>
+    !stopped && round === savingRound && lease === savingLease;
+  const signal = AbortSignal.timeout(SNAPSHOT_TIMEOUT_MS);
   try {
     const answer = await peerApi(
       `${roundPath()}/snapshot`,
       { lease, expectedRevision: revision, language, code, tests, final },
       "PUT",
+      signal,
     );
-    if (stopped || round !== savingRound || lease !== savingLease) return;
+    if (!currentWrite()) return;
+    // An answer without its revision confirms nothing, so the code stays dirty.
+    if (!Number.isInteger(answer.revision))
+      throw new Error("The server did not confirm the save.");
     revision = Math.max(revision, answer.revision);
-    dirty = nodes.editor.value !== code;
+    dirty = editVersion !== savingEdit || testVersion !== savingTest;
     byId("peer-save-status").textContent = dirty
       ? "Unsaved changes"
       : "Saved to session";
   } catch (failure) {
-    if (stopped || round !== savingRound || lease !== savingLease) return;
-    if (["lease_lost", "round_sealed"].includes(failure.code)) leaseLost();
-    else if (failure.code === "version_conflict") {
+    if (!currentWrite()) return;
+    if (["lease_lost", "round_sealed"].includes(failure.code)) {
+      leaseLost();
+      throw failure;
+    }
+    if (failure.code === "version_conflict") {
       try {
-        await loadSnapshot();
+        await loadSnapshot(signal);
       } catch (reload) {
+        if (!currentWrite()) return;
         // Callers that ignore the rethrow rely on this one being reported.
-        error(reload);
-        throw reload;
+        throw snapshotSaveFailure(reload, signal);
       }
-      if (stopped || round !== savingRound || lease !== savingLease) return;
+      if (!currentWrite()) return;
       byId("peer-save-status").textContent = dirty
         ? "Unsaved changes retained; saving will retry."
         : "Loaded the latest snapshot.";
       return;
-    } else {
-      byId("peer-save-status").textContent =
-        "Could not save. Your code is still in this tab.";
-      error(failure);
     }
-    throw failure;
-  } finally {
-    saveBusy = false;
+    throw snapshotSaveFailure(failure, signal);
   }
+}
+function snapshotSaveFailure(failure, signal) {
+  const problem = signal.aborted
+    ? new Error("Saving the code timed out. You can try again.")
+    : failure;
+  byId("peer-save-status").textContent =
+    "Could not save. Your code is still in this tab.";
+  error(problem);
+  return problem;
 }
 function updateRecovery() {
   byId("peer-recover-writer").hidden =
@@ -228,10 +297,15 @@ function updateRecovery() {
     peerRole(state) !== "candidate" ||
     !["active", "finishing"].includes(state.currentRound?.status);
 }
-async function loadSnapshot() {
+async function loadSnapshot(signal) {
   const loadingRound = round;
   const request = ++snapshotRequest;
-  const snapshot = await peerApi(`${roundPath()}/snapshot`);
+  const snapshot = await peerApi(
+    `${roundPath()}/snapshot`,
+    undefined,
+    "GET",
+    signal,
+  );
   if (
     stopped ||
     round !== loadingRound ||
@@ -241,14 +315,26 @@ async function loadSnapshot() {
     return;
   revision = snapshot.revision;
   if (dirty && peerRole(state) === "candidate") return;
-  language = snapshot.language || language;
+  const savedLanguage = snapshot.language || language;
+  const savedCode =
+    snapshot.revision === 0
+      ? (problem?.starterCode?.[savedLanguage] ?? "")
+      : (snapshot.code ?? "");
+  // Keep the live preview until a newer save or the end of the round. One at
+  // the same revision that shows the saved code gives way, so the saved
+  // results are shown; one typed on a later save never does.
+  if (
+    state.currentRound?.status === "active" &&
+    (previewRevision > snapshot.revision ||
+      (previewRevision === snapshot.revision &&
+        nodes.editor.value !== savedCode))
+  )
+    return;
+  previewRevision = -1;
+  language = savedLanguage;
   tests = snapshot.tests;
   workspace.setLanguage(language);
-  workspace.setValue(
-    snapshot.revision === 0
-      ? (problem?.starterCode?.[language] ?? "")
-      : (snapshot.code ?? ""),
-  );
+  workspace.setValue(savedCode);
   if (tests)
     renderWorkspaceResults(nodes, tests, {
       status: finalRunnerStatus(tests, null),
@@ -269,7 +355,7 @@ async function recoverWriter() {
     previousLease = lease;
     await loadSnapshot();
     if (stopped || round !== recoveringRound) return;
-    workspace.setReadOnly(state.currentRound?.status !== "active");
+    updateEditing();
     byId("peer-download").hidden = true;
     byId("peer-save-status").textContent = dirty
       ? "Unsaved changes"
@@ -293,6 +379,7 @@ async function loadRound(nextRound) {
   lease = null;
   revision = 0;
   lastPreviewSeq = -1;
+  previewRevision = -1;
   tests = null;
   problem = null;
   byId("peer-notes").value = "";
@@ -432,7 +519,7 @@ async function refresh(reconnect = false) {
     if (stopped || paused) return;
     updateRecovery();
     const active = next.currentRound?.status === "active";
-    workspace.setReadOnly(!active || peerRole(next) !== "candidate" || !lease);
+    updateEditing();
     byId("peer-finish").disabled = !active;
     byId("peer-language").textContent = language;
     const feedback = next.currentRound?.status === "feedback";
@@ -449,7 +536,7 @@ async function refresh(reconnect = false) {
     if (feedback) await loadFeedback();
     // save() has already said why it failed; the rest of this refresh still
     // has to paint what the server reports.
-    if (next.currentRound?.status === "finishing" && lease && !saveBusy)
+    if (next.currentRound?.status === "finishing")
       await save(true).catch(() => {});
     const stateNotice =
       !next.currentRound &&
@@ -496,7 +583,7 @@ async function refresh(reconnect = false) {
         }, FEEDBACK_WATCH_MS);
       }
       lease = null;
-      workspace.setReadOnly(true);
+      updateEditing();
       await audio.disconnect();
       room = null;
       byId("peer-connect").disabled = true;
@@ -563,6 +650,7 @@ async function connect() {
           ) {
             workspace.setLanguage(packet.language);
             workspace.setValue(packet.code);
+            previewRevision = packet.revision;
           } else void loadSnapshot().catch(error);
         } catch {
           /* Invalid disposable previews never change the authoritative state. */
@@ -570,6 +658,8 @@ async function connect() {
       },
     );
     audioConnected = true;
+    audioDropped = false;
+    updateEditing();
     updatePrestart();
     byId("peer-mute").disabled = false;
     await listDevices();
@@ -805,9 +895,19 @@ byId("peer-device").addEventListener(
   () => void audio.device(byId("peer-device").value).catch(error),
 );
 byId("peer-finish").addEventListener("click", () => {
+  if (finishedRound === round) return;
+  const requested = round;
+  finishedRound = requested;
+  updateEditing();
   void peerApi(`${roundPath()}/finish`, { expectedVersion: state.version })
+    .catch((failure) => {
+      if (finishedRound === requested) finishedRound = -1;
+      updateEditing();
+      throw failure;
+    })
     .then(async () => {
-      if (lease) await save(true).catch(() => {});
+      await savesSettled();
+      await save(true).catch(() => {});
       await refresh();
     })
     .catch(error);
@@ -847,12 +947,47 @@ async function stop() {
   await audio.disconnect();
 }
 byId("peer-exit").addEventListener("click", () => {
+  if (leaving) return;
+  const cannotSave =
+    !lease || !["active", "finishing"].includes(state?.currentRound?.status);
+  const discard = dirty && cannotSave;
+  if (
+    discard &&
+    !window.confirm(
+      "This tab has changes that could not be confirmed as saved. Leave anyway?",
+    )
+  )
+    return;
+  leaving = true;
+  updateEditing();
   void (async () => {
-    if (lease && dirty) await save(false);
+    // Leaving with the changes still waits for a save in flight, which may yet
+    // land, rather than cut it off.
+    if (discard) await savesSettled();
+    else
+      try {
+        await saveBeforeLeaving();
+      } catch (failure) {
+        // The reason shows first; staying is the default, and going without
+        // the code is the candidate's explicit choice.
+        error(failure);
+        if (
+          stopped ||
+          !window.confirm(
+            "Your latest code could not be saved. Leave anyway without it?",
+          )
+        )
+          throw failure;
+      }
     await peerApi(`${base}/leave`, {});
+    dirty = false;
     await stop();
     location.assign(`/peer-lobby?session=${encodeURIComponent(id)}`);
-  })().catch(error);
+  })().catch((failure) => {
+    leaving = false;
+    if (!stopped) updateEditing();
+    error(failure);
+  });
 });
 window.addEventListener("pagehide", (event) => {
   if (!event.persisted) {
@@ -867,7 +1002,7 @@ window.addEventListener("pagehide", (event) => {
   previewTimer = null;
   audioConnected = false;
   room = null;
-  workspace.setReadOnly(true);
+  updateEditing();
   void audio.disconnect().catch(error);
 });
 window.addEventListener("pageshow", (event) => {
@@ -886,7 +1021,7 @@ function startTimers() {
   timers.push(setInterval(() => void refresh().catch(error), 5000));
   timers.push(
     setInterval(() => {
-      if (lease && state?.currentRound?.status === "active")
+      if (!leaving && lease && state?.currentRound?.status === "active")
         void save(false).catch(error);
     }, 5000),
   );

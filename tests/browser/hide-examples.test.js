@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 
 import { DEFAULT_RUNTIME_CONFIG } from "./source.js";
-import { base, browserSuite, it, openPage } from "./suite.js";
+import { browserSuite, it, openPage, gotoInterview } from "./suite.js";
 import { SHOW_SOURCES_KEY } from "../../web/lib.js";
 
 browserSuite({ runtimeConfig: DEFAULT_RUNTIME_CONFIG });
@@ -25,9 +25,7 @@ const problemTab = (page) =>
 
 it("the worked examples can be hidden, and stay hidden on the next visit", async (t) => {
   const page = await openPage(t);
-  await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
-    waitUntil: "domcontentloaded",
-  });
+  await gotoInterview(page, "problem=chargeback-pair-match");
   await page.waitForSelector("#problem-panel .examples");
 
   const first = await problemTab(page);
@@ -54,43 +52,24 @@ it("the worked examples can be hidden, and stay hidden on the next visit", async
   );
 });
 
-it("the interview hides the published problem name when the toggle is off", async (t) => {
-  const page = await openPage(t);
-  await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
-    waitUntil: "domcontentloaded",
+for (const [verb, stored, position, check] of [
+  ["hides", "0", "off", (text) => assert.doesNotMatch(text, /LeetCode:/)],
+  ["shows", "1", "on", (text) => assert.match(text, /LeetCode: 1\. Two Sum/)],
+]) {
+  it(`the interview ${verb} the published problem name when the toggle is ${position}`, async (t) => {
+    const page = await openPage(t);
+    await gotoInterview(page, "problem=chargeback-pair-match");
+    await page.evaluate(
+      ([key, stored]) => localStorage.setItem(key, stored),
+      [SHOW_SOURCES_KEY, stored],
+    );
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page
+      .locator("#problem-panel .problem-detail")
+      .waitFor({ state: "attached" });
+    check(await page.locator("#problem-panel").textContent());
   });
-  await page.evaluate(
-    (key) => localStorage.setItem(key, "0"),
-    SHOW_SOURCES_KEY,
-  );
-  await page.reload({ waitUntil: "domcontentloaded" });
-  await page
-    .locator("#problem-panel .problem-detail")
-    .waitFor({ state: "attached" });
-  assert.doesNotMatch(
-    await page.locator("#problem-panel").textContent(),
-    /LeetCode:/,
-  );
-});
-
-it("the interview shows the published problem name when the toggle is on", async (t) => {
-  const page = await openPage(t);
-  await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
-    waitUntil: "domcontentloaded",
-  });
-  await page.evaluate(
-    (key) => localStorage.setItem(key, "1"),
-    SHOW_SOURCES_KEY,
-  );
-  await page.reload({ waitUntil: "domcontentloaded" });
-  await page
-    .locator("#problem-panel .problem-detail")
-    .waitFor({ state: "attached" });
-  assert.match(
-    await page.locator("#problem-panel").textContent(),
-    /LeetCode: 1\. Two Sum/,
-  );
-});
+}
 
 // The Add a case placeholder is the judge's first input, a worked case in its
 // own right, so hiding the examples has to hide it too.
@@ -100,9 +79,7 @@ it("hiding the examples also hides the Add a case placeholder", async (t) => {
     page.evaluate(
       () => document.querySelector("#candidate-case-input").placeholder,
     );
-  await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
-    waitUntil: "domcontentloaded",
-  });
+  await gotoInterview(page, "problem=chargeback-pair-match");
   await page.waitForFunction(
     () => document.querySelector("#candidate-case-input").placeholder !== "",
   );
@@ -138,9 +115,7 @@ it("the examples still render when storage cannot be reached", async (t) => {
       },
     });
   });
-  await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
-    waitUntil: "domcontentloaded",
-  });
+  await gotoInterview(page, "problem=chargeback-pair-match");
   await page.waitForSelector("#problem-panel .examples");
   await page.check("#hide-examples");
   assert.equal((await problemTab(page)).examples, 0);

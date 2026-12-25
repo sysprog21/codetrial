@@ -16,6 +16,21 @@ function file(t, bytes) {
   fs.writeFileSync(name, bytes);
   return name;
 }
+/// Applies `change` right after the first `fstatSync`, and answers whether it ran.
+function changeAfterFirstStat(t, change) {
+  const stat = fs.fstatSync;
+  let changed = false;
+  t.mock.method(fs, "fstatSync", (fd, options) => {
+    const result = stat(fd, options);
+    if (!changed) {
+      changed = true;
+      change();
+    }
+    return result;
+  });
+  return () => changed;
+}
+
 test("regular input accepts the exact byte cap and refuses one more byte", (t) => {
   const name = file(t, Buffer.alloc(8, 1));
   assert.equal(readReplayFile(name, 8, "replay input").length, 8);
@@ -26,38 +41,24 @@ test("regular input accepts the exact byte cap and refuses one more byte", (t) =
 });
 test("growth below the read cap is still detected by the final stat", (t) => {
   const name = file(t, "abc");
-  const stat = fs.fstatSync;
-  let grew = false;
-  t.mock.method(fs, "fstatSync", (fd, options) => {
-    const result = stat(fd, options);
-    if (!grew) {
-      grew = true;
-      fs.appendFileSync(name, "d");
-    }
-    return result;
+  const changed = changeAfterFirstStat(t, () => {
+    fs.appendFileSync(name, "d");
   });
   assert.throws(() => readReplayFile(name, 8, "replay input"), {
     reason: "input-changed",
   });
-  assert.equal(grew, true);
+  assert.equal(changed(), true);
 });
 test("same-size rewrite with an observed metadata change refuses", (t) => {
   const name = file(t, "abc");
-  const stat = fs.fstatSync;
-  let changed = false;
-  t.mock.method(fs, "fstatSync", (fd, options) => {
-    const result = stat(fd, options);
-    if (!changed) {
-      changed = true;
-      fs.writeFileSync(name, "def");
-      fs.utimesSync(name, 1, 1);
-    }
-    return result;
+  const changed = changeAfterFirstStat(t, () => {
+    fs.writeFileSync(name, "def");
+    fs.utimesSync(name, 1, 1);
   });
   assert.throws(() => readReplayFile(name, 8, "replay input"), {
     reason: "input-changed",
   });
-  assert.equal(changed, true);
+  assert.equal(changed(), true);
 });
 test("shared JSON decoding validates nested keys and encoding without coercion", () => {
   assert.deepEqual(
@@ -112,18 +113,11 @@ test("typed input reasons distinguish missing, invalid and malformed files", (t)
 
 test("file growth past the cap has the same input-limit reason as an initially oversized file", (t) => {
   const name = file(t, "12345678");
-  const stat = fs.fstatSync;
-  let grew = false;
-  t.mock.method(fs, "fstatSync", (fd, options) => {
-    const result = stat(fd, options);
-    if (!grew) {
-      grew = true;
-      fs.appendFileSync(name, "9");
-    }
-    return result;
+  const changed = changeAfterFirstStat(t, () => {
+    fs.appendFileSync(name, "9");
   });
   assert.throws(() => readReplayFile(name, 8, "input"), {
     reason: "input-limit",
   });
-  assert.equal(grew, true);
+  assert.equal(changed(), true);
 });

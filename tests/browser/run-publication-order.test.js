@@ -10,12 +10,13 @@ import assert from "node:assert/strict";
 
 import {
   FAKE_MEDIA,
-  base,
   browserSuite,
   fakeRoom,
   it,
   joinRoom,
   openPage,
+  gotoInterview,
+  waitForWords,
 } from "./suite.js";
 
 browserSuite({ args: FAKE_MEDIA });
@@ -56,12 +57,7 @@ async function connectedPage(t) {
   const page = await openPage(t);
   await fakeRoom(page);
   await page.addInitScript(EDIT_AT_ANSWER);
-  await page.goto(
-    `${base}/interview.html?problem=two-sum&language=javascript`,
-    {
-      waitUntil: "domcontentloaded",
-    },
-  );
+  await gotoInterview(page, "problem=two-sum&language=javascript");
   // The judge's first case filling the input is the readiness signal; 120 s
   // is headroom for a busy gate, not a measured load time.
   await page.waitForFunction(
@@ -222,11 +218,7 @@ function attempts(page, topic) {
 /// Waits for the results label to say the results did not reach the
 /// interviewer, and returns the results the page published since `from`.
 async function resultsWithheld(page, from) {
-  await page.waitForFunction(() =>
-    document
-      .querySelector("#results-label")
-      ?.textContent.includes("not sent to the interviewer"),
-  );
+  await waitForWords(page, "#results-label", "not sent to the interviewer");
   return (await publishedSince(page, from)).filter(
     (item) => item.topic === "test_results",
   );

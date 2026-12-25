@@ -18,7 +18,16 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
 import { functionBody, launchChromium, reaches, read } from "./source.js";
-import { base, browser, browserSuite, it } from "./suite.js";
+import {
+  base,
+  browser,
+  browserSuite,
+  it,
+  restorePage,
+  waitForEnabled,
+  waitForWords,
+  waitForText,
+} from "./suite.js";
 import { ACTIVE_CONTRACT, frameworkPhases } from "../../web/lib.js";
 import { PRACTICE_LIST_KEY } from "../../web/practice-list.js";
 
@@ -581,11 +590,7 @@ for (const change of ["manual edit", "pageshow"]) {
       assert.equal(await page.locator("#attempt-history > li").count(), 0);
 
       failing.delete("/api/reports");
-      await page.evaluate(() =>
-        window.dispatchEvent(
-          new PageTransitionEvent("pageshow", { persisted: true }),
-        ),
-      );
+      await restorePage(page);
       await page.waitForFunction(() =>
         document
           .querySelector("#progress-summary")
@@ -1938,12 +1943,7 @@ async function heldLobby(page) {
 const awaitReady = (page) =>
   reaches(page, () => !document.querySelector("#start").disabled);
 
-const restore = (page) =>
-  page.evaluate(() =>
-    window.dispatchEvent(
-      new PageTransitionEvent("pageshow", { persisted: true }),
-    ),
-  );
+const restore = (page) => restorePage(page);
 
 async function checkPendingSessionRestore(page, check) {
   let release;
@@ -1975,9 +1975,7 @@ async function toggleProblemPicker(page) {
 
 async function openTopicFilter(page) {
   await toggleProblemPicker(page);
-  await page.waitForFunction(
-    () => !document.querySelector("#problem-topic").disabled,
-  );
+  await waitForEnabled(page, "#problem-topic");
 }
 
 const practiceInput = (page, id) =>
@@ -2066,17 +2064,13 @@ lobbyTest(
     await practiceInput(page, MEDIUM[0]).check();
     await practiceInput(page, MEDIUM[1]).check();
     await page.reload({ waitUntil: "domcontentloaded" });
-    await page.waitForFunction(
-      () => !document.querySelector("#random-problem").disabled,
-    );
+    await waitForEnabled(page, "#random-problem");
     assert.equal(await practiceInput(page, MEDIUM[0]).isChecked(), true);
     assert.equal(await practiceInput(page, MEDIUM[1]).isChecked(), true);
     await openTopicFilter(page);
     await practiceInput(page, MEDIUM[0]).uncheck();
     await page.reload({ waitUntil: "domcontentloaded" });
-    await page.waitForFunction(
-      () => !document.querySelector("#random-problem").disabled,
-    );
+    await waitForEnabled(page, "#random-problem");
     assert.equal(await practiceInput(page, MEDIUM[0]).isChecked(), false);
     assert.equal(await practiceInput(page, MEDIUM[1]).isChecked(), true);
     assert.deepEqual(
@@ -2470,9 +2464,7 @@ lobbyTest(
     assert.equal(await practiceInput(page, EASY[1]).isVisible(), false);
     assert.equal(await practiceInput(page, HARD[0]).isVisible(), true);
     await restore(page);
-    await page.waitForFunction(
-      () => !document.querySelector("#practice-list-pick").disabled,
-    );
+    await waitForEnabled(page, "#practice-list-pick");
     assert.equal((await snapshot(page)).card, HARD[0]);
     assert.equal(await practiceInput(page, HARD[0]).isVisible(), true);
     await page.click(`[data-problem="${MEDIUM[0]}"]`);
@@ -2530,9 +2522,7 @@ lobbyTest(
         true,
       );
       release();
-      await page.waitForFunction(
-        () => !document.querySelector("#practice-list-pick").disabled,
-      );
+      await waitForEnabled(page, "#practice-list-pick");
       release = holdHistory();
       await restore(page);
       assert.equal(
@@ -2540,9 +2530,7 @@ lobbyTest(
         true,
       );
       release();
-      await page.waitForFunction(
-        () => !document.querySelector("#practice-list-pick").disabled,
-      );
+      await waitForEnabled(page, "#practice-list-pick");
     } finally {
       release();
     }
@@ -3129,10 +3117,10 @@ lobbyTest(
     await page
       .locator('[name="problem-search-mode"][value="leetcode"]')
       .check();
-    await page.waitForFunction(() =>
-      document
-        .querySelector("#problem-filter-summary")
-        .textContent.includes("matching LeetCode number or title"),
+    await waitForWords(
+      page,
+      "#problem-filter-summary",
+      "matching LeetCode number or title",
     );
     assert.equal(
       await page.locator(`[data-problem="${chosen}"]`).isVisible(),
@@ -3142,10 +3130,10 @@ lobbyTest(
     assert.equal((await snapshot(page)).card, originalRecommendation);
 
     await page.fill("#problem-search", "20");
-    await page.waitForFunction(() =>
-      document
-        .querySelector("#problem-filter-summary")
-        .textContent.includes("matching LeetCode number or title"),
+    await waitForWords(
+      page,
+      "#problem-filter-summary",
+      "matching LeetCode number or title",
     );
     assert.equal(
       await page.locator(`[data-problem="${EASY[1]}"]`).isVisible(),
@@ -3340,10 +3328,10 @@ lobbyTest(
       await page
         .locator('[name="problem-search-mode"][value="leetcode"]')
         .check();
-      await page.waitForFunction(
-        () =>
-          document.querySelector("#problem-filter-summary").textContent ===
-          "Loading LeetCode titles and numbers...",
+      await waitForText(
+        page,
+        "#problem-filter-summary",
+        "Loading LeetCode titles and numbers...",
       );
 
       // The grid is hidden, and its card.hidden flags have not been refreshed.
@@ -3356,10 +3344,10 @@ lobbyTest(
       );
 
       releaseMap();
-      await page.waitForFunction(() =>
-        document
-          .querySelector("#problem-filter-summary")
-          .textContent.includes("matching LeetCode number or title"),
+      await waitForWords(
+        page,
+        "#problem-filter-summary",
+        "matching LeetCode number or title",
       );
       const state = await snapshot(page);
       assert.notEqual(state.card, easyArray);
@@ -3400,10 +3388,10 @@ lobbyTest(
       await page
         .locator('[name="problem-search-mode"][value="leetcode"]')
         .check();
-      await page.waitForFunction(
-        () =>
-          document.querySelector("#problem-filter-summary").textContent ===
-          "Loading LeetCode titles and numbers...",
+      await waitForText(
+        page,
+        "#problem-filter-summary",
+        "Loading LeetCode titles and numbers...",
       );
       assert.equal(
         await page.locator(".problem-card:visible").count(),
@@ -3413,10 +3401,10 @@ lobbyTest(
       assert.equal((await snapshot(page)).card, originalRecommendation);
 
       releaseMap();
-      await page.waitForFunction(() =>
-        document
-          .querySelector("#problem-filter-summary")
-          .textContent.includes("matching LeetCode number or title"),
+      await waitForWords(
+        page,
+        "#problem-filter-summary",
+        "matching LeetCode number or title",
       );
       assert.equal(
         await page.locator(".problem-grid").evaluate((grid) => !grid.hidden),
@@ -3451,11 +3439,7 @@ lobbyTest(
     await page
       .locator('[name="problem-search-mode"][value="leetcode"]')
       .check();
-    await page.waitForFunction(() =>
-      document
-        .querySelector("#problem-filter-summary")
-        .textContent.includes("could not be loaded"),
-    );
+    await waitForWords(page, "#problem-filter-summary", "could not be loaded");
     assert.equal(
       await page.locator(".problem-card:visible").count(),
       0,
@@ -3499,10 +3483,10 @@ lobbyTest(
         '[name="problem-search-mode"][value="scenario"]',
       );
       await leetcode.check();
-      await page.waitForFunction(
-        () =>
-          document.querySelector("#problem-filter-summary").textContent ===
-          "Loading LeetCode titles and numbers...",
+      await waitForText(
+        page,
+        "#problem-filter-summary",
+        "Loading LeetCode titles and numbers...",
       );
       assert.equal(await page.locator(".problem-card:visible").count(), 0);
 
@@ -3520,10 +3504,10 @@ lobbyTest(
         "a pending title lookup must hide the entire problem grid",
       );
       releaseMap();
-      await page.waitForFunction(() =>
-        document
-          .querySelector("#problem-filter-summary")
-          .textContent.includes("matching LeetCode number or title"),
+      await waitForWords(
+        page,
+        "#problem-filter-summary",
+        "matching LeetCode number or title",
       );
     } finally {
       releaseMap();
@@ -3578,11 +3562,7 @@ lobbyTest(
     await lobby(page);
 
     await toggleProblemPicker(page);
-    await page.waitForFunction(() =>
-      document
-        .querySelector("#problem-filter-summary")
-        .textContent.includes("could not be loaded"),
-    );
+    await waitForWords(page, "#problem-filter-summary", "could not be loaded");
     assert.equal(await page.locator("#problem-topic").isDisabled(), true);
 
     await toggleProblemPicker(page);
@@ -4507,10 +4487,10 @@ lobbyTest(
       /Topic filters load when the specific-problem picker opens\.$/,
     );
     await toggleProblemPicker(page);
-    await page.waitForFunction(
-      () =>
-        document.querySelector("#problem-filter-summary").textContent ===
-        "Topic filters could not be loaded.",
+    await waitForText(
+      page,
+      "#problem-filter-summary",
+      "Topic filters could not be loaded.",
     );
     assert.match(
       await weakTopics.textContent(),
@@ -4657,11 +4637,7 @@ lobbyTest(
     assert.equal((await snapshot(page)).duration, "30");
 
     session.maxDurationMin = 60;
-    await page.evaluate(() =>
-      window.dispatchEvent(
-        new PageTransitionEvent("pageshow", { persisted: true }),
-      ),
-    );
+    await restorePage(page);
     await page.waitForFunction(
       () =>
         document.querySelector("[data-duration].selected")?.dataset.duration ===
@@ -4678,16 +4654,10 @@ lobbyTest(
     await page.click('[data-duration="30"]');
 
     session.maxDurationMin = 90;
-    await page.evaluate(() =>
-      window.dispatchEvent(
-        new PageTransitionEvent("pageshow", { persisted: true }),
-      ),
-    );
+    await restorePage(page);
     // The 60 button comes back only once the restored lobby has read the new
     // ceiling, so the length below is checked after the session answered.
-    await page.waitForFunction(
-      () => !document.querySelector('[data-duration="60"]').disabled,
-    );
+    await waitForEnabled(page, '[data-duration="60"]');
     assert.equal((await snapshot(page)).duration, "30");
   },
 );
@@ -4881,9 +4851,11 @@ lobbyTest(
   },
 );
 
-lobbyTest(
-  "a start after the session failed sends the length on screen",
-  async (page) => {
+for (const [sent, clicked, duration] of [
+  ["the length on screen", null, "45"],
+  ["a length the candidate clicked", '[data-duration="60"]', "60"],
+]) {
+  lobbyTest(`a start after the session failed sends ${sent}`, async (page) => {
     session = null;
     failing = new Set(["/api/session"]);
     await page.goto(`${base}/`, { waitUntil: "domcontentloaded" });
@@ -4893,32 +4865,13 @@ lobbyTest(
         .querySelector('[data-problem][data-difficulty="Medium"]')
         .click(),
     );
+    if (clicked) await page.click(clicked);
     await page.click("#start");
 
     await page.waitForURL(/\/interview/);
-    assert.equal(new URL(page.url()).searchParams.get("duration"), "45");
-  },
-);
-
-lobbyTest(
-  "a start after the session failed sends a length the candidate clicked",
-  async (page) => {
-    session = null;
-    failing = new Set(["/api/session"]);
-    await page.goto(`${base}/`, { waitUntil: "domcontentloaded" });
-    await awaitReady(page);
-    await page.evaluate(() =>
-      document
-        .querySelector('[data-problem][data-difficulty="Medium"]')
-        .click(),
-    );
-    await page.click('[data-duration="60"]');
-    await page.click("#start");
-
-    await page.waitForURL(/\/interview/);
-    assert.equal(new URL(page.url()).searchParams.get("duration"), "60");
-  },
-);
+    assert.equal(new URL(page.url()).searchParams.get("duration"), duration);
+  });
+}
 
 lobbyTest(
   "the recommendation does not move once it is on screen",
@@ -6969,9 +6922,7 @@ const recordDownloadNames = (page) =>
     };
   });
 const takeDownloadNames = async (page, count = 0) => {
-  await page.waitForFunction(
-    () => !document.querySelector("#attempt-download-selected")?.disabled,
-  );
+  await waitForEnabled(page, "#attempt-download-selected");
   // Report exports may still be waiting for the optional problem map.
   if (count)
     await page.waitForFunction(
@@ -7407,11 +7358,7 @@ for (const storage of ["device", "account"]) {
             });
           });
           await copy.click();
-          await page.waitForFunction(
-            () =>
-              document.querySelector("[data-copy-code-status]")?.textContent ===
-              "Copied!",
-          );
+          await waitForText(page, "[data-copy-code-status]", "Copied!");
           assert.equal(await page.evaluate(() => window.copiedCode), code);
         } else {
           assert.equal(await copy.count(), 0);
@@ -9892,95 +9839,53 @@ lobbyTest(
     );
     await page.press("#github-login", "Enter");
     assert.deepEqual((await login).postDataJSON(), { login: "candidate" });
-    await page.waitForFunction(
-      () =>
-        document.querySelector("#account-status").textContent ===
-        "Signed in as candidate",
-    );
+    await waitForText(page, "#account-status", "Signed in as candidate");
   },
 );
 
-lobbyTest(
-  "composition Enter does not submit a GitHub username",
-  async (page) => {
-    session = { signedIn: false, loginRequired: true };
-    let release;
-    holdLogin = new Promise((resolve) => (release = resolve));
-    try {
-      await lobby(page);
-      await page.fill("#github-login", "composing");
-      const login = page.waitForRequest((request) =>
-        request.url().endsWith("/api/login"),
-      );
-      await page.evaluate(() =>
-        document.querySelector("#github-login").dispatchEvent(
-          new KeyboardEvent("keydown", {
-            key: "Enter",
-            isComposing: true,
-            bubbles: true,
-          }),
-        ),
-      );
-      // Hold the response so an early submit fails on its payload rather than
-      // hiding the field while the test is still entering the committed name.
-      await page.fill("#github-login", "candidate");
-      await page.press("#github-login", "Enter");
-      assert.deepEqual((await login).postDataJSON(), { login: "candidate" });
-      release();
-      await page.waitForFunction(
-        () =>
-          document.querySelector("#account-status").textContent ===
-          "Signed in as candidate",
-      );
-    } finally {
-      release();
-    }
-  },
-);
-
-lobbyTest(
-  "composition-end Enter does not submit a GitHub username",
-  async (page) => {
-    session = { signedIn: false, loginRequired: true };
-    let release;
-    holdLogin = new Promise((resolve) => (release = resolve));
-    try {
-      await lobby(page);
-      await page.fill("#github-login", "composing");
-      const login = page.waitForRequest((request) =>
-        request.url().endsWith("/api/login"),
-      );
-      await page.evaluate(() => {
-        const input = document.querySelector("#github-login");
-        input.dispatchEvent(
-          new CompositionEvent("compositionend", {
-            data: "composing",
-            bubbles: true,
-          }),
+for (const [label, events] of [
+  ["composition", [["keydown", { key: "Enter", isComposing: true }]]],
+  [
+    "composition-end",
+    [
+      ["compositionend", { data: "composing" }],
+      ["keydown", { key: "Enter", keyCode: 229, isComposing: false }],
+    ],
+  ],
+]) {
+  lobbyTest(
+    `${label} Enter does not submit a GitHub username`,
+    async (page) => {
+      session = { signedIn: false, loginRequired: true };
+      let release;
+      holdLogin = new Promise((resolve) => (release = resolve));
+      try {
+        await lobby(page);
+        await page.fill("#github-login", "composing");
+        const login = page.waitForRequest((request) =>
+          request.url().endsWith("/api/login"),
         );
-        input.dispatchEvent(
-          new KeyboardEvent("keydown", {
-            key: "Enter",
-            keyCode: 229,
-            isComposing: false,
-            bubbles: true,
-          }),
-        );
-      });
-      await page.fill("#github-login", "candidate");
-      await page.press("#github-login", "Enter");
-      assert.deepEqual((await login).postDataJSON(), { login: "candidate" });
-      release();
-      await page.waitForFunction(
-        () =>
-          document.querySelector("#account-status").textContent ===
-          "Signed in as candidate",
-      );
-    } finally {
-      release();
-    }
-  },
-);
+        await page.evaluate((events) => {
+          for (const [type, init] of events) {
+            const Kind = type === "keydown" ? KeyboardEvent : CompositionEvent;
+            document
+              .querySelector("#github-login")
+              .dispatchEvent(new Kind(type, { ...init, bubbles: true }));
+          }
+        }, events);
+        // Hold the response so an early submit fails on its payload rather than
+        // hiding the field while the test is still entering the committed name.
+        await page.fill("#github-login", "candidate");
+        await page.press("#github-login", "Enter");
+        assert.deepEqual((await login).postDataJSON(), { login: "candidate" });
+        release();
+        await waitForText(page, "#account-status", "Signed in as candidate");
+      } finally {
+        release();
+      }
+    },
+  );
+}
 
 lobbyTest(
   "Enter does not submit again while the GitHub choice is pending",
@@ -10004,11 +9909,7 @@ lobbyTest(
       await page.press("#github-login", "Enter");
       await page.press("#github-login", "Enter");
       release();
-      await page.waitForFunction(
-        () =>
-          document.querySelector("#account-status").textContent ===
-          "Signed in as candidate",
-      );
+      await waitForText(page, "#account-status", "Signed in as candidate");
       assert.equal(submitted.length, 1);
     } finally {
       release();
@@ -10106,11 +10007,7 @@ lobbyTest(
         "Start sent another login while the header login was pending",
       );
       release();
-      await page.waitForFunction(
-        () =>
-          document.querySelector("#account-status").textContent ===
-          "Signed in as candidate",
-      );
+      await waitForText(page, "#account-status", "Signed in as candidate");
       assert.equal(
         submitted.length,
         1,
@@ -10250,11 +10147,7 @@ lobbyTest("a failed GitHub login can be retried with Enter", async (page) => {
   );
   await page.press("#github-login", "Enter");
   assert.deepEqual((await retry).postDataJSON(), { login: "candidate" });
-  await page.waitForFunction(
-    () =>
-      document.querySelector("#account-status").textContent ===
-      "Signed in as candidate",
-  );
+  await waitForText(page, "#account-status", "Signed in as candidate");
 });
 
 for (const trigger of ["Enter", "button"]) {
@@ -10892,10 +10785,10 @@ for (const failure of ["timeout", 502, 503, 504, "connection loss"]) {
           assert.equal(await peer.evaluate((link) => link.inert), true);
           await expireStalledRequest(page);
         }
-        await page.waitForFunction(() =>
-          document
-            .querySelector("#account-status")
-            .textContent.includes("Could not confirm sign-out"),
+        await waitForWords(
+          page,
+          "#account-status",
+          "Could not confirm sign-out",
         );
         assert.equal(await page.locator("#logout").isEnabled(), true);
         assert.equal(await page.locator("#start").isDisabled(), true);
@@ -11144,9 +11037,7 @@ lobbyTest(
       reports.release();
     }
     await retry.waitFor();
-    await page.waitForFunction(
-      () => !document.querySelector("#login-link").disabled,
-    );
+    await waitForEnabled(page, "#login-link");
     assert.equal(sessionReads, 3);
     assert.equal(await isFocused(retry), true);
   },
@@ -11169,9 +11060,7 @@ lobbyTest(
     } finally {
       read.release();
     }
-    await page.waitForFunction(
-      () => !document.querySelector("#login-link").disabled,
-    );
+    await waitForEnabled(page, "#login-link");
     assert.equal(await page.locator("#logout").isVisible(), true);
     assert.equal(await isFocused(retry), true);
   },
@@ -12448,11 +12337,7 @@ lobbyTest(
       return form.hidden && name.value === "" && status.textContent === "";
     });
     await page.evaluate(() => globalThis.releasePresetLock());
-    await page.waitForFunction(
-      () =>
-        document.querySelector("#session-preset-status").textContent ===
-        "Saved One save.",
-    );
+    await waitForText(page, "#session-preset-status", "Saved One save.");
     assert.equal(await submit.isDisabled(), false);
     await page.click("#open-session-presets");
     assert.equal(
@@ -13511,210 +13396,102 @@ lobbyTest(
   },
 );
 
-lobbyTest(
-  "example drawing is opt-in and stays off in Whiteboard",
-  async (page) => {
-    for (const enabled of [false, true]) {
-      await lobby(page);
-      await page.locator(".advanced-settings > summary").click();
-      const toggle = page.getByRole("checkbox", {
-        name: "Enable Example drawing",
-        exact: true,
-      });
-      assert.equal(await toggle.isChecked(), false);
-      if (enabled) await toggle.check();
-      await page.click("#start");
-      await page.waitForURL(/\/interview/);
-      assert.equal(
-        new URL(page.url()).searchParams.get("exampleDrawing"),
-        enabled ? "1" : null,
-      );
-    }
-    await lobby(page);
+for (const { setting, label, name, inWhiteboard } of [
+  {
+    setting: "exampleDrawing",
+    label: "example drawing",
+    name: "Enable Example drawing",
+    inWhiteboard: false,
+  },
+  {
+    setting: "candidateLed",
+    label: "candidate led",
+    name: "Candidate-led coding",
+    inWhiteboard: true,
+  },
+]) {
+  const openSetting = async (page) => {
     await page.locator(".advanced-settings > summary").click();
-    const toggle = page.getByRole("checkbox", {
-      name: "Enable Example drawing",
-      exact: true,
-    });
-    await toggle.check();
-    await page.click('[data-mode="whiteboard"]');
-    assert.equal(await toggle.isDisabled(), true);
+    return page.getByRole("checkbox", { name, exact: true });
+  };
+  const reload = async (page) => {
+    await page.reload();
+    await awaitReady(page);
+    return openSetting(page);
+  };
+  const startedWith = async (page) => {
     await page.click("#start");
     await page.waitForURL(/\/interview/);
-    assert.equal(new URL(page.url()).searchParams.get("exampleDrawing"), null);
-  },
-);
+    return new URL(page.url()).searchParams.get(setting);
+  };
 
-lobbyTest(
-  "example drawing choice survives reload and can be turned off",
-  async (page) => {
-    await lobby(page);
-    await page.locator(".advanced-settings > summary").click();
-    const toggle = page.getByRole("checkbox", {
-      name: "Enable Example drawing",
-      exact: true,
-    });
-    assert.equal(await toggle.isChecked(), false);
-    await toggle.check();
-    assert.equal(
-      await page.evaluate(
-        () =>
-          JSON.parse(localStorage.getItem("codetrial.interviewSettings"))
-            ?.exampleDrawing,
-      ),
-      true,
-    );
-    await page.reload();
-    await awaitReady(page);
-    await page.locator(".advanced-settings > summary").click();
-    assert.equal(await toggle.isChecked(), true);
-    await page.click('[data-mode="whiteboard"]');
-    await page.reload();
-    await awaitReady(page);
-    await page.locator(".advanced-settings > summary").click();
-    assert.equal(await toggle.isDisabled(), true);
-    assert.equal(await toggle.isChecked(), true);
-    await page.click('[data-mode="coding"]');
-    await toggle.uncheck();
-    await page.reload();
-    await awaitReady(page);
-    await page.locator(".advanced-settings > summary").click();
-    assert.equal(await toggle.isChecked(), false);
-    assert.equal(await toggle.isDisabled(), false);
-  },
-);
-
-for (const settings of [
-  {},
-  { exampleDrawing: "true" },
-  { exampleDrawing: false },
-]) {
   lobbyTest(
-    `example drawing stays off without a stored true choice: ${JSON.stringify(settings)}`,
+    `${label} is opt-in and stays ${inWhiteboard ? "on" : "off"} in Whiteboard`,
     async (page) => {
-      await page.addInitScript(
-        (value) =>
-          localStorage.setItem(
-            "codetrial.interviewSettings",
-            JSON.stringify(value),
-          ),
-        settings,
-      );
+      for (const enabled of [false, true]) {
+        await lobby(page);
+        const toggle = await openSetting(page);
+        assert.equal(await toggle.isChecked(), false);
+        if (enabled) await toggle.check();
+        assert.equal(await startedWith(page), enabled ? "1" : null);
+      }
       await lobby(page);
-      await page.locator(".advanced-settings > summary").click();
-      assert.equal(
-        await page
-          .getByRole("checkbox", {
-            name: "Enable Example drawing",
-            exact: true,
-          })
-          .isChecked(),
-        false,
-      );
+      const toggle = await openSetting(page);
+      await toggle.check();
+      await page.click('[data-mode="whiteboard"]');
+      assert.equal(await toggle.isDisabled(), !inWhiteboard);
+      assert.equal(await startedWith(page), inWhiteboard ? "1" : null);
     },
   );
-}
 
-lobbyTest(
-  "candidate led coding is opt-in and stays on in Whiteboard",
-  async (page) => {
-    for (const enabled of [false, true]) {
+  lobbyTest(
+    `${label} choice survives reload and can be turned off`,
+    async (page) => {
       await lobby(page);
-      await page.locator(".advanced-settings > summary").click();
-      const toggle = page.getByRole("checkbox", {
-        name: "Candidate-led coding",
-        exact: true,
-      });
+      let toggle = await openSetting(page);
       assert.equal(await toggle.isChecked(), false);
-      if (enabled) await toggle.check();
-      await page.click("#start");
-      await page.waitForURL(/\/interview/);
+      await toggle.check();
       assert.equal(
-        new URL(page.url()).searchParams.get("candidateLed"),
-        enabled ? "1" : null,
+        await page.evaluate(
+          (setting) =>
+            JSON.parse(localStorage.getItem("codetrial.interviewSettings"))?.[
+              setting
+            ],
+          setting,
+        ),
+        true,
       );
-    }
-    await lobby(page);
-    await page.locator(".advanced-settings > summary").click();
-    const toggle = page.getByRole("checkbox", {
-      name: "Candidate-led coding",
-      exact: true,
-    });
-    await toggle.check();
-    await page.click('[data-mode="whiteboard"]');
-    assert.equal(await toggle.isDisabled(), false);
-    await page.click("#start");
-    await page.waitForURL(/\/interview/);
-    assert.equal(new URL(page.url()).searchParams.get("candidateLed"), "1");
-  },
-);
-
-lobbyTest(
-  "candidate led choice survives reload and can be turned off",
-  async (page) => {
-    await lobby(page);
-    await page.locator(".advanced-settings > summary").click();
-    const toggle = page.getByRole("checkbox", {
-      name: "Candidate-led coding",
-      exact: true,
-    });
-    assert.equal(await toggle.isChecked(), false);
-    await toggle.check();
-    assert.equal(
-      await page.evaluate(
-        () =>
-          JSON.parse(localStorage.getItem("codetrial.interviewSettings"))
-            ?.candidateLed,
-      ),
-      true,
-    );
-    await page.reload();
-    await awaitReady(page);
-    await page.locator(".advanced-settings > summary").click();
-    assert.equal(await toggle.isChecked(), true);
-    await page.click('[data-mode="whiteboard"]');
-    await page.reload();
-    await awaitReady(page);
-    await page.locator(".advanced-settings > summary").click();
-    assert.equal(await toggle.isDisabled(), false);
-    assert.equal(await toggle.isChecked(), true);
-    await toggle.uncheck();
-    await page.reload();
-    await awaitReady(page);
-    await page.locator(".advanced-settings > summary").click();
-    assert.equal(await toggle.isChecked(), false);
-  },
-);
-
-for (const settings of [
-  {},
-  { candidateLed: "true" },
-  { candidateLed: false },
-]) {
-  lobbyTest(
-    `candidate led stays off without a stored true choice: ${JSON.stringify(settings)}`,
-    async (page) => {
-      await page.addInitScript(
-        (value) =>
-          localStorage.setItem(
-            "codetrial.interviewSettings",
-            JSON.stringify(value),
-          ),
-        settings,
-      );
-      await lobby(page);
-      await page.locator(".advanced-settings > summary").click();
-      assert.equal(
-        await page
-          .getByRole("checkbox", {
-            name: "Candidate-led coding",
-            exact: true,
-          })
-          .isChecked(),
-        false,
-      );
+      toggle = await reload(page);
+      assert.equal(await toggle.isChecked(), true);
+      await page.click('[data-mode="whiteboard"]');
+      toggle = await reload(page);
+      assert.equal(await toggle.isDisabled(), !inWhiteboard);
+      assert.equal(await toggle.isChecked(), true);
+      if (!inWhiteboard) await page.click('[data-mode="coding"]');
+      await toggle.uncheck();
+      toggle = await reload(page);
+      assert.equal(await toggle.isChecked(), false);
+      assert.equal(await toggle.isDisabled(), false);
     },
   );
+
+  for (const settings of [{}, { [setting]: "true" }, { [setting]: false }]) {
+    lobbyTest(
+      `${label} stays off without a stored true choice: ${JSON.stringify(settings)}`,
+      async (page) => {
+        await page.addInitScript(
+          (value) =>
+            localStorage.setItem(
+              "codetrial.interviewSettings",
+              JSON.stringify(value),
+            ),
+          settings,
+        );
+        await lobby(page);
+        assert.equal(await (await openSetting(page)).isChecked(), false);
+      },
+    );
+  }
 }
 
 for (const storage of ["account", "device"]) {
@@ -14522,11 +14299,7 @@ lobbyTest("picker remains usable after a late topic error", async (page) => {
     await page.locator('[data-mode="whiteboard"]').click();
     await toggleProblemPicker(page);
     releaseTopics();
-    await page.waitForFunction(() =>
-      document
-        .querySelector("#problem-filter-summary")
-        .textContent.includes("could not be loaded"),
-    );
+    await waitForWords(page, "#problem-filter-summary", "could not be loaded");
     assert.equal(
       await page.locator("#problem-filter-summary").isVisible(),
       true,
@@ -14784,11 +14557,7 @@ lobbyTest(
     assert.equal(await summary(EASY[0]).getAttribute("hidden"), null);
     failing.add("/api/reports");
     await restore(page);
-    await page.waitForFunction(() =>
-      document
-        .querySelector("#progress-summary")
-        .textContent.includes("Could not load"),
-    );
+    await waitForWords(page, "#progress-summary", "Could not load");
     assert.equal(
       await page.locator(".problem-attempt-summary:not([hidden])").count(),
       0,
@@ -15142,10 +14911,10 @@ lobbyTest(
 
       releaseCategories();
       await page.waitForFunction(() => window.downloadNames.length === 2);
-      await page.waitForFunction(() =>
-        document
-          .querySelector("#attempt-download-note")
-          .textContent.includes("allow multiple downloads"),
+      await waitForWords(
+        page,
+        "#attempt-download-note",
+        "allow multiple downloads",
       );
       assert.equal(await downloadSelected.isDisabled(), true);
     } finally {
@@ -15332,10 +15101,7 @@ lobbyTest(
     );
     await restore(page);
     await answered;
-    await page.waitForFunction(
-      () =>
-        document.querySelector("#account-status").textContent === "Signed out",
-    );
+    await waitForText(page, "#account-status", "Signed out");
     assert.equal(await page.locator("#cost-note").isVisible(), false);
   },
 );
@@ -16033,11 +15799,7 @@ lobbyTest(
     const firstPageCount = await page.locator("#attempt-history > li").count();
     assert.ok(firstPageCount < reports.length);
     await controls.next.click();
-    await page.waitForFunction(() =>
-      document
-        .querySelector("#attempt-page-status")
-        .textContent.includes("Page 2"),
-    );
+    await waitForWords(page, "#attempt-page-status", "Page 2");
     await link.click();
     await page.waitForURL(`${base}/replay.html`);
     await page.getByText("No recordings yet.", { exact: true }).waitFor();
@@ -16334,10 +16096,10 @@ for (const outcome of ["success", "failure"]) {
           await link.waitFor();
           assert.equal(await link.getAttribute("inert"), "");
           releaseLogout();
-          await page.waitForFunction(() =>
-            document
-              .querySelector("#account-status")
-              .textContent.includes("Could not confirm sign-out"),
+          await waitForWords(
+            page,
+            "#account-status",
+            "Could not confirm sign-out",
           );
         }
       } finally {
@@ -16522,10 +16284,10 @@ lobbyTest(
       .locator('[name="problem-search-mode"][value="leetcode"]')
       .check();
     await page.locator("#problem-search").fill("Jump Game");
-    await page.waitForFunction(
-      () =>
-        document.querySelector("#problem-filter-summary").textContent ===
-        '1 Medium problem in your list and matching LeetCode number or title "Jump Game" shown.',
+    await waitForText(
+      page,
+      "#problem-filter-summary",
+      '1 Medium problem in your list and matching LeetCode number or title "Jump Game" shown.',
     );
     assert.deepEqual(await visible(), [MEDIUM[0]]);
     const excludedTopic = Object.values(TOPICS_BY_PAGE)
@@ -16609,11 +16371,7 @@ lobbyTest(
       (key) => localStorage.removeItem(key),
       PRACTICE_LIST_KEY,
     );
-    await page.waitForFunction(() =>
-      document
-        .querySelector("#problem-filter-summary")
-        .textContent.includes("Your list is empty"),
-    );
+    await waitForWords(page, "#problem-filter-summary", "Your list is empty");
   },
 );
 
@@ -16716,11 +16474,7 @@ lobbyTest(
     await toggleProblemPicker(page);
     await page.fill("#github-login", "candidate");
     await page.click("#login-link");
-    await page.waitForFunction(
-      () =>
-        document.querySelector("#account-status").textContent ===
-        "Signed in as candidate",
-    );
+    await waitForText(page, "#account-status", "Signed in as candidate");
     await awaitReady(page);
     await openTopicFilter(page);
     assert.equal((await snapshot(page)).card, MEDIUM[0]);
@@ -16840,11 +16594,7 @@ for (const storage of ["account", "device"]) {
         .click();
       page.once("dialog", (dialog) => dialog.accept());
       await rows.locator("[data-delete-report]").click();
-      await page.waitForFunction(
-        () =>
-          document.querySelector("#attempt-page-status").textContent ===
-          "Page 1 of 1",
-      );
+      await waitForText(page, "#attempt-page-status", "Page 1 of 1");
       assert.equal(await rows.count(), 20);
       assert.equal(await previous.isDisabled(), true);
       assert.equal(await next.isDisabled(), true);
@@ -17095,21 +16845,13 @@ lobbyTest(
       await control.focus();
       reports = accountRows.slice(0, 6);
       await restore(page);
-      await page.waitForFunction(
-        () =>
-          document.querySelector("#attempt-page-status").textContent ===
-          "Page 1 of 1",
-      );
+      await waitForText(page, "#attempt-page-status", "Page 1 of 1");
       assert.equal(await controls.isVisible(), true);
       assert.equal(await isFocused(size), true);
 
       reports = accountRows;
       await restore(page);
-      await page.waitForFunction(
-        () =>
-          document.querySelector("#attempt-page-status").textContent ===
-          "Page 1 of 3",
-      );
+      await waitForText(page, "#attempt-page-status", "Page 1 of 3");
     }
     await next.focus();
     reports = accountRows.slice(0, 5);
@@ -17121,11 +16863,7 @@ lobbyTest(
     assert.equal(await isFocused(heading), true);
     reports = accountRows;
     await restore(page);
-    await page.waitForFunction(
-      () =>
-        document.querySelector("#attempt-page-status").textContent ===
-        "Page 1 of 3",
-    );
+    await waitForText(page, "#attempt-page-status", "Page 1 of 3");
     await next.focus();
     reports = [];
     await restore(page);
@@ -17135,11 +16873,7 @@ lobbyTest(
     assert.equal(await isFocused(pageTitle), true);
     reports = accountRows;
     await restore(page);
-    await page.waitForFunction(
-      () =>
-        document.querySelector("#attempt-page-status").textContent ===
-        "Page 1 of 3",
-    );
+    await waitForText(page, "#attempt-page-status", "Page 1 of 3");
     await next.click();
     await page
       .locator("#attempt-history [data-attempt-select]")
@@ -17155,11 +16889,7 @@ lobbyTest(
     );
     session = { signedIn: false };
     await restore(page);
-    await page.waitForFunction(() =>
-      document
-        .querySelector("#progress-summary")
-        .textContent.includes("saved on this device"),
-    );
+    await waitForWords(page, "#progress-summary", "saved on this device");
     assert.equal(await status.textContent(), "Page 1 of 3");
     assert.equal(
       await page.locator("#attempt-download-selected").textContent(),
@@ -17178,11 +16908,7 @@ lobbyTest(
     await next.focus();
     failing.add("/api/reports");
     await restore(page);
-    await page.waitForFunction(() =>
-      document
-        .querySelector("#progress-summary")
-        .textContent.includes("Could not load"),
-    );
+    await waitForWords(page, "#progress-summary", "Could not load");
     assert.equal(await page.locator("#attempt-pagination").isVisible(), false);
     assert.equal(await status.textContent(), "");
     assert.equal(await isFocused(heading), true);
@@ -17206,10 +16932,10 @@ lobbyTest(
     session = { signedIn: true, user: { login: "another-candidate" } };
     failing.add("/api/reports");
     await restore(page);
-    await page.waitForFunction(() =>
-      document
-        .querySelector("#progress-summary")
-        .textContent.includes("Could not load saved account progress"),
+    await waitForWords(
+      page,
+      "#progress-summary",
+      "Could not load saved account progress",
     );
     failing.delete("/api/reports");
     await restore(page);
@@ -17367,9 +17093,7 @@ for (const outcome of ["success", "failure"]) {
       } finally {
         releaseDelete();
       }
-      await page.waitForFunction(
-        () => !document.querySelector("#attempt-page-size").disabled,
-      );
+      await waitForEnabled(page, "#attempt-page-size");
       for (const control of [previous, next, size])
         assert.equal(await control.isDisabled(), false);
       assert.equal(await recordings.getAttribute("inert"), null);

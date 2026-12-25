@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { DEFAULT_RUNTIME_CONFIG, closeSetupCheck } from "./source.js";
-import { base, browserSuite, it, openPage } from "./suite.js";
+import { base, browserSuite, it, openPage, waitForText } from "./suite.js";
 
 browserSuite({ runtimeConfig: DEFAULT_RUNTIME_CONFIG });
 async function open(t, width = 1280, height = 720) {
@@ -25,9 +25,7 @@ it("volume controls preserve positive level across reload and expose session mut
     input.value = "27";
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
-  await page.waitForFunction(
-    () => document.querySelector("#jim-volume-value").textContent === "27%",
-  );
+  await waitForText(page, "#jim-volume-value", "27%");
   await range.focus();
   await range.press("Home");
   await page.waitForFunction(
@@ -57,9 +55,7 @@ it("volume controls preserve positive level across reload and expose session mut
   assert.equal(await page.locator("#jim-muted-indicator").isVisible(), false);
   await page.locator("#jim-mute").click();
   await page.locator("#jim-volume-reset").click();
-  await page.waitForFunction(
-    () => document.querySelector("#jim-volume-value").textContent === "100%",
-  );
+  await waitForText(page, "#jim-volume-value", "100%");
   assert.equal(
     await page.locator("#jim-mute").getAttribute("aria-pressed"),
     "false",

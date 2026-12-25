@@ -1,16 +1,22 @@
 import assert from "node:assert/strict";
 
 import { closeSetupCheck, DEFAULT_RUNTIME_CONFIG } from "./source.js";
-import { base, browser, browserSuite, it, openPage } from "./suite.js";
+import {
+  base,
+  browser,
+  browserSuite,
+  it,
+  openPage,
+  gotoInterview,
+  waitForWords,
+} from "./suite.js";
 
 browserSuite({ runtimeConfig: DEFAULT_RUNTIME_CONFIG });
 
 it("ending an interview shows the original problem below the report title", async (t) => {
   const page = await openPage(t);
   page.on("dialog", (dialog) => dialog.accept());
-  await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
-    waitUntil: "domcontentloaded",
-  });
+  await gotoInterview(page, "problem=chargeback-pair-match");
   await page.waitForFunction(
     () => document.querySelector("#candidate-case-input").placeholder !== "",
   );
@@ -76,11 +82,7 @@ it("a late original-problem lookup cannot put recording A's link on B", async ()
     await mapRequested;
     await page.locator("#replay-report h2").waitFor();
     await page.locator('.replay-item[data-recording="B"]').click();
-    await page.waitForFunction(() =>
-      document
-        .querySelector("#replay-report")
-        .textContent.includes("Template Delimiter Audit"),
-    );
+    await waitForWords(page, "#replay-report", "Template Delimiter Audit");
     await page.evaluate(() => {
       window.reportLinksAdded = [];
       // Both callbacks share the cached lookup. Record even a stale link

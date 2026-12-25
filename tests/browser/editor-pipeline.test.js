@@ -3,7 +3,13 @@
 import assert from "node:assert/strict";
 
 import { closeSetupCheck, DEFAULT_RUNTIME_CONFIG } from "./source.js";
-import { base, browserSuite, it, openPage } from "./suite.js";
+import {
+  browserSuite,
+  it,
+  openPage,
+  gotoInterview,
+  waitForText,
+} from "./suite.js";
 
 browserSuite({ runtimeConfig: DEFAULT_RUNTIME_CONFIG });
 
@@ -29,9 +35,7 @@ async function editorPage(
     problem: "chargeback-pair-match",
     ...params,
   });
-  await page.goto(`${base}/interview.html?${query}`, {
-    waitUntil: "domcontentloaded",
-  });
+  await gotoInterview(page, query);
   await page.waitForFunction(
     () => document.querySelector("#round-plan-summary").textContent !== "",
   );
@@ -249,9 +253,7 @@ it("nested matching ignores quoted brackets and tracks programmatic selection", 
     const position = editor.value.indexOf("[");
     editor.setSelectionRange(position, position);
   });
-  await page.waitForFunction(
-    () => document.querySelector(".matching-bracket")?.textContent === "[",
-  );
+  await waitForText(page, ".matching-bracket", "[");
   assert.deepEqual(await page.locator(".matching-bracket").allTextContents(), [
     "[",
     "]",
@@ -528,9 +530,7 @@ it("disabled auto indentation uses native Enter and retains manual indentation",
     start: code.length + 1,
     end: code.length + 1,
   });
-  await page.waitForFunction(
-    () => document.querySelector("#editor-lines").textContent === "1\n2",
-  );
+  await waitForText(page, "#editor-lines", "1\n2");
   assert.equal(await page.locator("#editor-lines").textContent(), "1\n2");
   assert.ok(await page.locator("#editor-highlight .tok-keyword").count());
   await page.keyboard.press("ControlOrMeta+Z");
