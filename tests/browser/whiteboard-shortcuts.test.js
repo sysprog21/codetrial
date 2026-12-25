@@ -4,7 +4,7 @@ import {
   exerciseTextDraft,
   exerciseTextBaseline,
 } from "./board-text-fixture.js";
-import { DEFAULT_RUNTIME_CONFIG, read } from "./source.js";
+import { DEFAULT_RUNTIME_CONFIG, read, settled } from "./source.js";
 import { base, browserSuite, it, openPage } from "./suite.js";
 import { MAX_STROKES, MAX_STROKES_MESSAGE } from "../../web/whiteboard.js";
 import {
@@ -821,12 +821,7 @@ it("a full board says why the pen and the eraser draw nothing", async (t) => {
     document.querySelector("#board-undo").click();
     document.querySelector("#board-redo").click();
   });
-  await page.evaluate(
-    () =>
-      new Promise((frame) =>
-        requestAnimationFrame(() => requestAnimationFrame(frame)),
-      ),
-  );
+  await settled(page);
   assert.equal(await count(), MAX_STROKES);
   assert.equal(await status.count(), 0, "a stale refusal stays silent");
 

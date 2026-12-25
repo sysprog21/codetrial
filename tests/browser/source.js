@@ -741,13 +741,13 @@ export async function closeSetupCheck(page) {
   );
 }
 
-/// Two frames, so scroll handlers and layout observers have run.
-export function settled(page) {
+/// Let scroll handlers and layout observers run. With a paused clock, pass
+/// the native frame callback saved before installing the clock.
+export function settled(page, frame) {
   return page.evaluate(
-    () =>
-      new Promise((done) =>
-        requestAnimationFrame(() => requestAnimationFrame(done)),
-      ),
+    (next = requestAnimationFrame) =>
+      new Promise((done) => next(() => next(done))),
+    frame,
   );
 }
 

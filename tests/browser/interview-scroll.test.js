@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 
-import { DEFAULT_RUNTIME_CONFIG, reaches } from "./source.js";
+import { DEFAULT_RUNTIME_CONFIG, reaches, settled } from "./source.js";
 import { browserSuite, it, openPage, gotoInterview } from "./suite.js";
 
 browserSuite({ runtimeConfig: DEFAULT_RUNTIME_CONFIG });
@@ -197,12 +197,7 @@ async function openInterview(page) {
 async function waitForStageLayout(page) {
   // Caption DOM changes precede ResizeObserver's placement. Cross a rendering
   // update so assertions cannot pass against the previous stage position.
-  await page.evaluate(
-    () =>
-      new Promise((resolve) =>
-        requestAnimationFrame(() => requestAnimationFrame(resolve)),
-      ),
-  );
+  await settled(page);
 }
 
 it("a short interview viewport can scroll to the test results", async (t) => {
