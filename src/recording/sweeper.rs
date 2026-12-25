@@ -64,39 +64,50 @@ pub async fn stop_recording(
         // that rather than counting a move it did not make.
         return Ok((state, false));
     }
-    if let Some(egress_id) = &recording.egress_id {
-        if let Err(error) = recorder
-            .provider
-            .stop(
-                egress_id,
-                recording.room_name.as_deref().unwrap_or_default(),
-            )
-            .await
-        {
-            // The row moved and the provider did not agree. Both go back, so
-            // the caller can audit the change it made and the sweeper can keep
-            // asking about the job.
-            return Err(StopFailure {
-                state,
-                moved: true,
-                error,
-            });
-        }
-
-        // Written only after the provider agreed. A row with an egress id and
-        // no `stopped_at` is a job that still needs stopping, which is the only
-        // thing that can say so once the state is `failed` and terminal.
-        let accounts = Arc::clone(accounts);
-        let clock = Arc::clone(&recorder.clock);
-        let id = recording.id.clone();
-        if let Err(error) = blocking(move || mark_stopped(&accounts, clock.as_ref(), &id)).await {
-            eprintln!(
-                "recording {} was stopped and the row does not know: {error}",
-                recording.id
-            );
-        }
+    if let Some(egress_id) = &recording.egress_id
+        && let Err(error) = stop_job(accounts, recorder, recording, egress_id).await
+    {
+        // The row moved and the provider did not agree. Both go back, so the
+        // caller can audit the change it made and the sweeper can keep asking
+        // about the job.
+        return Err(StopFailure {
+            state,
+            moved: true,
+            error,
+        });
     }
     Ok((state, true))
+}
+
+/// Stops `recording`'s job `egress_id`, then writes on the row that it is
+/// stopped. The provider's refusal is the caller's to report.
+///
+/// Written only after the provider agreed. A row with an egress id and no
+/// `stopped_at` is a job that still needs stopping, which is the only thing
+/// that can say so once the state is `failed` and terminal.
+async fn stop_job(
+    accounts: &Arc<Accounts>,
+    recorder: &Recorder,
+    recording: &Recording,
+    egress_id: &str,
+) -> Result<(), String> {
+    recorder
+        .provider
+        .stop(
+            egress_id,
+            recording.room_name.as_deref().unwrap_or_default(),
+        )
+        .await?;
+    let accounts = Arc::clone(accounts);
+    let clock = Arc::clone(&recorder.clock);
+    let id = recording.id.clone();
+    if let Err(error) = blocking(move || mark_stopped(&accounts, clock.as_ref(), &id)).await {
+        eprintln!(
+            "recording {} was stopped and the row does not know: {error}",
+            recording.id
+        );
+    }
+    Ok(())
 }
 
 /// Asks the provider for an Egress job and ties the row to it.
@@ -204,21 +215,11 @@ pub async fn settle_new_egress(
     if settled.state.provider_should_run() {
         return;
     }
-    match recorder
-        .provider
-        .stop(egress_id, settled.room_name.as_deref().unwrap_or_default())
-        .await
-    {
-        Ok(()) => {
-            let accounts = Arc::clone(accounts);
-            let clock = Arc::clone(&recorder.clock);
-            let id = settled.id.clone();
-            let _ = blocking(move || mark_stopped(&accounts, clock.as_ref(), &id)).await;
-        }
-        Err(error) => eprintln!(
+    if let Err(error) = stop_job(accounts, recorder, &settled, egress_id).await {
+        eprintln!(
             "recording {} was stopped before it started and its job is still running: {error}",
             settled.id
-        ),
+        );
     }
 }
 
@@ -491,9 +492,17 @@ async fn delete_due_recordings(
         let reason = {
             let accounts = Arc::clone(accounts);
             let recording = recording.clone();
-            blocking(move || Ok(deletion_reason(&accounts, &recording)))
-                .await
-                .unwrap_or("expiry")
+            blocking(move || deletion_reason(&accounts, &recording)).await
+        };
+
+        // The row stays due, so the next pass asks again.
+        let reason = match reason {
+            Ok(reason) => reason,
+            Err(error) => {
+                eprintln!("WARNING: retention could not read why a recording is due: {error}");
+                outcome.failed += 1;
+                continue;
+            }
         };
         match delete_recording(accounts, recorder, delivery.as_ref(), &recording, reason).await {
             Ok(RecordingState::Deleted) => outcome.deleted += 1,
@@ -652,24 +661,12 @@ async fn stop_orphaned_jobs(accounts: &Arc<Accounts>, recorder: &Recorder) {
         let Some(egress_id) = &orphan.egress_id else {
             continue;
         };
-        match recorder
-            .provider
-            .stop(egress_id, orphan.room_name.as_deref().unwrap_or_default())
-            .await
-        {
-            Ok(()) => {
-                let accounts = Arc::clone(accounts);
-                let clock = Arc::clone(&recorder.clock);
-                let id = orphan.id.clone();
-                let _ = blocking(move || mark_stopped(&accounts, clock.as_ref(), &id)).await;
-            }
-            Err(error) => {
-                audit(
-                    "recording_still_running",
-                    &orphan.id,
-                    &[("error", &error), ("action", "stop_by_hand")],
-                );
-            }
+        if let Err(error) = stop_job(accounts, recorder, &orphan, egress_id).await {
+            audit(
+                "recording_still_running",
+                &orphan.id,
+                &[("error", &error), ("action", "stop_by_hand")],
+            );
         }
     }
 }

@@ -1,6 +1,8 @@
 //! The change part b of a line item asks for: the first rule of the course's
 //! `scripts/defense.py` that applies to the line, or deleting it.
 
+use crate::tasks::word_char;
+
 /// What the student is asked to do to a line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Change {
@@ -102,10 +104,6 @@ fn bang_not_equal(chars: &[char], index: usize) -> bool {
     chars[index] == '!' && chars.get(index + 1) != Some(&'=')
 }
 
-fn word(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
-}
-
 /// `digits` plus one, in decimal digits, of any length.
 fn successor(digits: &str) -> String {
     let mut out = digits.as_bytes().to_vec();
@@ -127,7 +125,7 @@ fn unsigned_literal(chars: &[char]) -> Option<(usize, usize, String)> {
     // A run of digits starts a word where the character before it is no word
     // character; the digits after its first are inside that run.
     (0..chars.len()).find_map(|index| {
-        let starts_word = index == 0 || !word(chars[index - 1]);
+        let starts_word = index == 0 || !word_char(chars[index - 1]);
         if !(chars[index].is_ascii_digit() && starts_word) {
             return None;
         }
@@ -137,7 +135,7 @@ fn unsigned_literal(chars: &[char]) -> Option<(usize, usize, String)> {
         let end = digits_end + 2;
         let literal = chars.get(digits_end) == Some(&'.')
             && chars.get(digits_end + 1) == Some(&'U')
-            && !chars.get(end).copied().is_some_and(word);
+            && !chars.get(end).copied().is_some_and(word_char);
         let digits: String = chars[index..digits_end].iter().collect();
         let value = match digits.trim_start_matches('0') {
             "" => "0".to_owned(),

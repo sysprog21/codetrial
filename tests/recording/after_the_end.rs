@@ -18,6 +18,10 @@ use crate::cleanup_script::CleanupScript;
 
 #[path = "late_create.rs"]
 mod late_create;
+#[path = "reopen_retry.rs"]
+mod reopen_retry;
+#[path = "replay_retention.rs"]
+mod replay_retention;
 use crate::failure::{FakeDelivery, transferring};
 use crate::lifecycle::{FakeProvider, harness, start, state_of};
 

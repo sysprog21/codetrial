@@ -367,19 +367,28 @@ pub fn transition_within(
     })
 }
 
-pub fn recording_by_id(
+/// The one recording the `WHERE` clause `filter` names over `params`.
+fn one_recording(
     accounts: &Accounts,
-    recording_id: &str,
+    filter: &str,
+    params: impl rusqlite::Params,
 ) -> rusqlite::Result<Option<Recording>> {
     accounts.with(|connection| {
         connection
             .query_row(
-                &format!("{SELECT_RECORDING} WHERE id = ?1"),
-                [recording_id],
+                &format!("{SELECT_RECORDING} WHERE {filter}"),
+                params,
                 row_to_recording,
             )
             .optional()
     })
+}
+
+pub fn recording_by_id(
+    accounts: &Accounts,
+    recording_id: &str,
+) -> rusqlite::Result<Option<Recording>> {
+    one_recording(accounts, "id = ?1", [recording_id])
 }
 
 pub fn recording_for_interview(
@@ -387,45 +396,25 @@ pub fn recording_for_interview(
     interview_id: &str,
     account_id: i64,
 ) -> rusqlite::Result<Option<Recording>> {
-    accounts.with(|connection| {
-        connection
-            .query_row(
-                &format!("{SELECT_RECORDING} WHERE interview_id = ?1 AND account_id = ?2"),
-                (interview_id, account_id),
-                row_to_recording,
-            )
-            .optional()
-    })
+    one_recording(
+        accounts,
+        "interview_id = ?1 AND account_id = ?2",
+        (interview_id, account_id),
+    )
 }
 
 pub fn recording_for_room(
     accounts: &Accounts,
     room_name: &str,
 ) -> rusqlite::Result<Option<Recording>> {
-    accounts.with(|connection| {
-        connection
-            .query_row(
-                &format!("{SELECT_RECORDING} WHERE room_name = ?1"),
-                [room_name],
-                row_to_recording,
-            )
-            .optional()
-    })
+    one_recording(accounts, "room_name = ?1", [room_name])
 }
 
 pub fn recording_for_egress(
     accounts: &Accounts,
     egress_id: &str,
 ) -> rusqlite::Result<Option<Recording>> {
-    accounts.with(|connection| {
-        connection
-            .query_row(
-                &format!("{SELECT_RECORDING} WHERE egress_id = ?1"),
-                [egress_id],
-                row_to_recording,
-            )
-            .optional()
-    })
+    one_recording(accounts, "egress_id = ?1", [egress_id])
 }
 
 /// Rows the pipeline still owes work on that nothing has touched for a while.

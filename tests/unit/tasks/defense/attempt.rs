@@ -22,16 +22,18 @@ fn attempt_over(repo: &Repo, config: Config, tools: Tools) -> Attempt {
 
 /// A model that retires three instructions, the bug model's third differing.
 /// A program that reads `long` pads the log with a few megabytes of marks;
-/// one that reads `quiet` writes no log. Each run adds the paths of its log
-/// and its program to `paths`.
+/// one that reads `quiet` writes no log, and one that reads `huge` writes a
+/// sparse trace one byte past the largest read back. Each run adds the paths
+/// of its log and its program to `paths`.
 #[cfg(unix)]
 fn vsim(paths: &Path) -> String {
     format!(
         r#"#!/bin/sh
-for a; do case $a in +elf=*) elf=${{a#+elf=}};; +retire-log=*) log=${{a#+retire-log=}};; esac; done
+for a; do case $a in +elf=*) elf=${{a#+elf=}};; +retire-log=*) log=${{a#+retire-log=}};; +obs-trace=*) trace=${{a#+obs-trace=}};; esac; done
 printf '%s\n%s\n' "$log" "$elf" >> '{paths}'
 what=$(cat "$elf")
 [ "$what" = quiet ] && exit 0
+[ "$what" = huge ] && dd if=/dev/null of="$trace" bs=1 seek=268435457 2>/dev/null
 case $0 in *-no-flush/Vsim) third='pc=0000000c x';; *) third='pc=00000008 c';; esac
 {{ echo 'pc=00000000 a'; [ "$what" = long ] && yes 'mark padding' | head -n 200000; echo 'pc=00000004 b'; echo "$third"; echo 'end cycles=3 instret=3 exit=0'; }} > "$log"
 "#,
@@ -85,6 +87,28 @@ fn a_claims_exercise_is_the_first_whole_number_it_names() {
             "{said}"
         );
     }
+}
+
+/// A trace is read back within the bound a retire log has. The harness is
+/// built from the student's checkout and writes what it likes in the time a
+/// run has; past the bound the run says so instead of holding it in memory.
+#[cfg(unix)]
+#[test]
+fn a_simulation_refuses_a_trace_past_the_bound() {
+    let repo = student_repo("sim-huge-trace");
+    repo.write("build/sw/mycpu/rv32im_zicsr/huge.elf", "huge");
+    let tools = bug_tools(&repo);
+    let mut attempt = attempt_over(&repo, Config::parse(&config()).unwrap(), tools);
+    attempt.begin("bug", 1).unwrap();
+    attempt.build_models(|| true).unwrap();
+
+    let huge = attempt.simulate(Model::Clean, "huge.elf", 0, 8, 2).unwrap();
+    assert_eq!(
+        huge.error.as_deref(),
+        Some("the run's trace is too long to show")
+    );
+    assert_eq!(huge.table, None);
+    assert_eq!(huge.retire.first(), Some(&(0, "pc=00000000 a".to_owned())));
 }
 
 /// A retire log of a few megabytes is read whole, a run that wrote none is

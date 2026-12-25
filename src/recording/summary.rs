@@ -177,11 +177,17 @@ pub fn due_for_deletion(accounts: &Accounts, now: i64) -> rusqlite::Result<Vec<R
 /// Why this recording's media is being deleted, in the words the tombstone
 /// keeps. `operator` is the third, and it is a person running the cleanup
 /// script rather than anything this module decides.
-pub(super) fn deletion_reason(accounts: &Accounts, recording: &Recording) -> &'static str {
+///
+/// A read that fails is an error rather than `expiry`: the tombstone keeps
+/// its reason for good, and a withdrawal must not become the deadline.
+pub(super) fn deletion_reason(
+    accounts: &Accounts,
+    recording: &Recording,
+) -> rusqlite::Result<&'static str> {
     if recording.error.as_deref() == Some(Failure::ConsentWithdrawn.as_str()) {
-        return "consent_withdrawn";
+        return Ok("consent_withdrawn");
     }
-    let asked: rusqlite::Result<(Option<String>, bool)> = accounts.with(|connection| {
+    let (asked_by, withdrawn): (Option<String>, bool) = accounts.with(|connection| {
         connection.query_row(
             "
         SELECT deleted_by,
@@ -191,17 +197,16 @@ pub(super) fn deletion_reason(accounts: &Accounts, recording: &Recording) -> &'s
             [&recording.id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
-    });
-    let (asked_by, withdrawn) = asked.unwrap_or((None, false));
+    })?;
     if withdrawn {
-        return "consent_withdrawn";
+        return Ok("consent_withdrawn");
     }
 
     // A person who brought this deletion forward said so on the row before the
     // sweeper found it. Their word for it survives, because "expiry" would say
     // the deadline came and it did not.
     if asked_by.as_deref() == Some("operator") {
-        return "operator";
+        return Ok("operator");
     }
-    "expiry"
+    Ok("expiry")
 }

@@ -233,6 +233,20 @@ fn the_first_divergence_is_the_bug_models_cycle_of_the_first_differing_record() 
     );
 }
 
+/// The retire log is the student's own harness output, so an idle count can
+/// be any number: the cycle stays at the last one countable rather than
+/// overflowing past it.
+#[test]
+fn a_retire_log_idle_to_the_last_cycle_does_not_overflow() {
+    let log = format!("idle {}\npc=00000000 a\npc=00000004 b\n", u64::MAX);
+    assert_eq!(first_divergence(&log, &log), None);
+    assert_eq!(
+        first_divergence(&log, "pc=00000000 a\n"),
+        Some(u64::MAX),
+        "the first record is at the last cycle"
+    );
+}
+
 #[test]
 fn an_sbt_run_says_which_specs_failed_or_that_none_ran() {
     let specs = [

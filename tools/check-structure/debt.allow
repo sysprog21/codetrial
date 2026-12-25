@@ -20,7 +20,6 @@ field-leak codetrial::livekit::turn::RuntimeActivity::live_socket # recorded whe
 field-leak codetrial::livekit::turn::RuntimeActivity::phase_judge # recorded when the gate was added
 field-leak codetrial::livekit::turn::RuntimeActivity::prompt_text # recorded when the gate was added
 field-leak codetrial::livekit::turn::RuntimeActivity::socket # recorded when the gate was added
-field-leak codetrial::tasks::access::State::result # recorded when the gate was added
 shallow-module codetrial::accounts # recorded when the gate was added
 shallow-module codetrial::accounts::peer # recorded when the gate was added
 shallow-module codetrial::config # recorded when the gate was added

@@ -289,7 +289,10 @@ async fn deliver_claimed(
     claim: &str,
     outcome: &mut DeliveryOutcome,
 ) -> ControlFlow<()> {
-    let recording = reopen_if_asked(accounts, recorder, recording).await;
+    let ControlFlow::Continue(recording) = reopen_if_asked(accounts, recorder, recording).await
+    else {
+        return ControlFlow::Break(());
+    };
 
     // A row that left `transferring` while it waited: a withdrawal, a kill
     // switch, an operator. Its media is somebody else's problem now, and
@@ -407,13 +410,16 @@ async fn deliver_claimed(
 /// other. The guard is in the statement rather than in the transition table,
 /// because "failed for this one reason" is not a state the table has and giving
 /// it one would make every other failure re-openable too.
+///
+/// A reopening the database fails to write is a `Break`, not a refusal: the
+/// row is still `failed`, and releasing its claim would delete the retry.
 async fn reopen_if_asked(
     accounts: &Arc<Accounts>,
     recorder: &Recorder,
     recording: Recording,
-) -> Recording {
+) -> ControlFlow<(), Recording> {
     if recording.state != RecordingState::Failed {
-        return recording;
+        return ControlFlow::Continue(recording);
     }
     let reopened = {
         let accounts = Arc::clone(accounts);
@@ -422,8 +428,11 @@ async fn reopen_if_asked(
         blocking(move || reopen_delivery(&accounts, clock.as_ref(), &id)).await
     };
     match reopened {
-        Ok(Some(reopened)) => reopened,
-        _ => recording,
+        Ok(reopened) => ControlFlow::Continue(reopened.unwrap_or(recording)),
+        Err(error) => {
+            eprintln!("WARNING: a delivery retry could not be reopened: {error}");
+            ControlFlow::Break(())
+        }
     }
 }
 

@@ -335,16 +335,8 @@ impl Attempt {
         self.config.hints
     }
 
-    pub fn runs(&self) -> &[SpecRun] {
-        &self.runs
-    }
-
     pub fn sims(&self) -> &[SimRun] {
         &self.sims
-    }
-
-    pub fn claim(&self) -> Option<&Claim> {
-        self.claim.as_ref()
     }
 
     pub fn prediction(&self, item: &str) -> Option<&Prediction> {
@@ -394,25 +386,19 @@ impl Attempt {
         if fails.iter().any(|f| !specs.contains(f)) || fails.len() > specs.len() {
             return Err("spec_unknown");
         }
-        if !super::super::bounded_text(how, 1024) {
-            return Err("prediction_invalid");
-        }
         let fails: BTreeSet<String> = fails.into_iter().collect();
-        self.record_prediction(item, fails.into_iter().collect(), true, how, now);
-        Ok(())
+        self.record_prediction(item, fails.into_iter().collect(), true, how, now)
     }
 
     /// Record a prediction that the change will not compile.
     pub fn predict_no_compile(&mut self, item: &str, how: &str, now: u64) -> Result<(), Refusal> {
         self.item(item)?;
         self.opened(item)?;
-        if !super::super::bounded_text(how, 1024) {
-            return Err("prediction_invalid");
-        }
-        self.record_prediction(item, Vec::new(), false, how, now);
-        Ok(())
+        self.record_prediction(item, Vec::new(), false, how, now)
     }
 
+    /// Keeps a prediction for an item already checked, once `how` says how
+    /// in a bounded sentence.
     fn record_prediction(
         &mut self,
         item: &str,
@@ -420,7 +406,10 @@ impl Attempt {
         compiles: bool,
         how: &str,
         now: u64,
-    ) {
+    ) -> Result<(), Refusal> {
+        if !super::super::bounded_text(how, 1024) {
+            return Err("prediction_invalid");
+        }
         self.predictions.insert(
             item.to_owned(),
             Prediction {
@@ -430,6 +419,7 @@ impl Attempt {
                 how: how.trim().to_owned(),
             },
         );
+        Ok(())
     }
 
     /// Check what a run of `item` needs before it starts: the edit is the
@@ -662,21 +652,37 @@ impl Attempt {
             // Its reason names the model's path, and the path the mutant.
             Ended::NotStarted(_) => (None, Some("the model could not start".to_owned())),
         };
-        let full_log = read_bounded(&log);
-        if full_log.is_none() && log.exists() {
-            error.get_or_insert_with(|| "the run's retire log is too long to compare".to_owned());
-        }
+        let full_log = match read_bounded(&log) {
+            Bounded::Read(bytes) => Some(
+                // A log is ASCII; only a damaged one pays for the lossy copy.
+                String::from_utf8(bytes)
+                    .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()),
+            ),
+            Bounded::TooLong => {
+                error.get_or_insert_with(|| {
+                    "the run's retire log is too long to compare".to_owned()
+                });
+                None
+            }
+            Bounded::Missing => None,
+        };
         let retire = full_log
             .as_deref()
             .map(|text| retire_window(text, first, count))
             .unwrap_or_default();
-        let table = match std::fs::read(&trace).map(|bytes| read(&bytes)) {
-            Ok(Ok(table)) => Some(table),
-            Ok(Err(why)) => {
-                error.get_or_insert(why);
+        let table = match read_bounded(&trace) {
+            Bounded::Read(bytes) => match read(&bytes) {
+                Ok(table) => Some(table),
+                Err(why) => {
+                    error.get_or_insert(why);
+                    None
+                }
+            },
+            Bounded::TooLong => {
+                error.get_or_insert_with(|| "the run's trace is too long to show".to_owned());
                 None
             }
-            Err(_) => None,
+            Bounded::Missing => None,
         };
 
         // Only a run that ended by itself has a whole log to compare.
@@ -947,14 +953,20 @@ fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
-fn read_bounded(path: &Path) -> Option<String> {
-    let length = std::fs::metadata(path).ok()?.len();
-    let bytes = (length <= MAX_LOG_BYTES).then(|| std::fs::read(path).ok())??;
-    // A log is ASCII; only a damaged one pays for the lossy copy.
-    Some(
-        String::from_utf8(bytes)
-            .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()),
-    )
+/// A file a run wrote, read back whole within [`MAX_LOG_BYTES`].
+enum Bounded {
+    Read(Vec<u8>),
+    TooLong,
+    /// Not written, or gone before it could be read.
+    Missing,
+}
+
+fn read_bounded(path: &Path) -> Bounded {
+    match std::fs::metadata(path) {
+        Ok(metadata) if metadata.len() > MAX_LOG_BYTES => Bounded::TooLong,
+        Ok(_) => std::fs::read(path).map_or(Bounded::Missing, Bounded::Read),
+        Err(_) => Bounded::Missing,
+    }
 }
 
 /// A temporary directory removed when dropped.

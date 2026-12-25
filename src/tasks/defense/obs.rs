@@ -128,7 +128,7 @@ fn retire_records(log: &str) -> Vec<(u64, &str)> {
     for line in log.lines() {
         if line.starts_with("pc=") {
             out.push((cycle, line));
-            cycle += 1;
+            cycle = cycle.saturating_add(1);
         } else if let Some(idle) = line.strip_prefix("idle ") {
             cycle = cycle.saturating_add(idle.trim().parse::<u64>().unwrap_or(0));
         }

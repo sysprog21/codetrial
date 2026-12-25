@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use super::Phase;
 use super::{
     EXPLAINERS, TaskError, bounded_text, default_count, default_value, identifier, invalid,
+    word_char,
 };
 
 /// One downloaded task, shared by every attempt at it.
@@ -256,11 +257,10 @@ impl TaskRecord {
         }
         let title = string(variant, "title")?;
         let contract = string(variant, "contract")?;
-        let hints: Vec<String> = serde_json::from_value(variant["hints"].clone())
+        let hints = Vec::<String>::deserialize(&variant["hints"])
             .map_err(|_| invalid("invalid hint ladder"))?;
-        let starters: BTreeMap<String, String> =
-            serde_json::from_value(problem["starterCode"].clone())
-                .map_err(|_| invalid("invalid starters"))?;
+        let starters = BTreeMap::<String, String>::deserialize(&problem["starterCode"])
+            .map_err(|_| invalid("invalid starters"))?;
         if !starters.contains_key("python") {
             return Err(invalid("missing Python starter"));
         }
@@ -269,22 +269,20 @@ impl TaskRecord {
         // renamed in code too, after them, as the catalog renames them.
         let mut worded = BTreeMap::new();
         let mut rename_order = Vec::new();
+        let mut prefixes = BTreeMap::new();
         for key in ["terms", "parameters"] {
             if let Some(map) = variant.get(key) {
-                let map: BTreeMap<String, String> = serde_json::from_value(map.clone())
+                let map = BTreeMap::<String, String>::deserialize(map)
                     .map_err(|_| invalid("invalid variant renames"))?;
+                if key == "parameters" {
+                    prefixes.clone_from(&map);
+                }
                 for (old, new) in map {
                     rename_order.push((old.clone(), new.clone()));
                     worded.insert(old, new);
                 }
             }
         }
-        let mut prefixes: BTreeMap<String, String> = variant
-            .get("parameters")
-            .map(|value| serde_json::from_value(value.clone()))
-            .transpose()
-            .map_err(|_| invalid("invalid parameter renames"))?
-            .unwrap_or_default();
         for key in ["entry", "className"] {
             if let Some(new) = variant.get(key) {
                 let old = string(judge, key)?;
@@ -315,7 +313,7 @@ impl TaskRecord {
                 if value.get("explainers").is_some_and(Value::is_null) {
                     return Err(invalid("invalid explainers"));
                 }
-                serde_json::from_value::<Sidecar>(value.clone())
+                Sidecar::deserialize(value)
                     .map_err(|_| invalid("invalid sidecar fields or types"))?
             }
             None => Sidecar {
@@ -588,7 +586,7 @@ fn validate_sidecar(
 }
 
 fn token_count(code: &str, marker: &str) -> usize {
-    code.split(|c: char| !is_word(c))
+    code.split(|c: char| !word_char(c))
         .filter(|word| *word == marker)
         .count()
 }
@@ -617,21 +615,17 @@ fn rename_tokens(code: &str, renames: &BTreeMap<String, String>) -> String {
     map_tokens(code, |token| renames.get(token).cloned())
 }
 
-fn is_word(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
-}
-
 /// `code` with each identifier token, a run of alphanumerics and `_`, replaced
 /// where `rename` names a replacement; everything between tokens is kept.
 fn map_tokens(code: &str, mut rename: impl FnMut(&str) -> Option<String>) -> String {
     let mut output = String::with_capacity(code.len());
     let mut rest = code;
-    while let Some(start) = rest.find(is_word) {
+    while let Some(start) = rest.find(word_char) {
         let (gap, word) = rest.split_at(start);
 
         // `word` opens with a word character, so `tail` is always shorter and
         // the loop cannot stall on an empty token.
-        let tail = word.trim_start_matches(is_word);
+        let tail = word.trim_start_matches(word_char);
         let token = &word[..word.len() - tail.len()];
         output.push_str(gap);
         match rename(token) {

@@ -748,6 +748,12 @@ deletion path's to remove, not ingest's, with one exception: an interview that
 has no recording has no deletion to wait for, so withdrawing consent removes its
 replay in the same transaction.
 
+A deleted recording closes ingest the same way. The deletion removes the
+replay, and a batch that arrives after it would store candidate material
+that retention already gave up, so it is answered as an id that was never
+this account's. The check runs inside the batch's write transaction, so a
+batch lands before the deletion or is refused after it.
+
 Cross-account is `404` rather than `403`, the same as everywhere else an
 interview id arrives from a browser: an account that does not own an interview
 should not learn that it exists.
@@ -1087,7 +1093,9 @@ never stored, which finishes a file with a hole in it.
 queue row by hand. The worker reopens a `drive_failed` recording when it claims
 one, guarded in the statement rather than in the transition table: "failed for
 this one reason" is not a state the table has, and giving it one would make every
-other failure re-openable too. The bytes never left the staging bucket, which is
+other failure re-openable too. A reopen the database fails to write leaves the
+claim to expire rather than releasing it, since releasing would delete the queue
+row and the retry with it. The bytes never left the staging bucket, which is
 why this is a delivery to retry rather than an interview to record again.
 The sweeper and the worker run side by side, so a deletion claims its row
 before it deletes anything, by writing `expires_at` on a row in `ready`,
