@@ -386,7 +386,7 @@ async fn apply_egress_status(
                 &accounts,
                 clock.as_ref(),
                 &id,
-                Some(&PROVIDER_OWNED),
+                &PROVIDER_OWNED,
                 next,
                 reason.as_deref(),
             )

@@ -214,6 +214,11 @@ fn a_trace_reads_into_the_table_of_its_window() {
     read_trace(b"no header").unwrap_err();
 }
 
+/// The first divergence of two whole logs, compared as an attempt does.
+fn first_divergence(clean: &str, bug: &str) -> Option<u64> {
+    obs::first_divergence(&obs::retire_digest(clean), &obs::retire_digest(bug))
+}
+
 #[test]
 fn the_first_divergence_is_the_bug_models_cycle_of_the_first_differing_record() {
     let clean =

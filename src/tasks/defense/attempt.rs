@@ -9,7 +9,7 @@ use std::time::Duration;
 use serde::Serialize;
 
 use super::checkout::{Checkout, Worktree, safe_name};
-use super::obs::{Table, ended_by_itself, first_divergence_in, read, retire_digest, retire_window};
+use super::obs::{Table, ended_by_itself, first_divergence, read, retire_digest, retire_window};
 use super::runner::{Ended, run};
 use super::{Config, CourseTask, LineItem, Plan, edit_matches};
 
@@ -218,7 +218,12 @@ pub struct Attempt {
     runs: Vec<SpecRun>,
     models: BTreeMap<Model, PathBuf>,
     build_error: Option<String>,
-    sims: Vec<SimRun>,
+    /// The last simulation, the one the panel draws. The earlier ones are kept
+    /// only as `simulations` and `simulated`: a run's table can be as large as
+    /// the trace the student's build wrote.
+    last_sim: Option<SimRun>,
+    simulations: usize,
+    simulated: BTreeSet<(Model, String)>,
     /// The retire records of the last whole run of each model on each
     /// program, by cycle and digest: all a divergence check compares.
     logs: BTreeMap<(Model, String), Vec<(u64, u64)>>,
@@ -287,7 +292,9 @@ impl Attempt {
             runs: Vec::new(),
             models: BTreeMap::new(),
             build_error: None,
-            sims: Vec::new(),
+            last_sim: None,
+            simulations: 0,
+            simulated: BTreeSet::new(),
             logs: BTreeMap::new(),
             claim: None,
             begun: BTreeMap::new(),
@@ -327,10 +334,6 @@ impl Attempt {
     /// The hints the package lets Jim give in this attempt.
     pub fn hints_allowed(&self) -> u64 {
         self.config.hints
-    }
-
-    pub fn sims(&self) -> &[SimRun] {
-        &self.sims
     }
 
     pub fn prediction(&self, item: &str) -> Option<&Prediction> {
@@ -473,11 +476,14 @@ impl Attempt {
         let indent = &original[..original.len() - original.trim_start().len()];
         let replacement = format!("{indent}{}", edited.trim());
         let with = line.changed_line.as_ref().map(|_| replacement.as_str());
-        let (outcome, tail) = match self.worktree() {
-            Err(reason) => (Outcome::TelemetryGap { reason }, String::new()),
+
+        // A refused edit wrote nothing, so only a failed restore leaves a
+        // worktree that is not the student's.
+        let (outcome, tail, restored) = match self.worktree() {
+            Err(reason) => (Outcome::TelemetryGap { reason }, String::new(), true),
             Ok(worktree) => match worktree.edit(&line.file, line.line, with) {
-                Err(reason) => (Outcome::TelemetryGap { reason }, String::new()),
-                Ok(_restore) => {
+                Err(reason) => (Outcome::TelemetryGap { reason }, String::new(), true),
+                Ok(edit) => {
                     let command = format!("{project}/testOnly {}", specs.join(" "));
                     let ran = run(
                         &sbt,
@@ -486,10 +492,18 @@ impl Attempt {
                         &env,
                         limit,
                     );
-                    (outcome_of(&ran.ended, &ran.tail, specs), ran.tail)
+                    let restored = edit.restore().is_ok();
+                    (outcome_of(&ran.ended, &ran.tail, specs), ran.tail, restored)
                 }
             },
         };
+        if !restored {
+            // This run saw its own edit; a later one would see it too. The
+            // models go with the worktree their files are in, to be built again
+            // from the student's own source.
+            self.worktree = None;
+            self.models.clear();
+        }
         let matched = match &outcome {
             // Both lists are sorted and without repeats.
             Outcome::Tests { failed } => Some(prediction.compiles && prediction.fails == *failed),
@@ -670,7 +684,9 @@ impl Attempt {
             self.logs
                 .insert((model, program.to_owned()), retire_digest(&text));
         }
-        self.sims.push(SimRun {
+        self.simulations += 1;
+        self.simulated.insert((model, program.to_owned()));
+        Ok(self.last_sim.insert(SimRun {
             at: now,
             model,
             program: program.to_owned(),
@@ -680,8 +696,7 @@ impl Attempt {
             retire,
             table,
             error,
-        });
-        self.sims.last().ok_or("run_lost")
+        }))
     }
 
     /// Record the student's account of the bug, and check what can be
@@ -713,20 +728,15 @@ impl Attempt {
         // one made before would be final unseen, and a bug model that never
         // finishes the program must not block it. Only two whole logs give a
         // cycle to check.
-        let ran_on: BTreeSet<Model> = self
-            .sims
-            .iter()
-            .filter(|sim| sim.program == program)
-            .map(|sim| sim.model)
-            .collect();
-        if ran_on.len() < MODELS.len() {
+        let ran_on = |model| self.simulated.contains(&(model, program.to_owned()));
+        if !MODELS.into_iter().all(ran_on) {
             return Err("claim_unrun");
         }
         let divergence = match (
             self.logs.get(&(Model::Clean, program.to_owned())),
             self.logs.get(&(Model::Bug, program.to_owned())),
         ) {
-            (Some(clean), Some(bug)) => first_divergence_in(clean, bug),
+            (Some(clean), Some(bug)) => first_divergence(clean, bug),
             _ => None,
         };
         let cycle_close = divergence.map(|at| at.abs_diff(cycle) <= CYCLE_SLACK);

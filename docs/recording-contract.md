@@ -438,7 +438,11 @@ its Egress job is still running. `stopped_at` is what says it: a row with an
 egress id, no `stopped_at`, and a state the provider should not be running under
 is a job that has not agreed to end, and every sweep asks again until it does.
 It is written when a stop succeeds and when an `egress_ended` webhook arrives,
-because the job is over either way. An `egress_updated` carrying
+because the job is over either way. A stop LiveKit refuses with
+`failed_precondition` counts as one that succeeded: that is its answer for a job
+already ending or over, which is all the sweep can learn once `egress_ended` is
+lost. `not_found` stays a refusal, since a key for another project gets it about
+a job that is still running. An `egress_updated` carrying
 `EGRESS_ACTIVE` writes nothing: marking a running job stopped would tell the
 sweep to stop watching it.
 
@@ -470,6 +474,19 @@ produced is scheduled for deletion. The withdrawal is written down before the
 provider is told, because the other order loses the withdrawal when the stop
 fails.
 
+The withdrawal and the end of the recording are two writes, so the process can
+die, or the database fail, between them. Every sweep therefore starts with the
+active recordings whose interview has withdrawn consent, and ends them the same
+way whatever their age, the delivery queue or the kill switch say. A row that
+names no egress id may still have a job, from a start whose answer was lost, so
+the provider is asked first and that job is written on the row and stopped. While
+the provider cannot answer, the row waits for the next sweep, for at most fifteen
+minutes after consent was withdrawn. Counted from the withdrawal and not from
+the row's last write, which withdrawing does not touch: a start whose answer was
+lost long before would otherwise not wait at all, and the row would end naming
+no job for anything to stop. The stale rule below leaves a withdrawn row to this
+pass for the same reason.
+
 ### Retries and the sweeper
 
 Three retries after the first attempt: one minute, then five, then fifteen. The
@@ -484,7 +501,8 @@ anything. A start that succeeded and whose id this side never wrote down leaves
 a job nothing knows about, and starting again would make a second: two bills,
 two files, and neither stoppable by a candidate withdrawing consent. Not knowing
 is not permission to start a second one, so a failed reconciliation spends a
-retry rather than starting.
+retry rather than starting. The claim that takes a retry reads consent again, as
+the first attempt does.
 
 The sweeper runs at startup and every minute after. At startup because a process
 that died mid-interview left rows no request will ever touch again; repeatedly
@@ -492,7 +510,8 @@ because a schedule checked less often than its own first step is a different
 schedule. A row in an active state whose `updated_at` has not moved for its own
 bound is stopped and failed with reason `abandoned`, except a row the delivery
 queue still holds work for, which is the queue's to finish unless the kill
-switch is set.
+switch is set. A pass can spend minutes on provider calls after it reads its
+rows, so a row written since that read is left for the next pass.
 
 The bound is fifteen minutes for every state except `recording`, which gets
 `CODETRIAL_RECORDING_MAX_MINUTES` plus five. `recording` is the one state with
@@ -509,7 +528,8 @@ project could end another project's recording by naming its room.
 
 `CODETRIAL_RECORDING_KILL_SWITCH` refuses new starts inside the same statement
 that would have created them, and the next sweep stops everything already
-running with reason `kill_switch` and a structured line on stderr. A switch that
+running with reason `kill_switch` and a structured line on stderr, except a
+recording whose consent was withdrawn, which keeps that reason. A switch that
 can be raced is not a kill switch.
 
 ## Failures, and what a person does about them
@@ -547,8 +567,8 @@ object out from under that would leave a recording whose recovery is "retry the
 delivery" with nothing left to deliver. Not knowing the winner is not
 permission to delete either.
 
-The sweep fails a `transferring` row only under the kill switch or when no
-queue row names it. It first queues every `transferring` row it finds without
+With consent in place, the sweep fails a `transferring` row only under the kill
+switch or when no queue row names it. It first queues every `transferring` row it finds without
 one, so the second case takes an insert that failed. Outside the kill
 switch a row that already says `drive_failed` keeps it, because overwriting it
 with `abandoned` would change the recovery from "retry the delivery" to "record

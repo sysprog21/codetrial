@@ -1,7 +1,8 @@
 use super::*;
 use crate::tasks::package::{Rules, SetConfig};
 use crate::tasks::test_support::{
-    PIN, SET, SITE, admit, admit_in_room, assignment, download, preparation, unlocked_service,
+    PIN, SET, SITE, admission, admit, admit_in_room, assignment, begin, download, preparation,
+    unlocked_service,
 };
 
 #[tokio::test]
@@ -34,12 +35,15 @@ async fn the_right_pin_opens_the_set_and_a_wrong_one_or_a_damaged_download_does_
         .await;
     assert_eq!(renamed.unwrap_err().code, "package_invalid");
     assert_eq!(
-        service
-            .load_task(2, &assignment("classroom", 7), "delimiter-closer")
-            .unwrap_err()
-            .code,
+        load_refusal(&service, 2, &assignment("classroom", 7)),
         "unlock_required"
     );
+}
+
+/// Why `owner` may not load the fixture task from the set `link` names.
+fn load_refusal(service: &TaskService, owner: i64, link: &Assignment) -> &'static str {
+    let refused = service.load_task(owner, link, "delimiter-closer");
+    refused.unwrap_err().code
 }
 
 #[tokio::test]
@@ -111,10 +115,7 @@ async fn the_public_task_carries_its_rules_and_nothing_private() {
         "task_not_found"
     );
     assert_eq!(
-        service
-            .load_task(2, &assignment("classroom", 7), "delimiter-closer")
-            .unwrap_err()
-            .code,
+        load_refusal(&service, 2, &assignment("classroom", 7)),
         "unlock_required"
     );
 }
@@ -127,11 +128,9 @@ async fn a_retried_start_replays_one_attempt_and_a_second_start_is_refused() {
     assert_eq!(task.github_login, "learner");
     assert_eq!(task.preparation, preparation());
     let replay = |key: &str, now| {
-        service.begin_admission(
-            1,
-            ("learner", 42),
+        begin(
+            &service,
             &assignment("classroom", 7),
-            "delimiter-closer",
             key,
             preparation(),
             now,
@@ -140,11 +139,9 @@ async fn a_retried_start_replays_one_attempt_and_a_second_start_is_refused() {
     assert_eq!(replay("start-1", 101).err().unwrap().code, "setup_pending");
     let mut changed = preparation();
     changed.language = "javascript".to_owned();
-    let mismatch = service.begin_admission(
-        1,
-        ("learner", 42),
+    let mismatch = begin(
+        &service,
         &assignment("classroom", 7),
-        "delimiter-closer",
         "start-1",
         changed,
         101,
@@ -214,14 +211,12 @@ async fn a_start_abandoned_mid_setup_frees_its_request_key_for_the_retry() {
         .unanswered_start(1, "start-1", retried.claim_id)
         .answer(json!({"roomName": "room-1"}));
     assert!(matches!(
-        service.begin_admission(
-            1,
-            ("learner", 42),
+        begin(
+            &service,
             &assignment("classroom", 7),
-            "delimiter-closer",
             "start-1",
             preparation(),
-            102,
+            102
         ),
         Ok(Admission::Replayed(_))
     ));
@@ -245,11 +240,9 @@ async fn a_closed_set_refuses_new_attempts() {
     });
     service.insert_unlocked(1, SITE, closed);
     let start = |now| {
-        service.begin_admission(
-            1,
-            ("learner", 42),
+        begin(
+            &service,
             &assignment("classroom", 7),
-            "delimiter-closer",
             "start",
             preparation(),
             now,
@@ -374,19 +367,14 @@ async fn each_version_of_a_set_is_unlocked_on_its_own_and_a_replay_must_name_the
         7
     );
     assert_eq!(
-        service
-            .load_task(1, &assignment("classroom", 9), "delimiter-closer")
-            .unwrap_err()
-            .code,
+        load_refusal(&service, 1, &assignment("classroom", 9)),
         "unlock_required"
     );
     let task = admit(&service, "start", 100);
     assert_eq!(task.config.version, 7);
-    let replay = service.begin_admission(
-        1,
-        ("learner", 42),
+    let replay = begin(
+        &service,
         &assignment("classroom", 8),
-        "delimiter-closer",
         "start",
         preparation(),
         101,
@@ -395,52 +383,12 @@ async fn each_version_of_a_set_is_unlocked_on_its_own_and_a_replay_must_name_the
 }
 
 #[tokio::test]
-async fn one_process_keeps_a_bounded_number_of_unlocked_sets() {
-    // One real open, so the cap is the one `open` keeps; the rest are inserted,
-    // since each open pays the full key derivation.
-    let service = TaskService::new();
-    service
-        .open(1, &assignment("classroom", 7), download(), PIN, 100)
-        .await
-        .unwrap();
-    for owner in 2..=(MAX_UNLOCKED_SETS as i64 + 1) {
-        service.insert_unlocked(owner, SITE, SET.clone());
-    }
-    assert_eq!(
-        service
-            .load_task(1, &assignment("classroom", 7), "delimiter-closer")
-            .unwrap_err()
-            .code,
-        "unlock_required"
-    );
-    assert!(
-        service
-            .load_task(2, &assignment("classroom", 7), "delimiter-closer")
-            .is_ok()
-    );
-}
-
-#[tokio::test]
 async fn two_sites_naming_the_same_set_and_version_are_two_assignments() {
     let service = unlocked_service();
     let elsewhere = Assignment::new("https://other.github.io/course", "classroom", 7).unwrap();
-    assert_eq!(
-        service
-            .load_task(1, &elsewhere, "delimiter-closer")
-            .unwrap_err()
-            .code,
-        "unlock_required"
-    );
+    assert_eq!(load_refusal(&service, 1, &elsewhere), "unlock_required");
     let task = admit(&service, "start", 100);
-    let replay = service.begin_admission(
-        1,
-        ("learner", 42),
-        &elsewhere,
-        "delimiter-closer",
-        "start",
-        preparation(),
-        101,
-    );
+    let replay = begin(&service, &elsewhere, "start", preparation(), 101);
     assert_eq!(replay.err().unwrap().code, "client_override");
     drop(task);
 }
@@ -464,13 +412,7 @@ async fn open_keeps_one_package_per_assignment_and_evicts_the_oldest() {
     for owner in 2..=MAX_UNLOCKED_SETS as i64 {
         service.insert_unlocked(owner, SITE, SET.clone());
     }
-    assert_eq!(
-        service
-            .load_task(1, &there, "delimiter-closer")
-            .unwrap_err()
-            .code,
-        "unlock_required"
-    );
+    assert_eq!(load_refusal(&service, 1, &there), "unlock_required");
     assert!(service.load_task(1, &here, "delimiter-closer").is_ok());
 }
 
@@ -649,11 +591,9 @@ fn an_attempt_is_admitted_only_in_a_language_its_task_allows() {
     );
     let mut elsewhere = preparation();
     elsewhere.language = "javascript".to_owned();
-    let refused = service.begin_admission(
-        1,
-        ("learner", 42),
+    let refused = begin(
+        &service,
         &assignment("classroom", 7),
-        "delimiter-closer",
         "javascript-key",
         elsewhere,
         100,
@@ -689,16 +629,7 @@ fn a_compiled_language_is_unavailable_without_compiler_explorer_not_unsupported(
         let mut choice = preparation();
         choice.language = language.to_owned();
         choice.compiler_explorer = compiler_explorer;
-        service
-            .begin_admission(
-                1,
-                ("learner", 42),
-                &assignment("classroom", 7),
-                "delimiter-closer",
-                key,
-                choice,
-                100,
-            )
+        begin(&service, &assignment("classroom", 7), key, choice, 100)
             .err()
             .map(|refusal| refusal.code)
     };
@@ -767,39 +698,26 @@ async fn the_default_task_opens_without_an_unlock_for_anyone() {
         );
         assert_eq!(task["rules"]["closesAt"], Value::Null);
     }
-    assert_eq!(
-        service
-            .load_task(0, &built_in, "delimiter-closer")
-            .unwrap_err()
-            .code,
-        "task_not_found"
-    );
+    assert_eq!(load_refusal(&service, 0, &built_in), "task_not_found");
     // Nothing else is open without the unlock the instructor's PIN gives.
     assert_eq!(
-        service
-            .load_task(0, &assignment("classroom", 7), "delimiter-closer")
-            .unwrap_err()
-            .code,
+        load_refusal(&service, 0, &assignment("classroom", 7)),
         "unlock_required"
     );
-    let admitted = match service
-        .begin_admission(
-            0,
-            ("guest", 0),
-            &built_in,
-            "rubik",
-            "guest-start",
-            Preparation {
-                language: "c".to_owned(),
-                ..preparation()
-            },
-            100,
-        )
-        .unwrap()
-    {
-        Admission::New(task) => task,
-        Admission::Replayed(_) => panic!("unexpected replay"),
+    let choice = Preparation {
+        language: "c".to_owned(),
+        ..preparation()
     };
+    let guest = ("guest", 0);
+    let admitted = admission(service.begin_admission(
+        0,
+        guest,
+        &built_in,
+        "rubik",
+        "guest-start",
+        choice,
+        100,
+    ));
     assert_eq!(
         (admitted.github_login.as_str(), admitted.github_id),
         ("guest", 0)

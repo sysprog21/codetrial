@@ -22,8 +22,12 @@ mod late_create;
 mod reopen_retry;
 #[path = "replay_retention.rs"]
 mod replay_retention;
+#[path = "stale_read.rs"]
+mod stale_read;
 #[path = "start_retry.rs"]
 mod start_retry;
+#[path = "withdrawn_sweep.rs"]
+mod withdrawn_sweep;
 use crate::failure::{FakeDelivery, deliver, exhaust, transferring};
 use crate::lifecycle::{FakeProvider, harness, recorded, start, state_of};
 
@@ -839,6 +843,7 @@ async fn a_lost_delivery_forgets_the_file_it_deleted() {
             "revoke_and_delete file=drive-file-1 permission=- on=- object=codetrial/rec-1.mp4"
         ]
     );
+    assert_eq!(attempt.state, RecordingState::Failed);
     assert_eq!(
         (
             attempt.drive_file_id,

@@ -261,6 +261,17 @@ impl LiveKitEgress {
     }
 
     async fn call(&self, method: &str, room_name: &str, body: Value) -> Result<Value, String> {
+        let (status, text) = self.send(method, room_name, body).await?;
+        accepted(method, status, &text)
+    }
+
+    /// The provider's answer, whatever its status.
+    async fn send(
+        &self,
+        method: &str,
+        room_name: &str,
+        body: Value,
+    ) -> Result<(reqwest::StatusCode, String), String> {
         let (url, api_key, api_secret) = self.credentials(room_name)?;
         let token = crate::token::livekit_egress_token(
             &api_key,
@@ -287,16 +298,30 @@ impl LiveKitEgress {
                 )
             })?;
         let status = response.status();
-        let text = response.text().await.unwrap_or_default();
-        if !status.is_success() {
-            return Err(format!(
-                "LiveKit {method} failed: {status} {}",
-                crate::quote::quoted_body(&text, 200)
-            ));
-        }
-        serde_json::from_str(&text)
-            .map_err(|error| format!("LiveKit {method} returned invalid JSON: {error}"))
+        Ok((status, response.text().await.unwrap_or_default()))
     }
+}
+
+/// The JSON of an answer that says the call was accepted.
+fn accepted(method: &str, status: reqwest::StatusCode, text: &str) -> Result<Value, String> {
+    if !status.is_success() {
+        return Err(format!(
+            "LiveKit {method} failed: {status} {}",
+            crate::quote::quoted_body(text, 200)
+        ));
+    }
+    serde_json::from_str(text)
+        .map_err(|error| format!("LiveKit {method} returned invalid JSON: {error}"))
+}
+
+/// Whether a refused stop says the job is already ending or over.
+///
+/// LiveKit refuses to stop a job that is neither starting nor active, under
+/// this Twirp code. That is the outcome a stop asks for. An unknown job is a
+/// different code and stays a refusal: it is also what a key for another
+/// project is told about a job that is still running.
+fn already_ended(text: &str) -> bool {
+    serde_json::from_str::<Value>(text).is_ok_and(|answer| answer["code"] == "failed_precondition")
 }
 
 /// `ListEgress`, kept out of the fixed method list because it is not part of
@@ -328,13 +353,12 @@ impl RecordingProvider for LiveKitEgress {
         room_name: &'a str,
     ) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
-            self.call(
-                EGRESS_STOP_METHOD,
-                room_name,
-                json!({ "egress_id": egress_id }),
-            )
-            .await
-            .map(|_| ())
+            let body = json!({ "egress_id": egress_id });
+            let (status, text) = self.send(EGRESS_STOP_METHOD, room_name, body).await?;
+            if !status.is_success() && already_ended(&text) {
+                return Ok(());
+            }
+            accepted(EGRESS_STOP_METHOD, status, &text).map(drop)
         })
     }
 

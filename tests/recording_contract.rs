@@ -421,6 +421,23 @@ async fn contract_egress_normalizes_scheme_and_preserves_proxy_path() {
     check_stop_egress("Ws", "/livekit/", "?region=eu#fragment").await;
 }
 
+/// The real provider, for one project whose LiveKit answers at `url`.
+fn egress_at(url: String, api_key: &str, api_secret: &str) -> recording::LiveKitEgress {
+    recording::LiveKitEgress {
+        pool: codetrial::config::ProviderPool {
+            providers: vec![codetrial::config::Provider {
+                id: codetrial::config::PRIMARY_PROVIDER_ID.to_string(),
+                url,
+                api_key: api_key.to_string(),
+                api_secret: api_secret.to_string(),
+                google_api_keys: Vec::new(),
+            }],
+        },
+        room_prefix: "interview".to_string(),
+        livekit: None,
+    }
+}
+
 async fn check_stop_egress(scheme: &str, path: &str, suffix: &str) {
     const API_KEY: &str = "APIcontractkey";
     const API_SECRET: &str = "contract-api-secret-7c1d";
@@ -474,19 +491,11 @@ async fn check_stop_egress(scheme: &str, path: &str, suffix: &str) {
         (text, body)
     });
 
-    let egress = recording::LiveKitEgress {
-        pool: codetrial::config::ProviderPool {
-            providers: vec![codetrial::config::Provider {
-                id: codetrial::config::PRIMARY_PROVIDER_ID.to_string(),
-                url: format!("{scheme}://127.0.0.1:{port}{path}{suffix}"),
-                api_key: API_KEY.to_string(),
-                api_secret: API_SECRET.to_string(),
-                google_api_keys: Vec::new(),
-            }],
-        },
-        room_prefix: "interview".to_string(),
-        livekit: None,
-    };
+    let egress = egress_at(
+        format!("{scheme}://127.0.0.1:{port}{path}{suffix}"),
+        API_KEY,
+        API_SECRET,
+    );
 
     let fixture = json("stop-egress-request.json");
     let egress_id = fixture["egress_id"].as_str().unwrap();
@@ -534,6 +543,69 @@ async fn check_stop_egress(scheme: &str, path: &str, suffix: &str) {
         common::livekit_token_matches(token, API_KEY, API_SECRET),
         "the stop must be signed by the project that holds the room"
     );
+}
+
+/// A job that is already over answers a stop with `failed_precondition`. Read
+/// as a refusal, it left the row without `stopped_at` once `egress_ended` was
+/// lost, and a row that may name a running job is never deleted. Every other
+/// refusal may be about a job that still runs.
+#[tokio::test]
+async fn contract_stop_egress_takes_an_ended_job_as_stopped() {
+    for (status, code, stopped) in [
+        (412, "failed_precondition", true),
+        (404, "not_found", false),
+        (503, "unavailable", false),
+    ] {
+        let app = axum::Router::new().fallback(move || async move {
+            (
+                axum::http::StatusCode::from_u16(status).unwrap(),
+                format!(r#"{{"code":"{code}","msg":"egress cannot be stopped"}}"#),
+            )
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let served = tokio::spawn(async move { axum::serve(listener, app).await });
+        let answer = egress_at(url, "APIcontractkey", "contract-api-secret-7c1d")
+            .stop("EG_over", "interview-a1b2c3d4")
+            .await;
+        served.abort();
+        assert_eq!(answer.is_ok(), stopped, "{code}: {answer:?}");
+    }
+}
+
+/// What the provider answered is what the caller gets: the id of the job it
+/// started, and of one already running in the room. An answer that was
+/// dropped reads as no job running, and the retry that asked starts a second.
+#[tokio::test]
+async fn contract_egress_ids_come_from_the_providers_answer() {
+    let started = json("start-egress-response.json");
+    let egress_id = started["egress_id"].as_str().unwrap().to_string();
+    let listed = serde_json::json!({ "items": [started.clone()] });
+    let app = axum::Router::new().fallback(move |uri: axum::http::Uri| async move {
+        axum::Json(if uri.path().ends_with("/ListEgress") {
+            listed
+        } else {
+            started
+        })
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    let served = tokio::spawn(async move { axum::serve(listener, app).await });
+    let egress = egress_at(url, "APIcontractkey", "contract-api-secret-7c1d");
+    let request = recording::StartEgress {
+        room_name: "interview-3f9a2c17".into(),
+        template_base_url: "https://example.test/template".into(),
+        filepath: "codetrial/rec-1.mp4".into(),
+        bucket: "bucket".into(),
+        service_account_json: "{}".into(),
+        bitrate: 1_000,
+    };
+    let answers = (
+        egress.start(&request).await,
+        egress.active_for_room(&request.room_name).await,
+    );
+    served.abort();
+    assert_eq!(answers, (Ok(egress_id.clone()), Ok(Some(egress_id))));
 }
 
 #[test]

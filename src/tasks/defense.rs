@@ -24,7 +24,7 @@ pub use attempt::{
 pub use change::{Change, change_of};
 pub use checkout::{Checkout, Restore, Stamp, Worktree, safe_name, valid_student_id};
 pub use hints::Hints;
-pub use obs::{Table, first_divergence, read as read_trace, retire_window};
+pub use obs::{Table, read as read_trace, retire_window};
 pub use record::{marked, ran, record, run_summary};
 pub use runner::{Ended, Ran, TAIL_BYTES, run};
 pub use select::{Added, added_lines, choose, context, graded, worth_asking};

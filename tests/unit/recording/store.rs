@@ -51,3 +51,47 @@ fn a_room_names_its_newest_recording_still_in_progress() {
         "one in progress goes before a newer one that ended"
     );
 }
+
+struct Fixed;
+
+impl Clock for Fixed {
+    fn now(&self) -> i64 {
+        100
+    }
+}
+
+/// The sweeper fails a row because nothing has written it, and a failed row's
+/// media is deleted. Either half of what it read moving alone says somebody
+/// wrote it: a webhook can touch a row without moving its state, and can move
+/// one within the second it was last written.
+#[test]
+fn a_row_written_since_it_was_read_is_not_moved() {
+    for (written, moved) in [
+        ("updated_at = updated_at", true),
+        ("updated_at = updated_at + 1", false),
+        ("state = 'transferring'", false),
+    ] {
+        let accounts = memory_accounts();
+        crate::accounts::interviews::create_interview(&accounts, "rec-1", 1, "v1", 5)
+            .unwrap()
+            .unwrap();
+        let write = |sql: &str| accounts.with(|c| c.execute(sql, [])).unwrap();
+        write(
+            "INSERT INTO recordings (id, account_id, interview_id, room_name,
+                 idempotency_key, recipient_email, state, created_at, updated_at)
+             VALUES ('rec-1', 1, 'rec-1', 'interview-1', 'rec-1', 'a@example.test', 'finalizing', 10, 10)",
+        );
+        let read = recording_by_id(&accounts, "rec-1").unwrap().unwrap();
+        write(&format!("UPDATE recordings SET {written}"));
+        let found = recording_by_id(&accounts, "rec-1").unwrap().unwrap().state;
+
+        let next = RecordingState::Failed;
+        assert_eq!(
+            transition_unchanged(&accounts, &Fixed, &read, next, None).unwrap(),
+            Some((if moved { next } else { found }, moved)),
+            "{written}"
+        );
+        let left = recording_by_id(&accounts, "rec-1").unwrap().unwrap().state;
+        assert_eq!(left == next, moved, "{written}");
+    }
+}

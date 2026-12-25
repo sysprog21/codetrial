@@ -168,14 +168,10 @@ fn a_simulation_reads_its_whole_log_and_leaves_no_files_behind() {
         .unwrap();
     assert_eq!(quiet.error, None, "no log is not a log too long");
     assert!(quiet.retire.is_empty());
-    assert_eq!(
-        attempt
-            .sims()
-            .iter()
-            .map(|sim| sim.program.as_str())
-            .collect::<Vec<_>>(),
-        ["long.elf", "quiet.elf"]
-    );
+    let view = attempt.panel_view(&Hints::default(), true);
+    assert_eq!(view["simulations"], 2);
+    assert_eq!(view["sims"].as_array().unwrap().len(), 1);
+    assert_eq!(view["sims"][0]["program"], "quiet.elf");
 
     let paths = std::fs::read_to_string(repo.path().join("build/sim-paths")).unwrap();
     let paths: Vec<&Path> = paths.lines().map(Path::new).collect();
@@ -338,6 +334,165 @@ fn a_line_runs_at_its_indentation_with_the_students_externals() {
         bootcamp.display()
     );
     assert!(run.summary.contains(&env), "{}", run.summary);
+}
+
+/// A run whose line cannot be put back takes the worktree with it: the next
+/// run, and the models, are built from the student's source, not from what
+/// the failed restore left. A directory in the file's place is what stops the
+/// restore here, since it does so for root too.
+#[cfg(unix)]
+#[test]
+fn a_line_that_cannot_be_put_back_does_not_reach_the_next_run() {
+    let repo = student_repo("unrestored");
+    repo.write(
+        "4-pipeline/src/test/scala/mycpu/pipeline/HazardSpec.scala",
+        "package mycpu.pipeline\n\nclass HazardSpec\n",
+    );
+    repo.commit("specs");
+    repo.write("build/sw/mycpu/rv32im_zicsr/fib.elf", "");
+    let sbt = repo.path().join("build/sbt");
+    std::fs::write(
+        &sbt,
+        format!(
+            "#!/bin/sh\nprintf '[info] - edited:%s|\\n' \"$(sed -n 3p {HAZARD})\"\necho '[info] All tests passed.'\nonce='{}'\n[ -e \"$once\" ] || {{ : > \"$once\"; rm {HAZARD}; mkdir {HAZARD}; }}\n",
+            repo.path().join("build/sabotaged").display()
+        ),
+    )
+    .unwrap();
+    executable(&sbt);
+    let tools = Tools {
+        sbt: sbt.display().to_string(),
+        ..bug_tools(&repo)
+    };
+    let mut attempt = attempt_over(&repo, Config::parse(&config()).unwrap(), tools);
+    let hazard = attempt
+        .plan()
+        .lines
+        .iter()
+        .find(|l| l.file == HAZARD)
+        .unwrap()
+        .clone();
+    let changed = hazard.changed_line.clone().unwrap();
+    let specs = attempt.specs_for(&hazard.id).unwrap();
+    attempt.begin("bug", 1).unwrap();
+    attempt.build_models(|| true).unwrap();
+    attempt.begin(&hazard.id, 1).unwrap();
+    for run in ["the run whose restore fails", "the run after it"] {
+        attempt
+            .predict(&hazard.id, vec![], "nothing fails", 2)
+            .unwrap();
+        let ran = attempt
+            .run_specs(&hazard.id, &changed, &specs, &|| 3)
+            .unwrap();
+        assert!(
+            matches!(&ran.outcome, Outcome::Tests { failed } if failed.is_empty()),
+            "{run}: {:?}",
+            ran.outcome
+        );
+        assert!(
+            ran.summary.contains("io.stall := ex.load || ex.rd"),
+            "{run}"
+        );
+    }
+    assert_eq!(
+        attempt
+            .simulate(Model::Clean, "fib.elf", 0, 8, 4)
+            .unwrap_err(),
+        "model_not_built",
+        "a model does not outlive the worktree it was built in"
+    );
+    attempt.build_models(|| true).unwrap();
+    let clean = attempt.simulate(Model::Clean, "fib.elf", 0, 8, 5).unwrap();
+    assert_eq!(clean.exit, Some(0));
+}
+
+/// An edit refused before anything was written, a line the file no longer
+/// has, costs that run alone: the worktree and the models built in it stay.
+/// The first run says where the worktree is, so the test can take the line.
+#[cfg(unix)]
+#[test]
+fn a_refused_line_keeps_the_worktree() {
+    let repo = student_repo("refused");
+    repo.write(
+        "4-pipeline/src/test/scala/mycpu/pipeline/HazardSpec.scala",
+        "package mycpu.pipeline\n\nclass HazardSpec\n",
+    );
+    repo.commit("specs");
+    repo.write("build/sw/mycpu/rv32im_zicsr/fib.elf", "");
+    let sbt = repo.path().join("build/sbt");
+    let seen = repo.path().join("build/worktree");
+    std::fs::write(
+        &sbt,
+        format!(
+            "#!/bin/sh\npwd > '{}'\necho '[info] All tests passed.'\n",
+            seen.display()
+        ),
+    )
+    .unwrap();
+    executable(&sbt);
+    let tools = Tools {
+        sbt: sbt.display().to_string(),
+        ..bug_tools(&repo)
+    };
+    let mut attempt = attempt_over(&repo, Config::parse(&config()).unwrap(), tools);
+    let hazard = attempt
+        .plan()
+        .lines
+        .iter()
+        .find(|l| l.file == HAZARD)
+        .unwrap()
+        .clone();
+    let changed = hazard.changed_line.clone().unwrap();
+    let specs = attempt.specs_for(&hazard.id).unwrap();
+    attempt.begin("bug", 1).unwrap();
+    attempt.build_models(|| true).unwrap();
+    attempt.begin(&hazard.id, 1).unwrap();
+    let mut run = || {
+        attempt
+            .predict(&hazard.id, vec![], "nothing fails", 2)
+            .unwrap();
+        attempt
+            .run_specs(&hazard.id, &changed, &specs, &|| 3)
+            .unwrap()
+            .outcome
+            .clone()
+    };
+    assert!(matches!(run(), Outcome::Tests { .. }));
+    let dir = std::fs::read_to_string(&seen).unwrap();
+    std::fs::write(Path::new(dir.trim()).join(HAZARD), "").unwrap();
+    let refused = run();
+    assert!(
+        matches!(&refused, Outcome::TelemetryGap { reason } if reason == "no such line"),
+        "{refused:?}"
+    );
+    let clean = attempt.simulate(Model::Clean, "fib.elf", 0, 8, 4).unwrap();
+    assert_eq!(clean.exit, Some(0), "the models outlive a refused line");
+}
+
+/// A restore says when it did not happen, and never writes through a link it
+/// could not remove or into a directory a run moved out of the worktree.
+#[cfg(unix)]
+#[test]
+fn a_restore_that_cannot_happen_is_an_error() {
+    let repo = student_repo("restore-error");
+    let checkout = Checkout::open(repo.path()).unwrap();
+    let head = checkout.stamp().unwrap().head;
+    let worktree = Worktree::create(&checkout, &head).unwrap();
+    let file = worktree.dir().join(HAZARD);
+    let before = std::fs::read_to_string(&file).unwrap();
+
+    let gone = worktree.edit(HAZARD, 3, Some("x")).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    gone.restore().unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+
+    let moved = worktree.edit(HAZARD, 3, Some("x")).unwrap();
+    let away = repo.path().join("away");
+    std::fs::rename(file.parent().unwrap(), &away).unwrap();
+    std::os::unix::fs::symlink(&away, file.parent().unwrap()).unwrap();
+    assert!(moved.restore().is_err());
+    let left = std::fs::read_to_string(away.join("Hazard.scala")).unwrap();
+    assert!(left.contains("\nx\n"), "nothing is written outside: {left}");
 }
 
 #[test]

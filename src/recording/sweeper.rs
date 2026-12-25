@@ -2,7 +2,9 @@ use std::sync::Arc;
 
 use crate::accounts::{Accounts, blocking};
 
-use super::store::{on_row, recordings_where};
+use super::store::{
+    CONSENT_PRESENT, on_row, recordings_where, transition_unchanged, withdrawn_active,
+};
 use super::summary::deletion_reason;
 use super::{
     Clock, EVENT_RETENTION_SECONDS, Failure, Recorder, Recording, RecordingState, StartEgress,
@@ -32,13 +34,24 @@ pub async fn stop_recording(
     next: RecordingState,
     reason: Option<&str>,
 ) -> Result<(RecordingState, bool), StopFailure> {
-    let (state, mine) = {
-        let clock = Arc::clone(&recorder.clock);
-        let reason = reason.map(str::to_string);
-        on_row(accounts, &recording.id, move |accounts, id| {
-            transition(accounts, clock.as_ref(), id, next, reason.as_deref())
-        })
-        .await
+    let clock = Arc::clone(&recorder.clock);
+    let reason = reason.map(str::to_string);
+    let moved = on_row(accounts, &recording.id, move |accounts, id| {
+        transition(accounts, clock.as_ref(), id, next, reason.as_deref())
+    })
+    .await;
+    stop_moved(accounts, recorder, recording, moved).await
+}
+
+/// The second half of [`stop_recording`]: tells the provider, if `moved` says
+/// this caller is the one that moved the row.
+async fn stop_moved(
+    accounts: &Arc<Accounts>,
+    recorder: &Recorder,
+    recording: &Recording,
+    moved: rusqlite::Result<Option<(RecordingState, bool)>>,
+) -> Result<(RecordingState, bool), StopFailure> {
+    let (state, mine) = moved
         .map_err(|error| StopFailure {
             state: recording.state,
             moved: false,
@@ -48,8 +61,7 @@ pub async fn stop_recording(
             state: recording.state,
             moved: false,
             error: "the recording went away while it was being stopped".to_string(),
-        })?
-    };
+        })?;
     if !mine {
         // Somebody else moved it, and whatever they did includes telling the
         // provider. There is nothing left here, and the caller has to be told
@@ -274,6 +286,9 @@ pub fn unstopped_jobs(accounts: &Accounts) -> rusqlite::Result<Vec<Recording>> {
 /// Guarded on the `updated_at` the caller read, which is what stops two
 /// processes from both reconciling and both starting. Touching `updated_at`
 /// also restarts the staleness clock, because an attempt is now in flight.
+///
+/// Consent is read in the same statement, as it is for a first attempt: the
+/// claim is what decides that the provider is asked to start.
 pub fn claim_retry(
     accounts: &Accounts,
     clock: &dyn Clock,
@@ -282,13 +297,16 @@ pub fn claim_retry(
 ) -> rusqlite::Result<bool> {
     let now = clock.now();
     accounts.wrote(
-        "
+        &format!(
+            "
         UPDATE recordings SET updated_at = ?3
         WHERE id = ?1
           AND updated_at = ?2
           AND state = 'starting'
           AND egress_id IS NULL
-        ",
+          AND {CONSENT_PRESENT}
+        "
+        ),
         (recording_id, seen_updated_at, now),
     )
 }
@@ -377,6 +395,11 @@ pub struct SweepOutcome {
 pub async fn sweep_recordings(accounts: &Arc<Accounts>, recorder: &Recorder) -> SweepOutcome {
     let now = recorder.clock.now();
     let kill_switch = recorder.config.kill_switch;
+    let mut outcome = SweepOutcome::default();
+
+    // Before everything else: a person said stop, and each step below can spend
+    // minutes on provider calls or start the recording again.
+    end_withdrawn_recordings(accounts, recorder, now, &mut outcome).await;
 
     // Before the stale read, not after it. A restart longer than the stale
     // window leaves exactly the row this repairs, and a sweep that read it as
@@ -390,7 +413,7 @@ pub async fn sweep_recordings(accounts: &Arc<Accounts>, recorder: &Recorder) -> 
             Ok(stale) => stale,
             Err(error) => {
                 eprintln!("WARNING: recording sweep could not read its work: {error}");
-                return SweepOutcome::default();
+                return outcome;
             }
         }
     };
@@ -404,8 +427,6 @@ pub async fn sweep_recordings(accounts: &Arc<Accounts>, recorder: &Recorder) -> 
             eprintln!("WARNING: could not prune the webhook ledger: {error}");
         }
     }
-
-    let mut outcome = SweepOutcome::default();
 
     // Retention, before the stale pass rather than after it. A recording whose
     // media is due to go does not need chasing for a webhook first, and a row
@@ -424,6 +445,82 @@ pub async fn sweep_recordings(accounts: &Arc<Accounts>, recorder: &Recorder) -> 
     }
     stop_orphaned_jobs(accounts, recorder).await;
     outcome
+}
+
+/// Ends the recordings whose withdrawal was committed and whose stop was not.
+///
+/// Moved whatever wrote the row last, unlike a stale one: nothing the provider
+/// says since makes consent come back.
+async fn end_withdrawn_recordings(
+    accounts: &Arc<Accounts>,
+    recorder: &Recorder,
+    now: i64,
+    outcome: &mut SweepOutcome,
+) {
+    let withdrawn = {
+        let accounts = Arc::clone(accounts);
+        blocking(move || withdrawn_active(&accounts)).await
+    };
+    let withdrawn = match withdrawn {
+        Ok(withdrawn) => withdrawn,
+        Err(error) => {
+            eprintln!("WARNING: recording sweep could not read withdrawals: {error}");
+            return;
+        }
+    };
+    let failure = Failure::ConsentWithdrawn;
+    for (mut recording, withdrawn_at) in withdrawn {
+        if recording.egress_id.is_none() {
+            match find_unnamed_job(accounts, recorder, &recording).await {
+                Ok(found) => recording.egress_id = found,
+
+                // Not knowing is not permission to forget the job, so the row
+                // stays for the next pass, up to the bound of any silent row.
+                // Counted from the withdrawal: the row's own last write can be
+                // a start whose answer was lost long before, and a wait counted
+                // from that one would not wait at all.
+                Err(error) => {
+                    eprintln!(
+                        "recording {} was withdrawn and its job could not be looked up: {error}",
+                        recording.id
+                    );
+                    if now - withdrawn_at < STALE_SECONDS {
+                        continue;
+                    }
+                }
+            }
+        }
+        let stopped = stop_recording(
+            accounts,
+            recorder,
+            &recording,
+            RecordingState::Failed,
+            Some(failure.as_str()),
+        )
+        .await;
+        if moved_by_this_call(&recording.id, stopped) {
+            count_failure(&recording.id, "recording_failed", failure, outcome);
+        }
+    }
+}
+
+/// The job a recording's room has although its row names none, which a start
+/// whose answer was lost leaves behind. It is written on the row before it is
+/// returned, so a stop that then fails can be asked for again.
+async fn find_unnamed_job(
+    accounts: &Arc<Accounts>,
+    recorder: &Recorder,
+    recording: &Recording,
+) -> Result<Option<String>, String> {
+    let room_name = recording.room_name.as_deref().unwrap_or_default();
+    let Some(egress_id) = recorder.provider.active_for_room(room_name).await? else {
+        return Ok(None);
+    };
+    match store_egress_id(accounts, recorder, &recording.id, &egress_id).await {
+        Ok(true) => Ok(Some(egress_id)),
+        Ok(false) => Err("the row names another job now".to_string()),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 /// A transferring recording nobody is delivering.
@@ -603,37 +700,50 @@ async fn end_stale(
     outcome: &mut SweepOutcome,
 ) {
     if fail_stale(accounts, recorder, recording, Some(failure.as_str())).await {
-        audit(
-            event,
-            &recording.id,
-            &[
-                ("reason", failure.as_str()),
-                ("recovery", failure.recovery()),
-            ],
-        );
-        outcome.failed += 1;
+        count_failure(&recording.id, event, failure, outcome);
     }
+}
+
+/// Audits the recording this sweep failed for `failure`, under `event`, and
+/// counts it.
+fn count_failure(id: &str, event: &str, failure: Failure, outcome: &mut SweepOutcome) {
+    audit(
+        event,
+        id,
+        &[
+            ("reason", failure.as_str()),
+            ("recovery", failure.recovery()),
+        ],
+    );
+    outcome.failed += 1;
 }
 
 /// Moves a stale recording to `failed`, and says whether this call is the one
 /// that moved it. The audit line belongs to whoever gets `true`.
+///
+/// A row written since the sweep read it is no longer stale, so it is left for
+/// the next pass to judge. The kill switch asks no such question: it ends
+/// whatever is running, however recently something was heard from it.
 async fn fail_stale(
     accounts: &Arc<Accounts>,
     recorder: &Recorder,
     recording: &Recording,
     reason: Option<&str>,
 ) -> bool {
-    moved_by_this_call(
-        &recording.id,
-        stop_recording(
-            accounts,
-            recorder,
-            recording,
-            RecordingState::Failed,
-            reason,
-        )
-        .await,
-    )
+    let next = RecordingState::Failed;
+    let stopped = if recorder.config.kill_switch {
+        stop_recording(accounts, recorder, recording, next, reason).await
+    } else {
+        let clock = Arc::clone(&recorder.clock);
+        let reason = reason.map(str::to_string);
+        let read = recording.clone();
+        let moved = on_row(accounts, &recording.id, move |accounts, _| {
+            transition_unchanged(accounts, clock.as_ref(), &read, next, reason.as_deref())
+        })
+        .await;
+        stop_moved(accounts, recorder, recording, moved).await
+    };
+    moved_by_this_call(&recording.id, stopped)
 }
 
 /// Jobs this side has finished with that the provider is still running.

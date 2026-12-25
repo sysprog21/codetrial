@@ -2,7 +2,7 @@ use std::sync::{Arc, LazyLock};
 
 use serde_json::json;
 
-use crate::tasks::access::{Admission, PinnedTask, Preparation, TaskService};
+use crate::tasks::access::{AccessError, Admission, PinnedTask, Preparation, TaskService};
 use crate::tasks::package::Assignment;
 use crate::tasks::package::{Download, LoadedSet, open_package};
 
@@ -48,22 +48,37 @@ pub(crate) fn unlocked_service() -> TaskService {
     service
 }
 
-pub(crate) fn admit(service: &TaskService, request_key: &str, now: u64) -> PinnedTask {
-    match service
-        .begin_admission(
-            1,
-            ("learner", 42),
-            &assignment("classroom", 7),
-            "delimiter-closer",
-            request_key,
-            preparation(),
-            now,
-        )
-        .unwrap()
-    {
+/// Account 1 starting the customized fixture task of the set `link` names.
+pub(crate) fn begin(
+    service: &TaskService,
+    link: &Assignment,
+    request_key: &str,
+    choice: Preparation,
+    now: u64,
+) -> Result<Admission, AccessError> {
+    let learner = ("learner", 42);
+    service.begin_admission(
+        1,
+        learner,
+        link,
+        "delimiter-closer",
+        request_key,
+        choice,
+        now,
+    )
+}
+
+/// The attempt a first admission made.
+pub(crate) fn admission(answer: Result<Admission, AccessError>) -> PinnedTask {
+    match answer.unwrap() {
         Admission::New(task) => task,
         Admission::Replayed(_) => panic!("unexpected replay"),
     }
+}
+
+pub(crate) fn admit(service: &TaskService, request_key: &str, now: u64) -> PinnedTask {
+    let link = assignment("classroom", 7);
+    admission(begin(service, &link, request_key, preparation(), now))
 }
 
 /// An attempt whose admission has answered with `room`.
@@ -103,7 +118,7 @@ pub(crate) fn admit_defense(
     request_key: &str,
     slot: &crate::tasks::defense::Slot,
 ) -> PinnedTask {
-    let admission = service.begin_admission(
+    admission(service.begin_admission(
         owner,
         github,
         &assignment("mycpu", 1),
@@ -114,11 +129,7 @@ pub(crate) fn admit_defense(
             ..preparation()
         },
         100,
-    );
-    match admission.unwrap() {
-        Admission::New(task) => task,
-        Admission::Replayed(_) => panic!("a first admission is new"),
-    }
+    ))
 }
 
 /// A throwaway git repository, as a student's checkout is, removed when

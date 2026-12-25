@@ -47,7 +47,7 @@ impl Attempt {
             "items": items,
             "bug": {"id": "bug", "task": plan.bug.task, "variant": plan.bug.variant,
                 "bugIndex": plan.bug_index, "begunAt": self.begun_at("bug"), "modelsBuilt": brief.built, "buildError": self.build_error,
-                "simulations": self.sims.len(),
+                "simulations": self.simulations,
                 "claim": self.claim.as_ref().map(|c| &c.stated),
                 // What the marks read; `marked` takes them out of the result.
                 "checks": self.claim.as_ref().map(|c| json!({"cycleClose": c.cycle_close,
@@ -84,8 +84,8 @@ impl Attempt {
             "lines": lines, "runs": self.runs, "bug": self.bug_brief(),
             "bugBegun": self.begun_at("bug").is_some(),
             "itemsOpen": items_open,
-            "sims": self.sims.last().into_iter().collect::<Vec<_>>(),
-            "simulations": self.sims.len(),
+            "sims": self.last_sim.iter().collect::<Vec<_>>(),
+            "simulations": self.simulations,
             "claim": self.claim.as_ref().map(|c| &c.stated),
             "hints": {"allowed": hints.allowed, "given": hints.given}})
     }

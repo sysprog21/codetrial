@@ -44,7 +44,7 @@ pub(crate) async fn withdraw_consent_handler(
         Ok(true) => {
             // The row is written first and the provider is told second, so a
             // failed stop leaves a withdrawal that is recorded and a recording
-            // the sweeper will find. The other order loses the withdrawal.
+            // the next sweep ends. The other order loses the withdrawal.
             if let Some(recorder) = state.recorder.clone() {
                 let named = interview_id.clone();
                 let found = {

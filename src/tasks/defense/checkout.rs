@@ -4,6 +4,7 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -326,7 +327,8 @@ impl Worktree {
     }
 
     /// Replace line `line` (one-based) of `file` with `with`, or delete it
-    /// when `with` is `None`. The returned guard puts the file back.
+    /// when `with` is `None`. The returned guard puts the file back. An error
+    /// leaves the file as it was: the edit is written whole or not at all.
     pub fn edit(&self, file: &str, line: usize, with: Option<&str>) -> Result<Restore, String> {
         let path = self.dir.join(file);
         let outside = || "not a file of the worktree".to_owned();
@@ -354,10 +356,10 @@ impl Worktree {
                 lines.remove(index);
             }
         }
-        std::fs::write(&path, lines.join("\n")).map_err(|e| e.to_string())?;
+        replace(&path, &lines.join("\n")).map_err(|e| e.to_string())?;
         Ok(Restore {
             path,
-            original,
+            original: Some(original),
             root,
         })
     }
@@ -401,28 +403,65 @@ fn registration_of(root: &Path, dir: &Path) -> Option<PathBuf> {
     (entry.parent() == Some(worktrees.as_path())).then_some(entry)
 }
 
-/// Puts an edited file back as it was when dropped. What the run left at
+/// Puts an edited file back as it was, by [`Restore::restore`], which says
+/// whether it did, or else when dropped. What the run left at
 /// the file's place is replaced, never written through: a build may have
 /// put a link there. Nothing is written unless the file's directory is
 /// still inside the worktree, the canonical `root`.
 #[derive(Debug)]
 pub struct Restore {
     path: PathBuf,
-    original: String,
+    /// The file's text, until it is put back.
+    original: Option<String>,
     root: PathBuf,
+}
+
+impl Restore {
+    /// Put the file back now. After an error the worktree still holds the
+    /// edit, or less, and nothing more may be built in it.
+    pub fn restore(mut self) -> std::io::Result<()> {
+        self.put_back()
+    }
+
+    fn put_back(&mut self) -> std::io::Result<()> {
+        let Some(original) = self.original.take() else {
+            return Ok(());
+        };
+        let parent = self.path.parent().unwrap_or(&self.root).canonicalize()?;
+        if !parent.starts_with(&self.root) {
+            return Err(std::io::Error::other("the file left the worktree"));
+        }
+
+        replace(&self.path, &original)
+    }
+}
+
+/// Writes `contents` at `path` whole or not at all: into a new file beside it,
+/// renamed over it. A rename replaces a link that a build put there rather
+/// than writing through it, and fails on a directory in the file's place.
+fn replace(path: &Path, contents: &str) -> std::io::Result<()> {
+    let temporary = path.with_file_name(format!(
+        ".codetrial-defense-{}.tmp",
+        crate::accounts::random_token(12)?
+    ));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)?;
+    let written = file.write_all(contents.as_bytes());
+
+    // Windows renames or deletes a file only once this handle is closed.
+    drop(file);
+    let replaced = written.and_then(|()| std::fs::rename(&temporary, path));
+    if replaced.is_err() {
+        let _removed = std::fs::remove_file(&temporary);
+    }
+    replaced
 }
 
 impl Drop for Restore {
     fn drop(&mut self) {
-        let inside = self
-            .path
-            .parent()
-            .and_then(|parent| parent.canonicalize().ok())
-            .is_some_and(|parent| parent.starts_with(&self.root));
-        if inside {
-            let _unlinked = std::fs::remove_file(&self.path);
-            let _written = std::fs::write(&self.path, &self.original);
-        }
+        let _restored = self.put_back();
     }
 }
 

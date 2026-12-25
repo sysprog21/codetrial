@@ -138,7 +138,9 @@ sbt -batch "<project>/testOnly <spec>..."
 
 for the specs the student chose to run (one to all of the task's spec
 classes, which are the `*Spec.scala` files under `<task>/src/test/scala`). Each
-run restores the line afterwards, whatever its result. The recorded result is
+run restores the line afterwards, whatever its result; when the line cannot be
+changed or put back, the worktree is discarded with the models built in it, and
+the next run or model build starts from a fresh one. The recorded result is
 the specs that ran and which of them failed, and ScalaTest's own lines (each
 test's result, the failures with the indented lines that explain them, the
 totals, or the compiler's errors with theirs; at most 40 lines and 4 KiB),

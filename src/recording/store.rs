@@ -295,7 +295,7 @@ pub fn transition(
     next: RecordingState,
     error: Option<&str>,
 ) -> rusqlite::Result<Option<(RecordingState, bool)>> {
-    transition_within(accounts, clock, recording_id, None, next, error)
+    transition_if(accounts, clock, recording_id, |_, _| true, next, error)
 }
 
 /// [`transition`], refused unless the row is still in one of `only_from`.
@@ -311,25 +311,69 @@ pub fn transition_within(
     accounts: &Accounts,
     clock: &dyn Clock,
     recording_id: &str,
-    only_from: Option<&[RecordingState]>,
+    only_from: &[RecordingState],
+    next: RecordingState,
+    error: Option<&str>,
+) -> rusqlite::Result<Option<(RecordingState, bool)>> {
+    transition_if(
+        accounts,
+        clock,
+        recording_id,
+        |state, _| only_from.contains(&state),
+        next,
+        error,
+    )
+}
+
+/// [`transition`], refused unless the row is still as `read` found it.
+///
+/// For the sweeper, whose reason to fail a row is that nothing has written it.
+/// Its list is read once and worked through over provider calls that can take
+/// minutes, and a webhook that lands meanwhile makes the row somebody's again.
+/// The table would still let a `transferring` row fail, and a failed row's
+/// media is deleted.
+pub(super) fn transition_unchanged(
+    accounts: &Accounts,
+    clock: &dyn Clock,
+    read: &Recording,
+    next: RecordingState,
+    error: Option<&str>,
+) -> rusqlite::Result<Option<(RecordingState, bool)>> {
+    transition_if(
+        accounts,
+        clock,
+        &read.id,
+        |state, updated_at| state == read.state && updated_at == read.updated_at,
+        next,
+        error,
+    )
+}
+
+/// The move itself, made only when `allowed` accepts the state and
+/// `updated_at` the row has now.
+fn transition_if(
+    accounts: &Accounts,
+    clock: &dyn Clock,
+    recording_id: &str,
+    allowed: impl FnOnce(RecordingState, i64) -> bool,
     next: RecordingState,
     error: Option<&str>,
 ) -> rusqlite::Result<Option<(RecordingState, bool)>> {
     let now = clock.now();
     accounts.with(|connection| {
-        let current: Option<String> = connection
+        let current: Option<(String, i64)> = connection
             .query_row(
-                "SELECT state FROM recordings WHERE id = ?1",
+                "SELECT state, updated_at FROM recordings WHERE id = ?1",
                 [recording_id],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
-        let Some(current) = current.as_deref().and_then(RecordingState::parse) else {
+        let Some((current, updated_at)) = current
+            .and_then(|(state, updated_at)| Some((RecordingState::parse(&state)?, updated_at)))
+        else {
             return Ok(None);
         };
-        if let Some(only_from) = only_from
-            && !only_from.contains(&current)
-        {
+        if !allowed(current, updated_at) {
             return Ok(Some((current, false)));
         }
 
@@ -483,13 +527,46 @@ pub fn stale_active(
     // deletes the file it had just uploaded. Every outstanding row, not only
     // the claimed one, for the queued case. The kill switch still takes them,
     // because a kill switch that waited for an upload is not one.
+    //
+    // A withdrawn recording is not stale either, kill switch or not: the pass
+    // over [`withdrawn_active`] owns it, and a row that pass kept because its
+    // job could not be looked up would otherwise be failed here by its old
+    // `updated_at`, naming no job for anything to stop.
     recordings_where(
         accounts,
-        "state IN ('starting', 'recording', 'finalizing', 'transferring')
+        &format!(
+            "state IN ('starting', 'recording', 'finalizing', 'transferring')
           AND (?1 IS NULL OR updated_at <= ?1)
-          AND (?1 IS NULL OR id NOT IN (SELECT recording_id FROM delivery_queue))",
+          AND (?1 IS NULL OR id NOT IN (SELECT recording_id FROM delivery_queue))
+          AND {CONSENT_PRESENT}"
+        ),
         [older_than],
     )
+}
+
+/// Recordings the pipeline still owes work on although consent was taken back.
+///
+/// The route that takes consent back also ends the recording, and this is what
+/// is left when it could not: the process died between the two writes, or the
+/// second one failed. No age is asked for, since the withdrawal is the reason.
+///
+/// Each comes with when consent was withdrawn, which is the clock a row whose
+/// job cannot be looked up waits by. Withdrawing writes the interview and not
+/// the recording, so the row's own `updated_at` can be long past by then.
+pub(super) fn withdrawn_active(accounts: &Accounts) -> rusqlite::Result<Vec<(Recording, i64)>> {
+    accounts.with(|connection| {
+        connection
+            .prepare(&format!(
+                "SELECT recording.*,
+                        (SELECT consent_withdrawn_at FROM interviews
+                         WHERE id = recording.interview_id)
+                 FROM ({SELECT_RECORDING}
+                       WHERE state IN ('starting', 'recording', 'finalizing', 'transferring')
+                         AND NOT {CONSENT_PRESENT}) AS recording"
+            ))?
+            .query_map([], |row| Ok((row_to_recording(row)?, row.get(10)?)))?
+            .collect()
+    })
 }
 
 /// Whether this webhook still needs dealing with.

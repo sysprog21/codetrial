@@ -429,12 +429,9 @@ async fn sparse_and_overflowed_sessions_have_explicit_nulls_and_server_metadata(
     assert_eq!(stamped["taskAssessment"]["captureOverflow"], true);
     assert_eq!(stamped["taskAssessment"]["taskId"], "delimiter-closer");
     let reference = "if not stack or stack.pop() != pairs[char]: return False";
-    assert!(reference_overlap(reference, reference));
-    assert!(!reference_overlap(
-        "Explain the state before each step.",
-        reference
-    ));
     let mut value = value;
+    value["nextActions"] = json!(["Explain the state before each step."]);
+    validate(&session, &value, reference).unwrap();
     value["nextActions"] = json!([reference]);
     assert!(validate(&session, &value, reference).is_err());
 }

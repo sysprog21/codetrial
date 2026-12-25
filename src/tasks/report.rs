@@ -138,20 +138,6 @@ fn tokens(text: &str) -> Vec<String> {
     result
 }
 
-/// Whether `text` shares a run of twelve consecutive tokens with the
-/// reference, given the reference's runs.
-fn shares_run(windows: &HashSet<&[String]>, text: &str) -> bool {
-    tokens(text)
-        .windows(12)
-        .any(|window| windows.contains(window))
-}
-
-#[cfg(test)]
-pub fn reference_overlap(text: &str, reference: &str) -> bool {
-    let reference = tokens(reference);
-    shares_run(&reference.windows(12).collect(), text)
-}
-
 pub fn validate(session: &TaskSession, value: &Value, reference: &str) -> Result<(), TaskError> {
     refusals(session, value, reference).map_err(|places| invalid(joined(&places)))
 }
@@ -167,7 +153,13 @@ pub(crate) fn refusals(
     // The reference is tokenized once per review, not once per narrative.
     let reference = tokens(reference);
     let windows: HashSet<&[String]> = reference.windows(12).collect();
-    let reference_overlap = |text: &str| shares_run(&windows, text);
+
+    // Whether `text` shares a run of twelve consecutive tokens with it.
+    let reference_overlap = |text: &str| {
+        tokens(text)
+            .windows(12)
+            .any(|window| windows.contains(window))
+    };
     let defense = session.facts().defense();
     let fields: &[&str] = if defense.is_some() {
         &["dimensions", "gaps", "nextActions", "explanations"]
