@@ -611,6 +611,7 @@ fn static_problem_bank_and_judges_cover_each_problem() {
         ("rotate-array", "shift three elements right by six"),
         ("rotate-array", "shift repeated values right by one"),
         ("rotate-array", "shift three elements right by three"),
+        ("rotate-array", "shift a zero item right by one"),
         ("best-time-to-buy-and-sell-stock", "decreasing"),
         ("best-time-to-buy-and-sell-stock-ii", "multiple small rises"),
         ("happy-number", "single digit that settles"),

@@ -16,6 +16,30 @@ const inPlace = (rotate) => (nums, k) => {
 const problem = "rotate-array";
 const oneTurn = "shift three elements right by three";
 
+test("rotate-array keeps zero-valued items", () => {
+  const stopAtZero = (nums, k) => {
+    const tail = nums.splice(nums.length - (k % nums.length));
+    let item;
+    while ((item = tail.pop())) nums.unshift(item);
+  };
+  const skipZero = (nums, k) => {
+    const original = nums.slice();
+    for (let i = 0; i < original.length; i++) {
+      if (original[i]) nums[(i + k) % nums.length] = original[i];
+    }
+  };
+  for (const [name, rotate] of [
+    ["a pop loop that stops at zero", stopAtZero],
+    ["a write loop that skips zero", skipZero],
+  ]) {
+    assert.deepEqual(
+      rejectingLabels(problem, inPlace(rotate)),
+      ["shift a zero item right by one"],
+      `the zero-valued item must reject ${name}`,
+    );
+  }
+});
+
 test("rotate-array handles multiple turns and repeated values", () => {
   assert.equal(judges[problem].outputParam, 0);
 
