@@ -75,6 +75,68 @@
         2
       ],
       "expected": true
+    },
+    {
+      "label": "four tasks with repeated values and no loop",
+      "input": [
+        [
+          7,
+          7,
+          7,
+          7
+        ],
+        -1
+      ],
+      "expected": false
+    },
+    {
+      "label": "five tasks with no loop",
+      "input": [
+        [
+          1,
+          2,
+          0,
+          4,
+          5
+        ],
+        -1
+      ],
+      "expected": false
+    },
+    {
+      "label": "single task points to itself",
+      "input": [
+        [
+          7
+        ],
+        0
+      ],
+      "expected": true
+    },
+    {
+      "label": "two tasks with no loop",
+      "input": [
+        [
+          1,
+          2
+        ],
+        -1
+      ],
+      "expected": false
+    },
+    {
+      "label": "five tasks in a loop",
+      "input": [
+        [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        0
+      ],
+      "expected": true
     }
   ],
   "paramNames": [
