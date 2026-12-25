@@ -95,10 +95,6 @@ export const st = Object.seal({
   loadGeneration: 0,
   // The Start in progress; a newer one makes an older one's continuation moot.
   currentStart: null,
-  // F2 lets the next Tab leave the editor, so the keyboard is not trapped in
-  // it. Not Escape, as in interviews: the attempt runs in fullscreen, which the
-  // browser leaves on Escape, and leaving it ends the attempt.
-  tabLeavesEditor: false,
   // The whiteboard: the interview's example drawing, so Jim can read what a
   // learner sketched while explaining. The picture goes to the room as a byte
   // stream once the drawing settles; Jim looks at it only when the learner

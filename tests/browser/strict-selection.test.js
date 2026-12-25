@@ -17,6 +17,7 @@ import {
 } from "./interview-fixture.js";
 import {
   DEFAULT_RUNTIME_CONFIG,
+  COMPILED_RUNTIME_CONFIG,
   memoryStorage,
   pauseClock,
   read,
@@ -193,10 +194,7 @@ async function heldJudgeContext(t) {
   await context.route("**/runtime-config.js", (route) =>
     route.fulfill({
       contentType: "text/javascript",
-      body: DEFAULT_RUNTIME_CONFIG.replace(
-        "ENABLED = false",
-        "ENABLED = true",
-      ).replace('BASE_URL = ""', 'BASE_URL = "https://godbolt.org"'),
+      body: COMPILED_RUNTIME_CONFIG,
     }),
   );
   await context.route("**/judges/*.json", async (route) => {
@@ -932,10 +930,7 @@ for (const [remembered, picked, expected] of [
     const context = await rememberingContext(
       t,
       remembered,
-      DEFAULT_RUNTIME_CONFIG.replace(
-        "ENABLED = false",
-        "ENABLED = true",
-      ).replace('BASE_URL = ""', 'BASE_URL = "https://godbolt.org"'),
+      COMPILED_RUNTIME_CONFIG,
     );
     let sent;
     const page = await interview(

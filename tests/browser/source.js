@@ -666,6 +666,13 @@ globalThis.CODETRIAL_CONSENT_VERSION = "";
 globalThis.CODETRIAL_REPLAY_VERSION = 1;
 `;
 
+// Offer compiled-language tabs; baseUrl is a JavaScript expression.
+export const compiledRuntimeConfig = (baseUrl = '"https://compiler.invalid"') =>
+  `${DEFAULT_RUNTIME_CONFIG}globalThis.CODETRIAL_COMPILER_EXPLORER_ENABLED = true;
+globalThis.CODETRIAL_COMPILER_EXPLORER_BASE_URL = ${baseUrl};
+`;
+export const COMPILED_RUNTIME_CONFIG = compiledRuntimeConfig();
+
 const STATIC_CONTENT_TYPES = {
   ".js": "text/javascript",
   ".mjs": "text/javascript",

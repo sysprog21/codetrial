@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 
-import { closeSetupCheck } from "./source.js";
+import { closeSetupCheck, compiledRuntimeConfig } from "./source.js";
 import {
   FAKE_MEDIA,
   browser,
@@ -16,13 +16,6 @@ import {
 
 let compilerReply = null;
 
-const runtimeConfig = `globalThis.CODETRIAL_COMPILER_EXPLORER_ENABLED = true;
-globalThis.CODETRIAL_COMPILER_EXPLORER_BASE_URL = globalThis.location.origin;
-globalThis.CODETRIAL_RECORDING_ENABLED = false;
-globalThis.CODETRIAL_CONSENT_VERSION = "";
-globalThis.CODETRIAL_REPLAY_VERSION = 1;
-`;
-
 const requestText = async (request) => {
   const chunks = [];
   for await (const chunk of request) chunks.push(chunk);
@@ -31,7 +24,7 @@ const requestText = async (request) => {
 
 browserSuite({
   args: FAKE_MEDIA,
-  runtimeConfig,
+  runtimeConfig: compiledRuntimeConfig("globalThis.location.origin"),
   handle: async (request, response, url) => {
     if (!url.pathname.startsWith("/api/compiler/")) return false;
     const payload = JSON.parse(await requestText(request));

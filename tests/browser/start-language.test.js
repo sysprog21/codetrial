@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { DEFAULT_RUNTIME_CONFIG, pauseClock } from "./source.js";
+import { COMPILED_RUNTIME_CONFIG, pauseClock } from "./source.js";
 import {
   AUTOPLAY,
   FAKE_MEDIA,
@@ -17,14 +17,9 @@ import { LANGUAGE_KEY } from "../../web/lib.js";
 
 // C is offered only once the judge proves the problem function-style, so a
 // compiled runner has to be on for the requested tab to exist at all.
-const CE_RUNTIME_CONFIG = DEFAULT_RUNTIME_CONFIG.replace(
-  "ENABLED = false",
-  "ENABLED = true",
-).replace('BASE_URL = ""', 'BASE_URL = "https://godbolt.org"');
-
 browserSuite({
   args: [...FAKE_MEDIA, AUTOPLAY],
-  runtimeConfig: CE_RUNTIME_CONFIG,
+  runtimeConfig: COMPILED_RUNTIME_CONFIG,
 });
 
 /// Joins through the preflight and answers the token request's body. The

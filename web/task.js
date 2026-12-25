@@ -22,6 +22,7 @@ import { downloadText } from "./download.js";
 import { requestDeadline } from "./request.js";
 import { readStored, storageArea, writeStored } from "./audio-output.js";
 import {
+  createTabIndent,
   applyEditorEdit,
   applyingEditorEdit,
   indentNewline,
@@ -1226,15 +1227,13 @@ function sendCurrentEdit() {
     taskEditPayload(st.revisionId, $("code").value, st.language),
   ).catch(error);
 }
+// Escape leaves fullscreen and ends the attempt, so F2 lets Tab leave the editor.
+const tabIndent = createTabIndent({ exitKey: "F2", preventExitDefault: true });
+for (const type of ["pointerdown", "blur"]) {
+  $("code").addEventListener(type, tabIndent.reset);
+}
 $("code").onkeydown = (event) => {
-  if (event.key === "F2") {
-    event.preventDefault();
-    st.tabLeavesEditor = true;
-    return;
-  }
-  if (["Shift", "Control", "Alt", "Meta"].includes(event.key)) return;
-  const indents = event.key === "Tab" && !st.tabLeavesEditor;
-  st.tabLeavesEditor = false;
+  const indents = tabIndent.indents(event);
   // An input method confirming a candidate, or a chord the page does not
   // own, keeps its key. Some input methods end composition before the
   // confirming keydown, which still carries the legacy code 229.

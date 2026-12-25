@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
 import {
+  createTabIndent,
   matchingBrackets,
   moveSelectedText,
   indentNewline,
@@ -20,6 +21,42 @@ import {
 } from "../../web/editor.js";
 import { createSyntaxParser } from "../../web/syntax-parser.js";
 import { tokenize } from "../../web/tokenizer.js";
+
+test("Tab exit consumes one non-modifier key and keeps each editor independent", () => {
+  for (const exitKey of ["Escape", "F2"]) {
+    const tab = createTabIndent({
+      exitKey,
+      preventExitDefault: exitKey === "F2",
+    });
+    const other = createTabIndent();
+    const press = (key) => {
+      let prevented = false;
+      const indents = tab.indents({
+        key,
+        preventDefault: () => (prevented = true),
+      });
+      return { indents, prevented };
+    };
+    assert.equal(press("Tab").indents, true);
+    for (const modifier of ["Shift", "Control", "Alt", "Meta"]) {
+      assert.deepEqual(press(exitKey), {
+        indents: null,
+        prevented: exitKey === "F2",
+      });
+      assert.deepEqual(press(modifier), { indents: null, prevented: false });
+      assert.equal(other.indents({ key: "Tab" }), true);
+      assert.deepEqual(press("Tab"), { indents: false, prevented: false });
+      assert.equal(press("Tab").indents, true);
+    }
+    press(exitKey);
+    assert.equal(press("ArrowLeft").indents, false);
+    assert.equal(press("Tab").indents, true);
+    press(exitKey);
+    const reset = tab.reset;
+    reset();
+    assert.equal(press("Tab").indents, true);
+  }
+});
 
 test("Enter keeps working for an unsupported language", () => {
   for (const language of ["unknown", "constructor", "toString", ""]) {

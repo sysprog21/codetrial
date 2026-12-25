@@ -5,6 +5,7 @@ import { highlight } from "./highlight.js";
 import { indentGuides } from "./indent-guides.js";
 import { tokenize } from "./tokenizer.js";
 import {
+  createTabIndent,
   matchingBrackets,
   indentNewline,
   indentSelection,
@@ -96,7 +97,7 @@ export function mountWorkspace({
     return mountControlledWorkspace(nodes, controller);
   }
   const cleanups = [];
-  let tabLeaves = false;
+  const tabIndent = createTabIndent();
   let running = false;
   const listen = (node, event, handler) => {
     if (!node) return;
@@ -150,14 +151,9 @@ export function mountWorkspace({
   });
   listen(nodes.editor, "keydown", (event) => {
     if (readOnly || event.isComposing || event.keyCode === 229) return;
-    if (event.key === "Escape") {
-      tabLeaves = true;
-      return;
-    }
-    if (["Shift", "Control", "Alt", "Meta"].includes(event.key)) return;
-    const leaves = tabLeaves;
-    tabLeaves = false;
-    if (event.key === "Tab" && !leaves) {
+    const indents = tabIndent.indents(event);
+    if (indents === null) return;
+    if (indents) {
       event.preventDefault();
       edit(
         indentSelection(
@@ -194,9 +190,7 @@ export function mountWorkspace({
     }
   });
   listen(nodes.editor, "scroll", () => syncWorkspaceScroll(nodes));
-  listen(nodes.editor, "blur", () => {
-    tabLeaves = false;
-  });
+  listen(nodes.editor, "blur", tabIndent.reset);
   listen(nodes.run, "click", async () => {
     if (readOnly || running) return;
     running = true;
@@ -273,14 +267,12 @@ function mountControlledWorkspace(nodes, c) {
   // Tab indents, so it cannot also move focus. Escape arms the next Tab to do
   // that instead, or a candidate driving the page from the keyboard is stuck
   // in the textarea with no way out.
-  let tabLeavesEditor = false;
+  const tabIndent = createTabIndent();
   // Escape arms only the keyboard's next move. A click in the editor is the
   // candidate editing again, and a blur means they left some other way, so
   // neither may leave the next Tab armed.
   for (const type of ["pointerdown", "blur"]) {
-    nodes.editor.addEventListener(type, () => {
-      tabLeavesEditor = false;
-    });
+    nodes.editor.addEventListener(type, tabIndent.reset);
   }
   nodes.editor.addEventListener("keydown", (event) => {
     const key = shortcutKey(event);
@@ -311,16 +303,8 @@ function mountControlledWorkspace(nodes, c) {
       ].includes(event.key)
     )
       c.editorHistory.breakGroup();
-    if (event.key === "Escape") {
-      tabLeavesEditor = true;
-      return;
-    }
-    // A modifier's own keydown must not disarm it. Shift fires one of its own
-    // before Tab does, so without this Escape then Shift+Tab outdents instead
-    // of moving focus backwards, and reverse tab order has no way out at all.
-    if (["Shift", "Control", "Alt", "Meta"].includes(event.key)) return;
-    const indents = event.key === "Tab" && !tabLeavesEditor;
-    tabLeavesEditor = false;
+    const indents = tabIndent.indents(event);
+    if (indents === null) return;
     if (isToggleCommentKeystroke(event)) {
       const toggled = toggleLineComment(
         nodes.editor.value,
@@ -489,9 +473,7 @@ function mountControlledWorkspace(nodes, c) {
   });
   return {
     paint: c.paintEditor,
-    resetTabExit() {
-      tabLeavesEditor = false;
-    },
+    resetTabExit: tabIndent.reset,
     destroy() {},
   };
 }
