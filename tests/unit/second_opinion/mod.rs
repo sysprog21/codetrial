@@ -701,9 +701,14 @@ fn a_tool_replaced_after_its_check_runs_no_call() {
     );
     let runner = runner(&stubs);
     assert!(runner.ask_blocking("p", &json!({})).is_ok());
+
+    // Longer than the first by its comment line: a rewrite can reuse the inode
+    // within one modification-time tick, and the size alone then tells the two
+    // apart.
     stubs.script(
         "claude",
-        r#"cat > /dev/null; printf '{"structured_output":{}}'"#,
+        r#"# replaced
+cat > /dev/null; printf '{"structured_output":{}}'"#,
     );
     assert_eq!(
         runner.ask_blocking("p", &json!({})).err(),
