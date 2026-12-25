@@ -1,41 +1,29 @@
-import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import {
   exerciseTextDraft,
   exerciseTextBaseline,
 } from "./board-text-fixture.js";
 import { exerciseLimitAnnouncement } from "./board-limit-fixture.js";
-import { read, launchChromium, startStaticServer } from "./source.js";
+import { read } from "./source.js";
+import { base, browser, browserSuite, it, openPage } from "./suite.js";
 import {
   exampleMarkup,
   moveBoardPointer,
   openShapeBoard as openBoard,
 } from "./example-board-fixture.js";
 
-let browser;
-let server;
-let base;
-
-before(async () => {
-  browser = await launchChromium();
-  if (browser)
-    ({ server, base } = await startStaticServer({
-      handle: (_request, response, url) => {
-        if (url.pathname === "/drawer") {
-          response.setHeader("content-type", "text/html");
-          response.end(drawerMarkup(url.searchParams.has("sidebar")));
-          return true;
-        }
-        if (url.pathname !== "/") return false;
-        response.setHeader("content-type", "text/html");
-        response.end("<!doctype html><html><head></head><body></body></html>");
-        return true;
-      },
-    }));
-});
-after(async () => {
-  await browser?.close();
-  await new Promise((resolve) => (server ? server.close(resolve) : resolve()));
+browserSuite({
+  handle: (_request, response, url) => {
+    if (url.pathname === "/drawer") {
+      response.setHeader("content-type", "text/html");
+      response.end(drawerMarkup(url.searchParams.has("sidebar")));
+      return true;
+    }
+    if (url.pathname !== "/") return false;
+    response.setHeader("content-type", "text/html");
+    response.end("<!doctype html><html><head></head><body></body></html>");
+    return true;
+  },
 });
 
 function openShapeBoard(t, source) {
@@ -49,11 +37,10 @@ async function pauseBoardClock(page) {
   await page.clock.pauseAt(1000);
 }
 
-test(
+it(
   "a drawing flush times out after two seconds without cancelling its JPEG",
   { timeout: 30000 },
   async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
     const page = await openShapeBoard(t);
     await pauseBoardClock(page);
     await page.getByRole("button", { name: "Line", exact: true }).click();
@@ -85,8 +72,7 @@ test(
 );
 
 for (const source of ["web/interview.html", "web/task.html"]) {
-  test(`${source} names shape colours without implying a pen switch`, async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
+  it(`${source} names shape colours without implying a pen switch`, async (t) => {
     const page = await openShapeBoard(t, source);
     const colours = page.getByRole("group", { name: "Colour", exact: true });
     assert.equal(await colours.count(), 1);
@@ -127,8 +113,7 @@ for (const [end, moves] of [
     ],
   ],
 ]) {
-  test(`an ellipse held in the same pixel at (${end}) does not repaint or signal new activity`, async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
+  it(`an ellipse held in the same pixel at (${end}) does not repaint or signal new activity`, async (t) => {
     const page = await openShapeBoard(t);
     await page.getByRole("button", { name: "Ellipse", exact: true }).click();
     const result = await page.evaluate(
@@ -205,8 +190,7 @@ for (const [tool, content] of [
   ["Ellipse", "empty"],
   ["Line", "text"],
 ]) {
-  test(`${tool} finish drops an unmoved press with ${content} content`, async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
+  it(`${tool} finish drops an unmoved press with ${content} content`, async (t) => {
     const page = await openShapeBoard(t);
     const canvas = page.locator("canvas");
     if (content === "text") {
@@ -239,11 +223,10 @@ for (const [tool, pointCount] of [
   ["Rectangle", 10],
   ["Ellipse", 258],
 ]) {
-  test(
+  it(
     `${tool} presses leave existing ink unchanged until the first move`,
     { timeout: 30000 },
     async (t) => {
-      if (!browser) return t.skip("playwright chromium unavailable");
       const page = await openShapeBoard(t);
       await pauseBoardClock(page);
       const canvas = page.locator("canvas");
@@ -288,11 +271,10 @@ for (const [tool, pointCount] of [
   for (const ending of tool === "Line"
     ? ["zero-size", "pointercancel", "locked", "close"]
     : ["zero-size"]) {
-    test(
+    it(
       `${tool} ${ending} cancels a shared preview by syncing the restored board`,
       { timeout: 30000 },
       async (t) => {
-        if (!browser) return t.skip("playwright chromium unavailable");
         const page = await openShapeBoard(t);
         await pauseBoardClock(page);
         const canvas = page.locator("canvas");
@@ -347,8 +329,7 @@ for (const [tool, pointCount] of [
   }
 
   if (tool === "Line")
-    test(`${tool} uses the final stroke slot and refuses the next press`, async (t) => {
-      if (!browser) return t.skip("playwright chromium unavailable");
+    it(`${tool} uses the final stroke slot and refuses the next press`, async (t) => {
       const page = await openShapeBoard(t);
       const limit = await page.evaluate(() => {
         for (let i = 0; i < window.limits.MAX_STROKES - 1; i++) {
@@ -410,8 +391,7 @@ for (const [tool, pointCount] of [
       assert.equal(await page.evaluate(() => window.ops.at(-1).op), "text");
     });
 
-  test(`${tool} clicks and rounded zero-size drags leave no edit`, async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
+  it(`${tool} clicks and rounded zero-size drags leave no edit`, async (t) => {
     const page = await openShapeBoard(t);
     const canvas = page.locator("canvas");
     const blank = await canvas.evaluate((node) => node.toDataURL());
@@ -459,8 +439,7 @@ for (const [tool, pointCount] of [
     );
   });
 
-  test(`${tool} previews and records one stroke in all four directions`, async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
+  it(`${tool} previews and records one stroke in all four directions`, async (t) => {
     const page = await openShapeBoard(t);
     const canvas = page.locator("canvas");
     const image = () => canvas.evaluate((node) => node.toDataURL());
@@ -541,11 +520,10 @@ for (const [tool, pointCount] of [
       });
     }
   });
-  test(
+  it(
     `${tool} supports replay, reconnection, history and cancellation`,
     { timeout: 30000 },
     async (t) => {
-      if (!browser) return t.skip("playwright chromium unavailable");
       const page = await openShapeBoard(t);
       await pauseBoardClock(page);
       const canvas = page.locator("canvas");
@@ -638,10 +616,8 @@ function drawerMarkup(sidebar = false) {
   return `<!doctype html><html><head><link rel="stylesheet" href="/theme.css"><link rel="stylesheet" href="/styles.css"></head><body>${body}</body></html>`;
 }
 
-test("selecting an example pen color switches from erasing to drawing", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
-  const page = await browser.newPage();
-  t.after(() => page.close());
+it("selecting an example pen color switches from erasing to drawing", async (t) => {
+  const page = await openPage(t);
   await page.goto(base);
   await page.setContent(exampleMarkup());
   await page.evaluate(async (base) => {
@@ -733,12 +709,10 @@ test("selecting an example pen color switches from erasing to drawing", async (t
   );
 });
 
-test("example confirmation preserves draft glyph positions", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
-  const page = await browser.newPage({
+it("example confirmation preserves draft glyph positions", async (t) => {
+  const page = await openPage(t, {
     viewport: { width: 1100, height: 900 },
   });
-  t.after(() => page.close());
   await page.goto(`${base}/drawer`);
   await page.evaluate(async (base) => {
     const { mountExampleBoard } = await import(`${base}/example-board.js`);
@@ -758,12 +732,10 @@ test("example confirmation preserves draft glyph positions", async (t) => {
   );
 });
 
-test("example text drafts journal only confirmed labels and export the painted image", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
-  const page = await browser.newPage({
+it("example text drafts journal only confirmed labels and export the painted image", async (t) => {
+  const page = await openPage(t, {
     viewport: { width: 1100, height: 900 },
   });
-  t.after(() => page.close());
   await page.goto(`${base}/drawer`);
   await page.evaluate(async (base) => {
     const { mountExampleBoard } = await import(`${base}/example-board.js`);
@@ -808,12 +780,10 @@ test("example text drafts journal only confirmed labels and export the painted i
   assert.equal(await canvas.evaluate((node) => node.toDataURL()), blank);
 });
 
-test("the example drawer preserves code, journals pen strokes, and sends the cleared state after reconnecting", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
-  const page = await browser.newPage({
+it("the example drawer preserves code, journals pen strokes, and sends the cleared state after reconnecting", async (t) => {
+  const page = await openPage(t, {
     viewport: { width: 1100, height: 900 },
   });
-  t.after(() => page.close());
   await page.goto(`${base}/drawer`);
   assert.equal(await page.evaluate(() => document.compatMode), "CSS1Compat");
   await page.waitForFunction(
@@ -1084,12 +1054,10 @@ test("the example drawer preserves code, journals pen strokes, and sends the cle
   );
 });
 
-test("example text drafts do not hand over before confirmation or after cancellation", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
-  const page = await browser.newPage({
+it("example text drafts do not hand over before confirmation or after cancellation", async (t) => {
+  const page = await openPage(t, {
     viewport: { width: 1100, height: 900 },
   });
-  t.after(() => page.close());
   await page.goto(`${base}/drawer`);
   await page.evaluate(async (base) => {
     const { createDrawingTurn, mountExampleBoard } = await import(
@@ -1156,12 +1124,10 @@ test("example text drafts do not hand over before confirmation or after cancella
   assert.deepEqual(await page.evaluate(() => window.sent), ["image", "yield"]);
 });
 
-test("a stationary pointer counts down without a microphone, shares its preview, and can keep drawing", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
-  const page = await browser.newPage({
+it("a stationary pointer counts down without a microphone, shares its preview, and can keep drawing", async (t) => {
+  const page = await openPage(t, {
     viewport: { width: 1100, height: 900 },
   });
-  t.after(() => page.close());
   await page.goto(base);
   await page.setContent(
     `<button id="ring" hidden>Yield</button>${exampleMarkup()}<style>canvas { width: 800px; height: 400px; }</style>`,
@@ -1265,10 +1231,8 @@ test("a stationary pointer counts down without a microphone, shares its preview,
   await page.evaluate(() => window.example.finish());
 });
 
-test("full boards reject excess strokes and undo makes room for new ink", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
-  const page = await browser.newPage();
-  t.after(() => page.close());
+it("full boards reject excess strokes and undo makes room for new ink", async (t) => {
+  const page = await openPage(t);
   await page.goto(base);
   await page.setContent(exampleMarkup());
   await page.evaluate(async (base) => {
@@ -1359,10 +1323,8 @@ test("full boards reject excess strokes and undo makes room for new ink", async 
   );
 });
 
-test("offline drawings skip JPEG encoding and locked controls repaint", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
-  const page = await browser.newPage();
-  t.after(() => page.close());
+it("offline drawings skip JPEG encoding and locked controls repaint", async (t) => {
+  const page = await openPage(t);
   await page.goto(base);
   await page.setContent(exampleMarkup());
   await page.evaluate(async (base) => {
@@ -1552,8 +1514,7 @@ for (const viewport of [
   { width: 1440, height: 900 },
   { width: 1920, height: 1080 },
 ])
-  test(`at ${viewport.width}x${viewport.height} the expanded example board shows the whole canvas over the editor panel only`, async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
+  it(`at ${viewport.width}x${viewport.height} the expanded example board shows the whole canvas over the editor panel only`, async (t) => {
     const page = await openExpandableBoard(viewport);
     t.after(() => page.close());
     await page.getByRole("button", { name: "Expand drawing" }).click();
@@ -1589,8 +1550,7 @@ for (const viewport of [
     assert.equal(await page.evaluate(() => window.turns), 1);
   });
 
-test("strokes drawn before and while expanded stay on the canvas, in Jim's image and undoable", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("strokes drawn before and while expanded stay on the canvas, in Jim's image and undoable", async (t) => {
   const page = await openExpandableBoard({ width: 1280, height: 800 });
   t.after(() => page.close());
   // Board y=100 in the drawer, then board y=500 once expanded.
@@ -1632,8 +1592,7 @@ test("strokes drawn before and while expanded stay on the canvas, in Jim's image
   assert.ok(kept < 128 && undone > 200);
 });
 
-test("the button or Escape shrinks the board, but not from a sidebar field or mid-stroke", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("the button or Escape shrinks the board, but not from a sidebar field or mid-stroke", async (t) => {
   const page = await openExpandableBoard({ width: 1280, height: 800 });
   t.after(() => page.close());
   const docked = await boardLayout(page);
@@ -1688,8 +1647,7 @@ test("the button or Escape shrinks the board, but not from a sidebar field or mi
 
 // Escape never moves focus: from the board's own button, a tool, or the
 // sidebar, the candidate stays where they were.
-test("shrinking by Escape leaves focus where it was, in the board or the sidebar", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("shrinking by Escape leaves focus where it was, in the board or the sidebar", async (t) => {
   const page = await openExpandableBoard({ width: 1280, height: 800 });
   t.after(() => page.close());
   const toggle = page.locator("#example-board [data-action=expand]");
@@ -1716,8 +1674,7 @@ test("shrinking by Escape leaves focus where it was, in the board or the sidebar
   assert.equal(await toggle.getAttribute("aria-label"), "Expand drawing");
 });
 
-test("Escape from an input method, a modifier chord or a held key leaves the board expanded", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("Escape from an input method, a modifier chord or a held key leaves the board expanded", async (t) => {
   const page = await openExpandableBoard({ width: 1280, height: 800 });
   t.after(() => page.close());
   await page.getByRole("button", { name: "Expand drawing" }).click();
@@ -1761,8 +1718,7 @@ test("Escape from an input method, a modifier chord or a held key leaves the boa
   assert.equal(await isExpanded(page), true);
 });
 
-test("the covered editor panel is out of reach while expanded and all of it comes back on shrink", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("the covered editor panel is out of reach while expanded and all of it comes back on shrink", async (t) => {
   const page = await openExpandableBoard({ width: 1280, height: 800 });
   t.after(() => page.close());
   const active = () =>
@@ -1811,8 +1767,7 @@ test("the covered editor panel is out of reach while expanded and all of it come
 // An ink stroke and each text-box gesture, against each key that resizes the
 // board, docked and expanded; each key is asserted alone so a wrongly obeyed
 // one cannot be undone by the next.
-test("Expand, Shrink and Escape are ignored during a stroke or a text-box gesture, and the button works once it ends", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("Expand, Shrink and Escape are ignored during a stroke or a text-box gesture, and the button works once it ends", async (t) => {
   const page = await openExpandableBoard({ width: 1280, height: 800 });
   t.after(() => page.close());
   const toggle = page.locator("#example-board [data-action=expand]");
@@ -1881,8 +1836,7 @@ test("Expand, Shrink and Escape are ignored during a stroke or a text-box gestur
   }
 });
 
-test("the ending wait covers an expanded board and keeps its own Escape", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("the ending wait covers an expanded board and keeps its own Escape", async (t) => {
   const page = await openExpandableBoard({ width: 1280, height: 800 });
   t.after(() => page.close());
   await page.getByRole("button", { name: "Expand drawing" }).click();
@@ -1910,8 +1864,7 @@ test("the ending wait covers an expanded board and keeps its own Escape", async 
 // Closing Example drawing while docked has nothing to shrink, so the scroll
 // expanding would restore is not written either: the drawing opens again
 // where the candidate left it.
-test("closing Example drawing while docked leaves the drawing's scroll alone", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("closing Example drawing while docked leaves the drawing's scroll alone", async (t) => {
   const page = await openExpandableBoard({ width: 1280, height: 800 });
   t.after(() => page.close());
   const strip = page.locator(".example-surface");
@@ -1933,8 +1886,7 @@ test("closing Example drawing while docked leaves the drawing's scroll alone", a
   assert.equal(await strip.evaluate((node) => node.scrollTop), 100);
 });
 
-test("a click that leaves focus in the editor moves it to Shrink", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("a click that leaves focus in the editor moves it to Shrink", async (t) => {
   const page = await openExpandableBoard({ width: 1280, height: 800 });
   t.after(() => page.close());
   await page.locator("#code").focus();
@@ -1952,8 +1904,7 @@ test("a click that leaves focus in the editor moves it to Shrink", async (t) => 
   );
 });
 
-test("Escape another handler took, or one from a native dialog, leaves the board expanded", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("Escape another handler took, or one from a native dialog, leaves the board expanded", async (t) => {
   const page = await openExpandableBoard({ width: 1280, height: 800 });
   t.after(() => page.close());
   await page.getByRole("button", { name: "Expand drawing" }).click();
@@ -1984,8 +1935,7 @@ test("Escape another handler took, or one from a native dialog, leaves the board
 // A text box near the canvas's bottom puts its controls below the canvas, so
 // the drawing still has room to scroll; expanding from a strip scrolled down to
 // it must show the canvas from its top.
-test("expanding with a text box at the bottom shows the canvas from its top", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("expanding with a text box at the bottom shows the canvas from its top", async (t) => {
   // #579's short window, where the expanded canvas takes the pane's full
   // height and leaves no room below it for the box's controls.
   const page = await openExpandableBoard({ width: 1250, height: 630 });
@@ -2005,8 +1955,7 @@ test("expanding with a text box at the bottom shows the canvas from its top", as
   assert.ok(canvas.y >= top - 1, `the canvas starts ${top - canvas.y}px above`);
 });
 
-test("shrinking puts the docked drawing back where it was scrolled", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("shrinking puts the docked drawing back where it was scrolled", async (t) => {
   const page = await openExpandableBoard({ width: 1280, height: 800 });
   t.after(() => page.close());
   // A panel narrower than the docked canvas's 32rem, as a widened sidebar
@@ -2041,8 +1990,7 @@ test("shrinking puts the docked drawing back where it was scrolled", async (t) =
 // the key as taken and stops it before the board's on the document, so Escape
 // from the draft's field or its Cancel button closes the draft and leaves the
 // board expanded.
-test("Escape from an open text draft closes the draft and leaves the board expanded", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("Escape from an open text draft closes the draft and leaves the board expanded", async (t) => {
   const page = await openExpandableBoard({ width: 1280, height: 800 });
   t.after(() => page.close());
   const draft = page.locator(".board-text-draft");
@@ -2060,8 +2008,7 @@ test("Escape from an open text draft closes the draft and leaves the board expan
   }
 });
 
-test("shrink() sizes the docked drawing synchronously after a resize", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("shrink() sizes the docked drawing synchronously after a resize", async (t) => {
   const page = await openExpandableBoard({ width: 1280, height: 800 });
   t.after(() => page.close());
   await page.locator(".drawer-resizer").focus();
@@ -2110,8 +2057,7 @@ test("shrink() sizes the docked drawing synchronously after a resize", async (t)
 // The page asks shrink() before running the tests, so an expanded board
 // gives the drawer back; mid-gesture it stays, as for the button and Escape,
 // and answers that the drawer is not shown, so nothing runs under it.
-test("shrink() gives the drawer back and says so, unless a stroke or a text-box gesture is in progress", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("shrink() gives the drawer back and says so, unless a stroke or a text-box gesture is in progress", async (t) => {
   const page = await openExpandableBoard({ width: 1280, height: 800 });
   t.after(() => page.close());
   const shrink = () => page.evaluate(() => window.example.shrink());
@@ -2136,8 +2082,7 @@ test("shrink() gives the drawer back and says so, unless a stroke or a text-box 
   assert.equal(await isExpanded(page), false, "once the gesture is over");
 });
 
-test("the Escape that shrinks the board is marked as taken, and a docked one is not", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("the Escape that shrinks the board is marked as taken, and a docked one is not", async (t) => {
   const page = await openExpandableBoard({ width: 1280, height: 800 });
   t.after(() => page.close());
   // A listener registered after the board's, as another part of the page is.
@@ -2157,8 +2102,7 @@ test("the Escape that shrinks the board is marked as taken, and a docked one is 
   assert.equal(await taken(), false, "a docked Escape");
 });
 
-test("closing Example drawing shrinks an expanded board and frees the editor", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("closing Example drawing shrinks an expanded board and frees the editor", async (t) => {
   const page = await openExpandableBoard({ width: 1280, height: 800 });
   t.after(() => page.close());
   await page.getByRole("button", { name: "Expand drawing" }).click();
@@ -2175,10 +2119,8 @@ test("closing Example drawing shrinks an expanded board and frees the editor", a
   );
 });
 
-test("a refused stroke on a full Example drawing is announced every time", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
-  const page = await browser.newPage();
-  t.after(() => page.close());
+it("a refused stroke on a full Example drawing is announced every time", async (t) => {
+  const page = await openPage(t);
   await page.goto(base);
   await page.setContent(exampleMarkup());
   await page.evaluate(async (base) => {

@@ -197,10 +197,6 @@ export function problemAttemptSummaries(attempts) {
   return summaries;
 }
 
-export function buildProgressModel(rawEntries, filters = {}) {
-  return progressModelFrom(normalizeProgressEntries(rawEntries), filters);
-}
-
 export function phaseChartData(attempts, phase, frameworkPhases) {
   const framework = new Set(frameworkPhases);
   return {

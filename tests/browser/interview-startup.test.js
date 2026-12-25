@@ -1,42 +1,19 @@
-import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { fileURLToPath } from "node:url";
 import { SDK_WAIT_MS } from "../../scripts/livekit-sdk-timeout.cjs";
 import { formatTime, topics } from "../../web/lib.js";
 import { routeModelStub } from "./interview-fixture.js";
+import { DEFAULT_RUNTIME_CONFIG, pauseClock, read } from "./source.js";
 import {
-  DEFAULT_RUNTIME_CONFIG,
-  pauseClock,
-  read,
-  startStaticServer,
-} from "./source.js";
+  FAKE_MEDIA,
+  base,
+  browser,
+  browserSuite,
+  it,
+  openPage,
+} from "./suite.js";
 
-let browser;
-let server;
-let base;
 const replayEvidence = new WeakMap();
-before(async () => {
-  try {
-    const { chromium } = await import("playwright");
-    browser = await chromium.launch({
-      args: [
-        "--use-fake-device-for-media-stream",
-        "--use-fake-ui-for-media-stream",
-        `--use-file-for-fake-audio-capture=${fileURLToPath(new URL("../../web/audio/test-voice.wav", import.meta.url))}`,
-      ],
-    });
-  } catch (error) {
-    if (process.env.CI) throw error;
-    return;
-  }
-  ({ server, base } = await startStaticServer({
-    runtimeConfig: DEFAULT_RUNTIME_CONFIG,
-  }));
-});
-after(async () => {
-  await browser?.close();
-  await new Promise((closed) => (server ? server.close(closed) : closed()));
-});
+browserSuite({ args: FAKE_MEDIA, runtimeConfig: DEFAULT_RUNTIME_CONFIG });
 
 // Delivery and teardown are released by the test, not by a timer. The page
 // still registers its real callbacks and crosses the real media preflight.
@@ -174,11 +151,10 @@ function sdkFixture() {
 
 for (const strict of [false, true]) {
   for (const late of ["resolve", "reject"]) {
-    test(
+    it(
       `${strict ? "Strict" : "Practice"} early-ready disconnect during integrity cannot revive startup after ${late}`,
       { timeout: 15_000 },
       async (t) => {
-        if (!browser) return t.skip("playwright chromium unavailable");
         let recordings = 0;
         const page = await joinedPage(t, {
           strict,
@@ -240,6 +216,19 @@ for (const strict of [false, true]) {
     );
   }
 }
+
+/// The interviewer's own word on how startup went, from the agent unless
+/// `identity` names another participant.
+const agentStartup = (page, status, identity) =>
+  page.evaluate(
+    ({ topic, status, identity }) =>
+      window.testRoom.startup(
+        { type: "interviewer_state", reconnecting: false, ...status },
+        topic,
+        identity,
+      ),
+    { topic: topics.control, status, identity },
+  );
 
 async function joinedPage(
   t,
@@ -552,11 +541,10 @@ async function assertNoStartupPostsAfterSdkLoads(page, sdk) {
 
 for (const strict of [false, true]) {
   const mode = strict ? "Strict" : "Practice";
-  test(
+  it(
     `${mode} preflight can outlast the SDK wait budget and join once the SDK loads`,
     { timeout: 15_000 },
     async (t) => {
-      if (!browser) return t.skip("playwright chromium unavailable");
       const sdk = pendingSdk();
       try {
         const page = await joinedPage(t, {
@@ -608,11 +596,10 @@ for (const strict of [false, true]) {
   for (const failure of strict
     ? ["missing Room", "timeout"]
     : ["download failure"]) {
-    test(
+    it(
       `${mode} SDK ${failure} keeps the existing fallback without creating an interview or requesting a token`,
       { timeout: 15_000 },
       async (t) => {
-        if (!browser) return t.skip("playwright chromium unavailable");
         const sdk = pendingSdk(failure);
         try {
           const page = await joinedPage(t, {
@@ -671,11 +658,10 @@ for (const strict of [false, true]) {
   }
 }
 
-test(
+it(
   "Practice charges startup wait time and stays offline when the SDK loads late",
   { timeout: 15_000 },
   async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
     const sdk = pendingSdk();
     try {
       const page = await joinedPage(t, {
@@ -721,11 +707,10 @@ test(
   },
 );
 
-test(
+it(
   "ending Practice while the SDK is pending releases media and stops the wait",
   { timeout: 15_000 },
   async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
     const sdk = pendingSdk();
     try {
       const page = await joinedPage(t, {
@@ -811,11 +796,10 @@ test(
 
 for (const localRecording of [false, true]) {
   const recordingMode = localRecording ? "local recording" : "server consent";
-  test(
+  it(
     `Strict can return to the lobby while the SDK is pending with ${recordingMode}`,
     { timeout: 15_000 },
     async (t) => {
-      if (!browser) return t.skip("playwright chromium unavailable");
       const sdk = pendingSdk();
       try {
         const page = await joinedPage(t, {
@@ -1141,11 +1125,10 @@ for (const strict of [false, true]) {
     { startup: "ready", reconnect: true },
     { startup: "failed", reconnect: true },
   ]) {
-    test(
+    it(
       `${strict ? "Strict" : "Practice"} startup ${startup} survives a duplicate departing during media publication${reconnect ? " with a full SDK reconnect" : ""}`,
       { timeout: 15_000 },
       async (t) => {
-        if (!browser) return t.skip("playwright chromium unavailable");
         const page = await joinedPage(t, {
           strict,
           clock: true,
@@ -1297,19 +1280,10 @@ for (const strict of [false, true]) {
             1,
           );
           await page.clock.fastForward(1000);
-          await page.evaluate(
-            (topic) =>
-              window.testRoom.startup(
-                {
-                  type: "interviewer_state",
-                  reconnecting: false,
-                  startup: "ready",
-                  elapsedMs: 0,
-                },
-                topic,
-                "interviewer-survivor",
-              ),
-            topics.control,
+          await agentStartup(
+            page,
+            { startup: "ready", elapsedMs: 0 },
+            "interviewer-survivor",
           );
           assert.equal(await page.locator("#timer").textContent(), "44:59");
           assert.equal(
@@ -1344,11 +1318,10 @@ for (const strict of [false, true]) {
 }
 
 for (const reconnect of [false, true]) {
-  test(
+  it(
     `early audio keeps the established interviewer pinned after departure${reconnect ? " with a full SDK reconnect" : ""}`,
     { timeout: 15_000 },
     async (t) => {
-      if (!browser) return t.skip("playwright chromium unavailable");
       const page = await joinedPage(t, {
         clock: true,
         beforePublication: true,
@@ -1396,11 +1369,10 @@ for (const reconnect of [false, true]) {
 }
 
 for (const strict of [false, true]) {
-  test(
+  it(
     `${strict ? "Strict" : "Practice"} a later full SDK reconnect does not reopen roster identity binding`,
     { timeout: 15_000 },
     async (t) => {
-      if (!browser) return t.skip("playwright chromium unavailable");
       const page = await joinedPage(t, {
         strict,
         clock: true,
@@ -1449,11 +1421,10 @@ for (const strict of [false, true]) {
 
 for (const strict of [false, true]) {
   for (const reconnect of [false, true]) {
-    test(
+    it(
       `${strict ? "Strict" : "Practice"} candidate-led startup preserves readiness with reconnect ${reconnect}`,
       { timeout: 15_000 },
       async (t) => {
-        if (!browser) return t.skip("playwright chromium unavailable");
         const tokenRequests = [];
         const page = await joinedPage(t, {
           clock: true,
@@ -1539,11 +1510,10 @@ for (const strict of [false, true]) {
 for (const strict of [false, true]) {
   for (const skew of [-120_000, 120_000]) {
     for (const reconnect of [false, true]) {
-      test(
+      it(
         `${strict ? "Strict" : "Practice"} readiness ignores server clock skew ${skew} with reconnect ${reconnect}`,
         { timeout: 15_000 },
         async (t) => {
-          if (!browser) return t.skip("playwright chromium unavailable");
           const page = await joinedPage(t, { clock: true, strict });
           await page.clock.pauseAt(new Date("2030-01-01T00:01:00Z"));
           const ready = {
@@ -1602,11 +1572,10 @@ for (const strict of [false, true]) {
 
 for (const strict of [false, true]) {
   for (const order of ["absent", "before departure", "after return"]) {
-    test(
+    it(
       `${strict ? "Strict" : "Practice"} startup synchronizes readiness generated ${order}`,
       { timeout: 15_000 },
       async (t) => {
-        if (!browser) return t.skip("playwright chromium unavailable");
         const page = await joinedPage(t, { clock: true, strict });
         await page.clock.pauseAt(new Date("2030-01-01T00:01:00Z"));
         const ready = {
@@ -1728,11 +1697,10 @@ for (const { strict, terminal } of [false, true].flatMap((strict) =>
     (terminal) => ({ strict, terminal }),
   ),
 )) {
-  test(
+  it(
     `${strict ? "Strict" : "Practice"} startup synchronization cannot revive a ${terminal} after reconnect`,
     { timeout: 15_000 },
     async (t) => {
-      if (!browser) return t.skip("playwright chromium unavailable");
       const page = await joinedPage(t, { clock: true, strict });
       await page.clock.pauseAt(new Date("2030-01-01T00:01:00Z"));
       await fullSdkRestart(page);
@@ -1797,11 +1765,10 @@ for (const { strict, terminal } of [false, true].flatMap((strict) =>
 }
 
 for (const strict of [false, true]) {
-  test(
+  it(
     `${strict ? "Strict" : "Practice"} startup survives the vendored SDK's full reconnect ordering`,
     { timeout: 15_000 },
     async (t) => {
-      if (!browser) return t.skip("playwright chromium unavailable");
       const page = await joinedPage(t, { clock: true, strict });
       await page.clock.pauseAt(new Date("2030-01-01T00:01:00Z"));
       assert.deepEqual(await fullSdkRestart(page), [
@@ -1860,11 +1827,10 @@ for (const strict of [false, true]) {
 }
 
 for (const terminal of ["deadline", "disconnect"]) {
-  test(
+  it(
     `startup full reconnect still fails on its original ${terminal}`,
     { timeout: 15_000 },
     async (t) => {
-      if (!browser) return t.skip("playwright chromium unavailable");
       const page = await joinedPage(t, { clock: true });
       await page.clock.pauseAt(new Date("2030-01-01T00:01:00Z"));
       await fullSdkRestart(page);
@@ -1912,11 +1878,10 @@ async function assertPendingControls(page, { expectEndDisabled }) {
   });
 }
 
-test(
+it(
   "Strict startup failure does not promise offline editing or start the clock",
   { timeout: 15_000 },
   async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
     const page = await joinedPage(t, { strict: true });
     await assertPendingControls(page, {
       expectEndDisabled: true,
@@ -1927,19 +1892,7 @@ test(
     assert.equal(await page.locator("#editor").isDisabled(), true);
     assert.equal(await page.locator("#run-tests").isDisabled(), true);
     assert.equal(await warnsOnLeave(page), false);
-    await page.evaluate(
-      (topic) =>
-        window.testRoom.startup(
-          {
-            type: "interviewer_state",
-            reconnecting: false,
-            startup: "failed",
-            reason: "billing",
-          },
-          topic,
-        ),
-      topics.control,
-    );
+    await agentStartup(page, { startup: "failed", reason: "billing" });
     await page.waitForFunction(() => window.testRoom.disconnectCalls === 1);
     await page.waitForFunction(
       () => !document.querySelector("#audio-check").hidden,
@@ -1957,11 +1910,10 @@ test(
   },
 );
 
-test(
+it(
   "editable startup work and untimed offline work both retain leave protection",
   { timeout: 15_000 },
   async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
     const page = await joinedPage(t);
     await assertPendingControls(page, {
       expectEndDisabled: false,
@@ -1969,19 +1921,7 @@ test(
     await page.locator("#editor").fill("// Work written before Gemini answers");
     assert.equal(await warnsOnLeave(page), true);
     const timer = await page.locator("#timer").textContent();
-    await page.evaluate(
-      (topic) =>
-        window.testRoom.startup(
-          {
-            type: "interviewer_state",
-            reconnecting: false,
-            startup: "failed",
-            reason: "billing",
-          },
-          topic,
-        ),
-      topics.control,
-    );
+    await agentStartup(page, { startup: "failed", reason: "billing" });
     await page.waitForFunction(() => window.testRoom.disconnectCalls === 1);
     await page.locator("#editor").fill("// Still working offline");
     assert.equal(await warnsOnLeave(page), true);
@@ -1992,11 +1932,10 @@ test(
   },
 );
 
-test(
+it(
   "departure before the room is assigned ends readiness without waiting for its timeout",
   { timeout: 15_000 },
   async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
     const page = await joinedPage(t, { departDuringConnect: true });
     await page.waitForFunction(() => window.testRoom.disconnectCalls === 1);
     assert.match(
@@ -2012,11 +1951,10 @@ test(
   },
 );
 
-test(
+it(
   "startup failure releases local media while the recording response is still pending",
   { timeout: 15_000 },
   async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
     let recordingRoute;
     let requested;
     const recordingRequested = new Promise((resolve) => {
@@ -2052,19 +1990,7 @@ test(
         (event) => event.kind === "editor" && event.payload.code === starter,
       ),
     );
-    await page.evaluate(
-      (topic) =>
-        window.testRoom.startup(
-          {
-            type: "interviewer_state",
-            reconnecting: false,
-            startup: "failed",
-            reason: "quota",
-          },
-          topic,
-        ),
-      topics.control,
-    );
+    await agentStartup(page, { startup: "failed", reason: "quota" });
     await page.waitForFunction(() => window.testRoom.disconnectCalls === 1);
     assert.match(await page.locator("#presence-banner").textContent(), /quota/);
     const media = await page.evaluate(() =>
@@ -2105,11 +2031,10 @@ test(
   },
 );
 
-test(
+it(
   "a microphone publication failure after joining cannot start an offline clock",
   { timeout: 15_000 },
   async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
     const page = await joinedPage(t, {
       clock: true,
       beforePublication: true,
@@ -2145,11 +2070,10 @@ test(
 );
 
 for (const unavailable of [false, true]) {
-  test(
+  it(
     `recording startup keeps replay evidence when recording is ${unavailable ? "unavailable" : "saved"}`,
     { timeout: 15_000 },
     async (t) => {
-      if (!browser) return t.skip("playwright chromium unavailable");
       const page = await joinedPage(t, {
         recording: true,
         setup: (page) =>
@@ -2173,18 +2097,7 @@ for (const unavailable of [false, true]) {
             event.kind === "lifecycle" && event.payload.state === "started",
         ),
       );
-      await page.evaluate(
-        (topic) =>
-          window.testRoom.startup(
-            {
-              type: "interviewer_state",
-              reconnecting: false,
-              startup: "ready",
-            },
-            topic,
-          ),
-        topics.control,
-      );
+      await agentStartup(page, { startup: "ready" });
       await page.waitForFunction(() => window.testInterviewClocks === 1);
       const code = "// Recording status does not gate editor evidence";
       await page.locator("#editor").fill(code);
@@ -2220,11 +2133,10 @@ for (const unavailable of [false, true]) {
 }
 
 for (const replayOutcome of [404, 503, "offline"]) {
-  test(
+  it(
     `recording startup tolerates deliberate replay ${replayOutcome} without hiding evidence expectations`,
     { timeout: 15_000 },
     async (t) => {
-      if (!browser) return t.skip("playwright chromium unavailable");
       const page = await joinedPage(t, {
         recording: true,
         replayOutcome,
@@ -2241,18 +2153,7 @@ for (const replayOutcome of [404, 503, "offline"]) {
         ),
       );
       const attempts = replayEvidence.get(page).requests.length;
-      await page.evaluate(
-        (topic) =>
-          window.testRoom.startup(
-            {
-              type: "interviewer_state",
-              reconnecting: false,
-              startup: "ready",
-            },
-            topic,
-          ),
-        topics.control,
-      );
+      await agentStartup(page, { startup: "ready" });
       await page.waitForFunction(() => window.testInterviewClocks === 1);
       const code = "// Replay failure must not stop the interview";
       await page.locator("#editor").fill(code);
@@ -2309,11 +2210,10 @@ for (const strict of [false, true]) {
       ? ["billing", "timeout"]
       : ["billing"]) {
       for (const late of ["resolve", "reject"]) {
-        test(
+        it(
           `${strict ? "Strict" : "Practice"} startup ${cause} interrupts held ${stage} publication before late ${late}`,
           { timeout: 15_000 },
           async (t) => {
-            if (!browser) return t.skip("playwright chromium unavailable");
             const workers = [];
             const page = await joinedPage(t, {
               strict,
@@ -2341,19 +2241,10 @@ for (const strict of [false, true]) {
             else assert.equal(await page.locator("#editor").isDisabled(), true);
             if (cause === "timeout") await page.clock.fastForward(180_000);
             else
-              await page.evaluate(
-                (topic) =>
-                  window.testRoom.startup(
-                    {
-                      type: "interviewer_state",
-                      reconnecting: false,
-                      startup: "failed",
-                      reason: "billing",
-                    },
-                    topic,
-                  ),
-                topics.control,
-              );
+              await agentStartup(page, {
+                startup: "failed",
+                reason: "billing",
+              });
             // Capture stops before the receipt's bounded departure grace.
             await page.waitForFunction(
               () =>
@@ -2480,11 +2371,10 @@ for (const strict of [false, true]) {
 }
 
 for (const strict of [false, true]) {
-  test(
+  it(
     `${strict ? "Strict" : "Practice"} billing diagnosis survives immediate publication rejection`,
     { timeout: 15_000 },
     async (t) => {
-      if (!browser) return t.skip("playwright chromium unavailable");
       const page = await joinedPage(t, {
         strict,
         beforePublication: true,
@@ -2531,11 +2421,10 @@ for (const strict of [false, true]) {
   );
 }
 
-test(
+it(
   "an early ready notice still waits for held microphone publication",
   { timeout: 15_000 },
   async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
     const page = await joinedPage(t, {
       camera: true,
       clock: true,
@@ -2546,18 +2435,7 @@ test(
         }),
     });
     await page.clock.pauseAt(new Date("2030-01-01T00:01:00Z"));
-    await page.evaluate(
-      (topic) =>
-        window.testRoom.startup(
-          {
-            type: "interviewer_state",
-            reconnecting: false,
-            startup: "ready",
-          },
-          topic,
-        ),
-      topics.control,
-    );
+    await agentStartup(page, { startup: "ready" });
     await page.clock.fastForward(1000);
     assert.equal(await page.locator("#timer").textContent(), "00:00");
     assert.equal(await page.evaluate(() => window.testRoom.disconnectCalls), 0);
@@ -2573,11 +2451,10 @@ test(
 );
 
 for (const notice of ["pending", "ready", "failed"]) {
-  test(
+  it(
     `Practice End during microphone publication after ${notice} disconnects before camera publication`,
     { timeout: 15_000 },
     async (t) => {
-      if (!browser) return t.skip("playwright chromium unavailable");
       const page = await joinedPage(t, {
         recording: true,
         beforePublication: true,
@@ -2648,11 +2525,10 @@ for (const notice of ["pending", "ready", "failed"]) {
   );
 }
 
-test(
+it(
   "the vendored SDK is requested before the interview module and reused on Start",
   { timeout: 15_000 },
   async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
     const sdk = pendingSdk();
     let earlySdkRequestError;
     try {
@@ -2688,10 +2564,8 @@ test(
   },
 );
 
-test("the vendored SDK delivers a post-departure packet without its sender", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
-  const page = await browser.newPage();
-  t.after(() => page.close());
+it("the vendored SDK delivers a post-departure packet without its sender", async (t) => {
+  const page = await openPage(t);
   await page.addScriptTag({ content: read("web/vendor/livekit-client.js") });
   const events = await page.evaluate(async () => {
     const sdk = window.LivekitClient;
@@ -2732,11 +2606,10 @@ test("the vendored SDK delivers a post-departure packet without its sender", asy
 });
 
 for (const reason of ["billing", "quota", "unavailable", "delivery"]) {
-  test(
+  it(
     `offline practice stays editable and untimed after startup ${reason}`,
     { timeout: 15_000 },
     async (t) => {
-      if (!browser) return t.skip("playwright chromium unavailable");
       const page = await joinedPage(t, { clock: true });
       const waitingTimer = await page.locator("#timer").textContent();
       await page.evaluate(
@@ -2790,11 +2663,10 @@ for (const reason of ["billing", "quota", "unavailable", "delivery"]) {
   );
 }
 
-test(
+it(
   "a ready interview counts down and expires without a Pause control",
   { timeout: 15_000 },
   async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
     const page = await joinedPage(t, { clock: true });
     // Let media preflight run before freezing wall-clock drift. Readiness and
     // interview time then advance only when the test moves the clock.
@@ -2802,18 +2674,7 @@ test(
     await assertPendingControls(page, {
       expectEndDisabled: false,
     });
-    await page.evaluate(
-      (topic) =>
-        window.testRoom.startup(
-          {
-            type: "interviewer_state",
-            reconnecting: false,
-            startup: "ready",
-          },
-          topic,
-        ),
-      topics.control,
-    );
+    await agentStartup(page, { startup: "ready" });
     await page.waitForFunction(
       () => document.querySelector("#timer").textContent === "45:00",
     );
@@ -2841,11 +2702,10 @@ test(
 );
 
 for (const reason of ["billing", "quota"]) {
-  test(
+  it(
     `a received ${reason} failure survives departure while its receipt is flushing`,
     { timeout: 15_000 },
     async (t) => {
-      if (!browser) return t.skip("playwright chromium unavailable");
       const page = await joinedPage(t);
       const waitingTimer = await page.locator("#timer").textContent();
       await page.evaluate(
@@ -2895,11 +2755,10 @@ for (const reason of ["billing", "quota"]) {
   );
 }
 
-test(
+it(
   "a permanently stalled startup receipt cannot hold cleanup",
   { timeout: 15_000 },
   async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
     const page = await joinedPage(t, { clock: true });
     const waitingTimer = await page.locator("#timer").textContent();
     await page.evaluate((topic) => {
@@ -2930,11 +2789,10 @@ test(
 );
 
 for (const late of [false, true]) {
-  test(
+  it(
     `departure with ${late ? "an unattributed late" : "no"} failure notice ends startup once`,
     { timeout: 15_000 },
     async (t) => {
-      if (!browser) return t.skip("playwright chromium unavailable");
       const page = await joinedPage(t);
       const waitingTimer = await page.locator("#timer").textContent();
       await page.evaluate(async () => {
@@ -2942,19 +2800,7 @@ for (const late of [false, true]) {
         await window.testRoom.depart();
       });
       if (late)
-        await page.evaluate(
-          (topic) =>
-            window.testRoom.startup(
-              {
-                type: "interviewer_state",
-                reconnecting: false,
-                startup: "failed",
-                reason: "billing",
-              },
-              topic,
-            ),
-          topics.control,
-        );
+        await agentStartup(page, { startup: "failed", reason: "billing" });
       await page.waitForFunction(() => window.testRoom.disconnectCalls === 1);
       const banner = await page.locator("#presence-banner").textContent();
       assert.match(banner, /timer has not started/);
@@ -2977,11 +2823,10 @@ for (const late of [false, true]) {
   );
 }
 
-test(
+it(
   "a permanently missing startup notice expires without a countdown",
   { timeout: 15_000 },
   async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
     const page = await joinedPage(t, { clock: true });
     const waitingTimer = await page.locator("#timer").textContent();
     await page.clock.fastForward(180_000);
@@ -2997,11 +2842,10 @@ test(
 );
 
 for (const startup of ["ready", "failed"]) {
-  test(
+  it(
     `the other agent's startup ${startup} cannot settle the pinned interviewer's gate`,
     { timeout: 15_000 },
     async (t) => {
-      if (!browser) return t.skip("playwright chromium unavailable");
       const page = await joinedPage(t);
       const waitingTimer = await page.locator("#timer").textContent();
       await page.evaluate(
@@ -3058,11 +2902,10 @@ for (const startup of ["ready", "failed"]) {
 }
 
 for (const reason of ["billing", "quota"]) {
-  test(
+  it(
     `a delayed startup disconnect preserves the ${reason} banner`,
     { timeout: 15_000 },
     async (t) => {
-      if (!browser) return t.skip("playwright chromium unavailable");
       const page = await joinedPage(t);
       await page.evaluate(
         ({ reason, topic }) =>
@@ -3099,25 +2942,13 @@ for (const reason of ["billing", "quota"]) {
   );
 }
 
-test(
+it(
   "a real disconnect after readiness keeps the connection-drop banner",
   { timeout: 15_000 },
   async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
     const page = await joinedPage(t);
     const waitingTimer = await page.locator("#timer").textContent();
-    await page.evaluate(
-      (topic) =>
-        window.testRoom.startup(
-          {
-            type: "interviewer_state",
-            reconnecting: false,
-            startup: "ready",
-          },
-          topic,
-        ),
-      topics.control,
-    );
+    await agentStartup(page, { startup: "ready" });
     await page.waitForFunction(
       (waiting) => document.querySelector("#timer").textContent !== waiting,
       waitingTimer,
@@ -3131,11 +2962,10 @@ test(
 );
 
 for (const late of ["ready", "failed", "departure", "missing"]) {
-  test(
+  it(
     `Practice End during startup exits without a report wait before ${late}`,
     { timeout: 15_000 },
     async (t) => {
-      if (!browser) return t.skip("playwright chromium unavailable");
       const page = await joinedPage(t, { clock: true });
       await page.clock.pauseAt(new Date("2030-01-01T00:01:00Z"));
       const timer = await page.locator("#timer").textContent();
@@ -3194,20 +3024,12 @@ for (const late of ["ready", "failed", "departure", "missing"]) {
   );
 }
 
-test(
+it(
   "Skip after readiness waits for End publication and then its acknowledgement",
   { timeout: 20_000 },
   async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
     const page = await joinedPage(t, { clock: true });
-    await page.evaluate(
-      (topic) =>
-        window.testRoom.startup(
-          { type: "interviewer_state", reconnecting: false, startup: "ready" },
-          topic,
-        ),
-      topics.control,
-    );
+    await agentStartup(page, { startup: "ready" });
     await page.waitForFunction(() => window.testInterviewClocks === 1);
     await page.clock.pauseAt(new Date("2030-01-01T00:01:00Z"));
     await page.evaluate(() => {
@@ -3251,11 +3073,10 @@ test(
   },
 );
 
-test(
+it(
   "Practice End during room join stops media and a late join publishes nothing",
   { timeout: 15_000 },
   async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
     const page = await joinedPage(t, {
       beforePublication: true,
       setup: (page) =>

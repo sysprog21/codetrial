@@ -5,31 +5,12 @@
 // gutter: one layer at a different size or offset and the caret drifts away
 // from the glyphs it edits, so every offered size is checked in a real browser.
 
-import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 
-import {
-  DEFAULT_RUNTIME_CONFIG,
-  launchChromium,
-  startStaticServer,
-} from "./source.js";
+import { DEFAULT_RUNTIME_CONFIG } from "./source.js";
+import { base, browserSuite, it, openPage } from "./suite.js";
 
-let browser = null;
-let server = null;
-let base = "";
-
-before(async () => {
-  browser = await launchChromium();
-  if (!browser) return;
-  ({ server, base } = await startStaticServer({
-    runtimeConfig: DEFAULT_RUNTIME_CONFIG,
-  }));
-});
-
-after(async () => {
-  await browser?.close();
-  await new Promise((closed) => (server ? server.close(closed) : closed()));
-});
+browserSuite({ runtimeConfig: DEFAULT_RUNTIME_CONFIG });
 
 /// Out from behind the media preflight, which covers the toolbar until a device
 /// check clears it. Hidden rather than reached through with a scripted click,
@@ -121,65 +102,49 @@ async function stepThrough(page, direction, sizes) {
   }
 }
 
-test("every offered code font size keeps the editor layers in line, and is remembered", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
-  const page = await browser.newPage();
-  try {
-    await page.goto(`${base}/interview.html`, {
-      waitUntil: "domcontentloaded",
-    });
-    await openEditor(page);
-    await fillLongBuffer(page);
+it("every offered code font size keeps the editor layers in line, and is remembered", async (t) => {
+  const page = await openPage(t);
+  await page.goto(`${base}/interview.html`, {
+    waitUntil: "domcontentloaded",
+  });
+  await openEditor(page);
+  await fillLongBuffer(page);
 
-    const initial = await editorMetrics(page);
-    assert.equal(initial.sizes[0], "14px", "0.875rem unless changed");
-    assert.equal(initial.smallerDisabled, false);
-    assert.equal(initial.largerDisabled, false);
-    assertLayersAgree(initial, "default");
+  const initial = await editorMetrics(page);
+  assert.equal(initial.sizes[0], "14px", "0.875rem unless changed");
+  assert.equal(initial.smallerDisabled, false);
+  assert.equal(initial.largerDisabled, false);
+  assertLayersAgree(initial, "default");
 
-    await stepThrough(page, "larger", ["16px", "18px", "20px", "24px"]);
+  await stepThrough(page, "larger", ["16px", "18px", "20px", "24px"]);
 
-    await page.reload({ waitUntil: "domcontentloaded" });
-    await openEditor(page);
-    await fillLongBuffer(page);
-    const returning = await editorMetrics(page);
-    assert.equal(returning.sizes[0], "24px", "the choice is remembered");
-    assert.equal(returning.largerDisabled, true);
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await openEditor(page);
+  await fillLongBuffer(page);
+  const returning = await editorMetrics(page);
+  assert.equal(returning.sizes[0], "24px", "the choice is remembered");
+  assert.equal(returning.largerDisabled, true);
 
-    await stepThrough(page, "smaller", [
-      "20px",
-      "18px",
-      "16px",
-      "14px",
-      "12px",
-    ]);
+  await stepThrough(page, "smaller", ["20px", "18px", "16px", "14px", "12px"]);
 
-    await page.click("#editor-font-larger");
-    const back = await editorMetrics(page);
-    assert.equal(back.sizes[0], "14px");
-    assert.equal(back.stored, null, "the default is stored as no preference");
-  } finally {
-    await page.close();
-  }
+  await page.click("#editor-font-larger");
+  const back = await editorMetrics(page);
+  assert.equal(back.sizes[0], "14px");
+  assert.equal(back.stored, null, "the default is stored as no preference");
 });
 
-test("a stored size the page does not offer falls back to the default", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
-  const page = await browser.newPage();
-  try {
-    await page.addInitScript(() =>
-      localStorage.setItem("codetrial:editorFontSize", "9"),
-    );
-    await page.goto(`${base}/interview.html`, {
-      waitUntil: "domcontentloaded",
-    });
-    await openEditor(page);
-    const metrics = await editorMetrics(page);
-    assert.equal(metrics.sizes[0], "14px");
-    assertLayersAgree(metrics, "fallback");
-  } finally {
-    await page.close();
-  }
+it("a stored size the page does not offer falls back to the default", async (t) => {
+  const page = await openPage(t);
+  await page.addInitScript(() =>
+    localStorage.setItem("codetrial:editorFontSize", "9"),
+  );
+  await page.goto(`${base}/interview.html`, {
+    waitUntil: "domcontentloaded",
+  });
+  await openEditor(page);
+  const metrics = await editorMetrics(page);
+  assert.equal(metrics.sizes[0], "14px");
+  assertLayersAgree(metrics, "fallback");
 });
 
 // The repaint waits for the next frame and a scroll event does not, so Enter
@@ -188,137 +153,127 @@ test("a stored size the page does not offer falls back to the default", async (t
 // above its code until something scrolled again. Headless Chromium does not
 // scroll a textarea to its caret, so the scroll a real browser makes is made
 // here, between the input and the frame that paints it.
-test("a scroll before the repaint leaves the overlay on its rows", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
-  const page = await browser.newPage();
-  try {
-    await page.goto(`${base}/interview.html`, {
-      waitUntil: "domcontentloaded",
-    });
-    await openEditor(page);
-    await fillLongBuffer(page);
-    for (let line = 0; line < 3; line += 1) {
-      const scroll = await page.evaluate(
-        () =>
-          new Promise((settled) => {
-            const editor = document.querySelector("#editor");
-            editor.value += "\n";
-            editor.dispatchEvent(new Event("input", { bubbles: true }));
-            editor.scrollTop = editor.scrollHeight;
+it("a scroll before the repaint leaves the overlay on its rows", async (t) => {
+  const page = await openPage(t);
+  await page.goto(`${base}/interview.html`, {
+    waitUntil: "domcontentloaded",
+  });
+  await openEditor(page);
+  await fillLongBuffer(page);
+  for (let line = 0; line < 3; line += 1) {
+    const scroll = await page.evaluate(
+      () =>
+        new Promise((settled) => {
+          const editor = document.querySelector("#editor");
+          editor.value += "\n";
+          editor.dispatchEvent(new Event("input", { bubbles: true }));
+          editor.scrollTop = editor.scrollHeight;
+          requestAnimationFrame(() =>
             requestAnimationFrame(() =>
-              requestAnimationFrame(() =>
-                settled(
-                  ["#editor", "#editor-highlight", "#editor-lines"].map(
-                    (id) => document.querySelector(id).scrollTop,
-                  ),
+              settled(
+                ["#editor", "#editor-highlight", "#editor-lines"].map(
+                  (id) => document.querySelector(id).scrollTop,
                 ),
               ),
-            );
-          }),
-      );
-      assert.deepEqual(scroll.slice(1), [scroll[0], scroll[0]], `line ${line}`);
-    }
-  } finally {
-    await page.close();
+            ),
+          );
+        }),
+    );
+    assert.deepEqual(scroll.slice(1), [scroll[0], scroll[0]], `line ${line}`);
   }
 });
 
-test("the active line highlight tracks the caret and clears on blur or selection", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
-  const page = await browser.newPage();
-  try {
-    await page.goto(`${base}/interview.html`, {
-      waitUntil: "domcontentloaded",
-    });
-    await openEditor(page);
-    await fillLongBuffer(page);
+it("the active line highlight tracks the caret and clears on blur or selection", async (t) => {
+  const page = await openPage(t);
+  await page.goto(`${base}/interview.html`, {
+    waitUntil: "domcontentloaded",
+  });
+  await openEditor(page);
+  await fillLongBuffer(page);
 
-    const activeLine = () =>
-      page.evaluate(() =>
+  const activeLine = () =>
+    page.evaluate(() =>
+      document
+        .querySelector("#editor")
+        .parentElement.style.getPropertyValue("--active-line"),
+    );
+
+  const expectActiveLine = async (expected, message) => {
+    await page.waitForFunction(
+      (exp) =>
         document
           .querySelector("#editor")
-          .parentElement.style.getPropertyValue("--active-line"),
-      );
+          .parentElement.style.getPropertyValue("--active-line") === exp,
+      expected,
+    );
 
-    const expectActiveLine = async (expected, message) => {
-      await page.waitForFunction(
-        (exp) =>
-          document
-            .querySelector("#editor")
-            .parentElement.style.getPropertyValue("--active-line") === exp,
-        expected,
-      );
+    assert.equal(await activeLine(), expected, message);
+  };
 
-      assert.equal(await activeLine(), expected, message);
+  await page.focus("#editor");
+  await page.evaluate(() => {
+    const editor = document.querySelector("#editor");
+    editor.setSelectionRange(0, 0);
+    document.dispatchEvent(new Event("selectionchange"));
+  });
+  await expectActiveLine("0", "highlight initializes at line 0");
+
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  await expectActiveLine(
+    "2",
+    "highlight tracks a collapsed caret moved by the keyboard",
+  );
+
+  await page.evaluate(() => {
+    document.querySelector("#editor").scrollBy(0, 10);
+  });
+
+  const scrollStyles = await page.evaluate(() => {
+    const hlStyle = window.getComputedStyle(
+      document.querySelector("#editor-highlight"),
+    );
+    const gutterStyle = window.getComputedStyle(
+      document.querySelector("#editor-lines"),
+    );
+    return {
+      hlImage: hlStyle.backgroundImage,
+      hlAttachment: hlStyle.backgroundAttachment,
+      gutterImage: gutterStyle.backgroundImage,
+      gutterAttachment: gutterStyle.backgroundAttachment,
     };
+  });
 
-    await page.focus("#editor");
-    await page.evaluate(() => {
-      const editor = document.querySelector("#editor");
-      editor.setSelectionRange(0, 0);
-      document.dispatchEvent(new Event("selectionchange"));
-    });
-    await expectActiveLine("0", "highlight initializes at line 0");
+  assert.ok(
+    scrollStyles.hlImage.includes("linear-gradient"),
+    "editor highlight has gradient",
+  );
+  assert.equal(
+    scrollStyles.hlAttachment,
+    "local",
+    "editor highlight scrolls locally",
+  );
+  assert.ok(
+    scrollStyles.gutterImage.includes("linear-gradient"),
+    "gutter highlight has gradient",
+  );
+  assert.equal(
+    scrollStyles.gutterAttachment,
+    "local",
+    "gutter highlight scrolls locally",
+  );
 
-    await page.keyboard.press("ArrowDown");
-    await page.keyboard.press("ArrowDown");
-    await expectActiveLine(
-      "2",
-      "highlight tracks a collapsed caret moved by the keyboard",
-    );
+  await page.keyboard.down("Shift");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.up("Shift");
+  await expectActiveLine("", "highlight clears on a range selection");
 
-    await page.evaluate(() => {
-      document.querySelector("#editor").scrollBy(0, 10);
-    });
+  await page.keyboard.press("ArrowRight");
+  await expectActiveLine("2", "highlight restores when selection collapses");
 
-    const scrollStyles = await page.evaluate(() => {
-      const hlStyle = window.getComputedStyle(
-        document.querySelector("#editor-highlight"),
-      );
-      const gutterStyle = window.getComputedStyle(
-        document.querySelector("#editor-lines"),
-      );
-      return {
-        hlImage: hlStyle.backgroundImage,
-        hlAttachment: hlStyle.backgroundAttachment,
-        gutterImage: gutterStyle.backgroundImage,
-        gutterAttachment: gutterStyle.backgroundAttachment,
-      };
-    });
-
-    assert.ok(
-      scrollStyles.hlImage.includes("linear-gradient"),
-      "editor highlight has gradient",
-    );
-    assert.equal(
-      scrollStyles.hlAttachment,
-      "local",
-      "editor highlight scrolls locally",
-    );
-    assert.ok(
-      scrollStyles.gutterImage.includes("linear-gradient"),
-      "gutter highlight has gradient",
-    );
-    assert.equal(
-      scrollStyles.gutterAttachment,
-      "local",
-      "gutter highlight scrolls locally",
-    );
-
-    await page.keyboard.down("Shift");
-    await page.keyboard.press("ArrowRight");
-    await page.keyboard.up("Shift");
-    await expectActiveLine("", "highlight clears on a range selection");
-
-    await page.keyboard.press("ArrowRight");
-    await expectActiveLine("2", "highlight restores when selection collapses");
-
-    await page.evaluate(() => {
-      document.querySelector("#editor").blur();
-      document.dispatchEvent(new Event("selectionchange"));
-    });
-    await expectActiveLine("", "highlight clears when the editor loses focus");
-  } finally {
-    await page.close();
-  }
+  await page.evaluate(() => {
+    document.querySelector("#editor").blur();
+    document.dispatchEvent(new Event("selectionchange"));
+  });
+  await expectActiveLine("", "highlight clears when the editor loses focus");
 });

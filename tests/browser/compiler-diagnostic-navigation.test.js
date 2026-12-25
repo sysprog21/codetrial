@@ -1,19 +1,18 @@
 // Run with: node --test tests/browser/compiler-diagnostic-navigation.test.js
 
-import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 
+import { closeSetupCheck } from "./source.js";
 import {
-  closeSetupCheck,
-  FAKE_SPEECH_CAPTURE,
-  fakeLiveKit,
-  launchChromium,
-  startStaticServer,
-} from "./source.js";
+  FAKE_MEDIA,
+  base,
+  browser,
+  browserSuite,
+  fakeRoom,
+  it,
+  joinRoom,
+} from "./suite.js";
 
-let browser = null;
-let server = null;
-let base = "";
 let compilerReply = null;
 
 const runtimeConfig = `globalThis.CODETRIAL_COMPILER_EXPLORER_ENABLED = true;
@@ -29,31 +28,17 @@ const requestText = async (request) => {
   return Buffer.concat(chunks).toString("utf8");
 };
 
-before(async () => {
-  browser = await launchChromium({
-    args: [
-      "--use-fake-device-for-media-stream",
-      "--use-fake-ui-for-media-stream",
-      FAKE_SPEECH_CAPTURE,
-    ],
-  });
-  if (!browser) return;
-  ({ server, base } = await startStaticServer({
-    runtimeConfig,
-    handle: async (request, response, url) => {
-      if (!url.pathname.startsWith("/api/compiler/")) return false;
-      const payload = JSON.parse(await requestText(request));
-      const reply = await compilerReply(payload.source);
-      response.setHeader("content-type", "application/json");
-      response.end(JSON.stringify(reply));
-      return true;
-    },
-  }));
-});
-
-after(async () => {
-  await browser?.close();
-  await new Promise((closed) => (server ? server.close(closed) : closed()));
+browserSuite({
+  args: FAKE_MEDIA,
+  runtimeConfig,
+  handle: async (request, response, url) => {
+    if (!url.pathname.startsWith("/api/compiler/")) return false;
+    const payload = JSON.parse(await requestText(request));
+    const reply = await compilerReply(payload.source);
+    response.setHeader("content-type", "application/json");
+    response.end(JSON.stringify(reply));
+    return true;
+  },
 });
 
 const compilationFailure = (lines) => ({
@@ -92,28 +77,11 @@ async function interviewPage(
   problem = "marquee-letter-tiles",
   { connected = false } = {},
 ) {
-  if (!browser) {
-    t.skip("playwright chromium unavailable");
-    return null;
-  }
   const page = await browser.newPage();
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   if (connected) {
-    await page.addInitScript(fakeLiveKit({ startupReady: true }));
-    await page.route("**/vendor/livekit-client.js", (route) =>
-      route.fulfill({ contentType: "text/javascript", body: "" }),
-    );
-    await page.route("**/api/token", (route) =>
-      route.fulfill({
-        contentType: "application/json",
-        body: JSON.stringify({
-          serverUrl: "wss://fake.invalid",
-          token: "token",
-          durationMin: 10,
-        }),
-      }),
-    );
+    await fakeRoom(page);
   }
   await page.goto(
     `${base}/interview.html?problem=${problem}&language=${language}`,
@@ -128,15 +96,7 @@ async function interviewPage(
     { timeout: 120_000 },
   );
   if (connected) {
-    await page.getByRole("button", { name: "Play test tone" }).click();
-    await page.getByRole("button", { name: "I heard it" }).click();
-    await page.waitForFunction(
-      () => !document.querySelector("#audio-check-join").disabled,
-    );
-    await page.click("#audio-check-join");
-    await page.waitForFunction(() =>
-      (window.__published || []).some((item) => item.topic === "code_update"),
-    );
+    await joinRoom(page);
   } else {
     await closeSetupCheck(page);
   }
@@ -190,112 +150,105 @@ async function waitForLocations(page, count) {
   );
 }
 
-test("multiple C diagnostics navigate by keyboard without editing or publishing code", async (t) => {
+it("multiple C diagnostics navigate by keyboard without editing or publishing code", async (t) => {
   compilerReply = (source) =>
     locationsIn(source, ["missing_first", "missing_second"]);
-  const context = await interviewPage(t, "c", "marquee-letter-tiles", {
+  const { page, errors } = await interviewPage(t, "c", "marquee-letter-tiles", {
     connected: true,
   });
-  if (!context) return;
-  const { page, errors } = context;
-  try {
-    const code = [
-      "bool canSpellFromTiles(char* message, char* tiles) {",
-      ...Array.from({ length: 60 }, (_, index) => `  // filler ${index}`),
-      "  int first = missing_first;",
-      ...Array.from({ length: 20 }, (_, index) => `  // more ${index}`),
-      "  int second = missing_second;",
-      "  return true;",
-      "}",
-    ].join("\n");
-    const starter = await replaceCode(page, code);
-    await page.evaluate(() => {
-      const editor = document.querySelector("#editor");
-      editor.dataset.navigationInputEvents = "0";
-      editor.addEventListener("input", () => {
-        editor.dataset.navigationInputEvents = String(
-          Number(editor.dataset.navigationInputEvents) + 1,
-        );
-      });
+  t.after(() => page.close());
+  const code = [
+    "bool canSpellFromTiles(char* message, char* tiles) {",
+    ...Array.from({ length: 60 }, (_, index) => `  // filler ${index}`),
+    "  int first = missing_first;",
+    ...Array.from({ length: 20 }, (_, index) => `  // more ${index}`),
+    "  int second = missing_second;",
+    "  return true;",
+    "}",
+  ].join("\n");
+  const starter = await replaceCode(page, code);
+  await page.evaluate(() => {
+    const editor = document.querySelector("#editor");
+    editor.dataset.navigationInputEvents = "0";
+    editor.addEventListener("input", () => {
+      editor.dataset.navigationInputEvents = String(
+        Number(editor.dataset.navigationInputEvents) + 1,
+      );
     });
+  });
 
-    await page.click("#run-tests");
-    await waitForLocations(page, 2);
-    const buttons = page.locator("[data-diagnostic-line]");
-    assert.equal(
-      await buttons.nth(0).getAttribute("aria-label"),
-      "<source>:62:17, go to editor line 62",
-    );
-    assert.equal(
-      await buttons.nth(1).getAttribute("aria-label"),
-      "<source>:83:17, go to editor line 83",
-    );
-    const output = await page.locator("#results-content pre").innerText();
-    assert.ok(
-      output.indexOf("missing_first") < output.indexOf("missing_second"),
-    );
-    assert.match(output, /harness-only/);
-    assert.match(output, /external header/);
+  await page.click("#run-tests");
+  await waitForLocations(page, 2);
+  const buttons = page.locator("[data-diagnostic-line]");
+  assert.equal(
+    await buttons.nth(0).getAttribute("aria-label"),
+    "<source>:62:17, go to editor line 62",
+  );
+  assert.equal(
+    await buttons.nth(1).getAttribute("aria-label"),
+    "<source>:83:17, go to editor line 83",
+  );
+  const output = await page.locator("#results-content pre").innerText();
+  assert.ok(output.indexOf("missing_first") < output.indexOf("missing_second"));
+  assert.match(output, /harness-only/);
+  assert.match(output, /external header/);
 
-    const packetsBeforeNavigation = await codePacketCount(page);
-    await buttons.nth(1).focus();
-    await page.keyboard.press("Enter");
-    await page.evaluate(() => new Promise(requestAnimationFrame));
-    const navigated = await editorState(page);
-    const secondStart = code.indexOf("  int second = missing_second;");
-    assert.equal(navigated.start, secondStart);
-    assert.equal(navigated.end, secondStart);
-    assert.equal(navigated.focused, true);
-    assert.equal(navigated.activeLine, "82");
-    assert.ok(navigated.scrolls[0] > 0);
-    assert.deepEqual(navigated.scrolls.slice(1), [
-      navigated.scrolls[0],
-      navigated.scrolls[0],
-    ]);
-    assert.equal(navigated.value, code);
-    assert.equal(navigated.inputEvents, 0);
-    assert.equal(await codePacketCount(page), packetsBeforeNavigation);
+  const packetsBeforeNavigation = await codePacketCount(page);
+  await buttons.nth(1).focus();
+  await page.keyboard.press("Enter");
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  const navigated = await editorState(page);
+  const secondStart = code.indexOf("  int second = missing_second;");
+  assert.equal(navigated.start, secondStart);
+  assert.equal(navigated.end, secondStart);
+  assert.equal(navigated.focused, true);
+  assert.equal(navigated.activeLine, "82");
+  assert.ok(navigated.scrolls[0] > 0);
+  assert.deepEqual(navigated.scrolls.slice(1), [
+    navigated.scrolls[0],
+    navigated.scrolls[0],
+  ]);
+  assert.equal(navigated.value, code);
+  assert.equal(navigated.inputEvents, 0);
+  assert.equal(await codePacketCount(page), packetsBeforeNavigation);
 
-    await buttons.nth(0).click();
-    const firstNavigation = await editorState(page);
-    assert.equal(
-      firstNavigation.start,
-      code.indexOf("  int first = missing_first;"),
-    );
-    assert.equal(firstNavigation.value, code);
-    assert.equal(firstNavigation.inputEvents, 0);
-    assert.equal(await codePacketCount(page), packetsBeforeNavigation);
+  await buttons.nth(0).click();
+  const firstNavigation = await editorState(page);
+  assert.equal(
+    firstNavigation.start,
+    code.indexOf("  int first = missing_first;"),
+  );
+  assert.equal(firstNavigation.value, code);
+  assert.equal(firstNavigation.inputEvents, 0);
+  assert.equal(await codePacketCount(page), packetsBeforeNavigation);
 
-    await page.keyboard.press("ControlOrMeta+Z");
-    await page.waitForFunction(
-      (expected) => document.querySelector("#editor").value === expected,
-      starter,
-    );
-    await page.keyboard.press("ControlOrMeta+Shift+Z");
-    await page.waitForFunction(
-      (expected) => document.querySelector("#editor").value === expected,
-      code,
-    );
+  await page.keyboard.press("ControlOrMeta+Z");
+  await page.waitForFunction(
+    (expected) => document.querySelector("#editor").value === expected,
+    starter,
+  );
+  await page.keyboard.press("ControlOrMeta+Shift+Z");
+  await page.waitForFunction(
+    (expected) => document.querySelector("#editor").value === expected,
+    code,
+  );
 
-    compilerReply = () => ({
-      didExecute: true,
-      code: 1,
-      stderr: [{ text: "<source>:1:2: candidate runtime text" }],
-    });
-    await page.click("#run-tests");
-    await page.waitForFunction(() =>
-      document
-        .querySelector("#results-content pre")
-        ?.textContent.includes("candidate runtime text"),
-    );
-    assert.equal(await page.locator("[data-diagnostic-line]").count(), 0);
-    assert.deepEqual(errors, []);
-  } finally {
-    await page.close();
-  }
+  compilerReply = () => ({
+    didExecute: true,
+    code: 1,
+    stderr: [{ text: "<source>:1:2: candidate runtime text" }],
+  });
+  await page.click("#run-tests");
+  await page.waitForFunction(() =>
+    document
+      .querySelector("#results-content pre")
+      ?.textContent.includes("candidate runtime text"),
+  );
+  assert.equal(await page.locator("[data-diagnostic-line]").count(), 0);
+  assert.deepEqual(errors, []);
 });
 
-test("Java locations without columns use the pending run snapshot and newer runs replace it", async (t) => {
+it("Java locations without columns use the pending run snapshot and newer runs replace it", async (t) => {
   let release;
   const held = new Promise((resolve) => {
     release = resolve;
@@ -304,9 +257,7 @@ test("Java locations without columns use the pending run snapshot and newer runs
     await held;
     return javaLocationsIn(source, ["missing_first", "missing_second"]);
   };
-  const context = await interviewPage(t, "java");
-  if (!context) return;
-  const { page, errors } = context;
+  const { page, errors } = await interviewPage(t, "java");
   try {
     const firstCode = [
       "class Solution {",

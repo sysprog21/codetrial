@@ -1,22 +1,8 @@
-import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { launchChromium, startStaticServer } from "./source.js";
-let browser, server, base;
-before(async () => {
-  browser = await launchChromium();
-  if (browser) ({ server, base } = await startStaticServer());
-});
-after(async () => {
-  await browser?.close();
-  await new Promise((resolve) => (server ? server.close(resolve) : resolve()));
-});
-test("completed practice shows member advice and only the chosen saved artifacts", async (t) => {
-  if (!browser) {
-    t.skip("playwright chromium unavailable");
-    return;
-  }
-  const page = await browser.newPage();
-  t.after(() => page.close());
+import { base, browserSuite, it, openPage } from "./suite.js";
+browserSuite();
+it("completed practice shows member advice and only the chosen saved artifacts", async (t) => {
+  const page = await openPage(t);
   let transcripts = 0,
     audioReads = 0;
   let transcriptDeleted = false;
@@ -109,13 +95,8 @@ test("completed practice shows member advice and only the chosen saved artifacts
   assert.equal(transcriptDeleted, true);
 });
 
-test("audio-only choice exposes member download and withdrawal without fetching transcript", async (t) => {
-  if (!browser) {
-    t.skip("playwright chromium unavailable");
-    return;
-  }
-  const page = await browser.newPage();
-  t.after(() => page.close());
+it("audio-only choice exposes member download and withdrawal without fetching transcript", async (t) => {
+  const page = await openPage(t);
   let deleted = false,
     transcripts = 0;
   const state = {
@@ -166,13 +147,8 @@ test("audio-only choice exposes member download and withdrawal without fetching 
   assert.equal(transcripts, 0);
 });
 
-test("expired practice artifacts say so instead of offering a retry", async (t) => {
-  if (!browser) {
-    t.skip("playwright chromium unavailable");
-    return;
-  }
-  const page = await browser.newPage();
-  t.after(() => page.close());
+it("expired practice artifacts say so instead of offering a retry", async (t) => {
+  const page = await openPage(t);
   await page.route("**/api/peer/sessions/gone", (route) =>
     route.fulfill({
       json: {
@@ -209,12 +185,7 @@ test("expired practice artifacts say so instead of offering a retry", async (t) 
 
 function transcriptFixture(id, transcript) {
   return async (t) => {
-    if (!browser) {
-      t.skip("playwright chromium unavailable");
-      return null;
-    }
-    const page = await browser.newPage();
-    t.after(() => page.close());
+    const page = await openPage(t);
     await page.route(`**/api/peer/sessions/${id}`, (route) =>
       route.fulfill({
         json: {
@@ -244,12 +215,11 @@ function transcriptFixture(id, transcript) {
   };
 }
 
-test("a withdrawn transcript drops only its own controls", async (t) => {
+it("a withdrawn transcript drops only its own controls", async (t) => {
   const page = await transcriptFixture("withdrawn", {
     status: 404,
     json: { code: "not_found" },
   })(t);
-  if (!page) return;
   const refreshed = page.waitForResponse((r) => r.url().endsWith("/advice"));
   await page.locator("#peer-download-transcript").click();
   await page.waitForFunction(() =>
@@ -271,12 +241,11 @@ test("a withdrawn transcript drops only its own controls", async (t) => {
   );
 });
 
-test("a transcript that expired before download says so and drops every control", async (t) => {
+it("a transcript that expired before download says so and drops every control", async (t) => {
   const page = await transcriptFixture("late", {
     status: 404,
     json: { code: "not_found" },
   })(t);
-  if (!page) return;
   await page.route("**/api/peer/sessions/late/advice", (route) =>
     route.fulfill({ status: 404, json: { code: "not_found" } }),
   );
@@ -292,11 +261,10 @@ test("a transcript that expired before download says so and drops every control"
     assert.equal(await page.locator(`#${id}`).isVisible(), false, id);
 });
 
-test("an unavailable transcript with no segments offers no blank download", async (t) => {
+it("an unavailable transcript with no segments offers no blank download", async (t) => {
   const page = await transcriptFixture("blank", {
     json: { status: "unavailable", segments: [] },
   })(t);
-  if (!page) return;
   let downloads = 0;
   page.on("download", () => downloads++);
   await page.locator("#peer-download-transcript").click();

@@ -1,4 +1,4 @@
-import { after, before, describe, test } from "node:test";
+import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -10,12 +10,8 @@ import {
   parseCompilerResults,
   MAX_QUAD_TREE_NODES,
 } from "../../web/compiler-explorer.js";
-import {
-  launchChromium,
-  startStaticServer,
-  pythonSkip,
-  runPythonDriver,
-} from "./source.js";
+import { pythonSkip, runPythonDriver } from "./source.js";
+import { base, browserSuite, it, openPage } from "./suite.js";
 
 const repeated = "Returned tree must not reach a node twice.";
 const cycle = "Returned tree must not contain a cycle.";
@@ -309,65 +305,51 @@ function check(results, fixture) {
   }
 }
 
-let browser, server, base;
-before(async () => {
-  browser = await launchChromium();
-  if (!browser) return;
-  ({ server, base } = await startStaticServer({
-    handle: (_request, response, url) => {
-      const match = url.pathname.match(
-        /^\/judges\/(nextTree|quadTree)-(.+)-cycles.json$/,
+browserSuite({
+  handle: (_request, response, url) => {
+    const match = url.pathname.match(
+      /^\/judges\/(nextTree|quadTree)-(.+)-cycles.json$/,
+    );
+    const fixture =
+      match &&
+      fixtures.find(
+        ({ type, shape }) => type === match[1] && shape === match[2],
       );
-      const fixture =
-        match &&
-        fixtures.find(
-          ({ type, shape }) => type === match[1] && shape === match[2],
-        );
-      if (!fixture) return false;
-      response.setHeader("content-type", "application/json");
-      response.end(
-        JSON.stringify(
-          specification(fixture.type, fixture.expected, fixture.budget),
-        ),
-      );
-      return true;
-    },
-  }));
-});
-after(async () => {
-  await browser?.close();
-  if (server) await new Promise((resolve) => server.close(resolve));
+    if (!fixture) return false;
+    response.setHeader("content-type", "application/json");
+    response.end(
+      JSON.stringify(
+        specification(fixture.type, fixture.expected, fixture.budget),
+      ),
+    );
+    return true;
+  },
 });
 
 for (const language of ["javascript", "python"]) {
   for (const fixture of fixtures) {
-    test(`${language} ${fixture.type} ${fixture.shape}`, async (t) => {
-      if (!browser) return t.skip("playwright chromium unavailable");
-      const page = await browser.newPage();
-      try {
-        await page.goto(`${base}/observer.html`);
-        const summary = await page.evaluate(
-          async ({ language, type, shape, code }) => {
-            const { runBrowserTests } = await import("/runners.js");
-            return runBrowserTests(`${type}-${shape}-cycles`, code, language);
-          },
-          {
-            language,
-            type: fixture.type,
-            shape: fixture.shape,
-            code: candidate(language, fixture.type, fixture.shape),
-          },
-        );
-        assert.equal(summary.setupError, undefined);
-        assert.equal(summary.total, fixture.budget ? 3 : 2);
-        assert.equal(summary.cases.length, summary.total);
-        assert.equal(summary.passed, summary.total - (fixture.error ? 1 : 0));
-        if (fixture.error) assert.equal(summary.cases[0].error, fixture.error);
-        assert.equal(summary.cases[1].pass, true);
-        if (fixture.budget) assert.equal(summary.cases[2].pass, true);
-      } finally {
-        await page.close();
-      }
+    it(`${language} ${fixture.type} ${fixture.shape}`, async (t) => {
+      const page = await openPage(t);
+      await page.goto(`${base}/observer.html`);
+      const summary = await page.evaluate(
+        async ({ language, type, shape, code }) => {
+          const { runBrowserTests } = await import("/runners.js");
+          return runBrowserTests(`${type}-${shape}-cycles`, code, language);
+        },
+        {
+          language,
+          type: fixture.type,
+          shape: fixture.shape,
+          code: candidate(language, fixture.type, fixture.shape),
+        },
+      );
+      assert.equal(summary.setupError, undefined);
+      assert.equal(summary.total, fixture.budget ? 3 : 2);
+      assert.equal(summary.cases.length, summary.total);
+      assert.equal(summary.passed, summary.total - (fixture.error ? 1 : 0));
+      if (fixture.error) assert.equal(summary.cases[0].error, fixture.error);
+      assert.equal(summary.cases[1].pass, true);
+      if (fixture.budget) assert.equal(summary.cases[2].pass, true);
     });
   }
 }

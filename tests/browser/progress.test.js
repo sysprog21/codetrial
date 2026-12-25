@@ -5,7 +5,6 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
-  buildProgressModel,
   needsPageMap,
   problemAttemptSummaries,
   normalizeProgressEntries,
@@ -17,6 +16,10 @@ import {
   progressPhases,
 } from "../../web/progress.js";
 import { pickProblem, suggestDifficulty } from "../../web/problem-picker.js";
+
+/// The lobby's progress view of a raw history, as `app.js` builds it.
+const buildProgressModel = (rows, filters) =>
+  progressModelFrom(normalizeProgressEntries(rows), filters);
 
 const web = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "web");
 const assessment = (version, algorithm, action = null, tags = []) => ({

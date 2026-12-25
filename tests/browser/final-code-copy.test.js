@@ -6,7 +6,9 @@ import {
   reportMarkdown,
   mountFinalCodeCopy,
 } from "../../web/render.js";
-import { launchChromium, startStaticServer } from "./source.js";
+import { base, browserSuite, it, openPage } from "./suite.js";
+
+browserSuite();
 
 const session = (code) => ({
   report: { incomplete: true, summary: "Interview ended.", hintsUsed: 0 },
@@ -57,69 +59,59 @@ test("unsaved code uses the same placeholder in the report and download", () => 
   assert.ok(reportMarkdown(session(null)).includes(FINAL_CODE_NOT_SAVED));
 });
 
-test("copy updates the status emitted by reportMarkup in a browser", async (t) => {
-  const browser = await launchChromium();
-  if (!browser) return t.skip("playwright chromium unavailable");
-  let server;
-  try {
-    const hosted = await startStaticServer();
-    server = hosted.server;
-    const page = await browser.newPage();
-    await page.goto(hosted.base);
-    const code = "\tprint('<&>')  \r\n";
-    const result = await page.evaluate(async (code) => {
-      const { reportMarkup, mountFinalCodeCopy } = await import("/render.js");
-      const root = document.createElement("main");
-      root.innerHTML = reportMarkup({
-        report: { incomplete: true, summary: "Interview ended.", hintsUsed: 0 },
-        problemTitle: "Example",
-        language: "python",
-        code,
-      });
-      document.body.replaceChildren(root);
-      const button = root.querySelector("[data-copy-code]");
-      const status = root.querySelector("[data-copy-code-status]");
-      const writes = [];
-      let finish;
-      mountFinalCodeCopy(root, code, {
-        writeText: (text) => {
-          writes.push(text);
-          return new Promise((resolve) => {
-            finish = resolve;
-          });
-        },
-      });
-      const originalCode = root.querySelector("pre").textContent;
-      button.focus();
-      button.click();
-      const pending = status.textContent;
-      button.click();
-      finish();
-      await Promise.resolve();
-      const success = status.textContent;
-      const enabled = !button.hasAttribute("aria-disabled");
-      const focused = document.activeElement === button;
-      return {
-        writes,
-        pending,
-        success,
-        enabled,
-        focused,
-        unchanged: root.querySelector("pre").textContent === originalCode,
-      };
-    }, code);
-    assert.deepEqual(result, {
-      writes: [code],
-      pending: "Copying...",
-      success: "Copied!",
-      enabled: true,
-      focused: true,
-      unchanged: true,
+it("copy updates the status emitted by reportMarkup in a browser", async (t) => {
+  const page = await openPage(t);
+  await page.goto(base);
+  const code = "\tprint('<&>')  \r\n";
+  const result = await page.evaluate(async (code) => {
+    const { reportMarkup, mountFinalCodeCopy } = await import("/render.js");
+    const root = document.createElement("main");
+    root.innerHTML = reportMarkup({
+      report: { incomplete: true, summary: "Interview ended.", hintsUsed: 0 },
+      problemTitle: "Example",
+      language: "python",
+      code,
     });
-  } finally {
-    await browser.close();
-    if (server) await new Promise((resolve) => server.close(resolve));
-  }
+    document.body.replaceChildren(root);
+    const button = root.querySelector("[data-copy-code]");
+    const status = root.querySelector("[data-copy-code-status]");
+    const writes = [];
+    let finish;
+    mountFinalCodeCopy(root, code, {
+      writeText: (text) => {
+        writes.push(text);
+        return new Promise((resolve) => {
+          finish = resolve;
+        });
+      },
+    });
+    const originalCode = root.querySelector("pre").textContent;
+    button.focus();
+    button.click();
+    const pending = status.textContent;
+    button.click();
+    finish();
+    await Promise.resolve();
+    const success = status.textContent;
+    const enabled = !button.hasAttribute("aria-disabled");
+    const focused = document.activeElement === button;
+    return {
+      writes,
+      pending,
+      success,
+      enabled,
+      focused,
+      unchanged: root.querySelector("pre").textContent === originalCode,
+    };
+  }, code);
+  assert.deepEqual(result, {
+    writes: [code],
+    pending: "Copying...",
+    success: "Copied!",
+    enabled: true,
+    focused: true,
+    unchanged: true,
+  });
 });
 
 test("copy preserves original whitespace, line endings and HTML characters", async (t) => {

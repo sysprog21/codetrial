@@ -125,10 +125,6 @@ export async function openInterview(
   context = browser,
   session = { signedIn: true, loginRequired: true },
 ) {
-  if (!browser) {
-    t.skip("playwright chromium unavailable");
-    return null;
-  }
   if (context === browser) {
     context = await browser.newContext();
     t.after(() => context.close());

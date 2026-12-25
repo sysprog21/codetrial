@@ -6,31 +6,12 @@
 // hidden until a real silence window, so no screenshot under tests/golden
 // covers this: a browser with the ring showing is the only thing that sees it.
 
-import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 
-import {
-  DEFAULT_RUNTIME_CONFIG,
-  launchChromium,
-  startStaticServer,
-} from "./source.js";
+import { DEFAULT_RUNTIME_CONFIG } from "./source.js";
+import { base, browserSuite, it, openPage } from "./suite.js";
 
-let browser = null;
-let server = null;
-let base = "";
-
-before(async () => {
-  browser = await launchChromium();
-  if (!browser) return;
-  ({ server, base } = await startStaticServer({
-    runtimeConfig: DEFAULT_RUNTIME_CONFIG,
-  }));
-});
-
-after(async () => {
-  await browser?.close();
-  await new Promise((closed) => (server ? server.close(closed) : closed()));
-});
+browserSuite({ runtimeConfig: DEFAULT_RUNTIME_CONFIG });
 
 /// The three ways the stage is laid out. `.compact` is the class
 /// `compactJimStageBesideNarrowPanel` sets beside a panel the candidate has
@@ -93,83 +74,73 @@ function assertRendered(boxes, where) {
   }
 }
 
-test("the countdown ring stays beside the line explaining it, at every stage width", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
-  const page = await browser.newPage();
-  try {
-    for (const layout of STAGE_LAYOUTS) {
-      const { stage, ring, status, hint } = await turnRowBoxes(page, layout);
-      const where = `${layout.name} (${Math.round(stage.width)}px)`;
-      assertRendered(
-        {
-          "the ring": ring,
-          "the status line": status,
-          "the shortcut hint": hint,
-        },
-        where,
-      );
-
-      // `.turn-row` wraps so the hint can take a line of its own, which is
-      // what put the ring on a line above its own explanation once. The ring
-      // carries no text, so a ring without that line beside it explains
-      // nothing.
-      const ringCentre = (ring.top + ring.bottom) / 2;
-      assert.ok(
-        ringCentre >= status.top && ringCentre <= status.bottom,
-        `${where}: the ring is not on the status line's row`,
-      );
-      assert.ok(
-        status.left >= ring.right,
-        `${where}: the status line does not start right of the ring`,
-      );
-
-      // And the hint is below both rather than beside either: left at its
-      // content width it fits next to the status on the wider stage and
-      // squeezes it to a few characters.
-      assert.ok(
-        hint.top >= status.bottom && hint.top >= ring.bottom,
-        `${where}: the shortcut hint shares a row instead of taking its own`,
-      );
-    }
-  } finally {
-    await page.close();
-  }
-});
-
-test("a long word in the status line does not wrap the ring away from it", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
-  const page = await browser.newPage();
-  try {
-    await turnRowBoxes(page, STAGE_LAYOUTS[0]);
-    // A flex item's `min-width: auto` floors it at its longest word, which is
-    // enough to push the status line off the ring's row however small its
-    // basis is. Today's copy has no word long enough to show that, so the
-    // test above passes with the floor still in place.
-    const { ring, status } = await page.evaluate(() => {
-      document.querySelector("#turn-status").textContent =
-        "Supercalifragilisticexpialidocious reply early.";
-      const box = (selector) => {
-        const { top, right, bottom, left, width } = document
-          .querySelector(selector)
-          .getBoundingClientRect();
-        return { top, right, bottom, left, width };
-      };
-      return { ring: box("#turn-ring"), status: box("#turn-status") };
-    });
+it("the countdown ring stays beside the line explaining it, at every stage width", async (t) => {
+  const page = await openPage(t);
+  for (const layout of STAGE_LAYOUTS) {
+    const { stage, ring, status, hint } = await turnRowBoxes(page, layout);
+    const where = `${layout.name} (${Math.round(stage.width)}px)`;
     assertRendered(
-      { "the ring": ring, "the status line": status },
-      "with a long word",
+      {
+        "the ring": ring,
+        "the status line": status,
+        "the shortcut hint": hint,
+      },
+      where,
     );
+
+    // `.turn-row` wraps so the hint can take a line of its own, which is
+    // what put the ring on a line above its own explanation once. The ring
+    // carries no text, so a ring without that line beside it explains
+    // nothing.
     const ringCentre = (ring.top + ring.bottom) / 2;
     assert.ok(
       ringCentre >= status.top && ringCentre <= status.bottom,
-      "a long word took the status line off the ring's row",
+      `${where}: the ring is not on the status line's row`,
     );
     assert.ok(
       status.left >= ring.right,
-      "a long word moved the status line out from beside the ring",
+      `${where}: the status line does not start right of the ring`,
     );
-  } finally {
-    await page.close();
+
+    // And the hint is below both rather than beside either: left at its
+    // content width it fits next to the status on the wider stage and
+    // squeezes it to a few characters.
+    assert.ok(
+      hint.top >= status.bottom && hint.top >= ring.bottom,
+      `${where}: the shortcut hint shares a row instead of taking its own`,
+    );
   }
+});
+
+it("a long word in the status line does not wrap the ring away from it", async (t) => {
+  const page = await openPage(t);
+  await turnRowBoxes(page, STAGE_LAYOUTS[0]);
+  // A flex item's `min-width: auto` floors it at its longest word, which is
+  // enough to push the status line off the ring's row however small its
+  // basis is. Today's copy has no word long enough to show that, so the
+  // test above passes with the floor still in place.
+  const { ring, status } = await page.evaluate(() => {
+    document.querySelector("#turn-status").textContent =
+      "Supercalifragilisticexpialidocious reply early.";
+    const box = (selector) => {
+      const { top, right, bottom, left, width } = document
+        .querySelector(selector)
+        .getBoundingClientRect();
+      return { top, right, bottom, left, width };
+    };
+    return { ring: box("#turn-ring"), status: box("#turn-status") };
+  });
+  assertRendered(
+    { "the ring": ring, "the status line": status },
+    "with a long word",
+  );
+  const ringCentre = (ring.top + ring.bottom) / 2;
+  assert.ok(
+    ringCentre >= status.top && ringCentre <= status.bottom,
+    "a long word took the status line off the ring's row",
+  );
+  assert.ok(
+    status.left >= ring.right,
+    "a long word moved the status line out from beside the ring",
+  );
 });

@@ -1,6 +1,5 @@
-import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { launchChromium, startStaticServer } from "./source.js";
+import { base, browser, browserSuite, it, openPage } from "./suite.js";
 import { ERROR_LENGTH, ERROR_NAME_WIDTH } from "../../web/runners.js";
 
 // U+1F600 takes two UTF-16 units, so a cut can fall inside it.
@@ -608,22 +607,13 @@ function matchDisputedCharge(nums, target) {
   },
 ];
 
-let browser, server, base;
-before(async () => {
-  browser = await launchChromium();
-  if (!browser) return;
-  ({ server, base } = await startStaticServer({
-    handle: (_request, response, url) => {
-      if (!Object.hasOwn(judges, url.pathname)) return false;
-      response.setHeader("content-type", "application/json");
-      response.end(JSON.stringify(judges[url.pathname]));
-      return true;
-    },
-  }));
-});
-after(async () => {
-  await browser?.close();
-  if (server) await new Promise((resolve) => server.close(resolve));
+browserSuite({
+  handle: (_request, response, url) => {
+    if (!Object.hasOwn(judges, url.pathname)) return false;
+    response.setHeader("content-type", "application/json");
+    response.end(JSON.stringify(judges[url.pathname]));
+    return true;
+  },
 });
 
 for (const {
@@ -635,59 +625,48 @@ for (const {
   second,
   passes,
 } of javascript) {
-  test(name, async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
-    const page = await browser.newPage();
-    try {
-      await page.goto(`${base}/observer.html`);
-      const summary = await page.evaluate(
-        async ([judge, code]) => {
-          const { runBrowserTests } = await import("/runners.js");
-          return runBrowserTests(judge, code, "javascript");
-        },
-        [judge, code],
-      );
-      assert.equal(summary.setupError, setupError);
-      if (error !== undefined) assert.equal(summary.cases[0].error, error);
-      if (second) assert.equal(summary.cases[1].pass, true);
-      if (passes) assert.equal(summary.cases[0].pass, true);
-    } finally {
-      await page.close();
-    }
+  it(name, async (t) => {
+    const page = await openPage(t);
+    await page.goto(`${base}/observer.html`);
+    const summary = await page.evaluate(
+      async ([judge, code]) => {
+        const { runBrowserTests } = await import("/runners.js");
+        return runBrowserTests(judge, code, "javascript");
+      },
+      [judge, code],
+    );
+    assert.equal(summary.setupError, setupError);
+    if (error !== undefined) assert.equal(summary.cases[0].error, error);
+    if (second) assert.equal(summary.cases[1].pass, true);
+    if (passes) assert.equal(summary.cases[0].pass, true);
   });
 }
 
-test("an uncaught error event with no line names none", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
-  const page = await browser.newPage();
-  try {
-    await page.goto(`${base}/observer.html`);
-    const summary = await page.evaluate(async () => {
-      // An error event that has no location reports line 0; a stand-in
-      // Worker sends one, since a real script always has a line.
-      self.Worker = class {
-        postMessage() {
-          setTimeout(() =>
-            this.onerror({ message: "Uncaught Error: lost", lineno: 0 }),
-          );
-        }
-        terminate() {}
-      };
-      const { runBrowserTests } = await import("/runners.js");
-      return runBrowserTests(
-        "runtime-error-lines",
-        "function matchDisputedCharge(nums, target) {}\n",
-        "javascript",
-      );
-    });
-    assert.equal(summary.setupError, "Error: lost");
-  } finally {
-    await page.close();
-  }
+it("an uncaught error event with no line names none", async (t) => {
+  const page = await openPage(t);
+  await page.goto(`${base}/observer.html`);
+  const summary = await page.evaluate(async () => {
+    // An error event that has no location reports line 0; a stand-in
+    // Worker sends one, since a real script always has a line.
+    self.Worker = class {
+      postMessage() {
+        setTimeout(() =>
+          this.onerror({ message: "Uncaught Error: lost", lineno: 0 }),
+        );
+      }
+      terminate() {}
+    };
+    const { runBrowserTests } = await import("/runners.js");
+    return runBrowserTests(
+      "runtime-error-lines",
+      "function matchDisputedCharge(nums, target) {}\n",
+      "javascript",
+    );
+  });
+  assert.equal(summary.setupError, "Error: lost");
 });
 
-test("an error whose message carries another stack names where it was built", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("an error whose message carries another stack names where it was built", async () => {
   const page = await browser.newPage();
   try {
     await page.goto(`${base}/observer.html`);

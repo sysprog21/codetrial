@@ -3,28 +3,27 @@
 // line and the bracket pair at the caret.
 //
 // The textarea stays the source of truth and keeps native editing. Two layers
-// sit behind it and only paint, and they follow its scroll. The interview page
-// paints from interview.js, which is tied to its state; this takes the same
-// pieces (the tokenizer, `highlight`, the indentation guides and the bracket
-// matcher) and none of that state.
+// sit behind it and only paint, and they follow its scroll. The painting is
+// the interview's own `paintWorkspace`; this adds what that page keeps in its
+// state instead: the token cache, the grammar load and the frame schedule.
 
-import { matchingBrackets } from "./editor.js";
-import { highlight } from "./highlight.js";
-import { indentGuides } from "./indent-guides.js";
 import { parseSyntax, prepareLanguage } from "./syntax-parser.js";
 import { tokenize } from "./tokenizer.js";
+import { paintWorkspace, syncWorkspaceScroll } from "./workspace.js";
 
 /// Paints `editor`'s buffer into the `.editor-highlight` and `.editor-lines`
 /// layers of `stack`, in the language `language()` names. Returns `paint`, to
 /// call after the buffer or the language changed without an input event, and
 /// `refresh`, which paints at the next frame.
 export function mountEditorView({ stack, editor, language }) {
-  const layer = stack.querySelector(".editor-highlight");
-  const lines = stack.querySelector(".editor-lines");
+  const nodes = {
+    editor,
+    editorStack: stack,
+    editorHighlight: stack.querySelector(".editor-highlight"),
+    editorLines: stack.querySelector(".editor-lines"),
+  };
+  const cache = { lines: 0, editor: null, frame: null };
   let tokenCache = null;
-  let painted = null;
-  let lineCount = 0;
-  let frame = null;
   const grammars = new Set();
 
   // Tokens of the buffer, parsed once per buffer and language. The grammar
@@ -47,90 +46,41 @@ export function mountEditorView({ stack, editor, language }) {
     prepareLanguage(name)
       .then(() => {
         tokenCache = null;
-        painted = null;
+        cache.editor = null;
         paint();
       })
       // The scanner's colours stay; a grammar is an improvement, not a need.
       .catch(() => {});
   }
 
-  function syncScroll() {
-    layer.scrollTop = editor.scrollTop;
-    layer.scrollLeft = editor.scrollLeft;
-    lines.scrollTop = editor.scrollTop;
-  }
-
   function paint() {
-    if (frame !== null) {
-      cancelAnimationFrame(frame);
-      frame = null;
-    }
     const name = language();
     load(name);
-    const code = editor.value;
-    const focused = document.activeElement === editor;
-    const caret = editor.selectionStart === editor.selectionEnd;
-    if (focused && caret) {
-      stack.style.setProperty(
-        "--active-line",
-        String(code.slice(0, editor.selectionStart).split("\n").length - 1),
-      );
-    } else {
-      stack.style.removeProperty("--active-line");
-    }
-    const brackets =
-      focused && caret
-        ? matchingBrackets(
-            code,
-            editor.selectionStart,
-            editor.selectionEnd,
-            name,
-            classify,
-          )
-        : null;
-    if (
-      painted?.code === code &&
-      painted.language === name &&
-      painted.brackets?.[0] === brackets?.[0] &&
-      painted.brackets?.[1] === brackets?.[1]
-    )
-      return;
-    painted = { code, language: name, brackets };
-    const classified = classify(code, name);
-    classified.guides ??= indentGuides(code, classified.tokens);
-    layer.firstElementChild.innerHTML = highlight(
-      code,
-      name,
-      brackets,
-      classified.tokens,
-      classified.guides,
+    paintWorkspace(
+      {
+        nodes,
+        code: editor.value,
+        language: name,
+        options: { highlight: true },
+        tokens: classify,
+        cache,
+      },
+      document.activeElement === editor,
     );
-    const count = code.split("\n").length;
-    if (count !== lineCount) {
-      lineCount = count;
-      lines.textContent = Array.from(
-        { length: count },
-        (_, index) => index + 1,
-      ).join("\n");
-    }
-    // The layers were rebuilt, and a scroll can run before the paint: Enter at
-    // the bottom of a long buffer scrolls the textarea while they still hold
-    // the old text.
-    syncScroll();
   }
 
   // Input and selectionchange can arrive in the same frame; the buffer is read
   // once, at paint time.
   function refresh() {
-    if (frame !== null) return;
-    frame = requestAnimationFrame(() => {
-      frame = null;
+    if (cache.frame !== null) return;
+    cache.frame = requestAnimationFrame(() => {
+      cache.frame = null;
       paint();
     });
   }
 
   editor.addEventListener("input", refresh);
-  editor.addEventListener("scroll", syncScroll);
+  editor.addEventListener("scroll", () => syncWorkspaceScroll(nodes));
   editor.addEventListener("focus", paint);
   editor.addEventListener("blur", paint);
   document.addEventListener("selectionchange", () => {

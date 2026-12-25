@@ -1,57 +1,31 @@
-import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 
-import {
-  closeSetupCheck,
-  DEFAULT_RUNTIME_CONFIG,
-  launchChromium,
-  startStaticServer,
-} from "./source.js";
+import { closeSetupCheck, DEFAULT_RUNTIME_CONFIG } from "./source.js";
+import { base, browser, browserSuite, it, openPage } from "./suite.js";
 
-let browser = null;
-let server = null;
-let base = "";
+browserSuite({ runtimeConfig: DEFAULT_RUNTIME_CONFIG });
 
-before(async () => {
-  browser = await launchChromium();
-  if (!browser) return;
-  ({ server, base } = await startStaticServer({
-    runtimeConfig: DEFAULT_RUNTIME_CONFIG,
-  }));
-});
-
-after(async () => {
-  await browser?.close();
-  await new Promise((closed) => (server ? server.close(closed) : closed()));
-});
-
-test("ending an interview shows the original problem below the report title", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
-  const page = await browser.newPage();
+it("ending an interview shows the original problem below the report title", async (t) => {
+  const page = await openPage(t);
   page.on("dialog", (dialog) => dialog.accept());
-  try {
-    await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
-      waitUntil: "domcontentloaded",
-    });
-    await page.waitForFunction(
-      () => document.querySelector("#candidate-case-input").placeholder !== "",
-    );
-    await closeSetupCheck(page);
-    await page.locator("#end").click();
-    const link = page.locator("#report-modal h2 + .report-original-problem a");
-    await link.waitFor();
-    assert.equal(await link.textContent(), "1. Two Sum");
-    assert.equal(
-      await link.getAttribute("href"),
-      "https://leetcode.com/problems/two-sum/",
-    );
-  } finally {
-    await page.close();
-  }
+  await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
+    waitUntil: "domcontentloaded",
+  });
+  await page.waitForFunction(
+    () => document.querySelector("#candidate-case-input").placeholder !== "",
+  );
+  await closeSetupCheck(page);
+  await page.locator("#end").click();
+  const link = page.locator("#report-modal h2 + .report-original-problem a");
+  await link.waitFor();
+  assert.equal(await link.textContent(), "1. Two Sum");
+  assert.equal(
+    await link.getAttribute("href"),
+    "https://leetcode.com/problems/two-sum/",
+  );
 });
 
-test("a late original-problem lookup cannot put recording A's link on B", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("a late original-problem lookup cannot put recording A's link on B", async () => {
   const page = await browser.newPage();
   const pendingMap = Promise.withResolvers();
   await page.route("**/problem-pages.json", async (route) => {

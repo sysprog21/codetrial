@@ -24,6 +24,10 @@ import {
 export const EDITOR_FONT_SIZES = ["0.75", "0.875", "1", "1.125", "1.25", "1.5"];
 export const DEFAULT_EDITOR_FONT_SIZE = "0.875";
 
+/// Sets one custom property that the textarea, the highlight overlay and the
+/// gutter all read, rather than a font size on each: three writes could leave
+/// them disagreeing for a frame, or for good if one were missed, and the caret
+/// then sits apart from the glyphs it edits.
 export function applyWorkspaceFontSize(nodes, stored) {
   const size = EDITOR_FONT_SIZES.includes(stored)
     ? stored
@@ -45,6 +49,10 @@ export function resolveWorkspaceTheme(stored) {
       : "dark";
 }
 
+/// Sets data-theme only for an explicit choice; the CSS media query in
+/// theme.css carries the no-choice default so the first paint already
+/// matches the system theme, before this runs at all and however the system
+/// theme changes afterward.
 export function applyWorkspaceTheme(nodes, stored) {
   if (stored === "light" || stored === "dark")
     nodes.editorStack.dataset.theme = stored;
@@ -61,6 +69,8 @@ export function applyWorkspaceWrap(nodes, stored) {
   nodes.editorWrapToggle?.setAttribute("aria-pressed", String(on));
 }
 
+/// The overlay and the gutter do not scroll on their own; they follow the
+/// textarea.
 export function syncWorkspaceScroll(nodes) {
   if (nodes.editorHighlight) {
     nodes.editorHighlight.scrollTop = nodes.editor.scrollTop;
@@ -228,7 +238,7 @@ function mountControlledWorkspace(nodes, c) {
     if (c.editorDrag) c.editorDrag.localDrop = true;
   });
   nodes.editor.addEventListener("dragend", c.finishEditorDrag);
-  nodes.editor.addEventListener("scroll", c.syncEditorScroll);
+  nodes.editor.addEventListener("scroll", () => syncWorkspaceScroll(nodes));
   document.addEventListener("selectionchange", () => {
     if (document.activeElement === nodes.editor) {
       // Keep input-only history repairs at the latest selection, without
@@ -585,6 +595,9 @@ function bindWorkspaceTestPanel(nodes, panel) {
   });
 }
 
+/// The test results open or closed, with the toggle saying which: its
+/// chevron is drawn from aria-expanded, so a run that opens the results turns
+/// it too.
 export function setWorkspaceResultsOpen(nodes, open) {
   if (nodes.resultsBody) nodes.resultsBody.hidden = !open;
   nodes.resultsToggle?.setAttribute("aria-expanded", String(open));

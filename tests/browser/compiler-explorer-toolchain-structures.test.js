@@ -1,16 +1,8 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import {
-  generateHarness,
-  parseCompilerResults,
-} from "../../web/compiler-explorer.js";
-import { candidateSource } from "./source.js";
+import { candidateSource, runCompiled } from "./source.js";
 import { judges } from "./compiler-explorer-fixture.js";
 import {
-  run,
   noCc,
   noGpp,
   noJava,
@@ -40,21 +32,11 @@ describe("toolchain harnesses: structures", { concurrency: 4 }, () => {
       `Java ${id} harness reports an empty result as []`,
       { skip: noJava },
       async () => {
-        const dir = mkdtempSync(join(tmpdir(), "codetrial-java-empty-"));
-        try {
-          const source = join(dir, "Main.java");
-          writeFileSync(source, generateHarness("java", judges[id], solution));
-          await run("javac", [source]);
-          assert.deepEqual(
-            parseCompilerResults(
-              (await run("java", ["-cp", dir, "Main"], { encoding: "utf8" }))
-                .stdout,
-            ).results.map((result) => result.actual),
-            judges[id].cases.map((testCase) => testCase.expected),
-          );
-        } finally {
-          rmSync(dir, { recursive: true, force: true });
-        }
+        const results = await runCompiled("java", judges[id], solution);
+        assert.deepEqual(
+          results.map((result) => result.actual),
+          judges[id].cases.map((testCase) => testCase.expected),
+        );
       },
     );
   }
@@ -74,59 +56,30 @@ describe("toolchain harnesses: structures", { concurrency: 4 }, () => {
     ),
   };
 
-  const cyclicMergeRuns = {
-    c: { skip: noCc, file: "merge.c" },
-    cpp: { skip: noGpp, file: "merge.cpp" },
-    java: { skip: noJava, file: "Main.java" },
-  };
+  const cyclicMergeSkips = { c: noCc, cpp: noGpp, java: noJava };
 
-  for (const [language, { skip, file }] of Object.entries(cyclicMergeRuns)) {
+  for (const [language, skip] of Object.entries(cyclicMergeSkips)) {
     it(
       `${language} harness refuses a returned list that loops back into itself`,
       { skip },
       async () => {
-        const dir = mkdtempSync(join(tmpdir(), `codetrial-${language}-cycle-`));
-        try {
-          const source = join(dir, file);
-          const binary = join(dir, "merge");
-          writeFileSync(
-            source,
-            generateHarness(
-              language,
-              judges["merge-two-sorted-lists"],
-              cyclicMerges[language],
-            ),
-          );
-          let command = binary;
-          let args = [];
-          if (language === "c")
-            await run("cc", ["-std=c17", source, "-o", binary]);
-          if (language === "cpp")
-            await run("g++", ["-std=c++20", source, "-o", binary]);
-          if (language === "java") {
-            await run("javac", [source]);
-            command = "java";
-            args = ["-cp", dir, "Main"];
+        const results = await runCompiled(
+          language,
+          judges["merge-two-sorted-lists"],
+          cyclicMerges[language],
+        );
+        judges["merge-two-sorted-lists"].cases.forEach((testCase, index) => {
+          const result = results[index];
+          if (testCase.expected.length === 0) {
+            assert.deepEqual(result.actual, [], testCase.label);
+            return;
           }
-          const { results } = parseCompilerResults(
-            (await run(command, args, { encoding: "utf8", timeout: 30000 }))
-              .stdout,
+          assert.match(
+            result.error ?? "",
+            /Returned list must not reach a node twice\./,
+            testCase.label,
           );
-          judges["merge-two-sorted-lists"].cases.forEach((testCase, index) => {
-            const result = results[index];
-            if (testCase.expected.length === 0) {
-              assert.deepEqual(result.actual, [], testCase.label);
-              return;
-            }
-            assert.match(
-              result.error ?? "",
-              /Returned list must not reach a node twice\./,
-              testCase.label,
-            );
-          });
-        } finally {
-          rmSync(dir, { recursive: true, force: true });
-        }
+        });
       },
     );
   }

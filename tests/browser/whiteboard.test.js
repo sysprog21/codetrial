@@ -25,6 +25,9 @@ import {
   createPointerGate,
   drawBoard,
 } from "../../web/whiteboard.js";
+import { base, browserSuite, it, openPage } from "./suite.js";
+
+browserSuite();
 
 const BLACK = PEN_COLORS[0].color;
 
@@ -849,15 +852,9 @@ test("a pen takes the board from a palm that landed first", () => {
   assert.equal(desk.down(pen(2)), null);
 });
 
-test("text creation shares palm rejection and releases the gate after cancellation", async (t) => {
-  const { launchChromium, startStaticServer } = await import("./source.js");
+it("text creation shares palm rejection and releases the gate after cancellation", async (t) => {
   const { exerciseTextPalmRejection } = await import("./board-text-fixture.js");
-  const browser = await launchChromium();
-  if (!browser) return t.skip("playwright chromium unavailable");
-  t.after(() => browser.close());
-  const { server, base } = await startStaticServer();
-  t.after(() => new Promise((resolve) => server.close(resolve)));
-  const page = await browser.newPage();
+  const page = await openPage(t);
   await page.goto(base);
   await page.evaluate(async () => {
     const { mountBoardText } = await import("/board-text.js");

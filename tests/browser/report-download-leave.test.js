@@ -1,37 +1,16 @@
-import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 
-import {
-  closeSetupCheck,
-  DEFAULT_RUNTIME_CONFIG,
-  launchChromium,
-  startStaticServer,
-} from "./source.js";
+import { closeSetupCheck, DEFAULT_RUNTIME_CONFIG } from "./source.js";
+import { base, browser, browserSuite, it } from "./suite.js";
 
-let browser = null;
-let server = null;
-let base = "";
-
-before(async () => {
-  browser = await launchChromium();
-  if (!browser) return;
-  ({ server, base } = await startStaticServer({
-    runtimeConfig: DEFAULT_RUNTIME_CONFIG,
-  }));
-});
-
-after(async () => {
-  await browser?.close();
-  await new Promise((closed) => (server ? server.close(closed) : closed()));
-});
+browserSuite({ runtimeConfig: DEFAULT_RUNTIME_CONFIG });
 
 for (const saveOrder of [
   "before download",
   "during download",
   "after download",
 ]) {
-  test(`Done waits for export when saving finishes ${saveOrder}`, async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
+  it(`Done waits for export when saving finishes ${saveOrder}`, async () => {
     const page = await browser.newPage({ acceptDownloads: true });
     const saved = Promise.withResolvers();
     const mapped = Promise.withResolvers();

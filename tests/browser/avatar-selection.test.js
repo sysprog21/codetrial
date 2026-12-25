@@ -1,37 +1,21 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { after, before, test } from "node:test";
 import { SUPPORTED_MODELS } from "../../web/avatar/model.js";
 import { until } from "./wait.js";
+import { DEFAULT_RUNTIME_CONFIG, read, startStaticServer } from "./source.js";
 import {
-  DEFAULT_RUNTIME_CONFIG,
-  FAKE_SPEECH_CAPTURE,
-  launchChromium,
-  read,
-  startStaticServer,
-} from "./source.js";
+  AUTOPLAY,
+  FAKE_MEDIA,
+  base,
+  browser,
+  browserSuite,
+  it,
+  openPage,
+} from "./suite.js";
 
-let browser;
-let server;
-let base;
-
-before(async () => {
-  browser = await launchChromium({
-    args: [
-      "--use-fake-device-for-media-stream",
-      "--use-fake-ui-for-media-stream",
-      FAKE_SPEECH_CAPTURE,
-      "--autoplay-policy=no-user-gesture-required",
-    ],
-  });
-  if (browser)
-    ({ server, base } = await startStaticServer({
-      runtimeConfig: DEFAULT_RUNTIME_CONFIG,
-    }));
-});
-after(async () => {
-  await browser?.close();
-  if (server) await new Promise((resolve) => server.close(resolve));
+browserSuite({
+  args: [...FAKE_MEDIA, AUTOPLAY],
+  runtimeConfig: DEFAULT_RUNTIME_CONFIG,
 });
 
 function routeModelFixture(page, bytes) {
@@ -74,9 +58,8 @@ function routePendingRecordingStart(page) {
   );
 }
 
-test("appearance descriptions suggest voices independently during byte prefetch", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
-  const page = await browser.newPage({
+it("appearance descriptions suggest voices independently during byte prefetch", async (t) => {
+  const page = await openPage(t, {
     viewport: { width: 1440, height: 1000 },
   });
   const requested = [];
@@ -88,68 +71,63 @@ test("appearance descriptions suggest voices independently during byte prefetch"
     requested.push(route.request().url());
     await route.abort();
   });
-  try {
-    await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
-      waitUntil: "domcontentloaded",
-    });
-    const avatar = page.getByLabel("Jim's appearance", { exact: true });
-    const voice = page.getByLabel("Jim's voice", { exact: true });
-    await page.waitForFunction(
-      () => document.querySelector("#interviewer-avatar").options.length === 2,
-    );
-    assert.deepEqual(
-      await avatar
-        .locator("option")
-        .evaluateAll((options) => options.map((option) => option.textContent)),
-      ["Jim (younger engineer, default)", "Jim (middle-aged senior engineer)"],
-    );
-    assert.equal(await avatar.inputValue(), "jim");
-    assert.equal(await voice.inputValue(), "");
-    const hint = page.locator("#avatar-voice-suggestion");
-    assert.equal(await hint.getAttribute("role"), "status");
-    assert.equal(
-      await avatar.getAttribute("aria-describedby"),
-      "avatar-voice-suggestion",
-    );
-    await page.waitForFunction(() =>
-      document
-        .querySelector("#avatar-voice-suggestion")
-        .textContent.includes("Puck"),
-    );
-    for (const choice of ["", "Random", "Kore", "Orus", "Puck", "Charon"]) {
-      await voice.selectOption(choice);
-      for (const [id, suggested] of [
-        ["jim-business-male-04", "Charon"],
-        ["jim", "Puck"],
-      ]) {
-        await avatar.selectOption(id);
-        await page.waitForFunction(
-          (suggested) =>
-            document.querySelector("#avatar-voice-suggestion").textContent ===
-            `Suggested voice: ${suggested}. You can choose any voice.`,
-          suggested,
-        );
-        assert.equal(await voice.inputValue(), choice);
-      }
+  await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
+    waitUntil: "domcontentloaded",
+  });
+  const avatar = page.getByLabel("Jim's appearance", { exact: true });
+  const voice = page.getByLabel("Jim's voice", { exact: true });
+  await page.waitForFunction(
+    () => document.querySelector("#interviewer-avatar").options.length === 2,
+  );
+  assert.deepEqual(
+    await avatar
+      .locator("option")
+      .evaluateAll((options) => options.map((option) => option.textContent)),
+    ["Jim (younger engineer, default)", "Jim (middle-aged senior engineer)"],
+  );
+  assert.equal(await avatar.inputValue(), "jim");
+  assert.equal(await voice.inputValue(), "");
+  const hint = page.locator("#avatar-voice-suggestion");
+  assert.equal(await hint.getAttribute("role"), "status");
+  assert.equal(
+    await avatar.getAttribute("aria-describedby"),
+    "avatar-voice-suggestion",
+  );
+  await page.waitForFunction(() =>
+    document
+      .querySelector("#avatar-voice-suggestion")
+      .textContent.includes("Puck"),
+  );
+  for (const choice of ["", "Random", "Kore", "Orus", "Puck", "Charon"]) {
+    await voice.selectOption(choice);
+    for (const [id, suggested] of [
+      ["jim-business-male-04", "Charon"],
+      ["jim", "Puck"],
+    ]) {
+      await avatar.selectOption(id);
+      await page.waitForFunction(
+        (suggested) =>
+          document.querySelector("#avatar-voice-suggestion").textContent ===
+          `Suggested voice: ${suggested}. You can choose any voice.`,
+        suggested,
+      );
+      assert.equal(await voice.inputValue(), choice);
     }
-    await until(
-      () => SUPPORTED_MODELS.every((model) => requested.includes(model.url)),
-      "prefetches for both appearances",
-    );
-    await until(() => renderers.length === 1, "preflight renderer module");
-    assert.equal(
-      await page.locator("#jim-avatar canvas").count(),
-      0,
-      "importing the module does not build WebGL or parse a model",
-    );
-  } finally {
-    await page.close();
   }
+  await until(
+    () => SUPPORTED_MODELS.every((model) => requested.includes(model.url)),
+    "prefetches for both appearances",
+  );
+  await until(() => renderers.length === 1, "preflight renderer module");
+  assert.equal(
+    await page.locator("#jim-avatar canvas").count(),
+    0,
+    "importing the module does not build WebGL or parse a model",
+  );
 });
 
 for (const event of ["pagehide", "Leave"]) {
-  test(`preflight ${event} aborts pending model fetch explicitly`, async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
+  it(`preflight ${event} aborts pending model fetch explicitly`, async () => {
     const page = await browser.newPage({
       viewport: { width: 1440, height: 1000 },
     });
@@ -202,9 +180,8 @@ for (const event of ["pagehide", "Leave"]) {
 }
 
 for (const model of SUPPORTED_MODELS) {
-  test(`preflight commits ${model.id} without changing the voice`, async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
-    const page = await browser.newPage({
+  it(`preflight commits ${model.id} without changing the voice`, async (t) => {
+    const page = await openPage(t, {
       viewport: { width: 1440, height: 1000 },
     });
     const requested = [];
@@ -222,69 +199,65 @@ for (const model of SUPPORTED_MODELS) {
         body: JSON.stringify({ error: "Token request captured" }),
       }),
     );
-    try {
-      await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
-        waitUntil: "domcontentloaded",
-      });
-      const avatar = page.getByLabel("Jim's appearance", { exact: true });
-      await avatar.waitFor({ timeout: 5000 });
-      assert.deepEqual(
-        await avatar
-          .locator("option")
-          .evaluateAll((options) => options.map((option) => option.value)),
-        SUPPORTED_MODELS.map((entry) => entry.id),
-      );
-      assert.equal(await avatar.inputValue(), "jim");
-      await until(
-        () => requested.includes(SUPPORTED_MODELS[0].url),
-        "default preflight prefetch",
-      );
-      const voice = page.getByLabel("Jim's voice", { exact: true });
-      await voice.selectOption("Charon");
-      await avatar.selectOption(model.id);
-      assert.equal(await voice.inputValue(), "Charon");
-      await voice.selectOption("Puck");
-      assert.equal(await avatar.inputValue(), model.id);
-      await until(
-        () => requested.includes(model.url),
-        "selected preflight prefetch",
-      );
-      const expected = [...new Set([SUPPORTED_MODELS[0].url, model.url])];
-      assert.deepEqual(
-        requested,
-        expected,
-        "preflight follows the selected appearance",
-      );
-      await page.locator("#audio-heard").click();
-      await page.locator("#camera-skip").click();
-      await page.waitForFunction(
-        () => !document.querySelector("#audio-check-join").disabled,
-      );
-      const token = page.waitForRequest((request) =>
-        request.url().endsWith("/api/token"),
-      );
-      await page.locator("#audio-check-join").click();
-      const body = (await token).postDataJSON();
-      assert.equal(body.interviewerVoice, "Puck");
-      assert.equal(
-        Object.hasOwn(body, "interviewerAvatar"),
-        false,
-        "presentation does not enter interviewer behavior metadata",
-      );
-      await page.waitForFunction(
-        () =>
-          document.querySelector("#jim-avatar").dataset.avatarState ===
-          "unavailable",
-      );
-      assert.deepEqual(
-        requested,
-        expected,
-        "Start reuses its prefetch, and a 404 is not retried",
-      );
-      assert.equal(await avatar.isDisabled(), true);
-    } finally {
-      await page.close();
-    }
+    await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
+      waitUntil: "domcontentloaded",
+    });
+    const avatar = page.getByLabel("Jim's appearance", { exact: true });
+    await avatar.waitFor({ timeout: 5000 });
+    assert.deepEqual(
+      await avatar
+        .locator("option")
+        .evaluateAll((options) => options.map((option) => option.value)),
+      SUPPORTED_MODELS.map((entry) => entry.id),
+    );
+    assert.equal(await avatar.inputValue(), "jim");
+    await until(
+      () => requested.includes(SUPPORTED_MODELS[0].url),
+      "default preflight prefetch",
+    );
+    const voice = page.getByLabel("Jim's voice", { exact: true });
+    await voice.selectOption("Charon");
+    await avatar.selectOption(model.id);
+    assert.equal(await voice.inputValue(), "Charon");
+    await voice.selectOption("Puck");
+    assert.equal(await avatar.inputValue(), model.id);
+    await until(
+      () => requested.includes(model.url),
+      "selected preflight prefetch",
+    );
+    const expected = [...new Set([SUPPORTED_MODELS[0].url, model.url])];
+    assert.deepEqual(
+      requested,
+      expected,
+      "preflight follows the selected appearance",
+    );
+    await page.locator("#audio-heard").click();
+    await page.locator("#camera-skip").click();
+    await page.waitForFunction(
+      () => !document.querySelector("#audio-check-join").disabled,
+    );
+    const token = page.waitForRequest((request) =>
+      request.url().endsWith("/api/token"),
+    );
+    await page.locator("#audio-check-join").click();
+    const body = (await token).postDataJSON();
+    assert.equal(body.interviewerVoice, "Puck");
+    assert.equal(
+      Object.hasOwn(body, "interviewerAvatar"),
+      false,
+      "presentation does not enter interviewer behavior metadata",
+    );
+    await page.waitForFunction(
+      () =>
+        document.querySelector("#jim-avatar").dataset.avatarState ===
+        "unavailable",
+    );
+    assert.deepEqual(
+      requested,
+      expected,
+      "Start reuses its prefetch, and a 404 is not retried",
+    );
+    assert.equal(await avatar.isDisabled(), true);
   });
 }
 
@@ -300,8 +273,7 @@ for (const [storage, expectedRequests, expectedState] of [
   ["repeated short bodies", 2, "unavailable"],
   ["digest mismatch", 2, "unavailable"],
 ]) {
-  test(`Start handles ${storage} without unnecessary downloads`, async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
+  it(`Start handles ${storage} without unnecessary downloads`, async (t) => {
     const page = await browser.newPage({
       viewport: { width: 1440, height: 1000 },
     });
@@ -456,8 +428,7 @@ for (const [storage, expectedRequests, expectedState] of [
 }
 
 for (const invalid of ["short body", "bad digest"]) {
-  test(`a model retry replaces an HTTP-cached ${invalid}`, async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
+  it(`a model retry replaces an HTTP-cached ${invalid}`, async (t) => {
     const complete = Buffer.from("Complete verified model fixture");
     const invalidBytes =
       invalid === "short body"
@@ -482,8 +453,7 @@ for (const invalid of ["short body", "bad digest"]) {
       },
     });
     t.after(() => new Promise((resolve) => http.server.close(resolve)));
-    const page = await browser.newPage();
-    t.after(() => page.close());
+    const page = await openPage(t);
     await page.goto(`${http.base}/cache-fixture.html`);
     const pin = {
       url: `${http.base}/cache-fixture.vrm`,
@@ -512,8 +482,7 @@ for (const [width, widening] of [
   [390, "none"],
   [1440, "CSS hidden"],
 ]) {
-  test(`hidden preflight skips models at ${width}px (${widening})`, async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
+  it(`hidden preflight skips models at ${width}px (${widening})`, async (t) => {
     const page = await browser.newPage({ viewport: { width, height: 1000 } });
     const beforeStart = widening.startsWith("before Start");
     const pending = widening === "before Start pending";
@@ -716,10 +685,8 @@ for (const [width, widening] of [
 
 for (const mode of ["preflight", "ordinary"])
   for (const model of SUPPORTED_MODELS) {
-    test(`model framing reaches the renderer (${mode}, ${model.id})`, async (t) => {
-      if (!browser) return t.skip("playwright chromium unavailable");
-      const page = await browser.newPage();
-      t.after(() => page.close());
+    it(`model framing reaches the renderer (${mode}, ${model.id})`, async (t) => {
+      const page = await openPage(t);
       const bytes = Buffer.from("Verified framing fixture");
       const requests = [];
       await page.addInitScript(() =>
@@ -776,8 +743,7 @@ for (const mode of ["preflight", "ordinary"])
   }
 
 for (const preparation of ["downloading", "parsing", "ready"]) {
-  test(`recording setup leaves a hidden avatar released (${preparation})`, async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
+  it(`recording setup leaves a hidden avatar released (${preparation})`, async (t) => {
     const page = await browser.newPage({
       viewport: { width: 1440, height: 1000 },
     });
@@ -898,12 +864,10 @@ for (const preparation of ["downloading", "parsing", "ready"]) {
 }
 
 for (const started of [true, false]) {
-  test(`Start locks the appearance while local recording is pending (${started})`, async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
-    const page = await browser.newPage({
+  it(`Start locks the appearance while local recording is pending (${started})`, async (t) => {
+    const page = await openPage(t, {
       viewport: { width: 1440, height: 1000 },
     });
-    t.after(() => page.close());
     const requested = [];
     await page.route("https://raw.githubusercontent.com/**", async (route) => {
       requested.push(route.request().url());
@@ -1029,8 +993,7 @@ for (const started of [true, false]) {
   });
 }
 
-test("an empty recording snapshot downloads nothing before its selected stage arrives", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("an empty recording snapshot downloads nothing before its selected stage arrives", async () => {
   const page = await browser.newPage();
   const requested = [];
   let polls = 0;

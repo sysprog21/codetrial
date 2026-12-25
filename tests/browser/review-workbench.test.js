@@ -1,4 +1,3 @@
-import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { execFileSync, spawn } from "node:child_process";
@@ -13,17 +12,12 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { launchChromium, read, root } from "./source.js";
+import { read, root } from "./source.js";
+import { browser, browserSuite, it, openPage } from "./suite.js";
 
 const helper = join(root, ".claude/skills/codetrial-review/workbench.py");
 const python = process.env.PYTHON || "python3";
-let browser;
-before(async () => {
-  browser = await launchChromium();
-});
-after(async () => {
-  await browser?.close();
-});
+browserSuite();
 
 async function start(
   t,
@@ -127,11 +121,10 @@ Path(sys.argv[sys.argv.index('--output-last-message')+1]).write_text(json.dumps(
   return { bundle, args, page, url, inspect, files, server, own };
 }
 
-test(
+it(
   "the real web page sends an explanation to a waiting agent and displays its feedback",
   { timeout: 30000 },
   async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
     const { page, args, bundle, inspect, own } = await start(t);
     await page.getByText(/Commit threshold reached .*at least 200/).waitFor();
     assert.equal(inspect().total, 4);
@@ -276,11 +269,10 @@ test(
   },
 );
 
-test(
+it(
   "a key change prompt replaces the generic question with one answer",
   { timeout: 30000 },
   async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
     const { page, inspect } = await start(t, [
       {
         id: "motivation-gap",
@@ -303,11 +295,10 @@ test(
   },
 );
 
-test(
+it(
   "reviewer failures are visible and can be explicitly retried",
   { timeout: 30000 },
   async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
     const { page, bundle, inspect } = await start(t);
     await page
       .locator('textarea[name="motivation"]')
@@ -354,11 +345,10 @@ test(
 const SENT_ANSWER =
   "The current workflow loses the submission handoff, which is why the previous record has to stay readable after a failed write.";
 
-test(
+it(
   "repeated Send clicks while the answer check is pending submit only once",
   { timeout: 30000 },
   async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
     const { page, inspect } = await start(t);
     let releaseCheck;
     const checksHeld = new Promise((resolve) => (releaseCheck = resolve));
@@ -389,11 +379,10 @@ test(
   },
 );
 
-test(
+it(
   "refresh cannot race a send while its answer check is pending",
   { timeout: 30000 },
   async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
     const { page, inspect } = await start(t);
     let releaseCheck;
     const checksHeld = new Promise((resolve) => (releaseCheck = resolve));
@@ -428,11 +417,10 @@ test(
   },
 );
 
-test(
+it(
   "saving and reflecting cannot race a pending send check",
   { timeout: 30000 },
   async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
     const { page, inspect } = await start(t, [], true);
     await page.locator('textarea[name="motivation"]').fill(SENT_ANSWER);
     await page.locator("#send").click();
@@ -474,11 +462,10 @@ test(
   },
 );
 
-test(
+it(
   "a send nobody is listening for says so, keeps Send usable and offers the resume line",
   { timeout: 30000 },
   async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
     const { page } = await start(t);
     await page.locator('textarea[name="motivation"]').fill(SENT_ANSWER);
     await page.locator("#send").click();
@@ -502,11 +489,10 @@ test(
   },
 );
 
-test(
+it(
   "a reviewer that signalled and then went quiet is not called absent",
   { timeout: 30000 },
   async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
     const { page, bundle, inspect } = await start(t);
     await page.locator('textarea[name="motivation"]').fill(SENT_ANSWER);
     const signal = (state, seconds) =>
@@ -542,11 +528,10 @@ test(
   },
 );
 
-test(
+it(
   "a refused send is said beside the answer, with focus on it, and nothing is sent",
   { timeout: 30000 },
   async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
     const { page, inspect } = await start(t);
     const box = page.locator('textarea[name="motivation"]');
     await box.fill("Too short to say anything");
@@ -579,11 +564,10 @@ test(
   },
 );
 
-test(
+it(
   "an older tab keeps unsaved explanations when a newer answer is saved",
   { timeout: 30000 },
   async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
     const { page, url, inspect } = await start(t);
     const other = await browser.newPage();
     t.after(() => other.close());
@@ -610,11 +594,10 @@ test(
   },
 );
 
-test(
+it(
   "the workspace uses lobby colors in both themes and fits a narrow screen",
   { timeout: 30000 },
   async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
     const { page } = await start(t);
     const reference = await browser.newPage();
     t.after(() => reference.close());
@@ -651,11 +634,10 @@ test(
   },
 );
 
-test(
+it(
   "managed browser submission returns a reference and accepts human uncertainty",
   { timeout: 30000 },
   async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
     const { page, inspect } = await start(
       t,
       [
@@ -763,11 +745,10 @@ test(
   },
 );
 
-test(
+it(
   "file navigation changes the question and preserves separate answers and confirmation",
   { timeout: 30000 },
   async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
     const { page, inspect } = await start(
       t,
       [
@@ -849,11 +830,10 @@ test(
   },
 );
 
-test(
+it(
   "renamed diffs show the selected file and accept its quoted question",
   { timeout: 30000 },
   async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
     const patchText =
       "diff --git a/src/old.rs b/src/example.rs\nrename from src/old.rs\nrename to src/example.rs\n--- a/src/old.rs\n+++ b/src/example.rs\n@@ -1 +1 @@\n-old\n+new\n" +
       "diff --git a/tests/example.rs b/tests/example.rs\n@@ -1 +1 @@\n-unrelated-old\n+unrelated-new\n";
@@ -885,11 +865,10 @@ test(
   },
 );
 
-test(
+it(
   "reflection fields stay bound to the saved text while confirmation is pending",
   { timeout: 30000 },
   async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
     const { page, inspect } = await start(t, [], true);
     await page
       .locator('[name="motivation"]')
@@ -944,11 +923,10 @@ test(
   },
 );
 
-test(
+it(
   "another tab's confirmation never confirms a different local reflection draft",
   { timeout: 30000 },
   async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
     const { page, url, inspect } = await start(t, [], true);
     await page
       .locator('[name="motivation"]')
@@ -1004,11 +982,10 @@ test(
   },
 );
 
-test(
+it(
   "the page coaches the answer while it is written, before anything is sent",
   { timeout: 30000 },
   async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
     const { page } = await start(t);
     const box = page.locator('textarea[name="motivation"]');
     await page
@@ -1036,11 +1013,10 @@ test(
   },
 );
 
-test(
+it(
   "the core answer coach follows navigation to optional questions",
   { timeout: 30000 },
   async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
     const { page } = await start(t, [
       {
         id: "core",
@@ -1075,11 +1051,10 @@ test(
   },
 );
 
-test(
+it(
   "finishing stops the server, leaves the token behind and says what comes next",
   { timeout: 30000 },
   async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
     const { page, inspect, server } = await start(t, [], true);
     await page
       .locator('[name="motivation"]')
@@ -1106,11 +1081,10 @@ test(
   },
 );
 
-test(
+it(
   "finishing refuses to leave unsaved edits behind",
   { timeout: 30000 },
   async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
     const { page, inspect, server } = await start(t, [], true);
     const box = page.locator('textarea[name="motivation"]');
     const text =
@@ -1148,11 +1122,10 @@ test(
   },
 );
 
-test(
+it(
   "the coach follows an answer saved from another tab",
   { timeout: 40000 },
   async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
     const { page, url } = await start(t);
     const words = (n) => Array(n).fill("alpha").join(" ");
     const box = page.locator('textarea[name="motivation"]');
@@ -1176,11 +1149,10 @@ test(
 const modified = (path, lines, extra = "") =>
   `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n${extra}${lines}`;
 
-test(
+it(
   "the diff shows line numbers and marks the words that changed",
   { timeout: 30000 },
   async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
     const patch = modified(
       "src/example.rs",
       "@@ -10,3 +10,3 @@ fn total()\n keep\n-let total = max(a, b);\n+let total = max(a, b, c);\n tail\n",
@@ -1212,11 +1184,10 @@ test(
   },
 );
 
-test(
+it(
   "lines moved between files are neutral, marked in text, and say where they went",
   { timeout: 30000 },
   async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
     const func = [
       "def compute(total, counted):",
       "    result = max(total, counted)",
@@ -1263,11 +1234,10 @@ test(
   },
 );
 
-test(
+it(
   "side by side pairs removed and added lines, and whitespace-only edits can be hidden",
   { timeout: 30000 },
   async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
     const patch = modified(
       "src/example.rs",
       "@@ -1,3 +1,3 @@\n keep\n-    x = 1\n+        x = 1\n-old_word here\n+new_word here\n",
@@ -1296,11 +1266,10 @@ test(
   },
 );
 
-test(
+it(
   "the next and previous buttons walk the changes",
   { timeout: 30000 },
   async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
     const patch = modified(
       "src/example.rs",
       "@@ -1,9 +1,9 @@\n-a1\n+b1\n k\n k\n k\n-a2\n+b2\n k\n k\n k\n-a3\n+b3\n",
@@ -1324,11 +1293,10 @@ test(
   },
 );
 
-test(
+it(
   "a large diff is drawn completely, in pieces, without dropping a line",
   { timeout: 60000 },
   async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
     const count = 6000;
     const body = Array.from(
       { length: count },
@@ -1351,11 +1319,10 @@ test(
   },
 );
 
-test(
+it(
   "a diff the page cannot account for line by line is shown as written, with a warning",
   { timeout: 30000 },
   async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
     // The header promises 5 lines each side; the body holds 2.
     const patch = modified("src/example.rs", "@@ -1,5 +1,5 @@\n-old\n+new\n");
     const { page } = await start(t, [], false, patch, [
@@ -1371,11 +1338,10 @@ test(
   },
 );
 
-test(
+it(
   "a function moved with new names and one edited line says so and keeps the edit visible",
   { timeout: 30000 },
   async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
     const before = [
       "def compute(total, counted):",
       "    result = max(total, counted)",
@@ -1415,14 +1381,12 @@ test(
   },
 );
 
-test(
+it(
   "a diff that fails to load can be retried and then opens the workspace",
   { timeout: 30000 },
   async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
     const { url } = await start(t);
-    const page = await browser.newPage();
-    t.after(() => page.close());
+    const page = await openPage(t);
     let failures = 1;
     await page.route("**/api/diff", (route) =>
       failures-- > 0 ? route.abort() : route.continue(),
@@ -1436,11 +1400,10 @@ test(
   },
 );
 
-test(
+it(
   "every line of a multi-line quote is marked as the passage asked about",
   { timeout: 30000 },
   async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
     const patch = modified(
       "src/example.rs",
       "@@ -1,3 +1,3 @@\n keep\n-old_one\n+new_one\n-old_two\n+new_two\n",
@@ -1483,11 +1446,10 @@ ${" "}
  fn put() {}
 `;
 
-test(
+it(
   "a reference note with a diagram, table and quoted code is drawn from the pinned diff",
   { timeout: 30000 },
   async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
     const { page, args, bundle, inspect } = await start(
       t,
       [],
@@ -1569,8 +1531,7 @@ test(
   },
 );
 
-test("citation waits for all chunks and the latest request wins", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("citation waits for all chunks and the latest request wins", async (t) => {
   const { page } = await start(t);
   const result = await page.evaluate(async () => {
     const { DiffView } = await import("/diffview.js");
@@ -1625,8 +1586,7 @@ test("citation waits for all chunks and the latest request wins", async (t) => {
   assert.deepEqual(result, [398, 399, 400, 401, 402]);
 });
 
-test("a poll that changes nothing leaves a focused citation where it was", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("a poll that changes nothing leaves a focused citation where it was", async (t) => {
   const { page, args, bundle, inspect } = await start(
     t,
     [],
@@ -1739,8 +1699,7 @@ async function afterPoll(page) {
 }
 const CACHE_FILES = [{ path: "src/cache.rs", additions: 2, deletions: 1 }];
 
-test("a label of the widest letters still fits inside its picture", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("a label of the widest letters still fits inside its picture", async (t) => {
   const wide = "W".repeat(48);
   const note = ["LR", "TB"]
     .flatMap((dir) => [
@@ -1773,8 +1732,7 @@ test("a label of the widest letters still fits inside its picture", async (t) =>
   );
 });
 
-test("a citation jump moves focus to the line and says where it went", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("a citation jump moves focus to the line and says where it went", async (t) => {
   const { page } = await referenced(
     t,
     CACHE_DIFF,
@@ -1793,8 +1751,7 @@ test("a citation jump moves focus to the line and says where it went", async (t)
   assert.equal(state.live, "status");
 });
 
-test("a citation to a line the whitespace filter hides turns the filter off", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("a citation to a line the whitespace filter hides turns the filter off", async (t) => {
   const patch = `diff --git a/src/ws.rs b/src/ws.rs
 --- a/src/ws.rs
 +++ b/src/ws.rs
@@ -1820,8 +1777,7 @@ test("a citation to a line the whitespace filter hides turns the filter off", as
   );
 });
 
-test("a citation finds its own file when two files share a line number", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("a citation finds its own file when two files share a line number", async (t) => {
   const { page } = await start(t);
   const marked = await page.evaluate(async () => {
     const { DiffView } = await import("/diffview.js");
@@ -1873,8 +1829,7 @@ const GUARD_DIFF = `diff --git a/src/cache.rs b/src/cache.rs
 `;
 const GUARD_FILES = [{ path: "src/cache.rs", additions: 0, deletions: 3 }];
 
-test("the change is shown as three debts, and a removed check opens at its old line", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("the change is shown as three debts, and a removed check opens at its old line", async (t) => {
   const { page } = await start(t, [], false, GUARD_DIFF, GUARD_FILES);
   await page.locator(".debt-card").first().waitFor();
   assert.deepEqual(await page.locator(".debt-card h3").allTextContents(), [
@@ -1909,8 +1864,7 @@ test("the change is shown as three debts, and a removed check opens at its old l
   );
 });
 
-test("the intent record is the contributor's own, survives a reload and copies as text", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("the intent record is the contributor's own, survives a reload and copies as text", async (t) => {
   const { page, inspect } = await start(t, [], false, GUARD_DIFF, GUARD_FILES);
   await openIntent(page);
   const before = inspect();
@@ -1977,8 +1931,7 @@ test("the intent record is the contributor's own, survives a reload and copies a
     assert.equal(after[key], before[key], key);
 });
 
-test("typing during a save is kept, not overwritten by the save or the next poll", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("typing during a save is kept, not overwritten by the save or the next poll", async (t) => {
   const { page } = await start(t, [], false, GUARD_DIFF, GUARD_FILES);
   await openIntent(page);
   // The save is held in flight until the test has typed, then released.
@@ -2011,8 +1964,7 @@ test("typing during a save is kept, not overwritten by the save or the next poll
   );
 });
 
-test("the intent record copies every answer under its label, in one line each", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("the intent record copies every answer under its label, in one line each", async (t) => {
   const { page } = await start(t);
   const [full, blank] = await page.evaluate(async () => {
     const { intentMarkdown } = await import("/debtlens.js");
@@ -2031,8 +1983,7 @@ test("the intent record copies every answer under its label, in one line each", 
   assert.equal(blank, "", "nothing written, nothing to copy");
 });
 
-test("the copy button says why it is off, and a citation jump is announced", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("the copy button says why it is off, and a citation jump is announced", async (t) => {
   const { page } = await referenced(
     t,
     CACHE_DIFF,
@@ -2058,8 +2009,7 @@ test("the copy button says why it is off, and a citation jump is announced", asy
   );
 });
 
-test("unsaved intent text asks before the page is left, and saving clears it", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("unsaved intent text asks before the page is left, and saving clears it", async (t) => {
   const { page } = await start(t, [], false, GUARD_DIFF, GUARD_FILES);
   await openIntent(page);
   const prevented = () =>
@@ -2076,11 +2026,10 @@ test("unsaved intent text asks before the page is left, and saving clears it", a
   assert.equal(await prevented(), false);
 });
 
-test(
+it(
   "the rail follows the review, and the reference sits beside the explanation it answers",
   { timeout: 30000 },
   async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
     const { page } = await start(t, [], true);
     await page.setViewportSize({ width: 1400, height: 900 });
     const step = (name) =>

@@ -1,23 +1,9 @@
-import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { launchChromium, startStaticServer } from "./source.js";
+import { base, browserSuite, it, openPage } from "./suite.js";
 import { until } from "./wait.js";
-let browser, server, base;
-before(async () => {
-  browser = await launchChromium();
-  if (browser) ({ server, base } = await startStaticServer());
-});
-after(async () => {
-  await browser?.close();
-  await new Promise((r) => (server ? server.close(r) : r()));
-});
+browserSuite();
 async function fixture(t, role, deferredRun = false, options = {}) {
-  if (!browser) {
-    t.skip("playwright chromium unavailable");
-    return;
-  }
-  const page = await browser.newPage();
-  t.after(() => page.close());
+  const page = await openPage(t);
   await page.addInitScript(() => {
     window.peerTicks = [];
     window.watchTicks = [];
@@ -150,9 +136,8 @@ async function fixture(t, role, deferredRun = false, options = {}) {
     },
   };
 }
-test("interviewer polling refreshes authoritative code and test results", async (t) => {
+it("interviewer polling refreshes authoritative code and test results", async (t) => {
   const f = await fixture(t, "interviewer");
-  if (!f) return;
   f.snapshot.revision = 3;
   f.snapshot.code = "const authoritative = 2;";
   f.snapshot.tests = {
@@ -173,9 +158,8 @@ test("interviewer polling refreshes authoritative code and test results", async 
   );
 });
 for (const replaced of [false, true])
-  test(`expired writer recovery preserves dirty code, takeover=${replaced}`, async (t) => {
+  it(`expired writer recovery preserves dirty code, takeover=${replaced}`, async (t) => {
     const f = await fixture(t, "candidate");
-    if (!f) return;
     await f.page.locator("#editor").fill("const unsaved = 9;");
     if (replaced) f.takeover();
     await f.page.evaluate(() => window.peerTicks[1]());
@@ -196,9 +180,8 @@ for (const replaced of [false, true])
     assert.equal(await f.page.locator("#peer-download").isVisible(), replaced);
   });
 
-test("persisted page restoration resumes polling and preserves unsaved candidate code", async (t) => {
+it("persisted page restoration resumes polling and preserves unsaved candidate code", async (t) => {
   const f = await fixture(t, "candidate");
-  if (!f) return;
   await f.page.locator("#editor").fill("const retained = 7;");
   await f.page.evaluate(() =>
     window.dispatchEvent(
@@ -225,9 +208,8 @@ test("persisted page restoration resumes polling and preserves unsaved candidate
   );
 });
 
-test("persisted page restoration restarts its timers even when the first refresh fails", async (t) => {
+it("persisted page restoration restarts its timers even when the first refresh fails", async (t) => {
   const f = await fixture(t, "candidate");
-  if (!f) return;
   await f.page.evaluate(() =>
     window.dispatchEvent(
       new PageTransitionEvent("pagehide", { persisted: true }),
@@ -252,9 +234,8 @@ test("persisted page restoration restarts its timers even when the first refresh
   );
 });
 
-test("sealed round loads final empty code and clears prior test results", async (t) => {
+it("sealed round loads final empty code and clears prior test results", async (t) => {
   const f = await fixture(t, "interviewer");
-  if (!f) return;
   f.snapshot.revision++;
   f.snapshot.tests = {
     passed: 1,
@@ -281,9 +262,8 @@ test("sealed round loads final empty code and clears prior test results", async 
   );
 });
 
-test("test completion for older code does not publish stale results or save newer edits", async (t) => {
+it("test completion for older code does not publish stale results or save newer edits", async (t) => {
   const f = await fixture(t, "candidate", true);
-  if (!f) return;
   await f.page.locator("#peer-run").click();
   await f.page.waitForFunction(
     () => typeof window.finishPeerRun === "function",
@@ -304,9 +284,8 @@ test("test completion for older code does not publish stale results or save newe
   );
 });
 
-test("initial round fetch failure retries without reloading the page", async (t) => {
+it("initial round fetch failure retries without reloading the page", async (t) => {
   const f = await fixture(t, "candidate", false, { failInitial: true });
-  if (!f) return;
   assert.equal(await f.page.evaluate(() => window.peerTicks.length), 2);
   await f.page.evaluate(() => window.peerTicks[0]());
   await f.page.waitForFunction(
@@ -320,9 +299,8 @@ test("initial round fetch failure retries without reloading the page", async (t)
   );
 });
 
-test("unsaved round uses starter while saved empty code remains empty", async (t) => {
+it("unsaved round uses starter while saved empty code remains empty", async (t) => {
   const f = await fixture(t, "interviewer", false, { emptyInitial: true });
-  if (!f) return;
   assert.ok((await f.page.locator("#editor").inputValue()).length > 0);
   f.snapshot.revision = 1;
   await f.page.evaluate(() => window.peerTicks[0]());
@@ -333,9 +311,8 @@ test("unsaved round uses starter while saved empty code remains empty", async (t
   );
 });
 
-test("token resolution during persisted suspension does not reconnect audio", async (t) => {
+it("token resolution during persisted suspension does not reconnect audio", async (t) => {
   const f = await fixture(t, "candidate", false, { audio: true });
-  if (!f) return;
   let release;
   let requested;
   const pending = new Promise((resolve) => {
@@ -360,12 +337,11 @@ test("token resolution during persisted suspension does not reconnect audio", as
   assert.equal(await f.page.evaluate(() => window.connectionAttempts), 0);
 });
 
-test("writer takeover reads the snapshot after acquiring its lease", async (t) => {
+it("writer takeover reads the snapshot after acquiring its lease", async (t) => {
   const f = await fixture(t, "candidate", false, {
     cas: true,
     takeoverRace: true,
   });
-  if (!f) return;
   await f.page.locator("#editor").fill("const owned = 8;");
   await f.page.evaluate(() => window.peerTicks[1]());
   await f.page.waitForFunction(
@@ -379,9 +355,8 @@ test("writer takeover reads the snapshot after acquiring its lease", async (t) =
   assert.equal(f.snapshot.code, "const owned = 8;");
 });
 
-test("snapshot CAS conflict reconciles revision without replacing unsaved code", async (t) => {
+it("snapshot CAS conflict reconciles revision without replacing unsaved code", async (t) => {
   const f = await fixture(t, "candidate", false, { cas: true });
-  if (!f) return;
   f.snapshot.revision++;
   await f.page.locator("#editor").fill("const retained = 8;");
   const reads = f.reads;
@@ -412,7 +387,7 @@ test("snapshot CAS conflict reconciles revision without replacing unsaved code",
 });
 
 for (const submitted of [false, true])
-  test(`saved feedback hydrates once and respects submitted=${submitted}`, async (t) => {
+  it(`saved feedback hydrates once and respects submitted=${submitted}`, async (t) => {
     const feedback = {
       authorSlot: 0,
       submitted,
@@ -427,7 +402,6 @@ for (const submitted of [false, true])
       },
     };
     const f = await fixture(t, "candidate", false, { feedback });
-    if (!f) return;
     const input = f.page.locator('[name="preparation:example"]');
     assert.equal(await input.inputValue(), "Saved example");
     assert.equal(await input.isDisabled(), submitted);
@@ -459,21 +433,19 @@ for (const submitted of [false, true])
     );
   });
 
-test("a candidate page opened while the round is finishing takes a writer lease and saves the final code", async (t) => {
+it("a candidate page opened while the round is finishing takes a writer lease and saves the final code", async (t) => {
   const f = await fixture(t, "candidate", false, {
     finishing: true,
     cas: true,
   });
-  if (!f) return;
   // Outwaits the lease request and the final save that follow the first load.
   await new Promise((resolve) => setTimeout(resolve, 500));
   assert.deepEqual(f.writerRequests, [{}]);
   assert.equal(f.writes, 1);
 });
 
-test("finishing a round reads the session again even when the final save is refused", async (t) => {
+it("finishing a round reads the session again even when the final save is refused", async (t) => {
   const f = await fixture(t, "candidate");
-  if (!f) return;
   await f.page.route("**/api/peer/sessions/s/rounds/0/finish", (r) =>
     r.fulfill({ json: {} }),
   );
@@ -489,12 +461,11 @@ test("finishing a round reads the session again even when the final save is refu
   await until(() => reads > 0, "a session read after the refused save");
 });
 
-test("a snapshot reload that fails after a save conflict is shown, not swallowed", async (t) => {
+it("a snapshot reload that fails after a save conflict is shown, not swallowed", async (t) => {
   const f = await fixture(t, "candidate", false, {
     finishing: true,
     cas: true,
   });
-  if (!f) return;
   // The server moved on, so the final save conflicts, and then the reload fails.
   f.snapshot.revision++;
   await f.page.route("**/api/peer/sessions/s/rounds/0/snapshot", (r) =>
@@ -508,9 +479,8 @@ test("a snapshot reload that fails after a save conflict is shown, not swallowed
   );
 });
 
-test("a message from an action survives the next poll", async (t) => {
+it("a message from an action survives the next poll", async (t) => {
   const f = await fixture(t, "interviewer");
-  if (!f) return;
   // No route answers finishing, so the action fails and says so.
   await f.page.locator("#peer-finish").click();
   await f.page.waitForFunction(
@@ -534,9 +504,8 @@ test("a message from an action survives the next poll", async (t) => {
   assert.equal(await f.page.locator("#peer-error").textContent(), message);
 });
 
-test("the partner's feedback is read as fields, not as raw data", async (t) => {
+it("the partner's feedback is read as fields, not as raw data", async (t) => {
   const f = await fixture(t, "interviewer");
-  if (!f) return;
   await f.page.route("**/api/peer/sessions/s/rounds/0/feedback", (r) =>
     r.fulfill({
       json: {
@@ -572,9 +541,8 @@ test("the partner's feedback is read as fields, not as raw data", async (t) => {
   assert.doesNotMatch(text, /authorSlot|payload|[{}]/);
 });
 
-test("a cancelled practice says so instead of asking to prepare", async (t) => {
+it("a cancelled practice says so instead of asking to prepare", async (t) => {
   const f = await fixture(t, "interviewer");
-  if (!f) return;
   await f.page.route("**/api/peer/sessions/s/advice", (r) =>
     r.fulfill({ json: { status: "unavailable", advice: [] } }),
   );
@@ -592,14 +560,13 @@ test("a cancelled practice says so instead of asking to prepare", async (t) => {
   );
 });
 
-test("confirming the swap shows that the partner is awaited", async (t) => {
+it("confirming the swap shows that the partner is awaited", async (t) => {
   const feedback = {
     authorSlot: 0,
     submitted: true,
     payload: { dimensions: {} },
   };
   const f = await fixture(t, "candidate", false, { feedback });
-  if (!f) return;
   let advances = 0;
   await f.page.route("**/api/peer/sessions/s/advance", (r) => {
     advances++;
@@ -636,9 +603,8 @@ test("confirming the swap shows that the partner is awaited", async (t) => {
   assert.equal(advances, 1);
 });
 
-test("a partner who submits after the practice ended is still shown", async (t) => {
+it("a partner who submits after the practice ended is still shown", async (t) => {
   const f = await fixture(t, "interviewer");
-  if (!f) return;
   await f.page.route("**/api/peer/sessions/s/advice", (r) =>
     r.fulfill({ json: { status: "processing", advice: [] } }),
   );
@@ -673,9 +639,8 @@ test("a partner who submits after the practice ended is still shown", async (t) 
   );
 });
 
-test("the late-feedback watch spends nothing while hidden and reads one at a time", async (t) => {
+it("the late-feedback watch spends nothing while hidden and reads one at a time", async (t) => {
   const f = await fixture(t, "interviewer");
-  if (!f) return;
   await f.page.route("**/api/peer/sessions/s/advice", (r) =>
     r.fulfill({ json: { status: "processing", advice: [] } }),
   );

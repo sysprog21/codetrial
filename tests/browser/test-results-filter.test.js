@@ -1,30 +1,13 @@
-import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
   closeSetupCheck,
   DEFAULT_RUNTIME_CONFIG,
-  launchChromium,
   pauseClock,
-  startStaticServer,
 } from "./source.js";
+import { base, browserSuite, it, openPage } from "./suite.js";
 
-let browser = null;
-let server = null;
-let base = "";
-
-before(async () => {
-  browser = await launchChromium();
-  if (!browser) return;
-  ({ server, base } = await startStaticServer({
-    runtimeConfig: DEFAULT_RUNTIME_CONFIG,
-  }));
-});
-
-after(async () => {
-  await browser?.close();
-  await new Promise((closed) => (server ? server.close(closed) : closed()));
-});
+browserSuite({ runtimeConfig: DEFAULT_RUNTIME_CONFIG });
 
 const partial = "function matchDisputedCharge(nums, target) { return [0, 1]; }";
 const correct = `function matchDisputedCharge(nums, target) {
@@ -36,12 +19,7 @@ const correct = `function matchDisputedCharge(nums, target) {
 }`;
 
 async function openInterview(t, { clock = false } = {}) {
-  if (!browser) {
-    t.skip("playwright chromium unavailable");
-    return null;
-  }
-  const page = await browser.newPage();
-  t.after(() => page.close());
+  const page = await openPage(t);
   if (clock) await page.clock.install();
   await page.goto(`${base}/interview.html?problem=chargeback-pair-match`);
   await page.waitForFunction(
@@ -78,9 +56,8 @@ async function run(page, code) {
   await waitForRun(page);
 }
 
-test("the checkbox hides only passes without running tests or losing focus", async (t) => {
+it("the checkbox hides only passes without running tests or losing focus", async (t) => {
   const page = await openInterview(t);
-  if (!page) return;
   const toggle = page.getByRole("checkbox", { name: "Hide passed tests" });
   assert.equal(await page.locator("#hide-passed-tests").isChecked(), false);
   assert.equal(await toggle.isVisible(), false);
@@ -128,9 +105,8 @@ test("the checkbox hides only passes without running tests or losing focus", asy
   assert.match(await content.textContent(), /Run the test cases any time/);
 });
 
-test("each case shows what the answer logged, a passing one behind a 24px toggle", async (t) => {
+it("each case shows what the answer logged, a passing one behind a 24px toggle", async (t) => {
   const page = await openInterview(t);
-  if (!page) return;
   await run(
     page,
     partial.replace("{", '{ console.log("target", target, [nums.length]);'),
@@ -157,9 +133,8 @@ test("each case shows what the answer logged, a passing one behind a 24px toggle
   );
 });
 
-test("both run shortcuts work after toggling the filter with the keyboard", async (t) => {
+it("both run shortcuts work after toggling the filter with the keyboard", async (t) => {
   const page = await openInterview(t, { clock: true });
-  if (!page) return;
   // The shortcuts are under test, not the five-second loop timeout, which a
   // loaded machine's judge outran and failed the run.
   await pauseClock(page);
@@ -186,9 +161,8 @@ test("both run shortcuts work after toggling the filter with the keyboard", asyn
   }
 });
 
-test("new runs hide stale results and retain the filter through success and errors", async (t) => {
+it("new runs hide stale results and retain the filter through success and errors", async (t) => {
   const page = await openInterview(t, { clock: true });
-  if (!page) return;
   const toggle = page.getByRole("checkbox", { name: "Hide passed tests" });
   const content = page.locator("#results-content");
   await run(page, partial);

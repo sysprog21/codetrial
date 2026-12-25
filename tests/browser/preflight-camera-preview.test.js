@@ -1,39 +1,8 @@
-import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import {
-  DEFAULT_RUNTIME_CONFIG,
-  FAKE_SPEECH_CAPTURE,
-  startStaticServer,
-} from "./source.js";
+import { DEFAULT_RUNTIME_CONFIG } from "./source.js";
+import { FAKE_MEDIA, base, browserSuite, it, openPage } from "./suite.js";
 
-let browser;
-let server;
-let base;
-
-before(async () => {
-  try {
-    const { chromium } = await import("playwright");
-    browser = await chromium.launch({
-      args: [
-        "--use-fake-device-for-media-stream",
-        "--use-fake-ui-for-media-stream",
-        FAKE_SPEECH_CAPTURE,
-      ],
-    });
-  } catch (error) {
-    if (process.env.CI) throw error;
-    return;
-  }
-
-  ({ server, base } = await startStaticServer({
-    runtimeConfig: DEFAULT_RUNTIME_CONFIG,
-  }));
-});
-
-after(async () => {
-  await browser?.close();
-  await new Promise((closed) => (server ? server.close(closed) : closed()));
-});
+browserSuite({ args: FAKE_MEDIA, runtimeConfig: DEFAULT_RUNTIME_CONFIG });
 
 // These lifecycle checks need a speaking mic to pass preflight. Keep the real
 // camera tracks while making microphone samples independent of headless audio.
@@ -53,11 +22,8 @@ async function provideMicrophoneSignal(page) {
   });
 }
 
-test("preflight shows a live camera preview", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
-
-  const page = await browser.newPage();
-  t.after(() => page.close());
+it("preflight shows a live camera preview", async (t) => {
+  const page = await openPage(t);
 
   await page.goto(`${base}/interview.html?problem=chargeback-pair-match`);
 
@@ -94,11 +60,8 @@ test("preflight shows a live camera preview", async (t) => {
   assert.equal(videoState.isMuted, true);
 });
 
-test("preflight clears and restores the camera preview when skipped and re-enabled", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
-
-  const page = await browser.newPage();
-  t.after(() => page.close());
+it("preflight clears and restores the camera preview when skipped and re-enabled", async (t) => {
+  const page = await openPage(t);
 
   await page.goto(`${base}/interview.html?problem=chargeback-pair-match`);
 
@@ -146,11 +109,8 @@ test("preflight clears and restores the camera preview when skipped and re-enabl
   assert.equal(await page.locator("#camera-preview").isVisible(), true);
 });
 
-test("starting the interview clears the camera preview", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
-
-  const page = await browser.newPage();
-  t.after(() => page.close());
+it("starting the interview clears the camera preview", async (t) => {
+  const page = await openPage(t);
   await provideMicrophoneSignal(page);
 
   await page.goto(`${base}/interview.html?problem=chargeback-pair-match`);
@@ -187,11 +147,8 @@ test("starting the interview clears the camera preview", async (t) => {
   assert.equal(result.previewCleared, true);
   assert.equal(result.previewHidden, true);
 });
-test("Meet presentation keeps the preflight preview until joining", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
-
-  const page = await browser.newPage();
-  t.after(() => page.close());
+it("Meet presentation keeps the preflight preview until joining", async (t) => {
+  const page = await openPage(t);
   await provideMicrophoneSignal(page);
 
   await page.addInitScript(() => {
@@ -254,11 +211,8 @@ test("Meet presentation keeps the preflight preview until joining", async (t) =>
   assert.equal(result.previewHidden, true);
   assert.equal(result.cameraTrackState, "ended");
 });
-test("camera preview hides on mute and returns on unmute", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
-
-  const page = await browser.newPage();
-  t.after(() => page.close());
+it("camera preview hides on mute and returns on unmute", async (t) => {
+  const page = await openPage(t);
 
   await page.goto(`${base}/interview.html?problem=chargeback-pair-match`);
 
@@ -302,11 +256,8 @@ test("camera preview hides on mute and returns on unmute", async (t) => {
   assert.equal(result.hiddenWhileMuted, true);
   assert.equal(result.restoredAfterUnmute, true);
 });
-test("skipping the camera prevents old track events from restoring the preview", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
-
-  const page = await browser.newPage();
-  t.after(() => page.close());
+it("skipping the camera prevents old track events from restoring the preview", async (t) => {
+  const page = await openPage(t);
 
   await page.goto(`${base}/interview.html?problem=chargeback-pair-match`);
 
@@ -352,12 +303,10 @@ test("skipping the camera prevents old track events from restoring the preview",
   assert.equal(result.oldTrackEnded, true);
 });
 
-test("preflight help preserves preferences and keeps the complete time budget visible", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
-  const page = await browser.newPage({
+it("preflight help preserves preferences and keeps the complete time budget visible", async (t) => {
+  const page = await openPage(t, {
     viewport: { width: 1448, height: 1000 },
   });
-  t.after(() => page.close());
   await page.goto(
     `${base}/interview.html?problem=chargeback-pair-match&duration=45&loop=coding_behavioral`,
   );
@@ -447,10 +396,8 @@ test("preflight help preserves preferences and keeps the complete time budget vi
   assert.equal(await page.locator("#audio-check-join").isDisabled(), true);
 });
 
-test("preflight cards and help fit desktop and narrow screens with actions in reach", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
-  const page = await browser.newPage();
-  t.after(() => page.close());
+it("preflight cards and help fit desktop and narrow screens with actions in reach", async (t) => {
+  const page = await openPage(t);
   await page.goto(
     `${base}/interview.html?problem=chargeback-pair-match&duration=45&loop=coding_behavioral`,
   );
@@ -511,10 +458,8 @@ test("preflight cards and help fit desktop and narrow screens with actions in re
   }
 });
 
-test("option help stays centered on its label row as explanations expand", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
-  const page = await browser.newPage();
-  t.after(() => page.close());
+it("option help stays centered on its label row as explanations expand", async (t) => {
+  const page = await openPage(t);
   await page.goto(`${base}/interview.html?problem=chargeback-pair-match`);
   await page.waitForFunction(
     () => document.querySelector("#round-plan-summary").textContent !== "",
@@ -570,12 +515,10 @@ test("option help stays centered on its label row as explanations expand", async
   }
 });
 
-test("microphone label clears help with enlarged text", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
-  const page = await browser.newPage({
+it("microphone label clears help with enlarged text", async (t) => {
+  const page = await openPage(t, {
     viewport: { width: 375, height: 1200 },
   });
-  t.after(() => page.close());
   await page.goto(`${base}/interview.html?problem=chargeback-pair-match`);
   await page.waitForFunction(
     () => document.querySelector("#round-plan-summary").textContent !== "",
@@ -620,10 +563,8 @@ test("microphone label clears help with enlarged text", async (t) => {
   }
 });
 
-test("short preflight keeps Back reachable with enlarged text and unavailable microphone", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
-  const page = await browser.newPage({ viewport: { width: 800, height: 580 } });
-  t.after(() => page.close());
+it("short preflight keeps Back reachable with enlarged text and unavailable microphone", async (t) => {
+  const page = await openPage(t, { viewport: { width: 800, height: 580 } });
   await page.addInitScript(() => {
     navigator.mediaDevices.getUserMedia = async () => {
       throw new DOMException("No device available", "NotAllowedError");

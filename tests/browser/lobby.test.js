@@ -13,23 +13,14 @@
 // Skipped, not failed, when Playwright's Chromium is not installed, the same
 // contract tests/browser/face-detector.test.js works under. CI installs it
 // before scripts/test.sh, so a skip there means the install did nothing.
-import { test, before, beforeEach, after } from "node:test";
+import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
-import {
-  functionBody,
-  launchChromium,
-  reaches,
-  read,
-  startStaticServer,
-} from "./source.js";
+import { functionBody, launchChromium, reaches, read } from "./source.js";
+import { base, browser, browserSuite, it } from "./suite.js";
 import { ACTIVE_CONTRACT, frameworkPhases } from "../../web/lib.js";
 import { PRACTICE_LIST_KEY } from "../../web/practice-list.js";
-
-let browser = null;
-let server = null;
-let base = "";
 
 /// What the stub answers with. Set per test before the page loads, because the
 /// whole point of most of these is what the lobby does once these arrive.
@@ -54,71 +45,64 @@ let deleteRequests = 0;
 /// Ids `DELETE /api/reports/{id}` was asked for, in order.
 let deletedIds = [];
 
-before(async () => {
-  browser = await launchChromium();
-  if (!browser) return;
+browserSuite({
+  // Answered at once. A blanket delay here was about five of this file's
+  // eleven seconds, paid twice per page load, and the two tests that need to
+  // act while a request is in flight hold that request open instead, which is
+  // a state rather than a race they hope to win.
+  handle: async (request, response, url) => {
+    const json = (body) => {
+      response.setHeader("content-type", "application/json");
+      response.end(JSON.stringify(body));
+      return true;
+    };
 
-  ({ server, base } = await startStaticServer({
-    // Answered at once. A blanket delay here was about five of this file's
-    // eleven seconds, paid twice per page load, and the two tests that need to
-    // act while a request is in flight hold that request open instead, which is
-    // a state rather than a race they hope to win.
-    handle: async (request, response, url) => {
-      const json = (body) => {
-        response.setHeader("content-type", "application/json");
-        response.end(JSON.stringify(body));
-        return true;
-      };
+    if (request.method === "DELETE" && url.pathname === "/api/reports") {
+      deleteRequests += 1;
+    }
 
-      if (request.method === "DELETE" && url.pathname === "/api/reports") {
-        deleteRequests += 1;
+    if (failing.has(url.pathname)) {
+      response.statusCode = 500;
+      response.end("nope");
+      return true;
+    }
+    if (url.pathname === "/api/session") {
+      if (holdSession) await holdSession;
+      return json(session);
+    }
+    if (
+      request.method === "DELETE" &&
+      url.pathname.startsWith("/api/reports/")
+    ) {
+      const id = decodeURIComponent(url.pathname.slice("/api/reports/".length));
+      deletedIds.push(id);
+      const before = reports.length;
+      reports = reports.filter((report) => report.id !== id);
+      return json({ deleted: before - reports.length });
+    }
+    if (url.pathname === "/api/reports") {
+      if (request.method === "DELETE") {
+        const deleted = reports.length;
+        reports = [];
+        return json({ deleted });
       }
-
-      if (failing.has(url.pathname)) {
-        response.statusCode = 500;
-        response.end("nope");
-        return true;
-      }
-      if (url.pathname === "/api/session") {
-        if (holdSession) await holdSession;
-        return json(session);
-      }
-      if (
-        request.method === "DELETE" &&
-        url.pathname.startsWith("/api/reports/")
-      ) {
-        const id = decodeURIComponent(
-          url.pathname.slice("/api/reports/".length),
-        );
-        deletedIds.push(id);
-        const before = reports.length;
-        reports = reports.filter((report) => report.id !== id);
-        return json({ deleted: before - reports.length });
-      }
-      if (url.pathname === "/api/reports") {
-        if (request.method === "DELETE") {
-          const deleted = reports.length;
-          reports = [];
-          return json({ deleted });
-        }
-        if (holdReports) await holdReports;
-        return json({ reports });
-      }
-      if (url.pathname === "/api/login") {
-        session = { signedIn: true, user: { login: "candidate" } };
-        if (holdLogin) await holdLogin;
-        return json({ ok: true });
-      }
-      // Only somewhere for the start button to land, so the query string it
-      // built can be read back off the URL.
-      if (url.pathname === "/interview") {
-        response.setHeader("content-type", "text/html");
-        response.end("<h1>interview</h1>");
-        return true;
-      }
-      return false;
-    },
-  }));
+      if (holdReports) await holdReports;
+      return json({ reports });
+    }
+    if (url.pathname === "/api/login") {
+      session = { signedIn: true, user: { login: "candidate" } };
+      if (holdLogin) await holdLogin;
+      return json({ ok: true });
+    }
+    // Only somewhere for the start button to land, so the query string it
+    // built can be read back off the URL.
+    if (url.pathname === "/interview") {
+      response.setHeader("content-type", "text/html");
+      response.end("<h1>interview</h1>");
+      return true;
+    }
+    return false;
+  },
 });
 
 /// Reset here rather than at the top of each test. The per-test assignments
@@ -143,11 +127,6 @@ function holdHistory() {
   holdReports = new Promise((resolve) => (release = resolve));
   return release;
 }
-
-after(async () => {
-  await browser?.close();
-  await new Promise((closed) => (server ? server.close(closed) : closed()));
-});
 
 /// Everything a candidate can see about what pressing start would do.
 const snapshot = (page) =>
@@ -322,8 +301,7 @@ const LONG_TITLE = pageOf(
 /// failure, leaving a Chromium page and its 150-card DOM alive for the rest of
 /// the run.
 function lobbyTest(name, body, options) {
-  test(name, async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
+  it(name, async (t) => {
     const context = await browser.newContext(options);
     const page = await context.newPage();
     try {
@@ -14297,8 +14275,7 @@ lobbyTest("session choices contain enlarged text", async (page) => {
   }
 });
 
-test("the picker keeps the page's classic scrollbar", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("the picker keeps the page's classic scrollbar", async (t) => {
   const visibleScrollbars = await launchChromium({
     ignoreDefaultArgs: ["--hide-scrollbars"],
   });

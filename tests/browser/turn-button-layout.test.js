@@ -6,35 +6,13 @@
 // recorder paints every phase here itself, so a later change to how one looks
 // is laid out as a candidate sees it.
 
-import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 
-import {
-  DEFAULT_RUNTIME_CONFIG,
-  closeSetupCheck,
-  launchChromium,
-  startStaticServer,
-} from "./source.js";
+import { DEFAULT_RUNTIME_CONFIG, closeSetupCheck } from "./source.js";
+import { AUTOPLAY, base, browserSuite, it, openPage } from "./suite.js";
 
-let browser = null;
-let server = null;
-let base = "";
-
-before(async () => {
-  // The recorder resumes an AudioContext before a take starts.
-  browser = await launchChromium({
-    args: ["--autoplay-policy=no-user-gesture-required"],
-  });
-  if (!browser) return;
-  ({ server, base } = await startStaticServer({
-    runtimeConfig: DEFAULT_RUNTIME_CONFIG,
-  }));
-});
-
-after(async () => {
-  await browser?.close();
-  await new Promise((closed) => (server ? server.close(closed) : closed()));
-});
+// The recorder resumes an AudioContext before a take starts.
+browserSuite({ args: [AUTOPLAY], runtimeConfig: DEFAULT_RUNTIME_CONFIG });
 
 /// Gives the dock's recording controls to a recorder of the test's own. The
 /// page's recorder keeps listening on the controls it was given, so they are
@@ -219,40 +197,34 @@ function ranges(widths) {
     .join(", ");
 }
 
-test("Your turn is done keeps its whole label in every recording phase", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
-  const page = await browser.newPage();
-  try {
-    await page.setViewportSize({ width: 1900, height: 900 });
-    await page.goto(`${base}/interview.html`, {
-      waitUntil: "domcontentloaded",
-    });
-    await page.waitForFunction(
-      () => document.querySelector("#candidate-case-input").placeholder !== "",
-    );
-    await closeSetupCheck(page);
-    const label = await labelBox(page);
-    assert.ok(label.width > 0, "the turn button is not rendered");
-    await takeOverRecorder(page);
-    const problems = [];
-    for (const [phase, reach] of PHASES) {
-      await reach(page);
-      const { min, max, layouts } = await dockBoxes(page);
-      assert.ok(min > 0 && max > min, `the divider reports ${min}-${max}px`);
-      const found = { squeezed: [], "control wrapped": [], overflowing: [] };
-      for (const { width, button, recording, row, controls } of layouts) {
-        if (button.width < label.width - 1 || button.height > label.height + 1)
-          found.squeezed.push(width);
-        if (controls.some(({ height, single }) => height > single + 1))
-          found["control wrapped"].push(width);
-        if (recording.right > row.right + 1) found.overflowing.push(width);
-      }
-      for (const [kind, widths] of Object.entries(found))
-        if (widths.length)
-          problems.push(`${phase}, ${kind}: ${ranges(widths)}`);
+it("Your turn is done keeps its whole label in every recording phase", async (t) => {
+  const page = await openPage(t);
+  await page.setViewportSize({ width: 1900, height: 900 });
+  await page.goto(`${base}/interview.html`, {
+    waitUntil: "domcontentloaded",
+  });
+  await page.waitForFunction(
+    () => document.querySelector("#candidate-case-input").placeholder !== "",
+  );
+  await closeSetupCheck(page);
+  const label = await labelBox(page);
+  assert.ok(label.width > 0, "the turn button is not rendered");
+  await takeOverRecorder(page);
+  const problems = [];
+  for (const [phase, reach] of PHASES) {
+    await reach(page);
+    const { min, max, layouts } = await dockBoxes(page);
+    assert.ok(min > 0 && max > min, `the divider reports ${min}-${max}px`);
+    const found = { squeezed: [], "control wrapped": [], overflowing: [] };
+    for (const { width, button, recording, row, controls } of layouts) {
+      if (button.width < label.width - 1 || button.height > label.height + 1)
+        found.squeezed.push(width);
+      if (controls.some(({ height, single }) => height > single + 1))
+        found["control wrapped"].push(width);
+      if (recording.right > row.right + 1) found.overflowing.push(width);
     }
-    assert.deepEqual(problems, [], problems.join("\n"));
-  } finally {
-    await page.close();
+    for (const [kind, widths] of Object.entries(found))
+      if (widths.length) problems.push(`${phase}, ${kind}: ${ranges(widths)}`);
   }
+  assert.deepEqual(problems, [], problems.join("\n"));
 });

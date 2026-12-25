@@ -17,8 +17,9 @@ import { MIC_CONFIRM_FRAMES, peakLevel, sustainedPeak } from "./audio-check.js";
 /// detector, because a test cannot build one of these and the thing worth
 /// testing is not the analyser.
 export async function startMediaMeter(stream, onPeak, onError, shouldStop) {
+  let context;
   try {
-    const context = new AudioContext();
+    context = new AudioContext();
     const analyser = context.createAnalyser();
     analyser.fftSize = 1024;
     context.createMediaStreamSource(stream).connect(analyser);
@@ -34,6 +35,7 @@ export async function startMediaMeter(stream, onPeak, onError, shouldStop) {
     };
     tick();
   } catch (error) {
+    void context?.close().catch(() => {});
     onError(String(error?.message || error));
   }
 }

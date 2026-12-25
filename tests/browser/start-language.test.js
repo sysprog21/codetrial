@@ -1,12 +1,14 @@
-import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
+import { DEFAULT_RUNTIME_CONFIG, pauseClock } from "./source.js";
 import {
-  DEFAULT_RUNTIME_CONFIG,
-  launchChromium,
-  FAKE_SPEECH_CAPTURE,
-  pauseClock,
-  startStaticServer,
-} from "./source.js";
+  AUTOPLAY,
+  FAKE_MEDIA,
+  base,
+  browser,
+  browserSuite,
+  it,
+  openPage,
+} from "./suite.js";
 import { LANGUAGE_KEY } from "../../web/lib.js";
 
 // C is offered only once the judge proves the problem function-style, so a
@@ -15,28 +17,10 @@ const CE_RUNTIME_CONFIG = DEFAULT_RUNTIME_CONFIG.replace(
   "ENABLED = false",
   "ENABLED = true",
 ).replace('BASE_URL = ""', 'BASE_URL = "https://godbolt.org"');
-let browser = null;
-let server = null;
-let base = "";
 
-before(async () => {
-  browser = await launchChromium({
-    args: [
-      "--use-fake-device-for-media-stream",
-      "--use-fake-ui-for-media-stream",
-      FAKE_SPEECH_CAPTURE,
-      "--autoplay-policy=no-user-gesture-required",
-    ],
-  });
-  if (!browser) return;
-  ({ server, base } = await startStaticServer({
-    runtimeConfig: CE_RUNTIME_CONFIG,
-  }));
-});
-
-after(async () => {
-  await browser?.close();
-  await new Promise((closed) => (server ? server.close(closed) : closed()));
+browserSuite({
+  args: [...FAKE_MEDIA, AUTOPLAY],
+  runtimeConfig: CE_RUNTIME_CONFIG,
 });
 
 /// Joins through the preflight and answers the token request's body. The
@@ -95,12 +79,11 @@ function waitForC(page) {
 }
 
 for (const lookup of ["initial load", "retry on focus", "retry on Start"]) {
-  test(`the token names C after a delayed ${lookup}`, (t) =>
-    checkDelayedJudge(t, lookup));
+  it(`the token names C after a delayed ${lookup}`, () =>
+    checkDelayedJudge(lookup));
 }
 
-async function checkDelayedJudge(t, lookup) {
-  if (!browser) return t.skip("playwright chromium unavailable");
+async function checkDelayedJudge(lookup) {
   const page = await browser.newPage();
   await page.clock.install();
   const releaseJudge = await holdJudges(page);
@@ -183,8 +166,7 @@ async function holdJudges(page) {
 }
 
 for (const settle of ["judge", "timeout"]) {
-  test(`Practice End during the ${settle} language wait never requests a token`, async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
+  it(`Practice End during the ${settle} language wait never requests a token`, async () => {
     const page = await browser.newPage();
     const releaseJudge = await holdJudges(page);
     let tokens = 0;
@@ -255,8 +237,7 @@ for (const [query, expected] of [
   ["", "python"],
   ["&language=java", "java"],
 ]) {
-  test(`a ${expected} start neither waits for nor depends on a pending judge`, async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
+  it(`a ${expected} start neither waits for nor depends on a pending judge`, async () => {
     const page = await browser.newPage();
     await page.clock.install();
     const releaseJudge = await holdJudges(page);
@@ -286,8 +267,7 @@ for (const [query, expected] of [
   });
 }
 
-test("a judge slower than the wait does not hold the start", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("a judge slower than the wait does not hold the start", async () => {
   const page = await browser.newPage();
   const releaseJudge = await holdJudges(page);
   try {
@@ -324,8 +304,7 @@ function timeOutJudgeAttempts(page, count) {
 }
 
 for (const menu of ["#preflight-language", "#language-select"]) {
-  test(`focus on ${menu} recovers C with execution disabled`, async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
+  it(`focus on ${menu} recovers C with execution disabled`, async () => {
     const page = await browser.newPage();
     try {
       const preflight = menu === "#preflight-language";
@@ -360,8 +339,7 @@ for (const [scenario, draft] of [
   ["an empty input", ""],
   ["a typed draft", "[[4,8],12]"],
 ]) {
-  test(`a recovered judge refreshes C and the case hint with ${scenario}`, async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
+  it(`a recovered judge refreshes C and the case hint with ${scenario}`, async () => {
     const page = await browser.newPage();
     const releaseJudge = await holdJudges(page);
     try {
@@ -403,41 +381,31 @@ for (const [scenario, draft] of [
   });
 }
 
-test("a started interview remembers its language", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
-  const page = await browser.newPage();
-  try {
-    await page.goto(
-      `${base}/interview.html?problem=chargeback-pair-match&language=java`,
-      { waitUntil: "domcontentloaded" },
-    );
-    await interviewReady(page);
-    const body = (
-      await joinAndCaptureToken(page, { granted: true })
-    ).postDataJSON();
-    assert.equal(body.language, "java");
-    await page.waitForFunction(
-      (key) => localStorage.getItem(key) === "java",
-      LANGUAGE_KEY,
-    );
-  } finally {
-    await page.close();
-  }
+it("a started interview remembers its language", async (t) => {
+  const page = await openPage(t);
+  await page.goto(
+    `${base}/interview.html?problem=chargeback-pair-match&language=java`,
+    { waitUntil: "domcontentloaded" },
+  );
+  await interviewReady(page);
+  const body = (
+    await joinAndCaptureToken(page, { granted: true })
+  ).postDataJSON();
+  assert.equal(body.language, "java");
+  await page.waitForFunction(
+    (key) => localStorage.getItem(key) === "java",
+    LANGUAGE_KEY,
+  );
 });
 
-test("a whiteboard token carries no language", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
-  const page = await browser.newPage();
-  try {
-    await page.goto(
-      `${base}/interview.html?problem=chargeback-pair-match&mode=whiteboard`,
-      { waitUntil: "domcontentloaded" },
-    );
-    const body = (await joinAndCaptureToken(page)).postDataJSON();
-    assert.equal(Object.hasOwn(body, "language"), false);
-  } finally {
-    await page.close();
-  }
+it("a whiteboard token carries no language", async (t) => {
+  const page = await openPage(t);
+  await page.goto(
+    `${base}/interview.html?problem=chargeback-pair-match&mode=whiteboard`,
+    { waitUntil: "domcontentloaded" },
+  );
+  const body = (await joinAndCaptureToken(page)).postDataJSON();
+  assert.equal(Object.hasOwn(body, "language"), false);
 });
 
 /// What the interview page wrote after the candidate's last interview.
@@ -454,96 +422,71 @@ const shown = (page) =>
     document.querySelector("#language-select").value,
   ]);
 
-test("the preflight preselects the language last interviewed in", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
-  const page = await browser.newPage();
-  try {
-    await rememberLanguage(page, "javascript");
-    await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
-      waitUntil: "domcontentloaded",
-    });
-    await interviewReady(page);
-    assert.deepEqual(await shown(page), ["javascript", "javascript"]);
-    const body = (await joinAndCaptureToken(page)).postDataJSON();
-    assert.equal(body.language, "javascript");
-  } finally {
-    await page.close();
-  }
+it("the preflight preselects the language last interviewed in", async (t) => {
+  const page = await openPage(t);
+  await rememberLanguage(page, "javascript");
+  await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
+    waitUntil: "domcontentloaded",
+  });
+  await interviewReady(page);
+  assert.deepEqual(await shown(page), ["javascript", "javascript"]);
+  const body = (await joinAndCaptureToken(page)).postDataJSON();
+  assert.equal(body.language, "javascript");
 });
 
-test("a language the lobby asked for wins over the remembered one", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
-  const page = await browser.newPage();
-  try {
-    await rememberLanguage(page, "javascript");
-    await page.goto(
-      `${base}/interview.html?problem=chargeback-pair-match&language=java`,
-      { waitUntil: "domcontentloaded" },
-    );
-    await interviewReady(page);
-    assert.deepEqual(await shown(page), ["java", "java"]);
-  } finally {
-    await page.close();
-  }
+it("a language the lobby asked for wins over the remembered one", async (t) => {
+  const page = await openPage(t);
+  await rememberLanguage(page, "javascript");
+  await page.goto(
+    `${base}/interview.html?problem=chargeback-pair-match&language=java`,
+    { waitUntil: "domcontentloaded" },
+  );
+  await interviewReady(page);
+  assert.deepEqual(await shown(page), ["java", "java"]);
 });
 
-test("the language picked before joining is the one the token names", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
-  const page = await browser.newPage();
-  try {
-    await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
-      waitUntil: "domcontentloaded",
-    });
-    await interviewReady(page);
-    // Python with nothing remembered, so the pick below is a change.
-    assert.deepEqual(await shown(page), ["python", "python"]);
-    await page.selectOption("#preflight-language", "java");
-    assert.deepEqual(await shown(page), ["java", "java"]);
-    const body = (await joinAndCaptureToken(page)).postDataJSON();
-    assert.equal(body.language, "java");
-  } finally {
-    await page.close();
-  }
+it("the language picked before joining is the one the token names", async (t) => {
+  const page = await openPage(t);
+  await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
+    waitUntil: "domcontentloaded",
+  });
+  await interviewReady(page);
+  // Python with nothing remembered, so the pick below is a change.
+  assert.deepEqual(await shown(page), ["python", "python"]);
+  await page.selectOption("#preflight-language", "java");
+  assert.deepEqual(await shown(page), ["java", "java"]);
+  const body = (await joinAndCaptureToken(page)).postDataJSON();
+  assert.equal(body.language, "java");
 });
 
-test("the preflight withholds C from a class problem", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
-  const page = await browser.newPage();
-  try {
-    await rememberLanguage(page, "c");
-    await page.goto(`${base}/interview.html?problem=backend-pool-sampler`, {
-      waitUntil: "domcontentloaded",
-    });
-    await page.waitForFunction(() =>
-      document
-        .querySelector('#preflight-language option[value="c"]')
-        .textContent.includes("class problem"),
-    );
-    assert.equal(
-      await page
-        .locator('#preflight-language option[value="c"]')
-        .evaluate((option) => option.disabled),
-      true,
-    );
-    assert.deepEqual(await shown(page), ["python", "python"]);
-  } finally {
-    await page.close();
-  }
+it("the preflight withholds C from a class problem", async (t) => {
+  const page = await openPage(t);
+  await rememberLanguage(page, "c");
+  await page.goto(`${base}/interview.html?problem=backend-pool-sampler`, {
+    waitUntil: "domcontentloaded",
+  });
+  await page.waitForFunction(() =>
+    document
+      .querySelector('#preflight-language option[value="c"]')
+      .textContent.includes("class problem"),
+  );
+  assert.equal(
+    await page
+      .locator('#preflight-language option[value="c"]')
+      .evaluate((option) => option.disabled),
+    true,
+  );
+  assert.deepEqual(await shown(page), ["python", "python"]);
 });
 
-test("a whiteboard preflight offers no language", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
-  const page = await browser.newPage();
-  try {
-    await page.goto(
-      `${base}/interview.html?problem=chargeback-pair-match&mode=whiteboard`,
-      { waitUntil: "domcontentloaded" },
-    );
-    await page.waitForFunction(
-      () => document.querySelector("#audio-step-language").hidden,
-    );
-    assert.equal(await page.locator("#preflight-language").isVisible(), false);
-  } finally {
-    await page.close();
-  }
+it("a whiteboard preflight offers no language", async (t) => {
+  const page = await openPage(t);
+  await page.goto(
+    `${base}/interview.html?problem=chargeback-pair-match&mode=whiteboard`,
+    { waitUntil: "domcontentloaded" },
+  );
+  await page.waitForFunction(
+    () => document.querySelector("#audio-step-language").hidden,
+  );
+  assert.equal(await page.locator("#preflight-language").isVisible(), false);
 });

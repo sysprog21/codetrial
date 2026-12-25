@@ -1,27 +1,10 @@
-import { before, after, test } from "node:test";
 import assert from "node:assert/strict";
-import {
-  launchChromium,
-  startStaticServer,
-  DEFAULT_RUNTIME_CONFIG,
-  closeSetupCheck,
-} from "./source.js";
+import { DEFAULT_RUNTIME_CONFIG, closeSetupCheck } from "./source.js";
+import { base, browserSuite, it, openPage } from "./suite.js";
 
-let browser, server, base;
-before(async () => {
-  browser = await launchChromium();
-  if (browser)
-    ({ server, base } = await startStaticServer({
-      runtimeConfig: DEFAULT_RUNTIME_CONFIG,
-    }));
-});
-after(async () => {
-  await browser?.close();
-  await new Promise((resolve) => (server ? server.close(resolve) : resolve()));
-});
+browserSuite({ runtimeConfig: DEFAULT_RUNTIME_CONFIG });
 async function open(t, width = 1280, height = 720) {
-  const page = await browser.newPage({ viewport: { width, height } });
-  t.after(() => page.close());
+  const page = await openPage(t, { viewport: { width, height } });
   await page.goto(`${base}/interview.html?problem=chargeback-pair-match`);
   await openControls(page);
   return page;
@@ -35,8 +18,7 @@ async function openControls(page) {
   await page.locator(".jim-volume-controls summary").click();
 }
 
-test("volume controls preserve positive level across reload and expose session mute to keyboard users", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("volume controls preserve positive level across reload and expose session mute to keyboard users", async (t) => {
   const page = await open(t);
   const range = page.getByRole("slider", { name: /Jim volume/ });
   await range.evaluate((input) => {
@@ -84,8 +66,7 @@ test("volume controls preserve positive level across reload and expose session m
   );
 });
 
-test("expanded audio controls, mute and playback recovery leave ending actions clear on a phone", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("expanded audio controls, mute and playback recovery leave ending actions clear on a phone", async (t) => {
   const page = await open(t, 390, 480);
   await page.locator("#jim-mute").click();
   await page.evaluate(() => {

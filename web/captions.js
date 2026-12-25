@@ -34,15 +34,16 @@ let jimOnBar = false;
 // Where the bar was last seen resting, by a tick or by the scroll listener,
 // so a move since then that its geometry cannot explain is the candidate's.
 let seenTop = 0;
-let interviewerCaption = {
-  id: null,
+const freshInterviewerCaption = (id) => ({
+  id,
   text: "",
   shown: 0,
   timer: null,
   final: false,
   pendingDismissal: false,
   following: true,
-};
+});
+let interviewerCaption = freshInterviewerCaption(null);
 
 // Each publish opens a separate stream, so replaced turns can arrive late.
 const retiredInterviewerIds = new Set();
@@ -78,15 +79,7 @@ export function updateCaptions(
       // scroll of the last turn still queued must not decide this one's
       // follow, so its first tick skips the check for a candidate's move.
       jimOnBar = false;
-      interviewerCaption = {
-        id,
-        text: "",
-        shown: 0,
-        timer: null,
-        final: false,
-        pendingDismissal: false,
-        following: true,
-      };
+      interviewerCaption = freshInterviewerCaption(id);
     }
     // The longest, not the latest. Every interim publish carries the whole turn
     // so far on a stream of its own, so one that lands out of order is a

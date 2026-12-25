@@ -114,6 +114,7 @@ function setup({ open, live = true, muted = false, published = true } = {}) {
     live,
     muted,
     opened: [],
+    tracks: [],
     switched: [],
     failed: [],
     outcomes: [],
@@ -123,7 +124,10 @@ function setup({ open, live = true, muted = false, published = true } = {}) {
   const microphone = createMicrophoneSwitch({
     open: async (deviceId) => {
       state.opened.push(deviceId);
-      return open ? open(deviceId) : new FakeMic(deviceId);
+      if (open) return open(deviceId);
+      const track = new FakeMic(deviceId);
+      state.tracks.push(track);
+      return track;
     },
     streamOf: () => stream,
     publishedTrack: () => sender,
@@ -200,19 +204,15 @@ test("an input that will not open leaves the current one in use", async () => {
 });
 
 test("a refused replace stops the new device and keeps the old", async () => {
-  const opened = [];
-  const { microphone, old, stream, sender, state } = setup({
-    open: (deviceId) => {
-      const track = new FakeMic(deviceId);
-      opened.push(track);
-      return track;
-    },
-  });
+  const { microphone, old, stream, sender, state } = setup();
   sender.refuse = true;
 
   assert.equal(await microphone.switchTo("headset"), "refused");
 
-  assert.ok(opened[0].stopped, "the device opened for the switch was left on");
+  assert.ok(
+    state.tracks[0].stopped,
+    "the device opened for the switch was left on",
+  );
   assert.deepEqual(audioIn(stream), [old]);
   assert.equal(old.stopped, false);
   assert.deepEqual(state.failed, ["chosen"]);
@@ -324,14 +324,7 @@ test("a loss queued behind a pick leaves the picked input in use", async () => {
 
 // LiveKit's replace can be slow, and the interview can end inside it.
 test("an interview that ends during the replace keeps nothing open", async () => {
-  const opened = [];
-  const { microphone, old, stream, sender, state } = setup({
-    open: (deviceId) => {
-      const track = new FakeMic(deviceId);
-      opened.push(track);
-      return track;
-    },
-  });
+  const { microphone, old, stream, sender, state } = setup();
   let release = null;
   sender.pending = new Promise((resolve) => {
     release = resolve;
@@ -343,7 +336,10 @@ test("an interview that ends during the replace keeps nothing open", async () =>
   release();
 
   assert.equal(await result, "idle");
-  assert.ok(opened[0].stopped, "the input opened for the switch stayed on");
+  assert.ok(
+    state.tracks[0].stopped,
+    "the input opened for the switch stayed on",
+  );
   assert.deepEqual(audioIn(stream), [old]);
   assert.deepEqual(state.switched, []);
 });
@@ -369,14 +365,7 @@ test("a refusal that arrives after the interview ended is not reported", async (
 // Unplugged while the replace was pending: its `ended` fired before anything
 // listened, so committing it would leave the interview silent for good.
 test("an input that ends during the replace hands back the old one", async () => {
-  const opened = [];
-  const { microphone, old, stream, sender, state } = setup({
-    open: (deviceId) => {
-      const track = new FakeMic(deviceId);
-      opened.push(track);
-      return track;
-    },
-  });
+  const { microphone, old, stream, sender, state } = setup();
   let release = null;
   sender.pending = new Promise((resolve) => {
     release = resolve;
@@ -385,7 +374,7 @@ test("an input that ends during the replace hands back the old one", async () =>
   const result = microphone.switchTo("headset");
   await new Promise((resolve) => setTimeout(resolve, 0));
   sender.pending = null;
-  opened[0].readyState = "ended";
+  state.tracks[0].readyState = "ended";
   release();
 
   assert.equal(await result, "refused");
@@ -502,14 +491,7 @@ test("a dropped input reports whether it was still working", async () => {
 // LiveKit was already listening to the new input when it ended, so it muted the
 // publication; handing back the old input must clear that or Jim hears nothing.
 test("handing back the old input clears LiveKit's mute flag", async () => {
-  const opened = [];
-  const { microphone, old, sender, state } = setup({
-    open: (deviceId) => {
-      const track = new FakeMic(deviceId);
-      opened.push(track);
-      return track;
-    },
-  });
+  const { microphone, old, sender, state } = setup();
   sender.muteOnEnded = true;
   let release = null;
   sender.pending = new Promise((resolve) => {
@@ -519,7 +501,7 @@ test("handing back the old input clears LiveKit's mute flag", async () => {
   const result = microphone.switchTo("headset");
   await new Promise((resolve) => setTimeout(resolve, 0));
   sender.pending = null;
-  opened[0].readyState = "ended";
+  state.tracks[0].readyState = "ended";
   release();
 
   assert.equal(await result, "refused");
@@ -529,19 +511,12 @@ test("handing back the old input clears LiveKit's mute flag", async () => {
 });
 
 test("a replace that rejects after sending still hands back", async () => {
-  const opened = [];
-  const { microphone, old, stream, sender, state } = setup({
-    open: (deviceId) => {
-      const track = new FakeMic(deviceId);
-      opened.push(track);
-      return track;
-    },
-  });
+  const { microphone, old, stream, sender, state } = setup();
   sender.rejectAfterSend = true;
 
   assert.equal(await microphone.switchTo("headset"), "refused");
   assert.equal(sender.sending, old, "LiveKit kept sending the stopped input");
-  assert.ok(opened[0].stopped);
+  assert.ok(state.tracks[0].stopped);
   assert.deepEqual(audioIn(stream), [old]);
   assert.deepEqual(state.outcomes, ["refused"]);
 });
@@ -550,14 +525,7 @@ test("a replace that rejects after sending still hands back", async () => {
 // in use would be false, and keeping it in the stream would make a pick of the
 // same device read as unchanged.
 test("a failed hand-back says so and lets the same device be picked", async () => {
-  const opened = [];
-  const { microphone, old, stream, sender, state } = setup({
-    open: (deviceId) => {
-      const track = new FakeMic(deviceId);
-      opened.push(track);
-      return track;
-    },
-  });
+  const { microphone, old, stream, sender, state } = setup();
   let release = null;
   sender.pending = new Promise((resolve) => {
     release = resolve;
@@ -567,7 +535,7 @@ test("a failed hand-back says so and lets the same device be picked", async () =
   await new Promise((resolve) => setTimeout(resolve, 0));
   sender.pending = null;
   sender.refuseAfter = 1;
-  opened[0].readyState = "ended";
+  state.tracks[0].readyState = "ended";
   release();
 
   assert.equal(await result, "stranded");
@@ -582,14 +550,7 @@ test("a failed hand-back says so and lets the same device be picked", async () =
 
 // The unmute after a loss is another await the interview can end inside.
 test("an interview that ends during the unmute keeps nothing open", async () => {
-  const opened = [];
-  const { microphone, old, stream, sender, state } = setup({
-    open: (deviceId) => {
-      const track = new FakeMic(deviceId);
-      opened.push(track);
-      return track;
-    },
-  });
+  const { microphone, old, stream, sender, state } = setup();
   old.readyState = "ended";
   sender.isMuted = true;
   let release = null;
@@ -603,26 +564,19 @@ test("an interview that ends during the unmute keeps nothing open", async () => 
   release();
 
   assert.equal(await result, "idle");
-  assert.ok(opened[0].stopped);
+  assert.ok(state.tracks[0].stopped);
   assert.deepEqual(audioIn(stream), [old]);
   assert.deepEqual(state.failed, []);
 });
 
 test("a refused unmute leaves no input claimed as in use", async () => {
-  const opened = [];
-  const { microphone, old, stream, sender, state } = setup({
-    open: (deviceId) => {
-      const track = new FakeMic(deviceId);
-      opened.push(track);
-      return track;
-    },
-  });
+  const { microphone, old, stream, sender, state } = setup();
   sender.isMuted = true;
   sender.refuseUnmute = true;
 
   assert.equal(await microphone.switchTo("headset"), "stranded");
   // The hand-back needs the same unmute, so with it refused nothing is sent.
-  assert.ok(opened[0].stopped);
+  assert.ok(state.tracks[0].stopped);
   assert.ok(old.stopped, "the old input is still open but nothing sends it");
   assert.deepEqual(audioIn(stream), []);
   assert.deepEqual(state.outcomes, ["stranded"]);
@@ -633,14 +587,7 @@ test("a refused unmute leaves no input claimed as in use", async () => {
 });
 
 test("an input that ends during the unmute is not committed", async () => {
-  const opened = [];
-  const { microphone, old, stream, sender, state } = setup({
-    open: (deviceId) => {
-      const track = new FakeMic(deviceId);
-      opened.push(track);
-      return track;
-    },
-  });
+  const { microphone, old, stream, sender, state } = setup();
   sender.isMuted = true;
   let release = null;
   sender.unmutePending = new Promise((resolve) => {
@@ -650,7 +597,7 @@ test("an input that ends during the unmute is not committed", async () => {
   const result = microphone.switchTo("headset");
   await new Promise((resolve) => setTimeout(resolve, 0));
   sender.unmutePending = null;
-  opened[0].readyState = "ended";
+  state.tracks[0].readyState = "ended";
   release();
 
   assert.equal(await result, "refused");
@@ -675,14 +622,7 @@ test("a failed move after a loss strands rather than refuses", async () => {
 });
 
 test("a new input that ends after a loss strands too", async () => {
-  const opened = [];
-  const { microphone, old, stream, sender, state } = setup({
-    open: (deviceId) => {
-      const track = new FakeMic(deviceId);
-      opened.push(track);
-      return track;
-    },
-  });
+  const { microphone, old, stream, sender, state } = setup();
   old.readyState = "ended";
   let release = null;
   sender.pending = new Promise((resolve) => {
@@ -692,7 +632,7 @@ test("a new input that ends after a loss strands too", async () => {
   const result = microphone.switchTo("", "lost", old);
   await new Promise((resolve) => setTimeout(resolve, 0));
   sender.pending = null;
-  opened[0].readyState = "ended";
+  state.tracks[0].readyState = "ended";
   release();
 
   assert.equal(await result, "stranded");
@@ -793,14 +733,7 @@ test("the Mic button leaves the publication's flag alone", async () => {
 // Between the open and the commit the new input is in neither the stream nor
 // the publication, so a mute pressed then would otherwise leave it live.
 test("a mute pressed during a switch reaches the input being handed over", async () => {
-  const opened = [];
-  const { microphone, stream, sender, state } = setup({
-    open: (deviceId) => {
-      const track = new FakeMic(deviceId);
-      opened.push(track);
-      return track;
-    },
-  });
+  const { microphone, stream, sender, state } = setup();
   let release = null;
   sender.pending = new Promise((resolve) => {
     release = resolve;
@@ -810,7 +743,11 @@ test("a mute pressed during a switch reaches the input being handed over", async
   await new Promise((resolve) => setTimeout(resolve, 0));
   state.muted = true;
   microphone.setEnabled(false);
-  assert.equal(opened[0].enabled, false, "the input in flight stayed live");
+  assert.equal(
+    state.tracks[0].enabled,
+    false,
+    "the input in flight stayed live",
+  );
   release();
 
   assert.equal(await result, "switched");
@@ -821,7 +758,7 @@ test("a mute pressed during a switch reaches the input being handed over", async
   assert.equal(audioIn(stream)[0].enabled, false);
   // Once committed it is the stream's, and the button reaches it directly.
   microphone.setEnabled(true);
-  assert.equal(opened[0].enabled, false);
+  assert.equal(state.tracks[0].enabled, false);
 });
 
 // The hand-back has the same window: the old input is handed to LiveKit again,

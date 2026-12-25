@@ -91,6 +91,35 @@ test("the agent's thinking acknowledgement reaches applyThinking byte for byte",
   assert.deepEqual(applied, [true, false]);
 });
 
+// The hint card sits above the ending overlay, and the agent retries a round
+// notice it could not send, so one can land after End. Shown then, it would
+// cover the overlay for its whole life.
+test("a behavioral round that starts after End shows no hint over the overlay", () => {
+  for (const phase of ["live", "ending", "report_recovery"]) {
+    let hinted = false;
+    const { receiveControl } = loadInterview(
+      ["receiveControl"],
+      {
+        state: { phase },
+        nodes: { editor: {}, run: {}, resultsLabel: {} },
+        whiteboard: false,
+        JSON,
+        TextDecoder,
+        showFrameworkHint: () => {
+          hinted = true;
+        },
+      },
+      { stubMissing: true },
+    );
+    receiveControl(
+      new TextEncoder().encode(
+        '{"type":"round_state","round":"behavioral","status":"started"}',
+      ),
+    );
+    assert.equal(hinted, phase === "live", phase);
+  }
+});
+
 test("the turn controls publish only in a live, connected interview", () => {
   const sent = [];
   const state = {

@@ -1,16 +1,7 @@
-import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { launchChromium, startStaticServer } from "./source.js";
+import { base, browserSuite, it, openPage } from "./suite.js";
 import { INVITE_STORAGE_KEY } from "../../web/peer-lib.js";
-let browser, server, base;
-before(async () => {
-  browser = await launchChromium();
-  if (browser) ({ server, base } = await startStaticServer());
-});
-after(async () => {
-  await browser?.close();
-  await new Promise((resolve) => (server ? server.close(resolve) : resolve()));
-});
+browserSuite();
 // Where site data is blocked, reading the `sessionStorage` global throws. The
 // peer lobby used to name that global at module scope for the invite fragment,
 // so the page never left "Checking account...".
@@ -42,12 +33,7 @@ async function setup(
     user: { login: "bob" },
   },
 ) {
-  if (!browser) {
-    t.skip("playwright chromium unavailable");
-    return;
-  }
-  const page = await browser.newPage();
-  t.after(() => page.close());
+  const page = await openPage(t);
   await page.route("**/api/peer/profile", (route) =>
     route.fulfill({ json: { nickname: "Lucky7" } }),
   );
@@ -62,9 +48,8 @@ async function setup(
   );
   return page;
 }
-test("peer lobby keeps its hero stacked outside the home setup layout", async (t) => {
+it("peer lobby keeps its hero stacked outside the home setup layout", async (t) => {
   const page = await setup(t);
-  if (!page) return;
   await page.goto(`${base}/peer-lobby.html`);
   for (const [width, height] of [
     [1280, 1000],
@@ -95,9 +80,8 @@ test("peer lobby keeps its hero stacked outside the home setup layout", async (t
     assert.ok(layout.heroMargin > 0, JSON.stringify(layout));
   }
 });
-test("signed-out invite survives fragment clearing and GitHub sign-in", async (t) => {
+it("signed-out invite survives fragment clearing and GitHub sign-in", async (t) => {
   const page = await setup(t, { signedIn: false });
-  if (!page) return;
   await page.route("**/api/login?next=peer-join", (route) =>
     route.fulfill({ contentType: "text/html", body: "Sign in" }),
   );
@@ -111,9 +95,8 @@ test("signed-out invite survives fragment clearing and GitHub sign-in", async (t
     "secret",
   );
 });
-test("an invite link names site data when session storage is blocked", async (t) => {
+it("an invite link names site data when session storage is blocked", async (t) => {
   const page = await setup(t);
-  if (!page) return;
   await blockSessionStorage(page);
   await page.goto(`${base}/peer-lobby.html#invite=secret`);
   await page.waitForFunction(() =>
@@ -127,9 +110,8 @@ test("an invite link names site data when session storage is blocked", async (t)
   );
   assert.equal(new URL(page.url()).hash, "");
 });
-test("peer lobby names site data when session storage is blocked without an invite", async (t) => {
+it("peer lobby names site data when session storage is blocked without an invite", async (t) => {
   const page = await setup(t);
-  if (!page) return;
   await blockSessionStorage(page);
   await page.goto(`${base}/peer-lobby.html`);
   await page.waitForFunction(() =>
@@ -142,9 +124,8 @@ test("peer lobby names site data when session storage is blocked without an invi
   assert.match(statusText, /reload this page/);
   assert.doesNotMatch(statusText, /open the invite link again/);
 });
-test("an invite link names site data when session storage refuses writes", async (t) => {
+it("an invite link names site data when session storage refuses writes", async (t) => {
   const page = await setup(t);
-  if (!page) return;
   await page.addInitScript((key) => {
     const area = window.sessionStorage;
     const write = area.setItem.bind(area);
@@ -165,9 +146,8 @@ test("an invite link names site data when session storage refuses writes", async
   );
   assert.equal(new URL(page.url()).hash, "");
 });
-test("signed-in invite accepted once, token cleared, start waits for both ready", async (t) => {
+it("signed-in invite accepted once, token cleared, start waits for both ready", async (t) => {
   const page = await setup(t);
-  if (!page) return;
   let accepts = 0;
   await page.route("**/api/peer/invites/accept", (route) => {
     accepts++;
@@ -183,9 +163,8 @@ test("signed-in invite accepted once, token cleared, start waits for both ready"
   assert.equal(new URL(page.url()).hash, "");
   assert.equal(await page.locator("#peer-start").isDisabled(), true);
 });
-test("unavailable invitation explains recovery", async (t) => {
+it("unavailable invitation explains recovery", async (t) => {
   const page = await setup(t);
-  if (!page) return;
   await page.route("**/api/peer/invites/accept", (route) =>
     route.fulfill({ status: 410, json: { code: "invite_unavailable" } }),
   );
@@ -195,9 +174,8 @@ test("unavailable invitation explains recovery", async (t) => {
   );
   assert.match(await page.locator("#peer-status").textContent(), /new link/);
 });
-test("a rejected invitation is forgotten, so a reload does not retry it", async (t) => {
+it("a rejected invitation is forgotten, so a reload does not retry it", async (t) => {
   const page = await setup(t);
-  if (!page) return;
   let accepts = 0;
   await page.route("**/api/peer/invites/accept", (route) => {
     accepts++;
@@ -218,9 +196,8 @@ test("a rejected invitation is forgotten, so a reload does not retry it", async 
   await page.locator("#peer-content").waitFor({ state: "visible" });
   assert.equal(accepts, 1, "a reload retried the dead invitation");
 });
-test("a failed session list read does not stop the session from polling", async (t) => {
+it("a failed session list read does not stop the session from polling", async (t) => {
   const page = await setup(t);
-  if (!page) return;
   let reads = 0;
   await page.route("**/api/peer/invites/accept", (route) =>
     route.fulfill({ json: initial }),
@@ -246,9 +223,8 @@ test("a failed session list read does not stop the session from polling", async 
   }
   assert.ok(reads > settled, "the session was never polled again");
 });
-test("a session that appears is announced in words and takes focus", async (t) => {
+it("a session that appears is announced in words and takes focus", async (t) => {
   const page = await setup(t);
-  if (!page) return;
   await page.route("**/api/peer/invites/accept", (route) =>
     route.fulfill({ json: initial }),
   );
@@ -268,7 +244,7 @@ test("a session that appears is announced in words and takes focus", async (t) =
   );
 });
 
-test("the round length field stops at the longest round the server accepts", async (t) => {
+it("the round length field stops at the longest round the server accepts", async (t) => {
   const page = await setup(t, {
     signedIn: true,
     peerEnabled: true,
@@ -276,7 +252,6 @@ test("the round length field stops at the longest round the server accepts", asy
     identityVerified: true,
     user: { login: "bob" },
   });
-  if (!page) return;
   await page.goto(`${base}/peer-lobby.html`);
   await page.locator("#peer-content").waitFor({ state: "visible" });
   assert.equal(

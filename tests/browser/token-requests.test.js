@@ -1,39 +1,23 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { after, before, test } from "node:test";
 import { STRICT_ASSIGNMENT_KEY } from "../../web/selection.js";
 import { grant, openInterview, strictFailure } from "./interview-fixture.js";
-import {
-  DEFAULT_RUNTIME_CONFIG,
-  launchChromium,
-  read,
-  startStaticServer,
-} from "./source.js";
+import { DEFAULT_RUNTIME_CONFIG, read } from "./source.js";
+import { base, browser, browserSuite, it } from "./suite.js";
 import { until } from "./wait.js";
 
-let browser;
-let server;
-let base;
-before(async () => {
-  browser = await launchChromium();
-  if (browser)
-    ({ server, base } = await startStaticServer({
-      runtimeConfig: DEFAULT_RUNTIME_CONFIG,
-      // Leave the socket open so Chromium has to abort the fetch itself.
-      handle(request, response, url) {
-        if (url.pathname !== "/held-consent") return false;
-        request.resume();
-        if (url.search === "?body") {
-          response.writeHead(201, { "Content-Type": "application/json" });
-          response.write('{"interviewId":');
-        }
-        return true;
-      },
-    }));
-});
-after(async () => {
-  await browser?.close();
-  await new Promise((resolve) => (server ? server.close(resolve) : resolve()));
+browserSuite({
+  runtimeConfig: DEFAULT_RUNTIME_CONFIG,
+  // Leave the socket open so Chromium has to abort the fetch itself.
+  handle(request, response, url) {
+    if (url.pathname !== "/held-consent") return false;
+    request.resume();
+    if (url.search === "?body") {
+      response.writeHead(201, { "Content-Type": "application/json" });
+      response.write('{"interviewId":');
+    }
+    return true;
+  },
 });
 
 function interview(
@@ -254,10 +238,6 @@ async function recordedPage(
   consentRefused = false,
   options = {},
 ) {
-  if (!browser) {
-    t.skip("playwright chromium unavailable");
-    return null;
-  }
   // Registered before context cleanup, so held handlers settle while their
   // page still exists. Only the explicitly superseded document request may be canceled.
   const pending = options.pendingReload ? await pendingResponses(t) : null;
@@ -413,8 +393,7 @@ for (const recording of [false, true]) {
     for (const selection of ["practice", "strict"]) {
       if (identity === "guest" && (recording || selection === "strict"))
         continue;
-      test(`pending token reload: ${recording ? "on" : "off"} ${identity} ${selection}`, async (t) => {
-        if (!browser) return t.skip("playwright chromium unavailable");
+      it(`pending token reload: ${recording ? "on" : "off"} ${identity} ${selection}`, async (t) => {
         let page, pending, seen;
         if (recording) {
           ({ page, pending, seen } = await recordedPage(
@@ -609,10 +588,12 @@ async function recordedRefused(page, selection) {
 
 for (const selection of ["practice", "strict"]) {
   for (const identity of ["oauth", "self-declared"]) {
-    test(`recording-enabled ${identity} ${selection} counts page lifecycle requests`, async (t) => {
-      const ctx = await recordedPage(t, selection, identity);
-      if (!ctx) return;
-      const { page, seen, release, firstToken } = ctx;
+    it(`recording-enabled ${identity} ${selection} counts page lifecycle requests`, async (t) => {
+      const { page, seen, release, firstToken } = await recordedPage(
+        t,
+        selection,
+        identity,
+      );
       assert.equal(await recordedReady(page), false);
       assert.deepEqual(
         [seen.consents.length, seen.tokens.length, seen.starts.length],
@@ -700,9 +681,8 @@ for (const selection of ["practice", "strict"]) {
       );
     });
   }
-  test(`recording-enabled guest ${selection} redirects before consent or token`, async (t) => {
+  it(`recording-enabled guest ${selection} redirects before consent or token`, async (t) => {
     const ctx = await recordedPage(t, selection, "guest");
-    if (!ctx) return;
     await ctx.page.waitForURL(`${base}/`);
     assert.deepEqual(
       [
@@ -719,12 +699,10 @@ for (const selection of ["practice", "strict"]) {
 
 for (const selection of ["practice", "strict"]) {
   for (const stage of ["headers", "body"]) {
-    test(`${selection} recovers from a recording consent timeout at ${stage}`, async (t) => {
-      const ctx = await recordedPage(t, selection, "oauth", false, {
+    it(`${selection} recovers from a recording consent timeout at ${stage}`, async (t) => {
+      const { page, seen } = await recordedPage(t, selection, "oauth", false, {
         stallConsent: stage,
       });
-      if (!ctx) return;
-      const { page, seen } = ctx;
       await recordedReady(page);
       // Keep the real fetch and body reader. Pick the deadline by its
       // signal, since the SDK and token waits have the same duration.
@@ -819,9 +797,8 @@ for (const selection of ["practice", "strict"]) {
     });
   }
 
-  test(`recording-enabled ${selection} consent refusal never asks for a token`, async (t) => {
+  it(`recording-enabled ${selection} consent refusal never asks for a token`, async (t) => {
     const ctx = await recordedPage(t, selection, "oauth", true);
-    if (!ctx) return;
     await recordedReady(ctx.page);
     await ctx.page.locator("#audio-check-join").click();
     if (selection === "strict") {
@@ -862,7 +839,7 @@ for (const selection of ["practice", "strict"]) {
 for (const identity of ["oauth", "self-declared", "guest"]) {
   for (const selection of ["practice", "strict"]) {
     if (identity === "guest" && selection === "strict") continue;
-    test(`${identity} ${selection} counts Start, reconnect and reload requests`, async (t) => {
+    it(`${identity} ${selection} counts Start, reconnect and reload requests`, async (t) => {
       let requests = 0;
       let consents = 0;
       const bodies = [];
@@ -901,7 +878,6 @@ for (const identity of ["oauth", "self-declared", "guest"]) {
           guestModeAvailable: true,
         },
       );
-      if (!page) return;
       await page.route("**/api/interviews", (route) => {
         consents++;
         return route.fulfill({

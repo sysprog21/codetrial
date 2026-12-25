@@ -3150,6 +3150,15 @@ function renderEmptyFrameworkTable(framework) {
   return table;
 }
 
+/// One attempt's score as the chart's description and its details list both
+/// read it.
+function attemptScoreLine(point) {
+  const score = point.score === null ? "Not assessed" : String(point.score);
+  const rubric =
+    point.rubricVersion === null ? "" : `, Rubric v${point.rubricVersion}`;
+  return `Attempt ${point.attemptIndex + 1}: ${score}${rubric}`;
+}
+
 function renderPhaseChart(
   target,
   detailsTarget,
@@ -3192,13 +3201,7 @@ function renderPhaseChart(
     .replace(/[^a-z0-9-]/g, "-");
   const descriptions = points
     .filter((point) => point.frameworkAssessed)
-    .map((point) => {
-      const scoreText =
-        point.score === null ? "Not assessed" : String(point.score);
-      const rubricText =
-        point.rubricVersion === null ? "" : `, Rubric v${point.rubricVersion}`;
-      return `Attempt ${point.attemptIndex + 1}: ${scoreText}${rubricText}.`;
-    });
+    .map((point) => `${attemptScoreLine(point)}.`);
   description.textContent = descriptions.join(" ");
   wrapper.setAttribute("aria-describedby", description.id);
 
@@ -3337,11 +3340,7 @@ function renderPhaseChart(
     if (!point.frameworkAssessed) continue;
 
     const item = document.createElement("li");
-    const scoreText =
-      point.score === null ? "Not assessed" : String(point.score);
-    const rubricText =
-      point.rubricVersion === null ? "" : `, Rubric v${point.rubricVersion}`;
-    item.textContent = `Attempt ${point.attemptIndex + 1}: ${scoreText}${rubricText}`;
+    item.textContent = attemptScoreLine(point);
     detailsList.append(item);
   }
   scoreDetails.append(detailsSummary, detailsList);

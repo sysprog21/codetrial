@@ -6,31 +6,12 @@
 // than the language the page loaded with, and the edit landing where one undo
 // takes it back.
 
-import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 
-import {
-  DEFAULT_RUNTIME_CONFIG,
-  launchChromium,
-  startStaticServer,
-} from "./source.js";
+import { DEFAULT_RUNTIME_CONFIG } from "./source.js";
+import { base, browserSuite, it, openPage } from "./suite.js";
 
-let browser = null;
-let server = null;
-let base = "";
-
-before(async () => {
-  browser = await launchChromium();
-  if (!browser) return;
-  ({ server, base } = await startStaticServer({
-    runtimeConfig: DEFAULT_RUNTIME_CONFIG,
-  }));
-});
-
-after(async () => {
-  await browser?.close();
-  await new Promise((closed) => (server ? server.close(closed) : closed()));
-});
+browserSuite({ runtimeConfig: DEFAULT_RUNTIME_CONFIG });
 
 /// The interview page with the editor reachable. Waits on the placeholder
 /// bindEvents sets, because the textarea looks ready before any listener
@@ -39,11 +20,7 @@ after(async () => {
 /// A window listener records whether the last slash had its default taken. It
 /// runs after the editor's own, so it sees the answer.
 async function interviewPage(t) {
-  if (!browser) {
-    t.skip("playwright chromium unavailable");
-    return null;
-  }
-  const page = await browser.newPage();
+  const page = await openPage(t);
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
@@ -85,155 +62,117 @@ const selection = (page) =>
 const slashDefaultPrevented = (page) =>
   page.evaluate(() => globalThis.slashDefaultPrevented);
 
-test("Ctrl+/ and Cmd+/ toggle a comment on the selected lines", async (t) => {
-  const ctx = await interviewPage(t);
-  if (!ctx) return;
-  const { page, errors } = ctx;
-  try {
-    const code = "a = 1\nb = 2\nc = 3";
-    for (const chord of ["Control+/", "Meta+/"]) {
-      await setBuffer(page, code, 0, 11);
-      await page.keyboard.press(chord);
-      assert.equal(await buffer(page), "# a = 1\n# b = 2\nc = 3", chord);
-      assert.equal(await slashDefaultPrevented(page), true, chord);
-      assert.deepEqual(await selection(page), [2, 15], chord);
-      await page.keyboard.press(chord);
-      assert.equal(await buffer(page), code, chord);
-      assert.deepEqual(await selection(page), [0, 11], chord);
-    }
-    assert.deepEqual(errors, []);
-  } finally {
-    await page.close();
+it("Ctrl+/ and Cmd+/ toggle a comment on the selected lines", async (t) => {
+  const { page, errors } = await interviewPage(t);
+  const code = "a = 1\nb = 2\nc = 3";
+  for (const chord of ["Control+/", "Meta+/"]) {
+    await setBuffer(page, code, 0, 11);
+    await page.keyboard.press(chord);
+    assert.equal(await buffer(page), "# a = 1\n# b = 2\nc = 3", chord);
+    assert.equal(await slashDefaultPrevented(page), true, chord);
+    assert.deepEqual(await selection(page), [2, 15], chord);
+    await page.keyboard.press(chord);
+    assert.equal(await buffer(page), code, chord);
+    assert.deepEqual(await selection(page), [0, 11], chord);
   }
+  assert.deepEqual(errors, []);
 });
 
 for (const direction of ["forward", "backward"]) {
-  test(`comment toggling preserves a ${direction} selection and one-step undo`, async (t) => {
-    const ctx = await interviewPage(t);
-    if (!ctx) return;
-    const { page, errors } = ctx;
-    try {
-      for (const { code, end, edited, start, finish } of [
-        {
-          code: "alpha\nbeta\ngamma",
-          end: 10,
-          edited: "# alpha\n# beta\ngamma",
-          start: 2,
-          finish: 14,
-        },
-        {
-          code: "# alpha\n# beta\ngamma",
-          end: 14,
-          edited: "alpha\nbeta\ngamma",
-          start: 0,
-          finish: 10,
-        },
-      ]) {
-        await setBuffer(page, code, direction === "backward" ? end : 0);
-        for (let i = 0; i < end; i++)
-          await page.keyboard.press(
-            direction === "backward" ? "Shift+ArrowLeft" : "Shift+ArrowRight",
-          );
-        const selectionDirection = () =>
-          page
-            .locator("#editor")
-            .evaluate((editor) => editor.selectionDirection);
-        assert.equal(await selectionDirection(), direction);
-        await page.keyboard.press("Control+/");
-        assert.equal(await buffer(page), edited);
-        assert.deepEqual(await selection(page), [start, finish]);
-        assert.equal(await selectionDirection(), direction);
-        await page.keyboard.press("Shift+ArrowRight");
-        assert.deepEqual(await selection(page), [
-          start + (direction === "backward" ? 1 : 0),
-          finish + (direction === "forward" ? 1 : 0),
-        ]);
-        await page.keyboard.press("ControlOrMeta+Z");
-        assert.equal(await buffer(page), code);
-      }
-      assert.deepEqual(errors, []);
-    } finally {
-      await page.close();
+  it(`comment toggling preserves a ${direction} selection and one-step undo`, async (t) => {
+    const { page, errors } = await interviewPage(t);
+    for (const { code, end, edited, start, finish } of [
+      {
+        code: "alpha\nbeta\ngamma",
+        end: 10,
+        edited: "# alpha\n# beta\ngamma",
+        start: 2,
+        finish: 14,
+      },
+      {
+        code: "# alpha\n# beta\ngamma",
+        end: 14,
+        edited: "alpha\nbeta\ngamma",
+        start: 0,
+        finish: 10,
+      },
+    ]) {
+      await setBuffer(page, code, direction === "backward" ? end : 0);
+      for (let i = 0; i < end; i++)
+        await page.keyboard.press(
+          direction === "backward" ? "Shift+ArrowLeft" : "Shift+ArrowRight",
+        );
+      const selectionDirection = () =>
+        page.locator("#editor").evaluate((editor) => editor.selectionDirection);
+      assert.equal(await selectionDirection(), direction);
+      await page.keyboard.press("Control+/");
+      assert.equal(await buffer(page), edited);
+      assert.deepEqual(await selection(page), [start, finish]);
+      assert.equal(await selectionDirection(), direction);
+      await page.keyboard.press("Shift+ArrowRight");
+      assert.deepEqual(await selection(page), [
+        start + (direction === "backward" ? 1 : 0),
+        finish + (direction === "forward" ? 1 : 0),
+      ]);
+      await page.keyboard.press("ControlOrMeta+Z");
+      assert.equal(await buffer(page), code);
     }
+    assert.deepEqual(errors, []);
   });
 }
 
 // The page loads on Python. A toggle that read the language once would go on
 // writing `#` into every other tab.
-test("the comment marker follows the language tab", async (t) => {
-  const ctx = await interviewPage(t);
-  if (!ctx) return;
-  const { page, errors } = ctx;
-  try {
-    for (const [language, marker] of [
-      ["javascript", "//"],
-      ["python", "#"],
-    ]) {
-      await page.locator("#language-select").selectOption(language);
-      await setBuffer(page, "x", 0);
-      await page.keyboard.press("Control+/");
-      assert.equal(await buffer(page), `${marker} x`, language);
-    }
-    assert.deepEqual(errors, []);
-  } finally {
-    await page.close();
+it("the comment marker follows the language tab", async (t) => {
+  const { page, errors } = await interviewPage(t);
+  for (const [language, marker] of [
+    ["javascript", "//"],
+    ["python", "#"],
+  ]) {
+    await page.locator("#language-select").selectOption(language);
+    await setBuffer(page, "x", 0);
+    await page.keyboard.press("Control+/");
+    assert.equal(await buffer(page), `${marker} x`, language);
   }
+  assert.deepEqual(errors, []);
 });
 
 // One toggle over several lines is one edit to take back, not one per line.
-test("one undo takes a toggled block back", async (t) => {
-  const ctx = await interviewPage(t);
-  if (!ctx) return;
-  const { page, errors } = ctx;
-  try {
-    const code = "a = 1\nb = 2\nc = 3";
-    await setBuffer(page, code, 0, code.length);
-    await page.keyboard.press("Control+/");
-    assert.equal(await buffer(page), "# a = 1\n# b = 2\n# c = 3");
-    await page.keyboard.press("ControlOrMeta+Z");
-    assert.equal(await buffer(page), code);
-    assert.deepEqual(errors, []);
-  } finally {
-    await page.close();
-  }
+it("one undo takes a toggled block back", async (t) => {
+  const { page, errors } = await interviewPage(t);
+  const code = "a = 1\nb = 2\nc = 3";
+  await setBuffer(page, code, 0, code.length);
+  await page.keyboard.press("Control+/");
+  assert.equal(await buffer(page), "# a = 1\n# b = 2\n# c = 3");
+  await page.keyboard.press("ControlOrMeta+Z");
+  assert.equal(await buffer(page), code);
+  assert.deepEqual(errors, []);
 });
 
 // Holding the chord sends the keydown again with `repeat` set. Toggling on
 // each one flips the block back and forth for as long as the key is down, so
 // where it ends up depends on when the candidate lets go.
-test("a held chord toggles once", async (t) => {
-  const ctx = await interviewPage(t);
-  if (!ctx) return;
-  const { page, errors } = ctx;
-  try {
-    await setBuffer(page, "a = 1", 0);
-    await page.keyboard.down("Control");
-    await page.keyboard.down("/");
-    // A second down with no up between is how Playwright sends a repeat.
-    await page.keyboard.down("/");
-    assert.equal(await slashDefaultPrevented(page), true);
-    await page.keyboard.up("/");
-    await page.keyboard.up("Control");
-    assert.equal(await buffer(page), "# a = 1");
-    await page.keyboard.press("ControlOrMeta+Z");
-    assert.equal(await buffer(page), "a = 1");
-    assert.deepEqual(errors, []);
-  } finally {
-    await page.close();
-  }
+it("a held chord toggles once", async (t) => {
+  const { page, errors } = await interviewPage(t);
+  await setBuffer(page, "a = 1", 0);
+  await page.keyboard.down("Control");
+  await page.keyboard.down("/");
+  // A second down with no up between is how Playwright sends a repeat.
+  await page.keyboard.down("/");
+  assert.equal(await slashDefaultPrevented(page), true);
+  await page.keyboard.up("/");
+  await page.keyboard.up("Control");
+  assert.equal(await buffer(page), "# a = 1");
+  await page.keyboard.press("ControlOrMeta+Z");
+  assert.equal(await buffer(page), "a = 1");
+  assert.deepEqual(errors, []);
 });
 
-test("a slash with no modifier is still typed", async (t) => {
-  const ctx = await interviewPage(t);
-  if (!ctx) return;
-  const { page, errors } = ctx;
-  try {
-    await setBuffer(page, "a  b", 2);
-    await page.keyboard.press("/");
-    assert.equal(await buffer(page), "a / b");
-    assert.equal(await slashDefaultPrevented(page), false);
-    assert.deepEqual(errors, []);
-  } finally {
-    await page.close();
-  }
+it("a slash with no modifier is still typed", async (t) => {
+  const { page, errors } = await interviewPage(t);
+  await setBuffer(page, "a  b", 2);
+  await page.keyboard.press("/");
+  assert.equal(await buffer(page), "a / b");
+  assert.equal(await slashDefaultPrevented(page), false);
+  assert.deepEqual(errors, []);
 });
