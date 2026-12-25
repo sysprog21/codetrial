@@ -143,6 +143,7 @@ impl Default for RuntimeState {
             constraints_answer: String::new(),
             hint_rungs_given: 0,
             hint_attempt: HintAttempt::default(),
+            key_moments: super::key_moments::KeyMomentState::default(),
             follow_ups: &[],
             early_follow_up: false,
             integrity_events: Vec::new(),

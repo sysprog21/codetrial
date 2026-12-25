@@ -29,6 +29,7 @@ mod evidence;
 mod framework;
 mod hints;
 mod integrity;
+pub mod key_moments;
 mod phase_judge;
 mod problem_cases;
 mod problem_guides;
@@ -49,10 +50,8 @@ mod value;
 #[path = "../tests/unit/agent/evidence.rs"]
 mod evidence_tests;
 
-pub use events::ParseBudget;
-pub use events::apply_data_event;
-pub(crate) use events::apply_data_event_at;
-pub(crate) use events::apply_server_event_at;
+pub use events::{ParseBudget, apply_data_event};
+pub(crate) use events::{apply_data_event_at, apply_server_event_at};
 pub use evidence::ParseCache;
 pub use evidence::{
     CodeAnalysis, CodeChangeClass, CodeObservation, EvidenceLedger, LifecycleTransition,
@@ -238,9 +237,9 @@ pub const THINKING_CHECK_IN_S: u64 = 120;
 pub(crate) const THINKING_RELEASE_COOLDOWN: std::time::Duration =
     std::time::Duration::from_secs(10);
 
-pub const INTERVIEW_CONTRACT_BUNDLE_VERSION: u32 = 52;
+pub const INTERVIEW_CONTRACT_BUNDLE_VERSION: u32 = 53;
 pub const LIVE_PROMPT_VERSION: u32 = 39;
-pub const REPORT_PROMPT_VERSION: u32 = 29;
+pub const REPORT_PROMPT_VERSION: u32 = 30;
 pub const RUBRIC_VERSION: u32 = 1;
 pub const REPORT_SCHEMA_VERSION: u32 = 4;
 
@@ -843,6 +842,7 @@ pub struct RuntimeState {
     pub constraints_answer: String,
     pub hint_rungs_given: usize,
     pub hint_attempt: HintAttempt,
+    pub key_moments: key_moments::KeyMomentState,
     /// The variant's follow-ups: the first released by an early passing run,
     /// all by the evidence call that completes the coding round; see
     /// `released_follow_ups` and `early_follow_up_due`.

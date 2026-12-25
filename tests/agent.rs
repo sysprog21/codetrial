@@ -900,6 +900,8 @@ fn prompt_samples() -> Value {
         prompts[key] = json!(prompt);
     }
     prompts["openQuestionNote"] = json!(codetrial::agent::open_question_note(3));
+    prompts["keyMomentsSystem"] =
+        json!(codetrial::agent::key_moments::key_moments_system_instruction());
     prompts["earlyCloseCorrection"] =
         json!(codetrial::agent::early_close_correction(&RuntimeState {
             interview_loop: InterviewLoop::CodingOnly,

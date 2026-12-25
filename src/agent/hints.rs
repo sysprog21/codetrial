@@ -105,9 +105,7 @@ pub fn record_hint(state: &mut RuntimeState, requested: bool) -> String {
     // A request with the ladder spent gets no clue, so it is no hint: the count
     // is the help the interviewer gave.
     if clue.is_none() && requested {
-        state
-            .evidence_ledger
-            .record_hint(receipt_timestamp_ms, true, HintOutcome::LadderUsed);
+        state.record_hint_event(receipt_timestamp_ms, true, HintOutcome::LadderUsed);
         return hint_ladder_used_text(state.hints_used);
     }
     if !requested {
@@ -121,15 +119,11 @@ pub fn record_hint(state: &mut RuntimeState, requested: bool) -> String {
                 state.hint_attempt.mark = Some(state.hint_mark());
             }
             state.hint_attempt.held_back = None;
-            state
-                .evidence_ledger
-                .record_hint(receipt_timestamp_ms, requested, HintOutcome::Given);
+            state.record_hint_event(receipt_timestamp_ms, requested, HintOutcome::Given);
             hint_rung_text(state.hints_used, state.hint_rungs_given, clue)
         }
         None => {
-            state
-                .evidence_ledger
-                .record_hint(receipt_timestamp_ms, requested, HintOutcome::Given);
+            state.record_hint_event(receipt_timestamp_ms, requested, HintOutcome::Given);
             log_hint_text(state.hints_used)
         }
     }
@@ -138,7 +132,5 @@ pub fn record_hint(state: &mut RuntimeState, requested: bool) -> String {
 /// Refuses a requested rung: the ledger and the debrief both keep why.
 fn withhold(state: &mut RuntimeState, receipt_timestamp_ms: u64, held: HeldBack) {
     state.hint_attempt.held_back = Some(held);
-    state
-        .evidence_ledger
-        .record_hint(receipt_timestamp_ms, true, HintOutcome::Withheld(held));
+    state.record_hint_event(receipt_timestamp_ms, true, HintOutcome::Withheld(held));
 }

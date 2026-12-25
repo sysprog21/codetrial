@@ -1,5 +1,5 @@
 pub(crate) mod document;
-mod side_calls;
+pub(crate) mod side_calls;
 mod usage;
 pub(crate) use task_feedback::generate_task_feedback;
 pub use usage::{ModalityUsage, TokenUsage};

@@ -40,7 +40,7 @@ COUNTERS = (
 LIVE_SUMMARY = re.compile(r"\bcodetrial live_usage ")
 LIVE_EVENT = re.compile(r"\bcodetrial live_turn_usage ")
 HTTP_USAGE = re.compile(
-    r"\bgemini (report|interim|phase|help) (?!transport_failed )(?=.*\busage )"
+    r"\bgemini (report|interim|phase|help|moments) (?!transport_failed )(?=.*\busage )"
 )
 # A room name may contain a colon; the interim line's delimiter is the colon
 # followed by a space.
@@ -48,6 +48,7 @@ TRANSPORT_FAILED = re.compile(r"\bgemini report transport_failed room=(\S+)")
 INTERIM_SKIPPED = re.compile(r"\binterim review skipped room=(\S+?): ")
 PHASE_SKIPPED = re.compile(r"\bphase judge skipped room=(\S+?): ")
 HELP_SKIPPED = re.compile(r"\bhelp grade skipped room=(\S+?): ")
+MOMENTS_SKIPPED = re.compile(r"\bkey moments skipped room=(\S+?): ")
 CONTEXT_REFRESH = re.compile(r"\bcodetrial context_refresh ")
 
 UNKNOWN = "unknown"
@@ -216,6 +217,7 @@ class Room:
             "interim_skipped": 0,
             "phase_judge_skipped": 0,
             "help_grade_skipped": 0,
+            "key_moments_skipped": 0,
         }
         self.refreshes = {}
 
@@ -285,6 +287,7 @@ def analyze(lines, room_filter=None):
                 "interim ",
                 "phase judge ",
                 "help grade ",
+                "key moments ",
             )
         ):
             continue
@@ -293,6 +296,7 @@ def analyze(lines, room_filter=None):
             or INTERIM_SKIPPED.search(line)
             or PHASE_SKIPPED.search(line)
             or HELP_SKIPPED.search(line)
+            or MOMENTS_SKIPPED.search(line)
         )
         if failure:
             state = room_state(failure.group(1))
@@ -302,6 +306,7 @@ def analyze(lines, room_filter=None):
                     INTERIM_SKIPPED: "interim_skipped",
                     PHASE_SKIPPED: "phase_judge_skipped",
                     HELP_SKIPPED: "help_grade_skipped",
+                    MOMENTS_SKIPPED: "key_moments_skipped",
                 }[failure.re]
                 state.failures[key] += 1
             continue
