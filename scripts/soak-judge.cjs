@@ -42,22 +42,21 @@ function lineFields(line, room) {
   );
 }
 
-/// A field that is a whole number, as a number; anything else, `none` and a
-/// field a legacy line never had included, is `null`.
+/// A field that is a whole number, as a number; anything else, `none` and an
+/// absent field included, is `null`.
 function whole(value) {
   return /^-?\d+$/.test(value ?? "") ? Number(value) : null;
 }
 
 /// The `replacement:` lines of one room, in the order logged, each once.
 ///
-/// A line that carries the ids appended with the lifecycle identity
-/// (`pid`, `session`, `episode`, `replacement`) is one replacement per id, so
-/// two swaps logged at the same displayed clock stay two and the same swap read
-/// from the agent's output and from the server's log is counted once. A legacy
-/// line has no ids and is told apart by the clock it was logged at, however the
-/// two logs spell the rest of it. A line that does not carry a known trigger
-/// and handover is left out, so a renamed value turns into a missing handover,
-/// which fails, and not into a silent pass.
+/// A line is one replacement per lifecycle identity (`pid`, `session`,
+/// `episode`, `replacement`), so two swaps logged at the same displayed clock
+/// stay two and the same swap read from the agent's output and from the
+/// server's log is counted once. A line missing any of the ids is kept with
+/// them `null`, for `judgeSoak` to fail. A line that does not carry a known
+/// trigger and handover is left out, so a renamed value turns into a missing
+/// handover, which fails, and not into a silent pass.
 function parseReplacements(log, room) {
   const seen = new Set();
   const replacements = [];
@@ -68,21 +67,16 @@ function parseReplacements(log, room) {
     if (!TRIGGERS.includes(fields.trigger)) continue;
     if (!HANDOVERS.includes(fields.handover)) continue;
     if (!fields.at) continue;
-    const ids = {
-      pid: whole(fields.pid),
-      session: whole(fields.session),
-      episode: whole(fields.episode),
-      replacement: whole(fields.replacement),
-    };
-    const identified = Object.values(ids).every((id) => id !== null);
     const replacement = {
       line,
       at: fields.at,
       trigger: fields.trigger,
       handover: fields.handover,
       fallback: fields.fallback ?? "none",
-      legacy: !identified,
-      ...ids,
+      pid: whole(fields.pid),
+      session: whole(fields.session),
+      episode: whole(fields.episode),
+      replacement: whole(fields.replacement),
       oldSocket: whole(fields.old_socket),
       newSocket: whole(fields.new_socket),
       obligation: whole(fields.obligation),
@@ -96,15 +90,17 @@ function parseReplacements(log, room) {
   return replacements;
 }
 
-/// What tells one parsed replacement from another: its ids when the line
-/// carries them, else the clock it was displayed at. Anything that merges
-/// replacements across reads must use this and not `at`, or two swaps at one
-/// displayed clock collapse.
-function replacementKey(r) {
-  return r.legacy
-    ? `at:${r.at}`
-    : `id:${r.pid}:${r.session}:${r.episode}:${r.replacement}`;
-}
+/// What tells one parsed replacement from another: its ids, and with any of
+/// them missing also the clock it was displayed at, so two such lines (each a
+/// failure of the soak) are both reported unless both are the same line read
+/// twice. Anything that merges replacements across reads must use this and not
+/// `at`, or two swaps at one displayed clock collapse.
+const replacementKey = (r) => {
+  const ids = `${r.pid}:${r.session}:${r.episode}:${r.replacement}`;
+  return [r.pid, r.session, r.episode, r.replacement].includes(null)
+    ? `at:${r.at}:${ids}`
+    : `id:${ids}`;
+};
 
 /// What tells one replacement episode from another, on an episode and on the
 /// replacement that ended it alike.
@@ -223,7 +219,8 @@ function parseEpisodes(log, room) {
 /// What the episodes of one room say about whether each start resolved once:
 /// the ones still `incomplete`, the unmatched end lines, ids that do not grow
 /// in the order logged within a `(pid, session)`, and milestones out of order.
-/// A milestone that was not reached is `null` and is skipped.
+/// A milestone that was not reached is `null` and is skipped. The soak prints
+/// the reasons and does not judge by them: judgeEpisodeReplies is the verdict.
 function judgeEpisodes({ episodes, unmatched }) {
   const reasons = [];
   const incomplete = episodes.filter((e) => e.result === "incomplete");
@@ -266,11 +263,9 @@ function judgeEpisodes({ episodes, unmatched }) {
       );
     }
   }
-  const structural = reasons.slice(incomplete.length > 0 ? 1 : 0);
   return {
     ok: reasons.length === 0,
     reasons,
-    structural,
     incomplete: incomplete.length,
   };
 }
@@ -610,13 +605,12 @@ function installedSwapKeys(log, room) {
   return [...keys];
 }
 
-/// The identified `replacement:` lines that no installed episode accounts
-/// for. A swap whose start and end lines were never captured would otherwise be
-/// judged by the other episodes alone.
+/// The `replacement:` lines that no installed episode accounts for. A swap
+/// whose start and end lines were never captured would otherwise be judged by
+/// the other episodes alone.
 function replacementsWithoutEpisode(replacements, episodes) {
   return replacements.filter(
     (r) =>
-      !r.legacy &&
       !episodes.some(
         (e) =>
           e.pid === r.pid &&
@@ -705,6 +699,11 @@ function judgeSoak({
   const cap = [];
   const tally = tallyReplacements(replacements);
   for (const r of replacements) {
+    if ([r.pid, r.session, r.episode, r.replacement].includes(null)) {
+      structural.push(
+        `a replacement line without its ids, so no episode accounts for it, at=${r.at}`,
+      );
+    }
     if (r.handover !== "degraded") continue;
     if (r.trigger === "watchdog" && STALL_FALLBACKS.has(r.fallback)) continue;
     structural.push(
@@ -789,7 +788,7 @@ function rotationFacts({ replacements, goAway, expired, episodes, unmatched }) {
   // The episode that ended in this replacement, or none: one logged without
   // ids, or whose episode names another replacement or socket, has no episode.
   const matched = (r) => {
-    const episode = r.legacy ? undefined : episodeOf.get(episodeKey(r));
+    const episode = episodeOf.get(episodeKey(r));
     return episode?.replacement === r.replacement &&
       episode?.newSocket === r.newSocket
       ? episode
@@ -1110,9 +1109,6 @@ function roomLogged(log, needle, room) {
 }
 
 module.exports = {
-  EPISODES_KEPT,
-  MAX_WATCHDOG_REBUILDS,
-  VERDICT_MODES,
   clockCoverage,
   clockEvidenceLines,
   completeLines,

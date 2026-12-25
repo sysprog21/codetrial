@@ -9,9 +9,10 @@ import counts from "../../scripts/judge-case-counts.cjs";
 import { checkAnswer } from "../../web/lib.js";
 
 test("every scenario resolves to a judge with cases", () => {
-  const checked = counts.validateJudgeCaseCounts();
-  assert.equal(checked, Object.keys(counts.problemPages).length);
-  assert.ok(checked > 0);
+  const problemIds = Object.keys(counts.problemPages);
+  assert.ok(problemIds.length > 0);
+  for (const problemId of problemIds)
+    assert.ok(counts.judgeCases(problemId).length > 0, problemId);
 });
 
 test("every judge case expects an answer its own checker accepts", () => {
@@ -164,9 +165,9 @@ test("browser case counts follow changes to their judge fixture", (t) => {
     { input: [], expected: [] },
   ];
   replaceJudge(t, () => ({ cases }));
-  assert.equal(counts.judgeCaseCount("two-sum"), 2);
+  assert.equal(counts.judgeCases("two-sum").length, 2);
   cases.push({ input: [], expected: [] });
-  assert.equal(counts.judgeCaseCount("two-sum"), 3);
+  assert.equal(counts.judgeCases("two-sum").length, 3);
   assert.doesNotThrow(() =>
     counts.validateReportCaseCount("Test results · 0/3", "two-sum"),
   );
@@ -178,10 +179,7 @@ test("browser case counts follow changes to their judge fixture", (t) => {
 
 test("an unknown or omitted problem has no default case count", () => {
   for (const problemId of ["unknown", undefined])
-    assert.throws(
-      () => counts.judgeCaseCount(problemId),
-      /no scenario page for/,
-    );
+    assert.throws(() => counts.judgeCases(problemId), /no scenario page for/);
 });
 
 test("empty or malformed judge cases fail validation", (t) => {
@@ -189,11 +187,7 @@ test("empty or malformed judge cases fail validation", (t) => {
   replaceJudge(t, () => fixture);
   for (fixture of [{}, { cases: [] }, { cases: {} }]) {
     assert.throws(
-      () => counts.judgeCaseCount("two-sum"),
-      /two-sum: judge has no cases/,
-    );
-    assert.throws(
-      () => counts.validateJudgeCaseCounts(),
+      () => counts.judgeCases("two-sum"),
       /two-sum: judge has no cases/,
     );
   }
@@ -311,7 +305,7 @@ test("malformed or impossible report counts fail validation", () => {
 });
 
 test("a stale live report total fails validation", () => {
-  const total = counts.judgeCaseCount("two-sum");
+  const total = counts.judgeCases("two-sum").length;
   assert.deepEqual(
     counts.validateReportCaseCount(`Test results · 0/${total}`, "two-sum"),
     {
@@ -373,7 +367,7 @@ test("live report validation follows the current judge instead of the saved tota
 });
 
 test("report result changes retain the report shape and problem checks", () => {
-  const result = `Test results · 0/${counts.judgeCaseCount("two-sum")}`;
+  const result = `Test results · 0/${counts.judgeCases("two-sum").length}`;
   const live = liveReport(result);
   assert.throws(
     () =>

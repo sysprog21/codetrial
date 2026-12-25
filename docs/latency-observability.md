@@ -226,8 +226,7 @@ below the normal float range and lose precision, and from about 541 they read 0
 in the JSON; `log10` gives the base-10 logarithm of `p`, `min_p` and
 `untied_min_p` from their exact ratios, and the line prints such a p from it
 (1100 sessions split evenly at the extremes: `p=6.12e-330`). With `--json`, each
-kind's result is `session_shift` under `origins.<origin>.kinds.<kind>` (under
-`comparison` with `--control-adapter`, which compares the session line too):
+kind's result is `session_shift` under `origins.<origin>.kinds.<kind>`:
 `sessions`, `medians_ms`, `replies`, `dropped`, `p`, `after_faster`, `min_p`,
 `untied_min_p`, `log10` and `method`. Interleave the two arms' sessions so that
 provider drift falls on both alike.
@@ -642,9 +641,10 @@ only its overflow log reports.
 episodes (one per `(pid, session, episode)`, with a missing end as `result:
 "incomplete"`) and the end lines that match no start; `judgeEpisodes` reports
 unresolved starts, unmatched ends, ids that do not grow and milestones out of
-order; `parseClock` and `clockCoverage(samples, seconds)` read the clock
-samples. `parseReplacements` deduplicates a line that carries all four ids by
-those ids and a legacy line, which has none, by its displayed clock as before.
+order, which a soak prints and does not judge by; `parseClock` and
+`clockCoverage(samples, seconds)` read the clock samples. `parseReplacements`
+deduplicates lines by their four ids, and `judgeSoak` fails a run that logged a
+line without all of them.
 
 `parseObligations(log, room)` reads the `reply_latency` records of one room
 into one entry per `(pid, session, obligation)`, and `judgeEpisodeReplies`
@@ -757,29 +757,6 @@ a lifecycle conflict.
 
 The key=value summary adds these lines only when a log has obligations or
 episodes, so a legacy log's summary is unchanged.
-
-### Control adapter
-
-`--compare BEFORE_LOG --control-adapter SHA` reads BEFORE_LOG as a legacy control
-produced by revision `SHA` and compares it with the log under test on the
-metrics a legacy log shows: replies and captures, the stall rate, time beyond
-the silence window by origin and tool round, and origin to native capture. The
-revision must be one the adapter lists (it is a full 40 character revision,
-checked against `CONTROL_REVISIONS`); another is refused. The log under test
-must carry the lifecycle ids: every record whose origin is not
-`provider_event` needs `obligation`, `obligation_outcome` and the keys
-`obligation_episode_count`, `owed_start_interview_ms` and `interview_ms`
-(a null clock reading is an unknown endpoint, a missing key is a missing id).
-A log with no such record at all, that lacks them in even one record, or that
-has any rejected record (a record with an obligation and no outcome is rejected
-by the parser and would otherwise vanish) fails with a message on stderr and
-exit status 1, and prints no comparison; there is no fallback that reads it
-as legacy. A control log that carries them is not a legacy log and is refused
-too. The output lists what the control cannot show and so is not
-compared: owed gaps and censoring, owed seconds per interview-hour, obligation
-outcomes, carried debt, replacement episodes, setup-to-first-output, socket
-pressure, ingress, quarantine and omission counts, sockets observed and the
-runtime task counts.
 
 ## What is not measured
 

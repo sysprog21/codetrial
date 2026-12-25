@@ -21,12 +21,13 @@ label write fails, after the other writes went ahead.
 """
 
 import argparse
-import json
 import os
-import subprocess
 import sys
-import time
 from urllib.parse import quote
+
+# These scripts are also loaded by path, which puts nothing on sys.path.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from gh_read import gh, read, repositories  # noqa: E402
 
 # First match wins, so a narrower rule sits above the broader one it carves
 # out of: src/web/token.rs is LiveKit's, the rest of src/web/ the backend's.
@@ -82,9 +83,6 @@ query($owner: String!, $name: String!, $endCursor: String) {
 }
 """
 
-# Seconds between tries of a failed read; the tests set it to 0.
-PAUSE = float(os.environ.get("SCOPE_LABEL_PAUSE", "5"))
-
 
 def area(path):
     """The label of the first rule matching PATH, or None."""
@@ -114,52 +112,13 @@ def changes(prs):
     return out
 
 
-def gh(*args):
-    return subprocess.run(["gh", *args], capture_output=True, text=True, check=False)
-
-
-def read(*args):
-    """gh's answer to a read, tried three times, as ready-label.py does."""
-    for attempt in range(3):
-        if attempt:
-            time.sleep(PAUSE)
-        result = gh(*args)
-        if result.returncode == 0:
-            break
-    return result
-
-
-def pages(text):
-    """The JSON documents --paginate prints back to back, one per page."""
-    decoder, pos = json.JSONDecoder(), 0
-    while True:
-        while pos < len(text) and text[pos].isspace():
-            pos += 1
-        if pos == len(text):
-            return
-        page, pos = decoder.raw_decode(text, pos)
-        yield page["data"]["repository"]
-
-
 def open_prs(repo):
     """Every open pull request with its labels and all its changed paths, or
     None when a read fails."""
-    owner, name = repo.split("/", 1)
-    result = read(
-        "api",
-        "graphql",
-        "--paginate",
-        "-F",
-        f"owner={owner}",
-        "-F",
-        f"name={name}",
-        "-f",
-        f"query={QUERY}",
-    )
-    if result.returncode != 0:
-        sys.stderr.write(result.stderr)
+    pages = repositories(repo, QUERY)
+    if pages is None:
         return None
-    prs = [pr for page in pages(result.stdout) for pr in page["pullRequests"]["nodes"]]
+    prs = [pr for page in pages for pr in page["pullRequests"]["nodes"]]
     for pr in prs:
         files = pr.pop("files")
         pr["paths"] = [f["path"] for f in files["nodes"]]

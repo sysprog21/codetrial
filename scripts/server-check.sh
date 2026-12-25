@@ -39,16 +39,7 @@ else
     # compiler errors reach the caller before anything is launched.
     cargo build --manifest-path "$ROOT/Cargo.toml" --bin codetrial
 
-    PORT=${PORT:-}
-    if [ -z "$PORT" ]; then
-        PORT=$(node -e "const s=require('net').createServer();s.listen(0,'127.0.0.1',()=>{console.log(s.address().port);s.close();});")
-    fi
-    BASE_URL="http://127.0.0.1:$PORT"
-
-    if curl -fsS "$BASE_URL" > /dev/null 2>&1; then
-        echo "Port $PORT is already serving HTTP; set PORT to a free port." >&2
-        exit 1
-    fi
+    choose_port || exit 1
 
     env -u LIVEKIT_URL -u LIVEKIT_API_KEY -u LIVEKIT_API_SECRET -u GOOGLE_API_KEY \
         SESSION_SECRET=browser-check-session \

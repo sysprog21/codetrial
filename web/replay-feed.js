@@ -134,8 +134,8 @@ export function closeReplay() {
 /// interview that is still happening, and a queue that grew through an outage
 /// would deliver a burst of stale state after it, on top of the newer state
 /// that had already arrived. A batch the server never answers is dropped the
-/// same way, since every later one waits behind it. A refusal to serve for a minute is not an outage:
-/// that batch is kept and sent when the minute is up.
+/// same way, since every later one waits behind it. A refusal to serve for a
+/// minute is not an outage: that batch is kept and sent when the minute is up.
 /// One flush at a time, in the order they were asked for.
 ///
 /// `recordReplay` starts one whenever the queue fills, and the interview's end

@@ -1,6 +1,5 @@
 """Persistent reviewer delivery, cancellation and explicit retries over real processes."""
 
-import importlib.util
 import json
 import os
 import select
@@ -14,21 +13,15 @@ from unittest.mock import patch
 from urllib.parse import urlsplit
 import urllib.request
 
-SUPPORT = importlib.util.spec_from_file_location(
-    "support", Path(__file__).with_name("support.py")
-)
-support = importlib.util.module_from_spec(SUPPORT)
-SUPPORT.loader.exec_module(support)
+import support
+
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILL = ROOT / ".claude/skills/codetrial-review"
 
 
 def module(name, path):
-    spec = importlib.util.spec_from_file_location(name, path)
-    value = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(value)
-    return value
+    return support.load(path)
 
 
 workbench = module("worker_workbench", SKILL / "workbench.py")
@@ -165,6 +158,20 @@ Path(sys.argv[sys.argv.index('--output-last-message')+1]).write_text(json.dumps(
         self.assertIsNotNone(view[0], text)
         self.assertEqual([b["t"] for b in view[0]], ["p", "flow"])
 
+    def test_a_revised_answer_is_read_with_the_note_it_replies_to(self):
+        self.submit()
+        self.start()
+        self.until(lambda: self.app.snapshot()["status"] == "reflection_needed")
+        note = self.app.snapshot()["feedback"]
+        self.submit("This fixture now answers what the last note asked about.")
+        self.until(lambda: self.app.snapshot()["status"] == "reflection_needed")
+        first, second = (
+            json.loads(prompt[prompt.index('{"head"') :])["previous_feedback"]
+            for prompt in self.prompts()
+        )
+        self.assertIsNone(first)
+        self.assertEqual(second["notes"], note["notes"])
+
     def test_a_note_that_still_does_not_read_is_stored_and_shown_as_text(self):
         self.drawable()
         self.mode("drawn-bad")
@@ -191,6 +198,28 @@ Path(sys.argv[sys.argv.index('--output-last-message')+1]).write_text(json.dumps(
         self.assertLessEqual(len(note), 8000)
         self.assertIn("condensed or left out", note)
 
+    def evidence(
+        self,
+        path="asked.py",
+        quote="the_passage_the_question_is_about()",
+        answer="It calls the_passage_the_question_is_about() before replying to the caller.",
+    ):
+        """What the reviewer is given to check an answer about `quote` with."""
+        question = {
+            "id": "core",
+            "path": path,
+            "prompt": "What does this passage do?",
+            "quote": quote,
+        }
+        self.questions.write_text(json.dumps([question]))
+        self.app = workbench.Workbench(self.bundle, self.questions)
+        self.app.revoke = lambda: None
+        self.submit(answer)
+        self.start()
+        self.until(lambda: self.app.snapshot()["status"] == "reflection_needed")
+        prompt = next(self.root.glob("prompt-*")).read_text()
+        return json.loads(prompt[prompt.index('{"head"') :])
+
     def test_the_question_file_is_shown_first_when_the_diff_must_be_cut(self):
         big = lambda name: (  # noqa: E731
             f"diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n@@ -0,0 +1,9000 @@\n"
@@ -209,27 +238,7 @@ Path(sys.argv[sys.argv.index('--output-last-message')+1]).write_text(json.dumps(
             for name in ("one.py", "two.py", "three.py", "asked.py")
         ]
         (self.bundle / "manifest.json").write_text(json.dumps(manifest))
-        self.questions.write_text(
-            json.dumps(
-                [
-                    {
-                        "id": "core",
-                        "path": "asked.py",
-                        "prompt": "What does the asked passage do?",
-                        "quote": "the_passage_the_question_is_about()",
-                    }
-                ]
-            )
-        )
-        self.app = workbench.Workbench(self.bundle, self.questions)
-        self.app.revoke = lambda: None
-        self.submit(
-            "It calls the_passage_the_question_is_about() before replying to the caller."
-        )
-        self.start()
-        self.until(lambda: self.app.snapshot()["status"] == "reflection_needed")
-        prompt = next(self.root.glob("prompt-*")).read_text()
-        evidence = json.loads(prompt[prompt.index('{"head"') :])
+        evidence = self.evidence()
         self.assertIn("the_passage_the_question_is_about()", evidence["diff"])
         self.assertTrue(evidence["diff_truncated"])
         # The notice is a paragraph of its own, so a drawing it follows still closes.
@@ -263,27 +272,7 @@ Path(sys.argv[sys.argv.index('--output-last-message')+1]).write_text(json.dumps(
             {"path": n, "additions": 1, "deletions": 1} for n in [*names, "asked.py"]
         ]
         (self.bundle / "manifest.json").write_text(json.dumps(manifest))
-        self.questions.write_text(
-            json.dumps(
-                [
-                    {
-                        "id": "core",
-                        "path": "asked.py",
-                        "prompt": "What does the asked passage do?",
-                        "quote": "the_passage_the_question_is_about()",
-                    }
-                ]
-            )
-        )
-        self.app = workbench.Workbench(self.bundle, self.questions)
-        self.app.revoke = lambda: None
-        self.submit(
-            "It calls the_passage_the_question_is_about() before replying to the caller."
-        )
-        self.start()
-        self.until(lambda: self.app.snapshot()["status"] == "reflection_needed")
-        prompt = next(self.root.glob("prompt-*")).read_text()
-        evidence = json.loads(prompt[prompt.index('{"head"') :])
+        evidence = self.evidence()
         self.assertIn("the_passage_the_question_is_about()", evidence["diff"])
         self.assertTrue(evidence["files_without_context"])
         self.assertEqual(evidence["files_counts_only"], [])
@@ -329,27 +318,7 @@ Path(sys.argv[sys.argv.index('--output-last-message')+1]).write_text(json.dumps(
             {"path": "asked.py", "additions": 1, "deletions": 0},
         ]
         (self.bundle / "manifest.json").write_text(json.dumps(manifest))
-        self.questions.write_text(
-            json.dumps(
-                [
-                    {
-                        "id": "core",
-                        "path": "asked.py",
-                        "prompt": "What does the asked passage do?",
-                        "quote": "the_passage_the_question_is_about()",
-                    }
-                ]
-            )
-        )
-        self.app = workbench.Workbench(self.bundle, self.questions)
-        self.app.revoke = lambda: None
-        self.submit(
-            "It calls the_passage_the_question_is_about() before replying to the caller."
-        )
-        self.start()
-        self.until(lambda: self.app.snapshot()["status"] == "reflection_needed")
-        prompt = next(self.root.glob("prompt-*")).read_text()
-        evidence = json.loads(prompt[prompt.index('{"head"') :])
+        evidence = self.evidence()
         shown = evidence["diff"]
         self.assertIn(
             "lines moved here from a.py:2 (unchanged text not repeated)", shown
@@ -376,27 +345,11 @@ Path(sys.argv[sys.argv.index('--output-last-message')+1]).write_text(json.dumps(
             {"path": "other.py", "additions": 9000, "deletions": 0},
         ]
         (self.bundle / "manifest.json").write_text(json.dumps(manifest))
-        self.questions.write_text(
-            json.dumps(
-                [
-                    {
-                        "id": "core",
-                        "path": "core.py",
-                        "prompt": "What does the core file do?",
-                        "quote": "core line 7",
-                    }
-                ]
-            )
+        evidence = self.evidence(
+            "core.py",
+            "core line 7",
+            "It numbers the core lines one by one so each can be told apart later.",
         )
-        self.app = workbench.Workbench(self.bundle, self.questions)
-        self.app.revoke = lambda: None
-        self.submit(
-            "It numbers the core lines one by one so each can be told apart later."
-        )
-        self.start()
-        self.until(lambda: self.app.snapshot()["status"] == "reflection_needed")
-        prompt = next(self.root.glob("prompt-*")).read_text()
-        evidence = json.loads(prompt[prompt.index('{"head"') :])
         size = len(evidence["diff"].encode())
         self.assertLessEqual(size, 200000)
         # Nearly all of the budget went to the file that was asked about.

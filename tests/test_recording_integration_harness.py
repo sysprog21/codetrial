@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Provider-free contract tests for the recording lifecycle harness."""
 
-import importlib.util
 import json
 import os
 import subprocess
@@ -10,12 +9,8 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import support
 
-SPEC = importlib.util.spec_from_file_location(
-    "support", Path(__file__).with_name("support.py")
-)
-support = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(support)
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "recording-integration.sh"
@@ -327,6 +322,33 @@ fi
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(f"cleanup timed out: {expected}", result.stderr)
                 self.assertNotIn("cleanup_status", document)
+
+
+class CleanupScriptTests(unittest.TestCase):
+    def test_a_dry_run_expires_nothing(self):
+        for arguments in (
+            ["--dry-run", "--expire", RECORDING_ID],
+            ["--expire", RECORDING_ID, "--dry-run"],
+        ):
+            with self.subTest(arguments=arguments), tempfile.TemporaryDirectory() as t:
+                directory = Path(t)
+                database, log = directory / "accounts.db", directory / "sql"
+                database.touch()
+                support.write_executable(
+                    directory / "sqlite3",
+                    f"#!/bin/sh\nprintf '%s' \"$2\" >> '{log}'\necho 1\n",
+                )
+                result = subprocess.run(
+                    ["sh", ROOT / "scripts/recording-cleanup.sh", "--db", database]
+                    + arguments,
+                    capture_output=True,
+                    text=True,
+                    env=os.environ | {"PATH": f"{directory}:{os.environ['PATH']}"},
+                    check=False,
+                )
+                self.assertFalse(log.exists(), "the database was written")
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("--dry-run", result.stderr)
 
 
 if __name__ == "__main__":

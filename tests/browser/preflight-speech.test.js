@@ -1,7 +1,14 @@
 // Browser playback cannot prove physical audibility through system effects.
 import assert from "node:assert/strict";
 import { DEFAULT_RUNTIME_CONFIG } from "./source.js";
-import { FAKE_MEDIA, base, browserSuite, it, openPage } from "./suite.js";
+import {
+  FAKE_MEDIA,
+  base,
+  browserSuite,
+  it,
+  openPage,
+  readyToStart,
+} from "./suite.js";
 
 browserSuite({ args: FAKE_MEDIA, runtimeConfig: DEFAULT_RUNTIME_CONFIG });
 
@@ -954,11 +961,7 @@ it("starting the interview stops preflight speech while keeping the microphone",
   await page.route("**/api/token", (route) =>
     route.fulfill({ status: 503, body: "local test" }),
   );
-  await page.locator("#camera-skip").click();
-  await page.locator("#audio-heard").click();
-  await page.waitForFunction(
-    () => !document.querySelector("#audio-check-join").disabled,
-  );
+  await readyToStart(page);
   await playLoopedSpeech(page);
   const stopped = await page.evaluate(() => {
     document.querySelector("#audio-check-join").click();

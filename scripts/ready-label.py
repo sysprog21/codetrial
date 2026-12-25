@@ -57,10 +57,12 @@ fails, after the other writes went ahead.
 import argparse
 import json
 import os
-import subprocess
 import sys
-import time
 from urllib.parse import quote
+
+# These scripts are also loaded by path, which puts nothing on sys.path.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from gh_read import gh, read, repositories  # noqa: E402
 
 LABEL = "ready for maintainer review"
 
@@ -111,9 +113,6 @@ query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
   }
 }
 """
-
-# Seconds between tries of a failed read; the tests set it to 0.
-PAUSE = float(os.environ.get("READY_LABEL_PAUSE", "5"))
 
 # STALE is a run GitHub gave up on after it sat unfinished for days: it never
 # passed, so it cannot stand for a passing gates lane.
@@ -284,35 +283,6 @@ def changes(prs):
     return out
 
 
-def gh(*args):
-    return subprocess.run(["gh", *args], capture_output=True, text=True, check=False)
-
-
-def read(*args):
-    """gh's answer to a read, tried three times: a query this heavy meets a 502
-    now and then, and a scheduled run that fails mails whoever last changed
-    the cron. A refused token or a bad query still fails on the third try."""
-    for attempt in range(3):
-        if attempt:
-            time.sleep(PAUSE)
-        result = gh(*args)
-        if result.returncode == 0:
-            break
-    return result
-
-
-def pages(text):
-    """The JSON documents --paginate prints back to back, one per page."""
-    decoder, pos = json.JSONDecoder(), 0
-    while True:
-        while pos < len(text) and text[pos].isspace():
-            pos += 1
-        if pos == len(text):
-            return
-        page, pos = decoder.raw_decode(text, pos)
-        yield page["data"]["repository"]
-
-
 def held_runs(repo):
     """The workflow runs held for a maintainer's approval, or None when the API
     fails."""
@@ -334,36 +304,26 @@ def held_runs(repo):
 def open_prs(repo):
     """Every open pull request with all its threads and the names of its runs
     held for approval, or None when the API fails."""
-    owner, name = repo.split("/", 1)
-    names = ("-F", f"owner={owner}", "-F", f"name={name}")
-    result = read(
-        "api", "graphql", "--paginate", *names, "-f", f"query={QUERY}{THREAD}"
-    )
-    if result.returncode != 0:
-        sys.stderr.write(result.stderr)
+    pages = repositories(repo, QUERY + THREAD)
+    if pages is None:
         return None
-    prs = [pr for page in pages(result.stdout) for pr in page["pullRequests"]["nodes"]]
+    prs = [pr for page in pages for pr in page["pullRequests"]["nodes"]]
     for pr in prs:
         threads = pr["reviewThreads"]
         more = threads.pop("threadPages", None) or {}
         if not more.get("hasNextPage"):
             continue
-        result = read(
-            "api",
-            "graphql",
-            "--paginate",
-            *names,
+        later = repositories(
+            repo,
+            LATER_THREADS + THREAD,
             "-F",
             f"number={pr['number']}",
             "-f",
             f"endCursor={more['endCursor']}",
-            "-f",
-            f"query={LATER_THREADS}{THREAD}",
         )
-        if result.returncode != 0:
-            sys.stderr.write(result.stderr)
+        if later is None:
             return None
-        for page in pages(result.stdout):
+        for page in later:
             threads["nodes"] += page["pullRequest"]["reviewThreads"]["nodes"]
     held = held_runs(repo)
     if held is None:

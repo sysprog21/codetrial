@@ -1,3 +1,5 @@
+import { formatTime } from "./lib.js";
+
 // MediaRecorder writes a live WebM: the header goes out before the duration
 // is known, so it has none and Chrome shows no total. Given the first
 // bytes of a recording, return them up to the end of Segment > Info with a
@@ -471,8 +473,7 @@ export function initLocalRecording({
       onRecordingChange?.(true);
       const tick = () => {
         const seconds = Math.floor((performance.now() - startedAt) / 1000);
-        const elapsed = `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
-        stop.textContent = `End recording ${elapsed}`;
+        stop.textContent = `End recording ${formatTime(seconds)}`;
       };
       tick();
       paint("Recording locally.");

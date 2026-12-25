@@ -276,68 +276,9 @@ includes the manifest-byte digest, decoded frame count/duration and byte count,
 not audio bytes. The tests generate deterministic WAV/PCM fixtures in temporary
 directories and remove them afterward; their outcomes prove validation mechanics.
 
-## Offline evidence correlation
+## Not built yet
 
-`scripts/replay-evidence.cjs` reads finalized, drained floor and latency
-artifacts with the same bounded input reader used by the fixture loader.
-Framing and capture-incomplete checks apply to the whole stream. Unknown
-numeric clocks remain visible as unusable evidence; malformed fields and
-ambiguous duplicate records refuse correlation. This utility is being
-integrated into the named adapters; its existence does not establish a working
-browser/socket replay or a trial verdict.
-
-The caller pins process, room, session and socket from pre-injection evidence.
-It supplies a trial-local span of producer clock samples and bracketing harness
-samples with an explicit clock identity. A Node clock and a page clock cannot
-be substituted for each other. `scripts/replay-clock.cjs` checks sampled offset
-intervals for consistency, then maps with their conservative hull rather than
-using their intersection as extra precision. Each projected event includes the
-producer's whole-millisecond quantization. Producer sampling uncertainty must
-include at least two milliseconds of rounding; harness uncertainty must include
-at least one. The trial window needs an additional full interval-width margin
-inside the harness samples so every potentially touching event stays bracketed. `uncertainty_ms` is the complete
-projected interval width, bounded by the caller's `maxUncertaintyMs`; a gate's
-maximum age is a separate condition for the adapter to enforce.
-
-The selected sample span must include every retained sample between its
-endpoints and bracket the trial; it cannot be chosen based on an expected
-outcome. Drift outside the trial span is not a veto on its own. Unsampled wall
-clock changes are not detectable from these samples. Missing brackets,
-excessive uncertainty or inconsistent sampled clocks cannot support a verdict.
-Record selection uses opening times, never arrival order or the largest emitted
-sequence. A record whose opening interval touches a trial endpoint is ambiguous.
-The utility returns all candidate, preexisting, unusable and invalidating
-evidence; choosing and judging the scenario remains the common judge's job.
-
-A floor record's socket identifies its emission context. Current room recovery
-flushes the floor tracker before advancing the socket; a consumer must still
-check replacement evidence rather than treating a matching socket as proof of
-an opening generation. No correlation result establishes physical audibility.
-
-## Provisional and finalized tool gates
-
-`scripts/replay-gates.cjs` selects an accepted-and-sent tool acknowledgement
-from a snapshot of both diagnostic families. It pins the room actually joined
-and a unique process/session (or a known agent child PID), then derives the
-socket from the candidate. A hint also requires `hint_given`; every candidate
-requires explicit `closing: false`. Missing legacy context remains unknown.
-Same-turn batches are distinct by exact diagnostic-line digest, not turn ID.
-
-A live candidate and its wall-pair age estimate are provisional. Decode,
-resume, budget admission and the final page-state check still belong to the
-adapter. Only finalized, drained evidence can establish gate alignment:
-any newer batch or authoritative boundary before injection expires the selected
-acknowledgement, even if the line arrived late. An event overlapping injection
-stays unknown. A normal completion strictly after injection is an outcome;
-replacement, discarded or terminal state before the observation window ends
-invalidates alignment across every socket of the pinned process/session.
-A socket pressure summary is a best-effort record written once when a socket
-is released, so it carries a drop time rather than an interval. A discarded
-one comes from a standby socket that may never have carried the gate; it
-still invalidates, which can only exclude a trial, never align one.
-
-Freshness uses one fixture maximum age in both phases. An age interval wholly
-past that limit is stale; one straddling it is unknown. Closing transitions use
-the complete producer reduction interval. These helpers do not supply a named
-replay flow or a scenario verdict by themselves; actual adapter integration and
-common judgment remain required.
+Nothing correlates the floor and latency evidence of a trial with the
+provider's clock, and nothing selects the tool acknowledgement a hint or tool
+gate would open on. A named replay records what it saw and gives no verdict
+until both exist.

@@ -1,6 +1,5 @@
 """Run the workflow's cargo-mutants install against a stubbed release and cargo."""
 
-import importlib.util
 import os
 import re
 import subprocess
@@ -8,11 +7,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-SPEC = importlib.util.spec_from_file_location(
-    "support", Path(__file__).with_name("support.py")
-)
-support = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(support)
+import support
+
 
 WORKFLOW = support.WORKFLOW
 write_executable = support.write_executable

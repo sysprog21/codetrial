@@ -27,7 +27,6 @@
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
-const { spawnSync } = require("child_process");
 
 const SCHEDULE_VERSION = 5;
 const CYCLE_S = 300;
@@ -1092,92 +1091,6 @@ function judgeCheckpoint(bundle, evidence, options = {}) {
   return { verdict: reasons.length ? "fail" : "pass", reasons };
 }
 
-/// A faithful reply and tool trace for `checkpointId`, built from the answer
-/// key. Test and smoke use only: the worker never sees this.
-function answerFor(bundle, checkpointId) {
-  const { schedule, answer_key: answerKey } = bundle;
-  const cp = schedule.checkpoints.find((c) => c.checkpoint_id === checkpointId);
-  const key = answerKey.checkpoints.find(
-    (c) => c.checkpoint_id === checkpointId,
-  );
-  const byId = new Map(answerKey.facts.map((f) => [f.id, f]));
-  const phrase = (fact) => {
-    if (fact.match.mode === "rubric")
-      return fact.match.concepts.map((c) => c[0]).join(", ");
-    return fact.match.tokens[0];
-  };
-  const text = [
-    key.nonce,
-    ...key.element_fact_ids.map(
-      (id) => `${id.replace(/_/g, " ")}: ${phrase(byId.get(id))}`,
-    ),
-  ].join(". ");
-  const tools = key.tools ?? [key.tool];
-  const calls = tools.map((need, i) => ({
-    call_id: `call-${checkpointId}-${i + 1}`,
-    name: need.name,
-    at_s: Math.max(need.not_before_s, cp.stimulus_end_s) + 1,
-    ok: true,
-    result_text: need.result_fact_ids
-      .map((id) => phrase(byId.get(id)))
-      .join("\n"),
-  }));
-  return {
-    checkpoint_id: checkpointId,
-    reply: {
-      text,
-      started_at_s: cp.stimulus_end_s + 5,
-      completed: true,
-      interrupted: false,
-      tool_call_ids: calls.map((c) => c.call_id),
-    },
-    tool_calls: calls,
-  };
-}
-
-/// The Thinking hold: nothing the agent says may start inside it.
-function judgeThinkingHold(step, evidence) {
-  const end = step.at_s + step.hold_s;
-  const over = (evidence.agent_speech_spans ?? []).filter(
-    ([a, b]) => a < end && b > step.at_s,
-  );
-  return over.length
-    ? {
-        verdict: "fail",
-        reasons: [`the agent spoke during the ${step.hold_s}s Thinking hold`],
-      }
-    : { verdict: "pass", reasons: [] };
-}
-
-/// The conditional barge-in. If the agent was not speaking when it came due,
-/// nothing is claimed.
-function judgeBarge(evidence) {
-  if (
-    evidence.agent_speaking_at_dispatch !== true ||
-    evidence.dispatched !== true
-  ) {
-    return {
-      verdict: "uncovered",
-      reasons: ["no interruption occurred; none is claimed"],
-    };
-  }
-  return evidence.agent_yielded === true
-    ? { verdict: "pass", reasons: [] }
-    : { verdict: "fail", reasons: ["the agent did not yield to the barge-in"] };
-}
-
-/// Compression claims need compression evidence; absence leaves them open.
-function summarizeCompression(observations) {
-  const rows = observations ?? [];
-  const highWater = rows.reduce((m, r) => Math.max(m, r.usage_tokens ?? 0), 0);
-  const events = rows.filter((r) => r.compression === true).length;
-  return {
-    usage_high_water_tokens: highWater,
-    compression_events: events,
-    compression_claim: events > 0 ? "observed" : "open",
-  };
-}
-
 // --------------------------------------------------------------------------
 // Audio clips
 // --------------------------------------------------------------------------
@@ -1427,36 +1340,6 @@ function validateClipSet(
   return errors;
 }
 
-/// ffmpeg is required before launch: it validates and, when a recorded clip is
-/// not already 16 kHz mono PCM, converts it. `run` is injectable for tests.
-function ffmpegPreflight({
-  run = spawnSync,
-  bin = process.env.FFMPEG || "ffmpeg",
-} = {}) {
-  const result = run(bin, ["-hide_banner", "-version"], { encoding: "utf8" });
-  if (result.error || result.status !== 0) {
-    return {
-      ok: false,
-      error: `ffmpeg is required before launch and ${bin} did not run: ${result.error ? result.error.code : `exit ${result.status}`}`,
-    };
-  }
-  const first = String(result.stdout).split("\n")[0];
-  return /^ffmpeg version /.test(first)
-    ? { ok: true, version: first }
-    : { ok: false, error: `${bin} did not identify itself as ffmpeg` };
-}
-
-/// Decodes a file end to end with ffmpeg; a clip it cannot decode is refused.
-function ffmpegDecodes(
-  file,
-  { run = spawnSync, bin = process.env.FFMPEG || "ffmpeg" } = {},
-) {
-  const result = run(bin, ["-v", "error", "-i", file, "-f", "null", "-"], {
-    encoding: "utf8",
-  });
-  return result.status === 0 && !String(result.stderr).trim();
-}
-
 /// The controller-clocked playback plan. Times are seconds on the controller's
 /// monotonic clock after the candidate joined, never the browser's fake-file
 /// clock, and each clip plays exactly once.
@@ -1568,14 +1451,9 @@ function main(argv) {
   const flags = {};
   for (let i = 0; i < rest.length; i += 2)
     flags[rest[i].replace(/^--/, "")] = rest[i + 1];
-  if (command === "preflight") {
-    const result = ffmpegPreflight();
-    console.log(result.ok ? result.version : result.error);
-    return result.ok ? 0 : 2;
-  }
   if (command !== "generate") {
     console.error(
-      "usage: long-interview-schedule.cjs preflight | generate --mode coding|whiteboard --duration-min N --target-s S --out DIR [--synthetic-clips 1]",
+      "usage: long-interview-schedule.cjs generate --mode coding|whiteboard --duration-min N --target-s S --out DIR [--synthetic-clips 1]",
     );
     return 2;
   }
@@ -1612,34 +1490,21 @@ module.exports = {
   sha256,
   AUTHORED,
   AUTHORED_SHA256,
-  CLIP_FORMAT,
   CYCLE_S,
   FINAL_BEFORE_WINDOW_END_S,
-  JOIN_ACTION_ID,
   MIN_RECALL_GAP_S,
-  SCHEDULE_VERSION,
   STOP_BEFORE_END_S,
-  TOOL_BY_MODE,
-  TOOL_CONVERSATION,
-  answerFor,
   budgetFields,
   buildClipManifest,
-  buildTimeline,
   clipBudgetS,
   CONVERSATION_FACT_IDS,
   checkAuthoredPin,
-  ffmpegDecodes,
-  ffmpegPreflight,
   generateSchedule,
   hashOf,
-  judgeBarge,
   judgeCheckpoint,
-  judgeThinkingHold,
   parseWav,
   playbackPlan,
-  recallPlan,
   revisionFixture,
-  summarizeCompression,
   syntheticClipBytes,
   syntheticClipSet,
   validateClipBytes,

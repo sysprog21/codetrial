@@ -104,6 +104,15 @@ export async function clearPreflight(page) {
   );
 }
 
+/// Skips the camera and vouches for the speaker, up to where Start is enabled.
+export async function readyToStart(page) {
+  await page.locator("#audio-heard").click();
+  await page.locator("#camera-skip").click();
+  await page.waitForFunction(
+    () => !document.querySelector("#audio-check-join").disabled,
+  );
+}
+
 /// Joins from the preflight. The connect call publishes the first buffer, so
 /// that packet says the page has joined and not merely started to.
 export async function joinRoom(page) {

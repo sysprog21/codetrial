@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import pickle
 import shutil
 import subprocess
 import sys
@@ -16,6 +17,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from problem_bank import task_package  # noqa: E402
 from problem_bank.task_package import (  # noqa: E402
     build_package,
+    check_output,
     checked_manifest,
     checked_pin,
     decrypt,
@@ -348,6 +350,67 @@ class TaskPackageTests(unittest.TestCase):
                 ["7"],
             )
             self.assertFalse(fresh.exists())
+
+    def test_a_build_killed_at_any_step_does_not_block_the_next(self):
+        # The child dies, with no cleanup, just before its nth change to the
+        # directory the output is in; `os._exit` runs no handler, as SIGKILL.
+        killed = """
+import os, pickle, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from problem_bank import task_package
+work, step = Path(sys.argv[2]), int(sys.argv[3])
+bank, ciphertext, manifest = pickle.loads((work / "built").read_bytes())
+task_package.encrypt = lambda *_: (ciphertext, manifest)
+task_package.decrypt = lambda *_: bank
+seen = 0
+def die(event, args):
+    global seen
+    changes = event in ("os.mkdir", "os.rename") or (
+        event == "open" and isinstance(args[2], int) and args[2] & os.O_CREAT
+    )
+    if changes and str(args[0]).startswith(str(work / "site")):
+        seen += 1
+        if seen == step:
+            os._exit(9)
+sys.addaudithook(die)
+task_package.build_package(bank, "", "https://example.test", work / "site/publish")
+"""
+        with tempfile.TemporaryDirectory() as temporary:
+            work = Path(temporary).resolve()
+            bank = work / "bank"
+            bank.mkdir()
+            bank_files(bank, package())
+            loaded = load_bank(bank, "classroom", 7)
+            (work / "built").write_bytes(pickle.dumps((loaded, *encrypt(loaded, PIN))))
+            output = work / "site/publish"
+            version = output / "sets/classroom/7"
+            absent = whole = 0
+            for step in range(1, 40):
+                shutil.rmtree(work / "site", ignore_errors=True)
+                (work / "site").mkdir()
+                child = subprocess.run(
+                    [sys.executable, "-c", killed, ROOT / "scripts", work, str(step)],
+                    capture_output=True,
+                    text=True,
+                )
+                if child.returncode == 0:
+                    break
+                self.assertEqual(child.returncode, 9, child.stderr)
+                with self.subTest(step=step):
+                    check_output(output, "classroom", 8)
+                    if version.exists():
+                        whole += 1
+                        self.assertEqual(
+                            {path.name for path in version.iterdir()},
+                            {"index.html", "manifest.json", "tasks.enc"},
+                        )
+                    else:
+                        absent += 1
+                        check_output(output, "classroom", 7)
+            self.assertEqual(child.returncode, 0, "no step is left to die at")
+            self.assertTrue(absent and whole, (absent, whole))
+            self.assertEqual(list((work / "site").iterdir()), [output])
 
     def test_version_pages_announce_rules_and_link_each_task_at_its_version(self):
         with tempfile.TemporaryDirectory() as temporary:

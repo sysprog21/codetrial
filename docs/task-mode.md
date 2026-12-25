@@ -370,7 +370,12 @@ stdin), never from arguments, and in one step validates the bank, encrypts it,
 decrypts the result again to prove the round trip, writes the landing page and
 scans the output. It refuses a version directory the output already holds, so a
 version built there is never overwritten, and adds a new version beside the old
-ones. `scripts/task-package.py pin new [--count N]` prints PINs drawn from the operating
+ones. The version is written in a hidden directory beside the output,
+`.<output>-<random>`, and moved into place whole, so a build that is killed
+leaves the output usable: without the version, or with all of it and at worst a
+root page that does not list it until the next build. The output's parent must
+therefore be writable and on the same filesystem. A killed build can leave its
+hidden directory behind, which is safe to delete. `scripts/task-package.py pin new [--count N]` prints PINs drawn from the operating
 system's secure random source, every one of the 10^6 equally likely and leading
 zeros kept; give each set version its own. `scripts/task-package.py pin check --set-id
 ID --version N [--output DIR]` reads a PIN the same way, without asking twice,

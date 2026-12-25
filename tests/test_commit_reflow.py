@@ -7,7 +7,6 @@ the break nobody thought to put next to one of them. Fixed seed, so a failure
 reproduces from its case number.
 """
 
-import importlib.util
 from pathlib import Path
 import random
 import subprocess
@@ -15,12 +14,12 @@ import sys
 import tempfile
 import unittest
 
+import support
+
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/commit-reflow.py"
 FENCE = "`" * 3
 
-_spec = importlib.util.spec_from_file_location("commit_reflow", SCRIPT)
-commit_reflow = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(commit_reflow)
+commit_reflow = support.load(SCRIPT)
 
 
 def body(text, comment_char="#"):

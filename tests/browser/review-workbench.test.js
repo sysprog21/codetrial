@@ -131,9 +131,7 @@ it(
     assert.equal(await page.locator("#answers-form textarea").count(), 1);
     await page.locator(".file-button").nth(1).click();
     assert.equal(await page.locator("#answers-form textarea").count(), 1);
-    for (const input of await page
-      .locator("#overall-answers textarea, #question-answers textarea")
-      .all()) {
+    for (const input of await page.locator("#overall-answers textarea").all()) {
       await input.fill(
         "The failure keeps the old record; the regression check exercises that path.",
       );

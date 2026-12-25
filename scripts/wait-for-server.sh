@@ -55,3 +55,22 @@ wait_for_server()
         return 1
     done
 }
+
+# Sets PORT, picking a free one unless the caller named it, and BASE_URL.
+# Returns 1 when something already listens there: the check would otherwise run
+# against a server it did not start. Only a refused connection (curl's 7) means
+# the port is free; an error status, or a listener that never replies within the
+# bound, is still something there.
+choose_port()
+{
+    if [ -z "${PORT:-}" ]; then
+        PORT=$(node -e "const s=require('net').createServer();s.listen(0,'127.0.0.1',()=>{console.log(s.address().port);s.close();});") || return 1
+    fi
+    BASE_URL="http://127.0.0.1:$PORT"
+
+    curl -sS -m 2 -o /dev/null "$BASE_URL" > /dev/null 2>&1
+    if [ $? -ne 7 ]; then
+        echo "Port $PORT is already in use; set PORT to a free port." >&2
+        return 1
+    fi
+}

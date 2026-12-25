@@ -462,10 +462,6 @@ function summarizeJimAudio(generations, playbackBlocked = null, rearms = []) {
   };
 }
 
-function mediaProbeSource() {
-  return `globalThis.__createMediaSampler = ${createMediaSampler.toString()}; globalThis.__summarizeJimAudio = ${summarizeJimAudio.toString()}; (${installMediaProbe.toString()})();`;
-}
-
 async function installMediaProbeOnPage(page) {
   await page
     .waitForFunction(
@@ -478,7 +474,9 @@ async function installMediaProbeOnPage(page) {
         cause: error,
       });
     });
-  await page.evaluate(mediaProbeSource());
+  await page.evaluate(
+    `globalThis.__createMediaSampler = ${createMediaSampler.toString()}; globalThis.__summarizeJimAudio = ${summarizeJimAudio.toString()}; (${installMediaProbe.toString()})();`,
+  );
 }
 
 function assertJimAudio(result) {
@@ -493,6 +491,5 @@ module.exports = {
   installMediaProbe,
   installMediaProbeOnPage,
   summarizeJimAudio,
-  mediaProbeSource,
   assertJimAudio,
 };

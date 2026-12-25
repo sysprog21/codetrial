@@ -1,17 +1,14 @@
-import importlib.util
 import json
 import subprocess
 import sys
 import unittest
 from pathlib import Path
 
+import support
+
 
 ROOT = Path(__file__).resolve().parent.parent
-SPEC = importlib.util.spec_from_file_location(
-    "analyze_gemini_usage", ROOT / "scripts" / "analyze-gemini-usage.py"
-)
-USAGE = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(USAGE)
+USAGE = support.load(ROOT / "scripts" / "analyze-gemini-usage.py")
 
 
 class UsageTests(unittest.TestCase):

@@ -16,7 +16,6 @@ const {
   archiveBounds,
   classifyEvidence,
   classifyRotation,
-  judgeRotations,
   judgeTimestamps,
   resolveRun,
   timingFor,
@@ -74,7 +73,6 @@ test("setup, end and report, and teardown sit outside the interview and the cap 
     assert.equal(timingFor(minutes).wallCapS, minutes * 60 + 660);
   }
   // The report generator's own limit bounds one step, not the window.
-  assert.ok(timing_.REPORT_GENERATION_LIMIT_S < timing_.END_REPORT_BUDGET_S);
 });
 
 test("the reserve is revalidated against the resolved settings", () => {
@@ -395,16 +393,6 @@ test("a rotation that failed after the boundary is a failure, not a preemption",
     classifyRotation(goaway(5278, "failed", "watchdog", 5279.5), t90),
     "not_a_goaway",
   );
-  const result = judgeRotations(
-    [
-      goaway(600, "installed"),
-      goaway(1300, "installed"),
-      goaway(5300, "failed"),
-    ],
-    t90,
-  );
-  assert.equal(result.verdict, "fail");
-  assert.match(result.reasons.join(), /failed after the stimulus boundary/);
 });
 
 test("a GoAway handover that failed with no start on record is failed, not unknown", () => {
@@ -418,55 +406,6 @@ test("a GoAway handover that failed with no start on record is failed, not unkno
     classifyRotation({ ...unplaced, result: "installed" }, t90),
     "unknown_start",
   );
-});
-
-test("a GoAway handover that failed under load fails the rotation verdict", () => {
-  const ok = [goaway(600, "installed"), goaway(1300, "installed")];
-  // Failed well before the stimuli stopped, with or without a start on record.
-  for (const failed of [
-    goaway(2000, "failed"),
-    goaway(2000, "no_setup"),
-    { ...goaway(2000, "failed"), startInterviewMs: null },
-  ]) {
-    const result = judgeRotations([...ok, failed], t90);
-    assert.equal(result.verdict, "fail", JSON.stringify(failed));
-    assert.equal(result.completed, 2);
-    assert.match(result.reasons.join(), /handover\(s\) failed/);
-  }
-  // A cancelled or unresolved one is not a failure, and a failed watchdog swap
-  // is the soak's to count against its cap, not a rotation.
-  for (const other of [
-    goaway(2000, "cancelled"),
-    goaway(2000, "incomplete"),
-    goaway(2000, "failed", "watchdog"),
-  ]) {
-    assert.equal(judgeRotations([...ok, other], t90).verdict, "pass");
-  }
-});
-
-test("two completed rotations are required and late ones do not make up the number", () => {
-  const two = judgeRotations(
-    [goaway(600, "installed"), goaway(1300, "installed")],
-    t90,
-  );
-  assert.equal(two.verdict, "pass");
-  const padded = judgeRotations(
-    [
-      goaway(600, "installed"),
-      goaway(5290, "installed"),
-      goaway(5300, "cancelled"),
-    ],
-    t90,
-  );
-  assert.equal(padded.verdict, "fail");
-  assert.equal(padded.completed, 1);
-  assert.deepEqual(padded.classes, {
-    completed: 1,
-    late_idle: 1,
-    late_terminal_preempted: 1,
-  });
-  assert.match(padded.reasons.join(), /2 late rotation\(s\) do not count/);
-  assert.equal(judgeRotations([], t90).verdict, "fail");
 });
 
 const clean = () => ({
@@ -681,37 +620,5 @@ test("failure artifacts are written one per class and none for a clean run", () 
     );
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("the CLI prints a plan and refuses a reserve its grace outgrows", () => {
-  const run = (...args) =>
-    spawnSync(
-      process.execPath,
-      [path.join(ROOT, "scripts", "long-interview-timing.cjs"), ...args],
-      { encoding: "utf8" },
-    );
-  const ok = run("plan", "--duration-min", "60");
-  assert.equal(ok.status, 0, ok.stderr);
-  assert.equal(JSON.parse(ok.stdout).wallCapS, 3600 + 660);
-  const refused = run(
-    "plan",
-    "--duration-min",
-    "60",
-    "--resolved-grace-s",
-    "95",
-  );
-  assert.equal(refused.status, 2);
-  assert.match(refused.stderr, /shorter than the resolved handover grace 95s/);
-  // Bad arguments are a refusal (2), never the exit of a failed run (1), and an
-  // empty grace is not read as zero.
-  for (const args of [
-    ["plan", "--duration-min", "abc"],
-    ["plan"],
-    ["plan", "--duration-min", "60", "--resolved-grace-s", ""],
-    ["validate-manifest", "--manifest", "/nonexistent/manifest.json"],
-  ]) {
-    const bad = run(...args);
-    assert.equal(bad.status, 2, args.join(" "));
   }
 });

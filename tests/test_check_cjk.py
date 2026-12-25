@@ -1,19 +1,17 @@
 """Check the CJK rule line by line, then through real Git objects."""
 
-import importlib.util
-import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
 
+import support
+
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/check-cjk.py"
 FENCE = "`" * 3
 
-_spec = importlib.util.spec_from_file_location("check_cjk", SCRIPT)
-check_cjk = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(check_cjk)
+check_cjk = support.load(SCRIPT)
 
 
 def refused(text):
@@ -85,17 +83,8 @@ class Hook(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        self.env = {
-            key: value
-            for key, value in os.environ.items()
-            if not key.startswith("GIT_")
-        }
-        self.env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
-        self.git("init", "-q")
-        self.git("config", "user.email", "fixture@example.org")
-        self.git("config", "user.name", "Fixture")
-        self.git("config", "core.hooksPath", os.devnull)
-        self.git("config", "commit.gpgsign", "false")
+        self.env = support.GIT_ENV
+        support.scratch_repo(self.root)
 
     def git(self, *args, env=None):
         return subprocess.run(

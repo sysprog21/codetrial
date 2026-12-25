@@ -21,8 +21,8 @@ export const FACE_SAMPLE_UNAVAILABLE = {
 // emscripten loader asks `locateFile` for its own binary, got the untranslated
 // name back, and every request 404ed. Renaming one file is now the only way to
 // break this, instead of renaming one file and forgetting one of two maps.
-export function faceAssetUrl(file, baseUrl = FACE_VENDOR_BASE) {
-  return `${baseUrl}${file}`;
+export function faceAssetUrl(file) {
+  return `${FACE_VENDOR_BASE}${file}`;
 }
 
 // Every file the detector asks the server for, by MediaPipe's own names. The
@@ -47,7 +47,6 @@ export const FACE_ASSET_FILES = [
 /// and the total the responses announced, which grows as headers arrive.
 export async function loadFaceAssets({
   fetchFn = globalThis.fetch,
-  baseUrl = FACE_VENDOR_BASE,
   onProgress = () => {},
 } = {}) {
   const missing = [];
@@ -57,7 +56,7 @@ export async function loadFaceAssets({
   await Promise.all(
     FACE_ASSET_FILES.map(async (file) => {
       try {
-        const response = await fetchFn(faceAssetUrl(file, baseUrl));
+        const response = await fetchFn(faceAssetUrl(file));
         if (response.status === 404) {
           missing.push({ file, status: 404 });
           return;

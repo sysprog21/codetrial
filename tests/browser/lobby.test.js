@@ -296,6 +296,77 @@ const LONG_TITLE = pageOf(
   "find-first-and-last-position-of-element-in-sorted-array",
 );
 
+/// Runs in the page: each history request waits in `pendingHistory` until the
+/// test calls it with the reports to answer.
+function queueHistory() {
+  const fetch = window.fetch.bind(window);
+  window.pendingHistory = [];
+  window.fetch = (url, ...args) =>
+    url === "/api/reports"
+      ? new Promise((resolve) =>
+          window.pendingHistory.push((reports) =>
+            resolve(new Response(JSON.stringify({ reports }))),
+          ),
+        )
+      : fetch(url, ...args);
+}
+
+/// Opens the grounding panel and ticks the one requirement of a job
+/// description, up to the consent.
+async function tickRustRequirement(page) {
+  await page.locator(".advanced-settings > summary").click();
+  await page.click("details.interview-context summary");
+  await page.fill("#grounding-jd", "Must know Rust");
+  await page
+    .locator('#grounding-choices input[data-group="requirements"]')
+    .first()
+    .check();
+}
+
+/// The coding round alone, on the whiteboard, is what the lobby shows chosen.
+async function assertWhiteboardCoding(page) {
+  for (const button of [
+    '[data-loop="coding_only"]',
+    '[data-mode="whiteboard"]',
+  ])
+    assert.equal(
+      await page.locator(button).getAttribute("aria-pressed"),
+      "true",
+      button,
+    );
+}
+
+/// A saved report titled by its id, in `language`, from that day of January.
+const namedAttempt = (id, language, day) => ({
+  id,
+  problemId: EASY[0],
+  payload: {
+    id,
+    problemId: EASY[0],
+    problemTitle: `Attempt ${id}`,
+    language,
+    date: `2026-01-0${day}T00:00:00Z`,
+    report: { decision: "HIRE" },
+  },
+});
+
+/// Confirms the deletion of every saved report and waits for its outcome.
+async function deleteReports(page) {
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.click("#delete-reports");
+  await reaches(
+    page,
+    () => document.querySelector("#report-delete-status").textContent !== "",
+  );
+}
+
+/// Holds the sign-in answer until the returned function is called.
+function heldLogin() {
+  let done;
+  holdLogin = new Promise((resolve) => (done = resolve));
+  return done;
+}
+
 /// A test with a page of its own, closed even when an assertion throws. The
 /// bare `await page.close()` each of these used to end on was skipped by any
 /// failure, leaving a Chromium page and its 150-card DOM alive for the rest of
@@ -1293,13 +1364,7 @@ lobbyTest(
   async (page) => {
     await blockSessionStorage(page);
     await lobby(page);
-    await page.locator(".advanced-settings > summary").click();
-    await page.click("details.interview-context summary");
-    await page.fill("#grounding-jd", "Must know Rust");
-    await page
-      .locator('#grounding-choices input[data-group="requirements"]')
-      .first()
-      .check();
+    await tickRustRequirement(page);
     await page.check("#grounding-consent");
     await page.locator(".advanced-settings > summary").click();
     await page.click("#start");
@@ -1337,13 +1402,7 @@ lobbyTest(
     });
     await lobby(page);
     await page.fill("#github-login", "candidate");
-    await page.locator(".advanced-settings > summary").click();
-    await page.click("details.interview-context summary");
-    await page.fill("#grounding-jd", "Must know Rust");
-    await page
-      .locator('#grounding-choices input[data-group="requirements"]')
-      .first()
-      .check();
+    await tickRustRequirement(page);
     await page.click("#start");
     assert.match(
       await page.locator("#grounding-error").textContent(),
@@ -6451,18 +6510,7 @@ for (const first of [0, 1]) {
   lobbyTest(
     `overlapping history loads ignore the old response when load ${first} finishes first`,
     async (page) => {
-      await page.addInitScript(() => {
-        const fetch = window.fetch.bind(window);
-        window.pendingHistory = [];
-        window.fetch = (url, ...args) =>
-          url === "/api/reports"
-            ? new Promise((resolve) =>
-                window.pendingHistory.push((reports) =>
-                  resolve(new Response(JSON.stringify({ reports }))),
-                ),
-              )
-            : fetch(url, ...args);
-      });
+      await page.addInitScript(queueHistory);
       await page.goto(`${base}/`);
       await page.waitForFunction(() => window.pendingHistory.length === 1);
       await restore(page);
@@ -7068,22 +7116,10 @@ for (const storage of ["account", "device"]) {
 lobbyTest(
   "a filtered attempt list keeps its ticks and downloads only what it shows",
   async (page) => {
-    const attempt = (id, language, day) => ({
-      id,
-      problemId: EASY[0],
-      payload: {
-        id,
-        problemId: EASY[0],
-        problemTitle: `Attempt ${id}`,
-        language,
-        date: `2026-01-0${day}T00:00:00Z`,
-        report: { decision: "HIRE" },
-      },
-    });
     reports = [
-      attempt("a", "python", 1),
-      attempt("b", "cpp", 2),
-      attempt("c", "python", 3),
+      namedAttempt("a", "python", 1),
+      namedAttempt("b", "cpp", 2),
+      namedAttempt("c", "python", 3),
     ];
     await recordDownloadNames(page);
     await lobby(page);
@@ -7133,26 +7169,14 @@ lobbyTest(
 lobbyTest(
   "more than five shown and ticked reports ask before downloading",
   async (page) => {
-    const attempt = (id, language, day) => ({
-      id,
-      problemId: EASY[0],
-      payload: {
-        id,
-        problemId: EASY[0],
-        problemTitle: `Attempt ${id}`,
-        language,
-        date: `2026-01-0${day}T00:00:00Z`,
-        report: { decision: "HIRE" },
-      },
-    });
     reports = [
-      attempt("a", "python", 1),
-      attempt("b", "python", 2),
-      attempt("c", "python", 3),
-      attempt("d", "python", 4),
-      attempt("e", "python", 5),
-      attempt("f", "python", 6),
-      attempt("g", "cpp", 7),
+      namedAttempt("a", "python", 1),
+      namedAttempt("b", "python", 2),
+      namedAttempt("c", "python", 3),
+      namedAttempt("d", "python", 4),
+      namedAttempt("e", "python", 5),
+      namedAttempt("f", "python", 6),
+      namedAttempt("g", "cpp", 7),
     ];
     await recordDownloadNames(page);
     const asked = [];
@@ -8414,11 +8438,7 @@ lobbyTest(
     await lobby(page);
     const pressed = (await snapshot(page)).duration;
 
-    const finishLogin = (() => {
-      let done;
-      holdLogin = new Promise((resolve) => (done = resolve));
-      return done;
-    })();
+    const finishLogin = heldLogin();
     await page.fill("#github-login", "candidate");
     await page.click("#start");
     await page.click('[data-duration="60"]');
@@ -8438,20 +8458,10 @@ lobbyTest(
   async (page) => {
     session = { signedIn: false, loginRequired: true };
     await lobby(page);
-    await page.locator(".advanced-settings > summary").click();
-    await page.click("details.interview-context summary");
-    await page.fill("#grounding-jd", "Must know Rust");
-    await page
-      .locator('#grounding-choices input[data-group="requirements"]')
-      .first()
-      .check();
+    await tickRustRequirement(page);
     await page.check("#grounding-consent");
 
-    const finishLogin = (() => {
-      let done;
-      holdLogin = new Promise((resolve) => (done = resolve));
-      return done;
-    })();
+    const finishLogin = heldLogin();
     await page.fill("#github-login", "candidate");
     await page.click("#start");
     await page.click("#grounding-clear");
@@ -8481,20 +8491,10 @@ lobbyTest(
   async (page) => {
     session = { signedIn: false, loginRequired: true };
     await lobby(page);
-    await page.locator(".advanced-settings > summary").click();
-    await page.click("details.interview-context summary");
-    await page.fill("#grounding-jd", "Must know Rust");
-    await page
-      .locator('#grounding-choices input[data-group="requirements"]')
-      .first()
-      .check();
+    await tickRustRequirement(page);
     await page.check("#grounding-consent");
 
-    const finishLogin = (() => {
-      let done;
-      holdLogin = new Promise((resolve) => (done = resolve));
-      return done;
-    })();
+    const finishLogin = heldLogin();
     await page.fill("#github-login", "candidate");
     await page.click("#start");
     await page.uncheck("#grounding-consent");
@@ -8513,13 +8513,7 @@ lobbyTest(
   async (page) => {
     session = { signedIn: false, loginRequired: true };
     await lobby(page);
-    await page.locator(".advanced-settings > summary").click();
-    await page.click("details.interview-context summary");
-    await page.fill("#grounding-jd", "Must know Rust");
-    await page
-      .locator('#grounding-choices input[data-group="requirements"]')
-      .first()
-      .check();
+    await tickRustRequirement(page);
 
     await page.fill("#github-login", "candidate");
     await page.click("#start");
@@ -8554,11 +8548,7 @@ lobbyTest(
     // Held rather than slowed: everything below lands while /api/login is in
     // flight because the stub is waiting on this, not because 400ms was long
     // enough to win a race.
-    const finishLogin = (() => {
-      let done;
-      holdLogin = new Promise((resolve) => (done = resolve));
-      return done;
-    })();
+    const finishLogin = heldLogin();
     await page.click("#start");
 
     // A normal pageshow may finish after Start was pressed. Its selection
@@ -9373,22 +9363,10 @@ for (const account of [true, false]) {
 lobbyTest(
   "a filtered attempt list deletes the report the row shows",
   async (page) => {
-    const attempt = (id, language, day) => ({
-      id,
-      problemId: EASY[0],
-      payload: {
-        id,
-        problemId: EASY[0],
-        problemTitle: `Attempt ${id}`,
-        language,
-        date: `2026-01-0${day}T00:00:00Z`,
-        report: { decision: "HIRE" },
-      },
-    });
     reports = [
-      attempt("a", "python", 1),
-      attempt("b", "cpp", 2),
-      attempt("c", "python", 3),
+      namedAttempt("a", "python", 1),
+      namedAttempt("b", "cpp", 2),
+      namedAttempt("c", "python", 3),
     ];
     await lobby(page);
     await page.selectOption("#progress-language", "python");
@@ -9707,13 +9685,7 @@ lobbyTest(
     reports = [savedAttempt(EASY[0])];
     await lobby(page);
     failing.add("/api/reports");
-    page.once("dialog", (dialog) => dialog.accept());
-
-    await page.click("#delete-reports");
-    await reaches(
-      page,
-      () => document.querySelector("#report-delete-status").textContent !== "",
-    );
+    await deleteReports(page);
 
     assert.equal(deleteRequests, 1);
     assert.equal(await page.locator("#history").isHidden(), false);
@@ -9748,13 +9720,7 @@ lobbyTest(
     await lobby(page);
     assert.equal(await page.locator("#history").isHidden(), true);
     assert.equal(await page.locator("#delete-reports").isVisible(), true);
-    page.once("dialog", (dialog) => dialog.accept());
-
-    await page.click("#delete-reports");
-    await reaches(
-      page,
-      () => document.querySelector("#report-delete-status").textContent !== "",
-    );
+    await deleteReports(page);
 
     assert.equal(
       await page.evaluate(() => localStorage.getItem("codetrial_history")),
@@ -9779,13 +9745,7 @@ lobbyTest(
     );
     failing.add("/api/session");
     await lobby(page);
-    page.once("dialog", (dialog) => dialog.accept());
-
-    await page.click("#delete-reports");
-    await reaches(
-      page,
-      () => document.querySelector("#report-delete-status").textContent !== "",
-    );
+    await deleteReports(page);
 
     assert.notEqual(
       await page.evaluate(() => localStorage.getItem("codetrial_history")),
@@ -9815,13 +9775,7 @@ lobbyTest(
       };
     });
     await lobby(page);
-    page.once("dialog", (dialog) => dialog.accept());
-
-    await page.click("#delete-reports");
-    await reaches(
-      page,
-      () => document.querySelector("#report-delete-status").textContent !== "",
-    );
+    await deleteReports(page);
 
     assert.equal(await page.locator("#history").isHidden(), true);
     assert.equal(await page.locator("#report-delete-status").isVisible(), true);
@@ -9845,13 +9799,7 @@ lobbyTest(
       });
     });
     await lobby(page);
-    page.once("dialog", (dialog) => dialog.accept());
-
-    await page.click("#delete-reports");
-    await reaches(
-      page,
-      () => document.querySelector("#report-delete-status").textContent !== "",
-    );
+    await deleteReports(page);
 
     assert.equal(deleteRequests, 1);
     assert.deepEqual(reports, []);
@@ -9886,13 +9834,7 @@ lobbyTest(
       },
     );
     await lobby(page);
-    page.once("dialog", (dialog) => dialog.accept());
-
-    await page.click("#delete-reports");
-    await reaches(
-      page,
-      () => document.querySelector("#report-delete-status").textContent !== "",
-    );
+    await deleteReports(page);
 
     assert.equal(deleteRequests, 1);
     assert.deepEqual(reports, []);
@@ -10658,18 +10600,7 @@ lobbyTest(
   async (page) => {
     session = { signedIn: false, loginRequired: true };
     await lobby(page);
-    await page.evaluate(() => {
-      const fetch = window.fetch.bind(window);
-      window.pendingHistory = [];
-      window.fetch = (url, ...args) =>
-        url === "/api/reports"
-          ? new Promise((resolve) =>
-              window.pendingHistory.push((reports) =>
-                resolve(new Response(JSON.stringify({ reports }))),
-              ),
-            )
-          : fetch(url, ...args);
-    });
+    await page.evaluate(queueHistory);
     try {
       await page.fill("#github-login", "candidate");
       await page.press("#github-login", "Enter");
@@ -12240,18 +12171,7 @@ lobbyTest(
     assert.equal(await page.locator("#problem-topic").inputValue(), "Array");
     assert.equal(afterSwitch.duration, "30");
     assert.equal(await page.inputValue("#profile-role"), "Platform engineer");
-    assert.equal(
-      await page
-        .locator('[data-loop="coding_only"]')
-        .getAttribute("aria-pressed"),
-      "true",
-    );
-    assert.equal(
-      await page
-        .locator('[data-mode="whiteboard"]')
-        .getAttribute("aria-pressed"),
-      "true",
-    );
+    await assertWhiteboardCoding(page);
     assert.equal(await page.isChecked("#enable-example-drawing"), true);
     assert.equal(await page.isChecked("#enable-candidate-led"), true);
     assert.equal(
@@ -12274,18 +12194,7 @@ lobbyTest(
 
     await page.reload({ waitUntil: "domcontentloaded" });
     await awaitReady(page);
-    assert.equal(
-      await page
-        .locator('[data-loop="coding_only"]')
-        .getAttribute("aria-pressed"),
-      "true",
-    );
-    assert.equal(
-      await page
-        .locator('[data-mode="whiteboard"]')
-        .getAttribute("aria-pressed"),
-      "true",
-    );
+    await assertWhiteboardCoding(page);
     assert.equal(await page.inputValue("#editor-indent"), "2");
     assert.equal(
       await page.isChecked('[name="editor-option"][value="highlight"]'),
@@ -13319,35 +13228,13 @@ lobbyTest(
     await page.click('[data-mode="whiteboard"]');
     await lobby(page);
     assert.equal((await snapshot(page)).duration, "60");
-    assert.equal(
-      await page
-        .locator('[data-loop="coding_only"]')
-        .getAttribute("aria-pressed"),
-      "true",
-    );
-    assert.equal(
-      await page
-        .locator('[data-mode="whiteboard"]')
-        .getAttribute("aria-pressed"),
-      "true",
-    );
+    await assertWhiteboardCoding(page);
     session.maxDurationMin = 45;
     await lobby(page);
     const state = await snapshot(page);
     assert.equal(state.duration, "45");
     assert.match(state.durationNote, /at most 45 minutes/);
-    assert.equal(
-      await page
-        .locator('[data-loop="coding_only"]')
-        .getAttribute("aria-pressed"),
-      "true",
-    );
-    assert.equal(
-      await page
-        .locator('[data-mode="whiteboard"]')
-        .getAttribute("aria-pressed"),
-      "true",
-    );
+    await assertWhiteboardCoding(page);
   },
 );
 
@@ -15715,18 +15602,7 @@ lobbyTest(
 lobbyTest(
   "the sequel offer is disabled while an account refresh is pending",
   async (page) => {
-    await page.addInitScript(() => {
-      const fetch = window.fetch.bind(window);
-      window.pendingHistory = [];
-      window.fetch = (url, ...args) =>
-        url === "/api/reports"
-          ? new Promise((resolve) =>
-              window.pendingHistory.push((reports) =>
-                resolve(new Response(JSON.stringify({ reports }))),
-              ),
-            )
-          : fetch(url, ...args);
-    });
+    await page.addInitScript(queueHistory);
     const passed = [hired(pageOf("two-sum"), { createdAt: 50 })];
     const answer = (index) =>
       page.evaluate(
@@ -15755,18 +15631,7 @@ lobbyTest(
 lobbyTest(
   "the sibling offer is disabled while an account refresh is pending",
   async (page) => {
-    await page.addInitScript(() => {
-      const fetch = window.fetch.bind(window);
-      window.pendingHistory = [];
-      window.fetch = (url, ...args) =>
-        url === "/api/reports"
-          ? new Promise((resolve) =>
-              window.pendingHistory.push((reports) =>
-                resolve(new Response(JSON.stringify({ reports }))),
-              ),
-            )
-          : fetch(url, ...args);
-    });
+    await page.addInitScript(queueHistory);
     const focused = [focusedAttempt(pageOf("two-sum"))];
     const answer = (index) =>
       page.evaluate(

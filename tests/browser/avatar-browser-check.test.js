@@ -122,7 +122,6 @@ function check(t, settings = {}, strict = true) {
         BASE_URL: "http://127.0.0.1:1",
         PLAYWRIGHT_PATH: fixture,
         BROWSER_CHECK_FLOW: "avatar",
-        BROWSER_CHECK_COMPILER_EXPLORER_BASE_URL: "__default__",
         BROWSER_CHECK_REQUIRE_MODEL: strict ? "1" : "0",
       },
       encoding: "utf8",

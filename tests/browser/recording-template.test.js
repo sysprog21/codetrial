@@ -732,7 +732,7 @@ test("recording-template identity rules", () => {
   // spellings of "is this the interviewer" is one deploy away from a recording
   // that treats Jim as the candidate.
   assert.ok(
-    /import \{ isAgent \} from "\/lib\.js"/.test(script),
+    /import \{[^}]*\bisAgent\b[^}]*\} from "\/lib\.js"/.test(script),
     "the agent rule is imported, not restated",
   );
 

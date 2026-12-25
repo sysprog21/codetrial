@@ -527,12 +527,11 @@ function judgeObservation(plan, obs) {
 if (require.main === module) validateOnly(process.env);
 
 module.exports = {
-  CLOCK_SAMPLE_S,
+  // Read by the Rust web contract tests, which hold them to the product's range.
   DEFAULT_DURATION_MIN,
   HARNESS_DURATIONS_MIN,
   PRODUCT_MAX_DURATION_MIN,
   PRODUCT_MIN_DURATION_MIN,
-  SERVER_DEADLINE_GRACE_S,
   bootstrapMinutes,
   deadlineMinutes,
   judgeObservation,

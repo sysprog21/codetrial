@@ -1,19 +1,17 @@
 """The diff model reads a git diff without dropping a line, and labels honestly."""
 
-import importlib.util
 import json
-import os
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
+import support
+
 MODULE = (
     Path(__file__).resolve().parents[1] / ".claude/skills/codetrial-review/diffmodel.py"
 )
-SPEC = importlib.util.spec_from_file_location("diffmodel", MODULE)
-dm = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(dm)
+dm = support.load(MODULE)
 
 
 def hunk(old_start, new_start, old_count, new_count, lines, section=""):
@@ -168,6 +166,35 @@ class AnnotateTests(unittest.TestCase):
         note = lines[1]["mr"]
         self.assertEqual((note["how"], note["changed"]), ("renamed", 1))
         self.assertEqual(note["renames"], [["max", "min"]])
+
+    def test_a_move_that_opens_with_a_weak_line_is_still_a_move(self):
+        # Far more is removed than the block, so no whole unit resembles it and
+        # only the run of equal lines can say it moved.
+        moved = [
+            "    result = max(total, counted)",
+            "    label = str(result).rjust(width)",
+            "    emit(label, stream=target)",
+        ]
+        rest = [f"    step_{n}(alpha, beta)" for n in range(20)]
+        for opener in ("", "}", "# "):
+            with self.subTest(opener=opener):
+                gone = [*rest, opener, *moved, "after(two)"]
+                text = self.moved_pair(
+                    ["-" + x for x in gone], ["+" + x for x in (opener, *moved)]
+                )
+                came = self.reading(text)["files"][1]["hunks"][0]["lines"]
+                self.assertTrue(all(row.get("m") for row in came[2:]))
+
+    def test_very_long_lines_are_compared_by_their_start(self):
+        # Comparing all of them takes time with the square of their length, and a
+        # minified file is one line. Read whole, these two are not alike.
+        start, rest = "ab" * (dm.LINE_MAX // 2), dm.LINE_MAX * 2
+        body = hunk(1, 1, 1, 1, ["-" + start + "x" * rest, "+" + start + "y" * rest])
+        old, new = self.reading(file_diff("a.js", body))["files"][0]["hunks"][0][
+            "lines"
+        ]
+        self.assertEqual((old.get("p"), new.get("p")), (1, 0))
+        self.assertNotIn("w", new)
 
     def test_short_runs_and_boilerplate_are_not_moves(self):
         text = self.moved_pair(
@@ -431,9 +458,7 @@ class RealGitTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.repo = Path(self.temp.name)
         self.env = {
-            **os.environ,
-            "GIT_CONFIG_GLOBAL": os.devnull,
-            "GIT_CONFIG_NOSYSTEM": "1",
+            **support.GIT_ENV,
             "GIT_AUTHOR_NAME": "t",
             "GIT_AUTHOR_EMAIL": "t@example.test",
             "GIT_COMMITTER_NAME": "t",

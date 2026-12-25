@@ -561,7 +561,8 @@ def read_marker(head):
         return None
     try:
         value = json.loads(found)
-    except ValueError:
+    # A deeply nested note raises RecursionError, not ValueError.
+    except (ValueError, RecursionError):
         return None
     return value if isinstance(value, dict) else None
 

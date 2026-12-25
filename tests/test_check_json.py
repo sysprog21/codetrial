@@ -1,22 +1,16 @@
 """Each JSON rule fires on bytes built to break it, and the real tree passes."""
 
-import importlib.util
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
+import support
+
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/check-json.py"
 ROOT = SCRIPT.parents[1]
-SPEC = importlib.util.spec_from_file_location("check_json", SCRIPT)
-CHECK = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(CHECK)
-SUPPORT = importlib.util.spec_from_file_location(
-    "support", Path(__file__).with_name("support.py")
-)
-support = importlib.util.module_from_spec(SUPPORT)
-SUPPORT.loader.exec_module(support)
+CHECK = support.load(SCRIPT)
 
 
 def rules(data):

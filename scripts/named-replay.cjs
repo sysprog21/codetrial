@@ -445,8 +445,6 @@ async function namedReplayFlow({
 }
 
 module.exports = {
-  REPLAY_ACTION,
-  REPLAY_EXCLUDED_EXIT,
   installNamedReplay,
   requireNamedReplayInputs,
   validateReplayEnvironment,

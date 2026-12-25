@@ -4,6 +4,7 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 . "$ROOT/scripts/session-cookie.sh"
 . "$ROOT/scripts/wait-for-server.sh"
+. "$ROOT/scripts/find-playwright.sh"
 GOLDEN_DIR=${VISUAL_PARITY_GOLDEN_DIR:-$ROOT/tests/golden/visual}
 ARTIFACT_DIR=${VISUAL_PARITY_ARTIFACT_DIR:-$ROOT/tests/artifacts/visual}
 THRESHOLD=${VISUAL_PARITY_THRESHOLD:-0.05}
@@ -27,34 +28,14 @@ cleanup()
 }
 trap cleanup EXIT INT TERM
 
-# Resolve Playwright from the repo's own devDependencies so the usual path is
-# `npm install` with no environment variable. PLAYWRIGHT_PATH stays an override
-# for a Playwright installed elsewhere.
-if [ -z "${PLAYWRIGHT_PATH:-}" ]; then
-    PLAYWRIGHT_PATH=$(node -e "console.log(require.resolve('playwright', { paths: ['$ROOT'] }))" 2> /dev/null || true)
-fi
-if [ -z "$PLAYWRIGHT_PATH" ]; then
-    echo "Playwright is not installed. From the repo root:" >&2
-    echo "  npm install && npx playwright install chromium" >&2
-    echo "Or set PLAYWRIGHT_PATH to an existing Playwright module." >&2
-    exit 1
-fi
+find_playwright "$ROOT" || exit 1
 
 # A cold build can take minutes. Keep it outside the server's readiness
 # deadline, and ahead of choosing a port that could be taken meanwhile, so
 # compiler errors reach the caller before anything is launched.
 cargo build --manifest-path "$ROOT/Cargo.toml" --bin codetrial
 
-PORT=${PORT:-}
-if [ -z "$PORT" ]; then
-    PORT=$(node -e "const s=require('net').createServer();s.listen(0,'127.0.0.1',()=>{console.log(s.address().port);s.close();});")
-fi
-BASE_URL="http://127.0.0.1:$PORT"
-
-if curl -fsS "$BASE_URL" > /dev/null 2>&1; then
-    echo "Port $PORT is already serving HTTP; set PORT to a free port." >&2
-    exit 1
-fi
+choose_port || exit 1
 
 mkdir -p "$GOLDEN_DIR" "$ARTIFACT_DIR"
 

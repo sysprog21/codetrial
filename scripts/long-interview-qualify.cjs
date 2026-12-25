@@ -18,7 +18,7 @@ const {
   FAILURE_CLASSES,
   MIN_COMPLETED_ROTATIONS,
 } = require("./long-interview-timing.cjs");
-const { whole } = require("./replay-clock.cjs");
+const whole = (value) => Number.isSafeInteger(value) && value >= 0;
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 

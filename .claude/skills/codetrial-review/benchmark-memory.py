@@ -55,12 +55,9 @@ def readonly(path):
     return db
 
 
-def git_environment(environment=None):
-    environment = os.environ if environment is None else environment
+def git_environment():
     return {
-        name: value
-        for name, value in environment.items()
-        if not name.startswith("GIT_")
+        name: value for name, value in os.environ.items() if not name.startswith("GIT_")
     }
 
 

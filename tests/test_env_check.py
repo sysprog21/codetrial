@@ -6,7 +6,6 @@ verdicts never depend on the Rust, Node or Clang installed on the machine that
 runs the suite.
 """
 
-import importlib.util
 import json
 import os
 import shutil
@@ -15,11 +14,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-SPEC = importlib.util.spec_from_file_location(
-    "support", Path(__file__).with_name("support.py")
-)
-support = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(support)
+import support
+
 
 SCRIPT = support.ROOT / "scripts/env-check.sh"
 # The system tools the script may use; nothing that could pull the real

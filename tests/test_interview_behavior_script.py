@@ -1,18 +1,14 @@
 """Keep credentialed injection probes opt-in at the shell entry point."""
 
-import importlib.util
 import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
 
+import support
+
 ROOT = Path(__file__).resolve().parents[1]
-SPEC = importlib.util.spec_from_file_location(
-    "support", Path(__file__).with_name("support.py")
-)
-support = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(support)
 
 
 class BehaviorScriptTests(unittest.TestCase):

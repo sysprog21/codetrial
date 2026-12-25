@@ -149,6 +149,39 @@ function sdkFixture() {
   };
 }
 
+/// Startup news from an identity the page did not bind counts for nothing:
+/// no clock, no receipt, and the wait ends on its own time.
+async function refusedStartupsTimeOut(page) {
+  await page.evaluate(async (topic) => {
+    for (const startup of ["ready", "failed"])
+      await window.testRoom.startup(
+        {
+          type: "interviewer_state",
+          reconnecting: false,
+          startup,
+          reason: "quota",
+        },
+        topic,
+        "interviewer-survivor",
+      );
+  }, topics.control);
+  await page.clock.runFor(1100);
+  assert.equal(await page.locator("#timer").textContent(), "00:00");
+  assert.deepEqual(
+    await page.evaluate(() => [
+      window.testRoom.disconnectCalls,
+      window.testRoom.receipts.length,
+    ]),
+    [0, 0],
+  );
+  await page.clock.fastForward(180_000);
+  await page.waitForFunction(() => window.testRoom.disconnectCalls === 1);
+  assert.doesNotMatch(
+    await page.locator("#presence-banner").textContent(),
+    /quota/,
+  );
+}
+
 for (const strict of [false, true]) {
   for (const late of ["resolve", "reject"]) {
     it(
@@ -1336,34 +1369,7 @@ for (const reconnect of [false, true]) {
       assert.equal(await page.evaluate(() => window.testAttachedAudio), true);
       await page.evaluate(() => window.testRoom.releasePublication());
       await page.waitForFunction(() => window.testRoom.published.length > 0);
-      await page.evaluate(async (topic) => {
-        for (const startup of ["ready", "failed"])
-          await window.testRoom.startup(
-            {
-              type: "interviewer_state",
-              reconnecting: false,
-              startup,
-              reason: "quota",
-            },
-            topic,
-            "interviewer-survivor",
-          );
-      }, topics.control);
-      await page.clock.runFor(1100);
-      assert.equal(await page.locator("#timer").textContent(), "00:00");
-      assert.deepEqual(
-        await page.evaluate(() => [
-          window.testRoom.disconnectCalls,
-          window.testRoom.receipts.length,
-        ]),
-        [0, 0],
-      );
-      await page.clock.fastForward(180_000);
-      await page.waitForFunction(() => window.testRoom.disconnectCalls === 1);
-      assert.doesNotMatch(
-        await page.locator("#presence-banner").textContent(),
-        /quota/,
-      );
+      await refusedStartupsTimeOut(page);
     },
   );
 }
@@ -1387,34 +1393,7 @@ for (const strict of [false, true]) {
         ["audio"],
       );
       await duplicateStartupRoster(page, { reconnect: true });
-      await page.evaluate(async (topic) => {
-        for (const startup of ["ready", "failed"])
-          await window.testRoom.startup(
-            {
-              type: "interviewer_state",
-              reconnecting: false,
-              startup,
-              reason: "quota",
-            },
-            topic,
-            "interviewer-survivor",
-          );
-      }, topics.control);
-      await page.clock.runFor(1100);
-      assert.equal(await page.locator("#timer").textContent(), "00:00");
-      assert.deepEqual(
-        await page.evaluate(() => [
-          window.testRoom.disconnectCalls,
-          window.testRoom.receipts.length,
-        ]),
-        [0, 0],
-      );
-      await page.clock.fastForward(180_000);
-      await page.waitForFunction(() => window.testRoom.disconnectCalls === 1);
-      assert.doesNotMatch(
-        await page.locator("#presence-banner").textContent(),
-        /quota/,
-      );
+      await refusedStartupsTimeOut(page);
     },
   );
 }

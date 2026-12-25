@@ -828,8 +828,7 @@ mark.del {
   .answer-panel {
     grid-column: 1 / -1;
   }
-  #overall-answers,
-  #question-answers {
+  #overall-answers {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 0 1.5rem;
@@ -848,8 +847,7 @@ mark.del {
   #diff {
     max-height: 28rem;
   }
-  #overall-answers,
-  #question-answers {
+  #overall-answers {
     grid-template-columns: minmax(0, 1fr);
   }
 }

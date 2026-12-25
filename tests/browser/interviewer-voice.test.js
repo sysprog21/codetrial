@@ -8,6 +8,7 @@ import {
   browserSuite,
   it,
   openPage,
+  readyToStart,
 } from "./suite.js";
 
 const html = read("web/interview.html");
@@ -81,11 +82,7 @@ for (const [voice, accent] of selections) {
     await accentSelect.selectOption(namedAccent);
     await accentSelect.selectOption(accent);
     assert.equal(await select.inputValue(), voice);
-    await page.locator("#audio-heard").click();
-    await page.locator("#camera-skip").click();
-    await page.waitForFunction(
-      () => !document.querySelector("#audio-check-join").disabled,
-    );
+    await readyToStart(page);
     const sent = page.waitForRequest((request) =>
       request.url().endsWith("/api/token"),
     );
@@ -176,11 +173,7 @@ for (const [query, sent] of [
       `${base}/interview.html?problem=chargeback-pair-match${query}`,
       { waitUntil: "domcontentloaded" },
     );
-    await page.locator("#audio-heard").click();
-    await page.locator("#camera-skip").click();
-    await page.waitForFunction(
-      () => !document.querySelector("#audio-check-join").disabled,
-    );
+    await readyToStart(page);
     const request = page.waitForRequest((r) => r.url().endsWith("/api/token"));
     await page.locator("#audio-check-join").click();
     const body = (await request).postDataJSON();

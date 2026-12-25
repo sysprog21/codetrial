@@ -1,6 +1,5 @@
 """The gate receipt's tree id and toolchain fields, run as scripts/test.sh defines them."""
 
-import importlib.util
 import json
 import os
 import shlex
@@ -10,11 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-SPEC = importlib.util.spec_from_file_location(
-    "support", Path(__file__).with_name("support.py")
-)
-support = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(support)
+import support
 
 ROOT = support.ROOT
 SOURCE = (ROOT / "scripts/test.sh").read_text()
@@ -322,6 +317,33 @@ class ReceiptTests(unittest.TestCase):
         self.assertNotEqual(want, "")
         self.assertEqual(done.stdout, want)
 
+    def test_an_unhashable_untracked_entry_hides_no_other_file(self):
+        # A nested repository and a link to nothing are listed as untracked, and
+        # git hashes neither. z.txt sorts after both, so an edit to it is what a
+        # hash that stopped at the first of them would miss.
+        root = self.repo()
+        (root / "nested").mkdir()
+        support.scratch_repo(root / "nested")
+        (root / "link").symlink_to("nowhere")
+        script = shlex.quote(str(ROOT / "scripts/tree-fingerprint.sh"))
+        seen = set()
+        for body in ("one\n", "two\n"):
+            (root / "z.txt").write_text(body)
+            done = support.sh(f"sh {script} .", root)
+            self.assertEqual((done.returncode, done.stderr), (0, ""))
+            seen.add(done.stdout)
+        self.assertEqual(len(seen), 2)
+
+    def test_a_retargeted_untracked_link_changes_the_tree_id(self):
+        root = self.repo()
+        script = shlex.quote(str(ROOT / "scripts/tree-fingerprint.sh"))
+        seen = set()
+        for target in ("nowhere", "elsewhere"):
+            (root / "link").unlink(missing_ok=True)
+            (root / "link").symlink_to(target)
+            seen.add(support.sh(f"sh {script} .", root).stdout)
+        self.assertEqual(len(seen), 2)
+
     def test_a_work_tree_without_a_head_writes_no_tree_id(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -349,7 +371,7 @@ class SupportEnvironmentTests(unittest.TestCase):
                 "sys.stdout.write(done.stdout)"
             )
             done = subprocess.run(
-                [sys.executable, "-c", probe, str(SPEC.origin), str(root / "scratch")],
+                [sys.executable, "-c", probe, support.__file__, str(root / "scratch")],
                 env={
                     **os.environ,
                     "GIT_DIR": str(decoy),

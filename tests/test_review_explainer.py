@@ -4,25 +4,19 @@ A note's diagrams, tables and code are checked against the pinned diff when the
 reviewer writes it, so what the page draws is something the diff holds.
 """
 
-import importlib.util
 import json
 import tempfile
 import unittest
 from pathlib import Path
 
+import support
+
 SKILL = Path(__file__).resolve().parents[1] / ".claude/skills/codetrial-review"
 
 
-def load(name, file):
-    spec = importlib.util.spec_from_file_location(name, SKILL / file)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-explainer = load("explainer", "explainer.py")
-workbench = load("review_workbench_for_explainer", "workbench.py")
-diffmodel = load("diffmodel_for_explainer", "diffmodel.py")
+explainer = support.load(SKILL / "explainer.py")
+workbench = support.load(SKILL / "workbench.py")
+diffmodel = support.load(SKILL / "diffmodel.py")
 
 DIFF = """diff --git a/src/cache.rs b/src/cache.rs
 --- a/src/cache.rs

@@ -1,20 +1,16 @@
 #!/usr/bin/env python3
 """Contract tests for scripts/check-run-jobs.sh against a stub `gh`."""
 
-import importlib.util
 import os
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
+import support
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "check-run-jobs.sh"
-SPEC = importlib.util.spec_from_file_location(
-    "support", Path(__file__).with_name("support.py")
-)
-support = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(support)
 
 # Answers the three reads the script makes from RUNS: id -> (state, job names).
 # A job list of None makes the jobs read fail; a state of None, the run read.

@@ -11,12 +11,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import support
+
 ROOT = Path(__file__).resolve().parents[1]
-SPEC = importlib.util.spec_from_file_location(
-    "hashchain_support", ROOT / "tests/support.py"
-)
-support = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(support)
 
 
 class HashchainTests(unittest.TestCase):
@@ -24,15 +21,8 @@ class HashchainTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.repo = Path(self.temp.name)
-        self.env = {
-            **os.environ,
-            "GIT_CONFIG_GLOBAL": os.devnull,
-            "GIT_CONFIG_NOSYSTEM": "1",
-        }
-        self.git("init", "-q")
-        self.git("config", "user.name", "Hook Test")
-        self.git("config", "user.email", "hooks@example.test")
-        self.git("config", "commit.gpgsign", "false")
+        self.env = dict(support.GIT_ENV)
+        support.scratch_repo(self.repo)
         self.git("config", "codetrial.hookSuite", "true")
         (self.repo / "sample.txt").write_text("base\n")
         self.git("add", "sample.txt")
@@ -157,6 +147,13 @@ class HashchainTests(unittest.TestCase):
             )
         return self.git("commit-tree", tree, "-p", parent, data=text).stdout.strip()
 
+    def merge(self, main, topic, message):
+        """The merge commit GitHub would write for `topic`."""
+        tree = self.git("merge-tree", "--write-tree", main, topic).stdout.split("\n")[0]
+        return self.git(
+            "commit-tree", tree, "-p", main, "-p", topic, data=message
+        ).stdout.strip()
+
     def integration(self):
         start = self.git("rev-parse", "HEAD").stdout.strip()
         self.git("checkout", "-qb", "topic")
@@ -169,18 +166,7 @@ class HashchainTests(unittest.TestCase):
         self.git("add", "main.txt")
         self.commit("Advance the main fixture")
         main = self.git("rev-parse", "HEAD").stdout.strip()
-        tree = self.git("merge-tree", "--write-tree", main, topic).stdout.splitlines()[
-            0
-        ]
-        merged = self.git(
-            "commit-tree",
-            tree,
-            "-p",
-            main,
-            "-p",
-            topic,
-            data="Merge the reviewed topic\n",
-        ).stdout.strip()
+        merged = self.merge(main, topic, "Merge the reviewed topic\n")
         self.git("update-ref", "HEAD", merged)
         self.git("reset", "--hard", merged)
         return merged, main, topic
@@ -268,18 +254,7 @@ class HashchainTests(unittest.TestCase):
         self.git("add", "shared.txt")
         self.commit("Change the last shared line")
         main = self.git("rev-parse", "HEAD").stdout.strip()
-        tree = self.git("merge-tree", "--write-tree", main, topic).stdout.splitlines()[
-            0
-        ]
-        merged = self.git(
-            "commit-tree",
-            tree,
-            "-p",
-            main,
-            "-p",
-            topic,
-            data="Merge disjoint changes to the shared file\n",
-        ).stdout.strip()
+        merged = self.merge(main, topic, "Merge disjoint changes to the shared file\n")
         self.git("reset", "--hard", merged)
         self.chain("verify")
         (self.repo / ".gitattributes").write_text("*.txt -merge\n")
@@ -581,9 +556,7 @@ class HashchainTests(unittest.TestCase):
                     args, cwd=other, env=self.env, text=True, capture_output=True
                 )
 
-            run("git", "init", "-q")
-            run("git", "config", "user.name", "t")
-            run("git", "config", "user.email", "t@example.test")
+            support.scratch_repo(other)
             Path(other, "a.txt").write_text("a\n")
             run("git", "add", ".")
             run(
@@ -820,21 +793,14 @@ class HookMergeSafetyTests(unittest.TestCase):
                 tempfile.TemporaryDirectory() as directory,
             ):
                 repo = Path(directory)
-                env = {
-                    **os.environ,
-                    "GIT_CONFIG_GLOBAL": os.devnull,
-                    "GIT_CONFIG_NOSYSTEM": "1",
-                }
+                env = support.GIT_ENV
 
                 def git(*args, data=None):
                     return subprocess.check_output(
                         ["git", *args], cwd=repo, env=env, input=data, text=True
                     ).strip()
 
-                git("init", "-q")
-                git("config", "user.name", "Merge Test")
-                git("config", "user.email", "merge@example.test")
-                git("config", "commit.gpgsign", "false")
+                support.scratch_repo(repo)
                 (repo / "scripts").mkdir()
                 for name in ("install-git-hooks.sh", "git-post-commit.sh"):
                     shutil.copy2(ROOT / "scripts" / name, repo / "scripts" / name)
@@ -880,11 +846,7 @@ class HookMergeSafetyTests(unittest.TestCase):
 
 class BotLinkDepthTests(unittest.TestCase):
     def test_long_bot_run_does_not_use_python_recursion(self):
-        spec = importlib.util.spec_from_file_location(
-            "bot_link_depth", ROOT / "scripts/hashchain.py"
-        )
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        module = support.load(ROOT / "scripts/hashchain.py")
         anchor, tree = "a" * 40, "b" * 40
         header = b"author dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com> 0 +0000"
 
@@ -909,16 +871,8 @@ class HashchainWorkflowTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.repo = Path(self.temp.name)
-        self.env = {
-            **os.environ,
-            "GIT_CONFIG_GLOBAL": os.devnull,
-            "GIT_CONFIG_NOSYSTEM": "1",
-            "CHAIN_BOOTSTRAP_HEAD": "",
-        }
-        self.git("init", "-q")
-        self.git("config", "user.name", "Workflow Test")
-        self.git("config", "user.email", "workflow@example.test")
-        self.git("config", "commit.gpgsign", "false")
+        self.env = dict(support.GIT_ENV, CHAIN_BOOTSTRAP_HEAD="")
+        support.scratch_repo(self.repo)
         (self.repo / "base.txt").write_text("base\n")
         self.base = self.commit()
         self.script = support.run_block(
@@ -929,9 +883,7 @@ class HashchainWorkflowTests(unittest.TestCase):
         )
 
     def git(self, *args):
-        return subprocess.check_output(
-            ["git", *args], cwd=self.repo, env=self.env, text=True
-        ).strip()
+        return support.git(self.repo, *args)
 
     def commit(self):
         self.git("add", ".")

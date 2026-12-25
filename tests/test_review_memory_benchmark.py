@@ -2,7 +2,6 @@
 """The offline benchmark must fail closed and never mutate its source."""
 
 import contextlib
-import importlib.util
 import json
 import os
 import shlex
@@ -12,20 +11,16 @@ import sys
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-FIXTURE_SPEC = importlib.util.spec_from_file_location(
-    "memory_fixture", Path(__file__).with_name("test_review_memory.py")
-)
-fixtures = importlib.util.module_from_spec(FIXTURE_SPEC)
-FIXTURE_SPEC.loader.exec_module(fixtures)
+import support
+
+fixtures = support.load(Path(__file__).with_name("test_review_memory.py"))
 BENCHMARK = fixtures.MEMORY.with_name("benchmark-memory.py")
 
 
 class BenchmarkTests(fixtures.MemoryCase):
     def setUp(self):
         super().setUp()
-        spec = importlib.util.spec_from_file_location("memory_benchmark", BENCHMARK)
-        self.benchmark = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(self.benchmark)
+        self.benchmark = support.load(BENCHMARK)
         self.addCleanup(self.benchmark.memory.METER.stop)
         history = json.loads(json.dumps(fixtures.HISTORY))
         history[fixtures.REPO + "/collaborators"] = [{"login": "maint"}]

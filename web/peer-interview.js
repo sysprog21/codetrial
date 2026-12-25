@@ -13,6 +13,7 @@ import {
   renderWorkspaceResults,
   renderWorkspaceStatus,
 } from "./workspace.js";
+import { downloadText } from "./download.js";
 import { loadProblem } from "./problem-data.js";
 import { runBrowserTests } from "./runners.js";
 import { problemMarkup, finalRunnerStatus } from "./render.js";
@@ -829,14 +830,11 @@ byId("peer-recover-writer").addEventListener(
   () => void recoverWriter(),
 );
 byId("peer-download").addEventListener("click", () => {
-  const url = URL.createObjectURL(
-    new Blob([nodes.editor.value], { type: "text/plain" }),
+  downloadText(
+    nodes.editor.value,
+    `peer-round-${round + 1}-unsaved.txt`,
+    "text/plain",
   );
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = `peer-round-${round + 1}-unsaved.txt`;
-  link.click();
-  URL.revokeObjectURL(url);
 });
 async function stop() {
   connectionGeneration++;

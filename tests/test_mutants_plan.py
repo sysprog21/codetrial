@@ -1,6 +1,5 @@
 """Exercise mutation planning against real Git diffs and a recorded tool stub."""
 
-import importlib.util
 import json
 import os
 import subprocess
@@ -8,11 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-SPEC = importlib.util.spec_from_file_location(
-    "support", Path(__file__).with_name("support.py")
-)
-support = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(support)
+import support
 
 
 def planner_step(name):
@@ -66,22 +61,7 @@ done
         return dict(line.split("=", 1) for line in self.output.read_text().splitlines())
 
     def git(self, *args):
-        return subprocess.run(
-            [
-                "git",
-                "-c",
-                "core.hooksPath=/dev/null",
-                "-c",
-                "user.name=Test",
-                "-c",
-                "user.email=test@example.invalid",
-                *args,
-            ],
-            cwd=self.directory,
-            capture_output=True,
-            text=True,
-            check=True,
-        )
+        return support.git(self.directory, *args)
 
     def diff_fixture(self, rust=False):
         self.git("init", "-q")

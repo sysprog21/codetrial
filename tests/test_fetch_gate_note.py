@@ -8,7 +8,6 @@ environment, answers canned fetch failures, or rewrites the one github.com URL
 to a local directory and runs the real git against real objects.
 """
 
-import importlib.util
 import os
 import shutil
 import subprocess
@@ -16,11 +15,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-SPEC = importlib.util.spec_from_file_location(
-    "support", Path(__file__).with_name("support.py")
-)
-support = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(support)
+import support
+
 
 SCRIPT = support.ROOT / "scripts" / "fetch-gate-note.sh"
 FAKE_GIT = support.stub("fetch-gate-note/git.sh")

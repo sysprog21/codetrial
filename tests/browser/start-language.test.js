@@ -8,6 +8,7 @@ import {
   browserSuite,
   it,
   openPage,
+  readyToStart,
 } from "./suite.js";
 import { LANGUAGE_KEY } from "../../web/lib.js";
 
@@ -43,11 +44,7 @@ async function joinAndCaptureToken(
           },
     ),
   );
-  await page.locator("#audio-heard").click();
-  await page.locator("#camera-skip").click();
-  await page.waitForFunction(
-    () => !document.querySelector("#audio-check-join").disabled,
-  );
+  await readyToStart(page);
   if (pauseJudge) await pauseClock(page);
   const sent = page.waitForRequest((request) =>
     request.url().endsWith("/api/token"),
@@ -190,11 +187,7 @@ for (const settle of ["judge", "timeout"]) {
         `${base}/interview.html?problem=chargeback-pair-match&language=c`,
         { waitUntil: "domcontentloaded" },
       );
-      await page.locator("#audio-heard").click();
-      await page.locator("#camera-skip").click();
-      await page.waitForFunction(
-        () => !document.querySelector("#audio-check-join").disabled,
-      );
+      await readyToStart(page);
       await page.clock.install({ time: new Date("2030-01-01T00:00:00Z") });
       // End must win before the language timeout, even on a stalled runner.
       await page.clock.pauseAt(new Date("2030-01-01T00:01:00Z"));

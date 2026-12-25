@@ -254,6 +254,16 @@ class TaskAuthoringTests(unittest.TestCase):
                 new_task(bank, "valid-parentheses")
             self.assertEqual(snapshot(bank), before)
 
+    def test_a_defense_bank_takes_no_task(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            bank = Path(temporary) / "bank"
+            bank.mkdir()
+            (bank / "defense.json").write_text("{}")
+            before = snapshot(bank)
+            with self.assertRaisesRegex(ValueError, "holds a defense"):
+                new_task(bank, "two-sum")
+            self.assertEqual(snapshot(bank), before)
+
     def test_a_bank_the_variant_checks_refuse_is_explained_too(self):
         with tempfile.TemporaryDirectory() as temporary:
             bank = Path(temporary) / "bank"

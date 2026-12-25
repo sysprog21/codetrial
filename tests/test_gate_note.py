@@ -1,6 +1,5 @@
 """Check scripts/gate-note.py, which builds the note a push carries as evidence."""
 
-import importlib.util
 import json
 import os
 import subprocess
@@ -9,11 +8,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import support
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/gate-note.py"
-SPEC = importlib.util.spec_from_file_location("gate_note", SCRIPT)
-gate_note = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(gate_note)
+gate_note = support.load(SCRIPT)
 TREE = "a" * 40
 OTHER = "b" * 40
 

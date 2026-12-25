@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { DEFAULT_RUNTIME_CONFIG } from "./source.js";
-import { FAKE_MEDIA, base, browserSuite, it, openPage } from "./suite.js";
+import {
+  FAKE_MEDIA,
+  base,
+  browserSuite,
+  it,
+  openPage,
+  readyToStart,
+} from "./suite.js";
 
 browserSuite({ args: FAKE_MEDIA, runtimeConfig: DEFAULT_RUNTIME_CONFIG });
 
@@ -110,11 +117,7 @@ it("preflight offers one default and microphone devices without changing initial
 
 it("switching microphones closes the gate until the replacement proves sound", async (t) => {
   const page = await preflight(t);
-  await page.locator("#camera-skip").click();
-  await page.locator("#audio-heard").click();
-  await page.waitForFunction(
-    () => !document.querySelector("#audio-check-join").disabled,
-  );
+  await readyToStart(page);
   await page.evaluate(() => {
     window.heldInput = "usb";
   });
@@ -360,11 +363,7 @@ it("microphone enumeration errors recover and ignore an older reply", async (t) 
 it("the chosen microphone track is the one handed to LiveKit", async (t) => {
   const page = await preflight(t);
   await page.locator("#preflight-input").selectOption("usb");
-  await page.locator("#camera-skip").click();
-  await page.locator("#audio-heard").click();
-  await page.waitForFunction(
-    () => !document.querySelector("#audio-check-join").disabled,
-  );
+  await readyToStart(page);
   const selected = await page.evaluate(() => window.microphones.at(-1).id);
   await page.route("**/api/token", (route) =>
     route.fulfill({

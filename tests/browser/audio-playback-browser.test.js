@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { DEFAULT_RUNTIME_CONFIG } from "./source.js";
-import { FAKE_MEDIA, base, browserSuite, it, openPage } from "./suite.js";
+import {
+  FAKE_MEDIA,
+  base,
+  browserSuite,
+  it,
+  openPage,
+  readyToStart,
+} from "./suite.js";
 
 browserSuite({
   args: ["--autoplay-policy=document-user-activation-required", ...FAKE_MEDIA],
@@ -111,11 +118,7 @@ it("interview reconnect wiring recovers blocked Jim audio and clears on disconne
     }),
   );
   await page.goto(`${base}/interview.html?problem=chargeback-pair-match`);
-  await page.locator("#camera-skip").click();
-  await page.locator("#audio-heard").click();
-  await page.waitForFunction(
-    () => !document.querySelector("#audio-check-join").disabled,
-  );
+  await readyToStart(page);
   const outputNote = await page.locator("#preflight-output-note").textContent();
   assert.match(outputNote, /cannot choose an output device/);
   await page.locator("#audio-check-join").click();

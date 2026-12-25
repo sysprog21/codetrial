@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import hmac
 import json
 import re
 import os
-import shutil
+import tempfile
 from pathlib import Path
 
 from .bank import ROOT, read_json, validated_problem_data, write_json
@@ -357,25 +358,12 @@ def catalog_variants(variants):
 
 def load_bank(directory, set_id, version):
     directory = Path(directory)
-    if (directory / "defense.json").exists():
-        if (directory / "problems.json").exists():
-            raise ValueError(
-                f"{directory} holds both defense.json and problems.json: a set"
-                " is a defense or a bank of tasks, not both"
-            )
-        package = {
-            "packageVersion": 1,
-            "setId": set_id,
-            "setVersion": version,
-            "rules": validated_rules(
-                read_json(directory / "task-set.json")
-                if (directory / "task-set.json").exists()
-                else None
-            ),
-            "defense": read_json(directory / "defense.json"),
-        }
-        validate_package(package)
-        return package
+    defense = (directory / "defense.json").exists()
+    if defense and (directory / "problems.json").exists():
+        raise ValueError(
+            f"{directory} holds both defense.json and problems.json: a set"
+            " is a defense or a bank of tasks, not both"
+        )
     package = {
         "packageVersion": 1,
         "setId": set_id,
@@ -385,20 +373,26 @@ def load_bank(directory, set_id, version):
             if (directory / "task-set.json").exists()
             else None
         ),
-        "problems": read_json(directory / "problems.json"),
-        "judges": read_json(directory / "judges.json"),
+    }
+    if defense:
+        package["defense"] = read_json(directory / "defense.json")
+    else:
+        package["problems"] = read_json(directory / "problems.json")
+        package["judges"] = read_json(directory / "judges.json")
         # A local bank may be the catalog itself, whose variants carry fields
         # a package's schema has no place for; a received package stays strict.
-        "variants": catalog_variants(read_json(directory / "variants.json")),
-        "sidecars": read_json(directory / "task-mode.json")
-        if (directory / "task-mode.json").exists()
-        else {},
-    }
+        package["variants"] = catalog_variants(read_json(directory / "variants.json"))
+        package["sidecars"] = (
+            read_json(directory / "task-mode.json")
+            if (directory / "task-mode.json").exists()
+            else {}
+        )
     validate_package(package)
-    # Only a bank being built is refused for a case below a stated bound; see
-    # `validated_variants`.
-    for problem in package["problems"]:
-        check_judge_case_bounds(problem, package["judges"][problem["id"]])
+    if not defense:
+        # Only a bank being built is refused for a case below a stated bound;
+        # see `validated_variants`.
+        for problem in package["problems"]:
+            check_judge_case_bounds(problem, package["judges"][problem["id"]])
     return package
 
 
@@ -728,7 +722,8 @@ def build_package(package, pin, site, output):
     """Encrypt, prove the round trip, write and scan one version of a package
     `load_bank` has already loaded and validated, so a caller can check it
     before asking for the PIN and report on exactly what was built. A build
-    that fails leaves the output as it found it."""
+    that fails leaves the output as it found it, and one that is killed leaves
+    either no version or a whole one."""
     site = site_base(site)
     set_id, version = package["setId"], package["setVersion"]
     output = Path(output)
@@ -736,34 +731,56 @@ def build_package(package, pin, site, output):
     ciphertext, manifest = encrypt(package, pin)
     if decrypt(ciphertext, manifest, pin) != package:
         raise RuntimeError("encrypted package did not decrypt to its source")
-    directory = output / "sets" / set_id / str(version)
-    created = [
-        path
-        for path in (output, output / "sets", output / "sets" / set_id)
-        if not path.exists()
-    ]
+    sets = output / "sets"
+    directory = sets / set_id / str(version)
+    created = [path for path in (output, sets, sets / set_id) if not path.exists()]
     site_files = {
         name: (output / name).read_bytes() if (output / name).exists() else None
         for name in (".nojekyll", "index.html")
     }
-    directory.mkdir(parents=True, exist_ok=False)
-    try:
-        (directory / "tasks.enc").write_bytes(ciphertext)
-        write_json(directory / "manifest.json", manifest)
-        (directory / "index.html").write_text(version_page(package, site))
-        (output / ".nojekyll").write_text("")
-        (output / "index.html").write_text(site_page(output))
-        publish_scan(output)
-    except BaseException:
-        shutil.rmtree(directory)
-        for name, previous in site_files.items():
-            if previous is None:
-                (output / name).unlink(missing_ok=True)
-            else:
-                (output / name).write_bytes(previous)
-        for path in reversed(created):
-            path.rmdir()
-        raise
+
+    # Beside the output, never in it: a build killed at any point leaves its
+    # half-written files where neither the scan nor a publication finds them.
+    beside = output.resolve()
+    beside.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(
+        prefix=f".{beside.name}-", dir=beside.parent
+    ) as temporary:
+        staging = Path(temporary)
+        placed = False
+        try:
+            staged = staging / directory.relative_to(output)
+            staged.mkdir(parents=True)
+            (staged / "tasks.enc").write_bytes(ciphertext)
+            write_json(staged / "manifest.json", manifest)
+            (staged / "index.html").write_text(version_page(package, site))
+            output.mkdir(exist_ok=True)
+
+            # The topmost directory the output lacks arrives with the version
+            # in it, since the scan refuses an empty `sets/` or set too.
+            top = next(
+                (path for path in (sets, sets / set_id) if not path.exists()),
+                directory,
+            )
+            os.rename(staging / top.relative_to(output), top)
+            placed = True
+            (output / ".nojekyll").write_text("")
+            (staging / "index.html").write_text(site_page(output))
+            os.replace(staging / "index.html", output / "index.html")
+            publish_scan(output)
+        except BaseException:
+            if placed:
+                os.rename(directory, staging / "refused")
+                for name, previous in site_files.items():
+                    if previous is None:
+                        (output / name).unlink(missing_ok=True)
+                    else:
+                        (output / name).write_bytes(previous)
+            for path in reversed(created):
+                # One never made, or that another build has filled since.
+                with contextlib.suppress(OSError):
+                    path.rmdir()
+            raise
     return directory
 
 

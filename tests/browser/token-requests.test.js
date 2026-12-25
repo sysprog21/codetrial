@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import { STRICT_ASSIGNMENT_KEY } from "../../web/selection.js";
 import { grant, openInterview, strictFailure } from "./interview-fixture.js";
 import { DEFAULT_RUNTIME_CONFIG, read } from "./source.js";
-import { base, browser, browserSuite, it } from "./suite.js";
+import { base, browser, browserSuite, it, readyToStart } from "./suite.js";
 import { until } from "./wait.js";
 
 browserSuite({
@@ -41,15 +41,6 @@ function within(promise, label, ms = 10000) {
     );
   });
   return Promise.race([promise, deadline]).finally(() => clearTimeout(timer));
-}
-
-// Reach the point where Start is enabled without pressing it.
-async function readyToStart(page) {
-  await page.locator("#audio-heard").click();
-  await page.locator("#camera-skip").click();
-  await page.waitForFunction(
-    () => !document.querySelector("#audio-check-join").disabled,
-  );
 }
 
 // Two clicks in one task, before any response can re-render the button.

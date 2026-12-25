@@ -9,7 +9,6 @@ expiring Actions artifacts, never entries in the PR build cache.
 import argparse
 import contextlib
 import gzip
-import hashlib
 import http.client
 import importlib.util
 import io
@@ -46,24 +45,7 @@ SIGN_JOB = "review-memory-sign-checkpoint"
 WORKFLOW = ".github/workflows/review-memory.yml"
 RELEASE_ASSETS = ("memory.db.gz", "manifest.json", "SHA256SUMS")
 CHECKPOINT_FILES = {"checkpoint.json", "checkpoint.db.gz"}
-CHECKPOINT_MARKS = memory.SNAPSHOT_MARKS | {
-    "walk",
-    "backfill_detail",
-    "authority_source",
-    "authority_attempt",
-    "detail_complete",
-    "detail_attempt",
-    "sweep_attempt",
-}
-
-
-def digest(path):
-    value = hashlib.sha256()
-    with open(path, "rb") as source:
-        for block in iter(lambda: source.read(1024 * 1024), b""):
-            memory.remaining()
-            value.update(block)
-    return value.hexdigest()
+CHECKPOINT_MARKS = memory.PUBLISHED_MARKS | {"walk", "backfill_detail"}
 
 
 @contextlib.contextmanager
@@ -356,7 +338,7 @@ def write_checkpoint(
         "badge_fallback_approved": approved,
         "consent_release_sha256": consent_release,
         "counts": counts,
-        "sha256": digest(zipped),
+        "sha256": memory.file_digest(zipped),
         "compressed_bytes": zipped.stat().st_size,
         "database_bytes": path.stat().st_size,
     }
@@ -374,7 +356,7 @@ def open_checkpoint(directory, repo):
     zipped = directory / "checkpoint.db.gz"
     if (
         zipped.stat().st_size != data["compressed_bytes"]
-        or digest(zipped) != data["sha256"]
+        or memory.file_digest(zipped) != data["sha256"]
     ):
         raise memory.Fail("checkpoint digest mismatch", code="invalid-checkpoint")
     path = directory / "checkpoint.db"
@@ -818,7 +800,7 @@ def verify_package(directory, repo, sha, run_id, run_attempt):
         blob = checkpoint_dir / "checkpoint.db.gz"
         if (
             blob.stat().st_size != data["compressed_bytes"]
-            or digest(blob) != data["sha256"]
+            or memory.file_digest(blob) != data["sha256"]
         ):
             raise memory.Fail(
                 "checkpoint package digest mismatch", code="invalid-checkpoint"
@@ -842,7 +824,7 @@ def verify_package(directory, repo, sha, run_id, run_attempt):
         blob = ready_dir / "memory.db.gz"
         if (
             blob.stat().st_size != data["compressed_bytes"]
-            or digest(blob) != data["sha256"]
+            or memory.file_digest(blob) != data["sha256"]
         ):
             raise memory.Fail(
                 "release package digest mismatch", code="invalid-snapshot"
@@ -916,7 +898,7 @@ def verify_release_blob(repo, release, data, directory):
     else:
         path = Path(directory) / "retention-memory.db.gz"
         release_asset(repo, blob, path, data["compressed_bytes"])
-        if digest(path) != data["sha256"]:
+        if memory.file_digest(path) != data["sha256"]:
             raise memory.Fail(
                 "managed release database digest mismatch", code="unverified"
             )
@@ -1072,7 +1054,7 @@ def promote(args):
             raise memory.Fail("created draft is missing", code="invalid-snapshot")
         assets = {asset["name"]: asset for asset in release["assets"]}
         for name in RELEASE_ASSETS:
-            expected = digest(directory / name)
+            expected = memory.file_digest(directory / name)
             if name not in assets:
                 raise memory.Fail(
                     "release upload is incomplete", code="invalid-snapshot"
@@ -1092,7 +1074,7 @@ def promote(args):
                     downloaded,
                     (directory / name).stat().st_size,
                 )
-                if digest(downloaded) != expected:
+                if memory.file_digest(downloaded) != expected:
                     raise memory.Fail(
                         "release uploaded bytes mismatch", code="invalid-snapshot"
                     )

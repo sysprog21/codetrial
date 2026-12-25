@@ -22,6 +22,17 @@ async function provideMicrophoneSignal(page) {
   });
 }
 
+/// Waits until the camera preview is drawing frames.
+const previewShown = (page) =>
+  page.waitForFunction(() => {
+    const video = document.querySelector("#camera-preview");
+    return (
+      video?.srcObject instanceof MediaStream &&
+      video.videoWidth > 0 &&
+      video.videoHeight > 0
+    );
+  });
+
 it("preflight shows a live camera preview", async (t) => {
   const page = await openPage(t);
 
@@ -32,15 +43,7 @@ it("preflight shows a live camera preview", async (t) => {
     document.querySelector("#audio-step-camera").classList.contains("done"),
   );
 
-  await page.waitForFunction(() => {
-    const video = document.querySelector("#camera-preview");
-
-    return (
-      video?.srcObject instanceof MediaStream &&
-      video.videoWidth > 0 &&
-      video.videoHeight > 0
-    );
-  });
+  await previewShown(page);
 
   const preview = page.locator("#camera-preview");
 
@@ -66,14 +69,7 @@ it("preflight clears and restores the camera preview when skipped and re-enabled
   await page.goto(`${base}/interview.html?problem=chargeback-pair-match`);
 
   // Wait for the initial camera preview.
-  await page.waitForFunction(() => {
-    const video = document.querySelector("#camera-preview");
-    return (
-      video?.srcObject instanceof MediaStream &&
-      video.videoWidth > 0 &&
-      video.videoHeight > 0
-    );
-  });
+  await previewShown(page);
 
   // Skip the camera.
   await page.locator("#camera-skip").click();
@@ -115,15 +111,7 @@ it("starting the interview clears the camera preview", async (t) => {
 
   await page.goto(`${base}/interview.html?problem=chargeback-pair-match`);
 
-  await page.waitForFunction(() => {
-    const video = document.querySelector("#camera-preview");
-
-    return (
-      video?.srcObject instanceof MediaStream &&
-      video.videoWidth > 0 &&
-      video.videoHeight > 0
-    );
-  });
+  await previewShown(page);
 
   // Prevent the test from connecting to a real interview.
   await page.route("**/api/token", (route) =>
@@ -169,15 +157,7 @@ it("Meet presentation keeps the preflight preview until joining", async (t) => {
 
   await page.goto(`${base}/interview.html?problem=chargeback-pair-match`);
 
-  await page.waitForFunction(() => {
-    const video = document.querySelector("#camera-preview");
-
-    return (
-      video?.srcObject instanceof MediaStream &&
-      video.videoWidth > 0 &&
-      video.videoHeight > 0
-    );
-  });
+  await previewShown(page);
 
   // Enable Meet presentation mode while the preview is still active.
   await page.locator("#meet-presentation").check();
@@ -216,15 +196,7 @@ it("camera preview hides on mute and returns on unmute", async (t) => {
 
   await page.goto(`${base}/interview.html?problem=chargeback-pair-match`);
 
-  await page.waitForFunction(() => {
-    const video = document.querySelector("#camera-preview");
-
-    return (
-      video?.srcObject instanceof MediaStream &&
-      video.videoWidth > 0 &&
-      video.videoHeight > 0
-    );
-  });
+  await previewShown(page);
 
   const result = await page.evaluate(async () => {
     const video = document.querySelector("#camera-preview");
@@ -261,15 +233,7 @@ it("skipping the camera prevents old track events from restoring the preview", a
 
   await page.goto(`${base}/interview.html?problem=chargeback-pair-match`);
 
-  await page.waitForFunction(() => {
-    const video = document.querySelector("#camera-preview");
-
-    return (
-      video?.srcObject instanceof MediaStream &&
-      video.videoWidth > 0 &&
-      video.videoHeight > 0
-    );
-  });
+  await previewShown(page);
 
   // Keep a reference to the original track before skipping the camera.
   await page.evaluate(() => {

@@ -14,6 +14,18 @@ import { base, browser, browserSuite, it, openPage } from "./suite.js";
 import { COMPILED_LANGUAGES } from "../../web/compiler-explorer.js";
 import { grant, openInterview } from "./interview-fixture.js";
 
+/// Opens the interview with the candidate's case editor unfolded.
+async function openCaseEditor(page) {
+  await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
+    waitUntil: "domcontentloaded",
+  });
+  await candidateCasesReady(page);
+  await closeSetupCheck(page);
+  await page.locator("#candidate-case").evaluate((element) => {
+    element.open = true;
+  });
+}
+
 it("Undo restores a removed case in place with its expectation and draft intact", async () => {
   // Every expectation shape goes through remove and Undo, the cheap part; the
   // rerun and the report export, which run the candidate's tests again, need
@@ -592,14 +604,7 @@ it("rapid add clicks add one case and keep its status", async (t) => {
 
 it("adding then running during judge load shares one addition", async (t) => {
   const page = await openPage(t);
-  let releaseJudge;
-  const judgeHeld = new Promise((resolve) => {
-    releaseJudge = resolve;
-  });
-  await page.route("**/judges/chargeback-pair-match.json", async (route) => {
-    await judgeHeld;
-    await route.continue();
-  });
+  const releaseJudge = await holdJudge(page);
   await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
     waitUntil: "domcontentloaded",
   });
@@ -868,14 +873,7 @@ it("a case cannot be removed while tests are running", async (t) => {
       JSON.stringify([{ input: [[0, 7], 7] }, { input: [[1, 7], 8] }]),
     );
   });
-  let releaseJudge;
-  const judgeHeld = new Promise((resolve) => {
-    releaseJudge = resolve;
-  });
-  await page.route("**/judges/chargeback-pair-match.json", async (route) => {
-    await judgeHeld;
-    await route.continue();
-  });
+  const releaseJudge = await holdJudge(page);
   await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
     waitUntil: "domcontentloaded",
   });
@@ -941,14 +939,7 @@ it("a case cannot be removed while tests are running", async (t) => {
 it("an offline End waits for the run in flight before the summary", async (t) => {
   const page = await openPage(t);
   page.on("dialog", (dialog) => dialog.accept());
-  let releaseJudge;
-  const judgeHeld = new Promise((resolve) => {
-    releaseJudge = resolve;
-  });
-  await page.route("**/judges/chargeback-pair-match.json", async (route) => {
-    await judgeHeld;
-    await route.continue();
-  });
+  const releaseJudge = await holdJudge(page);
   await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
     waitUntil: "domcontentloaded",
   });
@@ -1527,14 +1518,7 @@ it("saved candidate cases display their expected output safely", async () => {
 
 it("editing a saved case at the limit preserves order and persists", async (t) => {
   const page = await openPage(t);
-  await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
-    waitUntil: "domcontentloaded",
-  });
-  await candidateCasesReady(page);
-  await closeSetupCheck(page);
-  await page.locator("#candidate-case").evaluate((element) => {
-    element.open = true;
-  });
+  await openCaseEditor(page);
 
   for (let index = 0; index < 5; index++) {
     await page.evaluate((index) => {
@@ -1627,14 +1611,7 @@ it("editing a saved case at the limit preserves order and persists", async (t) =
 
 it("invalid edits preserve the saved case and Cancel restores the draft", async (t) => {
   const page = await openPage(t);
-  await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
-    waitUntil: "domcontentloaded",
-  });
-  await candidateCasesReady(page);
-  await closeSetupCheck(page);
-  await page.locator("#candidate-case").evaluate((element) => {
-    element.open = true;
-  });
+  await openCaseEditor(page);
 
   await page.locator("#candidate-case-input").fill("[[2,7],9]");
   await page.locator("#candidate-case-expected").fill("[0,1]");
@@ -1696,14 +1673,7 @@ it("invalid edits preserve the saved case and Cancel restores the draft", async 
 
 it("Run stays disabled during an edit for pointer and keyboard activation", async (t) => {
   const page = await openPage(t);
-  await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
-    waitUntil: "domcontentloaded",
-  });
-  await candidateCasesReady(page);
-  await closeSetupCheck(page);
-  await page.locator("#candidate-case").evaluate((element) => {
-    element.open = true;
-  });
+  await openCaseEditor(page);
   await addCase(page, "[[2,7],9]");
 
   await page.locator('[data-edit-case="0"]').click();
@@ -1757,14 +1727,7 @@ it("Run stays disabled during an edit for pointer and keyboard activation", asyn
 
 it("ending during a pending save clears the edit without restoring cases", async (t) => {
   const page = await openPage(t);
-  await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
-    waitUntil: "domcontentloaded",
-  });
-  await candidateCasesReady(page);
-  await closeSetupCheck(page);
-  await page.locator("#candidate-case").evaluate((element) => {
-    element.open = true;
-  });
+  await openCaseEditor(page);
   await addCase(page, "[[2,7],9]");
 
   await page.locator('[data-edit-case="0"]').click();

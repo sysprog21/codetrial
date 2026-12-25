@@ -1,11 +1,11 @@
 """What the Python suites share: the stubs they run and the workflow they read.
 
-Not a test file. The suites load it by path, the way they load the scripts they
-test, because `tests/` is not a package and `scripts/run-python-tests.py`
-imports each suite from its own path.
+Not a test file. A suite says `import support`: scripts/run-python-tests.py puts
+this directory on the path, and Python does for a suite run as a script.
 """
 
 import functools
+import importlib.util
 import io
 import os
 import re
@@ -28,6 +28,17 @@ IDENTITY = ("-c", "user.name=t", "-c", "user.email=t@t")
 COMMIT = " ".join(("git", *IDENTITY, "commit", "-q"))
 
 
+def load(path):
+    """A fresh copy of the script or suite at `path` as a module, by path
+    because most of their names hold a hyphen."""
+    spec = importlib.util.spec_from_file_location(
+        Path(path).stem.replace("-", "_"), path
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def git(cwd, *args):
     """git's stripped output in `cwd`, run as COMMIT runs it, under GIT_ENV."""
     return subprocess.run(
@@ -38,6 +49,14 @@ def git(cwd, *args):
         env=GIT_ENV,
         check=True,
     ).stdout.strip()
+
+
+def scratch_repo(path):
+    """Make `path` a repository that names an author itself, for a script that
+    commits there without IDENTITY."""
+    git(path, "init", "-q")
+    git(path, "config", "user.name", "Fixture")
+    git(path, "config", "user.email", "fixture@example.org")
 
 
 def commit_files(repo, files):

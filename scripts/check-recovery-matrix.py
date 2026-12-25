@@ -230,18 +230,22 @@ def parse_test_list(text):
     return names
 
 
-def cargo_test_list(cargo, root):
-    command = [cargo, "test", "--locked", "--lib", "--", "--list"]
+def run_cargo(command, root, stderr):
     try:
-        done = subprocess.run(
+        return subprocess.run(
             command,
             cwd=root,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=stderr,
             universal_newlines=True,
         )
     except OSError as error:
         raise Unusable("cannot run %s: %s" % (command[0], error))
+
+
+def cargo_test_list(cargo, root):
+    command = [cargo, "test", "--locked", "--lib", "--", "--list"]
+    done = run_cargo(command, root, subprocess.PIPE)
     if done.returncode != 0:
         raise Unusable(
             "%s failed (exit %d): %s"
@@ -803,16 +807,7 @@ CARGO_RESULT = re.compile(r"^test result: ok\. (\d+) passed;", re.M)
 
 def run_receipt(cargo, root, full, digest):
     command = [cargo, "test", "--locked", "--lib", full, "--", "--exact"]
-    try:
-        done = subprocess.run(
-            command,
-            cwd=root,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            universal_newlines=True,
-        )
-    except OSError as error:
-        raise Unusable("cannot run %s: %s" % (command[0], error))
+    done = run_cargo(command, root, subprocess.STDOUT)
     running = CARGO_RUNNING.search(done.stdout)
     result = CARGO_RESULT.search(done.stdout)
     return {

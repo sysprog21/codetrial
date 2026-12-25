@@ -1,11 +1,12 @@
 """Use real Git objects to verify offline secret checks and redacted failures."""
 
-import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+
+import support
 
 # Split, so the hooks that run this checker do not refuse this file.
 BEGIN = "-----" + "BEGIN "
@@ -17,30 +18,11 @@ class SecretChecks(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        self.env = {
-            key: value
-            for key, value in os.environ.items()
-            if not key.startswith("GIT_")
-        }
-        self.env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
-        self.git("init", "-q")
-        self.git("config", "user.email", "fixture@example.org")
-        self.git("config", "user.name", "Fixture")
-        self.git("config", "core.hooksPath", os.devnull)
-        self.git("config", "commit.gpgsign", "false")
+        self.env = support.GIT_ENV
+        support.scratch_repo(self.root)
 
     def git(self, *args):
-        return (
-            subprocess.run(
-                ["git", *args],
-                cwd=self.root,
-                env=self.env,
-                capture_output=True,
-                check=True,
-            )
-            .stdout.decode()
-            .strip()
-        )
+        return support.git(self.root, *args)
 
     def write(self, name, text, stage=True):
         path = self.root / name

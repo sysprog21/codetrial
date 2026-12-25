@@ -1,4 +1,3 @@
-import importlib.util
 import json
 import math
 import random
@@ -9,10 +8,10 @@ import tempfile
 from pathlib import Path
 import unittest
 
+import support
+
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/analyze-latency.py"
-SPEC = importlib.util.spec_from_file_location("analyze_latency", SCRIPT)
-MODULE = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(MODULE)
+MODULE = support.load(SCRIPT)
 
 
 def line(**fields):
@@ -1413,9 +1412,8 @@ class SocketPressureTests(unittest.TestCase):
         self.assertIn("socket_pressure_blocked_ms_total=60000", text.stdout)
 
 
-# Owed gaps, episodes, exposure and the control adapter.
+# Owed gaps, episodes and exposure.
 ONE_HOUR_MS = 3_600_000
-CONTROL_SHA = "1ceda0efffe4e934d63c15867788b38258b92c95"
 
 
 def reply(
@@ -1631,6 +1629,52 @@ class OwedGapTests(unittest.TestCase):
         gap = MODULE.analyze(reply(1, 90_000, 80_000))["turns"][0]["owed"]
         self.assertEqual(gap["unknown"], "clock_backwards")
         self.assertIsNone(gap["owed_gap_ms"])
+
+    def test_a_log_from_before_the_lifecycle_records_owes_nothing(self):
+        # Native captures with no obligation, episode or socket identity on any
+        # reply.
+        report = MODULE.analyze(
+            captured(turn=turn, server_total_ms=1_500 + 100 * turn)
+            for turn in range(1, 6)
+        )
+        self.assertEqual(report["rejected_records"], 0)
+        self.assertEqual(len(report["turns"]), 5)
+        self.assertEqual(report["owed"]["count"], 0)
+        self.assertEqual(report["owed"]["missing_identity"], len(report["turns"]))
+        self.assertTrue(report["identity_gaps"])
+        self.assertIsNone(report["owed"]["owed_s_per_interview_hour"])
+
+    def test_a_comparison_keeps_each_side_s_sessions(self):
+        # The pid tells the two session 1s apart, the session tells the two of
+        # pid 7, and the fourth session is dropped: its replies all stalled.
+        before = [
+            captured(
+                origin="prompt",
+                pid=pid,
+                session=session,
+                turn=turn,
+                server_total_ms=1_500 + ms,
+            )
+            for pid, session, ms in (
+                (7, 1, 100),
+                (7, 2, 200),
+                (8, 1, 300),
+                (8, 2, 9_000),
+            )
+            for turn in (1, 2)
+        ]
+        after = []
+        for session in (1, 2, 3):
+            after += (
+                reply(1, 10_000, 20_000, session=session)
+                + reply(2, 30_000, 40_000, session=session)
+                + hour_clock(session=session)
+            )
+        comparison = MODULE.compare(MODULE.analyze(before), MODULE.analyze(after))
+        result = comparison["origins"]["prompt"]["kinds"]["no_tool"]["session_shift"]
+        self.assertEqual(result["sessions"], {"before": 3, "after": 3})
+        self.assertEqual(len(set(result["medians_ms"]["before"])), 3)
+        self.assertEqual(result["dropped"], {"before": 1, "after": 0})
 
 
 class OwedExposureTests(unittest.TestCase):
@@ -2480,189 +2524,6 @@ class MicGapTests(unittest.TestCase):
         self.assertEqual(report["owed"]["exposure_s"], 3600.0)
 
 
-class ControlAdapterTests(unittest.TestCase):
-    def files(self, directory, control, candidate):
-        paths = []
-        for name, lines in (("control.log", control), ("candidate.log", candidate)):
-            path = Path(directory) / name
-            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-            paths.append(str(path))
-        return paths
-
-    def adapted(self, control, candidate, sha=CONTROL_SHA, *extra):
-        with tempfile.TemporaryDirectory() as directory:
-            old, new = self.files(directory, control, candidate)
-            return run(
-                "--compare", old, "--control-adapter", sha, *extra, new, stdin=""
-            )
-
-    def test_a_legacy_control_is_compared_on_observable_metrics_only(self):
-        candidate = reply(1, 10_000, 20_000) + reply(2, 30_000, 40_000) + hour_clock()
-        result = self.adapted(
-            [captured(), captured(turn=2)], candidate, CONTROL_SHA, "--json"
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        report = json.loads(result.stdout)
-        self.assertEqual(report["control_revision"], CONTROL_SHA)
-        self.assertIn("origins", report["comparison"])
-        unobservable = " ".join(report["unobservable"])
-        for name in ("owed_gap_s", "interview-hour", "episodes", "pressure", "task"):
-            self.assertIn(name, unobservable)
-        self.assertEqual(report["candidate"]["owed"]["count"], 2)
-        text = self.adapted([captured()], candidate).stdout
-        self.assertIn("Not observable in the control", text)
-
-    def test_a_candidate_missing_lifecycle_ids_fails_without_a_fallback(self):
-        legacy = [captured(), captured(turn=2)]
-        mixed = reply(1, 10_000, 20_000) + [captured(turn=2)]
-        for name, candidate in (("legacy", legacy), ("mixed", mixed)):
-            with self.subTest(name):
-                result = self.adapted([captured()], candidate)
-                self.assertEqual(result.returncode, 1)
-                self.assertEqual(result.stdout, "")
-                self.assertIn("lacks required lifecycle ids", result.stderr)
-
-    def test_the_adapter_reports_the_legacy_metrics_it_lists_as_observable(self):
-        candidate = reply(1, 10_000, 20_000) + hour_clock()
-        result = self.adapted(
-            [captured(), captured(turn=2)], candidate, CONTROL_SHA, "--json"
-        )
-        report = json.loads(result.stdout)
-        self.assertEqual(report["control"]["replies"], 2)
-        self.assertEqual(report["control"]["captured"], 2)
-        self.assertEqual(report["candidate_legacy"]["captured"], 1)
-        self.assertEqual(report["control"]["origin_to_first_output_ms"]["count"], 2)
-        self.assertEqual(
-            report["candidate_legacy"]["origin_to_first_output_ms"]["p50_ms"], 3_500
-        )
-        self.assertEqual(
-            report["control"]["origin_to_native_capture_ms"]["last_voiced_pcm"][
-                "count"
-            ],
-            2,
-        )
-
-    def test_the_adapter_names_the_side_with_no_replies(self):
-        result = self.adapted([captured()], ["nothing here"])
-        self.assertEqual((result.returncode, result.stdout), (1, ""))
-        self.assertIn("candidate log has no replies", result.stderr)
-        result = self.adapted(["nothing here"], reply(1, 10_000, 20_000))
-        self.assertIn("control log has no replies", result.stderr)
-
-    def test_first_output_metric_leaves_out_provider_event_replies(self):
-        provider = [
-            captured(turn=n, origin="provider_event", first_provider_output_ms=1)
-            for n in range(10, 20)
-        ]
-        result = self.adapted(
-            [captured()], reply(1, 10_000, 20_000) + provider, CONTROL_SHA, "--json"
-        )
-        report = json.loads(result.stdout)
-        self.assertEqual(
-            report["candidate_legacy"]["origin_to_first_output_ms"]["p50_ms"], 3_500
-        )
-
-    def test_a_candidate_with_a_rejected_record_fails_without_a_fallback(self):
-        # A record with an obligation and no outcome is rejected by the parser,
-        # so the id check would otherwise never see it.
-        broken = reply(2, 30_000, 40_000)
-        broken = [
-            text.replace('"obligation_outcome": "open"', '"obligation_outcome": null')
-            for text in broken
-        ]
-        result = self.adapted([captured()], reply(1, 10_000, 20_000) + broken)
-        self.assertEqual(result.returncode, 1)
-        self.assertEqual(result.stdout, "")
-        self.assertIn("rejected records", result.stderr)
-
-    def test_a_candidate_with_no_owed_origin_record_has_nothing_to_join(self):
-        events = [line(stage="turn_complete", origin="provider_event", turn=1)]
-        result = self.adapted([captured()], events)
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("no reply owed to a local input", result.stderr)
-
-    def test_a_control_log_that_carries_lifecycle_ids_is_not_that_legacy_revision(self):
-        result = self.adapted(reply(1, 10_000, 20_000), reply(1, 10_000, 20_000))
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("control log carries lifecycle ids", result.stderr)
-
-    def test_an_unpinned_control_revision_is_refused(self):
-        candidate = reply(1, 10_000, 20_000)
-        for sha in ("0" * 40, "1ceda0ef", ""):
-            with self.subTest(sha=sha):
-                result = self.adapted([captured()], candidate, sha)
-                self.assertEqual(result.returncode, 1)
-                self.assertIn("no adapter", result.stderr)
-
-    def test_the_adapter_needs_a_control_log(self):
-        result = run("--control-adapter", CONTROL_SHA, stdin="\n".join(reply(1, 1, 2)))
-        self.assertEqual(result.returncode, 2)
-
-    def test_a_candidate_without_replies_fails(self):
-        result = self.adapted([captured()], ["nothing here"])
-        self.assertEqual(result.returncode, 1)
-
-    def test_a_log_from_before_the_lifecycle_records_reads_as_a_legacy_control(self):
-        # What the control revision writes: native captures with no obligation,
-        # episode or socket identity on any reply.
-        legacy = [
-            captured(turn=turn, server_total_ms=1_500 + 100 * turn)
-            for turn in range(1, 6)
-        ]
-        report = MODULE.analyze(legacy)
-        self.assertEqual(report["rejected_records"], 0)
-        self.assertEqual(len(report["turns"]), 5)
-        # No lifecycle evidence at all: every owed-origin reply lacks its ids,
-        # so as a candidate it fails, and as a control it supplies no owed time.
-        self.assertEqual(report["owed"]["count"], 0)
-        self.assertEqual(report["owed"]["missing_identity"], len(report["turns"]))
-        self.assertTrue(report["identity_gaps"])
-        self.assertIsNone(report["owed"]["owed_s_per_interview_hour"])
-        candidate = reply(1, 10_000, 20_000) + hour_clock()
-        adapted = MODULE.adapt_control(CONTROL_SHA, report, MODULE.analyze(candidate))
-        self.assertIn("owed_gap_s", " ".join(adapted["unobservable"]))
-        with self.assertRaises(MODULE.AdapterRefused):
-            MODULE.adapt_control(CONTROL_SHA, report, report)
-
-    def test_the_adapted_comparison_keeps_each_side_s_sessions(self):
-        # control_view must carry pid, room and session, or the session-level
-        # test cannot tell the legacy sessions apart: without pid the two
-        # session 1s merge, without session pid 7 holds one. It must carry
-        # stalled too, for the fourth session, whose replies all stalled.
-        legacy = [
-            captured(
-                origin="prompt",
-                pid=pid,
-                session=session,
-                turn=turn,
-                server_total_ms=1_500 + ms,
-            )
-            for pid, session, ms in (
-                (7, 1, 100),
-                (7, 2, 200),
-                (8, 1, 300),
-                (8, 2, 9_000),
-            )
-            for turn in (1, 2)
-        ]
-        candidate = []
-        for session in (1, 2, 3):
-            candidate += (
-                reply(1, 10_000, 20_000, session=session)
-                + reply(2, 30_000, 40_000, session=session)
-                + hour_clock(session=session)
-            )
-        adapted = MODULE.adapt_control(
-            CONTROL_SHA, MODULE.analyze(legacy), MODULE.analyze(candidate)
-        )
-        result = adapted["comparison"]["origins"]["prompt"]["kinds"]["no_tool"][
-            "session_shift"
-        ]
-        self.assertEqual(result["sessions"], {"before": 3, "after": 3})
-        self.assertEqual(len(set(result["medians_ms"]["before"])), 3)
-        self.assertEqual(result["dropped"], {"before": 1, "after": 0})
-
-
 def arm_lines(sessions):
     """One arm's log. Each session maps to its replies in order: ms beyond the
     window, "failed" for a reply that never reached capture, or "missing" for a
@@ -3224,14 +3085,6 @@ class EndpointCommandTests(unittest.TestCase):
         self.assertIn("pauses[0]", result.stderr)
         self.assertIn("'ends'", result.stderr)
         self.assertEqual(result.stdout, "")
-
-    def test_endpoint_scoring_cannot_run_the_control_adapter(self):
-        labels = SCRIPT.parents[1] / "tests/fixtures/endpoint-labels.json"
-        result = run(
-            "--endpoints", str(labels), "--control-adapter", CONTROL_SHA, stdin=""
-        )
-        self.assertEqual(result.returncode, 2)
-        self.assertIn("--control-adapter needs --compare", result.stderr)
 
     def test_the_command_prints_the_score(self):
         labels = SCRIPT.parents[1] / "tests/fixtures/endpoint-labels.json"
