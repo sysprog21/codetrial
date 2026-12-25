@@ -372,10 +372,14 @@ NUMBER = r"-?\d+(?:\^\d+)?(?: \* \d+(?:\^\d+)?)?"
 SUBJECT = r"[A-Za-z_]\w*(?:\.length)?"
 # Only elements may come before the first name, so a list matches in one way.
 ELEMENT = r"[A-Za-z_]\w*(?:\[\w+\])+(?:\.length)?"
+# A sum or an equality of names is one subject: `m + n`, `a.length == b.length`.
+COMBINED = rf"{SUBJECT}(?: (?:\+|==) {SUBJECT})+"
 SUBJECTS = (
     rf"(?:{ELEMENT}, )*{SUBJECT}(?:, (?:{SUBJECT}|{ELEMENT}))*"
-    "|number of nodes|list length"
+    rf"|{COMBINED}|number of nodes|list length"
 )
+# A name a constraint defines as a length: `n == matrix.length == matrix[i].length`.
+LENGTH = r"[A-Za-z_]\w*(?:\[i\])?\.length"
 LOWER_BOUND = re.compile(
     rf"{NUMBER} <= (?:{SUBJECTS})(?: <=? (?:{NUMBER}(?: - \d+)?|{SUBJECTS}))*"
 )
@@ -420,6 +424,16 @@ def bound_size(subject: str, kind: str, value: object) -> object:
     """
     if subject in ("number of nodes", "list length"):
         shapes = (list,)
+    elif subject.endswith("[i].length"):
+        # A row's length: the shortest one decides whether any is too short.
+        if value is None:
+            return 0
+        if not isinstance(value, list):
+            raise TypeError(f"expected list, not {type(value).__name__}")
+        rows = [row or [] for row in value]
+        if any(not isinstance(row, (list, str)) for row in rows):
+            raise TypeError("expected rows that are lists")
+        return min(map(len, rows), default=0)
     elif not subject.endswith(".length"):
         if value is not None and type(value) not in (int, float):
             raise TypeError(f"expected a number, not {type(value).__name__}")
@@ -474,23 +488,70 @@ def bounded_indices(
     if subject == "list length":
         # Each list's own length, unlike a node count over two inputs.
         return lists
-    name = subject.removesuffix(".length")
+    name = subject.removesuffix(".length").removesuffix("[i]")
     return [names.index(name)] if name in names else []
 
 
-def is_whole(subject: str, names: list[str], types: list[str]) -> bool:
+def length_aliases(constraints: list[str], names: list[str]) -> dict[str, list[str]]:
+    """Each name a constraint defines as a length, with the lengths it equals.
+
+    `m == matrix.length, n == matrix[i].length` defines `m` and `n`, and
+    `n == matrix.length == matrix[i].length` defines `n` as both, as do
+    `board.length == n` and `board[i].length == n` together. A parameter named
+    the same is not an alias, since its own value is what a bound reads.
+    """
+    aliases: dict[str, list[str]] = {}
+    for constraint in constraints:
+        for part in constraint.split(", "):
+            links = part.split(" == ")
+            lengths = [link for link in links if re.fullmatch(LENGTH, link)]
+            named = [link for link in links if re.fullmatch(r"[A-Za-z_]\w*", link)]
+            if len(named) == 1 and len(named) + len(lengths) == len(links) > 1:
+                if lengths and named[0] not in names:
+                    known = aliases.setdefault(named[0], [])
+                    known += [length for length in lengths if length not in known]
+    return aliases
+
+
+def measures(subject: str, aliases: dict[str, list[str]]) -> list[list[str]]:
+    """What a bound on `subject` holds to its minimum, as sums of names.
+
+    Each link of an equality is bounded, and an alias is the lengths it is
+    defined by, one each. A sum is one measure, `nums1.length + nums2.length`.
+    """
+    found = []
+    for link in subject.split(" == "):
+        if link in aliases:
+            found += [[atom] for atom in aliases[link]]
+        else:
+            found.append(link.split(" + "))
+    return found
+
+
+def is_whole(
+    subject: str, names: list[str], types: list[str], aliases: dict | None = None
+) -> bool:
     """Whether `subject` is known to be a whole number.
 
     A package's types are free text and may be absent, so a parameter counts
-    only when it is typed `integer`.
+    only when it is typed `integer`. A sum or an equality is whole when each
+    name in it is, and an alias is a length.
     """
+    terms = re.split(r" \+ | == ", subject)
+    if len(terms) > 1:
+        return all(is_whole(term, names, types, aliases) for term in terms)
+    if subject in (aliases or {}):
+        return True
     if subject in ("number of nodes", "list length") or subject.endswith(".length"):
         return True
     return (subject, "integer") in zip(names, types)
 
 
 def lower_bounds(
-    constraint: str, names: list[str], types: list[str]
+    constraint: str,
+    names: list[str],
+    types: list[str],
+    aliases: dict[str, list[str]] | None = None,
 ) -> list[tuple[str, int]]:
     """Each subject a constraint bounds from below, with its minimum.
 
@@ -506,13 +567,66 @@ def lower_bounds(
     bounds = []
     for operator, subjects in zip(steps[::2], steps[1::2]):
         step = [
-            (subject, lowest + (operator == "<" and is_whole(subject, names, types)))
+            (
+                subject,
+                lowest + (operator == "<" and is_whole(subject, names, types, aliases)),
+            )
             for subject in subjects.split(", ")
             if "[" not in subject
         ]
         bounds += step
         lowest = max(least for _, least in step)
     return bounds
+
+
+def bound_placements(problem: dict, judge: dict):
+    """Each lower bound the constraints state, with where a case holds it.
+
+    Yields `(constraint, subject, lowest, atoms, positions)`, where `atoms`
+    are the names one measure sums and `positions` the argument of each. A
+    subject that names no argument of the judge has none, and a sum over a
+    list or a tree count, which could be either input's, is not read.
+    """
+    names = [] if judge["kind"] == "class" else judge.get("paramNames", [])
+    types = argument_types(judge)
+    nodes = [
+        index
+        for index, kind in enumerate(types)
+        if kind in TREE_TYPES | LIST_TYPES | GRAPH_TYPES
+    ]
+    lists = [index for index, kind in enumerate(types) if kind in LIST_TYPES]
+    constraints = problem.get("constraints", [])
+    aliases = length_aliases(constraints, names)
+    for constraint in constraints:
+        for subject, lowest in lower_bounds(constraint, names, types, aliases):
+            # The number after a bound, as in the `10^4` of `1 <= n <= 10^4`.
+            if re.fullmatch(rf"{NUMBER}(?: - \d+)?", subject):
+                continue
+            for atoms in measures(subject, aliases):
+                places = [bounded_indices(atom, names, nodes, lists) for atom in atoms]
+                if len(atoms) == 1:
+                    found = [[index] for index in places[0]]
+                else:
+                    found = (
+                        [[p[0] for p in places]]
+                        if all(len(p) == 1 for p in places)
+                        else []
+                    )
+                if not found:
+                    yield constraint, subject, lowest, atoms, None
+                for positions in found:
+                    yield constraint, subject, lowest, atoms, positions
+
+
+def unread_bounds(problem: dict, judge: dict) -> list[str]:
+    """The constraints with a lower bound on a subject no argument gives."""
+    return sorted(
+        {
+            constraint
+            for constraint, _, _, _, positions in bound_placements(problem, judge)
+            if positions is None
+        }
+    )
 
 
 def check_judge_case_bounds(problem: dict, judge: dict) -> None:
@@ -524,43 +638,46 @@ def check_judge_case_bounds(problem: dict, judge: dict) -> None:
     method's), so a bound on a name, such as `1 <= capacity`, is not checked on
     it; a node count or list length is, by `constructorArgTypes`.
 
+    A name a constraint defines as a length (`m == matrix.length`,
+    `n == matrix[i].length`) is held to its bound as that length, the shortest
+    row for the second. So are a sum (`1 <= nums1.length + nums2.length`, or
+    `1 <= m + n` over two integers) and an equality in a chain
+    (`1 <= a.length == b.length`), by each name in it.
+
     A constraint with anything past its bounds, such as `or n == 0` or
     `and value != -1`, is skipped, since that text may allow a value below
-    the minimum. So are a bound on elements alone (`nums[i]`), on a sum of
-    lengths, on a matrix dimension through an alias (`m == matrix.length`), one
-    with an equality in its chain (`1 <= a.length == b.length`), and a minimum
+    the minimum. So are a bound on elements alone (`nums[i]`), and a minimum
     that is a decimal or strict (`-100.0 < x`).
     """
-    names = [] if judge["kind"] == "class" else judge.get("paramNames", [])
     types = argument_types(judge)
-    nodes = [
-        index
-        for index, kind in enumerate(types)
-        if kind in TREE_TYPES | LIST_TYPES | GRAPH_TYPES
-    ]
-    lists = [index for index, kind in enumerate(types) if kind in LIST_TYPES]
-    for constraint in problem.get("constraints", []):
-        for subject, lowest in lower_bounds(constraint, names, types):
-            for index in bounded_indices(subject, names, nodes, lists):
-                # A judge may name a parameter without typing it.
-                kind = types[index] if index < len(types) else ""
-                for case in judge["cases"]:
-                    arguments = case_arguments(judge, case)
-                    # A Python task package may leave a defaulted argument out.
-                    if index >= len(arguments):
-                        continue
-                    try:
-                        size = bound_size(subject, kind, arguments[index])
-                        # A null count is below any bound, and is reported as one.
-                        below = size is None or size < lowest
-                    except TypeError as error:
-                        raise RuntimeError(
-                            f"{problem['id']}: case {case['label']!r} cannot be held to {constraint!r}: {error}"
-                        ) from None
-                    if below:
-                        raise RuntimeError(
-                            f"{problem['id']}: case {case['label']!r} is below {constraint!r}"
-                        )
+    for constraint, _, lowest, atoms, positions in bound_placements(problem, judge):
+        if positions is None:
+            continue
+        for case in judge["cases"]:
+            arguments = case_arguments(judge, case)
+            # A Python task package may leave a defaulted argument out.
+            if any(index >= len(arguments) for index in positions):
+                continue
+            try:
+                sizes = [
+                    bound_size(
+                        atom,
+                        # A judge may name a parameter without typing it.
+                        types[index] if index < len(types) else "",
+                        arguments[index],
+                    )
+                    for atom, index in zip(atoms, positions)
+                ]
+                # A null count is below any bound, and is reported as one.
+                below = None in sizes or sum(sizes) < lowest
+            except TypeError as error:
+                raise RuntimeError(
+                    f"{problem['id']}: case {case['label']!r} cannot be held to {constraint!r}: {error}"
+                ) from None
+            if below:
+                raise RuntimeError(
+                    f"{problem['id']}: case {case['label']!r} is below {constraint!r}"
+                )
 
 
 JUDGE_CASE_GAPS_SOURCE = ROOT / "problem-bank" / "judge-case-gaps.txt"
