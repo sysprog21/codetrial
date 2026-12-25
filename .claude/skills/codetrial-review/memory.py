@@ -3909,6 +3909,7 @@ def clear_staging(path):
 
 
 def cmd_ensure(db, args):
+    stdout = sys.stdout
     reason = None
     code = "ready"
     recovery = "python3 .claude/skills/codetrial-review/memory.py ensure"
@@ -3946,6 +3947,9 @@ def cmd_ensure(db, args):
         sqlite3.DatabaseError,
         subprocess.TimeoutExpired,
     ) as error:
+        # The budget is a signal, and one landing inside the redirect above
+        # skips the step that puts stdout back: the answer would go to stderr.
+        sys.stdout = stdout
         try:
             db.rollback()
         except sqlite3.DatabaseError:

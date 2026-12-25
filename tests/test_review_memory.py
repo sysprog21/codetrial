@@ -7,6 +7,7 @@ what GitHub said: the listings, each PR's detail, and what a later poll or
 sweep sees after an edit or a deletion.
 """
 
+import contextlib
 import copy
 import importlib.util
 import gzip
@@ -1526,6 +1527,33 @@ class EvidenceSafetyTests(MemoryCase):
         self.assertEqual(status["code"], "budget")
         self.assertIsNone(status["status"])
         self.assertIn("ensure --budget 600", status["recovery"])
+
+    def test_ensure_answers_on_stdout_when_the_budget_cuts_its_redirect(self):
+        # The budget is a signal, so it can land inside the redirect that
+        # keeps the passes' lines off stdout, before stdout is put back.
+        self.run_memory("backfill")
+        memory = self.memory_module()
+
+        class Cut:
+            def __init__(self, stream):
+                self.stream = stream
+
+            def __enter__(self):
+                sys.stdout = self.stream
+
+            def __exit__(self, *failure):
+                raise memory.BudgetExhausted("budget")
+
+        answer = io.StringIO()
+        with contextlib.redirect_stdout(answer):
+            with (
+                patch.object(memory.contextlib, "redirect_stdout", Cut),
+                patch.object(memory, "cmd_poll"),
+                patch.object(memory, "cmd_detail"),
+            ):
+                result = memory.main(["--db", str(self.dir / "memory.db"), "ensure"])
+        self.assertEqual(result, 2)
+        self.assertEqual(json.loads(answer.getvalue())["code"], "budget")
 
     def test_public_projection_is_idempotent_and_preserves_unmatched_bytes(self):
         memory = self.memory_module()
