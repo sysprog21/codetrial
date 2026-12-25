@@ -1,5 +1,7 @@
 //! Structural checks before an authenticated downloaded record is used.
 
+use std::collections::{BTreeMap, HashSet};
+
 use serde_json::Value;
 
 use super::{TaskError, bounded_text, invalid};
@@ -40,7 +42,7 @@ fn holds_nul(value: &Value) -> bool {
     }
 }
 
-fn texts(value: &Value, min: usize, max: usize) -> Result<(), TaskError> {
+fn texts(value: &Value, min: usize, max: usize) -> Result<&[Value], TaskError> {
     let list = value
         .as_array()
         .ok_or_else(|| invalid("expected text list"))?;
@@ -50,7 +52,24 @@ fn texts(value: &Value, min: usize, max: usize) -> Result<(), TaskError> {
     for item in list {
         text(item)?;
     }
-    Ok(())
+    Ok(list)
+}
+
+/// `name` with its first letter lowered: a class's name as its instances'.
+pub(super) fn lower_first(name: &str) -> String {
+    format!("{}{}", name[..1].to_ascii_lowercase(), &name[1..])
+}
+
+/// Whether `name` is `prefix` and then a capitalized word, which is what a
+/// prefix rename changes.
+pub(super) fn prefixed_by(name: &str, prefix: &str) -> bool {
+    name.strip_prefix(prefix)
+        .is_some_and(|tail| tail.starts_with(|c: char| c.is_ascii_uppercase()))
+}
+
+fn repeats<'a>(names: impl IntoIterator<Item = &'a str>) -> bool {
+    let mut seen = HashSet::new();
+    names.into_iter().any(|name| !seen.insert(name))
 }
 
 fn name(value: &Value) -> Result<&str, TaskError> {
@@ -82,31 +101,17 @@ pub(super) fn bank(problem: &Value, judge: &Value, variant: &Value) -> Result<()
     ) {
         return Err(invalid("invalid difficulty"));
     }
-    texts(&problem["topics"], 1, 8)?;
-    let topics = problem["topics"]
-        .as_array()
-        .ok_or_else(|| invalid("invalid topics"))?;
-    let unique: std::collections::HashSet<_> = topics
-        .iter()
-        .filter_map(Value::as_str)
-        .map(str::trim)
-        .collect();
-    if unique.len() != topics.len() {
+    let topics = texts(&problem["topics"], 1, 8)?;
+    if repeats(topics.iter().filter_map(Value::as_str).map(str::trim)) {
         return Err(invalid("duplicate topic"));
-    }
-    if problem
-        .get("origin")
-        .is_some_and(|value| !value.is_string())
-    {
-        return Err(invalid("invalid problem origin"));
     }
     match problem
         .get("origin")
-        .and_then(Value::as_str)
-        .unwrap_or("leetcode")
+        .map_or(Some("leetcode"), Value::as_str)
     {
-        "original" if problem.get("title").is_none() && problem.get("examples").is_none() => {}
-        "leetcode" => {
+        Some("original") if problem.get("title").is_none() && problem.get("examples").is_none() => {
+        }
+        Some("leetcode") => {
             text(&problem["title"])?;
             if !problem["examples"].is_array() {
                 return Err(invalid("missing imported examples"));
@@ -173,7 +178,7 @@ pub(super) fn bank(problem: &Value, judge: &Value, variant: &Value) -> Result<()
         let names = names
             .as_array()
             .ok_or_else(|| invalid("invalid parameter names"))?;
-        let mut seen = std::collections::BTreeSet::new();
+        let mut seen = HashSet::new();
         for item in names {
             let item = name(item)?;
             if !seen.insert(item) {
@@ -213,11 +218,11 @@ pub(super) fn bank(problem: &Value, judge: &Value, variant: &Value) -> Result<()
         let Some(value) = judge.get(key) else {
             continue;
         };
-        let named = value.as_u64().and_then(|index| usize::try_from(index).ok());
-        let bounded = key != "outputParam";
-        if named.is_none()
-            || (bounded && named.is_some_and(|index| arity.is_some_and(|arity| index >= arity)))
-        {
+        let index = value
+            .as_u64()
+            .and_then(|index| usize::try_from(index).ok())
+            .ok_or_else(|| invalid("invalid judge parameter index"))?;
+        if key != "outputParam" && arity.is_some_and(|arity| index >= arity) {
             return Err(invalid("invalid judge parameter index"));
         }
     }
@@ -274,6 +279,7 @@ pub(super) fn bank(problem: &Value, judge: &Value, variant: &Value) -> Result<()
     {
         name(entry)?;
     }
+    let mut renames = BTreeMap::new();
     for key in ["terms", "parameters"] {
         if let Some(value) = variant.get(key) {
             let map = value
@@ -281,13 +287,8 @@ pub(super) fn bank(problem: &Value, judge: &Value, variant: &Value) -> Result<()
                 .ok_or_else(|| invalid("invalid rename map"))?;
             for (old, new) in map {
                 name(&Value::String(old.clone()))?;
-                name(new)?;
-                if key == "terms"
-                    && (!old.bytes().all(|c| c.is_ascii_alphanumeric())
-                        || !new
-                            .as_str()
-                            .is_some_and(|new| new.bytes().all(|c| c.is_ascii_alphanumeric())))
-                {
+                let new = name(new)?;
+                if key == "terms" && (old.contains('_') || new.contains('_')) {
                     return Err(invalid("invalid term rename"));
                 }
                 if key == "parameters"
@@ -297,14 +298,6 @@ pub(super) fn bank(problem: &Value, judge: &Value, variant: &Value) -> Result<()
                 {
                     return Err(invalid("unknown parameter rename"));
                 }
-            }
-        }
-    }
-    let mut renames = std::collections::BTreeMap::new();
-    for key in ["terms", "parameters"] {
-        if let Some(map) = variant.get(key).and_then(Value::as_object) {
-            for (old, new) in map {
-                let new = new.as_str().ok_or_else(|| invalid("invalid rename map"))?;
                 if renames.insert(old.as_str(), new).is_some() {
                     return Err(invalid("overlapping rename keys"));
                 }
@@ -317,28 +310,12 @@ pub(super) fn bank(problem: &Value, judge: &Value, variant: &Value) -> Result<()
     if renames.values().any(|value| renames.contains_key(value)) {
         return Err(invalid("chained rename is ambiguous"));
     }
-    if renames
-        .values()
-        .collect::<std::collections::BTreeSet<_>>()
-        .len()
-        != renames.len()
-    {
+    if repeats(renames.values().copied()) {
         return Err(invalid("duplicate rename output"));
     }
     if let Some(names) = judge.get("paramNames").and_then(Value::as_array) {
-        let posed: Vec<_> = names
-            .iter()
-            .map(|name| {
-                let name = name.as_str().unwrap_or("");
-                renames.get(name).copied().unwrap_or(name)
-            })
-            .collect();
-        if posed
-            .iter()
-            .collect::<std::collections::BTreeSet<_>>()
-            .len()
-            != posed.len()
-        {
+        let posed = names.iter().filter_map(Value::as_str);
+        if repeats(posed.map(|name| renames.get(name).copied().unwrap_or(name))) {
             return Err(invalid("parameter rename collides"));
         }
     }
@@ -349,37 +326,25 @@ pub(super) fn bank(problem: &Value, judge: &Value, variant: &Value) -> Result<()
         .unwrap_or_default();
     let mut outputs: Vec<String> = renames.values().map(|value| (*value).to_owned()).collect();
     if declared == "className" {
-        let class_prefix = format!(
-            "{}{}",
-            source_name[..1].to_ascii_lowercase(),
-            &source_name[1..]
-        );
+        let class_prefix = lower_first(source_name);
         if prefixes.contains(&class_prefix) {
             return Err(invalid("duplicate prefix rename key"));
         }
         prefixes.push(class_prefix);
-        outputs.push(format!(
-            "{}{}",
-            new_name[..1].to_ascii_lowercase(),
-            &new_name[1..]
-        ));
+        outputs.push(lower_first(new_name));
     }
     if prefixes.iter().any(|key| outputs.contains(key)) {
         return Err(invalid("chained prefix rename"));
     }
     for prefix in &prefixes {
-        if outputs.iter().any(|output| {
-            prefix
-                .strip_prefix(output)
-                .is_some_and(|tail| tail.as_bytes().first().is_some_and(u8::is_ascii_uppercase))
-        }) {
+        if outputs.iter().any(|output| prefixed_by(prefix, output)) {
             return Err(invalid("ambiguous reverse prefix rename"));
         }
-        if outputs.iter().chain(prefixes.iter()).any(|value| {
-            value
-                .strip_prefix(prefix)
-                .is_some_and(|tail| tail.as_bytes().first().is_some_and(u8::is_ascii_uppercase))
-        }) {
+        if outputs
+            .iter()
+            .chain(&prefixes)
+            .any(|value| prefixed_by(value, prefix))
+        {
             return Err(invalid("ambiguous prefix rename"));
         }
     }
@@ -390,9 +355,9 @@ pub(super) fn bank(problem: &Value, judge: &Value, variant: &Value) -> Result<()
     for case in cases {
         fields(case, &["label", "input", "expected"], &[])?;
         text(&case["label"])?;
-        if !case["input"].is_array() {
-            return Err(invalid("invalid case input"));
-        }
+        let input = case["input"]
+            .as_array()
+            .ok_or_else(|| invalid("invalid case input"))?;
         if holds_nul(&case["input"]) {
             return Err(invalid(format!(
                 "case {} holds U+0000, which C and C++ read as the end of a string",
@@ -400,9 +365,6 @@ pub(super) fn bank(problem: &Value, judge: &Value, variant: &Value) -> Result<()
             )));
         }
         if declared == "className" {
-            let input = case["input"]
-                .as_array()
-                .ok_or_else(|| invalid("invalid case input"))?;
             if input.len() != 2 {
                 return Err(invalid("invalid class input"));
             }

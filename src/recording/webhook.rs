@@ -165,11 +165,3 @@ fn byte_count_is_positive(size: &Value) -> bool {
         .or_else(|| size.as_u64())
         .is_some_and(|size| size > 0)
 }
-
-// The delivery queue: the work between a recording that has a file and one that
-// has been handed to the person it belongs to.
-//
-// One row per recording that still owes a delivery, and none for one that does
-// not. Success deletes the row; giving up deletes it too, because
-// `recordings.state` and `recordings.error` are where an outcome lives and a
-// queue that kept its own history would be a second answer that can disagree.

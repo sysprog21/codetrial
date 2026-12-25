@@ -10,7 +10,7 @@ use std::sync::Arc;
 use axum::extract::{Path as UriPath, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::accounts::{
     Accounts, SignedInUser, blocking, claim_interview_room, interview_for_account, withdraw_consent,
@@ -18,7 +18,7 @@ use crate::accounts::{
 use crate::current_epoch_seconds_i64;
 
 use super::owner::Owner;
-use super::{AppState, json_response};
+use super::{AppState, coded_error, error_response, server_error};
 
 /// Takes consent back.
 ///
@@ -40,10 +40,7 @@ pub(crate) async fn withdraw_consent_handler(
     match withdrawn {
         // Not found and somebody else's are one answer. Telling them apart is a
         // way to enumerate other people's interview ids.
-        Ok(false) => json_response(
-            StatusCode::NOT_FOUND,
-            json!({ "error": "No such interview." }),
-        ),
+        Ok(false) => error_response(StatusCode::NOT_FOUND, "No such interview."),
         Ok(true) => {
             // The row is written first and the provider is told second, so a
             // failed stop leaves a withdrawal that is recorded and a recording
@@ -91,21 +88,16 @@ pub(crate) async fn withdraw_consent_handler(
         }
         Err(error) => {
             eprintln!("could not withdraw interview consent: {error}");
-            json_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                json!({ "error": "Could not withdraw consent." }),
-            )
+            server_error("Could not withdraw consent.")
         }
     }
 }
 
 pub(crate) fn recording_requires_consent() -> Response {
-    json_response(
+    coded_error(
         StatusCode::FORBIDDEN,
-        json!({
-            "code": "recording_requires_consent",
-            "error": "This interview is recorded. Agree to the recording notice before starting."
-        }),
+        "recording_requires_consent",
+        "This interview is recorded. Agree to the recording notice before starting.",
     )
 }
 
@@ -155,10 +147,7 @@ pub(crate) async fn checked_consent(
         Ok(_) => Err(recording_requires_consent()),
         Err(error) => {
             eprintln!("could not read interview consent: {error}");
-            Err(json_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                json!({ "error": "Could not read interview consent." }),
-            ))
+            Err(server_error("Could not read interview consent."))
         }
     }
 }
@@ -196,10 +185,7 @@ pub(crate) async fn claim_consent(
         Ok(false) => Err(recording_requires_consent()),
         Err(error) => {
             eprintln!("could not claim interview consent: {error}");
-            Err(json_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                json!({ "error": "Could not read interview consent." }),
-            ))
+            Err(server_error("Could not read interview consent."))
         }
     }
 }

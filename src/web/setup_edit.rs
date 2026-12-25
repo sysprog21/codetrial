@@ -16,7 +16,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 
-use super::{AppState, RoomDispatcher, json_response};
+use super::{AppState, RoomDispatcher, error_response, json_response};
 
 /// What Change keys needs of the launch serving it. No `Debug`: it holds keys.
 pub struct SetupContext {
@@ -87,9 +87,9 @@ impl SetupContext {
         let given = submission.get("code").and_then(Value::as_str).unwrap_or("");
         let digest = |code: &str| ring::digest::digest(&ring::digest::SHA256, code.as_bytes());
         if digest(given).as_ref() != digest(&self.code).as_ref() {
-            return json_response(
+            return error_response(
                 StatusCode::FORBIDDEN,
-                json!({ "error": "Enter the Change keys code this server printed when it started, or the one the desktop app that started it shows." }),
+                "Enter the Change keys code this server printed when it started, or the one the desktop app that started it shows.",
             );
         }
         let _saving = self.saving.lock().await;
@@ -99,12 +99,10 @@ impl SetupContext {
         // by a save here or an edit elsewhere, it is not what this process runs
         // on, and only a restart makes it so again.
         if regular_file(&self.path).as_deref() != Some(self.contents.as_str()) {
-            return json_response(
+            return error_response(
                 StatusCode::CONFLICT,
-                json!({
-                    "error": "The config file has changed since this server started. Restart the \
-                              server before changing keys again."
-                }),
+                "The config file has changed since this server started. Restart the \
+                              server before changing keys again.",
             );
         }
 
@@ -126,7 +124,7 @@ impl SetupContext {
                 continue;
             }
             if let Some(error) = super::setup::unwritable(field, value) {
-                return json_response(StatusCode::BAD_REQUEST, json!({ "error": error }));
+                return error_response(StatusCode::BAD_REQUEST, &error);
             }
             replacements.push((key, value));
         }
@@ -141,9 +139,9 @@ impl SetupContext {
         }
         let contents = merge(&self.contents, &replacements);
         if contents == self.contents {
-            return json_response(
+            return error_response(
                 StatusCode::BAD_REQUEST,
-                json!({ "error": "Nothing to change: every field is blank or matches the config file." }),
+                "Nothing to change: every field is blank or matches the config file.",
             );
         }
 
@@ -165,21 +163,17 @@ impl SetupContext {
         // Last, because an interview can start and the file can be edited while
         // the probes run, which can take seconds.
         if dispatcher.is_some_and(|dispatcher| !dispatcher.is_idle()) {
-            return json_response(
+            return error_response(
                 StatusCode::CONFLICT,
-                json!({
-                    "error": "An interview is running on this server or still writing its report. \
-                              Save again once it has ended."
-                }),
+                "An interview is running on this server or still writing its report. \
+                              Save again once it has ended.",
             );
         }
         if regular_file(&self.path).as_deref() != Some(self.contents.as_str()) {
-            return json_response(
+            return error_response(
                 StatusCode::CONFLICT,
-                json!({
-                    "error": "The config file changed while the new keys were being checked. \
-                              Restart the server before changing keys again."
-                }),
+                "The config file changed while the new keys were being checked. \
+                              Restart the server before changing keys again.",
             );
         }
         if let Err(error) = replace_file(&self.path, &contents) {
@@ -332,12 +326,10 @@ fn allowed<'a>(state: &'a AppState, headers: &HeaderMap) -> Result<&'a SetupCont
     if super::setup::host_is_loopback(headers.get(header::HOST), context.port) {
         Ok(context)
     } else {
-        Err(json_response(
+        Err(error_response(
             StatusCode::FORBIDDEN,
-            json!({
-                "error": "Change keys answers only to a loopback Host. Open it at the address the \
-                          console printed."
-            }),
+            "Change keys answers only to a loopback Host. Open it at the address the \
+                          console printed.",
         ))
     }
 }

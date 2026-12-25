@@ -1,3 +1,12 @@
+//! The delivery queue: the work between a recording that has a file and one
+//! that
+//! has been handed to the person it belongs to.
+//!
+//! One row per recording that still owes a delivery, and none for one that does
+//! not. Success deletes the row; giving up deletes it too, because
+//! `recordings.state` and `recordings.error` are where an outcome lives and a
+//! queue that kept its own history would be a second answer that can disagree.
+
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
@@ -6,7 +15,8 @@ use rusqlite::{OptionalExtension, named_params};
 use crate::accounts::{Accounts, blocking};
 
 use super::store::{
-    CONSENT_PRESENT, CREATE_UNSETTLED, DELIVERY_CLAIM_SECONDS, SELECT_RECORDING, row_to_recording,
+    CONSENT_PRESENT, CREATE_UNSETTLED, DELIVERY_CLAIM_SECONDS, SELECT_RECORDING, on_row,
+    row_to_recording, wrote,
 };
 use super::{
     Clock, DeliveryProvider, Failure, Recorder, Recording, RecordingState, audit,
@@ -26,17 +36,16 @@ pub const DELIVERY_BACKOFF_SECONDS: [i64; 2] = [60, 300];
 /// LiveKit sent twice must not become two deliveries. `run_after` is now,
 /// because the first attempt is the delivery itself rather than a retry.
 pub fn enqueue_delivery(accounts: &Accounts, recording_id: &str, now: i64) -> rusqlite::Result<()> {
-    accounts.with(|connection| {
-        connection.execute(
-            "
+    wrote(
+        accounts,
+        "
         INSERT INTO delivery_queue (recording_id, attempts, run_after, created_at, updated_at)
         VALUES (?1, 0, ?2, ?2, ?2)
         ON CONFLICT (recording_id) DO NOTHING
         ",
-            (recording_id, now),
-        )?;
-        Ok(())
-    })
+        (recording_id, now),
+    )?;
+    Ok(())
 }
 
 /// Take one due row, or nothing.
@@ -109,19 +118,6 @@ pub fn claim_delivery(
     })
 }
 
-/// How many attempts a queued delivery has already had.
-pub fn delivery_attempts(accounts: &Accounts, recording_id: &str) -> rusqlite::Result<Option<i64>> {
-    accounts.with(|connection| {
-        connection
-            .query_row(
-                "SELECT attempts FROM delivery_queue WHERE recording_id = ?1",
-                [recording_id],
-                |row| row.get(0),
-            )
-            .optional()
-    })
-}
-
 /// The row is done with, whichever way it ended.
 ///
 /// Named with the claim it was done under. A worker whose claim expired while
@@ -132,13 +128,12 @@ pub fn finish_delivery_work(
     recording_id: &str,
     claim: &str,
 ) -> rusqlite::Result<()> {
-    accounts.with(|connection| {
-        connection.execute(
-            "DELETE FROM delivery_queue WHERE recording_id = ?1 AND claim = ?2",
-            (recording_id, claim),
-        )?;
-        Ok(())
-    })
+    wrote(
+        accounts,
+        "DELETE FROM delivery_queue WHERE recording_id = ?1 AND claim = ?2",
+        (recording_id, claim),
+    )?;
+    Ok(())
 }
 
 /// Release a failed claim so the next attempt can happen later.
@@ -305,11 +300,7 @@ async fn deliver_claimed(
     // Read from the row rather than from the account, and read now rather than
     // at start: the address was copied into the row when the recording began,
     // which is the address the candidate consented with.
-    let recipient = {
-        let accounts = Arc::clone(accounts);
-        let id = recording.id.clone();
-        blocking(move || recipient_of(&accounts, &id)).await
-    };
+    let recipient = on_row(accounts, &recording.id, recipient_of).await;
     let recipient = match recipient {
         Ok(Some(recipient)) => recipient,
 
@@ -357,16 +348,17 @@ async fn deliver_claimed(
     };
 
     let again = {
-        let accounts = Arc::clone(accounts);
-        let id = recording.id.clone();
-        let reason = failure.as_str().to_string();
+        let reason = failure.as_str();
         let claim = claim.to_string();
 
         // Read again rather than reused. The claim was taken before the upload,
         // and an attempt that took longer than the backoff would schedule its
         // retry in the past.
         let failed_at = recorder.clock.now();
-        blocking(move || reschedule_delivery(&accounts, &id, &claim, &reason, failed_at)).await
+        on_row(accounts, &recording.id, move |accounts, id| {
+            reschedule_delivery(accounts, id, &claim, reason, failed_at)
+        })
+        .await
     };
     match again {
         Ok(Reschedule::Again) => {
@@ -422,10 +414,11 @@ async fn reopen_if_asked(
         return ControlFlow::Continue(recording);
     }
     let reopened = {
-        let accounts = Arc::clone(accounts);
         let clock = Arc::clone(&recorder.clock);
-        let id = recording.id.clone();
-        blocking(move || reopen_delivery(&accounts, clock.as_ref(), &id)).await
+        on_row(accounts, &recording.id, move |accounts, id| {
+            reopen_delivery(accounts, clock.as_ref(), id)
+        })
+        .await
     };
     match reopened {
         Ok(reopened) => ControlFlow::Continue(reopened.unwrap_or(recording)),
@@ -438,10 +431,11 @@ async fn reopen_if_asked(
 
 /// Drops the queue row without touching the recording.
 async fn release_claim(accounts: &Arc<Accounts>, recording_id: &str, claim: &str) {
-    let accounts = Arc::clone(accounts);
-    let id = recording_id.to_string();
     let claim = claim.to_string();
-    let _ = blocking(move || finish_delivery_work(&accounts, &id, &claim)).await;
+    let _ = on_row(accounts, recording_id, move |accounts, id| {
+        finish_delivery_work(accounts, id, &claim)
+    })
+    .await;
 }
 
 /// Fails the recording, then drops its queue row, and says whether this call is
@@ -461,20 +455,18 @@ async fn fail_and_release(
     recording_id: &str,
     claim: &str,
 ) -> bool {
-    let accounts = Arc::clone(accounts);
     let clock = Arc::clone(&recorder.clock);
-    let id = recording_id.to_string();
     let claim = claim.to_string();
-    let moved = blocking(move || {
+    let moved = on_row(accounts, recording_id, move |accounts, id| {
         let moved = transition(
-            &accounts,
+            accounts,
             clock.as_ref(),
-            &id,
+            id,
             RecordingState::Failed,
             Some(Failure::Drive.as_str()),
         );
         if moved.is_ok() {
-            let _ = finish_delivery_work(&accounts, &id, &claim);
+            let _ = finish_delivery_work(accounts, id, &claim);
         }
         moved
     })

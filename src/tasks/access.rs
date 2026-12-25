@@ -6,7 +6,7 @@
 //! anything, such as a retried Start opening a second room.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use serde_json::{Value, json};
 use tokio::time::Instant;
@@ -80,14 +80,20 @@ impl Default for TaskService {
 }
 
 struct Inner {
-    // A poisoned lock is recovered: no call between `admit` setting `active`
-    // and building the lease that clears it can panic (`default_number` reads a
-    // bundled key), so no panic strands the one attempt slot. Keep it so.
     state: Mutex<State>,
     /// One key derivation at a time: each is deliberately slow.
     unlocking: tokio::sync::Mutex<()>,
     /// The checkout `--workspace` names, for a defense task.
     workspace: Option<std::path::PathBuf>,
+}
+
+impl Inner {
+    /// A poisoned lock is recovered: no call between `admit` setting `active`
+    /// and building the lease that clears it can panic (`default_number` reads
+    /// a bundled key), so no panic strands the one attempt slot. Keep it so.
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
 }
 
 #[derive(Default)]
@@ -430,11 +436,7 @@ impl PinnedTask {
         let Some(inner) = self.admission_lease.inner.upgrade() else {
             return;
         };
-        let expires_at = inner
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .keep_result(self.owner_id, room, value, now);
+        let expires_at = inner.state().keep_result(self.owner_id, room, value, now);
 
         // Requests purge an expired result too, but an idle CodeTrial gets
         // none, and the result holds the learner's code. A newer result has its
@@ -450,8 +452,7 @@ impl PinnedTask {
             ))
             .await;
             if let Some(inner) = inner.upgrade() {
-                let mut state = inner.state.lock().unwrap_or_else(|e| e.into_inner());
-                state.expire_result(&room, expires_at);
+                inner.state().expire_result(&room, expires_at);
             }
         });
     }
@@ -476,12 +477,10 @@ struct AdmissionLease {
 impl Drop for AdmissionLease {
     fn drop(&mut self) {
         if let Some(inner) = self.inner.upgrade() {
-            let mut state = inner.state.lock().unwrap_or_else(|e| e.into_inner());
-            let released = state.release(self.claim_id);
-
             // A defense attempt removes its worktree when it goes, which can
-            // take seconds; every task route waits on this lock meanwhile.
-            drop(state);
+            // take seconds and every task route waits on this lock: it is
+            // dropped after the lock, not in the statement that takes it.
+            let released = inner.state().release(self.claim_id);
             drop(released);
         }
     }
@@ -617,9 +616,7 @@ impl TaskService {
             return Err(AccessError::new("set_closed"));
         }
         self.0
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .state()
             .remember((owner_id, assignment.clone()), unlocked);
         Ok(json!({"setId": set_id, "version": version,
             "tasks": set.records.iter().map(|(id, record)| json!({"id": id, "title": Exercise(Arc::clone(record)).title()})).collect::<Vec<_>>()}))
@@ -636,7 +633,7 @@ impl TaskService {
         let set = if assignment.is_built_in() {
             super::package::built_in_set()
         } else {
-            let state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+            let state = self.0.state();
             Arc::clone(&state.unlocked(owner_id, assignment)?.set)
         };
         let record = set
@@ -680,14 +677,14 @@ impl TaskService {
         if assignment.is_built_in() {
             return None;
         }
-        let state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+        let state = self.0.state();
         let unlocked = state.unlocked(owner_id, assignment).ok()?;
         unlocked.set.defense.clone()
     }
 
     /// The defense attempt `owner_id` is taking, if any.
     pub fn active_defense(&self, owner_id: i64) -> Option<super::defense::Slot> {
-        let state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+        let state = self.0.state();
         state.active_defense(owner_id)
     }
 
@@ -705,7 +702,7 @@ impl TaskService {
         if !super::bounded_text(request_key, MAX_REQUEST_KEY_BYTES) {
             return Err(AccessError::new("client_override"));
         }
-        let state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+        let state = self.0.state();
         state.replay_admission(
             &(owner_id, request_key.to_owned()),
             &(assignment.clone(), task_id.to_owned()),
@@ -733,7 +730,7 @@ impl TaskService {
         if !super::bounded_text(request_key, MAX_REQUEST_KEY_BYTES) {
             return Err(AccessError::new("client_override"));
         }
-        let mut state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = self.0.state();
         state.purge(now);
         let key = (owner_id, request_key.to_owned());
         let named = (assignment.clone(), task_id.to_owned());
@@ -813,13 +810,13 @@ impl TaskService {
         claim_id: u64,
         response: Option<Value>,
     ) {
-        let mut state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = self.0.state();
         state.answer_admission(&(owner_id, request_key.to_owned()), claim_id, response);
     }
 
     /// The result of the account's attempt in `room`.
     pub fn result(&self, owner_id: i64, room: &str, now: u64) -> ResultLookup {
-        let mut state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = self.0.state();
         state.lookup_result(owner_id, room, now)
     }
 }

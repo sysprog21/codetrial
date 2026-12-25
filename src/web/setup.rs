@@ -18,6 +18,8 @@ use crate::config::load_from_pairs;
 use crate::gemini::{gemini_live_websocket_url, open_live_session_at};
 use crate::runtime::bootstrap;
 
+use super::{error_response, json_response, server_error};
+
 /// The address an assignment link opens; the one place it is spelled.
 const TASK_PAGE_ROUTE: &str = "/t/{set_id}/{task_id}";
 
@@ -75,7 +77,7 @@ pub fn setup_service(
             })
             // What the page asks first, to tell this from Change keys, which
             // serves the same page from the full app.
-            .get(|| async { super::json_response(StatusCode::OK, json!({ "configured": false })) }),
+            .get(|| async { json_response(StatusCode::OK, json!({ "configured": false })) }),
         )
         .layer(middleware::from_fn(
             move |request: Request, next: Next| async move {
@@ -89,12 +91,10 @@ pub fn setup_service(
                         .insert(header::CONTENT_SECURITY_POLICY, page_policy());
                     response
                 } else {
-                    super::json_response(
+                    error_response(
                         StatusCode::FORBIDDEN,
-                        json!({
-                            "error": "Setup answers only to a loopback Host. Open it at the \
-                                      address the console printed."
-                        }),
+                        "Setup answers only to a loopback Host. Open it at the \
+                                      address the console printed.",
                     )
                 }
             },
@@ -914,10 +914,7 @@ pub(super) async fn probe_credentials(
     // `livekitUrl`: the two spellings are the same value, and the one in the
     // message is what the reader will find in the file afterwards.
     if let Err(error) = crate::config::validate_livekit_url(value("LIVEKIT_URL"), production) {
-        return Some(super::json_response(
-            StatusCode::BAD_REQUEST,
-            json!({ "error": error }),
-        ));
+        return Some(error_response(StatusCode::BAD_REQUEST, &error));
     }
 
     if let Err(error) = crate::livekit::validate_livekit_credentials(
@@ -928,14 +925,8 @@ pub(super) async fn probe_credentials(
     )
     .await
     {
-        return Some(super::json_response(
-            StatusCode::BAD_REQUEST,
-            json!({
-                "error": format!(
-                    "livekitUrl, livekitApiKey or livekitApiSecret did not work: {error}"
-                )
-            }),
-        ));
+        let reason = format!("livekitUrl, livekitApiKey or livekitApiSecret did not work: {error}");
+        return Some(error_response(StatusCode::BAD_REQUEST, &reason));
     }
 
     if google_api_key.is_empty() {
@@ -944,10 +935,7 @@ pub(super) async fn probe_credentials(
     let config = match load_from_pairs(values) {
         Ok(config) => config,
         Err(error) => {
-            return Some(super::json_response(
-                StatusCode::BAD_REQUEST,
-                json!({ "error": error.to_string() }),
-            ));
+            return Some(error_response(StatusCode::BAD_REQUEST, &error.to_string()));
         }
     };
 
@@ -971,10 +959,7 @@ pub(super) async fn probe_credentials(
                 &format!("googleApiKey did not work: {error}"),
                 google_api_key,
             );
-            Some(super::json_response(
-                StatusCode::BAD_REQUEST,
-                json!({ "error": reason }),
-            ))
+            Some(error_response(StatusCode::BAD_REQUEST, &reason))
         }
     }
 }
@@ -993,10 +978,8 @@ fn write_config_file(path: &Path, contents: &str) -> Option<Response> {
     if let Some(parent) = path.parent()
         && let Err(error) = std::fs::create_dir_all(parent)
     {
-        return Some(super::json_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            json!({ "error": format!("could not create {}: {error}", parent.display()) }),
-        ));
+        let reason = format!("could not create {}: {error}", parent.display());
+        return Some(server_error(&reason));
     }
 
     let Err(error) = crate::create_owner_only(path, contents.as_bytes()) else {
@@ -1010,10 +993,7 @@ fn write_config_file(path: &Path, contents: &str) -> Option<Response> {
     } else {
         format!("could not write {}: {error}", path.display())
     };
-    Some(super::json_response(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        json!({ "error": reason }),
-    ))
+    Some(server_error(&reason))
 }
 
 /// The keys in an offered config, as the form would submit them, with what of
@@ -1086,11 +1066,11 @@ pub(super) fn public_endpoint(url: &str) -> String {
 /// key.
 fn offer_summary(offer: Option<&Path>) -> Response {
     let Some(path) = offer else {
-        return super::json_response(StatusCode::NOT_FOUND, json!({}));
+        return json_response(StatusCode::NOT_FOUND, json!({}));
     };
     let path_shown = path.display().to_string();
     match read_offer(path) {
-        Ok((submission, endpoint, note)) => super::json_response(
+        Ok((submission, endpoint, note)) => json_response(
             StatusCode::OK,
             json!({
                 "path": path_shown,
@@ -1099,7 +1079,7 @@ fn offer_summary(offer: Option<&Path>) -> Response {
                 "note": note,
             }),
         ),
-        Err(error) => super::json_response(
+        Err(error) => json_response(
             StatusCode::OK,
             json!({ "path": path_shown, "error": error }),
         ),
@@ -1119,16 +1099,11 @@ async fn submit_setup(
     let task_mode = submission["taskMode"].as_bool() == Some(true);
     let mut submission = if submission.get("useOffer") == Some(&Value::Bool(true)) {
         let Some(offer) = offer else {
-            return super::json_response(
-                StatusCode::BAD_REQUEST,
-                json!({ "error": "no config was offered to use" }),
-            );
+            return error_response(StatusCode::BAD_REQUEST, "no config was offered to use");
         };
         match read_offer(&offer) {
             Ok((submission, _, _)) => submission,
-            Err(error) => {
-                return super::json_response(StatusCode::BAD_REQUEST, json!({ "error": error }));
-            }
+            Err(error) => return error_response(StatusCode::BAD_REQUEST, &error),
         }
     } else {
         submission
@@ -1141,9 +1116,7 @@ async fn submit_setup(
     }
     let fields = match validated_fields(&submission) {
         Ok(fields) => fields,
-        Err(error) => {
-            return super::json_response(StatusCode::BAD_REQUEST, json!({ "error": error }));
-        }
+        Err(error) => return error_response(StatusCode::BAD_REQUEST, &error),
     };
 
     let values = fields
@@ -1162,7 +1135,7 @@ async fn submit_setup(
     // Only reached once the file is on disk; tells the caller to stop serving
     // Setup and continue as the full app.
     ready.notify_one();
-    super::json_response(StatusCode::OK, json!({ "saved": true }))
+    json_response(StatusCode::OK, json!({ "saved": true }))
 }
 
 #[cfg(test)]

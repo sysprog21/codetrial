@@ -6,14 +6,13 @@
 use std::sync::Arc;
 
 use axum::extract::FromRequestParts;
+use axum::http::header;
 use axum::http::request::Parts;
-use axum::http::{StatusCode, header};
 use axum::response::Response;
-use serde_json::json;
 
 use crate::accounts::{Accounts, SignedInUser, blocking, session_user};
 
-use super::{AppState, json_response, unauthorized_response};
+use super::{AppState, server_error, unauthorized_response};
 
 pub(crate) const SESSION_COOKIE: &str = "codetrial_session";
 
@@ -46,10 +45,7 @@ impl FromRequestParts<AppState> for Owner {
             Ok(Some(user)) => user,
             Ok(None) => return Err(unauthorized_response()),
             Err(_) => {
-                return Err(json_response(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    json!({ "error": "Could not read account session." }),
-                ));
+                return Err(server_error("Could not read account session."));
             }
         };
         Ok(Self { accounts, user })

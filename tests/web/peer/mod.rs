@@ -40,17 +40,7 @@ async fn oauth_cookie(client: &reqwest::Client, base: &str) -> String {
         .await
         .unwrap();
     assert_eq!(callback.status(), 302);
-    callback
-        .headers()
-        .get_all("set-cookie")
-        .iter()
-        .map(|value| value.to_str().unwrap())
-        .find(|value| value.starts_with("codetrial_session="))
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_string()
+    cookie_pair(callback.headers(), "codetrial_session")
 }
 
 impl PeerFixture {
@@ -61,10 +51,7 @@ impl PeerFixture {
     async fn configured(label: &str, configure: impl FnOnce(&mut WebServerConfig)) -> Self {
         let path = account_db_path(label);
         initialize_account_database(&path).unwrap();
-        let client = http_client_builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .unwrap();
+        let client = no_redirect_client();
         let (github_base, github) = spawn_github_stub_with_id(
             (
                 axum::http::StatusCode::FORBIDDEN,

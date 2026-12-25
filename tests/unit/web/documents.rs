@@ -45,7 +45,7 @@ async fn document_server_with(
         };
         axum::serve(
             listener,
-            crate::web::web_service_with_dispatcher(config, Some(Arc::new(dispatcher))),
+            crate::web::web_service(config, Some(Arc::new(dispatcher)), None),
         )
         .await
         .unwrap();

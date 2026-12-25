@@ -31,17 +31,6 @@ fn oauth_login_pair(headers: &reqwest::header::HeaderMap) -> (String, String) {
     (state, request_cookies(headers))
 }
 
-fn oauth_test_config(path: &std::path::Path) -> WebServerConfig {
-    initialize_account_database(path).unwrap();
-
-    let mut config = web_config();
-    config.github_client_id = Some("client".to_string());
-    config.github_client_secret = Some("secret".to_string());
-    config.session_secret = Some("session-secret".to_string());
-    config.db_path = Some(path.to_path_buf());
-    config
-}
-
 #[tokio::test]
 async fn github_callback_cancelled_shows_retry_page() {
     let path = account_db_path("oauth-cancel");
@@ -74,10 +63,7 @@ async fn github_callback_cancelled_from_peer_lobby_has_retry_link() {
 
     let (base, server) = spawn_web_server(config).await;
 
-    let client = http_client_builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap();
+    let client = no_redirect_client();
 
     // Start GitHub sign-in from the Peer Lobby.
     let login = client
@@ -240,10 +226,7 @@ async fn github_callback_sets_session_and_clears_oauth_state() {
 
     let (base, server) = spawn_web_server(config).await;
 
-    let client = http_client_builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap();
+    let client = no_redirect_client();
 
     let assignment =
         "/t/classroom/delimiter-closer?site=https%3A%2F%2Fteacher.github.io%2Fcourse&version=7";
@@ -286,18 +269,7 @@ async fn github_callback_sets_session_and_clears_oauth_state() {
         assert_eq!(callback.headers()["location"], expected);
     }
 
-    let response = client
-        .get(format!("{base}/api/callback?code=ok&state=state-token"))
-        .header(
-            "cookie",
-            format!(
-                "codetrial_oauth_state={}",
-                state_cookie("state-token", "session-secret")
-            ),
-        )
-        .send()
-        .await
-        .unwrap();
+    let response = callback_with_state(&client, &base, "ok").await;
 
     assert_eq!(response.status(), 302);
     let headers = response.headers();
@@ -453,10 +425,7 @@ async fn github_callback_upstream_failures_show_html_retry_pages() {
     let client = http_client();
 
     // Start one upstream-failure case from a real Peer Lobby login.
-    let login = http_client_builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap()
+    let login = no_redirect_client()
         .get(format!("{base}/api/login?next=peer-join"))
         .send()
         .await
@@ -568,10 +537,7 @@ async fn github_login_return_cookie_fits_chromium_limit() {
     let mut config = oauth_test_config(&path);
     config.production = true;
     let (base, server) = spawn_web_server(config).await;
-    let client = http_client_builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap();
+    let client = no_redirect_client();
 
     let prefix = "/t/classroom/3sum?site=https%3A%2F%2Fteacher.github.io%2F";
     let suffix = "&version=7";
@@ -627,10 +593,7 @@ async fn github_callback_cancelled_from_task_preserves_retry_destination() {
 
     let (base, server) = spawn_web_server(config).await;
 
-    let client = http_client_builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap();
+    let client = no_redirect_client();
 
     let task_path = "/t/classroom/3sum";
 

@@ -1,6 +1,8 @@
+use std::sync::Arc;
+
 use rusqlite::OptionalExtension;
 
-use crate::accounts::Accounts;
+use crate::accounts::{Accounts, blocking};
 
 use super::{Clock, RecordingState};
 
@@ -367,6 +369,45 @@ pub fn transition_within(
     })
 }
 
+/// Runs `task` for one recording in the blocking pool, which takes only what it
+/// can own.
+pub(super) async fn on_row<T, F>(
+    accounts: &Arc<Accounts>,
+    recording_id: &str,
+    task: F,
+) -> rusqlite::Result<T>
+where
+    F: FnOnce(&Accounts, &str) -> rusqlite::Result<T> + Send + 'static,
+    T: Send + 'static,
+{
+    let accounts = Arc::clone(accounts);
+    let id = recording_id.to_string();
+    blocking(move || task(&accounts, &id)).await
+}
+
+/// Runs one write, and says whether any row met its conditions.
+pub(super) fn wrote(
+    accounts: &Accounts,
+    sql: &str,
+    params: impl rusqlite::Params,
+) -> rusqlite::Result<bool> {
+    accounts.with(|connection| Ok(connection.execute(sql, params)? > 0))
+}
+
+/// Every recording the `WHERE` clause `filter` names over `params`.
+pub(super) fn recordings_where(
+    accounts: &Accounts,
+    filter: &str,
+    params: impl rusqlite::Params,
+) -> rusqlite::Result<Vec<Recording>> {
+    accounts.with(|connection| {
+        connection
+            .prepare(&format!("{SELECT_RECORDING} WHERE {filter}"))?
+            .query_map(params, row_to_recording)?
+            .collect()
+    })
+}
+
 /// The one recording the `WHERE` clause `filter` names over `params`.
 fn one_recording(
     accounts: &Accounts,
@@ -426,32 +467,24 @@ pub fn stale_active(
     accounts: &Accounts,
     older_than: Option<i64>,
 ) -> rusqlite::Result<Vec<Recording>> {
-    accounts.with(|connection| {
-        // `None` means every active row, which is what the kill switch wants.
-        // Written as a null-checked comparison rather than as a sentinel
-        // timestamp, because `updated_at <= i64::MAX` reads as a bug even when
-        // it is not one.
-        //
-        // A recording the delivery queue still owes work on is not stale,
-        // whatever its `updated_at` says. An upload runs for up to half an hour
-        // and touches nothing while it does, and a second delivery waits behind
-        // it, so without this the sweeper fails a transfer that is running and
-        // the worker then deletes the file it had just uploaded. Every
-        // outstanding row, not only the claimed one, for the queued case. The
-        // kill switch still takes them, because a kill switch that waited for
-        // an upload is not one.
-        let mut statement = connection.prepare(&format!(
-            "{SELECT_RECORDING}
-        WHERE state IN ('starting', 'recording', 'finalizing', 'transferring')
+    // `None` means every active row, which is what the kill switch wants.
+    // Written as a null-checked comparison rather than as a sentinel timestamp,
+    // because `updated_at <= i64::MAX` reads as a bug even when it is not one.
+    //
+    // A recording the delivery queue still owes work on is not stale, whatever
+    // its `updated_at` says. An upload runs for up to half an hour and touches
+    // nothing while it does, and a second delivery waits behind it, so without
+    // this the sweeper fails a transfer that is running and the worker then
+    // deletes the file it had just uploaded. Every outstanding row, not only
+    // the claimed one, for the queued case. The kill switch still takes them,
+    // because a kill switch that waited for an upload is not one.
+    recordings_where(
+        accounts,
+        "state IN ('starting', 'recording', 'finalizing', 'transferring')
           AND (?1 IS NULL OR updated_at <= ?1)
-          AND (?1 IS NULL OR id NOT IN (SELECT recording_id FROM delivery_queue))
-        "
-        ))?;
-        let rows = statement
-            .query_map([older_than], row_to_recording)?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows)
-    })
+          AND (?1 IS NULL OR id NOT IN (SELECT recording_id FROM delivery_queue))",
+        [older_than],
+    )
 }
 
 /// Whether this webhook still needs dealing with.
@@ -494,13 +527,12 @@ pub fn mark_webhook_applied(
     event_id: &str,
     applied_at: i64,
 ) -> rusqlite::Result<()> {
-    accounts.with(|connection| {
-        connection.execute(
-            "UPDATE recording_events SET applied_at = ?2 WHERE event_id = ?1",
-            (event_id, applied_at),
-        )?;
-        Ok(())
-    })
+    wrote(
+        accounts,
+        "UPDATE recording_events SET applied_at = ?2 WHERE event_id = ?1",
+        (event_id, applied_at),
+    )?;
+    Ok(())
 }
 
 /// How long the ledger remembers. LiveKit gives up retrying long before this,
@@ -551,59 +583,23 @@ pub(super) fn delivery_handles(
     })
 }
 
-/// The literal behind [`FORGET_DRIVE_FILE`].
-macro_rules! forget_drive_file {
-    () => {
-        "drive_file_id = NULL, drive_upload_pending = 0, drive_create_sent_at = NULL"
-    };
-}
-
 /// A row giving up the Drive file it names, as an SQL `SET` list. The id goes,
 /// and with it everything that only means something while a file is named or
 /// about to be, so the tombstone, the deletion step and a lost delivery cannot
 /// each forget a different part of it. A create still being waited on ends
 /// here too: the file it may have made is the one being given up.
-///
-/// Spelled by a macro so that [`Handle::clear_statement`] can splice the same
-/// literal into a whole statement with `concat!` and stay a `&'static str`
-/// rather than format a `String` on every call.
-pub(super) const FORGET_DRIVE_FILE: &str = forget_drive_file!();
+pub(super) const FORGET_DRIVE_FILE: &str =
+    "drive_file_id = NULL, drive_upload_pending = 0, drive_create_sent_at = NULL";
 
-/// Which of the three handles a row can hold, and the one statement that
-/// clears it.
+/// Which of the three handles a row can hold.
 ///
-/// An enum rather than the column name as a `&str`, because the set is closed
-/// and `deletion` holds every call site. Spelled as a string this needed a
-/// fourth match arm for a column nobody passes, so a typo compiled and aborted
-/// the deletion pass at runtime; spelled this way the fourth case cannot be
-/// written down. `Copy`, so it crosses into the blocking pool the way the
-/// literal did.
+/// An enum rather than the column name as a `&str`, because the set is closed:
+/// a typo in a string compiles and aborts the deletion pass at runtime.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Handle {
     DrivePermission,
     DriveFile,
     GcsObject,
-}
-
-impl Handle {
-    /// Every column this clears is a literal here or in [`FORGET_DRIVE_FILE`],
-    /// which is what keeps the statement built from constants rather than
-    /// assembled around a value.
-    fn clear_statement(self) -> &'static str {
-        match self {
-            Self::DrivePermission => {
-                "UPDATE recordings SET drive_permission_id = NULL WHERE id = ?1"
-            }
-            Self::DriveFile => {
-                concat!(
-                    "UPDATE recordings SET ",
-                    forget_drive_file!(),
-                    " WHERE id = ?1"
-                )
-            }
-            Self::GcsObject => "UPDATE recordings SET gcs_object = NULL WHERE id = ?1",
-        }
-    }
 }
 
 /// Give up one handle, now that what it named is gone.
@@ -612,8 +608,15 @@ pub(super) fn clear_handle(
     recording_id: &str,
     handle: Handle,
 ) -> rusqlite::Result<()> {
-    accounts.with(|connection| {
-        connection.execute(handle.clear_statement(), [recording_id])?;
-        Ok(())
-    })
+    let cleared = match handle {
+        Handle::DrivePermission => "drive_permission_id = NULL",
+        Handle::DriveFile => FORGET_DRIVE_FILE,
+        Handle::GcsObject => "gcs_object = NULL",
+    };
+    wrote(
+        accounts,
+        &format!("UPDATE recordings SET {cleared} WHERE id = ?1"),
+        [recording_id],
+    )?;
+    Ok(())
 }

@@ -39,23 +39,9 @@ async fn a_refused_code_exchange_names_the_token_leg_not_the_profile_leg() {
     // builds the router directly has to do what `main` does.
     initialize_account_database(&path).unwrap();
     let (base, server) = spawn_web_server(config).await;
-    let client = http_client_builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap();
+    let client = no_redirect_client();
 
-    let response = client
-        .get(format!("{base}/api/callback?code=stale&state=state-token"))
-        .header(
-            "cookie",
-            format!(
-                "codetrial_oauth_state={}",
-                state_cookie("state-token", "session-secret")
-            ),
-        )
-        .send()
-        .await
-        .unwrap();
+    let response = callback_with_state(&client, &base, "stale").await;
 
     assert_eq!(response.status(), 502);
     assert!(
@@ -104,10 +90,7 @@ async fn the_oauth_callback_requires_the_state_it_minted() {
     config.github_oauth_base_url = Some(github_base.clone());
     config.github_api_base_url = Some(github_base);
     let (base, server) = spawn_web_server(config).await;
-    let client = http_client_builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap();
+    let client = no_redirect_client();
 
     // The pair the server itself just handed out, rather than a fixture: what
     // is under test is that these two are compared, so both have to come from
@@ -123,17 +106,7 @@ async fn the_oauth_callback_requires_the_state_it_minted() {
         "state",
     )
     .expect("the authorize URL carries a state token");
-    let minted_cookie = started
-        .headers()
-        .get_all("set-cookie")
-        .iter()
-        .map(|value| value.to_str().unwrap())
-        .find(|cookie| cookie.starts_with("codetrial_oauth_state="))
-        .expect("login should set the oauth state cookie")
-        .split(';')
-        .next()
-        .unwrap()
-        .to_string();
+    let minted_cookie = cookie_pair(started.headers(), "codetrial_oauth_state");
 
     let callback = |cookie: Option<String>, state: &str| {
         let client = client.clone();

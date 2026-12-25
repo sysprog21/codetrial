@@ -22,8 +22,8 @@ use crate::current_epoch_seconds_i64;
 use super::limits::{TokenRateLimit, read_body_or_refuse, read_body_with};
 use super::owner::Owner;
 use super::{
-    AppState, MAX_BODY_BYTES, json_response, json_text_response, rate_limited_response,
-    recording_not_enabled,
+    AppState, MAX_BODY_BYTES, coded_error, error_response, json_response, json_text_response,
+    rate_limited_response, recording_not_enabled, server_error,
 };
 
 /// What one account posting replay events may spend in a window.
@@ -95,15 +95,15 @@ impl ReportSaves {
     )]
     pub(super) fn parse(&self, body: &[u8]) -> Result<ParsedReport, Response> {
         let Ok(permit) = Arc::clone(&self.parsing).try_acquire_owned() else {
-            return Err(json_response(
+            return Err(error_response(
                 StatusCode::SERVICE_UNAVAILABLE,
-                json!({ "error": "The server is saving too many reports at once. Try again in a moment." }),
+                "The server is saving too many reports at once. Try again in a moment.",
             ));
         };
         let Ok(payload) = serde_json::from_slice::<Value>(body) else {
-            return Err(json_response(
+            return Err(error_response(
                 StatusCode::BAD_REQUEST,
-                json!({ "error": "Report must be JSON." }),
+                "Report must be JSON.",
             ));
         };
         Ok(ParsedReport {
@@ -127,20 +127,14 @@ pub(super) struct ParsedReport {
 pub(crate) async fn list_reports_handler(Owner { accounts, user }: Owner) -> Response {
     match blocking(move || list_reports(&accounts, user.id)).await {
         Ok(body) => json_text_response(StatusCode::OK, body),
-        Err(_) => json_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            json!({ "error": "Could not read reports." }),
-        ),
+        Err(_) => server_error("Could not read reports."),
     }
 }
 
 pub(crate) async fn delete_reports_handler(Owner { accounts, user }: Owner) -> Response {
     match blocking(move || delete_reports(&accounts, user.id)).await {
         Ok(deleted) => json_response(StatusCode::OK, json!({ "deleted": deleted })),
-        Err(_) => json_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            json!({ "error": "Could not delete reports." }),
-        ),
+        Err(_) => server_error("Could not delete reports."),
     }
 }
 
@@ -153,10 +147,7 @@ pub(crate) async fn delete_report_handler(
 ) -> Response {
     match blocking(move || delete_report(&accounts, user.id, &id)).await {
         Ok(deleted) => json_response(StatusCode::OK, json!({ "deleted": deleted })),
-        Err(_) => json_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            json!({ "error": "Could not delete report." }),
-        ),
+        Err(_) => server_error("Could not delete report."),
     }
 }
 
@@ -188,10 +179,7 @@ pub(crate) async fn save_report_handler(
         .and_then(Value::as_str)
         .filter(|value| !value.is_empty())
     else {
-        return json_response(
-            StatusCode::BAD_REQUEST,
-            json!({ "error": "Report is missing problemId." }),
-        );
+        return error_response(StatusCode::BAD_REQUEST, "Report is missing problemId.");
     };
     let report_id = report
         .payload
@@ -201,19 +189,15 @@ pub(crate) async fn save_report_handler(
         .map(str::to_string)
         .or_else(|| random_token(18).ok());
     let Some(report_id) = report_id else {
-        return json_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            json!({ "error": "Could not create report id." }),
-        );
+        return server_error("Could not create report id.");
     };
     let problem_id = problem_id.to_string();
     let saved = save_parsed(accounts, user.id, report_id.clone(), problem_id, report).await;
     match saved {
         Ok(ReportSave::Saved) => json_response(StatusCode::OK, json!({ "id": report_id })),
-        Ok(ReportSave::NotOwner) => json_response(
-            StatusCode::CONFLICT,
-            json!({ "error": "Report id belongs to another user." }),
-        ),
+        Ok(ReportSave::NotOwner) => {
+            error_response(StatusCode::CONFLICT, "Report id belongs to another user.")
+        }
 
         // Not 429: waiting does not help, and telling a client to retry a
         // request that can never succeed is worse than saying it is full.
@@ -225,10 +209,7 @@ pub(crate) async fn save_report_handler(
         // The answer an over-limit body gets, since the stored form is what the
         // limit bounds.
         Ok(ReportSave::TooLarge) => StatusCode::PAYLOAD_TOO_LARGE.into_response(),
-        Err(_) => json_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            json!({ "error": "Could not save report." }),
-        ),
+        Err(_) => server_error("Could not save report."),
     }
 }
 
@@ -287,20 +268,15 @@ pub(crate) async fn create_interview_handler(
     // changed that wording would otherwise be recorded as having agreed to text
     // it never displayed.
     if version.as_deref() != Some(crate::recording::CONSENT_VERSION) {
-        return json_response(
+        return coded_error(
             StatusCode::CONFLICT,
-            json!({
-                "code": "consent_version_mismatch",
-                "error": "The recording disclosure changed. Reload the page and read it again."
-            }),
+            "consent_version_mismatch",
+            "The recording disclosure changed. Reload the page and read it again.",
         );
     }
 
     let Ok(interview_id) = random_token(16) else {
-        return json_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            json!({ "error": "Could not start an interview." }),
-        );
+        return server_error("Could not start an interview.");
     };
     let now = current_epoch_seconds_i64();
     let recorded = {
@@ -338,10 +314,7 @@ pub(crate) async fn create_interview_handler(
         ),
         Err(error) => {
             eprintln!("could not record interview consent: {error}");
-            json_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                json!({ "error": "Could not record consent." }),
-            )
+            server_error("Could not record consent.")
         }
     }
 }
@@ -377,9 +350,10 @@ pub(crate) async fn replay_events_handler(
     }
 
     let too_large = || {
-        json_response(
+        coded_error(
             StatusCode::PAYLOAD_TOO_LARGE,
-            json!({ "code": "replay_batch_too_large", "error": "Too much replay at once." }),
+            "replay_batch_too_large",
+            "Too much replay at once.",
         )
     };
     let body = match read_body_with(request.into_body(), MAX_REPLAY_BATCH_BYTES, too_large).await {
@@ -390,21 +364,24 @@ pub(crate) async fn replay_events_handler(
         .ok()
         .and_then(|mut body| body.get_mut("events")?.as_array_mut().map(std::mem::take))
     else {
-        return json_response(
+        return coded_error(
             StatusCode::BAD_REQUEST,
-            json!({ "code": "replay_envelope_invalid", "error": "Replay events must be a list." }),
+            "replay_envelope_invalid",
+            "Replay events must be a list.",
         );
     };
     if events.is_empty() {
-        return json_response(
+        return coded_error(
             StatusCode::BAD_REQUEST,
-            json!({ "code": "replay_envelope_invalid", "error": "A batch with no events in it." }),
+            "replay_envelope_invalid",
+            "A batch with no events in it.",
         );
     }
     if events.len() > MAX_REPLAY_BATCH {
-        return json_response(
+        return coded_error(
             StatusCode::PAYLOAD_TOO_LARGE,
-            json!({ "code": "replay_batch_too_large", "error": "Too many events at once." }),
+            "replay_batch_too_large",
+            "Too many events at once.",
         );
     }
 
@@ -442,27 +419,24 @@ pub(crate) async fn replay_events_handler(
         // Not a failed recording. A replay that stopped growing is still a
         // recording worth keeping, and the flag is where a reviewer will see
         // that its tail is missing.
-        Ok(Ingest::QuotaExceeded) => json_response(
+        Ok(Ingest::QuotaExceeded) => coded_error(
             StatusCode::PAYLOAD_TOO_LARGE,
-            json!({
-                "code": "replay_quota_exceeded",
-                "error": "This interview has recorded as much replay as it can."
-            }),
+            "replay_quota_exceeded",
+            "This interview has recorded as much replay as it can.",
         ),
-        Ok(Ingest::Empty) => json_response(
+        Ok(Ingest::Empty) => coded_error(
             StatusCode::BAD_REQUEST,
-            json!({ "code": "replay_envelope_invalid", "error": "A batch with no events in it." }),
+            "replay_envelope_invalid",
+            "A batch with no events in it.",
         ),
-        Ok(Ingest::NoInterview) => json_response(
+        Ok(Ingest::NoInterview) => coded_error(
             StatusCode::NOT_FOUND,
-            json!({ "code": "recording_not_found", "error": "No such interview." }),
+            "recording_not_found",
+            "No such interview.",
         ),
         Err(error) => {
             eprintln!("could not store replay events: {error}");
-            json_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                json!({ "error": "Could not store the replay." }),
-            )
+            server_error("Could not store the replay.")
         }
     }
 }

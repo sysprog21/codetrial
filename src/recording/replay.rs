@@ -800,34 +800,3 @@ fn replay_view(
         }))
     })
 }
-
-/// Every event of an interview, in the order they were allocated.
-///
-/// Public and called only by tests: the three reads a route takes are
-/// `replay_snapshot`, `replay_review` and `replay_tail`, and this one predates
-/// them. Kept because the tests that assert on ingest want the rows as stored,
-/// with nothing collapsed and no retention guard in the way, which none of the
-/// three will give them.
-pub fn replay_events(
-    accounts: &Accounts,
-    interview_id: &str,
-    account_id: i64,
-    after: i64,
-) -> rusqlite::Result<Vec<(i64, ReplayEvent)>> {
-    accounts.with(|connection| {
-        // Scoped in the query rather than by the caller, because a caller that
-        // has only an id from a URL cannot scope it itself.
-        let mut statement = connection.prepare(
-            "
-        SELECT seq, kind, at, payload FROM replay_events
-        WHERE interview_id = ?1 AND seq > ?2
-          AND interview_id IN (SELECT id FROM interviews WHERE account_id = ?3)
-        ORDER BY seq
-        ",
-        )?;
-        let rows = statement
-            .query_map((interview_id, after, account_id), row_to_replay_event)?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows)
-    })
-}

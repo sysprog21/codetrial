@@ -78,18 +78,7 @@ pub(super) fn wav(samples: &[i16]) -> Vec<u8> {
     let bytes = u32::try_from(samples.len().saturating_mul(2))
         .expect("capture chunks are bounded to thirty seconds");
     let mut out = Vec::with_capacity(samples.len() * 2 + 44);
-    out.extend_from_slice(b"RIFF");
-    out.extend_from_slice(&(bytes + 36).to_le_bytes());
-    out.extend_from_slice(b"WAVEfmt ");
-    out.extend_from_slice(&16u32.to_le_bytes());
-    out.extend_from_slice(&1u16.to_le_bytes());
-    out.extend_from_slice(&1u16.to_le_bytes());
-    out.extend_from_slice(&16000u32.to_le_bytes());
-    out.extend_from_slice(&32000u32.to_le_bytes());
-    out.extend_from_slice(&2u16.to_le_bytes());
-    out.extend_from_slice(&16u16.to_le_bytes());
-    out.extend_from_slice(b"data");
-    out.extend_from_slice(&bytes.to_le_bytes());
+    out.extend_from_slice(&crate::peer_audio::wav_header(1, bytes));
     for sample in samples {
         out.extend_from_slice(&sample.to_le_bytes());
     }

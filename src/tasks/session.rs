@@ -220,17 +220,14 @@ pub struct EndMessage {
     pub duration_ms: u64,
 }
 
-/// A message that carries nothing but its version.
+/// A message that carries nothing but its version: the page's handshake on
+/// joining the room, and Start, once the learner prepared and entered
+/// fullscreen.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VersionMessage {
     pub version: u32,
 }
-
-/// Start: the learner prepared, entered fullscreen and began.
-pub type StartMessage = VersionMessage;
-/// The page's handshake on joining the room.
-pub type ConnectedMessage = VersionMessage;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -564,11 +561,11 @@ impl TaskSession {
             return Err(invalid("invalid revision"));
         }
         let next = revision(id, code);
-        if self.current.id == id && self.current.content_hash != next.content_hash {
-            return Err(invalid("revision id reused for different code"));
-        }
-        if let Some(existing) = self.revision_hashes.get(id)
-            && existing != &next.content_hash
+        let current = (self.current.id == id).then_some(&self.current.content_hash);
+        if [current, self.revision_hashes.get(id)]
+            .into_iter()
+            .flatten()
+            .any(|held| held != &next.content_hash)
         {
             return Err(invalid("revision id reused for different code"));
         }
@@ -1272,20 +1269,12 @@ impl TaskSession {
             // The room connects during preparation; nothing is timed and Jim
             // says nothing until Start.
             Some(TOPIC_TASK_CONNECTED) if self.page_present() => {
-                if !serde_json::from_slice::<ConnectedMessage>(payload)
-                    .is_ok_and(|message| message.version == 1)
-                {
-                    return None;
-                }
+                version_one(payload)?;
                 self.ready_acknowledged = true;
                 Ok(None)
             }
             Some(TOPIC_TASK_START) if self.page_present() && self.ready_acknowledged => {
-                if !serde_json::from_slice::<StartMessage>(payload)
-                    .is_ok_and(|message| message.version == 1)
-                {
-                    return None;
-                }
+                version_one(payload)?;
                 let first = (self.phase == Phase::Ready).then(|| GREETING.to_owned());
                 self.start(now);
                 Ok(first)
@@ -1427,6 +1416,13 @@ impl TaskSession {
         self.conclude(message.cause, message.duration_ms, now);
         Ok(())
     }
+}
+
+/// A handshake or Start this protocol accepts.
+fn version_one(payload: &[u8]) -> Option<VersionMessage> {
+    serde_json::from_slice(payload)
+        .ok()
+        .filter(|message: &VersionMessage| message.version == 1)
 }
 
 fn revision(id: &str, code: &str) -> Revision {

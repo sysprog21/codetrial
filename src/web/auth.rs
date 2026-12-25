@@ -23,8 +23,8 @@ use super::limits::{default_duration, duration_ceiling, read_body_or_refuse};
 use super::owner::verified_cookie_value;
 use super::owner::{SESSION_COOKIE, current_user, verified_cookie};
 use super::{
-    AppState, MAX_BODY_BYTES, WebServerConfig, client_ip, json_response,
-    oauth_not_configured_response, query_pairs, rate_limited_response,
+    AppState, MAX_BODY_BYTES, WebServerConfig, client_ip, error_response, json_response,
+    oauth_not_configured_response, query_pairs, rate_limited_response, server_error,
 };
 use crate::percent_encode_component;
 
@@ -107,10 +107,7 @@ pub(crate) async fn login_handler(
         return oauth_not_configured_response();
     };
     let Ok(state_token) = random_token(24) else {
-        return json_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            json!({ "error": "Could not create login state." }),
-        );
+        return server_error("Could not create login state.");
     };
 
     let cookie = set_cookie(
@@ -197,9 +194,9 @@ pub(crate) async fn record_login_handler(
     // Declared JSON only. A cross-site form needs no preflight to post a body
     // that merely parses as JSON, and this answer sets a session cookie.
     if !declares_json(request.headers()) {
-        return json_response(
+        return error_response(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            json!({ "error": "GitHub login must be sent as JSON." }),
+            "GitHub login must be sent as JSON.",
         );
     }
     let client = client_ip(request.headers(), peer, state.config.trusted_proxy_hops);
@@ -211,10 +208,7 @@ pub(crate) async fn record_login_handler(
         Err(refusal) => return refusal,
     };
     let Ok(body) = serde_json::from_slice::<Value>(&body) else {
-        return json_response(
-            StatusCode::BAD_REQUEST,
-            json!({ "error": "GitHub login must be JSON." }),
-        );
+        return error_response(StatusCode::BAD_REQUEST, "GitHub login must be JSON.");
     };
     let Some(login) = body
         .get("login")
@@ -222,16 +216,10 @@ pub(crate) async fn record_login_handler(
         .map(normalized_github_login)
         .filter(|login| valid_github_login(login))
     else {
-        return json_response(
-            StatusCode::BAD_REQUEST,
-            json!({ "error": "Enter a valid GitHub username." }),
-        );
+        return error_response(StatusCode::BAD_REQUEST, "Enter a valid GitHub username.");
     };
     let Ok(github_id) = recorded_account_id() else {
-        return json_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            json!({ "error": "Could not record GitHub login." }),
-        );
+        return server_error("Could not record GitHub login.");
     };
     let session_secret = accounts.config().session_secret.clone();
     let profile = GitHubProfile {
@@ -248,10 +236,7 @@ pub(crate) async fn record_login_handler(
         Ok(session_id) => session_id,
         Err(error) => {
             eprintln!("could not record GitHub login: {error}");
-            return json_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                json!({ "error": "Could not record GitHub login." }),
-            );
+            return server_error("Could not record GitHub login.");
         }
     };
 
@@ -520,20 +505,14 @@ pub(crate) async fn device_start_handler(
     )
     .await
     else {
-        return json_response(
-            StatusCode::BAD_GATEWAY,
-            json!({ "error": "GitHub did not start a sign-in." }),
-        );
+        return error_response(StatusCode::BAD_GATEWAY, "GitHub did not start a sign-in.");
     };
     let (Some(device_code), Some(user_code), Some(uri)) = (
         body["device_code"].as_str(),
         body["user_code"].as_str(),
         body["verification_uri"].as_str(),
     ) else {
-        return json_response(
-            StatusCode::BAD_GATEWAY,
-            json!({ "error": "GitHub did not start a sign-in." }),
-        );
+        return error_response(StatusCode::BAD_GATEWAY, "GitHub did not start a sign-in.");
     };
     let expires_in = body["expires_in"].as_i64().unwrap_or(900).clamp(60, 1800);
     let cookie = set_cookie(
@@ -595,10 +574,7 @@ pub(crate) async fn device_poll_handler(
     )
     .await
     else {
-        return json_response(
-            StatusCode::BAD_GATEWAY,
-            json!({ "error": "GitHub did not answer." }),
-        );
+        return error_response(StatusCode::BAD_GATEWAY, "GitHub did not answer.");
     };
     let Some(access_token) = body["access_token"]
         .as_str()
@@ -620,9 +596,7 @@ pub(crate) async fn device_poll_handler(
     };
     let session = match sign_in(&state, accounts, access_token).await {
         Ok(session) => session,
-        Err((status, message)) => {
-            return json_response(status, json!({ "error": message }));
-        }
+        Err((status, message)) => return error_response(status, message),
     };
     (
         StatusCode::OK,
@@ -696,10 +670,7 @@ pub(crate) async fn session_handler(
         .as_ref()
         .and_then(|dispatcher| dispatcher.candidate_video());
     let Ok(user) = current_user(state.accounts.as_ref(), request.headers()).await else {
-        return json_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            json!({ "error": "Could not read account session." }),
-        );
+        return server_error("Could not read account session.");
     };
     let mut session = json!({
         "signedIn": user.is_some(),

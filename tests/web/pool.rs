@@ -33,13 +33,7 @@ async fn a_minted_room_name_routes_the_agent_to_the_provider_that_signed_it() {
 
     let mut served = Vec::new();
     for _ in 0..6 {
-        let response = client
-            .post(format!("{base}/api/token"))
-            .header("cookie", &cookie)
-            .json(&json!({}))
-            .send()
-            .await
-            .unwrap();
+        let response = post_token(&client, &base, &cookie, &json!({})).await;
         assert_eq!(response.status(), 200);
         let body = response.json::<Value>().await.unwrap();
         let room_name = body["roomName"].as_str().unwrap().to_string();
@@ -86,13 +80,8 @@ async fn a_fixed_room_name_pins_the_provider_it_names() {
     let client = http_client();
 
     for _ in 0..3 {
-        let body = client
-            .post(format!("{base}/api/token"))
-            .header("cookie", &cookie)
-            .json(&json!({}))
-            .send()
+        let body = post_token(&client, &base, &cookie, &json!({}))
             .await
-            .unwrap()
             .json::<Value>()
             .await
             .unwrap();
@@ -119,13 +108,8 @@ async fn a_late_provider_failure_does_not_fail_a_queued_recording() {
         recorded_server_with_provider("late-failure", std::sync::Arc::clone(&provider)).await;
     let interview = start_interview(&client, &base, &cookie).await;
     assert_eq!(
-        client
-            .post(format!("{base}/api/token"))
-            .header("cookie", cookie.clone())
-            .json(&json!({ "interviewId": interview }))
-            .send()
+        post_interview_token(&client, &base, &cookie, &interview)
             .await
-            .unwrap()
             .status(),
         200
     );
@@ -392,14 +376,7 @@ async fn a_stalled_quota_probe_does_not_delay_token_issuance() {
     let (base, server) = spawn_web_server(config).await;
 
     let started = std::time::Instant::now();
-    let response = http_client()
-        .post(format!("{base}/api/token"))
-        .header("cookie", &cookie)
-        .header("content-type", "application/json")
-        .body("{}")
-        .send()
-        .await
-        .unwrap();
+    let response = post_token(&http_client(), &base, &cookie, &json!({})).await;
     assert_eq!(response.status(), 200);
     assert!(
         started.elapsed() < Duration::from_secs(2),
@@ -411,13 +388,9 @@ async fn a_stalled_quota_probe_does_not_delay_token_issuance() {
     remove_database(db_path).await;
 }
 
-/// A project out of connection minutes refuses the candidate's WebSocket, and a
-/// browser cannot see the status on a refused upgrade: it surfaces as a bare
-/// socket error, so the candidate is told only that the connection failed. The
-/// pool exists precisely so one spent project is not the end of the interview,
-/// so the server has to ask before it hands the token out.
-#[tokio::test]
-async fn a_provider_out_of_connection_minutes_is_passed_over() {
+/// A primary project out of minutes with a spare that has some, the spare's
+/// URL, and the two stub servers.
+async fn spent_and_spare_pool() -> (codetrial::config::ProviderPool, String, [TestServer; 2]) {
     let (exhausted, first) = spawn_livekit_quota_stub(
         axum::http::StatusCode::TOO_MANY_REQUESTS,
         Duration::ZERO,
@@ -432,10 +405,7 @@ async fn a_provider_out_of_connection_minutes_is_passed_over() {
         "spare-secret",
     )
     .await;
-
-    let (mut config, cookie, db_path) = signed_in_web_config("quota-failover");
-    config.probe_provider_quota = true;
-    config.pool = codetrial::config::ProviderPool {
+    let pool = codetrial::config::ProviderPool {
         providers: vec![
             codetrial::config::Provider {
                 id: codetrial::config::PRIMARY_PROVIDER_ID.to_string(),
@@ -453,16 +423,24 @@ async fn a_provider_out_of_connection_minutes_is_passed_over() {
             },
         ],
     };
+    (pool, healthy, [first, second])
+}
+
+/// A project out of connection minutes refuses the candidate's WebSocket, and a
+/// browser cannot see the status on a refused upgrade: it surfaces as a bare
+/// socket error, so the candidate is told only that the connection failed. The
+/// pool exists precisely so one spent project is not the end of the interview,
+/// so the server has to ask before it hands the token out.
+#[tokio::test]
+async fn a_provider_out_of_connection_minutes_is_passed_over() {
+    let (pool, healthy, [first, second]) = spent_and_spare_pool().await;
+
+    let (mut config, cookie, db_path) = signed_in_web_config("quota-failover");
+    config.probe_provider_quota = true;
+    config.pool = pool;
     let (base, server) = spawn_web_server(config).await;
 
-    let response = http_client()
-        .post(format!("{base}/api/token"))
-        .header("cookie", &cookie)
-        .header("content-type", "application/json")
-        .body("{}")
-        .send()
-        .await
-        .unwrap();
+    let response = post_token(&http_client(), &base, &cookie, &json!({})).await;
     assert_eq!(response.status(), 200);
     let body = response.json::<Value>().await.unwrap();
 
@@ -498,52 +476,15 @@ async fn a_provider_out_of_connection_minutes_is_passed_over() {
 /// candidate and the agent end up in different ones.
 #[tokio::test]
 async fn a_pinned_room_on_an_exhausted_project_falls_back_to_the_pool() {
-    let (exhausted, first) = spawn_livekit_quota_stub(
-        axum::http::StatusCode::TOO_MANY_REQUESTS,
-        Duration::ZERO,
-        "spent-key",
-        "spent-secret",
-    )
-    .await;
-    let (healthy, second) = spawn_livekit_quota_stub(
-        axum::http::StatusCode::OK,
-        Duration::ZERO,
-        "spare-key",
-        "spare-secret",
-    )
-    .await;
+    let (pool, healthy, [first, second]) = spent_and_spare_pool().await;
 
     let (mut config, cookie, db_path) = signed_in_web_config("pinned-quota-failover");
     config.probe_provider_quota = true;
     config.fixed_room_name = Some("interview-local".to_string());
-    config.pool = codetrial::config::ProviderPool {
-        providers: vec![
-            codetrial::config::Provider {
-                id: codetrial::config::PRIMARY_PROVIDER_ID.to_string(),
-                url: exhausted.clone(),
-                api_key: "spent-key".to_string(),
-                api_secret: "spent-secret".to_string(),
-                google_api_keys: Vec::new(),
-            },
-            codetrial::config::Provider {
-                id: "spare".to_string(),
-                url: healthy.clone(),
-                api_key: "spare-key".to_string(),
-                api_secret: "spare-secret".to_string(),
-                google_api_keys: Vec::new(),
-            },
-        ],
-    };
+    config.pool = pool;
     let (base, server) = spawn_web_server(config).await;
 
-    let response = http_client()
-        .post(format!("{base}/api/token"))
-        .header("cookie", &cookie)
-        .header("content-type", "application/json")
-        .body("{}")
-        .send()
-        .await
-        .unwrap();
+    let response = post_token(&http_client(), &base, &cookie, &json!({})).await;
     assert_eq!(response.status(), 200);
     let body = response.json::<Value>().await.unwrap();
 
@@ -579,14 +520,7 @@ async fn a_pinned_room_on_a_healthy_project_is_kept() {
     config.pool = primary_pool(&healthy, "key", "secret");
     let (base, server) = spawn_web_server(config).await;
 
-    let response = http_client()
-        .post(format!("{base}/api/token"))
-        .header("cookie", &cookie)
-        .header("content-type", "application/json")
-        .body("{}")
-        .send()
-        .await
-        .unwrap();
+    let response = post_token(&http_client(), &base, &cookie, &json!({})).await;
     assert_eq!(response.status(), 200);
     let body = response.json::<Value>().await.unwrap();
 
@@ -620,14 +554,7 @@ async fn every_provider_out_of_minutes_is_refused_with_the_reason() {
     config.pool = primary_pool(&exhausted, "spent-key", "spent-secret");
     let (base, server) = spawn_web_server(config).await;
 
-    let response = http_client()
-        .post(format!("{base}/api/token"))
-        .header("cookie", &cookie)
-        .header("content-type", "application/json")
-        .body("{}")
-        .send()
-        .await
-        .unwrap();
+    let response = post_token(&http_client(), &base, &cookie, &json!({})).await;
     assert_eq!(response.status(), 503);
     let body = response.json::<Value>().await.unwrap();
     assert_eq!(body["code"], "livekit_quota_exhausted", "{body}");
@@ -656,14 +583,7 @@ async fn every_credential_refused_provider_is_refused_with_the_reason() {
     config.pool = primary_pool(&provider, "current-key", "rotated-secret");
     let (base, server) = spawn_web_server(config).await;
 
-    let response = http_client()
-        .post(format!("{base}/api/token"))
-        .header("cookie", &cookie)
-        .header("content-type", "application/json")
-        .body("{}")
-        .send()
-        .await
-        .unwrap();
+    let response = post_token(&http_client(), &base, &cookie, &json!({})).await;
     assert_eq!(response.status(), 503);
     let body = response.json::<Value>().await.unwrap();
     assert_eq!(

@@ -1,36 +1,15 @@
 use super::*;
-use crate::accounts::peer::{self, Settings};
+use crate::accounts::fixture::{easy_settings, memory_accounts, pending_session};
+use crate::accounts::peer::Settings;
 use std::sync::atomic::{AtomicU64, Ordering};
 static SERIAL: AtomicU64 = AtomicU64::new(0);
 fn fixture() -> (Accounts, String, std::path::PathBuf) {
-    let accounts = Accounts::open(crate::accounts::GitHubLoginConfig {
-        oauth: None,
-        session_secret: "audio-test".into(),
-        db_path: ":memory:".into(),
-        oauth_base_url: String::new(),
-        api_base_url: String::new(),
-    })
-    .unwrap();
-    accounts.initialize_schema().unwrap();
-    accounts.with(|c|c.execute_batch("INSERT INTO users(id,github_id,login,created_at,updated_at) VALUES(1,1,'alice',1,1)")).unwrap();
-    let state = peer::create(
-        &accounts,
-        1,
-        Settings {
-            topic: String::new(),
-            difficulty: "easy".into(),
-            language: "python".into(),
-            round_minutes: 25,
-            interviewer_first: 0,
-            save_transcript: false,
-            save_audio: true,
-        },
-        &crate::config::PeerConfig::default(),
-        100,
-    )
-    .unwrap()
-    .unwrap();
-    let id = state["sessionId"].as_str().unwrap().to_owned();
+    let accounts = memory_accounts();
+    let settings = Settings {
+        save_audio: true,
+        ..easy_settings()
+    };
+    let id = pending_session(&accounts, settings);
     let dir = std::env::temp_dir().join(format!(
         "codetrial-audio-store-{}-{}",
         std::process::id(),

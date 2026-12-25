@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use crate::accounts::{Accounts, blocking};
 
-use super::store::{SELECT_RECORDING, row_to_recording};
+use super::store::{on_row, recordings_where, wrote};
 use super::summary::deletion_reason;
 use super::{
     Clock, EVENT_RETENTION_SECONDS, Failure, Recorder, Recording, RecordingState, StartEgress,
@@ -33,18 +33,10 @@ pub async fn stop_recording(
     reason: Option<&str>,
 ) -> Result<(RecordingState, bool), StopFailure> {
     let (state, mine) = {
-        let accounts = Arc::clone(accounts);
         let clock = Arc::clone(&recorder.clock);
-        let recording_id = recording.id.clone();
         let reason = reason.map(str::to_string);
-        blocking(move || {
-            transition(
-                &accounts,
-                clock.as_ref(),
-                &recording_id,
-                next,
-                reason.as_deref(),
-            )
+        on_row(accounts, &recording.id, move |accounts, id| {
+            transition(accounts, clock.as_ref(), id, next, reason.as_deref())
         })
         .await
         .map_err(|error| StopFailure {
@@ -98,10 +90,11 @@ async fn stop_job(
             recording.room_name.as_deref().unwrap_or_default(),
         )
         .await?;
-    let accounts = Arc::clone(accounts);
     let clock = Arc::clone(&recorder.clock);
-    let id = recording.id.clone();
-    if let Err(error) = blocking(move || mark_stopped(&accounts, clock.as_ref(), &id)).await {
+    let marked = on_row(accounts, &recording.id, move |accounts, id| {
+        mark_stopped(accounts, clock.as_ref(), id)
+    });
+    if let Err(error) = marked.await {
         eprintln!(
             "recording {} was stopped and the row does not know: {error}",
             recording.id
@@ -164,11 +157,12 @@ async fn store_egress_id(
     recording_id: &str,
     egress_id: &str,
 ) -> rusqlite::Result<bool> {
-    let accounts = Arc::clone(accounts);
     let clock = Arc::clone(&recorder.clock);
-    let id = recording_id.to_owned();
     let egress_id = egress_id.to_owned();
-    blocking(move || record_egress_id(&accounts, clock.as_ref(), &id, &egress_id)).await
+    on_row(accounts, recording_id, move |accounts, id| {
+        record_egress_id(accounts, clock.as_ref(), id, &egress_id)
+    })
+    .await
 }
 
 /// Stops a job the recording's row does not name, and says so. A failed stop is
@@ -206,11 +200,7 @@ pub async fn settle_new_egress(
     recording_id: &str,
     egress_id: &str,
 ) {
-    let settled = {
-        let accounts = Arc::clone(accounts);
-        let recording_id = recording_id.to_string();
-        blocking(move || recording_by_id(&accounts, &recording_id)).await
-    };
+    let settled = on_row(accounts, recording_id, recording_by_id).await;
     let Ok(Some(settled)) = settled else { return };
     if settled.state.provider_should_run() {
         return;
@@ -247,13 +237,12 @@ pub fn mark_stopped(
     recording_id: &str,
 ) -> rusqlite::Result<()> {
     let now = clock.now();
-    accounts.with(|connection| {
-        connection.execute(
-            "UPDATE recordings SET stopped_at = ?2 WHERE id = ?1 AND stopped_at IS NULL",
-            (recording_id, now),
-        )?;
-        Ok(())
-    })
+    wrote(
+        accounts,
+        "UPDATE recordings SET stopped_at = ?2 WHERE id = ?1 AND stopped_at IS NULL",
+        (recording_id, now),
+    )?;
+    Ok(())
 }
 
 /// Recordings whose provider job should not be running and is not known to have
@@ -270,20 +259,14 @@ pub fn mark_stopped(
 /// without one fails every minute forever. A tombstone also means the media is
 /// already gone, so there is nothing left to stop.
 pub fn unstopped_jobs(accounts: &Accounts) -> rusqlite::Result<Vec<Recording>> {
-    accounts.with(|connection| {
-        let mut statement = connection.prepare(&format!(
-            "{SELECT_RECORDING}
-        WHERE egress_id IS NOT NULL
+    recordings_where(
+        accounts,
+        "egress_id IS NOT NULL
           AND stopped_at IS NULL
           AND room_name IS NOT NULL
-          AND state NOT IN ('starting', 'recording')
-        "
-        ))?;
-        let rows = statement
-            .query_map([], row_to_recording)?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows)
-    })
+          AND state NOT IN ('starting', 'recording')",
+        [],
+    )
 }
 
 /// Takes the next retry, so that only one sweeper makes it.
@@ -298,19 +281,17 @@ pub fn claim_retry(
     seen_updated_at: i64,
 ) -> rusqlite::Result<bool> {
     let now = clock.now();
-    accounts.with(|connection| {
-        let changed = connection.execute(
-            "
+    wrote(
+        accounts,
+        "
         UPDATE recordings SET updated_at = ?3
         WHERE id = ?1
           AND updated_at = ?2
           AND state = 'starting'
           AND egress_id IS NULL
         ",
-            (recording_id, seen_updated_at, now),
-        )?;
-        Ok(changed > 0)
-    })
+        (recording_id, seen_updated_at, now),
+    )
 }
 
 /// One minute, five, then fifteen.
@@ -367,13 +348,12 @@ pub fn bump_retry(
     recording_id: &str,
 ) -> rusqlite::Result<()> {
     let now = clock.now();
-    accounts.with(|connection| {
-        connection.execute(
-            "UPDATE recordings SET retries = retries + 1, updated_at = ?2 WHERE id = ?1",
-            (recording_id, now),
-        )?;
-        Ok(())
-    })
+    wrote(
+        accounts,
+        "UPDATE recordings SET retries = retries + 1, updated_at = ?2 WHERE id = ?1",
+        (recording_id, now),
+    )?;
+    Ok(())
 }
 
 /// What one sweep did, so the caller can say so rather than sweeping silently.
@@ -536,24 +516,15 @@ async fn sweep_stale_recording(
 ) {
     let age = now - recording.updated_at;
     if kill_switch {
-        if fail_stale(
+        end_stale(
             accounts,
             recorder,
             recording,
-            Some(Failure::KillSwitch.as_str()),
+            "recording_killed",
+            Failure::KillSwitch,
+            outcome,
         )
-        .await
-        {
-            audit(
-                "recording_killed",
-                &recording.id,
-                &[
-                    ("reason", Failure::KillSwitch.as_str()),
-                    ("recovery", Failure::KillSwitch.recovery()),
-                ],
-            );
-            outcome.failed += 1;
-        }
+        .await;
         return;
     }
 
@@ -574,17 +545,15 @@ async fn sweep_stale_recording(
     // is a different thing from nobody having said anything, and
     // `Failure::Start` is the word for it.
     if never_started && retry_delay(recording.retries).is_none() {
-        if fail_stale(accounts, recorder, recording, Some(Failure::Start.as_str())).await {
-            audit(
-                "recording_failed",
-                &recording.id,
-                &[
-                    ("reason", Failure::Start.as_str()),
-                    ("recovery", Failure::Start.recovery()),
-                ],
-            );
-            outcome.failed += 1;
-        }
+        end_stale(
+            accounts,
+            recorder,
+            recording,
+            "recording_failed",
+            Failure::Start,
+            outcome,
+        )
+        .await;
         return;
     }
     if age < stale_after(recording.state, recorder.config.max_minutes) {
@@ -619,6 +588,28 @@ async fn sweep_stale_recording(
                 ("reason", reason.as_str()),
                 ("recovery", reason.recovery()),
                 ("age_seconds", &age.to_string()),
+            ],
+        );
+        outcome.failed += 1;
+    }
+}
+
+/// Fails a stale recording for `failure`, under its own audit `event`.
+async fn end_stale(
+    accounts: &Arc<Accounts>,
+    recorder: &Recorder,
+    recording: &Recording,
+    event: &str,
+    failure: Failure,
+    outcome: &mut SweepOutcome,
+) {
+    if fail_stale(accounts, recorder, recording, Some(failure.as_str())).await {
+        audit(
+            event,
+            &recording.id,
+            &[
+                ("reason", failure.as_str()),
+                ("recovery", failure.recovery()),
             ],
         );
         outcome.failed += 1;
@@ -671,16 +662,26 @@ async fn stop_orphaned_jobs(accounts: &Arc<Accounts>, recorder: &Recorder) {
     }
 }
 
+/// Counts a retry that asked the provider and got nothing.
+async fn spend_retry(accounts: &Arc<Accounts>, recorder: &Recorder, recording: &Recording) {
+    let clock = Arc::clone(&recorder.clock);
+    let _ = on_row(accounts, &recording.id, move |accounts, id| {
+        bump_retry(accounts, clock.as_ref(), id)
+    })
+    .await;
+}
+
 async fn retry_start(accounts: &Arc<Accounts>, recorder: &Recorder, recording: &Recording) -> bool {
     // Taken before anything is asked of the provider. Two sweepers can read the
     // same stale row, both find no job for the room, and both start one; the
     // unique index guards row creation and says nothing about who owns a retry.
     let claimed = {
-        let accounts = Arc::clone(accounts);
         let clock = Arc::clone(&recorder.clock);
-        let id = recording.id.clone();
         let seen = recording.updated_at;
-        blocking(move || claim_retry(&accounts, clock.as_ref(), &id, seen)).await
+        on_row(accounts, &recording.id, move |accounts, id| {
+            claim_retry(accounts, clock.as_ref(), id, seen)
+        })
+        .await
     };
     if !claimed.unwrap_or(false) {
         return false;
@@ -732,10 +733,7 @@ async fn retry_start(accounts: &Arc<Accounts>, recorder: &Recorder, recording: &
                 "recording {} could not be reconciled with the provider: {error}",
                 recording.id
             );
-            let accounts = Arc::clone(accounts);
-            let clock = Arc::clone(&recorder.clock);
-            let id = recording.id.clone();
-            let _ = blocking(move || bump_retry(&accounts, clock.as_ref(), &id)).await;
+            spend_retry(accounts, recorder, recording).await;
             return false;
         }
     }
@@ -750,10 +748,7 @@ async fn retry_start(accounts: &Arc<Accounts>, recorder: &Recorder, recording: &
                 "recording {} could not start on retry: {error}",
                 recording.id
             );
-            let accounts = Arc::clone(accounts);
-            let clock = Arc::clone(&recorder.clock);
-            let id = recording.id.clone();
-            let _ = blocking(move || bump_retry(&accounts, clock.as_ref(), &id)).await;
+            spend_retry(accounts, recorder, recording).await;
             false
         }
     }

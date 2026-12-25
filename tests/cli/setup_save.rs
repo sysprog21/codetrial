@@ -47,14 +47,7 @@ async fn setup_page_accepts_credentials_and_writes_the_primary_config_file() {
     let body = format!(
         r#"{{"livekitUrl":"http://{livekit_addr}","livekitApiKey":"key","livekitApiSecret":"secret","googleApiKey":"google"}}"#
     );
-    let response = http_request(
-        &addr,
-        &format!(
-            "POST /api/setup HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            body.len(),
-            body
-        ),
-    );
+    let response = post_setup(&addr, &body);
 
     let written = std::fs::read_to_string(dir.join("config").join("codetrial.env.local"))
         .expect("codetrial.env.local should have been written");
@@ -100,14 +93,7 @@ fn setup_page_accepts_credentials_without_a_google_api_key() {
     let body = format!(
         r#"{{"livekitUrl":"http://{livekit_addr}","livekitApiKey":"key","livekitApiSecret":"secret","googleApiKey":""}}"#
     );
-    let response = http_request(
-        &addr,
-        &format!(
-            "POST /api/setup HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            body.len(),
-            body
-        ),
-    );
+    let response = post_setup(&addr, &body);
 
     let written = std::fs::read_to_string(dir.join("config").join("codetrial.env.local"))
         .expect("codetrial.env.local should have been written");

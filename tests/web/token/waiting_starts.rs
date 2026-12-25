@@ -18,13 +18,13 @@ async fn an_account_over_its_waiting_starts_is_told_to_join_or_close_one() {
     let (base, server) =
         spawn_web_server_with_dispatcher(config, std::sync::Arc::clone(&dispatcher)).await;
 
-    let response = http_client()
-        .post(format!("{base}/api/token"))
-        .header("cookie", &cookie)
-        .json(&json!({"problemId":"two-sum","durationMin":45}))
-        .send()
-        .await
-        .unwrap();
+    let response = post_token(
+        &http_client(),
+        &base,
+        &cookie,
+        &json!({"problemId":"two-sum","durationMin":45}),
+    )
+    .await;
 
     assert_eq!(response.status(), 429);
     let body: Value = response.json().await.unwrap();
@@ -53,13 +53,13 @@ async fn a_signed_in_start_names_its_account_to_the_dispatcher() {
     let (base, server) =
         spawn_web_server_with_dispatcher(config, std::sync::Arc::clone(&dispatcher)).await;
 
-    let response = http_client()
-        .post(format!("{base}/api/token"))
-        .header("cookie", &cookie)
-        .json(&json!({"problemId":"two-sum","durationMin":45}))
-        .send()
-        .await
-        .unwrap();
+    let response = post_token(
+        &http_client(),
+        &base,
+        &cookie,
+        &json!({"problemId":"two-sum","durationMin":45}),
+    )
+    .await;
     assert_eq!(response.status(), 200);
 
     let owners = dispatcher.owners.lock().unwrap().clone();

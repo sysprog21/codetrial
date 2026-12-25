@@ -408,6 +408,17 @@ fn http_request(addr: &str, request: &str) -> String {
     response
 }
 
+/// Submits the setup form's JSON to the server at `addr`.
+fn post_setup(addr: &str, body: &str) -> String {
+    http_request(
+        addr,
+        &format!(
+            "POST /api/setup HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        ),
+    )
+}
+
 /// How many servers may be live at once.
 ///
 /// Most tests in this file start a real `codetrial web`, and the test harness
@@ -1067,18 +1078,13 @@ fn setup_page_renders_a_form_with_all_four_credential_fields() {
     let exe = binary_beside(&dir);
 
     let (addr, _server) = spawn_cold_start(&exe, &dir, &[]);
-    let response = http_request(
-        &addr,
-        &format!("GET / HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"),
-    );
+    let response = get(&addr, "/");
 
     // An assignment link opened before any config exists gets the same form,
     // which reloads into the link once saved.
-    let assignment = http_request(
+    let assignment = get(
         &addr,
-        &format!(
-            "GET /t/classroom/delimiter-closer?site=https%3A%2F%2Fteacher.github.io%2Fc&version=1 HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
-        ),
+        "/t/classroom/delimiter-closer?site=https%3A%2F%2Fteacher.github.io%2Fc&version=1",
     );
     let _ = std::fs::remove_dir_all(&dir);
     assert!(assignment.starts_with("HTTP/1.1 200 OK"), "{assignment}");
@@ -1135,14 +1141,7 @@ fn a_cold_start_in_a_checkout_writes_into_the_checkout_config_directory() {
     let body = format!(
         r#"{{"livekitUrl":"http://{mock_addr}","livekitApiKey":"key","livekitApiSecret":"secret","googleApiKey":""}}"#
     );
-    let response = http_request(
-        &addr,
-        &format!(
-            "POST /api/setup HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            body.len(),
-            body
-        ),
-    );
+    let response = post_setup(&addr, &body);
 
     let in_checkout = work.join("config").join("codetrial.env.local").exists();
     let beside_exe = home.join("config").join("codetrial.env.local").exists();
@@ -1223,14 +1222,7 @@ fn setup_page_refuses_to_write_through_a_dangling_symlink() {
     let body = format!(
         r#"{{"livekitUrl":"http://{livekit_addr}","livekitApiKey":"key","livekitApiSecret":"secret","googleApiKey":""}}"#
     );
-    let response = http_request(
-        &addr,
-        &format!(
-            "POST /api/setup HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            body.len(),
-            body
-        ),
-    );
+    let response = post_setup(&addr, &body);
 
     let followed = target.exists();
     let _ = std::fs::remove_dir_all(&dir);
@@ -1302,14 +1294,7 @@ async fn setup_page_continues_serving_the_full_app_after_a_successful_submission
     let body = format!(
         r#"{{"livekitUrl":"http://{livekit_addr}","livekitApiKey":"key","livekitApiSecret":"secret","googleApiKey":"google"}}"#
     );
-    let submit_response = http_request(
-        &addr,
-        &format!(
-            "POST /api/setup HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            body.len(),
-            body
-        ),
-    );
+    let submit_response = post_setup(&addr, &body);
     assert!(
         submit_response.starts_with("HTTP/1.1 200 OK"),
         "{submit_response}"
@@ -1393,14 +1378,7 @@ fn setup_page_trims_what_it_was_given() {
     let body = format!(
         r#"{{"livekitUrl":" http://{mock_addr} ","livekitApiKey":" key ","livekitApiSecret":" secret ","googleApiKey":"   "}}"#
     );
-    let response = http_request(
-        &addr,
-        &format!(
-            "POST /api/setup HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            body.len(),
-            body
-        ),
-    );
+    let response = post_setup(&addr, &body);
 
     let written = std::fs::read_to_string(dir.join("config").join("codetrial.env.local"))
         .expect("codetrial.env.local should have been written");
@@ -1441,14 +1419,7 @@ fn setup_page_rejects_a_value_edged_with_a_quote() {
     let body = format!(
         r#"{{"livekitUrl":"http://{mock_addr}","livekitApiKey":"key","livekitApiSecret":"'abc","googleApiKey":""}}"#
     );
-    let response = http_request(
-        &addr,
-        &format!(
-            "POST /api/setup HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            body.len(),
-            body
-        ),
-    );
+    let response = post_setup(&addr, &body);
 
     let written = dir.join("config").join("codetrial.env.local").exists();
     let _ = std::fs::remove_dir_all(&dir);
@@ -1581,14 +1552,7 @@ fn setup_page_rejects_a_field_carrying_a_newline() {
             value("livekitApiSecret"),
             value("googleApiKey")
         );
-        let response = http_request(
-            &addr,
-            &format!(
-                "POST /api/setup HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                body.len(),
-                body
-            ),
-        );
+        let response = post_setup(&addr, &body);
 
         assert!(
             response.starts_with("HTTP/1.1 400 Bad Request"),
@@ -1634,14 +1598,7 @@ fn setup_page_refuses_a_plaintext_url_when_node_env_is_production() {
     );
 
     let body = r#"{"livekitUrl":"http://example.livekit.cloud","livekitApiKey":"key","livekitApiSecret":"secret","googleApiKey":""}"#;
-    let response = http_request(
-        &addr,
-        &format!(
-            "POST /api/setup HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            body.len(),
-            body
-        ),
-    );
+    let response = post_setup(&addr, body);
 
     let written = dir.join("config").join("codetrial.env.local").exists();
     let _ = std::fs::remove_dir_all(&dir);
@@ -1675,19 +1632,10 @@ fn setup_page_waits_on_a_route_only_the_full_app_serves() {
     let exe = binary_beside(&dir);
 
     let (addr, _server) = spawn_cold_start(&exe, &dir, &[]);
-    let page = http_request(
-        &addr,
-        &format!("GET / HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"),
-    );
+    let page = get(&addr, "/");
 
-    let probed = http_request(
-        &addr,
-        &format!("GET /api/session HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"),
-    );
-    let health = http_request(
-        &addr,
-        &format!("GET /healthz HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"),
-    );
+    let probed = get(&addr, "/api/session");
+    let health = get(&addr, "/healthz");
     let _ = std::fs::remove_dir_all(&dir);
 
     assert!(page.contains("fetch('/api/session'"), "{page}");
@@ -1717,14 +1665,7 @@ fn setup_page_rejects_a_submission_missing_a_field() {
     // `livekitUrl` is absent entirely; the others are merely blank, so this
     // exercises both ways a field can fail to be there.
     let body = r#"{"livekitApiKey":"","livekitApiSecret":"secret","googleApiKey":"google"}"#;
-    let response = http_request(
-        &addr,
-        &format!(
-            "POST /api/setup HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            body.len(),
-            body
-        ),
-    );
+    let response = post_setup(&addr, body);
 
     let written = dir.join("config").join("codetrial.env.local").exists();
     let _ = std::fs::remove_dir_all(&dir);
@@ -1787,14 +1728,7 @@ async fn setup_page_refuses_to_write_when_the_gemini_handshake_fails() {
     let body = format!(
         r#"{{"livekitUrl":"http://{livekit_addr}","livekitApiKey":"key","livekitApiSecret":"secret","googleApiKey":"bad-key"}}"#
     );
-    let response = http_request(
-        &addr,
-        &format!(
-            "POST /api/setup HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            body.len(),
-            body
-        ),
-    );
+    let response = post_setup(&addr, &body);
 
     let written = dir.join("config").join("codetrial.env.local").exists();
     let _ = std::fs::remove_dir_all(&dir);
@@ -1841,14 +1775,7 @@ fn setup_page_rejects_livekit_credentials_that_fail_live_validation() {
     let body = format!(
         r#"{{"livekitUrl":"http://{mock_addr}","livekitApiKey":"key","livekitApiSecret":"not-the-projects-secret","googleApiKey":"google"}}"#
     );
-    let response = http_request(
-        &addr,
-        &format!(
-            "POST /api/setup HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            body.len(),
-            body
-        ),
-    );
+    let response = post_setup(&addr, &body);
 
     let written = dir.join("config").join("codetrial.env.local").exists();
     let _ = std::fs::remove_dir_all(&dir);
@@ -2588,21 +2515,11 @@ fn a_data_dir_launch_reads_and_writes_only_its_data_dir() {
         command
     });
 
-    let page = http_request(
-        &addr,
-        &format!("GET / HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"),
-    );
+    let page = get(&addr, "/");
     let body = format!(
         r#"{{"livekitUrl":"http://{livekit_addr}","livekitApiKey":"key","livekitApiSecret":"secret","googleApiKey":""}}"#
     );
-    let submission = http_request(
-        &addr,
-        &format!(
-            "POST /api/setup HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            body.len(),
-            body
-        ),
-    );
+    let submission = post_setup(&addr, &body);
 
     let written = std::fs::read_to_string(data.join("codetrial.env.local")).unwrap_or_default();
 
@@ -2662,10 +2579,7 @@ fn a_first_data_dir_launch_writes_the_exported_setup_keys() {
             .stderr(Stdio::piped());
         command
     });
-    let page = http_request(
-        &addr,
-        &format!("GET / HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"),
-    );
+    let page = get(&addr, "/");
     let written = std::fs::read_to_string(data.join("codetrial.env.local")).unwrap_or_default();
     #[cfg(unix)]
     let mode = {
@@ -2800,10 +2714,7 @@ fn a_relaunch_with_the_keys_still_exported_keeps_the_config_it_has() {
             .stderr(Stdio::piped());
         command
     });
-    let page = http_request(
-        &addr,
-        &format!("GET / HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"),
-    );
+    let page = get(&addr, "/");
     let after = std::fs::read_to_string(data.join("codetrial.env.local")).unwrap_or_default();
     drop(server);
     let _ = std::fs::remove_dir_all(&home);
@@ -2852,16 +2763,6 @@ fn get(addr: &str, path: &str) -> String {
     http_request(
         addr,
         &format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"),
-    )
-}
-
-fn post_setup(addr: &str, body: &str) -> String {
-    http_request(
-        addr,
-        &format!(
-            "POST /api/setup HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        ),
     )
 }
 

@@ -234,15 +234,14 @@ pub(crate) async fn defense_run_handler(
     request: Request<Body>,
 ) -> Response {
     change_attempt::<RunRequest, _>(state, owner, request, move |input, attempt, slot| {
-        slot.set_running(true);
-        let run = attempt.run_specs(
-            &input.item,
-            &input.edited,
-            &input.specs,
-            &crate::current_epoch_seconds,
-        );
-        slot.set_running(false);
-        let run = run?;
+        let run = slot.while_running(|| {
+            attempt.run_specs(
+                &input.item,
+                &input.edited,
+                &input.specs,
+                &crate::current_epoch_seconds,
+            )
+        })?;
         let result = match &run.outcome {
             Outcome::Tests { failed } if failed.is_empty() => "every spec it ran passed".to_owned(),
             Outcome::Tests { failed } => format!("these specs failed: {failed:?}"),
@@ -267,10 +266,7 @@ pub(crate) async fn defense_models_handler(
     request: Request<Body>,
 ) -> Response {
     change_attempt::<Nothing, _>(state, owner, request, |_, attempt, slot| {
-        slot.set_running(true);
-        let built = attempt.build_models(|| slot.is_open());
-        slot.set_running(false);
-        built
+        slot.while_running(|| attempt.build_models(|| slot.is_open()))
     })
     .await
 }
@@ -292,16 +288,15 @@ pub(crate) async fn defense_simulate_handler(
     change_attempt::<SimulateRequest, _>(state, owner, request, move |input, attempt, slot| {
         // A first run makes the worktree, and a run may take the whole of
         // `simSeconds`: a result made meanwhile uses the kept facts.
-        slot.set_running(true);
-        let sim = attempt.simulate(
-            input.model,
-            &input.program,
-            input.first,
-            input.count,
-            crate::current_epoch_seconds(),
-        );
-        slot.set_running(false);
-        let sim = sim?;
+        let sim = slot.while_running(|| {
+            attempt.simulate(
+                input.model,
+                &input.program,
+                input.first,
+                input.count,
+                crate::current_epoch_seconds(),
+            )
+        })?;
         // What the page shows, never the divergence or the claim's checks.
         let ended = match (&sim.error, sim.exit) {
             // The error can carry the trace's own text, which the student's

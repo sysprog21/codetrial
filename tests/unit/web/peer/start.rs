@@ -1,41 +1,9 @@
 use super::*;
+use crate::accounts::fixture::{memory_accounts, paired_session};
 use serde_json::json;
 
 fn session() -> peer::Session {
-    let accounts = Accounts::open(crate::accounts::GitHubLoginConfig {
-        oauth: None,
-        session_secret: "prestart-test".into(),
-        db_path: ":memory:".into(),
-        oauth_base_url: String::new(),
-        api_base_url: String::new(),
-    })
-    .unwrap();
-    accounts.initialize_schema().unwrap();
-    accounts.with(|c|c.execute_batch("INSERT INTO users(id,github_id,login,created_at,updated_at) VALUES(1,1,'alice',1,1),(2,2,'bob',1,1)")).unwrap();
-    let created = peer::create(
-        &accounts,
-        1,
-        peer::Settings {
-            topic: String::new(),
-            difficulty: "easy".into(),
-            language: "python".into(),
-            round_minutes: 25,
-            interviewer_first: 0,
-            save_transcript: false,
-            save_audio: false,
-        },
-        &crate::config::PeerConfig::default(),
-        100,
-    )
-    .unwrap()
-    .unwrap();
-    peer::accept(&accounts, 2, created["inviteToken"].as_str().unwrap(), 101)
-        .unwrap()
-        .unwrap();
-    let mut session = accounts
-        .with(|c| peer::load(c, created["sessionId"].as_str().unwrap()))
-        .unwrap()
-        .unwrap();
+    let mut session = paired_session(&memory_accounts());
     for member in &mut session.members {
         member.entered_at = Some(102);
         member.ready = true;

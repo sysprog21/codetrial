@@ -652,38 +652,22 @@ impl Attempt {
             // Its reason names the model's path, and the path the mutant.
             Ended::NotStarted(_) => (None, Some("the model could not start".to_owned())),
         };
-        let full_log = match read_bounded(&log) {
-            Bounded::Read(bytes) => Some(
-                // A log is ASCII; only a damaged one pays for the lossy copy.
-                String::from_utf8(bytes)
-                    .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()),
-            ),
-            Bounded::TooLong => {
-                error.get_or_insert_with(|| {
-                    "the run's retire log is too long to compare".to_owned()
-                });
-                None
-            }
-            Bounded::Missing => None,
-        };
+        let full_log = read_bounded(
+            &log,
+            "the run's retire log is too long to compare",
+            &mut error,
+        )
+        .map(|bytes| {
+            // A log is ASCII; only a damaged one pays for the lossy copy.
+            String::from_utf8(bytes)
+                .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+        });
         let retire = full_log
             .as_deref()
             .map(|text| retire_window(text, first, count))
             .unwrap_or_default();
-        let table = match read_bounded(&trace) {
-            Bounded::Read(bytes) => match read(&bytes) {
-                Ok(table) => Some(table),
-                Err(why) => {
-                    error.get_or_insert(why);
-                    None
-                }
-            },
-            Bounded::TooLong => {
-                error.get_or_insert_with(|| "the run's trace is too long to show".to_owned());
-                None
-            }
-            Bounded::Missing => None,
-        };
+        let table = read_bounded(&trace, "the run's trace is too long to show", &mut error)
+            .and_then(|bytes| read(&bytes).map_err(|why| error.get_or_insert(why)).ok());
 
         // Only a run that ended by itself has a whole log to compare.
         if let (Some(text), Ended::Exited(_)) = (full_log, &ran.ended)
@@ -858,22 +842,13 @@ fn exercise_number(text: &str) -> Option<String> {
 /// What an sbt `testOnly` run says: the specs ScalaTest lists as failed or
 /// as erroring, a confirmed compile failure, or a telemetry gap.
 pub fn outcome_of(ended: &Ended, tail: &str, specs: &[String]) -> Outcome {
+    let gap = |reason: &str| Outcome::TelemetryGap {
+        reason: reason.to_owned(),
+    };
     match ended {
-        Ended::Timeout => {
-            return Outcome::TelemetryGap {
-                reason: "timeout".to_owned(),
-            };
-        }
-        Ended::NotStarted(why) => {
-            return Outcome::TelemetryGap {
-                reason: why.clone(),
-            };
-        }
-        Ended::Killed => {
-            return Outcome::TelemetryGap {
-                reason: "killed".to_owned(),
-            };
-        }
+        Ended::Timeout => return gap("timeout"),
+        Ended::NotStarted(why) => return gap(why),
+        Ended::Killed => return gap("killed"),
         Ended::Exited(_) => {}
     }
     let mut failed = BTreeSet::new();
@@ -899,9 +874,7 @@ pub fn outcome_of(ended: &Ended, tail: &str, specs: &[String]) -> Outcome {
     }) {
         Outcome::CompileError
     } else {
-        Outcome::TelemetryGap {
-            reason: "unclassified sbt failure".to_owned(),
-        }
+        gap("unclassified sbt failure")
     }
 }
 
@@ -953,20 +926,16 @@ fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
-/// A file a run wrote, read back whole within [`MAX_LOG_BYTES`].
-enum Bounded {
-    Read(Vec<u8>),
-    TooLong,
-    /// Not written, or gone before it could be read.
-    Missing,
-}
-
-fn read_bounded(path: &Path) -> Bounded {
-    match std::fs::metadata(path) {
-        Ok(metadata) if metadata.len() > MAX_LOG_BYTES => Bounded::TooLong,
-        Ok(_) => std::fs::read(path).map_or(Bounded::Missing, Bounded::Read),
-        Err(_) => Bounded::Missing,
+/// A file a run wrote, read back whole. One over [`MAX_LOG_BYTES`] is
+/// `too_long`
+/// unless `error` already says what went wrong; one not written, or gone before
+/// it could be read, is only absent.
+fn read_bounded(path: &Path, too_long: &str, error: &mut Option<String>) -> Option<Vec<u8>> {
+    if std::fs::metadata(path).ok()?.len() > MAX_LOG_BYTES {
+        error.get_or_insert_with(|| too_long.to_owned());
+        return None;
     }
+    std::fs::read(path).ok()
 }
 
 /// A temporary directory removed when dropped.

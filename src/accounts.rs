@@ -188,3 +188,7 @@ pub(crate) fn undecodable(
 pub(crate) fn unwritable(error: impl std::error::Error + Send + Sync + 'static) -> rusqlite::Error {
     rusqlite::Error::ToSqlConversionFailure(Box::new(error))
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/accounts/fixture.rs"]
+pub(crate) mod fixture;

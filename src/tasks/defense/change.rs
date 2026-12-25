@@ -16,7 +16,6 @@ pub struct Change {
 /// course's table: `&&`, `||`, `=/=`, `===`, `<=`, a lone `<`, a `!` not
 /// before `=`, a decimal `<k>.U`, `+`; a line none of them fits is deleted.
 pub fn change_of(line: &str) -> Change {
-    let chars: Vec<char> = line.chars().collect();
     let swaps: [(&str, &str); 5] = [
         ("&&", "||"),
         ("||", "&&"),
@@ -29,31 +28,23 @@ pub fn change_of(line: &str) -> Change {
             return replaced(line, at, from.len(), to, format!("`{from}` becomes `{to}`"));
         }
     }
-    if let Some(at) = position(&chars, lone_less) {
-        return replaced(
-            line,
-            byte_at(line, at),
-            1,
-            "<=",
-            "`<` becomes `<=`".to_owned(),
-        );
+    if let Some(at) = lone_less(line) {
+        return replaced(line, at, 1, "<=", "`<` becomes `<=`".to_owned());
     }
-    if let Some(at) = position(&chars, bang_not_equal) {
-        return replaced(
-            line,
-            byte_at(line, at),
-            1,
-            "",
-            "the `!` is removed".to_owned(),
-        );
+    if let Some(at) = bang_not_equal(line) {
+        return replaced(line, at, 1, "", "the `!` is removed".to_owned());
     }
-    if let Some((start, end, k)) = unsigned_literal(&chars) {
-        let next = successor(&k);
+    if let Some((at, digits)) = unsigned_literal(line) {
+        let k = match digits.trim_start_matches('0') {
+            "" => "0",
+            value => value,
+        };
+        let next = successor(k);
         return replaced(
             line,
-            byte_at(line, start),
-            byte_at(line, end) - byte_at(line, start),
-            &format!("{next}.U"),
+            at,
+            digits.len(),
+            &next,
             format!("the constant {k}.U becomes {next}.U"),
         );
     }
@@ -77,31 +68,18 @@ fn replaced(line: &str, at: usize, len: usize, with: &str, what: String) -> Chan
     }
 }
 
-/// The byte offset of the `index`-th character.
-fn byte_at(line: &str, index: usize) -> usize {
-    line.char_indices()
-        .nth(index)
-        .map_or(line.len(), |(offset, _)| offset)
+/// The first `<` with no `<`, `=` or `!` before it and no `<` or `=` after it.
+fn lone_less(line: &str) -> Option<usize> {
+    line.match_indices('<').map(|(at, _)| at).find(|&at| {
+        !line[..at].ends_with(['<', '=', '!']) && !line[at + 1..].starts_with(['<', '='])
+    })
 }
 
-fn position(chars: &[char], at: fn(&[char], usize) -> bool) -> Option<usize> {
-    (0..chars.len()).find(|&index| at(chars, index))
-}
-
-/// A `<` with no `<`, `=` or `!` before it and no `<` or `=` after it.
-fn lone_less(chars: &[char], index: usize) -> bool {
-    chars[index] == '<'
-        && !index
-            .checked_sub(1)
-            .is_some_and(|before| matches!(chars[before], '<' | '=' | '!'))
-        && !chars
-            .get(index + 1)
-            .is_some_and(|after| matches!(after, '<' | '='))
-}
-
-/// A `!` that is not the start of `!=`.
-fn bang_not_equal(chars: &[char], index: usize) -> bool {
-    chars[index] == '!' && chars.get(index + 1) != Some(&'=')
+/// The first `!` that is not the start of `!=`.
+fn bang_not_equal(line: &str) -> Option<usize> {
+    line.match_indices('!')
+        .map(|(at, _)| at)
+        .find(|&at| !line[at + 1..].starts_with('='))
 }
 
 /// `digits` plus one, in decimal digits, of any length.
@@ -119,28 +97,19 @@ fn successor(digits: &str) -> String {
     String::from_utf8(out).unwrap_or_default()
 }
 
-/// The first `<digits>.U` standing as a word of its own: (start, end, its
-/// value in decimal digits without leading zeros).
-fn unsigned_literal(chars: &[char]) -> Option<(usize, usize, String)> {
+/// The digits of the first `<digits>.U` standing as a word of its own, and
+/// where they start.
+fn unsigned_literal(line: &str) -> Option<(usize, &str)> {
     // A run of digits starts a word where the character before it is no word
     // character; the digits after its first are inside that run.
-    (0..chars.len()).find_map(|index| {
-        let starts_word = index == 0 || !word_char(chars[index - 1]);
-        if !(chars[index].is_ascii_digit() && starts_word) {
-            return None;
-        }
-        let digits_end = (index..chars.len())
-            .find(|&at| !chars[at].is_ascii_digit())
-            .unwrap_or(chars.len());
-        let end = digits_end + 2;
-        let literal = chars.get(digits_end) == Some(&'.')
-            && chars.get(digits_end + 1) == Some(&'U')
-            && !chars.get(end).copied().is_some_and(word_char);
-        let digits: String = chars[index..digits_end].iter().collect();
-        let value = match digits.trim_start_matches('0') {
-            "" => "0".to_owned(),
-            value => value.to_owned(),
-        };
-        literal.then_some((index, end, value))
-    })
+    line.match_indices(|c: char| c.is_ascii_digit())
+        .filter(|&(at, _)| !line[..at].ends_with(word_char))
+        .find_map(|(at, _)| {
+            let word = &line[at..];
+            let after = word.trim_start_matches(|c: char| c.is_ascii_digit());
+            let literal = after
+                .strip_prefix(".U")
+                .is_some_and(|rest| !rest.starts_with(word_char));
+            literal.then(|| (at, &word[..word.len() - after.len()]))
+        })
 }

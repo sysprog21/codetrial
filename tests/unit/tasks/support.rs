@@ -83,6 +83,44 @@ pub(crate) async fn admitted() -> PinnedTask {
     admit(&unlocked_service(), "fixture", 100)
 }
 
+/// A service with a defense set, `mycpu` version 1, unlocked for `owner`.
+pub(crate) fn defense_service(owner: i64, defense: &serde_json::Value) -> TaskService {
+    let plaintext = json!({"packageVersion": 1, "setId": "mycpu", "setVersion": 1,
+        "rules": {"durationMin": 60, "maxHintRungs": 0, "closesAt": null,
+            "lookAwaySeconds": 8, "rulesNote": null},
+        "defense": defense});
+    let set = crate::tasks::package::decode("mycpu", 1, &serde_json::to_vec(&plaintext).unwrap());
+    let service = TaskService::new();
+    service.insert_unlocked(owner, SITE, Arc::new(set.unwrap()));
+    service
+}
+
+/// `owner`'s attempt at the set of [`defense_service`], held in `slot`.
+pub(crate) fn admit_defense(
+    service: &TaskService,
+    owner: i64,
+    github: (&str, u64),
+    request_key: &str,
+    slot: &crate::tasks::defense::Slot,
+) -> PinnedTask {
+    let admission = service.begin_admission(
+        owner,
+        github,
+        &assignment("mycpu", 1),
+        crate::tasks::defense::TASK_ID,
+        request_key,
+        Preparation {
+            defense: Some(slot.clone()),
+            ..preparation()
+        },
+        100,
+    );
+    match admission.unwrap() {
+        Admission::New(task) => task,
+        Admission::Replayed(_) => panic!("a first admission is new"),
+    }
+}
+
 /// A throwaway git repository, as a student's checkout is, removed when
 /// dropped. Its commits are made without the user's hooks or signing.
 pub(crate) struct Repo(std::path::PathBuf);

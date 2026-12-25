@@ -703,9 +703,9 @@ async fn allowed_host(
     if host_is_allowed(&allowed, request.headers().get(header::HOST)) {
         return next.run(request).await;
     }
-    json_response(
+    error_response(
         StatusCode::MISDIRECTED_REQUEST,
-        json!({ "error": "This server does not answer to that host name." }),
+        "This server does not answer to that host name.",
     )
 }
 
@@ -777,8 +777,6 @@ impl NoShowConsent {
     }
 }
 
-/// Rate limiting needs the peer address, which only exists when the router is
-/// served with connect info attached.
 /// Puts an interviewer in a room this server just named.
 ///
 /// `/api/token` invents a room name per request in production, and the agent
@@ -903,10 +901,6 @@ pub enum DispatchRefusal {
     Stopping,
 }
 
-pub fn web_service(config: WebServerConfig) -> IntoMakeServiceWithConnectInfo<Router, SocketAddr> {
-    web_service_with_dispatcher(config, None)
-}
-
 /// The router with a recording provider supplied rather than built.
 ///
 /// Every failure the pipeline has to survive is the provider's: a start that
@@ -922,20 +916,15 @@ pub fn web_service_with_recorder(
         .into_make_service_with_connect_info::<SocketAddr>()
 }
 
+/// The router, served with connect info attached, which is where rate limiting
+/// gets the peer address.
+///
 /// The dispatcher is optional because a web-only deployment is a supported
 /// shape: an operator may run `codetrial web` here and `codetrial run-livekit`
 /// elsewhere, and that server has no Gemini key and no business starting
-/// agents. `None` preserves exactly the behaviour that mode already had.
-pub fn web_service_with_dispatcher(
-    config: WebServerConfig,
-    dispatcher: Option<Arc<dyn RoomDispatcher>>,
-) -> IntoMakeServiceWithConnectInfo<Router, SocketAddr> {
-    web_service_with_setup(config, dispatcher, None)
-}
-
-/// The same server with Change keys, which only `run_web` can grant: whether
-/// a launch may rewrite its own config depends on how it was started.
-pub fn web_service_with_setup(
+/// agents. `setup` is Change keys, which only `run_web` can grant: whether a
+/// launch may rewrite its own config depends on how it was started.
+pub fn web_service(
     config: WebServerConfig,
     dispatcher: Option<Arc<dyn RoomDispatcher>>,
     setup: Option<SetupContext>,
@@ -964,38 +953,36 @@ pub fn web_service_with_setup(
 }
 
 pub(crate) fn unauthorized_response() -> Response {
-    json_response(
-        StatusCode::UNAUTHORIZED,
-        json!({ "error": "Sign in to use account reports." }),
-    )
+    error_response(StatusCode::UNAUTHORIZED, "Sign in to use account reports.")
 }
 
 /// What every recording route answers on a server that records nothing.
 pub(crate) fn recording_not_enabled() -> Response {
-    json_response(
+    coded_error(
         StatusCode::NOT_FOUND,
-        json!({ "code": "recording_not_enabled", "error": "This server does not record interviews." }),
+        "recording_not_enabled",
+        "This server does not record interviews.",
     )
 }
 
 pub(crate) fn account_disabled_response() -> Response {
-    json_response(
+    error_response(
         StatusCode::NOT_FOUND,
-        json!({ "error": "GitHub username recording is not configured." }),
+        "GitHub username recording is not configured.",
     )
 }
 
 pub(crate) fn accounts_unavailable_response() -> Response {
-    json_response(
+    error_response(
         StatusCode::SERVICE_UNAVAILABLE,
-        json!({ "error": "The account database is unavailable." }),
+        "The account database is unavailable.",
     )
 }
 
 pub(crate) fn oauth_not_configured_response() -> Response {
-    json_response(
+    error_response(
         StatusCode::BAD_REQUEST,
-        json!({ "error": "Submit a GitHub username to start an interview." }),
+        "Submit a GitHub username to start an interview.",
     )
 }
 
@@ -1005,7 +992,7 @@ pub(crate) fn retry_after() -> HeaderValue {
 }
 
 pub(crate) fn rate_limited_response(message: &str) -> Response {
-    let mut response = json_response(StatusCode::TOO_MANY_REQUESTS, json!({ "error": message }));
+    let mut response = error_response(StatusCode::TOO_MANY_REQUESTS, message);
     response
         .headers_mut()
         .insert(header::RETRY_AFTER, retry_after());
@@ -1045,6 +1032,21 @@ pub(crate) fn query_unescape(value: &str) -> Option<String> {
         }
     }
     String::from_utf8(output).ok()
+}
+
+/// A refusal in the one shape every page reads: a sentence under `error`.
+pub(crate) fn error_response(status: StatusCode, message: &str) -> Response {
+    json_response(status, json!({ "error": message }))
+}
+
+/// The same refusal with a `code` a page branches on.
+pub(crate) fn coded_error(status: StatusCode, code: &str, message: &str) -> Response {
+    json_response(status, json!({ "code": code, "error": message }))
+}
+
+/// A refusal for a failure of this server rather than of the request.
+pub(crate) fn server_error(message: &str) -> Response {
+    error_response(StatusCode::INTERNAL_SERVER_ERROR, message)
 }
 
 pub(crate) fn json_response(status: StatusCode, value: Value) -> Response {
@@ -1160,21 +1162,20 @@ pub(crate) fn replay_response(
 
     match view {
         Ok(SnapshotView::Ready(snapshot)) => json_response(StatusCode::OK, replay_body(&snapshot)),
-        Ok(SnapshotView::Expired) => json_response(
+        Ok(SnapshotView::Expired) => coded_error(
             StatusCode::GONE,
-            json!({ "code": "replay_expired", "error": "This replay is past its retention deadline." }),
+            "replay_expired",
+            "This replay is past its retention deadline.",
         ),
-        Ok(SnapshotView::Deleted) => json_response(
+        Ok(SnapshotView::Deleted) => coded_error(
             StatusCode::GONE,
-            json!({ "code": "recording_deleted", "error": "This recording has been deleted." }),
+            "recording_deleted",
+            "This recording has been deleted.",
         ),
         Ok(SnapshotView::NoInterview) => missing(),
         Err(error) => {
             eprintln!("{context}: {error}");
-            json_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                json!({ "error": "Could not read the replay." }),
-            )
+            server_error("Could not read the replay.")
         }
     }
 }
@@ -1230,4 +1231,4 @@ pub(crate) fn suffix(len: usize) -> String {
 
 #[cfg(test)]
 #[path = "../../tests/unit/web/mod.rs"]
-mod tests;
+pub(crate) mod tests;

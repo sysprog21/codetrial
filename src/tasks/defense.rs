@@ -274,11 +274,20 @@ impl Slot {
         }
     }
 
-    /// Marks the start and end of a spec run or a model build.
-    pub fn set_running(&self, running: bool) {
-        self.0
-            .running
-            .store(running, std::sync::atomic::Ordering::Release);
+    /// Does a spec run, a model build or a simulation, marked as running until
+    /// it returns or panics: a mark a panic left would have every later result
+    /// made from the kept facts.
+    pub fn while_running<T>(&self, work: impl FnOnce() -> T) -> T {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        struct Running<'a>(&'a AtomicBool);
+        impl Drop for Running<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Release);
+            }
+        }
+        self.0.running.store(true, Ordering::Release);
+        let _running = Running(&self.0.running);
+        work()
     }
 
     /// Grants Jim one hint on `item` while the attempt has hints left: the

@@ -3,8 +3,8 @@
 
 use codetrial::recording::{
     Clock, DELIVERY_BACKOFF_SECONDS, Failure, RETENTION_SECONDS, RecordingState, delete_recording,
-    deliver_recording, due_for_deletion, enqueue_delivery, mark_stopped, record_egress_id,
-    recording_by_id, reopen_delivery, run_delivery_queue, sweep_recordings, unstopped_jobs,
+    due_for_deletion, enqueue_delivery, mark_stopped, record_egress_id, reopen_delivery,
+    run_delivery_queue, sweep_recordings, unstopped_jobs,
 };
 
 use std::sync::Arc;
@@ -22,8 +22,8 @@ mod late_create;
 mod reopen_retry;
 #[path = "replay_retention.rs"]
 mod replay_retention;
-use crate::failure::{FakeDelivery, transferring};
-use crate::lifecycle::{FakeProvider, harness, start, state_of};
+use crate::failure::{FakeDelivery, deliver, exhaust, transferring};
+use crate::lifecycle::{FakeProvider, harness, recorded, start, state_of};
 
 /// The fake provider, with something done while it is asked whether a room
 /// already has a job: where a deletion lands between a retry's claim and its
@@ -68,15 +68,7 @@ async fn failure_drive_refuses_a_recording_that_already_ended() {
 
     let delivery = FakeDelivery::default();
     assert_eq!(
-        deliver_recording(
-            &accounts,
-            &recorder,
-            &delivery,
-            &recording,
-            "one@example.test",
-            86_400,
-        )
-        .await,
+        deliver(&accounts, &recorder, &delivery, &recording).await,
         Err(Failure::Drive)
     );
     assert_eq!(
@@ -98,7 +90,7 @@ async fn deleting_a_recording_that_never_staged_still_removes_its_object() {
     let (scratch, accounts, _provider, _clock, recorder) = harness("never-staged");
     let recording = transferring(&accounts, &recorder).await;
     withdraw_and_fail(scratch.path());
-    let row = recording_by_id(&accounts, &recording.id).unwrap().unwrap();
+    let row = recorded(&accounts, &recording.id);
 
     let delivery = FakeDelivery::default();
     assert!(
@@ -125,26 +117,14 @@ async fn deleting_a_recording_that_never_staged_still_removes_its_object() {
 async fn a_job_that_arrives_after_the_row_was_deleted_is_not_recorded() {
     let (scratch, accounts, _provider, _clock, recorder) = harness("egress-after-delete");
     let recording = start(&accounts, &recorder, "int-1", "rec-1").unwrap();
-    scratch
-        .open()
-        .execute(
-            "UPDATE recordings SET state = 'deleted', room_name = NULL, recipient_email = NULL, deleted_at = 60 WHERE id = 'rec-1'",
-            [],
-        )
-        .unwrap();
+    scratch.run("UPDATE recordings SET state = 'deleted', room_name = NULL, recipient_email = NULL, deleted_at = 60 WHERE id = 'rec-1'", []);
 
     assert!(
         !record_egress_id(&accounts, recorder.clock.as_ref(), &recording.id, "EG_late").unwrap(),
         "the caller keeps a job the row does not name"
     );
-    let named: Option<String> = scratch
-        .open()
-        .query_row(
-            "SELECT egress_id FROM recordings WHERE id = 'rec-1'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
+    let named: Option<String> =
+        scratch.cell("SELECT egress_id FROM recordings WHERE id = 'rec-1'", []);
     assert_eq!(named, None);
 }
 
@@ -163,11 +143,7 @@ async fn a_delivery_out_of_attempts_is_due_a_retention_window_after_it_failed() 
     let delivery = FakeDelivery::default();
     *delivery.refuse_transfer.lock().unwrap() = true;
     let exhaust = || async {
-        for backoff in DELIVERY_BACKOFF_SECONDS {
-            run_delivery_queue(&accounts, &recorder, &delivery).await;
-            clock.advance(backoff);
-        }
-        run_delivery_queue(&accounts, &recorder, &delivery).await;
+        exhaust(&accounts, &recorder, &delivery, &clock).await;
         assert_eq!(state_of(&accounts, &recording.id), RecordingState::Failed);
         clock.now()
     };
@@ -215,21 +191,14 @@ async fn an_exhausted_delivery_whose_deletion_failed_is_due_again() {
     enqueue_delivery(&accounts, &recording.id, clock.now()).unwrap();
     let delivery = FakeDelivery::default();
     *delivery.refuse_transfer.lock().unwrap() = true;
-    for backoff in DELIVERY_BACKOFF_SECONDS {
-        run_delivery_queue(&accounts, &recorder, &delivery).await;
-        clock.advance(backoff);
-    }
-    run_delivery_queue(&accounts, &recorder, &delivery).await;
+    exhaust(&accounts, &recorder, &delivery, &clock).await;
     let failed_at = clock.now();
 
-    scratch
-        .open()
-        .execute(
-            "UPDATE recordings SET state = 'cleanup_failed', error = 'cleanup_failed'
+    scratch.run(
+        "UPDATE recordings SET state = 'cleanup_failed', error = 'cleanup_failed'
              WHERE id = ?1",
-            [&recording.id],
-        )
-        .unwrap();
+        [&recording.id],
+    );
     assert_eq!(
         due_for_deletion(&accounts, failed_at + RETENTION_SECONDS)
             .unwrap()
@@ -254,13 +223,13 @@ async fn a_delivery_killed_after_its_upload_is_due_a_retention_window_later() {
     let delivery = FakeDelivery::default();
     *delivery.refuse_share.lock().unwrap() = true;
     run_delivery_queue(&accounts, &recorder, &delivery).await;
-    let uploaded = recording_by_id(&accounts, &recording.id).unwrap().unwrap();
+    let uploaded = recorded(&accounts, &recording.id);
     assert_eq!(uploaded.state, RecordingState::Transferring);
     assert_eq!(uploaded.error.as_deref(), Some(Failure::Drive.as_str()));
 
     recorder.config.kill_switch = true;
     assert_eq!(sweep_recordings(&accounts, &recorder).await.failed, 1);
-    let killed = recording_by_id(&accounts, &recording.id).unwrap().unwrap();
+    let killed = recorded(&accounts, &recording.id);
     assert_eq!(killed.state, RecordingState::Failed);
     assert_eq!(killed.error.as_deref(), Some(Failure::KillSwitch.as_str()));
 
@@ -322,14 +291,11 @@ async fn the_cleanup_script_lists_what_the_sweeper_takes() {
     );
 
     // A deletion that failed halfway is due on its own, with no deadline.
-    scratch
-        .open()
-        .execute(
-            "UPDATE recordings SET state = 'cleanup_failed', error = 'cleanup_failed'
+    scratch.run(
+        "UPDATE recordings SET state = 'cleanup_failed', error = 'cleanup_failed'
              WHERE id = ?1",
-            [&recording.id],
-        )
-        .unwrap();
+        [&recording.id],
+    );
     let (resumed, due) = listed(killed_at);
     assert_eq!(due, [recording.id.as_str()]);
     assert_eq!(resumed, recording.id, "a partial deletion resumes");
@@ -350,11 +316,7 @@ async fn a_delivery_reopened_after_the_due_read_keeps_its_drive_file() {
     enqueue_delivery(&accounts, &recording.id, clock.now()).unwrap();
     let delivery = FakeDelivery::default();
     *delivery.refuse_share.lock().unwrap() = true;
-    for backoff in DELIVERY_BACKOFF_SECONDS {
-        run_delivery_queue(&accounts, &recorder, &delivery).await;
-        clock.advance(backoff);
-    }
-    run_delivery_queue(&accounts, &recorder, &delivery).await;
+    exhaust(&accounts, &recorder, &delivery, &clock).await;
     clock.advance(RETENTION_SECONDS);
     let due = due_for_deletion(&accounts, clock.now()).unwrap();
     assert_eq!(due.len(), 1, "the exhausted delivery is due");
@@ -369,14 +331,10 @@ async fn a_delivery_reopened_after_the_due_read_keeps_its_drive_file() {
         "nothing is deleted under a delivery: {:?}",
         &delivery.calls()[before..]
     );
-    let file: Option<String> = scratch
-        .open()
-        .query_row(
-            "SELECT drive_file_id FROM recordings WHERE id = ?1",
-            [&recording.id],
-            |row| row.get(0),
-        )
-        .unwrap();
+    let file: Option<String> = scratch.cell(
+        "SELECT drive_file_id FROM recordings WHERE id = ?1",
+        [&recording.id],
+    );
     assert!(file.is_some(), "the retry still has its file");
     assert_eq!(
         state_of(&accounts, &recording.id),
@@ -393,11 +351,7 @@ async fn a_delivery_redelivered_after_the_due_read_is_not_deleted() {
     enqueue_delivery(&accounts, &recording.id, clock.now()).unwrap();
     let delivery = FakeDelivery::default();
     *delivery.refuse_share.lock().unwrap() = true;
-    for backoff in DELIVERY_BACKOFF_SECONDS {
-        run_delivery_queue(&accounts, &recorder, &delivery).await;
-        clock.advance(backoff);
-    }
-    run_delivery_queue(&accounts, &recorder, &delivery).await;
+    exhaust(&accounts, &recorder, &delivery, &clock).await;
     clock.advance(RETENTION_SECONDS);
     let due = due_for_deletion(&accounts, clock.now()).unwrap();
     assert_eq!(due.len(), 1, "the exhausted delivery is due");
@@ -426,11 +380,7 @@ async fn a_delivery_being_deleted_is_not_reopened() {
     enqueue_delivery(&accounts, &recording.id, clock.now()).unwrap();
     let delivery = FakeDelivery::default();
     *delivery.refuse_share.lock().unwrap() = true;
-    for backoff in DELIVERY_BACKOFF_SECONDS {
-        run_delivery_queue(&accounts, &recorder, &delivery).await;
-        clock.advance(backoff);
-    }
-    run_delivery_queue(&accounts, &recorder, &delivery).await;
+    exhaust(&accounts, &recorder, &delivery, &clock).await;
     clock.advance(RETENTION_SECONDS);
     let due = due_for_deletion(&accounts, clock.now()).unwrap();
 
@@ -505,10 +455,8 @@ async fn an_adopted_job_is_stopped_when_its_row_was_deleted() {
 async fn a_claim_that_did_not_commit_deletes_nothing() {
     let (scratch, accounts, _provider, _clock, recorder) = harness("claim-not-committed");
     let recording = transferring(&accounts, &recorder).await;
-    scratch
-        .open()
-        .execute_batch(
-            "
+    scratch.batch(
+        "
             UPDATE recordings SET state = 'failed', error = 'consent_withdrawn' WHERE id = 'rec-1';
             CREATE TABLE claim_parent (id INTEGER PRIMARY KEY);
             CREATE TABLE claim_child (
@@ -517,9 +465,8 @@ async fn a_claim_that_did_not_commit_deletes_nothing() {
             CREATE TRIGGER claim_fails_at_commit AFTER UPDATE OF expires_at ON recordings
             BEGIN INSERT INTO claim_child (parent) VALUES (1); END;
             ",
-        )
-        .unwrap();
-    let row = recording_by_id(&accounts, &recording.id).unwrap().unwrap();
+    );
+    let row = recorded(&accounts, &recording.id);
 
     let delivery = FakeDelivery::default();
     let outcome = delete_recording(&accounts, &recorder, &delivery, &row, "consent").await;
@@ -597,16 +544,13 @@ async fn a_delivery_killed_before_its_file_id_was_written_deletes_the_file() {
     let (scratch, accounts, _provider, clock, mut recorder) = harness("killed-before-file-id");
     let recording = transferring(&accounts, &recorder).await;
     enqueue_delivery(&accounts, &recording.id, clock.now()).unwrap();
-    scratch
-        .open()
-        .execute(
-            "UPDATE recordings SET gcs_object = 'codetrial/rec-1.mp4' WHERE id = 'rec-1'",
-            [],
-        )
-        .unwrap();
+    scratch.run(
+        "UPDATE recordings SET gcs_object = 'codetrial/rec-1.mp4' WHERE id = 'rec-1'",
+        [],
+    );
     recorder.config.kill_switch = true;
     assert_eq!(sweep_recordings(&accounts, &recorder).await.failed, 1);
-    let killed = recording_by_id(&accounts, &recording.id).unwrap().unwrap();
+    let killed = recorded(&accounts, &recording.id);
     assert_eq!(killed.error.as_deref(), Some(Failure::KillSwitch.as_str()));
 
     let killed_at = clock.now();
@@ -636,14 +580,8 @@ async fn a_delivery_killed_before_its_file_id_was_written_deletes_the_file() {
         ]
     );
     assert_eq!(state_of(&accounts, "rec-1"), RecordingState::CleanupFailed);
-    let object: Option<String> = scratch
-        .open()
-        .query_row(
-            "SELECT gcs_object FROM recordings WHERE id = 'rec-1'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
+    let object: Option<String> =
+        scratch.cell("SELECT gcs_object FROM recordings WHERE id = 'rec-1'", []);
     assert_eq!(object.as_deref(), Some("codetrial/rec-1.mp4"));
 
     *delivery.drive_holds.lock().unwrap() = Some(Ok("drive-file-1".to_string()));
@@ -721,14 +659,11 @@ async fn consent_withdrawn_before_the_final_put_commits_still_removes_the_file()
 async fn an_unrecorded_file_is_searched_for_once_its_create_settles() {
     let (scratch, accounts, _provider, clock, mut recorder) = harness("unnamed-drive-file");
     transferring(&accounts, &recorder).await;
-    scratch
-        .open()
-        .execute(
-            "UPDATE recordings SET state = 'failed', error = 'consent_withdrawn',
+    scratch.run(
+        "UPDATE recordings SET state = 'failed', error = 'consent_withdrawn',
             gcs_object = 'codetrial/rec-1.mp4', drive_create_sent_at = ?1 WHERE id = 'rec-1'",
-            [clock.now()],
-        )
-        .unwrap();
+        [clock.now()],
+    );
 
     let delivery = Arc::new(FakeDelivery::default());
     recorder.delivery = Some(Arc::<FakeDelivery>::clone(&delivery));
@@ -794,14 +729,10 @@ async fn a_failed_media_update_retries_the_reserved_file() {
         1
     );
     let handle = || {
-        scratch
-            .open()
-            .query_row(
-                "SELECT drive_file_id, drive_upload_pending FROM recordings WHERE id = 'rec-1'",
-                [],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)),
-            )
-            .unwrap()
+        scratch.row::<(String, bool)>(
+            "SELECT drive_file_id, drive_upload_pending FROM recordings WHERE id = 'rec-1'",
+            [],
+        )
     };
     assert_eq!(handle(), ("drive-file-1".to_string(), true));
 
@@ -833,11 +764,7 @@ async fn a_withdrawn_failed_delivery_cannot_reopen() {
     enqueue_delivery(&accounts, &recording.id, clock.now()).unwrap();
     let delivery = FakeDelivery::default();
     *delivery.refuse_share.lock().unwrap() = true;
-    for backoff in DELIVERY_BACKOFF_SECONDS {
-        run_delivery_queue(&accounts, &recorder, &delivery).await;
-        clock.advance(backoff);
-    }
-    run_delivery_queue(&accounts, &recorder, &delivery).await;
+    exhaust(&accounts, &recorder, &delivery, &clock).await;
     assert_eq!(state_of(&accounts, &recording.id), RecordingState::Failed);
     assert!(
         codetrial::accounts::interviews::withdraw_consent(
@@ -1055,27 +982,15 @@ async fn attempt(setup: &str, make: impl FnOnce(std::path::PathBuf) -> Scripted)
     let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let (scratch, accounts, _provider, _clock, recorder) = harness(&format!("attempt-{next}"));
     let recording = transferring(&accounts, &recorder).await;
-    scratch.open().execute_batch(setup).unwrap();
+    scratch.batch(setup);
     let delivery = make(scratch.path().to_path_buf());
-    let delivered = deliver_recording(
-        &accounts,
-        &recorder,
-        &delivery,
-        &recording,
-        "one@example.test",
-        RETENTION_SECONDS,
-    )
-    .await;
-    let after = recording_by_id(&accounts, "rec-1").unwrap().unwrap();
-    let (gcs_object, drive_file_id, permission_id, upload_pending) = scratch
-        .open()
-        .query_row(
-            "SELECT gcs_object, drive_file_id, drive_permission_id, drive_upload_pending
+    let delivered = deliver(&accounts, &recorder, &delivery, &recording).await;
+    let after = recorded(&accounts, "rec-1");
+    let (gcs_object, drive_file_id, permission_id, upload_pending) = scratch.row(
+        "SELECT gcs_object, drive_file_id, drive_permission_id, drive_upload_pending
              FROM recordings WHERE id = 'rec-1'",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-        )
-        .unwrap();
+        [],
+    );
     Attempt {
         delivered,
         state: after.state,

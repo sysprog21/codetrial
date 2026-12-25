@@ -11,11 +11,10 @@ use std::time::{Duration, Instant};
 use axum::body::{Body, Bytes, to_bytes};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use serde_json::json;
 
 use crate::config::{MAX_DURATION_MIN, MIN_DURATION_MIN};
 
-use super::json_response;
+use super::error_response;
 
 pub(crate) const TOKEN_RATE_WINDOW: Duration = Duration::from_secs(60);
 
@@ -58,10 +57,9 @@ pub(crate) async fn read_body_with(
     read_token_body(body, TOKEN_BODY_READ_LIMIT, max_bytes)
         .await
         .map_err(|error| match error {
-            TokenBodyReadError::TimedOut => json_response(
-                StatusCode::REQUEST_TIMEOUT,
-                json!({ "error": "Request body timed out." }),
-            ),
+            TokenBodyReadError::TimedOut => {
+                error_response(StatusCode::REQUEST_TIMEOUT, "Request body timed out.")
+            }
             TokenBodyReadError::Rejected => too_large(),
         })
 }

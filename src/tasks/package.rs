@@ -147,19 +147,21 @@ struct DefensePackage {
 /// The task record every defense set poses: the examiner's prompt, no hints.
 fn defense_record() -> Arc<TaskRecord> {
     static RECORD: std::sync::LazyLock<Arc<TaskRecord>> = std::sync::LazyLock::new(|| {
-        let row: Value = serde_json::from_str(include_str!("../../problem-bank/defense-task.json"))
-            .expect("the shipped defense task is JSON");
-        Arc::new(
-            TaskRecord::from_bank(
-                &row["problem"],
-                &row["judge"],
-                &row["variant"],
-                Some(&row["sidecar"]),
-            )
-            .expect("the shipped defense task is a valid task"),
-        )
+        shipped_record(include_str!("../../problem-bank/defense-task.json"))
     });
     RECORD.clone()
+}
+
+/// A task record the program ships, from its bank row.
+fn shipped_record(row: &str) -> Arc<TaskRecord> {
+    let row: Value = serde_json::from_str(row).expect("a shipped task is JSON");
+    let record = TaskRecord::from_bank(
+        &row["problem"],
+        &row["judge"],
+        &row["variant"],
+        Some(&row["sidecar"]),
+    );
+    Arc::new(record.expect("a shipped task is valid"))
 }
 
 /// Why a downloaded package did not open.
@@ -467,16 +469,7 @@ impl Assignment {
 /// reads every run.
 pub fn built_in_set() -> Arc<LoadedSet> {
     static SET: std::sync::LazyLock<Arc<LoadedSet>> = std::sync::LazyLock::new(|| {
-        let row: Value =
-            serde_json::from_str(include_str!("../../problem-bank/task-examples/rubik.json"))
-                .expect("the shipped default task is JSON");
-        let record = TaskRecord::from_bank(
-            &row["problem"],
-            &row["judge"],
-            &row["variant"],
-            Some(&row["sidecar"]),
-        )
-        .expect("the shipped default task is a valid task");
+        let record = shipped_record(include_str!("../../problem-bank/task-examples/rubik.json"));
         Arc::new(LoadedSet {
             config: Arc::new(SetConfig {
                 id: BUILT_IN_SET.to_owned(),
@@ -490,18 +483,11 @@ pub fn built_in_set() -> Arc<LoadedSet> {
                     rules_note: None,
                 },
             }),
-            records: BTreeMap::from([(record_id_of(&row), Arc::new(record))]),
+            records: BTreeMap::from([(BUILT_IN_TASK.to_owned(), record)]),
             defense: None,
         })
     });
     SET.clone()
-}
-
-fn record_id_of(row: &Value) -> String {
-    row["problem"]["id"]
-        .as_str()
-        .expect("the shipped default task has an id")
-        .to_owned()
 }
 
 /// A downloaded set version, not yet opened.

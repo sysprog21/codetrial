@@ -1,50 +1,12 @@
 use super::*;
+use crate::accounts::fixture::{active_round, memory_accounts, paired_session};
 use serde_json::Value;
 
 fn fixture() -> (Accounts, Session) {
-    let accounts = Accounts::open(crate::accounts::GitHubLoginConfig {
-        oauth: None,
-        session_secret: "observer-tests".into(),
-        db_path: ":memory:".into(),
-        oauth_base_url: String::new(),
-        api_base_url: String::new(),
-    })
-    .unwrap();
-    accounts.initialize_schema().unwrap();
-    accounts.with(|c|c.execute_batch("INSERT INTO users(id,github_id,login,created_at,updated_at) VALUES(1,1,'alice',1,1),(2,2,'bob',1,1),(3,3,'eve',1,1)")).unwrap();
-    let settings=serde_json::from_value(json!({"topic":"","difficulty":"easy","language":"python","roundMinutes":25,"interviewerFirst":0,"saveTranscript":false,"saveAudio":false})).unwrap();
-    let created = peer::create(
-        &accounts,
-        1,
-        settings,
-        &crate::config::PeerConfig::default(),
-        100,
-    )
-    .unwrap()
-    .unwrap();
-    peer::accept(&accounts, 2, created["inviteToken"].as_str().unwrap(), 101)
-        .unwrap()
-        .unwrap();
-    let mut s = accounts
-        .with(|c| peer::load(c, created["sessionId"].as_str().unwrap()))
-        .unwrap()
-        .unwrap();
-    s.rounds = vec![peer::Round {
-        index: 0,
-        interviewer_slot: 0,
-        candidate_slot: 1,
-        problem_id: "two-sum".into(),
-        status: "active".into(),
-        version: 0,
-        started_at: Some(100),
-        deadline: Some(1600),
-        finishing_at: None,
-        sealed_at: None,
-        writer_lease: None,
-        writer_lease_until: 0,
-        final_capture_incomplete: false,
-    }];
-    (accounts, s)
+    let accounts = memory_accounts();
+    let mut session = paired_session(&accounts);
+    session.rounds = vec![active_round()];
+    (accounts, session)
 }
 
 #[test]
@@ -710,15 +672,6 @@ fn start_fixture() -> (
     crate::gemini::PeerObserverConfig,
     crate::config::Provider,
 ) {
-    let accounts = Accounts::open(crate::accounts::GitHubLoginConfig {
-        oauth: None,
-        session_secret: "start-ready-test".into(),
-        db_path: ":memory:".into(),
-        oauth_base_url: String::new(),
-        api_base_url: String::new(),
-    })
-    .unwrap();
-    accounts.initialize_schema().unwrap();
     let config = crate::gemini::load_peer_observer(&std::collections::BTreeMap::from([(
         "GOOGLE_API_KEY".to_owned(),
         "start-ready-key".to_owned(),
@@ -734,7 +687,7 @@ fn start_fixture() -> (
     };
     (
         PeerObservers::default(),
-        Arc::new(accounts),
+        Arc::new(memory_accounts()),
         config,
         provider,
     )

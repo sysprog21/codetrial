@@ -6,7 +6,7 @@ use std::path::Path;
 mod wav;
 #[cfg(test)]
 pub(crate) use crate::config::ensure_private_directory;
-pub(crate) use wav::{PeerAudioArtifact, PeerAudioWriter, audio_path};
+pub(crate) use wav::{PeerAudioArtifact, PeerAudioWriter, audio_path, wav_header};
 pub(crate) const RETENTION_SECONDS: i64 = 24 * 60 * 60;
 
 /// Records that a capture began. A row that failed is a capture the member is

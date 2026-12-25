@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::Phase;
+use super::validation::{bank, lower_first, prefixed_by};
 use super::{
     EXPLAINERS, TaskError, bounded_text, default_count, default_value, identifier, invalid,
     word_char,
@@ -250,7 +251,7 @@ impl TaskRecord {
         // Every shape the posing below unwraps (rename maps of strings, class
         // cases as operation and argument arrays) is one this has checked: a
         // malformed package is refused here, never by a panic further down.
-        super::validation::bank(problem, judge, variant)?;
+        bank(problem, judge, variant)?;
         let id = string(problem, "id")?;
         if !super::record_id(&id) {
             return Err(invalid("invalid task id"));
@@ -291,10 +292,7 @@ impl TaskRecord {
                     .ok_or_else(|| invalid(format!("invalid {key}")))?
                     .to_owned();
                 if key == "className" {
-                    prefixes.insert(
-                        format!("{}{}", old[..1].to_ascii_lowercase(), &old[1..]),
-                        format!("{}{}", new[..1].to_ascii_lowercase(), &new[1..]),
-                    );
+                    prefixes.insert(lower_first(&old), lower_first(&new));
                 }
                 rename_order.push((old, new));
             }
@@ -441,15 +439,7 @@ impl TaskRecord {
             clarifications: variant["clarifications"].clone(),
             starters,
             hints,
-            reference_code: problem
-                .get("referenceCode")
-                .map(|value| {
-                    value
-                        .as_str()
-                        .map(str::to_owned)
-                        .ok_or_else(|| invalid("invalid reference code"))
-                })
-                .transpose()?,
+            reference_code: problem["referenceCode"].as_str().map(str::to_owned),
             optimal: rename_tokens(&string(problem, "optimal")?, &worded),
             pitfalls: rename_tokens(&string(problem, "pitfalls")?, &worded),
             judge: public_judge,
@@ -602,10 +592,7 @@ fn rename_starter(
     }
     for (old, new) in prefixes {
         code = map_tokens(&code, |token| {
-            token
-                .strip_prefix(old.as_str())
-                .filter(|tail| tail.as_bytes().first().is_some_and(u8::is_ascii_uppercase))
-                .map(|tail| format!("{new}{tail}"))
+            prefixed_by(token, old).then(|| format!("{new}{}", &token[old.len()..]))
         });
     }
     code

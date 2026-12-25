@@ -26,8 +26,8 @@ use super::limits::{
 use super::owner::{Owner, current_user};
 use super::pool::{ProviderChoice, room_and_available_provider};
 use super::{
-    AppState, MAX_BODY_BYTES, NoShowConsent, client_ip, json_response, number_json,
-    rate_limited_response, suffix, unauthorized_response,
+    AppState, MAX_BODY_BYTES, NoShowConsent, client_ip, coded_error, error_response, json_response,
+    number_json, rate_limited_response, server_error, suffix, unauthorized_response,
 };
 
 /// No `Debug`, for the reason [`crate::config::AgentConfig`] has none: one
@@ -333,11 +333,8 @@ pub(crate) async fn reserved_room(
 ) -> Result<(String, &crate::config::Provider), Response> {
     match room_and_available_provider(state, require_fresh_room).await {
         ProviderChoice::Ready(room_name, provider) => Ok((room_name, provider)),
-        ProviderChoice::NoneConfigured => Err(json_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            json!({
-                "error": "Server is missing LiveKit credentials. Create config/codetrial.env.local or set LIVEKIT_URL, LIVEKIT_API_KEY and LIVEKIT_API_SECRET."
-            }),
+        ProviderChoice::NoneConfigured => Err(server_error(
+            "Server is missing LiveKit credentials. Create config/codetrial.env.local or set LIVEKIT_URL, LIVEKIT_API_KEY and LIVEKIT_API_SECRET.",
         )),
 
         // Naming the cause, because the browser cannot. A refused upgrade
@@ -391,10 +388,7 @@ async fn admit_caller(
     let user = match current_user(state.accounts.as_ref(), headers).await {
         Ok(user) => user,
         Err(_) => {
-            return Err(json_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                json!({ "error": "Could not read account session." }),
-            ));
+            return Err(server_error("Could not read account session."));
         }
     };
 
@@ -403,9 +397,9 @@ async fn admit_caller(
 
     let Some(user) = user else {
         if !state.config.guest_mode_enabled {
-            return Err(json_response(
+            return Err(error_response(
                 StatusCode::UNAUTHORIZED,
-                json!({ "error": "Enter your GitHub username to start an interview." }),
+                "Enter your GitHub username to start an interview.",
             ));
         }
 
@@ -415,16 +409,16 @@ async fn admit_caller(
         }
 
         if state.config.recording.is_some() {
-            return Err(json_response(
+            return Err(error_response(
                 StatusCode::UNAUTHORIZED,
-                json!({ "error": "Sign in with GitHub to start a recorded interview." }),
+                "Sign in with GitHub to start a recorded interview.",
             ));
         }
 
         if !state.guest_mode_available() {
-            return Err(json_response(
+            return Err(error_response(
                 StatusCode::FORBIDDEN,
-                json!({ "error": "Guest interviews are disabled." }),
+                "Guest interviews are disabled.",
             ));
         }
 
@@ -442,12 +436,10 @@ async fn admit_caller(
     };
 
     if state.config.recording.is_some() && user.verified_email.is_none() {
-        return Err(json_response(
+        return Err(coded_error(
             StatusCode::FORBIDDEN,
-            json!({
-                "code": "recording_requires_verified_identity",
-                "error": "This interview is recorded, so it needs a GitHub sign-in. A typed username cannot receive the recording."
-            }),
+            "recording_requires_verified_identity",
+            "This interview is recorded, so it needs a GitHub sign-in. A typed username cannot receive the recording.",
         ));
     }
 
@@ -513,9 +505,9 @@ async fn dispatch_or_release_consent(
 
     let error = match refusal {
         super::DispatchRefusal::TooManyWaiting => {
-            return Some(json_response(
+            return Some(error_response(
                 StatusCode::TOO_MANY_REQUESTS,
-                json!({ "error": "You already have several interviews waiting to start. Join or close one, or wait a few minutes." }),
+                "You already have several interviews waiting to start. Join or close one, or wait a few minutes.",
             ));
         }
         super::DispatchRefusal::AtCapacity => {
@@ -529,10 +521,7 @@ async fn dispatch_or_release_consent(
         }
     };
 
-    Some(json_response(
-        StatusCode::SERVICE_UNAVAILABLE,
-        json!({ "error": error }),
-    ))
+    Some(error_response(StatusCode::SERVICE_UNAVAILABLE, error))
 }
 
 /// Keeps the consent claim and its dispatch in one task if the client drops
@@ -625,6 +614,25 @@ fn minted_token(
     .map_err(|error| error.to_string())
 }
 
+/// Reads a start's or a release's body, or answers with what `timed_out` says
+/// for a client that stalled and a bare 413 for a body past `max_bytes`.
+#[expect(
+    clippy::result_large_err,
+    reason = "the error is the response sent to the client"
+)]
+async fn read_start_body(
+    body: Body,
+    max_bytes: usize,
+    timed_out: &str,
+) -> Result<axum::body::Bytes, Response> {
+    read_token_body(body, TOKEN_BODY_READ_LIMIT, max_bytes)
+        .await
+        .map_err(|error| match error {
+            TokenBodyReadError::TimedOut => error_response(StatusCode::REQUEST_TIMEOUT, timed_out),
+            TokenBodyReadError::Rejected => StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+        })
+}
+
 pub(crate) async fn token_handler(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -636,19 +644,11 @@ pub(crate) async fn token_handler(
         Err(response) => return response,
     };
 
-    let body =
-        match read_token_body(request.into_body(), TOKEN_BODY_READ_LIMIT, MAX_BODY_BYTES).await {
-            Ok(body) => body,
-            Err(TokenBodyReadError::TimedOut) => {
-                return json_response(
-                    StatusCode::REQUEST_TIMEOUT,
-                    json!({ "error": "Session request body timed out." }),
-                );
-            }
-            Err(TokenBodyReadError::Rejected) => {
-                return StatusCode::PAYLOAD_TOO_LARGE.into_response();
-            }
-        };
+    let timed_out = "Session request body timed out.";
+    let body = match read_start_body(request.into_body(), MAX_BODY_BYTES, timed_out).await {
+        Ok(body) => body,
+        Err(refusal) => return refusal,
+    };
 
     // Before the token is minted, and therefore before any Egress call can be
     // made for this room. A recorded interview with no persisted consent is the
@@ -662,13 +662,10 @@ pub(crate) async fn token_handler(
     } else if let Ok(request) = serde_json::from_slice::<Value>(&body) {
         request
     } else {
-        return json_response(
-            StatusCode::BAD_REQUEST,
-            json!({ "error": "Session request must be JSON." }),
-        );
+        return error_response(StatusCode::BAD_REQUEST, "Session request must be JSON.");
     };
     if let Err(error) = validate_interviewer_selections(&request) {
-        return json_response(StatusCode::BAD_REQUEST, json!({ "error": error }));
+        return error_response(StatusCode::BAD_REQUEST, &error);
     }
 
     let interview = if let Some(owner) = owner.as_ref() {
@@ -696,12 +693,10 @@ pub(crate) async fn token_handler(
         match super::selection::strict(&request) {
             Ok(false) => None,
             Ok(true) => {
-                return json_response(
+                return coded_error(
                     StatusCode::UNAUTHORIZED,
-                    json!({
-                        "code": "strict_login_required",
-                        "error": "Sign in to start Strict Interview. Guest interviews use Practice."
-                    }),
+                    "strict_login_required",
+                    "Sign in to start Strict Interview. Guest interviews use Practice.",
                 );
             }
             Err(error) => return error.response(),
@@ -723,9 +718,7 @@ pub(crate) async fn token_handler(
     let identity = generated_candidate_identity();
     let response = match minted_token(&state, provider, body.as_ref(), &room_name, &identity) {
         Ok(response) => response,
-        Err(error) => {
-            return json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": error }));
-        }
+        Err(error) => return server_error(&error),
     };
 
     // Before the dispatcher, so two requests racing on one interview cannot
@@ -747,10 +740,7 @@ pub(crate) async fn token_handler(
         Ok(None) => {}
         Err(error) => {
             eprintln!("could not finish the consent claim and room dispatch: {error}");
-            return json_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                json!({ "error": "Could not start the interview." }),
-            );
+            return server_error("Could not start the interview.");
         }
     }
 
@@ -804,23 +794,10 @@ pub(crate) async fn release_start_handler(
         return rate_limited_response("Too many release requests. Wait a minute and try again.");
     }
 
-    let body = match read_token_body(
-        request.into_body(),
-        TOKEN_BODY_READ_LIMIT,
-        RELEASE_BODY_BYTES,
-    )
-    .await
-    {
+    let timed_out = "Release request body timed out.";
+    let body = match read_start_body(request.into_body(), RELEASE_BODY_BYTES, timed_out).await {
         Ok(body) => body,
-        Err(TokenBodyReadError::TimedOut) => {
-            return json_response(
-                StatusCode::REQUEST_TIMEOUT,
-                json!({ "error": "Release request body timed out." }),
-            );
-        }
-        Err(TokenBodyReadError::Rejected) => {
-            return StatusCode::PAYLOAD_TOO_LARGE.into_response();
-        }
+        Err(refusal) => return refusal,
     };
     let request = serde_json::from_slice::<Value>(&body).ok();
     let field = |name: &str| {
@@ -830,16 +807,16 @@ pub(crate) async fn release_start_handler(
             .filter(|value| !value.is_empty())
     };
     let (Some(room_name), Some(token)) = (field("roomName"), field("token")) else {
-        return json_response(
+        return error_response(
             StatusCode::BAD_REQUEST,
-            json!({ "error": "Release requests need a room name and a token." }),
+            "Release requests need a room name and a token.",
         );
     };
 
     let forbidden = || {
-        json_response(
+        error_response(
             StatusCode::FORBIDDEN,
-            json!({ "error": "This token cannot release that room." }),
+            "This token cannot release that room.",
         )
     };
     let Some(provider) = state
@@ -876,12 +853,7 @@ pub(crate) async fn observer_token_handler(
     let user = match current_user(state.accounts.as_ref(), request.headers()).await {
         Ok(Some(user)) => user,
         Ok(None) => return unauthorized_response(),
-        Err(_) => {
-            return json_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                json!({ "error": "Could not read account session." }),
-            );
-        }
+        Err(_) => return server_error("Could not read account session."),
     };
     let body = match read_body_or_refuse(request.into_body(), MAX_BODY_BYTES).await {
         Ok(body) => body,
@@ -891,9 +863,9 @@ pub(crate) async fn observer_token_handler(
         .ok()
         .and_then(|body| body.get("roomName")?.as_str().map(str::to_owned))
     else {
-        return json_response(
+        return error_response(
             StatusCode::BAD_REQUEST,
-            json!({ "error": "Observer requests need a room name." }),
+            "Observer requests need a room name.",
         );
     };
     let now = current_epoch_seconds();
@@ -903,9 +875,9 @@ pub(crate) async fn observer_token_handler(
         .unwrap_or_else(|error| error.into_inner())
         .allows(&room_name, user.id, now);
     if !authorized {
-        return json_response(
+        return error_response(
             StatusCode::FORBIDDEN,
-            json!({ "error": "You are not allowed to observe this room." }),
+            "You are not allowed to observe this room.",
         );
     }
     let Some(provider) = state
@@ -913,10 +885,7 @@ pub(crate) async fn observer_token_handler(
         .pool
         .for_room(&room_name, &state.config.room_prefix)
     else {
-        return json_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            json!({ "error": "Server is missing LiveKit credentials." }),
-        );
+        return server_error("Server is missing LiveKit credentials.");
     };
     let identity = format!("observer-{}", suffix(12));
     match livekit_observer_token(
@@ -930,10 +899,7 @@ pub(crate) async fn observer_token_handler(
             StatusCode::OK,
             json!({ "token": token, "serverUrl": provider.url, "roomName": room_name }),
         ),
-        Err(error) => json_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            json!({ "error": error.to_string() }),
-        ),
+        Err(error) => server_error(&error.to_string()),
     }
 }
 

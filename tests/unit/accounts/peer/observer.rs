@@ -1,41 +1,15 @@
 use super::*;
-use crate::accounts::peer::{Settings, create};
+use crate::accounts::fixture::{easy_settings, memory_accounts, pending_session};
+use crate::accounts::peer::Settings;
 
 fn fixture() -> (Accounts, String) {
-    let a = Accounts::open(crate::accounts::GitHubLoginConfig {
-        oauth: None,
-        session_secret: "observer-test".into(),
-        db_path: ":memory:".into(),
-        oauth_base_url: String::new(),
-        api_base_url: String::new(),
-    })
-    .unwrap();
-    a.initialize_schema().unwrap();
-    a.with(|c| {
-        c.execute_batch(
-            "INSERT INTO users(id,github_id,login,created_at,updated_at) VALUES(1,1,'alice',1,1)",
-        )
-    })
-    .unwrap();
-    let made = create(
-        &a,
-        1,
-        Settings {
-            topic: String::new(),
-            difficulty: "easy".into(),
-            language: "python".into(),
-            round_minutes: 25,
-            interviewer_first: 0,
-            save_transcript: true,
-            save_audio: false,
-        },
-        &crate::config::PeerConfig::default(),
-        100,
-    )
-    .unwrap()
-    .unwrap();
-    let id = made["sessionId"].as_str().unwrap().to_owned();
-    (a, id)
+    let accounts = memory_accounts();
+    let settings = Settings {
+        save_transcript: true,
+        ..easy_settings()
+    };
+    let id = pending_session(&accounts, settings);
+    (accounts, id)
 }
 
 fn segment(text: String) -> Segment {

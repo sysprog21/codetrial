@@ -240,30 +240,7 @@ impl Server {
             SetupContext::new(path.clone(), values, bound, Some("code".to_string()), 0).unwrap();
         let code = context.code().to_string();
         let config = super::super::WebServerConfig {
-            web_dir: PathBuf::new(),
-            github_client_id: None,
-            github_client_secret: None,
-            session_secret: None,
-            db_path: None,
-            github_oauth_base_url: None,
-            github_api_base_url: None,
-            room_prefix: "interview".to_string(),
-            fixed_room_name: None,
-            production: false,
-            compiler_explorer_enabled: false,
             guest_mode_enabled: true,
-            default_duration_min: crate::config::DEFAULT_DURATION_MIN,
-            trusted_proxy_hops: 0,
-            allowed_hosts: Vec::new(),
-            recording: None,
-            peer: None,
-            peer_observer: None,
-            probe_provider_quota: false,
-            provision_rooms: false,
-            document_models: None,
-            update_check_commit: None,
-            tasks: None,
-            task_mode_requested: false,
             pool: ProviderPool {
                 providers: vec![Provider {
                     id: PRIMARY_PROVIDER_ID.to_string(),
@@ -273,6 +250,7 @@ impl Server {
                     google_api_keys: Vec::new(),
                 }],
             },
+            ..crate::web::tests::web_config()
         };
         let service = super::super::web_router(config, dispatcher, None, Some(Arc::new(context)))
             .into_make_service_with_connect_info::<SocketAddr>();

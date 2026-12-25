@@ -2,21 +2,17 @@
 //! and its routes driven as the page drives them, against an attempt held by
 //! a signed-in learner.
 
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::path::Path;
 
 use axum::body::Body;
 use axum::http::Request;
 use serde_json::{Value, json};
 use tower_service::Service;
 
-use crate::config::ProviderPool;
-use crate::tasks::access::{Admission, PinnedTask, Preparation, TaskService};
-use crate::tasks::defense::{Attempt, Checkout, Config, Slot, TASK_ID, Tools, plan};
-use crate::tasks::test_support::{SITE, assignment, preparation};
+use crate::tasks::access::PinnedTask;
+use crate::tasks::defense::{Attempt, Checkout, Config, Slot, Tools, plan};
+use crate::tasks::test_support::{Repo, admit_defense, defense_service};
 use crate::web::WebServerConfig;
-
-use crate::tasks::test_support::Repo;
 
 const HAZARD: &str = "4-pipeline/src/main/scala/mycpu/pipeline/Hazard.scala";
 
@@ -95,60 +91,15 @@ fn server(db_path: &Path, slot: &Slot) -> (axum::Router, String, PinnedTask) {
         )
         .unwrap();
 
-    let plaintext = json!({"packageVersion": 1, "setId": "mycpu", "setVersion": 1,
-        "rules": {"durationMin": 60, "maxHintRungs": 0, "closesAt": null,
-            "lookAwaySeconds": 8, "rulesNote": null},
-        "defense": defense_config()});
-    let set = crate::tasks::package::decode("mycpu", 1, &serde_json::to_vec(&plaintext).unwrap())
-        .unwrap();
-    let service = TaskService::new();
-    service.insert_unlocked(LEARNER, SITE, Arc::new(set));
-    let admission = service
-        .begin_admission(
-            LEARNER,
-            ("seven", 707),
-            &assignment("mycpu", 1),
-            TASK_ID,
-            "routes",
-            Preparation {
-                defense: Some(slot.clone()),
-                ..preparation()
-            },
-            100,
-        )
-        .unwrap();
-    let Admission::New(task) = admission else {
-        panic!("a first admission is new")
-    };
+    let service = defense_service(LEARNER, &defense_config());
+    let task = admit_defense(&service, LEARNER, ("seven", 707), "routes", slot);
 
     let config = WebServerConfig {
         tasks: Some(service),
         task_mode_requested: true,
-        web_dir: PathBuf::new(),
-        github_client_id: None,
-        github_client_secret: None,
         session_secret: Some(SECRET.to_owned()),
         db_path: Some(db_path.to_path_buf()),
-        github_oauth_base_url: None,
-        github_api_base_url: None,
-        room_prefix: "interview".to_owned(),
-        fixed_room_name: None,
-        production: false,
-        compiler_explorer_enabled: false,
-        guest_mode_enabled: false,
-        default_duration_min: crate::config::DEFAULT_DURATION_MIN,
-        trusted_proxy_hops: 0,
-        allowed_hosts: Vec::new(),
-        recording: None,
-        peer: None,
-        peer_observer: None,
-        probe_provider_quota: false,
-        update_check_commit: None,
-        provision_rooms: false,
-        document_models: None,
-        pool: ProviderPool {
-            providers: Vec::new(),
-        },
+        ..crate::web::tests::web_config()
     };
     let cookie = format!(
         "codetrial_session={SESSION}.{}",

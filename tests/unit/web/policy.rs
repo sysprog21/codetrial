@@ -11,26 +11,7 @@ use super::*;
 /// proves the string reaches a response as a header.
 fn policy_for(url: &str) -> String {
     content_security_policy(&WebServerConfig {
-        tasks: None,
-        task_mode_requested: false,
-        web_dir: std::path::PathBuf::new(),
-        github_client_id: None,
-        github_client_secret: None,
-        session_secret: None,
-        db_path: None,
-        github_oauth_base_url: None,
-        github_api_base_url: None,
-        room_prefix: "interview".to_string(),
-        fixed_room_name: None,
         production: true,
-        compiler_explorer_enabled: false,
-        guest_mode_enabled: false,
-        default_duration_min: crate::config::DEFAULT_DURATION_MIN,
-        trusted_proxy_hops: 0,
-        allowed_hosts: Vec::new(),
-        recording: None,
-        peer: None,
-        peer_observer: None,
         pool: crate::config::ProviderPool {
             providers: vec![crate::config::Provider {
                 id: crate::config::PRIMARY_PROVIDER_ID.to_string(),
@@ -40,10 +21,7 @@ fn policy_for(url: &str) -> String {
                 google_api_keys: Vec::new(),
             }],
         },
-        probe_provider_quota: false,
-        update_check_commit: None,
-        provision_rooms: false,
-        document_models: None,
+        ..crate::web::tests::web_config()
     })
 }
 

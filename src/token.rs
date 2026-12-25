@@ -55,10 +55,30 @@ pub struct LivekitTokenInput<'a> {
 pub fn livekit_token(
     input: LivekitTokenInput<'_>,
 ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
-    let mut claims = livekit_claims(
+    participant_token(input, TOKEN_TTL_SECONDS)
+}
+
+/// A five-minute join credential for one fixed peer participant, who is never
+/// the agent.
+pub fn livekit_peer_token(
+    input: LivekitTokenInput<'_>,
+) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+    let input = LivekitTokenInput {
+        agent: false,
+        ..input
+    };
+    participant_token(input, 300)
+}
+
+fn participant_token(
+    input: LivekitTokenInput<'_>,
+    ttl_seconds: u64,
+) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+    let mut claims = livekit_claims_with_ttl(
         input.api_key,
         input.identity,
         input.now_seconds,
+        ttl_seconds,
         json!({
             "room": input.room,
             "roomJoin": true,
@@ -74,24 +94,6 @@ pub fn livekit_token(
     if input.agent {
         claims["kind"] = json!("agent");
     }
-    sign_jwt(input.api_secret, &claims)
-}
-
-/// A five-minute join credential for one fixed peer participant.
-pub fn livekit_peer_token(
-    input: LivekitTokenInput<'_>,
-) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
-    let mut claims = livekit_claims_with_ttl(
-        input.api_key,
-        input.identity,
-        input.now_seconds,
-        300,
-        json!({ "room": input.room, "roomJoin": true, "canPublish": true,
-            "canSubscribe": true, "canPublishData": true, "agent": false,
-            "canUpdateOwnMetadata": false }),
-    )?;
-    claims["name"] = json!(input.name);
-    claims["metadata"] = json!(input.metadata);
     sign_jwt(input.api_secret, &claims)
 }
 

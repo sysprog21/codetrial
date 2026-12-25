@@ -2,9 +2,7 @@ use rusqlite::{OptionalExtension, named_params};
 
 use crate::accounts::Accounts;
 
-use super::store::{
-    CREATE_UNSETTLED, DELETABLE_STATES, DELIVERY_CLAIM_SECONDS, SELECT_RECORDING, row_to_recording,
-};
+use super::store::{CREATE_UNSETTLED, DELETABLE_STATES, DELIVERY_CLAIM_SECONDS, recordings_where};
 use super::{Failure, RETENTION_SECONDS, Recording, RecordingState};
 
 /// One page of an account's recordings, newest first.
@@ -20,27 +18,18 @@ pub fn recordings_for_account(
     account_id: i64,
     before: Option<(i64, String)>,
 ) -> rusqlite::Result<Vec<Recording>> {
-    accounts.with(|connection| {
-        // The first page starts above every row rather than at a sentinel that
-        // has to be reasoned about: `created_at < i64::MAX` is true for any
-        // timestamp this table can hold.
-        let (created_at, id) = before.unwrap_or((i64::MAX, String::new()));
-        let mut statement = connection.prepare(&format!(
-            "{SELECT_RECORDING}
-        WHERE account_id = ?1
+    // The first page starts above every row rather than at a sentinel that has
+    // to be reasoned about: `created_at < i64::MAX` is true for any timestamp
+    // this table can hold.
+    let (created_at, id) = before.unwrap_or((i64::MAX, String::new()));
+    recordings_where(
+        accounts,
+        "account_id = ?1
           AND (created_at < ?2 OR (created_at = ?2 AND id < ?3))
         ORDER BY created_at DESC, id DESC
-        LIMIT ?4
-        "
-        ))?;
-        let rows = statement
-            .query_map(
-                (account_id, created_at, id, RECORDING_PAGE + 1),
-                row_to_recording,
-            )?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows)
-    })
+        LIMIT ?4",
+        (account_id, created_at, id, RECORDING_PAGE + 1),
+    )
 }
 
 /// What a reader may know about one recording.
@@ -138,10 +127,10 @@ pub fn recording_summary(
 /// writing media into a bucket this pass has just emptied. The sweep below
 /// stops it first; the next pass takes the row.
 pub fn due_for_deletion(accounts: &Accounts, now: i64) -> rusqlite::Result<Vec<Recording>> {
-    accounts.with(|connection| {
-        let mut statement = connection.prepare(&format!(
-            "{SELECT_RECORDING}
-        WHERE deleted_at IS NULL
+    recordings_where(
+        accounts,
+        &format!(
+            "deleted_at IS NULL
           AND state IN {DELETABLE_STATES}
           AND (egress_id IS NULL OR stopped_at IS NOT NULL)
           AND NOT (gcs_object IS NULL AND {CREATE_UNSETTLED})
@@ -155,23 +144,16 @@ pub fn due_for_deletion(accounts: &Accounts, now: i64) -> rusqlite::Result<Vec<R
                OR interview_id IN (
                    SELECT id FROM interviews WHERE consent_withdrawn_at IS NOT NULL
                ))
-        ORDER BY id
-        "
-        ))?;
-        let rows = statement
-            .query_map(
-                named_params! {
-                    ":now": now,
-                    ":withdrawn": Failure::ConsentWithdrawn.as_str(),
-                    ":drive_failed": Failure::Drive.as_str(),
-                    ":retention": RETENTION_SECONDS,
-                    ":claim_floor": now - DELIVERY_CLAIM_SECONDS,
-                },
-                row_to_recording,
-            )?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows)
-    })
+        ORDER BY id"
+        ),
+        named_params! {
+            ":now": now,
+            ":withdrawn": Failure::ConsentWithdrawn.as_str(),
+            ":drive_failed": Failure::Drive.as_str(),
+            ":retention": RETENTION_SECONDS,
+            ":claim_floor": now - DELIVERY_CLAIM_SECONDS,
+        },
+    )
 }
 
 /// Why this recording's media is being deleted, in the words the tombstone

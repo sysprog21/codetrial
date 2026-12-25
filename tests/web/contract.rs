@@ -45,31 +45,10 @@ fn preflight_interviewer_choices_match_server_choices() {
 #[tokio::test]
 async fn static_home_markup_matches_frontend_contract() {
     let (base, server) = spawn_web_server(WebServerConfig {
-        tasks: None,
-        task_mode_requested: false,
         web_dir: Path::new("web").to_path_buf(),
-        github_client_id: None,
-        github_client_secret: None,
-        session_secret: None,
-        db_path: None,
-        github_oauth_base_url: None,
-        github_api_base_url: None,
-        room_prefix: "interview".to_string(),
-        fixed_room_name: None,
-        production: false,
-        compiler_explorer_enabled: true,
         guest_mode_enabled: false,
-        default_duration_min: DEFAULT_DURATION_MIN,
-        trusted_proxy_hops: 0,
-        allowed_hosts: Vec::new(),
-        recording: None,
-        peer: None,
-        peer_observer: None,
         pool: Default::default(),
-        probe_provider_quota: false,
-        update_check_commit: None,
-        provision_rooms: false,
-        document_models: None,
+        ..web_config()
     })
     .await;
     let html = http_client()
@@ -109,31 +88,10 @@ async fn static_home_markup_matches_frontend_contract() {
 #[tokio::test]
 async fn static_interview_markup_exposes_offline_surface() {
     let (base, server) = spawn_web_server(WebServerConfig {
-        tasks: None,
-        task_mode_requested: false,
         web_dir: Path::new("web").to_path_buf(),
-        github_client_id: None,
-        github_client_secret: None,
-        session_secret: None,
-        db_path: None,
-        github_oauth_base_url: None,
-        github_api_base_url: None,
-        room_prefix: "interview".to_string(),
-        fixed_room_name: None,
-        production: false,
-        compiler_explorer_enabled: true,
         guest_mode_enabled: false,
-        default_duration_min: DEFAULT_DURATION_MIN,
-        trusted_proxy_hops: 0,
-        allowed_hosts: Vec::new(),
-        recording: None,
-        peer: None,
-        peer_observer: None,
         pool: Default::default(),
-        probe_provider_quota: false,
-        update_check_commit: None,
-        provision_rooms: false,
-        document_models: None,
+        ..web_config()
     })
     .await;
     let html = http_client()

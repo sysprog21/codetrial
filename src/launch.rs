@@ -1047,21 +1047,18 @@ async fn run(
     let watched = dispatcher.clone();
     let closing = dispatcher.clone();
     let (begun, shutting_down) = tokio::sync::oneshot::channel::<()>();
-    let served = axum::serve(
-        listener,
-        crate::web::web_service_with_setup(config, dispatcher, setup),
-    )
-    .with_graceful_shutdown(async move {
-        shutdown.await;
+    let served = axum::serve(listener, crate::web::web_service(config, dispatcher, setup))
+        .with_graceful_shutdown(async move {
+            shutdown.await;
 
-        // Closing the listener does not end requests already in flight, and one
-        // of them could still admit a room while the settle wait below is
-        // looking at an idle dispatcher.
-        if let Some(dispatcher) = closing {
-            dispatcher.close_admission();
-        }
-        let _ = begun.send(());
-    });
+            // Closing the listener does not end requests already in flight, and
+            // one of them could still admit a room while the settle wait below
+            // is looking at an idle dispatcher.
+            if let Some(dispatcher) = closing {
+                dispatcher.close_admission();
+            }
+            let _ = begun.send(());
+        });
     let overdue = async {
         match (shutting_down.await, bounds.drain) {
             (Ok(()), Some(bound)) => tokio::time::sleep(bound).await,

@@ -120,6 +120,15 @@ fn provider(id: &str, host: &str) -> codetrial::config::Provider {
     }
 }
 
+/// A deployment that does not record, on the default interview length.
+const TOKEN_CONFIG: TokenConfig<'static> = TokenConfig {
+    api_key: "devkey",
+    api_secret: "devsecret",
+    server_url: "wss://example.livekit.cloud",
+    recording_max_min: None,
+    default_duration_min: DEFAULT_DURATION_MIN,
+};
+
 fn web_config() -> WebServerConfig {
     WebServerConfig {
         tasks: None,
@@ -162,6 +171,68 @@ fn insert_session(connection: &rusqlite::Connection, token: &str, user_id: i64) 
         .unwrap();
 }
 
+/// The cookie a browser holding the session `token` sends to a server built on
+/// these fixtures' secret.
+fn session_cookie(token: &str) -> String {
+    format!(
+        "codetrial_session={}",
+        signed_cookie("codetrial_session", token, "session-secret")
+    )
+}
+
+/// Asks for an interview token with `body` as the request.
+async fn post_token(
+    client: &reqwest::Client,
+    base: &str,
+    cookie: &str,
+    body: &Value,
+) -> reqwest::Response {
+    client
+        .post(format!("{base}/api/token"))
+        .header("cookie", cookie)
+        .json(body)
+        .send()
+        .await
+        .unwrap()
+}
+
+/// Asks for a token to join `interview`.
+async fn post_interview_token(
+    client: &reqwest::Client,
+    base: &str,
+    cookie: &str,
+    interview: &str,
+) -> reqwest::Response {
+    post_token(client, base, cookie, &json!({ "interviewId": interview })).await
+}
+
+/// What the session route tells a browser that holds no cookie.
+async fn anonymous_session(client: &reqwest::Client, base: &str) -> Value {
+    client
+        .get(format!("{base}/api/session"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+/// The token an egress recorder joins `room` with, signed with `api_secret`.
+fn recorder_token(room: &str, api_secret: &str) -> String {
+    codetrial::token::livekit_token(codetrial::token::LivekitTokenInput {
+        api_key: "devkey",
+        api_secret,
+        identity: "EG_recorder",
+        name: "recorder",
+        room,
+        metadata: "",
+        agent: false,
+        now_seconds: codetrial::current_epoch_seconds(),
+    })
+    .unwrap()
+}
+
 fn signed_in_web_config(label: &str) -> (WebServerConfig, String, std::path::PathBuf) {
     let db_path = account_db_path(label);
     initialize_account_database(&db_path).unwrap();
@@ -179,14 +250,7 @@ fn signed_in_web_config(label: &str) -> (WebServerConfig, String, std::path::Pat
     let mut config = web_config();
     config.session_secret = Some("session-secret".to_string());
     config.db_path = Some(db_path.clone());
-    (
-        config,
-        format!(
-            "codetrial_session={}",
-            signed_cookie("codetrial_session", "session-one", "session-secret")
-        ),
-        db_path,
-    )
+    (config, session_cookie("session-one"), db_path)
 }
 
 /// A SQLite database in WAL mode is three files, and removing only the first
@@ -298,6 +362,62 @@ fn state_cookie(token: &str, secret: &str) -> String {
     state_cookie_aged(token, secret, 0)
 }
 
+/// A config whose accounts sign in through GitHub, on a database made here.
+fn oauth_test_config(path: &Path) -> WebServerConfig {
+    initialize_account_database(path).unwrap();
+
+    let mut config = web_config();
+    config.github_client_id = Some("client".to_string());
+    config.github_client_secret = Some("secret".to_string());
+    config.session_secret = Some("session-secret".to_string());
+    config.db_path = Some(path.to_path_buf());
+    config
+}
+
+/// A client that shows a redirect instead of following it.
+fn no_redirect_client() -> reqwest::Client {
+    http_client_builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap()
+}
+
+/// GitHub's redirect back with `code`, from a browser holding a state cookie
+/// this server signed.
+async fn callback_with_state(
+    client: &reqwest::Client,
+    base: &str,
+    code: &str,
+) -> reqwest::Response {
+    client
+        .get(format!("{base}/api/callback?code={code}&state=state-token"))
+        .header(
+            "cookie",
+            format!(
+                "codetrial_oauth_state={}",
+                state_cookie("state-token", "session-secret")
+            ),
+        )
+        .send()
+        .await
+        .unwrap()
+}
+
+/// The cookie called `name` a response sets, as a browser sends it back.
+fn cookie_pair(headers: &reqwest::header::HeaderMap, name: &str) -> String {
+    let prefix = format!("{name}=");
+    headers
+        .get_all("set-cookie")
+        .iter()
+        .map(|value| value.to_str().unwrap())
+        .find(|cookie| cookie.starts_with(&prefix))
+        .unwrap_or_else(|| panic!("the response should set {name}"))
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string()
+}
+
 /// Whether a response spends the OAuth state, as the callback must on every
 /// answer it gives.
 fn clears_state_cookie(headers: &reqwest::header::HeaderMap) -> bool {
@@ -363,7 +483,7 @@ fn spawn_test_server(
 async fn spawn_web_server(config: WebServerConfig) -> (String, TestServer) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = spawn_test_server(listener, codetrial::web::web_service(config));
+    let server = spawn_test_server(listener, codetrial::web::web_service(config, None, None));
     (format!("http://{addr}"), server)
 }
 
@@ -546,7 +666,7 @@ async fn spawn_web_server_with_dispatcher<D: RoomDispatcher>(
     let dispatcher: std::sync::Arc<dyn RoomDispatcher> = dispatcher;
     let server = spawn_test_server(
         listener,
-        codetrial::web::web_service_with_dispatcher(config, Some(dispatcher)),
+        codetrial::web::web_service(config, Some(dispatcher), None),
     );
     (format!("http://{addr}"), server)
 }
@@ -933,17 +1053,9 @@ fn envelope(kind: &str, payload: Value) -> Value {
     })
 }
 
-/// A signed-in account on a server that records, which is where every consent
-/// test starts.
-async fn recorded_server(
-    label: &str,
-) -> (
-    String,
-    TestServer,
-    std::path::PathBuf,
-    reqwest::Client,
-    String,
-) {
+/// The config of a server that records, its signed-in account's cookie and its
+/// database, with the verified address a recording is delivered to.
+fn recording_web_config(label: &str) -> (WebServerConfig, String, std::path::PathBuf) {
     let (mut config, cookie, path) = signed_in_web_config(label);
     config.recording = Some(recording_config());
     {
@@ -955,6 +1067,21 @@ async fn recorded_server(
             )
             .unwrap();
     }
+    (config, cookie, path)
+}
+
+/// A signed-in account on a server that records, which is where every consent
+/// test starts.
+async fn recorded_server(
+    label: &str,
+) -> (
+    String,
+    TestServer,
+    std::path::PathBuf,
+    reqwest::Client,
+    String,
+) {
+    let (config, cookie, path) = recording_web_config(label);
     let (base, server) = spawn_web_server(config).await;
     (base, server, path, http_client(), cookie)
 }
@@ -972,17 +1099,7 @@ async fn recorded_server_with_provider(
     reqwest::Client,
     String,
 ) {
-    let (mut config, cookie, path) = signed_in_web_config(label);
-    config.recording = Some(recording_config());
-    {
-        let connection = rusqlite::Connection::open(&path).unwrap();
-        connection
-            .execute(
-                "UPDATE users SET email = 'one@example.test', email_verified = 1 WHERE id = 1",
-                [],
-            )
-            .unwrap();
-    }
+    let (config, cookie, path) = recording_web_config(label);
     let recorder = codetrial::recording::Recorder {
         provider,
         clock: std::sync::Arc::new(codetrial::recording::SystemClock),

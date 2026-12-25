@@ -139,13 +139,13 @@ async fn token_creates_the_room_with_interview_timeouts_before_dispatch() {
     )
     .await;
 
-    let response = http_client()
-        .post(format!("{base}/api/token"))
-        .header("cookie", &cookie)
-        .json(&json!({"problemId":"two-sum","durationMin":45}))
-        .send()
-        .await
-        .unwrap();
+    let response = post_token(
+        &http_client(),
+        &base,
+        &cookie,
+        &json!({"problemId":"two-sum","durationMin":45}),
+    )
+    .await;
     assert_eq!(response.status(), 200);
     let body: Value = response.json().await.unwrap();
     let room = body["roomName"].as_str().unwrap().to_string();
@@ -185,13 +185,13 @@ async fn token_still_starts_the_interview_when_room_creation_fails() {
     )
     .await;
 
-    let response = http_client()
-        .post(format!("{base}/api/token"))
-        .header("cookie", &cookie)
-        .json(&json!({"problemId":"two-sum","durationMin":45}))
-        .send()
-        .await
-        .unwrap();
+    let response = post_token(
+        &http_client(),
+        &base,
+        &cookie,
+        &json!({"problemId":"two-sum","durationMin":45}),
+    )
+    .await;
     assert_eq!(response.status(), 200);
     let text = response.text().await.unwrap();
     let body: Value = serde_json::from_str(&text).unwrap();
@@ -229,13 +229,7 @@ async fn token_makes_no_room_service_call_unless_provisioning_is_enabled() {
     config.pool = primary_pool(&provider_url, "devkey", "devsecret");
     let (base, server) = spawn_web_server(config).await;
 
-    let response = http_client()
-        .post(format!("{base}/api/token"))
-        .header("cookie", &cookie)
-        .json(&json!({}))
-        .send()
-        .await
-        .unwrap();
+    let response = post_token(&http_client(), &base, &cookie, &json!({})).await;
     assert_eq!(response.status(), 200);
     assert!(events.lock().unwrap().is_empty());
 

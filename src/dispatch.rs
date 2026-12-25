@@ -380,11 +380,6 @@ enum Reservation {
 }
 
 impl LocalDispatcher {
-    #[cfg(test)]
-    fn reserve_with_kind(&self, room_name: &str, guest: bool) -> Reservation {
-        self.reserve_for(room_name, guest, None, None)
-    }
-
     /// `Existing` records nothing about `candidate`: the start already running
     /// in that room belongs to whoever began it, and a second token for the
     /// same room must not be able to end it.

@@ -65,36 +65,12 @@ pub fn current_epoch_millis() -> u64 {
 /// reports to the page.
 ///
 /// Lives here for the same reason the clocks above do: `recording` and `tasks`
-/// both format with it, and neither should depend on the other for it. Written
-/// out rather than taken from `chrono`, which the crate does carry, because
-/// `chrono` only parses here and the civil-from-days arithmetic is short.
+/// both format with it, and neither should depend on the other for it. A time
+/// past what `chrono` can hold reads as the last one it can.
 pub fn rfc3339(epoch_seconds: i64) -> String {
-    let days = epoch_seconds.div_euclid(86_400);
-    let seconds = epoch_seconds.rem_euclid(86_400);
-
-    // Howard Hinnant's civil_from_days, with the era shifted so that day zero
-    // is 1970-01-01.
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let day_of_era = z.rem_euclid(146_097);
-    let year_of_era =
-        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let year = year_of_era + era * 400;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let shifted_month = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * shifted_month + 2) / 5 + 1;
-    let month = if shifted_month < 10 {
-        shifted_month + 3
-    } else {
-        shifted_month - 9
-    };
-    let year = if month <= 2 { year + 1 } else { year };
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
-        seconds / 3600,
-        (seconds % 3600) / 60,
-        seconds % 60
-    )
+    chrono::DateTime::from_timestamp(epoch_seconds, 0)
+        .unwrap_or(chrono::DateTime::<chrono::Utc>::MAX_UTC)
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
 /// The folder the executable itself sits in, which is where anything
