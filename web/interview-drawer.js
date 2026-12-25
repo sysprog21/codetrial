@@ -1,11 +1,14 @@
+import { clamp } from "./lib.js";
+import { attachSplitter } from "./splitter.js";
+
 export function mountInterviewDrawer(panel) {
   const drawer = panel.querySelector(".test-drawer");
   const handle = panel.querySelector(".drawer-resizer");
   const example = panel.querySelector("#example-board");
   const surface = panel.querySelector(".example-surface");
   const results = panel.querySelector("#results-body");
-  let height = null;
-  let drag = null;
+  const toolbar = panel.querySelector(".editor-toolbar");
+  let lastDrawingHeight = null;
 
   // The drawer's own sections only: a result's toggle stays open inside
   // collapsed results.
@@ -16,36 +19,34 @@ export function mountInterviewDrawer(panel) {
   }
 
   function limits() {
-    const toolbar = panel.querySelector(".editor-toolbar")?.offsetHeight ?? 0;
     return {
       min: 160,
       max: Math.max(
         160,
         Math.min(
           panel.clientHeight * 0.7,
-          panel.clientHeight - toolbar - handle.offsetHeight - 128,
+          panel.clientHeight -
+            (toolbar?.offsetHeight ?? 0) -
+            handle.offsetHeight -
+            128,
         ),
       ),
     };
   }
 
-  function paint() {
-    const { min, max } = limits();
-    const open = expanded();
-    const sized = open && (example.open || height !== null);
-    if (sized) {
-      height = Math.max(
-        min,
-        Math.min(max, height ?? panel.clientHeight * 0.45),
-      );
-      drawer.style.height = `${height}px`;
-    } else drawer.style.height = "auto";
-    handle.setAttribute("aria-valuemin", String(sized ? Math.round(min) : 0));
-    handle.setAttribute("aria-valuemax", String(Math.round(max)));
-    handle.setAttribute(
-      "aria-valuenow",
-      String(Math.round(sized ? height : drawer.clientHeight)),
-    );
+  function paint(height, { min, max }) {
+    // Closing Example should not move the editor above Results. Only a
+    // drag or a key keeps a reopened drawing from following the panel.
+    const automatic = example.open
+      ? panel.clientHeight * 0.45
+      : lastDrawingHeight;
+    if (!expanded() || (height === null && automatic === null)) {
+      drawer.style.height = "auto";
+      return { min: 0, now: drawer.clientHeight };
+    }
+    const size = height ?? clamp(automatic, min, max);
+    if (example.open) lastDrawingHeight = size;
+    drawer.style.height = `${size}px`;
     // An expanded board sizes itself over the panel; its docked height is
     // measured again when it shrinks, not from the box it floats in.
     if (example.open && !example.hasAttribute("data-expanded")) {
@@ -66,57 +67,29 @@ export function mountInterviewDrawer(panel) {
     }
   }
 
-  function resize(next) {
-    if (!expanded()) example.open = true;
-    height = next;
-    paint();
-  }
-
-  handle.addEventListener("pointerdown", (event) => {
-    if (event.button !== 0 || drag) return;
-    drag = {
-      id: event.pointerId,
-      y: event.clientY,
-      height: drawer.clientHeight,
-    };
-    handle.setPointerCapture(event.pointerId);
-    event.preventDefault();
-  });
-  handle.addEventListener("pointermove", (event) => {
-    if (drag?.id !== event.pointerId) return;
-    resize(drag.height + drag.y - event.clientY);
-  });
-  const end = (event) => {
-    if (drag?.id === event.pointerId) drag = null;
-  };
-  handle.addEventListener("pointerup", (event) => {
-    if (drag?.id === event.pointerId)
-      resize(drag.height + drag.y - event.clientY);
-    end(event);
-  });
-  handle.addEventListener("pointercancel", end);
-  handle.addEventListener("lostpointercapture", end);
-  handle.addEventListener("keydown", (event) => {
-    if (!["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
-    event.preventDefault();
-    const { min, max } = limits();
-    resize(
-      event.key === "Home"
-        ? min
-        : event.key === "End"
-          ? max
-          : drawer.clientHeight + (event.key === "ArrowUp" ? 24 : -24),
-    );
+  const refresh = attachSplitter({
+    handle,
+    pane: drawer,
+    axis: "y",
+    side: "after",
+    bounds: limits,
+    keyStep: 24,
+    resettable: false,
+    // A key pressed before the next frame steps from the resized drawing.
+    deferDrag: false,
+    onResize() {
+      if (!expanded()) example.open = true;
+    },
+    applySize: paint,
+    resizeTargets: toolbar ? [panel, toolbar] : [panel],
   });
   for (const details of drawer.querySelectorAll("details"))
-    details.addEventListener("toggle", paint);
-  new MutationObserver(paint).observe(results, {
+    details.addEventListener("toggle", refresh);
+  new MutationObserver(refresh).observe(results, {
     attributes: true,
     attributeFilter: ["hidden"],
     childList: true,
     subtree: true,
   });
-  new ResizeObserver(paint).observe(panel);
-  paint();
-  return paint;
+  return refresh;
 }

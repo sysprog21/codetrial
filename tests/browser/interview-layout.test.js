@@ -13,6 +13,9 @@ import { routeModelStub } from "./interview-fixture.js";
 import {
   closeSetupCheck,
   DEFAULT_RUNTIME_CONFIG,
+  dividerCaptured,
+  holdDivider,
+  pauseClock,
   read,
   settled,
 } from "./source.js";
@@ -1028,6 +1031,103 @@ it("local recording controls preserve the original problem reading space", async
       await page.close();
     }
   }
+});
+
+it("the drawer tracks the panel until the divider is moved", async (t) => {
+  const page = await openInterview(900, 800, "&exampleDrawing=1");
+  t.after(() => page.close());
+  await closeSetupCheck(page);
+  await page.locator("#example-board").evaluate((node) => (node.open = true));
+  const handle = page.locator(".drawer-resizer");
+  const drawer = page.locator(".test-drawer");
+  const height = () => drawer.evaluate((node) => node.offsetHeight);
+  const auto = () =>
+    page
+      .locator(".editor-panel")
+      .evaluate((node) => Math.round(node.clientHeight * 0.45));
+  await settled(page);
+  assert.equal(await height(), await auto());
+  await page.setViewportSize({ width: 900, height: 1000 });
+  await settled(page);
+  assert.equal(await height(), await auto());
+  // A click without movement is not a choice of height.
+  await handle.click();
+  await page.setViewportSize({ width: 900, height: 800 });
+  await settled(page);
+  assert.equal(await height(), await auto());
+  await handle.press("ArrowDown");
+  const chosen = await height();
+  assert.equal(chosen, (await auto()) - 24);
+  await page.setViewportSize({ width: 900, height: 1000 });
+  await settled(page);
+  assert.equal(await height(), chosen);
+  // Only the ordinary test drawer resets on Enter or double-click.
+  await handle.press("Enter");
+  assert.equal(await height(), chosen);
+  await handle.dblclick();
+  assert.equal(await height(), chosen);
+  assert.equal(await handle.getAttribute("aria-valuenow"), String(chosen));
+});
+
+async function openClosedDrawer(t) {
+  const page = await openInterview(900, 800, "&exampleDrawing=1");
+  t.after(() => page.close());
+  await closeSetupCheck(page);
+  const handle = page.locator(".drawer-resizer");
+  const height = () =>
+    page.locator(".test-drawer").evaluate((node) => node.offsetHeight);
+  return { page, handle, height };
+}
+
+it("only a resize opens a collapsed drawing drawer", async (t) => {
+  const { page, handle, height } = await openClosedDrawer(t);
+  const open = () =>
+    page.locator("#example-board").evaluate((node) => node.open);
+  const closed = await height();
+  await handle.scrollIntoViewIfNeeded();
+  const { x, y } = await holdDivider(page, ".drawer-resizer");
+  await page.mouse.move(x + 30, y);
+  await page.mouse.up();
+  assert.equal(await open(), false);
+  assert.equal(await handle.getAttribute("aria-valuemin"), "0");
+
+  await page.mouse.down();
+  await page.mouse.move(x + 30, y - 100);
+  await page.mouse.up();
+  assert.equal(await open(), true);
+  assert.equal(await height(), closed + 100);
+  await page.locator("#example-board > summary").click();
+  await settled(page);
+  assert.equal(await height(), closed);
+  // Resizing just the results must not reopen the drawing.
+  await page.locator("#results-toggle").click();
+  await settled(page);
+  assert.equal(await height(), closed + 100);
+  await handle.press("ArrowUp");
+  assert.equal(await height(), closed + 124);
+  assert.equal(await open(), false);
+});
+
+it("an arrow ends a drag of the drawing drawer", async (t) => {
+  const { page, handle, height } = await openClosedDrawer(t);
+  await handle.press("Home");
+  await settled(page);
+  const initial = await height();
+  // The drawing follows the pointer even before the next animation frame.
+  await page.clock.install();
+  await pauseClock(page);
+  const { x, y } = await holdDivider(page, ".drawer-resizer");
+  await page.mouse.move(x, y - 40);
+  await page.keyboard.press("Control+ArrowUp");
+  assert.equal(await height(), initial + 40);
+  assert.equal(await dividerCaptured(handle), true);
+  await page.keyboard.press("ArrowUp");
+  assert.equal(await dividerCaptured(handle), false);
+  await page.mouse.move(x, y - 41);
+  await page.mouse.up();
+  const expected = initial + 40 + 24;
+  assert.equal(await height(), expected);
+  assert.equal(await handle.getAttribute("aria-valuenow"), String(expected));
 });
 
 // Room admission is outside this layout check; the real page and drawing

@@ -751,6 +751,28 @@ export function settled(page, frame) {
   );
 }
 
+export function dividerCaptured(handle) {
+  return handle.evaluate((node) => node.hasPointerCapture(1));
+}
+
+/// Releasing capture alone can leave a stale drag blocking the next press.
+export async function checkDividerRecaptures(page, selector) {
+  await page.locator(selector).scrollIntoViewIfNeeded();
+  await holdDivider(page, selector);
+  await page.mouse.up();
+}
+
+export async function holdDivider(page, selector) {
+  const handle = page.locator(selector);
+  const box = await handle.boundingBox();
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  assert.ok(await dividerCaptured(handle), selector);
+  return { x, y };
+}
+
 /// Stops a page's installed fake clock about where it stands. Playwright pauses
 /// only at a named time, and the clock keeps moving between reading the time
 /// and pausing at it: a loaded machine has spent more than 100ms there, past

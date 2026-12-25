@@ -1099,7 +1099,7 @@ async function init() {
     bounds: sidebarBounds,
   });
   if (!exampleDrawingEnabled) {
-    attachSplitter({
+    const refreshDrawer = attachSplitter({
       handle: nodes.testDrawerResizer,
       pane: nodes.testDrawer,
       axis: "y",
@@ -1113,6 +1113,12 @@ async function init() {
         nodes.editorToolbar,
         nodes.compileDisclosure,
       ],
+    });
+    // Closing Results hides the divider even when the editor stays at
+    // its minimum height and none of the resize targets changes size.
+    new MutationObserver(refreshDrawer).observe(nodes.resultsBody, {
+      attributes: true,
+      attributeFilter: ["hidden"],
     });
   }
   const fitJimStage = compactJimStageBesideNarrowPanel(
