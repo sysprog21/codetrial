@@ -320,7 +320,7 @@ def pressure_report(records):
             pressure_impossible({**row, **fill})
         ):
             conflicts += 1
-        if not pressure_impossible({**row, **fill}):
+        else:
             row.update(fill)
     rows = []
     for key in sorted(merged):

@@ -1265,6 +1265,83 @@ class SocketPressureTests(unittest.TestCase):
         self.assertEqual(summary["conflicts"], 1, "one copy, however many fields")
         self.assertEqual(summary["blocked_ms_total"], 60_000)
 
+    def test_conflicting_copy_adds_nothing(self):
+        fields = json.loads(pressure().split("codetrial latency ", 1)[1])
+        del fields["blocked_ms_total"]
+        del fields["blocked_ms_max"]
+        partial = "x: codetrial latency " + json.dumps(fields)
+
+        for first, second in (
+            (partial, pressure(blocked_sends=2, blocked_ms_max=30_000)),
+            (
+                pressure(blocked_ms_total=None, blocked_ms_max=None),
+                pressure(reader_end="closed"),
+            ),
+        ):
+            with self.subTest(first=first, second=second):
+                report = MODULE.analyze([first, second])
+                summary = report["socket_pressure"]
+                self.assertEqual(report["rejected_records"], 0)
+                self.assertEqual(summary["conflicts"], 1)
+                self.assertEqual(summary["partial"], 1)
+                self.assertEqual(summary["blocked_sends"], 1)
+                for name in ("blocked_ms_total", "blocked_ms_max"):
+                    self.assertIsNone(summary[name])
+                    self.assertIsNone(summary["rows"][0][name])
+
+    def test_compatible_copy_can_complete_after_conflict(self):
+        report = MODULE.analyze(
+            [
+                pressure(blocked_ms_total=None, blocked_ms_max=None),
+                pressure(blocked_sends=2, blocked_ms_max=30_000),
+                pressure(blocked_ms_total=10_000, blocked_ms_max=10_000),
+            ]
+        )
+        summary = report["socket_pressure"]
+        self.assertEqual(report["rejected_records"], 0)
+        self.assertEqual(summary["conflicts"], 1)
+        self.assertEqual(summary["partial"], 0)
+        for name in ("blocked_ms_total", "blocked_ms_max"):
+            self.assertEqual(summary[name], 10_000)
+            self.assertEqual(summary["rows"][0][name], 10_000)
+
+    def test_compatible_partial_copies_can_merge(self):
+        report = MODULE.analyze(
+            [
+                pressure(blocked_ms_total=None, blocked_ms_max=None),
+                pressure(blocked_ms_total=10_000, blocked_ms_max=None),
+            ]
+        )
+        summary = report["socket_pressure"]
+        self.assertEqual(report["rejected_records"], 0)
+        self.assertEqual(summary["conflicts"], 0)
+        self.assertEqual(summary["partial"], 1)
+        self.assertEqual(summary["blocked_ms_total"], 10_000)
+        self.assertEqual(summary["rows"][0]["blocked_ms_total"], 10_000)
+        self.assertIsNone(summary["blocked_ms_max"])
+        self.assertIsNone(summary["rows"][0]["blocked_ms_max"])
+
+    def test_conflicting_copy_does_not_inflate_totals(self):
+        report = MODULE.analyze(
+            [
+                pressure(blocked_ms_total=None, blocked_ms_max=None),
+                pressure(blocked_sends=2, blocked_ms_max=30_000),
+                pressure(
+                    socket=2,
+                    blocked_ms_total=10_000,
+                    blocked_ms_max=10_000,
+                ),
+            ]
+        )
+        summary = report["socket_pressure"]
+        self.assertEqual(report["rejected_records"], 0)
+        self.assertEqual(summary["sockets"], 2)
+        self.assertEqual(summary["conflicts"], 1)
+        self.assertEqual(summary["partial"], 1)
+        for name in ("blocked_ms_total", "blocked_ms_max"):
+            self.assertEqual(summary[name], 10_000)
+            self.assertIsNone(summary["rows"][0][name])
+
     def test_copies_that_only_together_are_impossible_are_not_merged(self):
         def without(**gone):
             fields = json.loads(pressure().split("codetrial latency ", 1)[1])
