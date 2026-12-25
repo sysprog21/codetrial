@@ -752,6 +752,39 @@ export async function holdDivider(page, selector) {
   return { x, y };
 }
 
+/// Probe without scrolling the button into view. Keep the geometry on a miss
+/// for the measurements, and click only a hit at the point we tested.
+export async function actionCenter(page, action, frame) {
+  await settled(page, frame);
+  return page
+    .getByRole("button", { name: action, exact: true })
+    .evaluate((button) => {
+      const box = button.getBoundingClientRect();
+      const x = box.x + box.width / 2;
+      const y = box.y + box.height / 2;
+      return {
+        x,
+        y,
+        buttonWidth: box.width,
+        buttonHeight: box.height,
+        hit: button.contains(document.elementFromPoint(x, y)),
+      };
+    });
+}
+
+export async function checkTextActions(page, context = "drawing") {
+  const targets = {};
+  for (const action of ["Confirm", "Cancel"]) {
+    const target = await actionCenter(page, action);
+    assert.ok(
+      target.hit,
+      `${context}: ${action} must receive a click at its centre`,
+    );
+    targets[action] = target;
+  }
+  return targets;
+}
+
 /// Stops a page's installed fake clock about where it stands. Playwright pauses
 /// only at a named time, and the clock keeps moving between reading the time
 /// and pausing at it: a loaded machine has spent more than 100ms there, past

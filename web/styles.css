@@ -2744,7 +2744,9 @@ table.phase-scores {
 }
 .board-text-controls {
   position: absolute;
-  top: calc(100% + 18px);
+  /* A tall label can put a drag edge or resize handle over a button. */
+  z-index: 3;
+  overflow-y: auto;
   box-sizing: border-box;
   display: flex;
   align-items: center;
