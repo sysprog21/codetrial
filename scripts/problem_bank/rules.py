@@ -480,16 +480,7 @@ def posed(problem: dict, judge: dict, variant: dict) -> tuple[dict, dict]:
         # harness must still know which calls are void when a candidate adds a
         # case without an expected result, so publish that stable property once
         # in the judge rather than infer it from the candidate's case.
-        returns = {}
-        for case in judge["cases"]:
-            for operation, expected in zip(case["input"][0], case["expected"]):
-                if operation != judge["className"]:
-                    returns[operation] = (
-                        "value"
-                        if expected is not None
-                        else returns.get(operation, "void")
-                    )
-        judge["methodReturnTypes"] = returns
+        judge["methodReturnTypes"] = method_return_types(judge)
     if "paramNames" in judge:
         judge["paramNames"] = [renames.get(name, name) for name in judge["paramNames"]]
     problem = {
@@ -898,6 +889,18 @@ def class_members(code: str, class_name: str) -> str | None:
         else:
             kept.append(char if depth == 1 or char == "\n" else " ")
     return "".join(kept)
+
+
+def method_return_types(judge: dict) -> dict:
+    """Each operation of a class judge, `void` when every case expects null."""
+    returns = {}
+    for case in judge["cases"]:
+        for operation, expected in zip(case["input"][0], case["expected"]):
+            if operation != judge["className"]:
+                returns[operation] = (
+                    "value" if expected is not None else returns.get(operation, "void")
+                )
+    return returns
 
 
 def check_method_return_types(problem_id: str, shipped: dict, graded: dict) -> None:

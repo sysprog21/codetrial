@@ -1837,7 +1837,11 @@ class ReferenceTests(unittest.TestCase):
         for extra, message in [
             ({"argTypes": ["linkedList"]}, "a linked or tree value needs a codec"),
             ({"outputType": "binaryTree"}, "a linked or tree value needs a codec"),
-            ({"kind": "class"}, "only an exact judge"),
+            ({"kind": "design"}, "only an exact judge"),
+            (
+                {"kind": "class", "constructorArgTypes": ["binaryTree"]},
+                "a linked or tree value needs a codec",
+            ),
         ]:
             judges = {"odd": self.judge([[[[1]], 1]], **extra)}
             with self.assertRaisesRegex(RuntimeError, f"odd: {message}"):
@@ -2067,6 +2071,63 @@ class ReferenceTests(unittest.TestCase):
                         f"{judge_id}: remove the unnecessary legacy exemption",
                     )
 
+    def counter(self, cases, **extra):
+        return {
+            "kind": "class",
+            "className": "Counter",
+            "checker": "exact",
+            "cases": [{"input": i, "expected": e} for i, e in cases],
+            **extra,
+        }
+
+    COUNTER = (
+        "class Counter:\n"
+        "    def __init__(self, start):\n"
+        "        self.n = start\n"
+        "    def add(self, k):\n"
+        "        self.n += k\n"
+        "        return 'ignored'\n"
+        "    def read(self):\n"
+        "        return self.n\n"
+    )
+
+    def test_a_class_reference_replays_each_case(self):
+        # add expects null in every case, so the driver treats it as void and
+        # drops what it returns; read returns a value and is compared.
+        judges = {
+            "count": self.counter(
+                [
+                    [[["Counter", "add", "read"], [[1], [2], []]], [None, None, 3]],
+                    [[["Counter", "read"], [[5], []]], [None, 5]],
+                ]
+            )
+        }
+        self.check(judges, {"count": self.COUNTER})
+        judges["count"]["cases"][1]["expected"] = [None, 6]
+        with self.assertRaisesRegex(
+            RuntimeError,
+            r"count: case 2 expects \[null, 6\], the reference returns \[null, 5\]",
+        ):
+            self.check(judges, {"count": self.COUNTER})
+
+    def test_a_class_reference_starts_fresh_for_each_case(self):
+        judges = {
+            "count": self.counter(
+                [[[["Counter", "add", "read"], [[0], [1], []]], [None, None, 1]]] * 2
+            )
+        }
+        self.check(judges, {"count": self.COUNTER})
+
+    def test_a_class_reference_needs_its_class(self):
+        judges = {"count": self.counter([[[["Counter"], [[0]]], [None]]])}
+        with self.assertRaisesRegex(RuntimeError, "count: defines no class Counter"):
+            self.check(judges, {"count": "def Counter(start):\n    return None\n"})
+        judges = {"count": self.counter([[[["Counter", "pop"], [[0], []]], [None, 1]]])}
+        with self.assertRaisesRegex(
+            RuntimeError, "count: case 1 raises AttributeError"
+        ):
+            self.check(judges, {"count": self.COUNTER})
+
     def test_every_reference_in_the_bank_passes(self):
         # check_references visits only the files it finds, so a reference
         # deleted, or the whole folder, would drop its judge's check silently.
@@ -2084,19 +2145,24 @@ class ReferenceTests(unittest.TestCase):
             "container-with-most-water",
             "contains-duplicate-ii",
             "course-schedule",
+            "design-add-and-search-words-data-structure",
             "edit-distance",
             "evaluate-division",
             "evaluate-reverse-polish-notation",
             "factorial-trailing-zeroes",
             "find-first-and-last-position-of-element-in-sorted-array",
+            "find-median-from-data-stream",
             "find-minimum-in-rotated-sorted-array",
             "find-peak-element",
             "find-the-index-of-the-first-occurrence-in-a-string",
+            "fixed-capacity-ring-buffer",
             "game-of-life",
             "gas-station",
             "h-index",
             "happy-number",
             "house-robber",
+            "implement-trie-prefix-tree",
+            "insert-delete-getrandom-o1",
             "integer-to-roman",
             "interleaving-string",
             "ipo",
@@ -2109,6 +2175,7 @@ class ReferenceTests(unittest.TestCase):
             "longest-consecutive-sequence",
             "longest-increasing-subsequence",
             "longest-substring-without-repeating-characters",
+            "lru-cache",
             "majority-element",
             "max-points-on-a-line",
             "maximal-square",
@@ -2116,6 +2183,7 @@ class ReferenceTests(unittest.TestCase):
             "maximum-sum-circular-subarray",
             "merge-intervals",
             "merge-sorted-array",
+            "min-stack",
             "minimum-genetic-mutation",
             "minimum-number-of-arrows-to-burst-balloons",
             "minimum-path-sum",
