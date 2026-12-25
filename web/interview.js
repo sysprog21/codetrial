@@ -676,6 +676,7 @@ function updateBeforeUnloadGuard() {
   beforeUnloadGuard.setEnabled(warnBeforeUnload());
 }
 
+const boardPanel = document.querySelector("#board-panel");
 const nodes = {
   title: document.querySelector("#problem-title"),
   meta: document.querySelector("#problem-meta"),
@@ -812,8 +813,8 @@ const nodes = {
   sidebar: document.querySelector("#interview-sidebar"),
   sidebarResizer: document.querySelector("#sidebar-resizer"),
   editorPanel: document.querySelector(".editor-panel"),
-  boardPanel: document.querySelector("#board-panel"),
-  boardToolbar: document.querySelector(".board-toolbar"),
+  boardPanel,
+  boardToolbar: boardPanel.querySelector(".board-toolbar"),
   board: document.querySelector("#board"),
   boardPens: document.querySelector("#board-pens"),
   boardEraser: document.querySelector("#board-eraser"),

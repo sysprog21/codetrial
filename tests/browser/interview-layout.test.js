@@ -624,16 +624,21 @@ it("the whiteboard page keeps Jim's full stage in a wide window", async (t) => {
   await page.waitForFunction(
     () => document.querySelector(".editor-panel") === null,
   );
-  const compact = async () => {
-    await settled(page);
-    return page.evaluate(() =>
-      document.querySelector("#jim-stage").classList.contains("compact"),
-    );
-  };
-  assert.equal(await compact(), false);
-  for (const width of [1400, 1440]) {
+  const stage = page.locator("#jim-stage");
+  const toolbar = page.locator("#board-panel .board-toolbar");
+  for (const width of [1440, 1400, 1440]) {
     await page.setViewportSize({ width, height: 900 });
-    assert.equal(await compact(), false, `${width}`);
+    await settled(page);
+    assert.equal(
+      await stage.evaluate((node) => node.classList.contains("compact")),
+      false,
+      `${width}px`,
+    );
+    const tools = await toolbar.boundingBox();
+    assert.ok(
+      (await stage.boundingBox()).y >= tools.y + tools.height,
+      `${width}px: Jim clears the whiteboard toolbar`,
+    );
   }
 });
 
