@@ -28,3 +28,26 @@ fn a_stale_ending_leaves_a_discard_alone_when_none_was_armed_for_it() {
     assert!(!activity.accept_event(&crate::gemini::GeminiEvent::TurnComplete, false, now));
     assert!(!activity.socket.discarding_output);
 }
+
+/// The replay of startup speech an early End freezes judges each boundary on
+/// a copy of the socket through `turn_boundary` alone, without
+/// `accept_event`. The last stale ending has to end the discard there too, or
+/// the replay takes the next turn's ending for the discard's, skips closing
+/// that turn, and runs two of the candidate's utterances into one.
+#[test]
+fn the_boundary_itself_ends_a_discard_armed_for_the_stale_turn() {
+    use crate::gemini::GeminiEvent;
+    let mut socket = RuntimeActivity::new(Instant::now()).socket;
+    socket.stale_turn_pending = true;
+    socket.discarding_output = true;
+    assert!(matches!(
+        turn_boundary(&GeminiEvent::Interrupted, &mut socket, true),
+        TurnBoundary::Stale
+    ));
+    assert!(socket.discarding_output, "its turn is not over yet");
+    assert!(matches!(
+        turn_boundary(&GeminiEvent::TurnComplete, &mut socket, true),
+        TurnBoundary::Stale
+    ));
+    assert!(!socket.discarding_output);
+}

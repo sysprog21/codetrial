@@ -13,10 +13,7 @@ async fn peer_sign_in_returns_only_to_fixed_destination() {
     config.github_api_base_url = Some(github_base);
     initialize_account_database(&path).unwrap();
     let (base, server) = spawn_web_server(config).await;
-    let client = http_client_builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap();
+    let client = no_redirect_client();
     let session: Value = client
         .get(format!("{base}/api/session"))
         .send()

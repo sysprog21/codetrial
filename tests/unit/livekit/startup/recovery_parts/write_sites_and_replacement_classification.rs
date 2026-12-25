@@ -79,33 +79,13 @@ async fn write_site_terminal_matrix(site: WriteSite, physical: bool, after: bool
         let (body, body_received) = oneshot::channel();
         let (finish, finished) = oneshot::channel();
         let server = tokio::spawn(async move {
-            use tokio_tungstenite::tungstenite::{Error as WsError, error::ProtocolError};
             let (socket, _) = listener.accept().await.unwrap();
-            let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
-            let setup = socket.next().await.unwrap().unwrap();
-            let setup: serde_json::Value = serde_json::from_str(setup.to_text().unwrap()).unwrap();
-            assert_eq!(
-                setup["setup"]["systemInstruction"]["parts"][0]["text"],
-                instructions
-            );
-            assert_eq!(
-                setup["setup"]["sessionResumption"]["handle"],
-                if resumed {
-                    serde_json::json!("matrix-checkpoint")
-                } else {
-                    serde_json::Value::Null
-                }
-            );
-            socket
-                .send(Message::Text(r#"{"setupComplete":{}}"#.into()))
-                .await
-                .unwrap();
-            socket
-                .send(Message::Text(
-                    r#"{"usageMetadata":{"promptTokenCount":29}}"#.into(),
-                ))
-                .await
-                .unwrap();
+            let mut socket = accept_briefed(
+                socket,
+                &instructions,
+                resumed.then_some("matrix-checkpoint"),
+            )
+            .await;
             let mut messages = Vec::new();
             for _ in 0..expected_before {
                 let frame = socket.next().await.unwrap().unwrap();
@@ -117,38 +97,10 @@ async fn write_site_terminal_matrix(site: WriteSite, physical: bool, after: bool
             finished.await.unwrap();
             if physical {
                 // Never read the stalled write; observe only its release.
-                let mut socket = socket.into_inner();
-                use tokio::io::AsyncReadExt;
-                let mut bytes = [0; 65536];
-                let mut received = 0;
-                loop {
-                    match socket.read(&mut bytes).await {
-                        Ok(0) => break,
-                        Ok(count) => received += count,
-                        Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => break,
-                        other => panic!("cancelled write must release the transport: {other:?}"),
-                    }
-                }
-                return (messages, Some(received));
+                let socket = socket.into_inner();
+                return (messages, Some(drained_tcp(socket).await));
             }
-            while let Some(frame) = socket.next().await {
-                match frame {
-                    Ok(frame) if frame.is_close() => break,
-                    Ok(frame) => {
-                        messages.push(serde_json::from_str(frame.to_text().unwrap()).unwrap());
-                    }
-                    Err(WsError::Protocol(ProtocolError::ResetWithoutClosingHandshake)) => break,
-                    Err(WsError::Io(error))
-                        if matches!(
-                            error.kind(),
-                            std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::UnexpectedEof
-                        ) =>
-                    {
-                        break;
-                    }
-                    Err(error) => panic!("unexpected fresh peer error: {error}"),
-                }
-            }
+            drain_peer(&mut socket, &mut messages).await;
             (messages, None)
         });
         let (setup_notice, release_setup) =
@@ -177,8 +129,6 @@ async fn write_site_terminal_matrix(site: WriteSite, physical: bool, after: bool
         });
         let (reader, mut readers) = mpsc::unbounded_channel();
         rig.loops.recovery_reader = Some(reader);
-        let (probe, mut observed) = mpsc::unbounded_channel();
-        rig.loops.recovery_terminal = Some(probe);
         let (phase_probe, mut phases) = mpsc::unbounded_channel();
         rig.loops.recovery_phase = Some(phase_probe);
 
@@ -187,24 +137,17 @@ async fn write_site_terminal_matrix(site: WriteSite, physical: bool, after: bool
         // Deadline row reaches its bound on a paused clock, so neither costs a
         // passing run any time; the run bound stays above the deadline.
         rig.loops.deadline_at = tokio::time::Instant::now() + Duration::from_secs(60);
-        let deadline = rig.loops.deadline_at;
-        let presence_now = std::sync::Arc::new(std::sync::Mutex::new(Instant::now()));
-        if matches!(cause, OpenStop::Absent) {
-            rig.loops.presence.left(*presence_now.lock().unwrap());
-            rig.loops.presence.test_now = Some(std::sync::Arc::clone(&presence_now));
-        }
-        let (unused, _) = mpsc::unbounded_channel();
-        let mut room = Some(std::mem::replace(&mut rig._room_sender, unused));
-        let tx = rig.tx.clone();
+        let mut stops = rig.stops(cause);
+        let deadline = stops.deadline;
         if after {
-            let tx = tx.clone();
+            let tx = stops.tx.clone();
             // Only the cause under test may touch the room-event channel.
             let sender = match cause {
-                OpenStop::EventsEof => room.take(),
-                OpenStop::RoomDisconnected => room.clone(),
+                OpenStop::EventsEof => stops.room.take(),
+                OpenStop::RoomDisconnected => stops.room.clone(),
                 _ => None,
             };
-            let presence_now = std::sync::Arc::clone(&presence_now);
+            let presence_now = std::sync::Arc::clone(&stops.presence_now);
             rig.loops.recovery_after.push_back(AfterWrite {
                 phase: site.label(),
                 action: Box::new(move || match cause {
@@ -253,22 +196,24 @@ async fn write_site_terminal_matrix(site: WriteSite, physical: bool, after: bool
             assert!(old.is_finished());
             fresh_state.replace(Some(fresh));
             if matches!(site, WriteSite::HeldContext | WriteSite::HeldAction) {
-                tx.send(Packet {
-                    topic: Some(crate::runtime::TOPIC_TEST_RESULTS.into()),
-                    sender: Some("candidate".into()),
-                    payload: serde_json::to_vec(&serde_json::json!({
-                        "passed": 0, "total": 1, "code":"def solve(): return 7",
-                        "language":"python"
-                    }))
-                    .unwrap(),
-                })
-                .unwrap();
+                stops
+                    .tx
+                    .send(Packet {
+                        topic: Some(crate::runtime::TOPIC_TEST_RESULTS.into()),
+                        sender: Some("candidate".into()),
+                        payload: serde_json::to_vec(&serde_json::json!({
+                            "passed": 0, "total": 1, "code":"def solve(): return 7",
+                            "language":"python"
+                        }))
+                        .unwrap(),
+                    })
+                    .unwrap();
             }
             release_setup.notify_one();
             if let Some((entered, release)) = &context_gate {
                 entered.notified().await;
                 control(
-                    &tx,
+                    &stops.tx,
                     serde_json::json!({"type":"thinking", "thinking":false}),
                 );
                 release.notify_one();
@@ -282,22 +227,14 @@ async fn write_site_terminal_matrix(site: WriteSite, physical: bool, after: bool
                 // A physically blocked write cannot finish on its own.
                 tokio::time::sleep(Duration::from_millis(300)).await;
                 assert!(phases.try_recv().is_err());
-                assert!(observed.try_recv().is_err());
+                assert!(stops.observed.try_recv().is_err());
                 assert!(!fresh_state.borrow().as_ref().unwrap().is_finished());
             }
             body_received.await.unwrap();
             assert!(tokio::time::Instant::now() < deadline);
             if !after {
                 assert!(!fresh_state.borrow().as_ref().unwrap().is_finished());
-                stop_pending_open(
-                    cause,
-                    deadline,
-                    &tx,
-                    &mut room,
-                    &mut observed,
-                    &presence_now,
-                )
-                .await;
+                stops.stop(cause).await;
             }
         };
         let (flow, ()) = tokio::join!(running, stimulus);
@@ -309,7 +246,10 @@ async fn write_site_terminal_matrix(site: WriteSite, physical: bool, after: bool
         assert_eq!(rig.turn.activity.live_usage.samples, 2);
         assert_eq!(rig.turn.activity.live_usage.prompt, 40);
         if after {
-            let terminal = observed.try_recv().expect("the queued terminal was taken");
+            let terminal = stops
+                .observed
+                .try_recv()
+                .expect("the queued terminal was taken");
             let shown = match &terminal {
                 Terminal::End { .. } => "End",
                 Terminal::Deadline => "Deadline",
@@ -334,7 +274,7 @@ async fn write_site_terminal_matrix(site: WriteSite, physical: bool, after: bool
             // it reported is state the ending owner reads.
             assert_eq!(rig.turn.state.test_runs, 1, "{site:?} {cause:?}");
         }
-        assert!(observed.try_recv().is_err());
+        assert!(stops.observed.try_recv().is_err());
         assert!(readers.try_recv().is_err());
         assert!(
             rig.gemini
@@ -529,13 +469,7 @@ async fn a_held_action_settles_only_the_revision_it_carried() {
     })
     .unwrap();
     let server = tokio::spawn(async move {
-        let (socket, _) = listener.accept().await.unwrap();
-        let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
-        socket.next().await.unwrap().unwrap();
-        socket
-            .send(Message::Text(r#"{"setupComplete":{}}"#.into()))
-            .await
-            .unwrap();
+        let mut socket = crate::livekit::tests::accept_live(&listener).await;
         let mut messages = Vec::new();
         while let Some(Ok(frame)) = socket.next().await {
             if frame.is_close() {
@@ -829,10 +763,7 @@ async fn replacement_classification_follows_the_declared_table() {
         "replacement_classification_follows_the_declared_table",
         |output| {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            let lines = stderr
-                .lines()
-                .filter(|line| line.starts_with("replacement: "))
-                .collect::<Vec<_>>();
+            let lines = log_lines(&stderr, "replacement: ");
             let field = |line: &&str, name: &str| {
                 line.split_whitespace()
                     .find_map(|field| field.strip_prefix(name))
@@ -875,13 +806,7 @@ async fn replacement_classification_follows_the_declared_table() {
         let mut rig =
             Rig::with_old_resumption("ws://127.0.0.1:9/".into(), Some(11), case.update.clone())
                 .await;
-        let config = load_from_pairs([
-            ("LIVEKIT_URL", "wss://example.livekit.cloud"),
-            ("LIVEKIT_API_KEY", "devkey"),
-            ("LIVEKIT_API_SECRET", "devsecret"),
-            ("GOOGLE_API_KEYS", case.keys),
-        ])
-        .unwrap();
+        let config = crate::livekit::tests::live_config("GOOGLE_API_KEYS", case.keys);
         rig.keys = Arc::new(GeminiKeys::from_config(&config));
         rig.config = config;
         let (fresh, endpoint) = listener().await;
@@ -921,11 +846,11 @@ async fn replacement_classification_follows_the_declared_table() {
             }
             Replaced::Billing => {
                 assert!(flow.is_break(), "{}", case.name);
-                assert_eq!(rig.turn.activity.live_exit, LiveOutcome::Billing);
+                assert_eq!(rig.loops.exit, LiveOutcome::Billing);
             }
             Replaced::Unreachable => {
                 assert!(flow.is_break(), "{}", case.name);
-                assert_eq!(rig.turn.activity.live_exit, LiveOutcome::GeminiUnreachable);
+                assert_eq!(rig.loops.exit, LiveOutcome::GeminiUnreachable);
             }
         }
         assert_eq!(rig.loops.restarts, case.restarts_after, "{}", case.name);
@@ -1280,12 +1205,7 @@ fn briefing_turns(frames: &[serde_json::Value]) -> Vec<bool> {
 impl Rig {
     /// Delivers one tool call from the live socket, as the room loop would.
     async fn receive_tool_call(&mut self, id: &str) {
-        let mut context = self.turn.context(
-            &mut self.output,
-            &mut self.gemini,
-            &mut self.board,
-            &mut self.media,
-        );
+        let mut context = room_context!(self);
         session::handle_gemini_event(
             &self.room,
             &mut context,

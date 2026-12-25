@@ -191,8 +191,13 @@ After a lease expires, Recover edit access preserves the candidate's unsaved
 code and renews access only if another tab has not replaced that lease.
 Interviewers refresh authoritative snapshots and test results while polling
 and when the round seals, including after missed disposable previews.
-The candidate saves snapshots every five seconds and on finish. A 30-second
-final-capture window precedes sealing if the candidate does not send a final save.
+The candidate saves snapshots every five seconds and on finish. Finish and
+Leave interview make the editor read-only at once and wait for a save already
+in flight, then save any newer code. A failed save keeps the candidate on the
+page unless they confirm leaving without it. Once the page can no longer save
+(its writer lease is gone or the round is over), Leave asks that before trying,
+for changes that have not been confirmed as saved. A 30-second final-capture
+window precedes sealing if the candidate does not send a final save.
 
 All peer APIs are under `/api/peer/`, require OAuth identity, and guard unsafe
 requests by same-origin `Origin`. Profile routes are `GET/PUT profile`;

@@ -1,6 +1,6 @@
 //! Interview consent, per-account quotas, and exclusive room claims.
 
-use super::{Accounts, OptionalExtension, SecureRandom};
+use super::{Accounts, OptionalExtension};
 
 /// A career of interviews, bounded. `POST /api/interviews` is an authenticated
 /// write with no other ceiling, and a client that calls it in a loop grows the
@@ -207,9 +207,9 @@ pub fn release_interview_room(
 ///
 /// Idempotent by construction: `COALESCE` keeps the first timestamp, which is
 /// the one that matters, and `RETURNING` answers whether the interview exists
-/// and belongs to this account rather than whether a row changed. One statement
-/// rather than an update and a count, so there is no interleaving to reason
-/// about at all.
+/// and belongs to this account rather than whether a row changed. One update
+/// rather than an update and a count, and the replay deletion that follows it
+/// shares its transaction, so there is no interleaving to reason about.
 pub fn withdraw_consent(
     accounts: &Accounts,
     id: &str,
@@ -258,9 +258,7 @@ pub fn withdraw_consent(
 /// ids are positive and the two kinds of account must never collide.
 pub fn recorded_account_id() -> std::io::Result<i64> {
     let mut bytes = [0u8; 8];
-    ring::rand::SystemRandom::new()
-        .fill(&mut bytes)
-        .map_err(|_| std::io::Error::other("could not read system entropy"))?;
+    super::fill_random(&mut bytes)?;
 
     // Lands in `i64::MIN ..= -1` and cannot overflow, which negating a random
     // magnitude can. `github_id` is UNIQUE, so the one-in-2^63 repeat fails the

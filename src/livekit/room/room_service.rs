@@ -63,6 +63,26 @@ pub(in crate::livekit) async fn livekit_room_service_request(
     parse_room_service_response(method, &text)
 }
 
+/// A call that removes something LiveKit may already have dropped on its
+/// own: whether it was still there. A 2xx body still has to parse as JSON,
+/// because a reverse proxy can answer 200 with an HTML page while the target
+/// is still there, and any other refusal is a [`room_service_failure`].
+pub(in crate::livekit) async fn remove_unless_gone(
+    url: &str,
+    token: &str,
+    method: &str,
+    body: serde_json::Value,
+) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
+    let (status, text) = post_room_service(&livekit_http_base(url), token, method, &body).await?;
+    if is_twirp_not_found(status, &text) {
+        return Ok(false);
+    }
+    if !status.is_success() {
+        return Err(room_service_failure(method, status, &text).into());
+    }
+    parse_room_service_response(method, &text).map(|_| true)
+}
+
 pub(in crate::livekit) fn parse_room_service_response(
     method: &str,
     text: &str,
@@ -76,10 +96,7 @@ pub(in crate::livekit) fn parse_room_service_response(
 ///
 /// A room that is already gone counts as deleted: cleanup runs after the fact,
 /// and LiveKit drops an empty room on its own, so losing that race is the
-/// ordinary case. A 2xx body still has to parse as JSON, because a reverse
-/// proxy can answer 200 with an HTML page while the room is still there. Any
-/// other refusal is an error carrying the method, the status and LiveKit's
-/// body, the same shape as every other RoomService failure.
+/// ordinary case.
 pub(crate) async fn delete_room(
     url: &str,
     api_key: &str,
@@ -88,20 +105,10 @@ pub(crate) async fn delete_room(
     now_seconds: u64,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let token = crate::token::livekit_room_create_token(api_key, api_secret, now_seconds)?;
-    let (status, text) = post_room_service(
-        &livekit_http_base(url),
-        &token,
-        "DeleteRoom",
-        &serde_json::json!({ "room": room_name }),
-    )
-    .await?;
-    if is_twirp_not_found(status, &text) {
-        return Ok(());
-    }
-    if !status.is_success() {
-        return Err(room_service_failure("DeleteRoom", status, &text).into());
-    }
-    parse_room_service_response("DeleteRoom", &text).map(|_| ())
+    let body = serde_json::json!({ "room": room_name });
+    remove_unless_gone(url, &token, "DeleteRoom", body)
+        .await
+        .map(|_| ())
 }
 
 /// How hard a production room's creation is tried before the interview starts

@@ -26,7 +26,7 @@ impl ModalityUsage {
                         None => return Self::default(),
                     },
                 };
-                let target = match detail.get("modality").and_then(Value::as_str) {
+                let target = match detail["modality"].as_str() {
                     Some("TEXT") => &mut usage.text,
                     Some("AUDIO") => &mut usage.audio,
                     Some("IMAGE") => &mut usage.image,
@@ -88,12 +88,11 @@ impl TokenUsage {
     }
 
     pub(super) fn from_metadata(metadata: &Value) -> Self {
-        let count = |key: &str| metadata.get(key).and_then(Value::as_u64).unwrap_or(0);
+        let count = |key: &str| metadata[key].as_u64().unwrap_or(0);
         Self {
             prompt: count("promptTokenCount"),
-            response: metadata
-                .get("responseTokenCount")
-                .and_then(Value::as_u64)
+            response: metadata["responseTokenCount"]
+                .as_u64()
                 .unwrap_or_else(|| count("candidatesTokenCount")),
             cached: count("cachedContentTokenCount"),
             thoughts: count("thoughtsTokenCount"),

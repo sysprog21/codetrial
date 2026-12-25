@@ -45,7 +45,7 @@ async fn document_server_with(
         };
         axum::serve(
             listener,
-            crate::web::web_service_with_dispatcher(config, Some(Arc::new(dispatcher))),
+            crate::web::web_service(config, Some(Arc::new(dispatcher)), None),
         )
         .await
         .unwrap();
@@ -297,11 +297,7 @@ async fn the_cli_is_asked_only_while_no_interview_runs() {
 /// configured account database that will not open refuses everyone.
 #[tokio::test]
 async fn signed_in_document_review_follows_interview_admission() {
-    let dir = std::env::temp_dir().join(format!(
-        "codetrial-document-admission-{}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::scratch::Scratch::dir("document-admission");
     let db = dir.join("accounts.sqlite");
     crate::accounts::initialize_account_database(&db).unwrap();
     let connection = rusqlite::Connection::open(&db).unwrap();
@@ -369,8 +365,7 @@ async fn signed_in_document_review_follows_interview_admission() {
     );
     // A directory is a path SQLite cannot open as a database file.
     assert_eq!(
-        status(dir.clone(), false, None).await,
+        status(dir.to_path_buf(), false, None).await,
         StatusCode::SERVICE_UNAVAILABLE
     );
-    std::fs::remove_dir_all(dir).unwrap();
 }

@@ -3,6 +3,7 @@
 // task-state.js), so it can be imported without the page.
 
 import { TASK_TOPICS, taskConnectedPayload } from "./lib.js";
+import { createRemoteAudio } from "./remote-audio.js";
 import { $, id } from "./task-dom.js";
 import { attemptFinished, hasStarted, host, st } from "./task-state.js";
 
@@ -60,14 +61,17 @@ export async function connect() {
   st.room.on(host.RoomEvent.Disconnected, () => {
     if (st.room === thisRoom) lost();
   });
+  const audioElements = createRemoteAudio();
   st.room.on(host.RoomEvent.TrackSubscribed, (track) => {
     if (st.room !== thisRoom) return;
     if (track.kind === "audio") {
       const audio = track.attach();
       audio.dataset.taskAudio = "1";
       document.body.append(audio);
+      audioElements.keep(track, audio);
     }
   });
+  st.room.on(host.RoomEvent.TrackUnsubscribed, audioElements.drop);
   st.room.on(
     host.RoomEvent.DataReceived,
     (payload, participant, kind, topic) => {

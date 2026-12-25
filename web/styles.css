@@ -583,7 +583,7 @@ p {
   cursor: not-allowed;
 }
 
-/* The light-theme toggle's label stays fixed (see applyEditorTheme), so
+/* The light-theme toggle's label stays fixed (see applyWorkspaceTheme), so
    sighted users need this instead of changing text to see which theme is
    current. The wrap toggle works the same way. */
 #editor-theme-toggle[aria-pressed="true"],

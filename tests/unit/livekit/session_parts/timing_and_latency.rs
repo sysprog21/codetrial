@@ -306,3 +306,47 @@ async fn a_completed_turn_is_held_to_the_turn_rules() {
         "{flags:?}"
     );
 }
+
+/// A turn asked for reaches Gemini as its prompt.
+#[tokio::test]
+async fn an_asked_turn_reaches_gemini_as_its_prompt() {
+    let (mut gemini, server) = crate::livekit::tests::fake_socket(None).await;
+    let mut state = RuntimeState::default();
+    ask_turn(
+        &mut gemini,
+        &mut state,
+        "Your reply is due now.",
+        "test turn",
+    )
+    .await;
+    drop(gemini);
+    let sent = server.await.expect("the prompt was sent before the close");
+    assert!(
+        crate::livekit::tests::sent_text(&sent).contains("Your reply is due now."),
+        "{sent}"
+    );
+}
+
+/// A finished turn writes its timing line, and an event that finished none
+/// writes nothing.
+#[tokio::test]
+async fn a_finished_turn_logs_its_timing_line_and_no_turn_logs_none() {
+    let mut harness = Harness::new().await;
+    let summary = harness
+        .turn
+        .probes
+        .turn_timing
+        .finish(Instant::now(), TimingOutcome::Audio);
+    assert!(summary.is_some());
+    let mut output = Vec::new();
+    let context = room_context!(harness);
+    log_timing(&harness.room, &context, summary, &mut output);
+    log_timing(&harness.room, &context, None, &mut output);
+    let log = String::from_utf8(output).unwrap();
+    assert_eq!(log.lines().count(), 1, "{log}");
+    assert!(
+        log.starts_with("codetrial turn_timing room=room-test "),
+        "{log}"
+    );
+    assert!(log.trim_end().ends_with("outcome=audio"), "{log}");
+}

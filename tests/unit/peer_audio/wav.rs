@@ -128,8 +128,8 @@ fn one_chunk_is_bounded_at_thirty_seconds_of_samples() {
 fn the_duration_bound_accepts_its_limit_and_refuses_zero_and_beyond() {
     let path = dir();
     assert!(PeerAudioWriter::begin(&path, "zero", 0).is_err());
-    assert!(PeerAudioWriter::begin(&path, "over", MAX_AUDIO_SECONDS + 1).is_err());
-    assert!(PeerAudioWriter::begin(&path, "limit", MAX_AUDIO_SECONDS).is_ok());
+    assert!(PeerAudioWriter::begin(&path, "over", crate::config::MAX_CAPTURE_SECONDS + 1).is_err());
+    assert!(PeerAudioWriter::begin(&path, "limit", crate::config::MAX_CAPTURE_SECONDS).is_ok());
     fs::remove_dir_all(path).unwrap();
 }
 
@@ -139,4 +139,23 @@ fn a_session_id_may_be_at_most_128_bytes() {
     assert!(audio_path(&path, &"a".repeat(128)).is_ok());
     assert!(audio_path(&path, &"a".repeat(129)).is_err());
     fs::remove_dir_all(path).unwrap();
+}
+
+/// The block align and byte rate follow the channel count, mono as well as
+/// the stereo the saved session uses.
+#[test]
+fn the_header_states_the_frame_size_and_byte_rate_of_its_channels() {
+    for (channels, frame, rate) in [(1_u16, 2_u16, 32_000_u32), (2, 4, 64_000)] {
+        let header = wav_header(channels, 0);
+        assert_eq!(
+            u16::from_le_bytes([header[32], header[33]]),
+            frame,
+            "{channels}"
+        );
+        assert_eq!(
+            u32::from_le_bytes(header[28..32].try_into().unwrap()),
+            rate,
+            "{channels}"
+        );
+    }
 }

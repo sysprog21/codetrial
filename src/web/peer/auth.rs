@@ -1,4 +1,4 @@
-use crate::web::owner::Owner;
+use crate::web::owner::{Owner, origin_is_this_server};
 use crate::web::{AppState, json_response};
 use axum::extract::FromRequestParts;
 use axum::http::{Method, StatusCode, header, request::Parts};
@@ -16,39 +16,13 @@ impl FromRequestParts<AppState> for VerifiedPeer {
                 json!({"code":"verified_identity_required"}),
             ));
         }
-        if !matches!(parts.method, Method::GET | Method::HEAD | Method::OPTIONS) {
-            let origin = parts
-                .headers
-                .get(header::ORIGIN)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| reqwest::Url::parse(v).ok());
-            let host = parts
-                .headers
-                .get(header::HOST)
-                .and_then(|v| v.to_str().ok())
-                .or_else(|| parts.uri.authority().map(|authority| authority.as_str()));
-            let matches = origin.as_ref().is_some_and(|o| {
-                let expected = host
-                    .and_then(|host| reqwest::Url::parse(&format!("{}://{host}", o.scheme())).ok());
-                o.username().is_empty()
-                    && o.password().is_none()
-                    && o.path() == "/"
-                    && o.query().is_none()
-                    && o.fragment().is_none()
-                    && ["http", "https"].contains(&o.scheme())
-                    && (!state.config.production || o.scheme() == "https")
-                    && expected.is_some_and(|expected| {
-                        expected.username().is_empty()
-                            && expected.password().is_none()
-                            && expected.origin() == o.origin()
-                    })
-            });
-            if !matches {
-                return Err(json_response(
-                    StatusCode::FORBIDDEN,
-                    json!({"code":"origin_mismatch"}),
-                ));
-            }
+        if !matches!(parts.method, Method::GET | Method::HEAD | Method::OPTIONS)
+            && !origin_is_this_server(&parts.headers, &parts.uri, state.config.production)
+        {
+            return Err(json_response(
+                StatusCode::FORBIDDEN,
+                json!({"code":"origin_mismatch"}),
+            ));
         }
         let snapshot = parts.method == Method::PUT && is_snapshot_path(parts.uri.path());
         let bucket = if snapshot {

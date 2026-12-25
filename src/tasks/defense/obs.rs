@@ -128,7 +128,7 @@ fn retire_records(log: &str) -> Vec<(u64, &str)> {
     for line in log.lines() {
         if line.starts_with("pc=") {
             out.push((cycle, line));
-            cycle += 1;
+            cycle = cycle.saturating_add(1);
         } else if let Some(idle) = line.strip_prefix("idle ") {
             cycle = cycle.saturating_add(idle.trim().parse::<u64>().unwrap_or(0));
         }
@@ -178,7 +178,7 @@ pub(super) fn retire_digest(log: &str) -> Vec<(u64, u64)> {
 /// The cycle, in the bug model's records, of the first retire record in
 /// which the two runs differ: the first instruction whose effect is not the
 /// clean model's. `None` when every record agrees.
-pub(super) fn first_divergence_in(clean: &[(u64, u64)], bug: &[(u64, u64)]) -> Option<u64> {
+pub(super) fn first_divergence(clean: &[(u64, u64)], bug: &[(u64, u64)]) -> Option<u64> {
     for index in 0..clean.len().max(bug.len()) {
         match (clean.get(index), bug.get(index)) {
             (Some(a), Some(b)) if a.1 == b.1 => {}
@@ -188,9 +188,4 @@ pub(super) fn first_divergence_in(clean: &[(u64, u64)], bug: &[(u64, u64)]) -> O
         }
     }
     None
-}
-
-/// `first_divergence_in` of two whole logs.
-pub fn first_divergence(clean: &str, bug: &str) -> Option<u64> {
-    first_divergence_in(&retire_digest(clean), &retire_digest(bug))
 }

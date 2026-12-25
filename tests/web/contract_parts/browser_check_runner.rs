@@ -146,7 +146,11 @@ fn run_browser_check_with_stub_cargo(build_fails: bool) -> (std::process::Output
     fs::create_dir_all(&scripts).unwrap();
     fs::create_dir_all(&bin).unwrap();
     fs::copy("scripts/browser-check.sh", scripts.join("browser-check.sh")).unwrap();
-    for helper in ["session-cookie.sh", "wait-for-server.sh"] {
+    for helper in [
+        "session-cookie.sh",
+        "wait-for-server.sh",
+        "find-playwright.sh",
+    ] {
         fs::copy(format!("scripts/{helper}"), scripts.join(helper)).unwrap();
     }
 
@@ -163,10 +167,11 @@ fi
 "#,
         ),
         // Ready once the server has been launched, which under `set -e` means
-        // the build before it succeeded.
+        // the build before it succeeded. Before that it refuses the connection
+        // as curl does, with its 7, which is what reads as a free port.
         (
             bin.join("curl"),
-            "#!/bin/sh\necho curl >> \"$CHECK_ROOT/events\"\ngrep -q '^run ' \"$CHECK_ROOT/events\"\n",
+            "#!/bin/sh\necho curl >> \"$CHECK_ROOT/events\"\ngrep -q '^run ' \"$CHECK_ROOT/events\" || exit 7\n",
         ),
         (
             bin.join("node"),

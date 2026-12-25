@@ -6,6 +6,117 @@
 
 use super::*;
 
+fn room_of(path: &Path, interview: &str) -> Option<String> {
+    cell(
+        path,
+        "SELECT room_name FROM interviews WHERE id = ?1",
+        [interview],
+    )
+}
+
+fn state_of(path: &Path, recording: &str) -> String {
+    cell(
+        path,
+        "SELECT state FROM recordings WHERE id = ?1",
+        [recording],
+    )
+}
+
+/// A recording of the first account's `interview`, untouched for long enough
+/// that only its state says what is owed on it.
+fn insert_recording(path: &Path, id: &str, interview: &str, state: &str) {
+    run(
+        path,
+        "INSERT INTO recordings (
+             id, account_id, interview_id, room_name, idempotency_key,
+             recipient_email, state, created_at, updated_at
+         ) VALUES (?1, 1, ?2, 'interview-abc12345', ?2, 'one@example.test', ?3, 10, 10)",
+        [id, interview, state],
+    );
+}
+
+/// A second account with an interview, `int-theirs`.
+fn insert_their_interview(path: &Path) {
+    run(
+        path,
+        "INSERT INTO users (id, github_id, login, email, email_verified, created_at, updated_at)
+           VALUES (2, 202, 'two', 'two@example.test', 1, 1, 1)",
+        [],
+    );
+    run(
+        path,
+        "INSERT INTO interviews (id, account_id, consent_version, consent_at)
+           VALUES ('int-theirs', 2, '2026-08-21', 1)",
+        [],
+    );
+}
+
+const THEIR_RECORDING: &str = "
+    INSERT INTO recordings (
+        id, account_id, interview_id, room_name, idempotency_key,
+        recipient_email, state, created_at, updated_at
+    ) VALUES ('rec-theirs', 2, 'int-theirs', 'interview-def67890', 'int-theirs',
+        'two@example.test', 'ready', 11, 11)";
+
+/// A server that records, with its account's address verified.
+fn verified_recording_config(label: &str) -> (WebServerConfig, String, std::path::PathBuf) {
+    let (mut config, cookie, path) = signed_in_web_config(label);
+    config.recording = Some(recording_config());
+    run(
+        &path,
+        "UPDATE users SET email = 'one@example.test', email_verified = 1 WHERE id = 1",
+        [],
+    );
+    (config, cookie, path)
+}
+
+/// Asks for an interview to be recorded.
+async fn ask_recording(
+    client: &reqwest::Client,
+    base: &str,
+    cookie: &str,
+    interview: &str,
+) -> reqwest::Response {
+    client
+        .post(format!("{base}/api/interviews/{interview}/recording"))
+        .header("cookie", cookie)
+        .send()
+        .await
+        .unwrap()
+}
+
+/// Withdraws an interview's consent.
+async fn withdraw(
+    client: &reqwest::Client,
+    base: &str,
+    cookie: &str,
+    interview: &str,
+) -> reqwest::Response {
+    client
+        .delete(format!("{base}/api/interviews/{interview}/consent"))
+        .header("cookie", cookie)
+        .send()
+        .await
+        .unwrap()
+}
+
+/// Posts a batch of replay events.
+async fn post_events(
+    client: &reqwest::Client,
+    base: &str,
+    cookie: &str,
+    interview: &str,
+    events: &Value,
+) -> reqwest::Response {
+    client
+        .post(format!("{base}/api/interviews/{interview}/events"))
+        .header("cookie", cookie)
+        .json(&json!({ "events": events }))
+        .send()
+        .await
+        .unwrap()
+}
+
 #[test]
 fn account_recording_config_does_not_require_github_oauth() {
     let mut config = web_config();
@@ -91,25 +202,13 @@ async fn interviews_persist_consent_before_egress() {
     );
     assert_eq!(interview_rows(&path).len(), 1);
 
-    let allowed = client
-        .post(format!("{base}/api/token"))
-        .header("cookie", cookie.clone())
-        .json(&json!({ "interviewId": interview }))
-        .send()
-        .await
-        .unwrap();
+    let allowed = post_interview_token(&client, &base, &cookie, &interview).await;
     assert_eq!(allowed.status(), 200);
 
     // One consent is one interview. Without the claim, the same id mints
     // recorded rooms without limit, and a candidate who agreed to be recorded
     // once would have agreed to all of them.
-    let reused = client
-        .post(format!("{base}/api/token"))
-        .header("cookie", cookie.clone())
-        .json(&json!({ "interviewId": interview }))
-        .send()
-        .await
-        .unwrap();
+    let reused = post_interview_token(&client, &base, &cookie, &interview).await;
     assert_eq!(reused.status(), 403);
     assert_eq!(
         reused.json::<Value>().await.unwrap()["code"],
@@ -118,14 +217,7 @@ async fn interviews_persist_consent_before_egress() {
 
     // The room the consent authorized is written down, so a later step can find
     // the consent a room was started under.
-    let room: Option<String> = rusqlite::Connection::open(&path)
-        .unwrap()
-        .query_row(
-            "SELECT room_name FROM interviews WHERE id = ?1",
-            [&interview],
-            |row| row.get(0),
-        )
-        .unwrap();
+    let room = room_of(&path, &interview);
     assert!(
         room.is_some_and(|room| room.starts_with("interview-")),
         "the claim records which room it was spent on"
@@ -136,13 +228,7 @@ async fn interviews_persist_consent_before_egress() {
     // interviews.
     let (other_cookie, _) = second_account(&client, &base, &path).await;
     let other = start_interview(&client, &base, &other_cookie).await;
-    let borrowed = client
-        .post(format!("{base}/api/token"))
-        .header("cookie", cookie)
-        .json(&json!({ "interviewId": other }))
-        .send()
-        .await
-        .unwrap();
+    let borrowed = post_interview_token(&client, &base, &cookie, &other).await;
     assert_eq!(borrowed.status(), 403);
 
     server.shutdown().await;
@@ -165,20 +251,9 @@ async fn consent_withdrawal_stops_egress() {
 
     // A real recording, started through the route a candidate reaches, so the
     // withdrawal below has something to stop rather than an empty interview.
-    let token = client
-        .post(format!("{base}/api/token"))
-        .header("cookie", cookie.clone())
-        .json(&json!({ "interviewId": interview }))
-        .send()
-        .await
-        .unwrap();
+    let token = post_interview_token(&client, &base, &cookie, &interview).await;
     assert_eq!(token.status(), 200);
-    let started = client
-        .post(format!("{base}/api/interviews/{interview}/recording"))
-        .header("cookie", cookie.clone())
-        .send()
-        .await
-        .unwrap();
+    let started = ask_recording(&client, &base, &cookie, &interview).await;
     assert_eq!(started.status(), 202, "the provider has been asked");
     assert_eq!(
         started.json::<Value>().await.unwrap()["state"],
@@ -187,25 +262,17 @@ async fn consent_withdrawal_stops_egress() {
     );
     assert_eq!(provider.starts(), 1);
 
-    let withdrawn = client
-        .delete(format!("{base}/api/interviews/{interview}/consent"))
-        .header("cookie", cookie.clone())
-        .send()
-        .await
-        .unwrap();
+    let withdrawn = withdraw(&client, &base, &cookie, &interview).await;
     assert_eq!(withdrawn.status(), 204);
 
     // The recording is abandoned, not finished: `failed` with the reason a
     // later deletion is justified by, and the provider told to stop.
     assert_eq!(provider.stops().len(), 1, "the Egress job is stopped");
-    let (state, error): (String, Option<String>) = rusqlite::Connection::open(&path)
-        .unwrap()
-        .query_row(
-            "SELECT state, error FROM recordings WHERE interview_id = ?1",
-            [&interview],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .unwrap();
+    let (state, error): (String, Option<String>) = row(
+        &path,
+        "SELECT state, error FROM recordings WHERE interview_id = ?1",
+        [&interview],
+    );
     assert_eq!(state, "failed");
     assert_eq!(error.as_deref(), Some("consent_withdrawn"));
 
@@ -214,22 +281,11 @@ async fn consent_withdrawal_stops_egress() {
     let first_withdrawal = rows[0].3.expect("the withdrawal has a time");
 
     // Idempotent, and the first time is the one that counts.
-    let again = client
-        .delete(format!("{base}/api/interviews/{interview}/consent"))
-        .header("cookie", cookie.clone())
-        .send()
-        .await
-        .unwrap();
+    let again = withdraw(&client, &base, &cookie, &interview).await;
     assert_eq!(again.status(), 204);
     assert_eq!(interview_rows(&path)[0].3, Some(first_withdrawal));
 
-    let refused = client
-        .post(format!("{base}/api/token"))
-        .header("cookie", cookie.clone())
-        .json(&json!({ "interviewId": interview }))
-        .send()
-        .await
-        .unwrap();
+    let refused = post_interview_token(&client, &base, &cookie, &interview).await;
     assert_eq!(refused.status(), 403);
     assert_eq!(
         refused.json::<Value>().await.unwrap()["code"],
@@ -239,12 +295,7 @@ async fn consent_withdrawal_stops_egress() {
     // Nobody else can withdraw it, and the refusal does not confirm it exists.
     let (other_cookie, _) = second_account(&client, &base, &path).await;
     let mine = start_interview(&client, &base, &cookie).await;
-    let stranger = client
-        .delete(format!("{base}/api/interviews/{mine}/consent"))
-        .header("cookie", other_cookie)
-        .send()
-        .await
-        .unwrap();
+    let stranger = withdraw(&client, &base, &other_cookie, &mine).await;
     assert_eq!(stranger.status(), 404);
     assert_eq!(
         interview_rows(&path)
@@ -274,13 +325,8 @@ async fn a_second_start_reports_the_state_the_row_holds() {
         recorded_server_with_provider("second-start", std::sync::Arc::clone(&provider)).await;
     let interview = start_interview(&client, &base, &cookie).await;
     assert_eq!(
-        client
-            .post(format!("{base}/api/token"))
-            .header("cookie", cookie.clone())
-            .json(&json!({ "interviewId": interview }))
-            .send()
+        post_interview_token(&client, &base, &cookie, &interview)
             .await
-            .unwrap()
             .status(),
         200
     );
@@ -290,14 +336,7 @@ async fn a_second_start_reports_the_state_the_row_holds() {
         let base = base.clone();
         let cookie = cookie.clone();
         let interview = interview.clone();
-        async move {
-            client
-                .post(format!("{base}/api/interviews/{interview}/recording"))
-                .header("cookie", cookie)
-                .send()
-                .await
-                .unwrap()
-        }
+        async move { ask_recording(&client, &base, &cookie, &interview).await }
     };
 
     let first = start().await;
@@ -330,24 +369,14 @@ async fn a_start_overtaken_mid_flight_stops_its_own_job() {
         recorded_server_with_provider("overtaken", std::sync::Arc::clone(&provider)).await;
     let interview = start_interview(&client, &base, &cookie).await;
     assert_eq!(
-        client
-            .post(format!("{base}/api/token"))
-            .header("cookie", cookie.clone())
-            .json(&json!({ "interviewId": interview }))
-            .send()
+        post_interview_token(&client, &base, &cookie, &interview)
             .await
-            .unwrap()
             .status(),
         200
     );
     *provider.preempt.lock().unwrap() = Some(path.clone());
 
-    let response = client
-        .post(format!("{base}/api/interviews/{interview}/recording"))
-        .header("cookie", cookie)
-        .send()
-        .await
-        .unwrap();
+    let response = ask_recording(&client, &base, &cookie, &interview).await;
     assert_eq!(response.status(), 202);
     assert_eq!(
         response.json::<Value>().await.unwrap()["state"],
@@ -358,14 +387,11 @@ async fn a_start_overtaken_mid_flight_stops_its_own_job() {
     // The job this call made is not the job the row names, so it stops its own
     // rather than leaving two running.
     assert_eq!(provider.stops(), vec!["EG_web_fake".to_string()]);
-    let egress: Option<String> = rusqlite::Connection::open(&path)
-        .unwrap()
-        .query_row(
-            "SELECT egress_id FROM recordings WHERE interview_id = ?1",
-            [&interview],
-            |row| row.get(0),
-        )
-        .unwrap();
+    let egress: Option<String> = cell(
+        &path,
+        "SELECT egress_id FROM recordings WHERE interview_id = ?1",
+        [&interview],
+    );
     assert_eq!(
         egress.as_deref(),
         Some("EG_swept"),
@@ -388,23 +414,14 @@ async fn a_completion_with_no_file_fails_the_recording() {
         recorded_server_with_provider("empty-completion", std::sync::Arc::clone(&provider)).await;
     let interview = start_interview(&client, &base, &cookie).await;
     assert_eq!(
-        client
-            .post(format!("{base}/api/token"))
-            .header("cookie", cookie.clone())
-            .json(&json!({ "interviewId": interview }))
-            .send()
+        post_interview_token(&client, &base, &cookie, &interview)
             .await
-            .unwrap()
             .status(),
         200
     );
     assert_eq!(
-        client
-            .post(format!("{base}/api/interviews/{interview}/recording"))
-            .header("cookie", cookie.clone())
-            .send()
+        ask_recording(&client, &base, &cookie, &interview)
             .await
-            .unwrap()
             .status(),
         202
     );
@@ -423,24 +440,21 @@ async fn a_completion_with_no_file_fails_the_recording() {
     let response = post_webhook(&client, &base, &ended).await;
     assert_eq!(response.status(), 200);
 
-    let (state, error): (String, Option<String>) = rusqlite::Connection::open(&path)
-        .unwrap()
-        .query_row(
-            "SELECT state, error FROM recordings WHERE interview_id = ?1",
-            [&interview],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .unwrap();
+    let (state, error): (String, Option<String>) = row(
+        &path,
+        "SELECT state, error FROM recordings WHERE interview_id = ?1",
+        [&interview],
+    );
     assert_eq!(state, "failed");
     assert_eq!(error.as_deref(), Some("partial_output"));
 
     // And the status route says what to do about it, which "failed" does not.
-    let status = client
-        .get(format!("{base}/api/interviews/{interview}/recording"))
-        .header("cookie", cookie)
-        .send()
-        .await
-        .unwrap();
+    let status = get(
+        &client,
+        &format!("{base}/api/interviews/{interview}/recording"),
+        &cookie,
+    )
+    .await;
     assert_eq!(status.status(), 200);
     let body = status.json::<Value>().await.unwrap();
     assert_eq!(body["error"], "partial_output");
@@ -491,17 +505,9 @@ async fn a_malformed_body_is_a_bad_request_even_on_a_recording_server() {
 async fn concurrent_token_requests_spend_one_recording_consent_once() {
     for pinned in [false, true] {
         for selection in ["practice", "strict"] {
-            let (mut config, cookie, path) = signed_in_web_config("consent-race");
-            config.recording = Some(recording_config());
+            let (mut config, cookie, path) = verified_recording_config("consent-race");
             config.production = !pinned;
             config.fixed_room_name = pinned.then(|| "interview-local".to_string());
-            rusqlite::Connection::open(&path)
-                .unwrap()
-                .execute(
-                    "UPDATE users SET email = 'one@example.test', email_verified = 1 WHERE id = 1",
-                    [],
-                )
-                .unwrap();
             let dispatcher = std::sync::Arc::new(RecordingDispatcher::default());
             let (base, server) =
                 spawn_web_server_with_dispatcher(config, std::sync::Arc::clone(&dispatcher)).await;
@@ -537,15 +543,8 @@ async fn concurrent_token_requests_spend_one_recording_consent_once() {
             );
             let rooms = dispatcher.rooms();
             assert_eq!(rooms.len(), 1, "one consent permits one dispatch call");
-            let claimed: String = rusqlite::Connection::open(&path)
-                .unwrap()
-                .query_row(
-                    "SELECT room_name FROM interviews WHERE id = ?1",
-                    [&interview],
-                    |row| row.get(0),
-                )
-                .unwrap();
-            assert_eq!(claimed, rooms[0]);
+            let claimed = room_of(&path, &interview);
+            assert_eq!(claimed.as_ref(), Some(&rooms[0]));
             eprintln!(
                 "token consent probe pinned={pinned} selection={selection} \
                  requests=2 statuses=200,403 dispatch_calls=1 consent_claims=1"
@@ -563,17 +562,7 @@ async fn concurrent_token_requests_spend_one_recording_consent_once() {
 /// then told them to retry, and the retry was refused.
 #[tokio::test]
 async fn a_refused_interview_leaves_its_consent_unspent() {
-    let (mut config, cookie, path) = signed_in_web_config("consent-unspent");
-    config.recording = Some(recording_config());
-    {
-        let connection = rusqlite::Connection::open(&path).unwrap();
-        connection
-            .execute(
-                "UPDATE users SET email = 'one@example.test', email_verified = 1 WHERE id = 1",
-                [],
-            )
-            .unwrap();
-    }
+    let (config, cookie, path) = verified_recording_config("consent-unspent");
     let dispatcher = std::sync::Arc::new(RecordingDispatcher::default());
     dispatcher
         .at_capacity
@@ -583,36 +572,17 @@ async fn a_refused_interview_leaves_its_consent_unspent() {
     let client = http_client();
 
     let interview = start_interview(&client, &base, &cookie).await;
-    let busy = client
-        .post(format!("{base}/api/token"))
-        .header("cookie", cookie.clone())
-        .json(&json!({ "interviewId": interview }))
-        .send()
-        .await
-        .unwrap();
+    let busy = post_interview_token(&client, &base, &cookie, &interview).await;
     assert_eq!(busy.status(), 503, "the server is full, not the candidate");
 
-    let room: Option<String> = rusqlite::Connection::open(&path)
-        .unwrap()
-        .query_row(
-            "SELECT room_name FROM interviews WHERE id = ?1",
-            [&interview],
-            |row| row.get(0),
-        )
-        .unwrap();
+    let room = room_of(&path, &interview);
     assert_eq!(room, None, "a refused request spends nothing");
 
     // And the retry the candidate was told to make works.
     dispatcher
         .at_capacity
         .store(false, std::sync::atomic::Ordering::Relaxed);
-    let retried = client
-        .post(format!("{base}/api/token"))
-        .header("cookie", cookie)
-        .json(&json!({ "interviewId": interview }))
-        .send()
-        .await
-        .unwrap();
+    let retried = post_interview_token(&client, &base, &cookie, &interview).await;
     assert_eq!(retried.status(), 200);
 
     server.shutdown().await;
@@ -623,28 +593,14 @@ async fn a_refused_interview_leaves_its_consent_unspent() {
 /// interviews through the trait's no-show-aware default method.
 #[tokio::test]
 async fn recorded_tokens_use_the_default_dispatcher_method() {
-    let (mut config, cookie, path) = signed_in_web_config("default-recording-dispatcher");
-    config.recording = Some(recording_config());
-    rusqlite::Connection::open(&path)
-        .unwrap()
-        .execute(
-            "UPDATE users SET email = 'one@example.test', email_verified = 1 WHERE id = 1",
-            [],
-        )
-        .unwrap();
+    let (config, cookie, path) = verified_recording_config("default-recording-dispatcher");
     let dispatcher = std::sync::Arc::new(DefaultMethodDispatcher::default());
     let (base, server) =
         spawn_web_server_with_dispatcher(config, std::sync::Arc::clone(&dispatcher)).await;
     let client = http_client();
 
     let interview = start_interview(&client, &base, &cookie).await;
-    let response = client
-        .post(format!("{base}/api/token"))
-        .header("cookie", cookie)
-        .json(&json!({ "interviewId": interview }))
-        .send()
-        .await
-        .unwrap();
+    let response = post_interview_token(&client, &base, &cookie, &interview).await;
 
     assert_eq!(response.status(), 200);
     assert_eq!(dispatcher.rooms().len(), 1);
@@ -661,17 +617,7 @@ async fn recorded_tokens_use_the_default_dispatcher_method() {
 async fn token_stalls_before_and_after_dispatch_have_different_side_effects() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    let (mut config, cookie, path) = signed_in_web_config("token-stall-phases");
-    config.recording = Some(recording_config());
-    {
-        let connection = rusqlite::Connection::open(&path).unwrap();
-        connection
-            .execute(
-                "UPDATE users SET email = 'one@example.test', email_verified = 1 WHERE id = 1",
-                [],
-            )
-            .unwrap();
-    }
+    let (config, cookie, path) = verified_recording_config("token-stall-phases");
     let dispatcher = std::sync::Arc::new(RecordingDispatcher::default());
     let (base, server) =
         spawn_web_server_with_dispatcher(config, std::sync::Arc::clone(&dispatcher)).await;
@@ -716,14 +662,7 @@ async fn token_stalls_before_and_after_dispatch_have_different_side_effects() {
         before_started.elapsed() >= Duration::from_secs(10),
         "the production deadline should not fire early"
     );
-    let pending_room: Option<String> = rusqlite::Connection::open(&path)
-        .unwrap()
-        .query_row(
-            "SELECT room_name FROM interviews WHERE id = ?1",
-            [&pending_interview],
-            |row| row.get(0),
-        )
-        .unwrap();
+    let pending_room = room_of(&path, &pending_interview);
     eprintln!(
         "issue380 before_dispatch pending_ms={} dispatched_rooms={} consent_room={pending_room:?}",
         before_started.elapsed().as_millis(),
@@ -800,14 +739,7 @@ async fn token_stalls_before_and_after_dispatch_have_different_side_effects() {
         .unwrap();
     assert_eq!(upstream_status, 200);
     tokio::time::sleep(Duration::from_secs(1)).await;
-    let dispatched_room: Option<String> = rusqlite::Connection::open(&path)
-        .unwrap()
-        .query_row(
-            "SELECT room_name FROM interviews WHERE id = ?1",
-            [&dispatched_interview],
-            |row| row.get(0),
-        )
-        .unwrap();
+    let dispatched_room = room_of(&path, &dispatched_interview);
     eprintln!(
         "issue380 after_dispatch downstream_pending_ms={} dispatched_rooms={} consent_room={dispatched_room:?}",
         downstream_started.elapsed().as_millis(),
@@ -823,31 +755,20 @@ async fn token_stalls_before_and_after_dispatch_have_different_side_effects() {
     let dispatched_room = dispatched_room.unwrap();
     let guarded_release = dispatcher.no_show_release(&dispatched_room);
     let replacement_room = "interview-replacement-room";
-    rusqlite::Connection::open(&path)
-        .unwrap()
-        .execute(
-            "UPDATE interviews SET room_name = ?1 WHERE id = ?2",
-            rusqlite::params![replacement_room, &dispatched_interview],
-        )
-        .unwrap();
+    run(
+        &path,
+        "UPDATE interviews SET room_name = ?1 WHERE id = ?2",
+        rusqlite::params![replacement_room, &dispatched_interview],
+    );
     assert!(!guarded_release.release().await.unwrap());
-    let room_after_stale_release: Option<String> = rusqlite::Connection::open(&path)
-        .unwrap()
-        .query_row(
-            "SELECT room_name FROM interviews WHERE id = ?1",
-            [&dispatched_interview],
-            |row| row.get(0),
-        )
-        .unwrap();
+    let room_after_stale_release = room_of(&path, &dispatched_interview);
     assert_eq!(room_after_stale_release.as_deref(), Some(replacement_room));
 
-    rusqlite::Connection::open(&path)
-        .unwrap()
-        .execute(
-            "UPDATE interviews SET room_name = ?1 WHERE id = ?2",
-            rusqlite::params![&dispatched_room, &dispatched_interview],
-        )
-        .unwrap();
+    run(
+        &path,
+        "UPDATE interviews SET room_name = ?1 WHERE id = ?2",
+        rusqlite::params![&dispatched_room, &dispatched_interview],
+    );
     let pending_after_reload = start_interview(&client, &base, &cookie).await;
     assert_ne!(pending_after_reload, dispatched_interview);
 
@@ -860,38 +781,25 @@ async fn token_stalls_before_and_after_dispatch_have_different_side_effects() {
             .await
             .unwrap()
     );
-    let (room_while_pending, pending_room): (Option<String>, Option<String>) =
-        rusqlite::Connection::open(&path)
-            .unwrap()
-            .query_row(
-                "SELECT claimed.room_name, pending.room_name
+    let (room_while_pending, pending_room): (Option<String>, Option<String>) = row(
+        &path,
+        "SELECT claimed.room_name, pending.room_name
                  FROM interviews AS claimed, interviews AS pending
                  WHERE claimed.id = ?1 AND pending.id = ?2",
-                rusqlite::params![&dispatched_interview, &pending_after_reload],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .unwrap();
+        rusqlite::params![&dispatched_interview, &pending_after_reload],
+    );
     assert_eq!(
         room_while_pending.as_deref(),
         Some(dispatched_room.as_str())
     );
     assert_eq!(pending_room, None);
-    rusqlite::Connection::open(&path)
-        .unwrap()
-        .execute(
-            "DELETE FROM interviews WHERE id = ?1",
-            [&pending_after_reload],
-        )
-        .unwrap();
+    run(
+        &path,
+        "DELETE FROM interviews WHERE id = ?1",
+        [&pending_after_reload],
+    );
     dispatcher.release_no_show(&dispatched_room).await;
-    let released_room: Option<String> = rusqlite::Connection::open(&path)
-        .unwrap()
-        .query_row(
-            "SELECT room_name FROM interviews WHERE id = ?1",
-            [&dispatched_interview],
-            |row| row.get(0),
-        )
-        .unwrap();
+    let released_room = room_of(&path, &dispatched_interview);
     eprintln!("issue380 after_no_show consent_room={released_room:?}");
     assert_eq!(released_room, None);
 
@@ -963,14 +871,11 @@ async fn replay_ingestion_rate_limits_a_looping_client() {
     // Refused before the body, so the refused batch stored nothing. A limiter
     // that ran after the insert would answer 429 to a client whose events it
     // had already kept.
-    let stored: i64 = rusqlite::Connection::open(&path)
-        .unwrap()
-        .query_row(
-            "SELECT COUNT(*) FROM replay_events WHERE interview_id = ?1",
-            [&interview],
-            |row| row.get(0),
-        )
-        .unwrap();
+    let stored: i64 = cell(
+        &path,
+        "SELECT COUNT(*) FROM replay_events WHERE interview_id = ?1",
+        [&interview],
+    );
     assert_eq!(stored, i64::from(REPLAY_RATE_LIMIT));
 
     server.shutdown().await;
@@ -992,19 +897,7 @@ async fn replay_ingestion_rate_limits_a_looping_client() {
 async fn recording_reads_share_one_rate_limit() {
     let (base, server, path, client, cookie) = recorded_server("read-rate-limit").await;
     let interview = start_interview(&client, &base, &cookie).await;
-    rusqlite::Connection::open(&path)
-        .unwrap()
-        .execute(
-            "
-        INSERT INTO recordings (
-            id, account_id, interview_id, room_name, idempotency_key,
-            recipient_email, state, created_at, updated_at
-        ) VALUES ('rec-read', 1, ?1, 'interview-abc12345', ?1,
-            'one@example.test', 'ready', 10, 10)
-        ",
-            [&interview],
-        )
-        .unwrap();
+    insert_recording(&path, "rec-read", &interview, "ready");
 
     let paths = [
         "/api/recordings".to_string(),
@@ -1014,24 +907,14 @@ async fn recording_reads_share_one_rate_limit() {
     ];
     for spent in 0..READ_RATE_LIMIT {
         let url = format!("{base}{}", paths[spent as usize % paths.len()]);
-        let response = client
-            .get(&url)
-            .header("cookie", &cookie)
-            .send()
-            .await
-            .unwrap();
+        let response = get(&client, &url, &cookie).await;
         assert_eq!(response.status(), 200, "read {spent} should be allowed");
     }
 
     // Every route, because one bucket means the next request is refused
     // whichever of them asks.
     for path_suffix in &paths {
-        let blocked = client
-            .get(format!("{base}{path_suffix}"))
-            .header("cookie", &cookie)
-            .send()
-            .await
-            .unwrap();
+        let blocked = get(&client, &format!("{base}{path_suffix}"), &cookie).await;
         assert_eq!(blocked.status(), 429, "{path_suffix}");
         assert_eq!(blocked.headers().get("retry-after").unwrap(), "60");
     }
@@ -1042,24 +925,20 @@ async fn recording_reads_share_one_rate_limit() {
     // It asks for its own listing, the one read of the three it owns anything
     // to answer.
     let (other_cookie, _) = second_account(&client, &base, &path).await;
-    let other = client
-        .get(format!("{base}/api/recordings"))
-        .header("cookie", &other_cookie)
-        .send()
-        .await
-        .unwrap();
+    let other = get(&client, &format!("{base}/api/recordings"), &other_cookie).await;
     assert_eq!(other.status(), 200);
 
     // Posting a replay still works too: the read budget and the write budget
     // are separate buckets, so a reviewer reading a history cannot lock a
     // candidate out of recording their own interview.
-    let posted = client
-        .post(format!("{base}/api/interviews/{interview}/events"))
-        .header("cookie", &cookie)
-        .json(&json!({ "events": [envelope("transcript", json!({ "text": "hello" }))] }))
-        .send()
-        .await
-        .unwrap();
+    let posted = post_events(
+        &client,
+        &base,
+        &cookie,
+        &interview,
+        &json!([envelope("transcript", json!({ "text": "hello" }))]),
+    )
+    .await;
     assert_eq!(posted.status(), 200);
 
     server.shutdown().await;
@@ -1081,13 +960,7 @@ async fn replay_events_are_owner_scoped() {
         "at": 1_770_000_000_000i64,
         "payload": { "text": "hello" }
     });
-    let stored = client
-        .post(format!("{base}/api/interviews/{interview}/events"))
-        .header("cookie", cookie.clone())
-        .json(&json!({ "events": [event, event] }))
-        .send()
-        .await
-        .unwrap();
+    let stored = post_events(&client, &base, &cookie, &interview, &json!([event, event])).await;
     assert_eq!(stored.status(), 200);
     let body = stored.json::<Value>().await.unwrap();
     assert_eq!(
@@ -1097,55 +970,25 @@ async fn replay_events_are_owner_scoped() {
 
     // Somebody else's interview, by id. Not a 403: an account that does not own
     // an interview should not learn that it exists.
-    {
-        let connection = rusqlite::Connection::open(&path).unwrap();
-        connection
-            .execute_batch(
-                "INSERT INTO users (id, github_id, login, email, email_verified, created_at, updated_at)
-                   VALUES (2, 202, 'two', 'two@example.test', 1, 1, 1);
-                 INSERT INTO interviews (id, account_id, consent_version, consent_at)
-                   VALUES ('int-theirs', 2, '2026-08-21', 1);",
-            )
-            .unwrap();
-    }
-    let theirs = client
-        .post(format!("{base}/api/interviews/int-theirs/events"))
-        .header("cookie", cookie.clone())
-        .json(&json!({ "events": [event] }))
-        .send()
-        .await
-        .unwrap();
+
+    insert_their_interview(&path);
+    let theirs = post_events(&client, &base, &cookie, "int-theirs", &json!([event])).await;
     assert_eq!(theirs.status(), 404);
-    let count: i64 = rusqlite::Connection::open(&path)
-        .unwrap()
-        .query_row(
-            "SELECT COUNT(*) FROM replay_events WHERE interview_id = 'int-theirs'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
+    let count: i64 = cell(
+        &path,
+        "SELECT COUNT(*) FROM replay_events WHERE interview_id = 'int-theirs'",
+        [],
+    );
     assert_eq!(count, 0);
 
     // And a batch nobody sent by hand.
     let flood: Vec<Value> = std::iter::repeat_n(event.clone(), 200).collect();
-    let refused = client
-        .post(format!("{base}/api/interviews/{interview}/events"))
-        .header("cookie", cookie.clone())
-        .json(&json!({ "events": flood }))
-        .send()
-        .await
-        .unwrap();
+    let refused = post_events(&client, &base, &cookie, &interview, &json!(flood)).await;
     assert_eq!(refused.status(), 413);
 
     // A batch with nothing in it gets no range of sequence numbers, because
     // none were allocated.
-    let empty = client
-        .post(format!("{base}/api/interviews/{interview}/events"))
-        .header("cookie", cookie.clone())
-        .json(&json!({ "events": [] }))
-        .send()
-        .await
-        .unwrap();
+    let empty = post_events(&client, &base, &cookie, &interview, &json!([])).await;
     assert_eq!(empty.status(), 400);
     assert_eq!(
         empty.json::<Value>().await.unwrap()["code"],
@@ -1163,50 +1006,27 @@ async fn replay_events_are_owner_scoped() {
     // The byte ceiling, over HTTP, with one row standing in for eight megabytes
     // of replay: what is under test is the refusal and the flag, not SQLite's
     // ability to hold five thousand rows.
-    {
-        let connection = rusqlite::Connection::open(&path).unwrap();
-        connection
-            .execute(
-                "
-        INSERT INTO recordings (
-            id, account_id, interview_id, room_name, idempotency_key,
-            recipient_email, state, created_at, updated_at
-        ) VALUES ('rec-replay', 1, ?1, 'interview-abc12345', ?1,
-            'one@example.test', 'recording', 1, 1)
-        ",
-                [&interview],
-            )
-            .unwrap();
-        connection
-            .execute(
-                "
+
+    insert_recording(&path, "rec-replay", &interview, "recording");
+    run(
+        &path,
+        "
         INSERT INTO replay_events (interview_id, seq, kind, at, payload, bytes, received_at)
         VALUES (?1, 9999, 'transcript', 1, '{}', ?2, 1)
         ",
-                rusqlite::params![&interview, codetrial::recording::MAX_REPLAY_BYTES],
-            )
-            .unwrap();
-    }
-    let over = client
-        .post(format!("{base}/api/interviews/{interview}/events"))
-        .header("cookie", cookie.clone())
-        .json(&json!({ "events": [event] }))
-        .send()
-        .await
-        .unwrap();
+        rusqlite::params![&interview, codetrial::recording::MAX_REPLAY_BYTES],
+    );
+    let over = post_events(&client, &base, &cookie, &interview, &json!([event])).await;
     assert_eq!(over.status(), 413);
     assert_eq!(
         over.json::<Value>().await.unwrap()["code"],
         "replay_quota_exceeded"
     );
-    let (state, flag): (String, i64) = rusqlite::Connection::open(&path)
-        .unwrap()
-        .query_row(
-            "SELECT state, quota_exceeded FROM recordings WHERE id = 'rec-replay'",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .unwrap();
+    let (state, flag): (String, i64) = row(
+        &path,
+        "SELECT state, quota_exceeded FROM recordings WHERE id = 'rec-replay'",
+        [],
+    );
     assert_eq!(
         (state.as_str(), flag),
         ("recording", 1),
@@ -1217,30 +1037,16 @@ async fn replay_events_are_owner_scoped() {
     // candidate has said stop, and a replay that keeps growing past a
     // withdrawal is not a withdrawal.
     {
-        let withdrawn = client
-            .delete(format!("{base}/api/interviews/{interview}/consent"))
-            .header("cookie", cookie.clone())
-            .send()
-            .await
-            .unwrap();
+        let withdrawn = withdraw(&client, &base, &cookie, &interview).await;
         assert_eq!(withdrawn.status(), 204);
     }
-    let flushed = client
-        .post(format!("{base}/api/interviews/{interview}/events"))
-        .header("cookie", cookie.clone())
-        .json(&json!({ "events": [event] }))
-        .send()
-        .await
-        .unwrap();
+    let flushed = post_events(&client, &base, &cookie, &interview, &json!([event])).await;
     assert_eq!(flushed.status(), 404);
-    let stored_after: i64 = rusqlite::Connection::open(&path)
-        .unwrap()
-        .query_row(
-            "SELECT COUNT(*) FROM replay_events WHERE interview_id = ?1",
-            [&interview],
-            |row| row.get(0),
-        )
-        .unwrap();
+    let stored_after: i64 = cell(
+        &path,
+        "SELECT COUNT(*) FROM replay_events WHERE interview_id = ?1",
+        [&interview],
+    );
     assert_eq!(
         stored_after, 3,
         "the two stored above plus the synthetic quota row, and nothing after the withdrawal"
@@ -1260,54 +1066,32 @@ async fn the_recorder_reads_the_replay_for_the_room_its_token_names() {
     let (base, server, path, client, cookie) = recorded_server("replay-room-token").await;
     let interview = start_interview(&client, &base, &cookie).await;
     let room = "interview-abc12345";
-    rusqlite::Connection::open(&path)
-        .unwrap()
-        .execute(
-            "
-        INSERT INTO recordings (
-            id, account_id, interview_id, room_name, idempotency_key,
-            recipient_email, state, created_at, updated_at
-        ) VALUES ('rec-room', 1, ?1, ?2, ?1, 'one@example.test', 'recording', 1, 1)
-        ",
-            [&interview, &room.to_string()],
-        )
-        .unwrap();
+    insert_recording(&path, "rec-room", &interview, "recording");
     let event = |kind: &str, text: &str| envelope(kind, json!({ "text": text }));
-    let posted = client
-        .post(format!("{base}/api/interviews/{interview}/events"))
-        .header("cookie", cookie.clone())
-        // The `avatar` and `lifecycle` rows are what make the assertion below
-        // able to fail. They are the only kinds the snapshot's collapse and the
-        // review read's differ on, so without them the template's answer is the
-        // same either way and "the template still gets the collapsed snapshot"
-        // held whether or not this route honoured the parameter, which is the
-        // one thing it exists to catch.
-        .json(&json!({ "events": [
+
+    // The `avatar` and `lifecycle` rows are what make the assertion below able
+    // to fail. They are the only kinds the snapshot's collapse and the review
+    // read's differ on, so without them the template's answer is the same
+    // either way and "the template still gets the collapsed snapshot" held
+    // whether or not this route honoured the parameter, which is the one thing
+    // it exists to catch.
+    let posted = post_events(
+        &client,
+        &base,
+        &cookie,
+        &interview,
+        &json!([
             envelope("avatar", json!({ "state": "speaking" })),
             event("editor", "first draft"),
             event("transcript", "hello"),
             envelope("avatar", json!({ "state": "listening" })),
             envelope("lifecycle", json!({ "state": "paused" })),
             event("editor", "second draft"),
-        ] }))
-        .send()
-        .await
-        .unwrap();
+        ]),
+    )
+    .await;
     assert_eq!(posted.status(), 200);
 
-    let token_for = |room: &str| {
-        codetrial::token::livekit_token(codetrial::token::LivekitTokenInput {
-            api_key: "devkey",
-            api_secret: "devsecret",
-            identity: "EG_recorder",
-            name: "recorder",
-            room,
-            metadata: "",
-            agent: false,
-            now_seconds: codetrial::current_epoch_seconds(),
-        })
-        .unwrap()
-    };
     let replay = |token: String, query: &str| {
         let url = format!("{base}/api/recording/replay{query}");
         let client = client.clone();
@@ -1321,7 +1105,7 @@ async fn the_recorder_reads_the_replay_for_the_room_its_token_names() {
         }
     };
 
-    let snapshot = replay(token_for(room), "").await;
+    let snapshot = replay(recorder_token(room, "devsecret"), "").await;
     assert_eq!(snapshot.status(), 200);
     let body = snapshot.json::<Value>().await.unwrap();
     assert_eq!(body["seq"], 5);
@@ -1341,7 +1125,7 @@ async fn the_recorder_reads_the_replay_for_the_room_its_token_names() {
     // kind is that a template joining late should learn Jim's current state
     // without replaying the interview; a refactor that plumbed `avatar=history`
     // through to here would undo that with nothing to notice.
-    let unwidened = replay(token_for(room), "?avatar=history").await;
+    let unwidened = replay(recorder_token(room, "devsecret"), "?avatar=history").await;
     assert_eq!(unwidened.status(), 200);
     assert_eq!(
         unwidened.json::<Value>().await.unwrap()["events"]
@@ -1356,7 +1140,7 @@ async fn the_recorder_reads_the_replay_for_the_room_its_token_names() {
 
     // The tail keeps every frame, superseded or not: a reader carrying on from
     // a snapshot is replaying, and a frame it never saw is not one to skip.
-    let tail = replay(token_for(room), "?after=0").await;
+    let tail = replay(recorder_token(room, "devsecret"), "?after=0").await;
     assert_eq!(tail.status(), 200);
     assert_eq!(
         tail.json::<Value>().await.unwrap()["events"]
@@ -1367,21 +1151,11 @@ async fn the_recorder_reads_the_replay_for_the_room_its_token_names() {
     );
 
     // A token for another room opens nothing here.
-    let elsewhere = replay(token_for("interview-def67890"), "").await;
+    let elsewhere = replay(recorder_token("interview-def67890", "devsecret"), "").await;
     assert_eq!(elsewhere.status(), 404);
 
     // Forged and absent credentials are the same answer.
-    let forged = codetrial::token::livekit_token(codetrial::token::LivekitTokenInput {
-        api_key: "devkey",
-        api_secret: "not-the-secret",
-        identity: "EG_recorder",
-        name: "recorder",
-        room,
-        metadata: "",
-        agent: false,
-        now_seconds: codetrial::current_epoch_seconds(),
-    })
-    .unwrap();
+    let forged = recorder_token(room, "not-the-secret");
     assert_eq!(replay(forged, "").await.status(), 401);
     assert_eq!(
         client
@@ -1410,12 +1184,7 @@ async fn a_refused_recording_says_which_refusal_it_was() {
 
     // No room yet, because nothing minted a token for this interview.
     let interview = start_interview(&client, &base, &cookie).await;
-    let refused = client
-        .post(format!("{base}/api/interviews/{interview}/recording"))
-        .header("cookie", cookie.clone())
-        .send()
-        .await
-        .unwrap();
+    let refused = ask_recording(&client, &base, &cookie, &interview).await;
     assert_eq!(refused.status(), 409);
     assert_eq!(
         refused.json::<Value>().await.unwrap()["code"],
@@ -1426,12 +1195,7 @@ async fn a_refused_recording_says_which_refusal_it_was() {
     // An interview that is not this account's is refused as if it did not
     // exist, which is the same answer as consent withdrawn on purpose.
     let (other_cookie, _) = second_account(&client, &base, &path).await;
-    let theirs = client
-        .post(format!("{base}/api/interviews/{interview}/recording"))
-        .header("cookie", other_cookie)
-        .send()
-        .await
-        .unwrap();
+    let theirs = ask_recording(&client, &base, &other_cookie, &interview).await;
     assert_ne!(
         theirs.status(),
         202,
@@ -1484,16 +1248,7 @@ async fn each_webhook_kind_moves_the_row_and_answers_for_itself() {
         .unwrap();
     drop(connection);
 
-    let state = || -> String {
-        rusqlite::Connection::open(&path)
-            .unwrap()
-            .query_row(
-                "SELECT state FROM recordings WHERE id = 'rec-kinds'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap()
-    };
+    let state = || state_of(&path, "rec-kinds");
 
     let egress_started = json!({
         "event": "egress_started",
@@ -1576,40 +1331,33 @@ async fn a_full_page_offers_a_cursor_only_when_more_follows() {
     // One recording per interview, which the schema enforces, so each row
     // brings its own.
     let insert = |count: i64| {
-        let connection = rusqlite::Connection::open(&path).unwrap();
-        connection.execute("DELETE FROM recordings", []).unwrap();
+        run(&path, "DELETE FROM recordings", []);
         for row in 0..count {
             let interview_id = format!("int-page-{row}");
             let room = format!("interview-page{row:04}");
 
             // With its room, because an interview still waiting for one is
             // unique per account and consent version, and these are past.
-            connection
-                .execute(
-                    "INSERT OR IGNORE INTO interviews
+            run(
+                &path,
+                "INSERT OR IGNORE INTO interviews
                        (id, account_id, consent_version, consent_at, room_name)
                        VALUES (?1, 1, '2026-08-21', 1, ?2)",
-                    [&interview_id, &room],
-                )
-                .unwrap();
-            connection
-                .execute(
-                    "INSERT INTO recordings (
+                [&interview_id, &room],
+            );
+            run(
+                &path,
+                "INSERT INTO recordings (
                          id, account_id, interview_id, room_name, idempotency_key,
                          recipient_email, state, created_at, updated_at
                      ) VALUES (?1, 1, ?2, ?3, ?1, 'one@example.test', 'ready', ?4, ?4)",
-                    rusqlite::params![format!("rec-page-{row}"), interview_id, room, 1000 + row],
-                )
-                .unwrap();
+                rusqlite::params![format!("rec-page-{row}"), interview_id, room, 1000 + row],
+            );
         }
     };
     let listing = || async {
-        client
-            .get(format!("{base}/api/recordings"))
-            .header("cookie", &cookie)
-            .send()
+        get(&client, &format!("{base}/api/recordings"), &cookie)
             .await
-            .unwrap()
             .json::<Value>()
             .await
             .unwrap()
@@ -1676,25 +1424,21 @@ async fn a_webhook_from_another_project_does_not_touch_the_room() {
     // that has gone quiet. A recording reaped for being stale would look
     // exactly like one the intruder ended.
     let now = codetrial::current_epoch_seconds_i64();
-    rusqlite::Connection::open(&path)
-        .unwrap()
-        .execute(
-            "INSERT INTO interviews (id, account_id, consent_version, consent_at)
+    run(
+        &path,
+        "INSERT INTO interviews (id, account_id, consent_version, consent_at)
                VALUES ('int-other', 1, '2026-08-21', ?1)",
-            [now],
-        )
-        .unwrap();
-    rusqlite::Connection::open(&path)
-        .unwrap()
-        .execute(
-            "INSERT INTO recordings (
+        [now],
+    );
+    run(
+        &path,
+        "INSERT INTO recordings (
                  id, account_id, interview_id, room_name, idempotency_key,
                  recipient_email, state, egress_id, created_at, updated_at
              ) VALUES ('rec-other', 1, 'int-other', 'interview-abc12345', 'idem-other',
                  'one@example.test', 'recording', 'EG_other', ?1, ?1)",
-            [now],
-        )
-        .unwrap();
+        [now],
+    );
 
     let (base, server) = spawn_web_server(config).await;
     let client = http_client();
@@ -1716,16 +1460,7 @@ async fn a_webhook_from_another_project_does_not_touch_the_room() {
         "the message is answered rather than retried forever"
     );
 
-    let state = || -> String {
-        rusqlite::Connection::open(&path)
-            .unwrap()
-            .query_row(
-                "SELECT state FROM recordings WHERE id = 'rec-other'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap()
-    };
+    let state = || state_of(&path, "rec-other");
     assert_eq!(
         state(),
         "recording",
@@ -1797,16 +1532,7 @@ async fn an_unsigned_webhook_cannot_move_a_recording() {
 
     let (base, server) = spawn_web_server(config).await;
     let client = http_client();
-    let state = || -> String {
-        rusqlite::Connection::open(&path)
-            .unwrap()
-            .query_row(
-                "SELECT state FROM recordings WHERE id = 'rec-unsigned'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap()
-    };
+    let state = || state_of(&path, "rec-unsigned");
 
     let failed = json!({
         "event": "egress_ended",
@@ -1897,16 +1623,7 @@ async fn the_server_starts_the_recording_workers() {
 
     let (_base, server) = spawn_web_server(config).await;
 
-    let state = || {
-        rusqlite::Connection::open(&path)
-            .unwrap()
-            .query_row(
-                "SELECT state FROM recordings WHERE id = 'rec-worker'",
-                [],
-                |row| row.get::<_, String>(0),
-            )
-            .unwrap()
-    };
+    let state = || state_of(&path, "rec-worker");
     for _ in 0..400 {
         if state() == "failed" {
             server.shutdown().await;
@@ -1922,77 +1639,6 @@ async fn the_server_starts_the_recording_workers() {
     panic!("the sweeper never ran: the recording is still {reached}");
 }
 
-/// A storage failure is not the same answer as no such recording.
-///
-/// This route is what the recording template asks before it decides a replay
-/// exists. A read that failed used to arrive as `404`, which tells the template
-/// the recording is gone: a permanent answer to a temporary condition, and one
-/// no caller retries.
-#[tokio::test]
-async fn a_replay_read_that_fails_is_not_reported_as_missing() {
-    let (base, server, path, client, cookie) = recorded_server("replay-read-error").await;
-    let interview = start_interview(&client, &base, &cookie).await;
-    let room = "interview-abc12345";
-    rusqlite::Connection::open(&path)
-        .unwrap()
-        .execute(
-            "
-        INSERT INTO recordings (
-            id, account_id, interview_id, room_name, idempotency_key,
-            recipient_email, state, created_at, updated_at
-        ) VALUES ('rec-err', 1, ?1, ?2, ?1, 'one@example.test', 'recording', 1, 1)
-        ",
-            [&interview, &room.to_string()],
-        )
-        .unwrap();
-    let token = codetrial::token::livekit_token(codetrial::token::LivekitTokenInput {
-        api_key: "devkey",
-        api_secret: "devsecret",
-        identity: "EG_recorder",
-        name: "recorder",
-        room,
-        metadata: "",
-        agent: false,
-        now_seconds: codetrial::current_epoch_seconds(),
-    })
-    .unwrap();
-    let replay = |token: String| {
-        let url = format!("{base}/api/recording/replay");
-        let client = client.clone();
-        async move {
-            client
-                .get(url)
-                .header("authorization", token)
-                .send()
-                .await
-                .unwrap()
-        }
-    };
-
-    assert_eq!(
-        replay(token.clone()).await.status(),
-        200,
-        "the room this token names has a recording to read"
-    );
-
-    // The table out from under the read, which is the shape a storage failure
-    // takes here: the query errors rather than returning no rows.
-    rusqlite::Connection::open(&path)
-        .unwrap()
-        .execute_batch("DROP TABLE recordings")
-        .unwrap();
-
-    let broken = replay(token).await;
-    assert_eq!(
-        broken.status(),
-        500,
-        "a failed read is not the answer 'no such recording'"
-    );
-
-    server.shutdown().await;
-    remove_database(path).await;
-}
-
 /// The template is told when the replay it asks for has expired.
 ///
 /// This route has no `gone_response` ahead of it, so the `410` comes from the
@@ -2003,29 +1649,9 @@ async fn the_recorder_is_told_when_the_replay_has_expired() {
     let (base, server, path, client, cookie) = recorded_server("replay-room-expired").await;
     let interview = start_interview(&client, &base, &cookie).await;
     let room = "interview-abc12345";
-    rusqlite::Connection::open(&path)
-        .unwrap()
-        .execute(
-            "
-        INSERT INTO recordings (
-            id, account_id, interview_id, room_name, idempotency_key,
-            recipient_email, state, created_at, updated_at, expires_at
-        ) VALUES ('rec-expired', 1, ?1, ?2, ?1, 'one@example.test', 'ready', 10, 10, 1)
-        ",
-            [&interview, &room.to_string()],
-        )
-        .unwrap();
-    let token = codetrial::token::livekit_token(codetrial::token::LivekitTokenInput {
-        api_key: "devkey",
-        api_secret: "devsecret",
-        identity: "EG_recorder",
-        name: "recorder",
-        room,
-        metadata: "",
-        agent: false,
-        now_seconds: codetrial::current_epoch_seconds(),
-    })
-    .unwrap();
+    insert_recording(&path, "rec-expired", &interview, "ready");
+    run(&path, "UPDATE recordings SET expires_at = 1", []);
+    let token = recorder_token(room, "devsecret");
 
     let expired = client
         .get(format!("{base}/api/recording/replay"))
@@ -2048,48 +1674,22 @@ async fn the_recorder_is_told_when_the_replay_has_expired() {
 async fn history_lists_own_recordings_only() {
     let (base, server, path, client, cookie) = recorded_server("history-lists").await;
     let interview = start_interview(&client, &base, &cookie).await;
-    {
-        let connection = rusqlite::Connection::open(&path).unwrap();
-        connection
-            .execute_batch(
-                "INSERT INTO users (id, github_id, login, email, email_verified, created_at, updated_at)
-                   VALUES (2, 202, 'two', 'two@example.test', 1, 1, 1);
-                 INSERT INTO interviews (id, account_id, consent_version, consent_at)
-                   VALUES ('int-theirs', 2, '2026-08-21', 1);",
-            )
-            .unwrap();
-        connection
-            .execute(
-                "
+
+    insert_their_interview(&path);
+    run(
+        &path,
+        "
         INSERT INTO recordings (
             id, account_id, interview_id, room_name, idempotency_key,
             recipient_email, state, created_at, updated_at, ready_at, expires_at
         ) VALUES ('rec-mine', 1, ?1, 'interview-abc12345', ?1,
             'one@example.test', 'ready', 10, 10, 12, 99999999999)
         ",
-                [&interview],
-            )
-            .unwrap();
-        connection
-            .execute(
-                "
-        INSERT INTO recordings (
-            id, account_id, interview_id, room_name, idempotency_key,
-            recipient_email, state, created_at, updated_at
-        ) VALUES ('rec-theirs', 2, 'int-theirs', 'interview-def67890', 'int-theirs',
-            'two@example.test', 'ready', 11, 11)
-        ",
-                [],
-            )
-            .unwrap();
-    }
+        [&interview],
+    );
+    run(&path, THEIR_RECORDING, []);
 
-    let listed = client
-        .get(format!("{base}/api/recordings"))
-        .header("cookie", cookie.clone())
-        .send()
-        .await
-        .unwrap();
+    let listed = get(&client, &format!("{base}/api/recordings"), &cookie).await;
     assert_eq!(listed.status(), 200);
     let body = listed.json::<Value>().await.unwrap();
     assert_eq!(
@@ -2106,12 +1706,7 @@ async fn history_lists_own_recordings_only() {
 
     // The detail carries no handle to media: not the object path, not the Drive
     // file, not the permission.
-    let detail = client
-        .get(format!("{base}/api/recordings/rec-mine"))
-        .header("cookie", cookie.clone())
-        .send()
-        .await
-        .unwrap();
+    let detail = get(&client, &format!("{base}/api/recordings/rec-mine"), &cookie).await;
     assert_eq!(detail.status(), 200);
     let detail = detail.json::<Value>().await.unwrap();
     assert_eq!(detail["state"], "ready");
@@ -2131,36 +1726,27 @@ async fn history_lists_own_recordings_only() {
 #[tokio::test]
 async fn history_cross_account_denied() {
     let (base, server, path, client, cookie) = recorded_server("history-cross").await;
-    {
-        let connection = rusqlite::Connection::open(&path).unwrap();
-        connection
-            .execute_batch(
-                "INSERT INTO users (id, github_id, login, email, email_verified, created_at, updated_at)
-                   VALUES (2, 202, 'two', 'two@example.test', 1, 1, 1);
-                 INSERT INTO interviews (id, account_id, consent_version, consent_at)
-                   VALUES ('int-theirs', 2, '2026-08-21', 1);
-                 INSERT INTO recordings (
-                     id, account_id, interview_id, room_name, idempotency_key,
-                     recipient_email, state, created_at, updated_at
-                 ) VALUES ('rec-theirs', 2, 'int-theirs', 'interview-def67890', 'int-theirs',
-                     'two@example.test', 'ready', 11, 11);
-                 INSERT INTO replay_events (interview_id, seq, kind, at, payload, bytes, received_at)
-                   VALUES ('int-theirs', 0, 'transcript', 1, '{}', 2, 1);",
-            )
-            .unwrap();
-    }
+
+    insert_their_interview(&path);
+    run(&path, THEIR_RECORDING, []);
+    run(
+        &path,
+        "INSERT INTO replay_events (interview_id, seq, kind, at, payload, bytes, received_at)
+                   VALUES ('int-theirs', 0, 'transcript', 1, '{}', 2, 1)",
+        [],
+    );
 
     // Not `403`: an account that does not own a recording should not learn that
     // it exists. The two paths are refused by two different scopings, which is
     // the point of asking both: the detail is scoped by `recording_summary`'s
     // `account_id`, and the events by the replay read's own ownership check.
     for path_suffix in ["", "/events", "/events?avatar=history"] {
-        let response = client
-            .get(format!("{base}/api/recordings/rec-theirs{path_suffix}"))
-            .header("cookie", cookie.clone())
-            .send()
-            .await
-            .unwrap();
+        let response = get(
+            &client,
+            &format!("{base}/api/recordings/rec-theirs{path_suffix}"),
+            &cookie,
+        )
+        .await;
         assert_eq!(response.status(), 404, "{path_suffix}");
     }
     let signed_out = client
@@ -2173,12 +1759,12 @@ async fn history_cross_account_denied() {
     // A cursor that does not parse is refused rather than read as "start
     // again", which would hand back the first page and look like a list that
     // repeats itself.
-    let nonsense = client
-        .get(format!("{base}/api/recordings?before=not-a-cursor"))
-        .header("cookie", cookie.clone())
-        .send()
-        .await
-        .unwrap();
+    let nonsense = get(
+        &client,
+        &format!("{base}/api/recordings?before=not-a-cursor"),
+        &cookie,
+    )
+    .await;
     assert_eq!(nonsense.status(), 400);
     assert_eq!(
         nonsense.json::<Value>().await.unwrap()["code"],
@@ -2193,21 +1779,9 @@ async fn history_cross_account_denied() {
 async fn history_expired_returns_410() {
     let (base, server, path, client, cookie) = recorded_server("history-expired").await;
     let interview = start_interview(&client, &base, &cookie).await;
-    {
-        let connection = rusqlite::Connection::open(&path).unwrap();
-        connection
-            .execute(
-                "
-        INSERT INTO recordings (
-            id, account_id, interview_id, room_name, idempotency_key,
-            recipient_email, state, created_at, updated_at, expires_at
-        ) VALUES ('rec-expired', 1, ?1, 'interview-abc12345', ?1,
-            'one@example.test', 'ready', 10, 10, 1)
-        ",
-                [&interview],
-            )
-            .unwrap();
-    }
+
+    insert_recording(&path, "rec-expired", &interview, "ready");
+    run(&path, "UPDATE recordings SET expires_at = 1", []);
 
     // Gone rather than missing: this account owns the interview and is owed the
     // difference between "never yours" and "not any more".
@@ -2219,12 +1793,12 @@ async fn history_expired_returns_410() {
     // guard, is `replay_review_is_gone_when_the_snapshot_is` in
     // `tests/recording.rs`, which calls it directly.
     for path_suffix in ["", "/events", "/events?avatar=history"] {
-        let response = client
-            .get(format!("{base}/api/recordings/rec-expired{path_suffix}"))
-            .header("cookie", cookie.clone())
-            .send()
-            .await
-            .unwrap();
+        let response = get(
+            &client,
+            &format!("{base}/api/recordings/rec-expired{path_suffix}"),
+            &cookie,
+        )
+        .await;
         assert_eq!(response.status(), 410, "{path_suffix}");
         assert_eq!(
             response.json::<Value>().await.unwrap()["code"],
@@ -2235,23 +1809,21 @@ async fn history_expired_returns_410() {
     // A deleted recording says so in its own words, because the two are
     // different things to a person: one waited too long, the other was taken
     // away.
-    rusqlite::Connection::open(&path)
-        .unwrap()
-        .execute(
-            "
+    run(
+        &path,
+        "
         UPDATE recordings SET state = 'deleted', deleted_at = 5, expires_at = NULL,
             room_name = NULL, recipient_email = NULL WHERE id = 'rec-expired'
         ",
-            [],
-        )
-        .unwrap();
+        [],
+    );
     for path_suffix in ["", "/events", "/events?avatar=history"] {
-        let deleted = client
-            .get(format!("{base}/api/recordings/rec-expired{path_suffix}"))
-            .header("cookie", cookie.clone())
-            .send()
-            .await
-            .unwrap();
+        let deleted = get(
+            &client,
+            &format!("{base}/api/recordings/rec-expired{path_suffix}"),
+            &cookie,
+        )
+        .await;
         assert_eq!(deleted.status(), 410, "{path_suffix}");
         assert_eq!(
             deleted.json::<Value>().await.unwrap()["code"],
@@ -2275,50 +1847,40 @@ async fn history_expired_returns_410() {
 async fn history_events_avatar_history_returns_every_state() {
     let (base, server, path, client, cookie) = recorded_server("history-avatar").await;
     let interview = start_interview(&client, &base, &cookie).await;
-    {
-        let connection = rusqlite::Connection::open(&path).unwrap();
-        connection
-            .execute(
-                "
-        INSERT INTO recordings (
-            id, account_id, interview_id, room_name, idempotency_key,
-            recipient_email, state, created_at, updated_at
-        ) VALUES ('rec-window', 1, ?1, 'interview-abc12345', ?1,
-            'one@example.test', 'ready', 10, 10)
-        ",
-                [&interview],
-            )
-            .unwrap();
-    }
 
-    let posted = client
-        .post(format!("{base}/api/interviews/{interview}/events"))
-        .header("cookie", cookie.clone())
-        .json(&json!({ "events": [
+    insert_recording(&path, "rec-window", &interview, "ready");
 
+    let posted = post_events(
+        &client,
+        &base,
+        &cookie,
+        &interview,
+        &json!([
             // The states the server publishes, so this is a replay a real
             // interview could produce: `src/livekit.rs` writes `listening` and
             // `speaking` and nothing writes `thinking`.
             envelope("avatar", json!({ "state": "speaking" })),
             envelope("editor", json!({ "code": "first draft" })),
-            envelope("transcript", json!({ "speaker": "you", "text": "a hash map" })),
+            envelope(
+                "transcript",
+                json!({ "speaker": "you", "text": "a hash map" })
+            ),
             envelope("avatar", json!({ "state": "listening" })),
             envelope("editor", json!({ "code": "second draft" })),
             envelope("lifecycle", json!({ "state": "paused" })),
             envelope("avatar", json!({ "state": "speaking" })),
-        ] }))
-        .send()
-        .await
-        .unwrap();
+        ]),
+    )
+    .await;
     assert_eq!(posted.status(), 200);
 
     let rows = async |query: &str| {
-        let response = client
-            .get(format!("{base}/api/recordings/rec-window/events{query}"))
-            .header("cookie", cookie.clone())
-            .send()
-            .await
-            .unwrap();
+        let response = get(
+            &client,
+            &format!("{base}/api/recordings/rec-window/events{query}"),
+            &cookie,
+        )
+        .await;
         assert_eq!(response.status(), 200, "{query}");
         response.json::<Value>().await.unwrap()["events"]
             .as_array()
@@ -2385,3 +1947,5 @@ async fn history_events_avatar_history_returns_every_state() {
     server.shutdown().await;
     remove_database(path).await;
 }
+
+include!("recording_parts/replay_route.rs");

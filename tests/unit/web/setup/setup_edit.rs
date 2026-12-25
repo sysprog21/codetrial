@@ -9,29 +9,13 @@ use crate::config::{PRIMARY_PROVIDER_ID, Provider, ProviderPool};
 const NEW_KEY: &str = "new-key";
 const NEW_SECRET: &str = "new-secret";
 
-struct Scratch(PathBuf);
+use crate::scratch::Scratch;
 
-impl Scratch {
-    fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "codetrial-setup-edit-{}",
-            crate::accounts::random_token(12).unwrap()
-        ));
-        std::fs::create_dir(&path).unwrap();
-        Self(path)
-    }
-
-    fn config(&self, contents: &str) -> PathBuf {
-        let path = self.0.join("codetrial.env.local");
-        std::fs::write(&path, contents).unwrap();
-        path
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
+/// Writes the config file of a launch into `dir`.
+fn config_file(dir: &Path, contents: &str) -> PathBuf {
+    let path = dir.join("codetrial.env.local");
+    std::fs::write(&path, contents).unwrap();
+    path
 }
 
 #[test]
@@ -112,8 +96,8 @@ fn a_tab_after_export_names_the_same_key() {
 
 #[test]
 fn only_a_loopback_launch_with_a_code_and_without_a_proxy_may_change_keys() {
-    let scratch = Scratch::new();
-    let path = scratch.config("LIVEKIT_API_KEY=old\n");
+    let scratch = Scratch::dir("setup-edit");
+    let path = config_file(&scratch, "LIVEKIT_API_KEY=old\n");
     let context = |path: &Path, bound: &str, standalone: bool, hops| {
         SetupContext::new(
             path.to_path_buf(),
@@ -137,7 +121,7 @@ fn only_a_loopback_launch_with_a_code_and_without_a_proxy_may_change_keys() {
     }
     #[cfg(unix)]
     {
-        let link = scratch.0.join("link.env");
+        let link = scratch.join("link.env");
         std::os::unix::fs::symlink(&path, &link).unwrap();
         assert!(context(&link, "127.0.0.1:3000", true, 0).is_none());
     }
@@ -224,12 +208,12 @@ impl Server {
     /// A running server whose config names the LiveKit project at `livekit`
     /// with keys that project refuses, so a save has to bring the new pair.
     async fn start(livekit: &str, dispatcher: Option<Arc<dyn RoomDispatcher>>) -> Self {
-        let scratch = Scratch::new();
+        let scratch = Scratch::dir("setup-edit");
         let contents = format!(
             "# keep this\nLIVEKIT_URL={livekit}\nLIVEKIT_API_KEY=old-key\n\
              LIVEKIT_API_SECRET=old-secret\nSESSION_SECRET=keep-session\n"
         );
-        let path = scratch.config(&contents);
+        let path = config_file(&scratch, &contents);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let bound = listener.local_addr().unwrap();
         let values = crate::config::parse_config(&contents)
@@ -240,30 +224,7 @@ impl Server {
             SetupContext::new(path.clone(), values, bound, Some("code".to_string()), 0).unwrap();
         let code = context.code().to_string();
         let config = super::super::WebServerConfig {
-            web_dir: PathBuf::new(),
-            github_client_id: None,
-            github_client_secret: None,
-            session_secret: None,
-            db_path: None,
-            github_oauth_base_url: None,
-            github_api_base_url: None,
-            room_prefix: "interview".to_string(),
-            fixed_room_name: None,
-            production: false,
-            compiler_explorer_enabled: false,
             guest_mode_enabled: true,
-            default_duration_min: crate::config::DEFAULT_DURATION_MIN,
-            trusted_proxy_hops: 0,
-            allowed_hosts: Vec::new(),
-            recording: None,
-            peer: None,
-            peer_observer: None,
-            probe_provider_quota: false,
-            provision_rooms: false,
-            document_models: None,
-            update_check_commit: None,
-            tasks: None,
-            task_mode_requested: false,
             pool: ProviderPool {
                 providers: vec![Provider {
                     id: PRIMARY_PROVIDER_ID.to_string(),
@@ -273,6 +234,7 @@ impl Server {
                     google_api_keys: Vec::new(),
                 }],
             },
+            ..crate::web::tests::web_config()
         };
         let service = super::super::web_router(config, dispatcher, None, Some(Arc::new(context)))
             .into_make_service_with_connect_info::<SocketAddr>();
@@ -316,7 +278,7 @@ impl Server {
     /// The config as it was, and nothing left beside it.
     fn unchanged(&self) {
         assert_eq!(std::fs::read_to_string(&self.path).unwrap(), self.contents);
-        assert_eq!(std::fs::read_dir(&self.scratch.0).unwrap().count(), 1);
+        assert_eq!(std::fs::read_dir(&*self.scratch).unwrap().count(), 1);
     }
 }
 
@@ -421,7 +383,7 @@ async fn a_save_writes_only_the_new_keys_and_this_process_keeps_the_old_ones() {
              LIVEKIT_API_SECRET={NEW_SECRET}\nSESSION_SECRET=keep-session\n"
         )
     );
-    assert_eq!(std::fs::read_dir(&server.scratch.0).unwrap().count(), 1);
+    assert_eq!(std::fs::read_dir(&*server.scratch).unwrap().count(), 1);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -487,6 +449,42 @@ impl RoomDispatcher for Unknown {
     }
 }
 
+/// A file that cannot be read has not been seen to change. Restarting, which a
+/// changed one asks for, would only fail on the same file.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_config_that_cannot_be_read_is_not_called_changed() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (livekit, _livekit) = livekit().await;
+    let server = Server::start(&livekit, Some(Arc::new(Idle))).await;
+    std::fs::set_permissions(&server.path, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+    // Root reads a file whatever its mode, so there is nothing to refuse.
+    if std::fs::read(&server.path).is_ok() {
+        return;
+    }
+    let (status, body) = server
+        .save(json!({ "code": server.code, "livekitApiKey": NEW_KEY }))
+        .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    let error = body["error"].as_str().unwrap();
+    assert!(error.starts_with("could not read "), "{error}");
+}
+
+/// A config removed since launch is not what this launch read, so the save is
+/// refused as changed, the way an edited one is, rather than as unreadable.
+#[tokio::test]
+async fn a_config_removed_since_launch_is_called_changed() {
+    let (livekit, _livekit) = livekit().await;
+    let server = Server::start(&livekit, Some(Arc::new(Idle))).await;
+    std::fs::remove_file(&server.path).unwrap();
+    let (status, body) = server
+        .save(json!({ "code": server.code, "livekitApiKey": NEW_KEY }))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+}
+
 /// A save waits until no interview is running, and a dispatcher that cannot
 /// tell is taken to have one. `LocalDispatcher` can, and how it counts its
 /// rooms is tested in `tests/unit/dispatch/mod.rs`.
@@ -534,7 +532,136 @@ async fn an_edit_saved_while_the_keys_are_checked_is_kept() {
         std::fs::read_to_string(&server.path).unwrap(),
         server.contents.replace("keep-session", "edited-session")
     );
-    assert_eq!(std::fs::read_dir(&server.scratch.0).unwrap().count(), 1);
+    assert_eq!(std::fs::read_dir(&*server.scratch).unwrap().count(), 1);
+}
+
+/// A runtime with one blocking thread, so a test that holds that thread can
+/// see which work needs it.
+fn one_blocking_thread() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap()
+}
+
+/// Holds the blocking thread until the sender is used or dropped.
+fn hold_blocking_thread() -> std::sync::mpsc::Sender<()> {
+    let (release, held) = std::sync::mpsc::channel();
+    drop(tokio::task::spawn_blocking(move || held.recv()));
+    release
+}
+
+/// A LiveKit project whose first probe holds the blocking thread, and where
+/// the sender that releases it is left.
+async fn livekit_holding_the_blocking_thread() -> (
+    String,
+    tokio::task::JoinHandle<()>,
+    Arc<std::sync::OnceLock<std::sync::mpsc::Sender<()>>>,
+) {
+    let release = Arc::new(std::sync::OnceLock::new());
+    let held = Arc::clone(&release);
+    let (url, task) = livekit_calling(move || {
+        held.get_or_init(hold_blocking_thread);
+    })
+    .await;
+    (url, task, release)
+}
+
+const STILL_WAITING: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// A slow disk holds a blocking thread, not the worker that serves everyone
+/// else, for the reads and for the write.
+#[test]
+fn the_config_file_is_read_and_written_on_the_blocking_pool() {
+    one_blocking_thread().block_on(async {
+        let (livekit, _livekit, held) = livekit_holding_the_blocking_thread().await;
+        let server = Server::start(&livekit, Some(Arc::new(Idle))).await;
+
+        let release = hold_blocking_thread();
+        let mut summary = std::pin::pin!(server.summary());
+        assert!(
+            tokio::time::timeout(STILL_WAITING, &mut summary)
+                .await
+                .is_err(),
+            "the summary read the file on the async worker"
+        );
+        release.send(()).unwrap();
+        assert_eq!(summary.await["restartPending"], false);
+
+        let mut save = std::pin::pin!(server.save(json!({
+            "code": server.code,
+            "livekitApiKey": NEW_KEY,
+            "livekitApiSecret": NEW_SECRET,
+        })));
+        assert!(
+            tokio::time::timeout(STILL_WAITING, &mut save)
+                .await
+                .is_err(),
+            "the save wrote the file on the async worker"
+        );
+        server.unchanged();
+        held.get().unwrap().send(()).unwrap();
+        assert_eq!(save.await.0, StatusCode::OK);
+        assert!(
+            std::fs::read_to_string(&server.path)
+                .unwrap()
+                .contains(NEW_KEY)
+        );
+    });
+}
+
+/// A client that hangs up drops its request, not the write already handed to
+/// the blocking pool, so the next save waits for that write.
+#[test]
+fn an_abandoned_save_keeps_its_turn_until_the_file_is_written() {
+    one_blocking_thread().block_on(async {
+        let (livekit, _livekit, held) = livekit_holding_the_blocking_thread().await;
+        let scratch = Scratch::dir("setup-edit");
+        let contents = format!("LIVEKIT_URL={livekit}\n");
+        let path = config_file(&scratch, &contents);
+        let values = crate::config::parse_config(&contents)
+            .unwrap()
+            .into_iter()
+            .collect();
+        let context = SetupContext::new(
+            path.clone(),
+            values,
+            "127.0.0.1:3000".parse().unwrap(),
+            Some("code".to_string()),
+            0,
+        )
+        .unwrap();
+        let submission = json!({
+            "code": "code",
+            "livekitApiKey": NEW_KEY,
+            "livekitApiSecret": NEW_SECRET,
+        });
+
+        // The comparison after the probe is let through and the thread held
+        // again behind it, so the save is abandoned at its write.
+        let mut save = Box::pin(context.save(&submission, None));
+        assert!(
+            tokio::time::timeout(STILL_WAITING, &mut save)
+                .await
+                .is_err()
+        );
+        let release = hold_blocking_thread();
+        held.get().unwrap().send(()).unwrap();
+        assert!(
+            tokio::time::timeout(STILL_WAITING, &mut save)
+                .await
+                .is_err()
+        );
+        drop(save);
+        assert!(context.saving.try_lock().is_err(), "the write is pending");
+
+        release.send(()).unwrap();
+        let _turn = tokio::time::timeout(std::time::Duration::from_secs(10), context.saving.lock())
+            .await
+            .unwrap();
+        assert!(std::fs::read_to_string(&path).unwrap().contains(NEW_KEY));
+    });
 }
 
 #[cfg(windows)]
@@ -544,8 +671,8 @@ fn windows_replacement_is_owner_only_in_a_folder_everyone_can_read() {
     use windows_permissions::wrappers::{GetNamedSecurityInfo, SetNamedSecurityInfo};
     use windows_permissions::{LocalBox, SecurityDescriptor};
 
-    let scratch = Scratch::new();
-    let path = scratch.config("LIVEKIT_API_KEY=old\n");
+    let scratch = Scratch::dir("setup-edit");
+    let path = config_file(&scratch, "LIVEKIT_API_KEY=old\n");
     let owner = GetNamedSecurityInfo(
         &path,
         SeObjectType::SE_FILE_OBJECT,
@@ -591,11 +718,11 @@ fn windows_replacement_is_owner_only_in_a_folder_everyone_can_read() {
 
     // Everyone may read what the folder holds, and the config is its owner's.
     protect(
-        &scratch.0,
+        &scratch,
         format!("D:P(A;OICI;FA;;;{owner})(A;OICI;FR;;;WD)"),
     );
     protect(&path, format!("D:P(A;;FA;;;{owner})"));
-    assert!(dacl(&scratch.0).1.contains(";WD)"));
+    assert!(dacl(&scratch).1.contains(";WD)"));
 
     replace_file(&path, "LIVEKIT_API_KEY=new\n").unwrap();
     let (_, owner_only) = split(

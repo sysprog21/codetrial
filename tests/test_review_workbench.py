@@ -1,10 +1,8 @@
 """Explanation revisions, reviewer feedback and local HTTP access boundaries."""
 
 import errno
-import importlib.util
 import http.client
 import json
-import os
 from pathlib import Path
 import select
 import socket
@@ -16,13 +14,13 @@ from unittest import mock
 import unittest
 from urllib.parse import urlsplit
 
+import support
+
 
 HELPER = (
     Path(__file__).resolve().parents[1] / ".claude/skills/codetrial-review/workbench.py"
 )
-SPEC = importlib.util.spec_from_file_location("review_workbench", HELPER)
-workbench = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(workbench)
+workbench = support.load(HELPER)
 COMMIT_SIZES = HELPER.with_name("commit-sizes.py")
 
 
@@ -450,24 +448,7 @@ class WorkbenchTest(unittest.TestCase):
         (repo / "src").mkdir(parents=True)
 
         def git(*args):
-            return (
-                subprocess.check_output(
-                    [
-                        "git",
-                        "-c",
-                        "user.name=Test",
-                        "-c",
-                        "user.email=test@example.test",
-                        "-c",
-                        "commit.gpgsign=false",
-                        *args,
-                    ],
-                    cwd=repo,
-                    stderr=subprocess.PIPE,
-                )
-                .decode()
-                .strip()
-            )
+            return support.git(repo, *args)
 
         def collect(base):
             return json.loads(
@@ -572,21 +553,11 @@ class WorkbenchTest(unittest.TestCase):
     def test_merging_upstream_does_not_count_incoming_lines_as_the_merge(self):
         repo = self.root / "merge-repo"
         repo.mkdir()
-        env = {
-            **os.environ,
-            "GIT_CONFIG_GLOBAL": os.devnull,
-            "GIT_CONFIG_NOSYSTEM": "1",
-        }
 
         def git(*args):
-            return subprocess.check_output(
-                ["git", *args], cwd=repo, env=env, text=True
-            ).strip()
+            return support.git(repo, *args)
 
         git("init", "-q", "-b", "main")
-        git("config", "user.name", "Merge Test")
-        git("config", "user.email", "merge@example.test")
-        git("config", "commit.gpgsign", "false")
         (repo / "a.txt").write_text("a\n")
         git("add", ".")
         git("commit", "-qm", "Base")
@@ -911,6 +882,42 @@ class WorkbenchTest(unittest.TestCase):
         response = connection.getresponse()
         response.read()
         self.assertEqual(response.status, 413)
+
+    def test_a_save_answers_with_the_session_the_page_reads(self):
+        # The page puts the reply in place of its session, so a field missing
+        # from it blanks a form the contributor may be typing in.
+        self.app.save_intent({workbench.INTENT_FIELDS[0]: "Recorded before the save"})
+        connection, token = self.start_server()
+
+        def call(method, route, body=None):
+            connection.request(
+                method,
+                route,
+                json.dumps(body) if body else None,
+                {"Authorization": "Bearer " + token},
+            )
+            response = connection.getresponse()
+            value = json.loads(response.read())
+            self.assertEqual(response.status, 200, value)
+            return value
+
+        answer = "src/example.rs keeps new and drops old because the loss was silent."
+        for route in ("/api/answers", "/api/review", "/api/reflection"):
+            if route == "/api/reflection":
+                self.app.feedback(self.feedback())
+            state = call("GET", "/api/session")
+            body = {key: state[key] for key in ("identity", "revision")}
+            if route == "/api/answers":
+                body["answers"] = {"motivation": answer}
+            elif route == "/api/reflection":
+                body.update(
+                    feedback_digest=state["feedback_digest"],
+                    grade="got",
+                    correction="",
+                )
+            replied = call("PUT", route, body)
+            with self.subTest(route=route):
+                self.assertEqual(replied, call("GET", "/api/session"))
 
     def test_finishing_needs_a_confirmed_explanation(self):
         with self.assertRaisesRegex(ValueError, "Confirm your reflection"):

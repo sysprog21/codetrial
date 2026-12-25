@@ -1,6 +1,8 @@
+use std::sync::Arc;
+
 use rusqlite::OptionalExtension;
 
-use crate::accounts::Accounts;
+use crate::accounts::{Accounts, blocking};
 
 use super::{Clock, RecordingState};
 
@@ -293,7 +295,7 @@ pub fn transition(
     next: RecordingState,
     error: Option<&str>,
 ) -> rusqlite::Result<Option<(RecordingState, bool)>> {
-    transition_within(accounts, clock, recording_id, None, next, error)
+    transition_if(accounts, clock, recording_id, |_, _| true, next, error)
 }
 
 /// [`transition`], refused unless the row is still in one of `only_from`.
@@ -309,25 +311,69 @@ pub fn transition_within(
     accounts: &Accounts,
     clock: &dyn Clock,
     recording_id: &str,
-    only_from: Option<&[RecordingState]>,
+    only_from: &[RecordingState],
+    next: RecordingState,
+    error: Option<&str>,
+) -> rusqlite::Result<Option<(RecordingState, bool)>> {
+    transition_if(
+        accounts,
+        clock,
+        recording_id,
+        |state, _| only_from.contains(&state),
+        next,
+        error,
+    )
+}
+
+/// [`transition`], refused unless the row is still as `read` found it.
+///
+/// For the sweeper, whose reason to fail a row is that nothing has written it.
+/// Its list is read once and worked through over provider calls that can take
+/// minutes, and a webhook that lands meanwhile makes the row somebody's again.
+/// The table would still let a `transferring` row fail, and a failed row's
+/// media is deleted.
+pub(super) fn transition_unchanged(
+    accounts: &Accounts,
+    clock: &dyn Clock,
+    read: &Recording,
+    next: RecordingState,
+    error: Option<&str>,
+) -> rusqlite::Result<Option<(RecordingState, bool)>> {
+    transition_if(
+        accounts,
+        clock,
+        &read.id,
+        |state, updated_at| state == read.state && updated_at == read.updated_at,
+        next,
+        error,
+    )
+}
+
+/// The move itself, made only when `allowed` accepts the state and
+/// `updated_at` the row has now.
+fn transition_if(
+    accounts: &Accounts,
+    clock: &dyn Clock,
+    recording_id: &str,
+    allowed: impl FnOnce(RecordingState, i64) -> bool,
     next: RecordingState,
     error: Option<&str>,
 ) -> rusqlite::Result<Option<(RecordingState, bool)>> {
     let now = clock.now();
     accounts.with(|connection| {
-        let current: Option<String> = connection
+        let current: Option<(String, i64)> = connection
             .query_row(
-                "SELECT state FROM recordings WHERE id = ?1",
+                "SELECT state, updated_at FROM recordings WHERE id = ?1",
                 [recording_id],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
-        let Some(current) = current.as_deref().and_then(RecordingState::parse) else {
+        let Some((current, updated_at)) = current
+            .and_then(|(state, updated_at)| Some((RecordingState::parse(&state)?, updated_at)))
+        else {
             return Ok(None);
         };
-        if let Some(only_from) = only_from
-            && !only_from.contains(&current)
-        {
+        if !allowed(current, updated_at) {
             return Ok(Some((current, false)));
         }
 
@@ -367,19 +413,58 @@ pub fn transition_within(
     })
 }
 
-pub fn recording_by_id(
-    accounts: &Accounts,
+/// Runs `task` for one recording in the blocking pool, which takes only what it
+/// can own.
+pub(super) async fn on_row<T, F>(
+    accounts: &Arc<Accounts>,
     recording_id: &str,
+    task: F,
+) -> rusqlite::Result<T>
+where
+    F: FnOnce(&Accounts, &str) -> rusqlite::Result<T> + Send + 'static,
+    T: Send + 'static,
+{
+    let accounts = Arc::clone(accounts);
+    let id = recording_id.to_string();
+    blocking(move || task(&accounts, &id)).await
+}
+
+/// Every recording the `WHERE` clause `filter` names over `params`.
+pub(super) fn recordings_where(
+    accounts: &Accounts,
+    filter: &str,
+    params: impl rusqlite::Params,
+) -> rusqlite::Result<Vec<Recording>> {
+    accounts.with(|connection| {
+        connection
+            .prepare(&format!("{SELECT_RECORDING} WHERE {filter}"))?
+            .query_map(params, row_to_recording)?
+            .collect()
+    })
+}
+
+/// The one recording the `WHERE` clause `filter` names over `params`.
+fn one_recording(
+    accounts: &Accounts,
+    filter: &str,
+    params: impl rusqlite::Params,
 ) -> rusqlite::Result<Option<Recording>> {
     accounts.with(|connection| {
         connection
             .query_row(
-                &format!("{SELECT_RECORDING} WHERE id = ?1"),
-                [recording_id],
+                &format!("{SELECT_RECORDING} WHERE {filter}"),
+                params,
                 row_to_recording,
             )
             .optional()
     })
+}
+
+pub fn recording_by_id(
+    accounts: &Accounts,
+    recording_id: &str,
+) -> rusqlite::Result<Option<Recording>> {
+    one_recording(accounts, "id = ?1", [recording_id])
 }
 
 pub fn recording_for_interview(
@@ -387,45 +472,39 @@ pub fn recording_for_interview(
     interview_id: &str,
     account_id: i64,
 ) -> rusqlite::Result<Option<Recording>> {
-    accounts.with(|connection| {
-        connection
-            .query_row(
-                &format!("{SELECT_RECORDING} WHERE interview_id = ?1 AND account_id = ?2"),
-                (interview_id, account_id),
-                row_to_recording,
-            )
-            .optional()
-    })
+    one_recording(
+        accounts,
+        "interview_id = ?1 AND account_id = ?2",
+        (interview_id, account_id),
+    )
 }
 
+/// The recording a room is on now: the newest one still in progress, or the
+/// newest of all once none is.
+///
+/// A pinned development room is handed to one interview after another, so its
+/// name stands on several rows and an old one may belong to another account. A
+/// finished row still answers, because the recorder has to be told that its
+/// replay expired rather than that there was none.
 pub fn recording_for_room(
     accounts: &Accounts,
     room_name: &str,
 ) -> rusqlite::Result<Option<Recording>> {
-    accounts.with(|connection| {
-        connection
-            .query_row(
-                &format!("{SELECT_RECORDING} WHERE room_name = ?1"),
-                [room_name],
-                row_to_recording,
-            )
-            .optional()
-    })
+    one_recording(
+        accounts,
+        "room_name = ?1
+         ORDER BY state IN ('starting', 'recording', 'finalizing', 'transferring') DESC,
+                  created_at DESC, rowid DESC
+         LIMIT 1",
+        [room_name],
+    )
 }
 
 pub fn recording_for_egress(
     accounts: &Accounts,
     egress_id: &str,
 ) -> rusqlite::Result<Option<Recording>> {
-    accounts.with(|connection| {
-        connection
-            .query_row(
-                &format!("{SELECT_RECORDING} WHERE egress_id = ?1"),
-                [egress_id],
-                row_to_recording,
-            )
-            .optional()
-    })
+    one_recording(accounts, "egress_id = ?1", [egress_id])
 }
 
 /// Rows the pipeline still owes work on that nothing has touched for a while.
@@ -437,31 +516,56 @@ pub fn stale_active(
     accounts: &Accounts,
     older_than: Option<i64>,
 ) -> rusqlite::Result<Vec<Recording>> {
-    accounts.with(|connection| {
-        // `None` means every active row, which is what the kill switch wants.
-        // Written as a null-checked comparison rather than as a sentinel
-        // timestamp, because `updated_at <= i64::MAX` reads as a bug even when
-        // it is not one.
-        //
-        // A recording the delivery queue still owes work on is not stale,
-        // whatever its `updated_at` says. An upload runs for up to half an hour
-        // and touches nothing while it does, and a second delivery waits behind
-        // it, so without this the sweeper fails a transfer that is running and
-        // the worker then deletes the file it had just uploaded. Every
-        // outstanding row, not only the claimed one, for the queued case. The
-        // kill switch still takes them, because a kill switch that waited for
-        // an upload is not one.
-        let mut statement = connection.prepare(&format!(
-            "{SELECT_RECORDING}
-        WHERE state IN ('starting', 'recording', 'finalizing', 'transferring')
+    // `None` means every active row, which is what the kill switch wants.
+    // Written as a null-checked comparison rather than as a sentinel timestamp,
+    // because `updated_at <= i64::MAX` reads as a bug even when it is not one.
+    //
+    // A recording the delivery queue still owes work on is not stale, whatever
+    // its `updated_at` says. An upload runs for up to half an hour and touches
+    // nothing while it does, and a second delivery waits behind it, so without
+    // this the sweeper fails a transfer that is running and the worker then
+    // deletes the file it had just uploaded. Every outstanding row, not only
+    // the claimed one, for the queued case. The kill switch still takes them,
+    // because a kill switch that waited for an upload is not one.
+    //
+    // A withdrawn recording is not stale either, kill switch or not: the pass
+    // over [`withdrawn_active`] owns it, and a row that pass kept because its
+    // job could not be looked up would otherwise be failed here by its old
+    // `updated_at`, naming no job for anything to stop.
+    recordings_where(
+        accounts,
+        &format!(
+            "state IN ('starting', 'recording', 'finalizing', 'transferring')
           AND (?1 IS NULL OR updated_at <= ?1)
           AND (?1 IS NULL OR id NOT IN (SELECT recording_id FROM delivery_queue))
-        "
-        ))?;
-        let rows = statement
-            .query_map([older_than], row_to_recording)?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows)
+          AND {CONSENT_PRESENT}"
+        ),
+        [older_than],
+    )
+}
+
+/// Recordings the pipeline still owes work on although consent was taken back.
+///
+/// The route that takes consent back also ends the recording, and this is what
+/// is left when it could not: the process died between the two writes, or the
+/// second one failed. No age is asked for, since the withdrawal is the reason.
+///
+/// Each comes with when consent was withdrawn, which is the clock a row whose
+/// job cannot be looked up waits by. Withdrawing writes the interview and not
+/// the recording, so the row's own `updated_at` can be long past by then.
+pub(super) fn withdrawn_active(accounts: &Accounts) -> rusqlite::Result<Vec<(Recording, i64)>> {
+    accounts.with(|connection| {
+        connection
+            .prepare(&format!(
+                "SELECT recording.*,
+                        (SELECT consent_withdrawn_at FROM interviews
+                         WHERE id = recording.interview_id)
+                 FROM ({SELECT_RECORDING}
+                       WHERE state IN ('starting', 'recording', 'finalizing', 'transferring')
+                         AND NOT {CONSENT_PRESENT}) AS recording"
+            ))?
+            .query_map([], |row| Ok((row_to_recording(row)?, row.get(10)?)))?
+            .collect()
     })
 }
 
@@ -505,13 +609,12 @@ pub fn mark_webhook_applied(
     event_id: &str,
     applied_at: i64,
 ) -> rusqlite::Result<()> {
-    accounts.with(|connection| {
-        connection.execute(
+    accounts
+        .wrote(
             "UPDATE recording_events SET applied_at = ?2 WHERE event_id = ?1",
             (event_id, applied_at),
-        )?;
-        Ok(())
-    })
+        )
+        .map(drop)
 }
 
 /// How long the ledger remembers. LiveKit gives up retrying long before this,
@@ -562,59 +665,23 @@ pub(super) fn delivery_handles(
     })
 }
 
-/// The literal behind [`FORGET_DRIVE_FILE`].
-macro_rules! forget_drive_file {
-    () => {
-        "drive_file_id = NULL, drive_upload_pending = 0, drive_create_sent_at = NULL"
-    };
-}
-
 /// A row giving up the Drive file it names, as an SQL `SET` list. The id goes,
 /// and with it everything that only means something while a file is named or
 /// about to be, so the tombstone, the deletion step and a lost delivery cannot
 /// each forget a different part of it. A create still being waited on ends
 /// here too: the file it may have made is the one being given up.
-///
-/// Spelled by a macro so that [`Handle::clear_statement`] can splice the same
-/// literal into a whole statement with `concat!` and stay a `&'static str`
-/// rather than format a `String` on every call.
-pub(super) const FORGET_DRIVE_FILE: &str = forget_drive_file!();
+pub(super) const FORGET_DRIVE_FILE: &str =
+    "drive_file_id = NULL, drive_upload_pending = 0, drive_create_sent_at = NULL";
 
-/// Which of the three handles a row can hold, and the one statement that
-/// clears it.
+/// Which of the three handles a row can hold.
 ///
-/// An enum rather than the column name as a `&str`, because the set is closed
-/// and `deletion` holds every call site. Spelled as a string this needed a
-/// fourth match arm for a column nobody passes, so a typo compiled and aborted
-/// the deletion pass at runtime; spelled this way the fourth case cannot be
-/// written down. `Copy`, so it crosses into the blocking pool the way the
-/// literal did.
+/// An enum rather than the column name as a `&str`, because the set is closed:
+/// a typo in a string compiles and aborts the deletion pass at runtime.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Handle {
     DrivePermission,
     DriveFile,
     GcsObject,
-}
-
-impl Handle {
-    /// Every column this clears is a literal here or in [`FORGET_DRIVE_FILE`],
-    /// which is what keeps the statement built from constants rather than
-    /// assembled around a value.
-    fn clear_statement(self) -> &'static str {
-        match self {
-            Self::DrivePermission => {
-                "UPDATE recordings SET drive_permission_id = NULL WHERE id = ?1"
-            }
-            Self::DriveFile => {
-                concat!(
-                    "UPDATE recordings SET ",
-                    forget_drive_file!(),
-                    " WHERE id = ?1"
-                )
-            }
-            Self::GcsObject => "UPDATE recordings SET gcs_object = NULL WHERE id = ?1",
-        }
-    }
 }
 
 /// Give up one handle, now that what it named is gone.
@@ -623,8 +690,19 @@ pub(super) fn clear_handle(
     recording_id: &str,
     handle: Handle,
 ) -> rusqlite::Result<()> {
-    accounts.with(|connection| {
-        connection.execute(handle.clear_statement(), [recording_id])?;
-        Ok(())
-    })
+    let cleared = match handle {
+        Handle::DrivePermission => "drive_permission_id = NULL",
+        Handle::DriveFile => FORGET_DRIVE_FILE,
+        Handle::GcsObject => "gcs_object = NULL",
+    };
+    accounts
+        .wrote(
+            &format!("UPDATE recordings SET {cleared} WHERE id = ?1"),
+            [recording_id],
+        )
+        .map(drop)
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/recording/store.rs"]
+mod tests;

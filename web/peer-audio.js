@@ -1,3 +1,5 @@
+import { createRemoteAudio } from "./remote-audio.js";
+
 export function createPeerAudio({
   sdk,
   container,
@@ -9,30 +11,22 @@ export function createPeerAudio({
   let room = null;
   let generation = 0;
   let desiredMuted = false;
-  const attached = new Map();
-  const drop = (track) => {
-    if (!attached.has(track)) return;
-    for (const element of track.detach()) element.remove();
-    attached.delete(track);
-  };
+  const attached = createRemoteAudio();
   const attach = (track) => {
     if (track.kind !== "audio" || attached.has(track)) return;
     const element = track.attach();
-    attached.set(track, element);
+    attached.keep(track, element);
     container.append(element);
     Promise.resolve(element.play()).catch((error) => {
       if (error.name === "NotAllowedError") enableSound.hidden = false;
       else onError(error);
     });
   };
-  function clearRemote() {
-    for (const track of [...attached.keys()]) drop(track);
-  }
   async function disconnect() {
     generation++;
     const old = room;
     room = null;
-    clearRemote();
+    attached.clear();
     if (old) {
       for (const publication of old.localParticipant.trackPublications.values())
         publication.track?.stop();
@@ -42,9 +36,7 @@ export function createPeerAudio({
   enableSound.addEventListener("click", async () => {
     try {
       await room?.startAudio();
-      await Promise.all(
-        [...attached.values()].map((element) => element.play()),
-      );
+      await Promise.all(attached.elements().map((element) => element.play()));
       enableSound.hidden = true;
     } catch (error) {
       onError(error);
@@ -60,17 +52,17 @@ export function createPeerAudio({
       });
       room = next;
       next.on(sdk.RoomEvent.TrackSubscribed, attach);
-      next.on(sdk.RoomEvent.TrackUnsubscribed, drop);
+      next.on(sdk.RoomEvent.TrackUnsubscribed, attached.drop);
       next.on(sdk.RoomEvent.Disconnected, () => {
         if (room === next) {
           room = null;
-          clearRemote();
+          attached.clear();
           onDisconnect();
         }
       });
       next.on(sdk.RoomEvent.Reconnected, () => {
         if (room !== next) return;
-        clearRemote();
+        attached.clear();
         for (const participant of next.remoteParticipants.values()) {
           for (const publication of participant.trackPublications.values())
             if (publication.track) attach(publication.track);

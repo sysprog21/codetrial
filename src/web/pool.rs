@@ -291,6 +291,17 @@ pub(crate) async fn room_and_available_provider(
     if state.config.pool.providers.is_empty() {
         return ProviderChoice::NoneConfigured;
     }
+    match rotate_to_available(state).await {
+        Ok((room_name, provider)) => ProviderChoice::Ready(room_name, provider),
+        Err(unavailable) => ProviderChoice::AllUnavailable(unavailable),
+    }
+}
+
+/// The next pool provider in rotation whose quota still admits a room, with a
+/// fresh room name on it, or every provider tried and why each was passed over.
+pub(crate) async fn rotate_to_available(
+    state: &AppState,
+) -> Result<(String, &crate::config::Provider), Vec<(String, ProviderVerdict)>> {
     let mut unavailable = Vec::new();
     for _ in 0..state.config.pool.providers.len() {
         // Bumped per attempt rather than once per request: adding the attempt
@@ -305,13 +316,12 @@ pub(crate) async fn room_and_available_provider(
         // run-livekit ROOM` resolves the project from, so keeping
         // `interview-local` while minting credentials for another project is
         // exactly how the candidate and the agent end up in different ones.
-        let (room_name, provider) = room_and_provider(&state.config, counter);
-        let Some(provider) = provider else {
-            return ProviderChoice::NoneConfigured;
+        let (room_name, Some(provider)) = room_and_provider(&state.config, counter) else {
+            continue;
         };
         let verdict = state.provider_quota.verdict_for(provider).await;
         if verdict.is_available() {
-            return ProviderChoice::Ready(room_name, provider);
+            return Ok((room_name, provider));
         }
         unavailable.push((provider.id.clone(), verdict));
 
@@ -320,7 +330,7 @@ pub(crate) async fn room_and_available_provider(
         // has reported its cause already. Repeating it per interview would bury
         // the operator's one useful transition: every project unavailable.
     }
-    ProviderChoice::AllUnavailable(unavailable)
+    Err(unavailable)
 }
 
 /// Picks the provider first and writes its id into the room name, because the

@@ -10,14 +10,18 @@
 /// since the body is read by a person.
 pub(crate) fn quoted_body(text: &str, limit: usize) -> String {
     let mut quoted = String::new();
-    for character in text.chars().take(limit) {
+    let mut characters = text.chars();
+    for character in characters.by_ref().take(limit) {
         if character.is_control() || splits_or_reorders(character) {
             quoted.extend(character.escape_default());
         } else {
             quoted.push(character);
         }
     }
-    if text.chars().count() > limit {
+
+    // One character past the limit says it was cut; counting all of them would
+    // walk a whole HTML page to quote its first line.
+    if characters.next().is_some() {
         quoted.push_str("...");
     }
     quoted

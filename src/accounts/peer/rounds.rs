@@ -10,7 +10,7 @@ fn version(s: &Session, body: &Value) -> PeerResult<()> {
     }
 }
 
-pub(super) fn action(
+pub(crate) fn action(
     c: &Connection,
     s: &mut Session,
     slot: usize,
@@ -153,7 +153,7 @@ pub(super) fn action(
             // first.
             let feedback_given: i64 = c.query_row(
                 "SELECT count(*) FROM peer_feedback WHERE session_id=?1 AND round_idx=?2 AND author_slot=?3 AND submitted_at IS NOT NULL",
-                params![s.id, super::round_idx(index)?, super::round_idx(slot)?],
+                params![s.id, super::stored_index(index)?, super::stored_index(slot)?],
                 |row| row.get(0),
             )?;
             if s.rounds[index].sealed_at.is_none() {

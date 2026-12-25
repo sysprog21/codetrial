@@ -1,6 +1,5 @@
 """Exercise the reviewer output validator through its command line."""
 
-import importlib.util
 import json
 from pathlib import Path
 import subprocess
@@ -8,15 +7,11 @@ import sys
 import tempfile
 import unittest
 
+import support
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / ".claude/skills/codetrial-review/findings-check.py"
 FIXTURE = ROOT / "tests/fixtures/review-findings/scope.json"
-
-SPEC = importlib.util.spec_from_file_location(
-    "support", Path(__file__).with_name("support.py")
-)
-support = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(support)
 
 
 class FindingsTest(unittest.TestCase):
@@ -698,11 +693,8 @@ class FindingsTest(unittest.TestCase):
             )
 
     def test_verifier_batches(self):
-        import importlib.util
 
-        spec = importlib.util.spec_from_file_location("findings_check", SCRIPT)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        module = support.load(SCRIPT)
         for count, sizes in (
             (3, [1] * 3),
             (10, [1] * 10),
@@ -1302,9 +1294,7 @@ class FindingsTest(unittest.TestCase):
         )
 
     def test_sources_run_git_only_when_a_committed_source_is_read(self):
-        spec = importlib.util.spec_from_file_location("findings_check", SCRIPT)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        module = support.load(SCRIPT)
         calls = []
 
         def git(*args, strict=False):

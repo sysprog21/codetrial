@@ -1,5 +1,4 @@
 import copy
-import importlib.util
 import itertools
 import json
 import subprocess
@@ -8,12 +7,10 @@ import unittest
 from fractions import Fraction
 from pathlib import Path
 
+import support
+
 ROOT = Path(__file__).resolve().parent.parent
-SPEC = importlib.util.spec_from_file_location(
-    "calibrate_framework", ROOT / "scripts" / "calibrate-framework.py"
-)
-CAL = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(CAL)
+CAL = support.load(ROOT / "scripts" / "calibrate-framework.py")
 STAR_PHASES = CAL.STAR_PHASES
 
 

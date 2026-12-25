@@ -1,6 +1,38 @@
 use super::*;
 use crate::recording::{Snapshot, SnapshotView};
 
+/// A server with every optional feature off and no LiveKit project, for a test
+/// to name only the fields it is about.
+pub(crate) fn web_config() -> WebServerConfig {
+    WebServerConfig {
+        tasks: None,
+        task_mode_requested: false,
+        web_dir: std::path::PathBuf::new(),
+        github_client_id: None,
+        github_client_secret: None,
+        session_secret: None,
+        db_path: None,
+        github_oauth_base_url: None,
+        github_api_base_url: None,
+        room_prefix: "interview".to_string(),
+        fixed_room_name: None,
+        production: false,
+        compiler_explorer_enabled: false,
+        guest_mode_enabled: false,
+        default_duration_min: crate::config::DEFAULT_DURATION_MIN,
+        trusted_proxy_hops: 0,
+        allowed_hosts: Vec::new(),
+        recording: None,
+        peer: None,
+        peer_observer: None,
+        probe_provider_quota: false,
+        update_check_commit: None,
+        provision_rooms: false,
+        document_models: None,
+        pool: crate::config::ProviderPool::default(),
+    }
+}
+
 fn missing() -> Response {
     json_response(
         StatusCode::NOT_FOUND,
@@ -80,17 +112,7 @@ fn a_report_that_is_not_json_gives_its_permit_back() {
 /// memory.
 #[tokio::test]
 async fn a_cancelled_report_save_keeps_its_permit_until_the_save_ends() {
-    let accounts = Arc::new(
-        Accounts::open(GitHubLoginConfig {
-            oauth: None,
-            session_secret: "report-permit".into(),
-            db_path: ":memory:".into(),
-            oauth_base_url: String::new(),
-            api_base_url: String::new(),
-        })
-        .unwrap(),
-    );
-    accounts.initialize_schema().unwrap();
+    let accounts = Arc::new(crate::accounts::fixture::memory_accounts());
     let saves = ReportSaves::with_parses(1);
     let body = br#"{"problemId":"two-sum"}"#;
     let parsed = saves.parse(body).expect("the one permit is free");
@@ -140,4 +162,15 @@ async fn a_cancelled_report_save_keeps_its_permit_until_the_save_ends() {
     })
     .await;
     assert!(freed.is_ok(), "the permit came back once the save ended");
+}
+
+#[test]
+fn a_percent_escape_takes_two_hex_digits_and_nothing_else() {
+    assert_eq!(query_unescape("a%41b+c").as_deref(), Some("aAb c"));
+
+    // u8::from_str_radix reads a leading sign, so "+f" parsed as 15 and an
+    // escape no browser writes decoded to a control byte.
+    assert_eq!(query_unescape("%+f"), None);
+    assert_eq!(query_unescape("%-1"), None);
+    assert_eq!(query_unescape("%4"), Some("%4".to_owned()));
 }

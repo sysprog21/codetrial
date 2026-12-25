@@ -6,7 +6,7 @@
 //! anything, such as a retried Start opening a second room.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use serde_json::{Value, json};
 use tokio::time::Instant;
@@ -80,14 +80,20 @@ impl Default for TaskService {
 }
 
 struct Inner {
-    // A poisoned lock is recovered: no call between `admit` setting `active`
-    // and building the lease that clears it can panic (`default_number` reads a
-    // bundled key), so no panic strands the one attempt slot. Keep it so.
     state: Mutex<State>,
     /// One key derivation at a time: each is deliberately slow.
     unlocking: tokio::sync::Mutex<()>,
     /// The checkout `--workspace` names, for a defense task.
     workspace: Option<std::path::PathBuf>,
+}
+
+impl Inner {
+    /// A poisoned lock is recovered: no call between `admit` setting `active`
+    /// and building the lease that clears it can panic (`default_number` reads
+    /// a bundled key), so no panic strands the one attempt slot. Keep it so.
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
 }
 
 #[derive(Default)]
@@ -143,30 +149,6 @@ impl State {
         })
     }
 
-    /// Forgets the admission `claim_id` made if it never got an answer, and
-    /// gives back the session ordinal it took when no later one was taken.
-    fn forget_unanswered(&mut self, claim_id: u64) {
-        let Some(key) = self
-            .admissions
-            .iter()
-            .find(|(_, admission)| admission.claim_id == claim_id && admission.response.is_none())
-            .map(|(key, _)| key.clone())
-        else {
-            return;
-        };
-        let Some(admission) = self.admissions.remove(&key) else {
-            return;
-        };
-        self.admission_order.retain(|held| held != &key);
-        if let Some(ordinal) = self
-            .ordinals
-            .get_mut(&(key.0, admission.assignment.0.set_id.clone()))
-            .filter(|ordinal| **ordinal == admission.ordinal)
-        {
-            *ordinal -= 1;
-        }
-    }
-
     /// Holds `unlocked` as the most recently opened set, letting the least
     /// recent go past the cap. One is added at a time, so one is all that can
     /// be over.
@@ -181,43 +163,26 @@ impl State {
         }
     }
 
-    /// The set `owner_id` has unlocked under `assignment`, shared.
-    fn unlocked_set(
-        &self,
-        owner_id: i64,
-        assignment: &Assignment,
-    ) -> Result<Arc<LoadedSet>, AccessError> {
+    /// What `owner_id` has unlocked under `assignment`.
+    fn unlocked(&self, owner_id: i64, assignment: &Assignment) -> Result<&Unlocked, AccessError> {
         self.unlocked
             .get(&(owner_id, assignment.clone()))
-            .map(|unlocked| Arc::clone(&unlocked.set))
             .ok_or_else(|| AccessError::new("unlock_required"))
     }
 
-    /// The same, refused once the site's clock says its time is up.
+    /// The set `owner_id` has unlocked under `assignment`, shared, refused
+    /// once the site's clock says its time is up.
     fn open_set(
         &self,
         owner_id: i64,
         assignment: &Assignment,
         now: u64,
     ) -> Result<Arc<LoadedSet>, AccessError> {
-        let unlocked = self
-            .unlocked
-            .get(&(owner_id, assignment.clone()))
-            .ok_or_else(|| AccessError::new("unlock_required"))?;
+        let unlocked = self.unlocked(owner_id, assignment)?;
         if unlocked.set.config.closed(unlocked.now(now)) {
             return Err(AccessError::new("set_closed"));
         }
         Ok(Arc::clone(&unlocked.set))
-    }
-
-    fn defense_config(
-        &self,
-        owner_id: i64,
-        assignment: &Assignment,
-    ) -> Option<Arc<super::defense::Config>> {
-        self.unlocked
-            .get(&(owner_id, assignment.clone()))
-            .and_then(|unlocked| unlocked.set.defense.clone())
     }
 
     fn active_defense(&self, owner_id: i64) -> Option<super::defense::Slot> {
@@ -284,16 +249,17 @@ impl State {
         self.active.take_if(|active| active.claim_id == claim_id)
     }
 
-    /// Records the answer of the admission `claim_id` made under `key`, or
-    /// forgets the admission when there is none.
+    /// Records the answer of the admission `claim_id` made under `key`. With
+    /// none, forgets the admission if it never got an answer, and gives back
+    /// the session ordinal it took when no later one was taken.
     fn answer_admission(&mut self, key: &(i64, String), claim_id: u64, response: Option<Value>) {
-        if self
+        let Some(admission) = self
             .admissions
-            .get(key)
-            .is_none_or(|admission| admission.claim_id != claim_id)
-        {
+            .get_mut(key)
+            .filter(|admission| admission.claim_id == claim_id)
+        else {
             return;
-        }
+        };
         match response {
             Some(response) => {
                 if let Some(active) = self
@@ -303,16 +269,35 @@ impl State {
                 {
                     active.room = response["roomName"].as_str().map(str::to_owned);
                 }
-                if let Some(admission) = self.admissions.get_mut(key) {
-                    admission.response = Some(response);
+                admission.response = Some(response);
+            }
+            None if admission.response.is_none() => {
+                let (set_id, ordinal) = (admission.assignment.0.set_id.clone(), admission.ordinal);
+                self.admissions.remove(key);
+                self.admission_order.retain(|held| held != key);
+                if let Some(taken) = self
+                    .ordinals
+                    .get_mut(&(key.0, set_id))
+                    .filter(|taken| **taken == ordinal)
+                {
+                    *taken -= 1;
                 }
             }
-            None => self.forget_unanswered(claim_id),
+            None => {}
         }
     }
 
-    fn keep_result(&mut self, result: StoredResult) {
-        self.result = Some(result);
+    /// Keeps `value` as the one result, for as long as reviews are retained
+    /// from `now`, and says when it expires.
+    fn keep_result(&mut self, owner_id: i64, room: &str, value: Value, now: u64) -> u64 {
+        let expires_at = now.saturating_add(default_number("reviewRetentionSeconds"));
+        self.result = Some(StoredResult {
+            owner_id,
+            room: room.to_owned(),
+            expires_at,
+            value,
+        });
+        expires_at
     }
 
     /// Drops the kept result if it is the one for `room` that expires at
@@ -451,18 +436,7 @@ impl PinnedTask {
         let Some(inner) = self.admission_lease.inner.upgrade() else {
             return;
         };
-        let retention = default_number("reviewRetentionSeconds");
-        let expires_at = now.saturating_add(retention);
-        inner
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .keep_result(StoredResult {
-                owner_id: self.owner_id,
-                room: room.to_owned(),
-                expires_at,
-                value,
-            });
+        let expires_at = inner.state().keep_result(self.owner_id, room, value, now);
 
         // Requests purge an expired result too, but an idle CodeTrial gets
         // none, and the result holds the learner's code. A newer result has its
@@ -473,10 +447,12 @@ impl PinnedTask {
         let inner = Arc::downgrade(&inner);
         let room = room.to_owned();
         runtime.spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_secs(retention)).await;
+            tokio::time::sleep(std::time::Duration::from_secs(
+                expires_at.saturating_sub(now),
+            ))
+            .await;
             if let Some(inner) = inner.upgrade() {
-                let mut state = inner.state.lock().unwrap_or_else(|e| e.into_inner());
-                state.expire_result(&room, expires_at);
+                inner.state().expire_result(&room, expires_at);
             }
         });
     }
@@ -501,12 +477,10 @@ struct AdmissionLease {
 impl Drop for AdmissionLease {
     fn drop(&mut self) {
         if let Some(inner) = self.inner.upgrade() {
-            let mut state = inner.state.lock().unwrap_or_else(|e| e.into_inner());
-            let released = state.release(self.claim_id);
-
             // A defense attempt removes its worktree when it goes, which can
-            // take seconds; every task route waits on this lock meanwhile.
-            drop(state);
+            // take seconds and every task route waits on this lock: it is
+            // dropped after the lock, not in the statement that takes it.
+            let released = inner.state().release(self.claim_id);
             drop(released);
         }
     }
@@ -642,9 +616,7 @@ impl TaskService {
             return Err(AccessError::new("set_closed"));
         }
         self.0
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .state()
             .remember((owner_id, assignment.clone()), unlocked);
         Ok(json!({"setId": set_id, "version": version,
             "tasks": set.records.iter().map(|(id, record)| json!({"id": id, "title": Exercise(Arc::clone(record)).title()})).collect::<Vec<_>>()}))
@@ -661,11 +633,8 @@ impl TaskService {
         let set = if assignment.is_built_in() {
             super::package::built_in_set()
         } else {
-            self.0
-                .state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .unlocked_set(owner_id, assignment)?
+            let state = self.0.state();
+            Arc::clone(&state.unlocked(owner_id, assignment)?.set)
         };
         let record = set
             .records
@@ -708,13 +677,14 @@ impl TaskService {
         if assignment.is_built_in() {
             return None;
         }
-        let state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.defense_config(owner_id, assignment)
+        let state = self.0.state();
+        let unlocked = state.unlocked(owner_id, assignment).ok()?;
+        unlocked.set.defense.clone()
     }
 
     /// The defense attempt `owner_id` is taking, if any.
     pub fn active_defense(&self, owner_id: i64) -> Option<super::defense::Slot> {
-        let state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+        let state = self.0.state();
         state.active_defense(owner_id)
     }
 
@@ -732,7 +702,7 @@ impl TaskService {
         if !super::bounded_text(request_key, MAX_REQUEST_KEY_BYTES) {
             return Err(AccessError::new("client_override"));
         }
-        let state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+        let state = self.0.state();
         state.replay_admission(
             &(owner_id, request_key.to_owned()),
             &(assignment.clone(), task_id.to_owned()),
@@ -760,7 +730,7 @@ impl TaskService {
         if !super::bounded_text(request_key, MAX_REQUEST_KEY_BYTES) {
             return Err(AccessError::new("client_override"));
         }
-        let mut state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = self.0.state();
         state.purge(now);
         let key = (owner_id, request_key.to_owned());
         let named = (assignment.clone(), task_id.to_owned());
@@ -840,13 +810,13 @@ impl TaskService {
         claim_id: u64,
         response: Option<Value>,
     ) {
-        let mut state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = self.0.state();
         state.answer_admission(&(owner_id, request_key.to_owned()), claim_id, response);
     }
 
     /// The result of the account's attempt in `room`.
     pub fn result(&self, owner_id: i64, room: &str, now: u64) -> ResultLookup {
-        let mut state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = self.0.state();
         state.lookup_result(owner_id, room, now)
     }
 }

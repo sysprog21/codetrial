@@ -17,7 +17,7 @@ use crate::config::DEFAULT_MAX_INTERIM_REVIEWS;
 use crate::livekit::timing::CHECKPOINT_VOICE_QUIET;
 
 use crate::agent::{
-    PhaseJudgeDue, RuntimeState, TEST_REACTION_COOLDOWN_S, TimingInput, ViewFor,
+    PhaseJudgeDue, RuntimeState, TEST_REACTION_COOLDOWN_S, TimingDecision, TimingInput, ViewFor,
     behavioral_silence_nudge, board_silence_nudge, candidate_lines, changed_excerpt,
     proactive_review, silence_nudge, timing_decision, unreviewed_from, with_timer,
 };
@@ -384,7 +384,6 @@ impl RotationWatch {
 }
 
 pub(super) struct RuntimeActivity {
-    pub(super) floor_tracker: super::floor::FloorTracker,
     pub(super) last_code_change: Instant,
     /// The substantive revision and language last delivered silently or in a
     /// briefing; the code itself is `RuntimeState::code_shown`.
@@ -501,7 +500,8 @@ pub(super) struct RuntimeActivity {
     /// Observed Live usage summed over every socket in this interview. Provider
     /// counters are not an invoice. Logged at the end; never model input.
     pub(super) live_usage: crate::gemini::TokenUsage,
-    /// Which of this interview's sockets the next usage line belongs to.
+    /// Which of this interview's sockets the next usage line belongs to; see
+    /// `open_socket`.
     pub(super) live_socket: u64,
     /// The latest socket replacement whose first reply audio has not been
     /// heard yet; see [`RotationWatch`].
@@ -512,9 +512,6 @@ pub(super) struct RuntimeActivity {
     /// The epoch second this room loop started. On every usage line, so two
     /// runs that shared a room name are not summed as one.
     pub(super) live_session_id: u64,
-    /// Why the room loop let the interview go when that was not an error
-    /// return, for the summary line's `outcome`.
-    pub(super) live_exit: super::LiveOutcome,
     /// The prompt-token readings a context cut is judged from; see
     /// [`PromptTokenWatch`].
     pub(super) tokens: PromptTokenWatch,
@@ -654,22 +651,6 @@ impl RuntimeActivity {
         state.context_cut_plausible = self.tokens.context_cut_plausible(state.context_compression);
     }
 
-    /// A replacement's briefing already carries the local state a checkpoint
-    /// would, so a pending one is dropped. A resumed socket keeps the
-    /// provider's context and so its baseline, or a cut in its first turn
-    /// would have nothing to be measured against; a cold one starts over.
-    pub(super) fn reset_context_observations(&mut self, resumed: bool) {
-        self.tokens.reset(resumed);
-        self.transcribed_on_socket = false;
-
-        // A watch left by the previous replacement belongs to a socket that is
-        // gone; the new one arms its own only when its briefing asks for a
-        // reply.
-        self.drop_rotation_watch();
-        self.drop_handoff_reply();
-        self.clear_candidate_voice_activity();
-    }
-
     #[cfg(test)]
     pub(super) fn new(now: Instant) -> Self {
         Self::with_interim_review_cap(now, DEFAULT_MAX_INTERIM_REVIEWS)
@@ -686,7 +667,6 @@ impl RuntimeActivity {
 
     pub(super) fn with_interim_review_cap(now: Instant, max_interim_reviews: usize) -> Self {
         Self {
-            floor_tracker: super::floor::FloorTracker::default(),
             last_code_change: now,
             silent_editor_delivery: None,
             last_user_speech: now,
@@ -728,7 +708,6 @@ impl RuntimeActivity {
             rotation: None,
             handoff_listening_since: None,
             live_session_id: 0,
-            live_exit: super::LiveOutcome::Ok,
             candidate_voice_at: None,
             transcribed_on_socket: false,
             candidate_voice_active: false,
@@ -1130,7 +1109,7 @@ impl RuntimeActivity {
         let waited = if self.generating {
             self.last_output_at
         } else {
-            self.unstarted_reply_since()
+            self.unstarted_requests().min()
         };
         !audio_playing
             && !self.incoming_speech_active(now)
@@ -1154,13 +1133,9 @@ impl RuntimeActivity {
         self.owes_reply() || self.generating || self.buffered_startup_output_at.is_some()
     }
 
-    /// The oldest reply still owed with no output toward it: a candidate turn,
-    /// a prompt silence does not answer, or a tool continuation.
-    fn unstarted_reply_since(&self) -> Option<Instant> {
-        self.unstarted_requests().min()
-    }
-
-    /// When each reply still owed with no output toward it was asked for.
+    /// When each reply still owed with no output toward it was asked for: a
+    /// candidate turn, a prompt silence does not answer, or a tool
+    /// continuation.
     fn unstarted_requests(&self) -> impl Iterator<Item = Instant> {
         [
             self.awaiting_reply_since,
@@ -1846,23 +1821,18 @@ impl RuntimeActivity {
                     > self.substantive_revision_at_last_review
                 && state.evidence_ledger.code.parser_observation
                     == Some(crate::agent::CodeObservation::Parsed),
-        });
-        if decision.update_last_nudge {
+        })?;
+        let nudging = decision == TimingDecision::SilenceNudge;
+        if nudging {
             self.last_nudge = now;
-        }
-        if decision.update_last_review {
+        } else {
             self.last_review = now;
         }
-        if decision.update_last_interjection {
-            self.last_interjection = now;
-        }
-        if !(decision.silence_nudge || decision.proactive_review) {
-            return None;
-        }
+        self.last_interjection = now;
 
         // Carries no evidence and no code, so it moves nothing the model has
         // been shown and leaves nothing for a failed send to put back.
-        if decision.silence_nudge && behavioral {
+        if nudging && behavioral {
             self.unsent_watch = None;
             return Some(WatchPrompt {
                 text: with_timer(state, behavioral_silence_nudge()),
@@ -1882,7 +1852,7 @@ impl RuntimeActivity {
             code_shown: std::mem::replace(&mut state.code_shown, state.code.clone()),
             evidence_shown: self.evidence_shown.replace(lines),
         };
-        if decision.sync_revision_at_last_review {
+        if !nudging {
             unsent.revision = Some(std::mem::replace(
                 &mut self.substantive_revision_at_last_review,
                 state.evidence_ledger.code.substantive_revision,
@@ -1903,7 +1873,7 @@ impl RuntimeActivity {
 
         // Named by the branch that wrote the text, so the flag cannot describe
         // a different prompt from the one sent.
-        let (text, allows_silence) = if decision.silence_nudge {
+        let (text, allows_silence) = if nudging {
             // A board has no text to quote, so the two prompts differ in what
             // they can carry rather than only in wording; see
             // `board_silence_nudge`.
@@ -1919,7 +1889,7 @@ impl RuntimeActivity {
         Some(WatchPrompt {
             text: with_timer(state, text),
             behavioral_nudge: false,
-            completed_coding_nudge: decision.silence_nudge && completed_coding,
+            completed_coding_nudge: nudging && completed_coding,
             allows_silence,
         })
     }

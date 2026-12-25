@@ -1,37 +1,19 @@
 // Browser playback cannot prove physical audibility through system effects.
-import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
+import { DEFAULT_RUNTIME_CONFIG } from "./source.js";
 import {
-  DEFAULT_RUNTIME_CONFIG,
-  FAKE_SPEECH_CAPTURE,
-  startStaticServer,
-} from "./source.js";
+  FAKE_MEDIA,
+  base,
+  browserSuite,
+  it,
+  openPage,
+  readyToStart,
+  waitForText,
+  waitForWords,
+  waitForEnabled,
+} from "./suite.js";
 
-let browser;
-let server;
-let base;
-before(async () => {
-  try {
-    const { chromium } = await import("playwright");
-    browser = await chromium.launch({
-      args: [
-        "--use-fake-device-for-media-stream",
-        "--use-fake-ui-for-media-stream",
-        FAKE_SPEECH_CAPTURE,
-      ],
-    });
-  } catch (error) {
-    if (process.env.CI) throw error;
-    return;
-  }
-  ({ server, base } = await startStaticServer({
-    runtimeConfig: DEFAULT_RUNTIME_CONFIG,
-  }));
-});
-after(async () => {
-  await browser?.close();
-  await new Promise((closed) => (server ? server.close(closed) : closed()));
-});
+browserSuite({ args: FAKE_MEDIA, runtimeConfig: DEFAULT_RUNTIME_CONFIG });
 
 /// The sample is a few seconds long and reports paused again once it ends,
 /// so a slow runner can miss the !paused wait. Looping keeps it playing
@@ -47,8 +29,7 @@ async function playLoopedSpeech(page) {
 }
 
 async function preflight(t, initialize) {
-  const page = await browser.newPage();
-  t.after(() => page.close());
+  const page = await openPage(t);
   if (initialize) await page.addInitScript(initialize);
   await page.addInitScript(() => {
     const capture = navigator.mediaDevices.getUserMedia.bind(
@@ -69,10 +50,8 @@ async function preflight(t, initialize) {
 
 for (const reset of [false, true]) {
   for (const listing of ["empty", "placeholder", "failure"]) {
-    test(`saved output survives a pre-grant ${listing} listing and ${reset ? "can return to default" : "routes both test sounds"}`, async (t) => {
-      if (!browser) return t.skip("playwright chromium unavailable");
-      const page = await browser.newPage();
-      t.after(() => page.close());
+    it(`saved output survives a pre-grant ${listing} listing and ${reset ? "can return to default" : "routes both test sounds"}`, async (t) => {
+      const page = await openPage(t);
       await page.addInitScript((listing) => {
         localStorage.setItem("codetrial:audioOutputId", "headphones");
         const capture = navigator.mediaDevices.getUserMedia.bind(
@@ -137,11 +116,7 @@ for (const reset of [false, true]) {
         "headphones",
       );
       await page.locator("#audio-test-tone").click();
-      await page.waitForFunction(
-        () =>
-          document.querySelector("#audio-test-tone").textContent ===
-          "Play it again",
-      );
+      await waitForText(page, "#audio-test-tone", "Play it again");
       assert.deepEqual(
         await page.evaluate(() =>
           window.probeRoutes.filter(([sound]) => sound === "tone"),
@@ -180,10 +155,10 @@ for (const reset of [false, true]) {
       await page.evaluate(() => window.grantMicrophone());
       await page.waitForFunction(() => window.microphoneGranted);
       if (listing !== "failure") {
-        await page.waitForFunction(
-          () =>
-            document.querySelector("#preflight-output option[value=headphones]")
-              ?.textContent === "Headphones",
+        await waitForText(
+          page,
+          "#preflight-output option[value=headphones]",
+          "Headphones",
         );
       }
       for (const selector of ["#preflight-output", "#meet-output-select"])
@@ -201,8 +176,7 @@ for (const reset of [false, true]) {
   }
 }
 
-test("preflight output defaults to the system and routes test sounds to the chosen device", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("preflight output defaults to the system and routes test sounds to the chosen device", async (t) => {
   const page = await preflight(t, () => {
     navigator.mediaDevices.enumerateDevices = async () => [
       { kind: "audiooutput", deviceId: "default", label: "Default speaker" },
@@ -262,8 +236,7 @@ test("preflight output defaults to the system and routes test sounds to the chos
   );
 });
 
-test("system-default test sounds leave already-default sinks unchanged", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("system-default test sounds leave already-default sinks unchanged", async (t) => {
   const page = await preflight(t, () => {
     window.routeAttempts = 0;
     const route = async () => {
@@ -273,11 +246,7 @@ test("system-default test sounds leave already-default sinks unchanged", async (
     AudioContext.prototype.setSinkId = route;
   });
   await page.locator("#audio-test-tone").click();
-  await page.waitForFunction(
-    () =>
-      document.querySelector("#audio-test-tone").textContent ===
-      "Play it again",
-  );
+  await waitForText(page, "#audio-test-tone", "Play it again");
   await page.locator("#audio-test-speech").click();
   await page.waitForFunction(
     () => document.querySelector("#audio-test-voice").ended,
@@ -323,8 +292,7 @@ async function outputRoutingPage(t) {
   return page;
 }
 
-test("both output selectors share choices and reset preflight confirmation", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("both output selectors share choices and reset preflight confirmation", async (t) => {
   const page = await outputRoutingPage(t);
   assert.deepEqual(
     await page.locator("#meet-output-select option").allTextContents(),
@@ -350,8 +318,7 @@ test("both output selectors share choices and reset preflight confirmation", asy
   assert.equal(await page.locator("#audio-heard").textContent(), "I heard it");
 });
 
-test("a refused Jim route restores both selectors to the actual previous sink", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("a refused Jim route restores both selectors to the actual previous sink", async (t) => {
   const page = await outputRoutingPage(t);
   await page.locator("#preflight-output").selectOption("speakers");
   await page.waitForFunction(() => window.mockJim.sinkId === "speakers");
@@ -359,11 +326,7 @@ test("a refused Jim route restores both selectors to the actual previous sink", 
     window.refusedOutput = "headphones";
   });
   await page.locator("#preflight-output").selectOption("headphones");
-  await page.waitForFunction(() =>
-    document
-      .querySelector("#preflight-output-note")
-      .textContent.includes("refused"),
-  );
+  await waitForWords(page, "#preflight-output-note", "refused");
   for (const id of ["preflight-output", "meet-output-select"]) {
     assert.equal(await page.locator(`#${id}`).inputValue(), "speakers");
   }
@@ -409,8 +372,7 @@ test("a refused Jim route restores both selectors to the actual previous sink", 
   assert.equal(await page.locator("#preflight-output-note").isHidden(), true);
 });
 
-test("a pending Jim route finishes before the newest choice and cannot roll it back", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("a pending Jim route finishes before the newest choice and cannot roll it back", async (t) => {
   const page = await outputRoutingPage(t);
   await page.evaluate(() => {
     window.holdRoute = true;
@@ -433,8 +395,7 @@ test("a pending Jim route finishes before the newest choice and cannot roll it b
   }
 });
 
-test("a refused Jim route returns to default when its previous sink was unplugged", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("a refused Jim route returns to default when its previous sink was unplugged", async (t) => {
   const page = await outputRoutingPage(t);
   await page.locator("#preflight-output").selectOption("headphones");
   await page.waitForFunction(() => window.mockJim.sinkId === "headphones");
@@ -457,11 +418,7 @@ test("a refused Jim route returns to default when its previous sink was unplugge
     window.holdRoute = false;
     window.releaseRoute();
   });
-  await page.waitForFunction(() =>
-    document
-      .querySelector("#preflight-output-note")
-      .textContent.includes("refused"),
-  );
+  await waitForWords(page, "#preflight-output-note", "refused");
   for (const id of ["preflight-output", "meet-output-select"]) {
     assert.equal(await page.locator(`#${id}`).inputValue(), "");
   }
@@ -469,8 +426,7 @@ test("a refused Jim route returns to default when its previous sink was unplugge
   assert.equal(await page.evaluate(() => window.outputApi.audioOutputId()), "");
 });
 
-test("output survives a replaced Jim element with storage blocked", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("output survives a replaced Jim element with storage blocked", async (t) => {
   const page = await outputRoutingPage(t);
   await page.evaluate(() => {
     Object.defineProperty(window, "localStorage", {
@@ -506,8 +462,7 @@ test("output survives a replaced Jim element with storage blocked", async (t) =>
   assert.equal(await page.locator("#preflight-output").inputValue(), "");
 });
 
-test("output choices survive reload and System default clears the saved preference", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("output choices survive reload and System default clears the saved preference", async (t) => {
   const page = await outputRoutingPage(t);
   await page.evaluate(() => localStorage.setItem("reload-check", "available"));
   await page.locator("#preflight-output").selectOption("headphones");
@@ -551,8 +506,7 @@ test("output choices survive reload and System default clears the saved preferen
   assert.equal(await page.locator("#meet-output-select").inputValue(), "");
 });
 
-test("a saved output that is no longer listed falls back to System default", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("a saved output that is no longer listed falls back to System default", async (t) => {
   const page = await preflight(t, () => {
     localStorage.setItem("codetrial:audioOutputId", "removed");
     navigator.mediaDevices.enumerateDevices = async () => [
@@ -574,8 +528,7 @@ test("a saved output that is no longer listed falls back to System default", asy
 });
 
 for (const superseded of ["before routing starts", "during routing"]) {
-  test(`output settlement follows newer choices ${superseded}`, async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
+  it(`output settlement follows newer choices ${superseded}`, async (t) => {
     const page = await outputRoutingPage(t);
     await page.evaluate((when) => {
       window.holdRoute = true;
@@ -611,18 +564,13 @@ for (const superseded of ["before routing starts", "during routing"]) {
   });
 }
 
-test("output permission hint appears without specific devices and clears when they appear", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("output permission hint appears without specific devices and clears when they appear", async (t) => {
   const page = await preflight(t, () => {
     navigator.mediaDevices.enumerateDevices = async () => [
       { kind: "audiooutput", deviceId: "", label: "" },
     ];
   });
-  await page.waitForFunction(() =>
-    document
-      .querySelector("#preflight-output-note")
-      .textContent.includes("microphone access"),
-  );
+  await waitForWords(page, "#preflight-output-note", "microphone access");
   assert.deepEqual(
     await page.locator("#preflight-output option").allTextContents(),
     ["System default"],
@@ -650,8 +598,7 @@ test("output permission hint appears without specific devices and clears when th
   }
 });
 
-test("unsupported output selection keeps system-default playback available", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("unsupported output selection keeps system-default playback available", async (t) => {
   const page = await preflight(t, () => {
     localStorage.setItem("codetrial:audioOutputId", "headphones");
     delete HTMLMediaElement.prototype.setSinkId;
@@ -668,18 +615,13 @@ test("unsupported output selection keeps system-default playback available", asy
   assert.equal(await page.locator("#audio-heard").textContent(), "I heard it");
 });
 
-test("output enumeration recovers and ignores an older failed refresh", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("output enumeration recovers and ignores an older failed refresh", async (t) => {
   const page = await preflight(t, () => {
     navigator.mediaDevices.enumerateDevices = async () => {
       throw new Error("Device list unavailable");
     };
   });
-  await page.waitForFunction(() =>
-    document
-      .querySelector("#preflight-output-note")
-      .textContent.includes("could not be listed"),
-  );
+  await waitForWords(page, "#preflight-output-note", "could not be listed");
   await page.evaluate(() => {
     window.lists = [];
     window.holdLists = true;
@@ -714,8 +656,7 @@ test("output enumeration recovers and ignores an older failed refresh", async (t
   );
 });
 
-test("removing the selected output restores default and requires confirmation again", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("removing the selected output restores default and requires confirmation again", async (t) => {
   const page = await preflight(t, () => {
     navigator.mediaDevices.enumerateDevices = async () => [
       { kind: "audiooutput", deviceId: "headphones", label: "Headphones" },
@@ -751,8 +692,7 @@ test("removing the selected output restores default and requires confirmation ag
   );
 });
 
-test("a pending tone route cannot play after selecting away and back", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("a pending tone route cannot play after selecting away and back", async (t) => {
   const page = await preflight(t, () => {
     navigator.mediaDevices.enumerateDevices = async () => [
       { kind: "audiooutput", deviceId: "headphones", label: "Headphones" },
@@ -796,8 +736,7 @@ test("a pending tone route cannot play after selecting away and back", async (t)
 });
 
 for (const sound of ["tone", "speech"]) {
-  test(`a refused ${sound} output can be retried without confirming it`, async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
+  it(`a refused ${sound} output can be retried without confirming it`, async (t) => {
     const page = await preflight(t, () => {
       navigator.mediaDevices.enumerateDevices = async () => [
         { kind: "audiooutput", deviceId: "headphones", label: "Headphones" },
@@ -817,11 +756,7 @@ for (const sound of ["tone", "speech"]) {
     );
     await page.locator("#preflight-output").selectOption("headphones");
     await page.locator(`#audio-test-${sound}`).click();
-    await page.waitForFunction(() =>
-      document
-        .querySelector("#audio-check-status")
-        .textContent.includes("Could not"),
-    );
+    await waitForWords(page, "#audio-check-status", "Could not");
     assert.equal(
       await page.locator("#audio-heard").textContent(),
       "I heard it",
@@ -838,8 +773,7 @@ for (const sound of ["tone", "speech"]) {
   });
 }
 
-test("preflight speech replays during capture and still requires the candidate's confirmation", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("preflight speech replays during capture and still requires the candidate's confirmation", async (t) => {
   const page = await preflight(t);
   const response = await page.request.get(`${base}/audio/test-voice.wav`);
   assert.equal(response.status(), 200);
@@ -879,19 +813,14 @@ test("preflight speech replays during capture and still requires the candidate's
   );
 });
 
-test("preflight speech reports a rejected play and lets the candidate retry", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("preflight speech reports a rejected play and lets the candidate retry", async (t) => {
   const page = await preflight(t);
   await page.evaluate(() => {
     document.querySelector("#audio-test-voice").play = () =>
       Promise.reject(new DOMException("Autoplay blocked", "NotAllowedError"));
   });
   await page.locator("#audio-test-speech").click();
-  await page.waitForFunction(() =>
-    document
-      .querySelector("#audio-check-status")
-      .textContent.includes("Could not play"),
-  );
+  await waitForWords(page, "#audio-check-status", "Could not play");
   assert.equal(await page.locator("#audio-test-speech").isEnabled(), true);
   assert.equal(await page.locator("#audio-heard").textContent(), "I heard it");
   await page.evaluate(() => {
@@ -907,8 +836,7 @@ test("preflight speech reports a rejected play and lets the candidate retry", as
   );
 });
 
-test("preflight retries a failed speech load without confirming output", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("preflight retries a failed speech load without confirming output", async (t) => {
   const page = await preflight(t);
   let requests = 0;
   await page.route("**/audio/test-voice.wav", (route) => {
@@ -921,11 +849,7 @@ test("preflight retries a failed speech load without confirming output", async (
   await page.waitForFunction(
     () => document.querySelector("#audio-test-voice").error?.code === 4,
   );
-  await page.waitForFunction(() =>
-    document
-      .querySelector("#audio-check-status")
-      .textContent.includes("Could not"),
-  );
+  await waitForWords(page, "#audio-check-status", "Could not");
   assert.equal(await page.locator("#audio-test-speech").isEnabled(), true);
   assert.equal(requests, 1);
   await page.locator("#audio-test-speech").click();
@@ -945,8 +869,7 @@ test("preflight retries a failed speech load without confirming output", async (
   );
 });
 
-test("switching to the tone cancels pending speech without reporting a playback failure", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("switching to the tone cancels pending speech without reporting a playback failure", async (t) => {
   const page = await preflight(t);
   let releaseSample;
   const heldSample = new Promise((resolve) => {
@@ -960,9 +883,7 @@ test("switching to the tone cancels pending speech without reporting a playback 
     await page.locator("#audio-test-speech").click();
     assert.equal(await page.locator("#audio-test-speech").isDisabled(), true);
     await page.locator("#audio-test-tone").click();
-    await page.waitForFunction(
-      () => !document.querySelector("#audio-test-speech").disabled,
-    );
+    await waitForEnabled(page, "#audio-test-speech");
     assert.equal(
       await page.locator("#audio-test-voice").evaluate((audio) => audio.paused),
       true,
@@ -976,8 +897,7 @@ test("switching to the tone cancels pending speech without reporting a playback 
   }
 });
 
-test("leaving the preflight stops speech before navigation", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("leaving the preflight stops speech before navigation", async (t) => {
   const page = await preflight(t);
   let releaseLobby;
   const heldLobby = new Promise((resolve) => {
@@ -1001,17 +921,12 @@ test("leaving the preflight stops speech before navigation", async (t) => {
   await page.waitForURL(`${base}/`);
 });
 
-test("starting the interview stops preflight speech while keeping the microphone", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("starting the interview stops preflight speech while keeping the microphone", async (t) => {
   const page = await preflight(t);
   await page.route("**/api/token", (route) =>
     route.fulfill({ status: 503, body: "local test" }),
   );
-  await page.locator("#camera-skip").click();
-  await page.locator("#audio-heard").click();
-  await page.waitForFunction(
-    () => !document.querySelector("#audio-check-join").disabled,
-  );
+  await readyToStart(page);
   await playLoopedSpeech(page);
   const stopped = await page.evaluate(() => {
     document.querySelector("#audio-check-join").click();

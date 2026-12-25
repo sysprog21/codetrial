@@ -9,13 +9,9 @@
 // tests/unit/livekit/turn/board.rs) reads to show the report still sees Repeat
 // first.
 
-import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { launchChromium, read, startStaticServer } from "./source.js";
-
-let browser;
-let server;
-let base;
+import { read } from "./source.js";
+import { base, browserSuite, it, openPage } from "./suite.js";
 
 // Only the served copy exposes state setup. Capture, hold, retry and the
 // stream header are the production ones; no live room is used.
@@ -68,40 +64,26 @@ globalThis.checkpointTest = {
 };
 `;
 
-before(async () => {
-  browser = await launchChromium();
-  if (!browser) return;
-  ({ server, base } = await startStaticServer({
-    handle(request, response, url) {
-      if (url.pathname === "/interview.js") {
-        response.setHeader("content-type", "text/javascript");
-        response.end(read("web/interview.js") + setup);
-        return true;
-      }
-      if (url.pathname === "/api/session") {
-        response.setHeader("content-type", "application/json");
-        response.end('{"signedIn":false}');
-        return true;
-      }
-      return false;
-    },
-  }));
+browserSuite({
+  handle(request, response, url) {
+    if (url.pathname === "/interview.js") {
+      response.setHeader("content-type", "text/javascript");
+      response.end(read("web/interview.js") + setup);
+      return true;
+    }
+    if (url.pathname === "/api/session") {
+      response.setHeader("content-type", "application/json");
+      response.end('{"signedIn":false}');
+      return true;
+    }
+    return false;
+  },
 });
 
-after(async () => {
-  await browser?.close();
-  await new Promise((resolve) => (server ? server.close(resolve) : resolve()));
-});
-
-test("a repeat checkpoint that fails twice keeps the order it was taken in", async (t) => {
-  if (!browser) {
-    t.skip("playwright chromium unavailable");
-    return;
-  }
-  const page = await browser.newPage({
+it("a repeat checkpoint that fails twice keeps the order it was taken in", async (t) => {
+  const page = await openPage(t, {
     viewport: { width: 1440, height: 1000 },
   });
-  t.after(() => page.close());
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.route("**/*", (route) =>

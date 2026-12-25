@@ -437,9 +437,7 @@ async fn the_measured_microphone_gap_follows_the_held_dequeue_gate() {
                     &mut rig.turn.streams.audio,
                     &mut rig.turn.streams.recovery_audio,
                 ), if rig.turn.streams.audio.is_some() => {
-                    let mut context = rig.turn.context(
-                        &mut rig.output, &mut rig.gemini, &mut rig.board, &mut rig.media,
-                    );
+                    let mut context = room_context!(rig);
                     crate::livekit::on_candidate_input(&mut context, input, 1500).await;
                 }
                 _ = ticker.tick() => {

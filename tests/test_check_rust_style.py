@@ -1,6 +1,5 @@
 """Each Rust style rule fires on a tree built to break it, and the real tree passes."""
 
-import importlib.util
 import json
 import os
 import subprocess
@@ -11,6 +10,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import support
+
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/check-rust-style.py"
 ROOT = SCRIPT.parents[1]
 
@@ -18,7 +19,6 @@ ROOT = SCRIPT.parents[1]
 # a lint added to REQUIRED_LINTS without Cargo.toml follows is caught below.
 MANIFEST = (ROOT / "Cargo.toml").read_text()
 HOOK_MANIFEST = (ROOT / "scripts/hook-check/Cargo.toml").read_text()
-SPEC = importlib.util.spec_from_file_location("rust_style", SCRIPT)
 
 
 def run(root, *args):
@@ -32,8 +32,7 @@ def run(root, *args):
 
 class RustStyle(unittest.TestCase):
     def setUp(self):
-        self.style = importlib.util.module_from_spec(SPEC)
-        SPEC.loader.exec_module(self.style)
+        self.style = support.load(SCRIPT)
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
@@ -422,7 +421,7 @@ class RustStyle(unittest.TestCase):
         self.start_history()
         self.assertEqual(self.style.run(self.root, "HEAD"), [])
         self.assertFalse((self.root / "scripts/rust-style-ceilings.json").exists())
-        self.assertEqual(self.git("status", "--porcelain").stdout, b"")
+        self.assertEqual(self.git("status", "--porcelain"), "")
         self.write("src/big.rs", "// line\n" * 1601)
         self.assertTrue(any("over 1600" in x for x in self.style.run(self.root)))
 
@@ -713,21 +712,7 @@ class RustStyle(unittest.TestCase):
         )
 
     def git(self, *args):
-        identity = [
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.org",
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-c",
-            "commit.gpgsign=false",
-        ]
-        return subprocess.run(
-            ["git", "-C", str(self.root), *identity, *args],
-            capture_output=True,
-            check=True,
-        )
+        return support.git(self.root, *args)
 
     def test_explicit_missing_baseline_fails(self):
         # The checker reads no CI variable, so there is one answer. The test

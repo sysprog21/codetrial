@@ -40,10 +40,6 @@ const WALL_OVERHEAD_S =
 /// The reserve the budget controller holds back at the end of the wall cap:
 /// the end and report window and the teardown.
 const CLEANUP_RESERVE_S = END_REPORT_BUDGET_S + TEARDOWN_BUDGET_S;
-/// The report generator's own limit. It bounds one step of the end window, not
-/// the settlement of evidence, the farewell, the delivery or the cleanup.
-const REPORT_GENERATION_LIMIT_S = 125;
-
 /// Mirrors of the constants in scripts/interview-run-budget.py; a test reads
 /// both and fails when they differ.
 const RESOURCE_CADENCE_S = 30;
@@ -345,47 +341,6 @@ function classifyRotation(episode, timing) {
 /// answer must verify (scripts/long-interview-qualify.cjs).
 const MIN_COMPLETED_ROTATIONS = 2;
 
-function judgeRotations(
-  episodes,
-  timing,
-  { minCompleted = MIN_COMPLETED_ROTATIONS } = {},
-) {
-  const classes = {};
-  const rows = episodes.map((episode) => {
-    const kind = classifyRotation(episode, timing);
-    classes[kind] = (classes[kind] ?? 0) + 1;
-    return { ...episode, class: kind };
-  });
-  const completed = classes.completed ?? 0;
-  const reasons = [];
-  if (classes.late_failed) {
-    reasons.push(
-      `${classes.late_failed} rotation(s) failed after the stimulus boundary`,
-    );
-  }
-  // A GoAway handover that failed under load. A failed watchdog swap is no
-  // rotation: the soak counts it against its cap of rebuilds a stalled
-  // provider can account for.
-  if (classes.failed) {
-    reasons.push(`${classes.failed} GoAway handover(s) failed`);
-  }
-  if (completed < minCompleted) {
-    const late =
-      (classes.late_idle ?? 0) + (classes.late_terminal_preempted ?? 0);
-    reasons.push(
-      `${completed} completed rotation(s), fewer than the ${minCompleted} required` +
-        (late ? `; ${late} late rotation(s) do not count` : ""),
-    );
-  }
-  return {
-    verdict: reasons.length ? "fail" : "pass",
-    reasons,
-    completed,
-    classes,
-    rows,
-  };
-}
-
 const FAILURE_CLASSES = Object.freeze({
   near_boundary_goaway: { status: "failed", exit: EXIT.failed },
   pending_final_reply: { status: "failed", exit: EXIT.failed },
@@ -550,64 +505,9 @@ function writeFailureArtifacts(dir, resolved) {
   return written;
 }
 
-const USAGE =
-  "usage: long-interview-timing.cjs plan --duration-min N [--resolved-grace-s S] | validate-manifest --manifest FILE";
-
-/// A whole number from the command line, or NaN: an empty or fractional value
-/// is refused rather than read as zero.
-const wholeFlag = (raw, fallback) =>
-  raw === undefined
-    ? fallback
-    : /^[0-9]+$/.test(raw)
-      ? Number(raw)
-      : Number.NaN;
-
-function run(argv) {
-  const [command, ...rest] = argv;
-  const flags = {};
-  for (let i = 0; i < rest.length; i += 2) {
-    flags[rest[i].replace(/^--/, "")] = rest[i + 1];
-  }
-  if (command === "plan") {
-    const timing = timingFor(wholeFlag(flags["duration-min"], Number.NaN));
-    const problems = validateReserve({
-      reserveS: timing.stimulusReserveS,
-      resolvedGraceS: wholeFlag(flags["resolved-grace-s"], HANDOVER_GRACE_S),
-    });
-    if (problems.length) {
-      for (const problem of problems) console.error(problem);
-      return 2;
-    }
-    console.log(JSON.stringify(timing, null, 2));
-    return 0;
-  }
-  if (command === "validate-manifest") {
-    const manifest = JSON.parse(fs.readFileSync(flags.manifest, "utf8"));
-    const errors = validateBudgetWindows(manifest);
-    for (const error of errors) console.error(error);
-    return errors.length ? 2 : 0;
-  }
-  console.error(USAGE);
-  return 2;
-}
-
-/// Bad arguments are exit 2, the same as a refused environment, and never 1,
-/// which is a failed run.
-function main(argv) {
-  try {
-    return run(argv);
-  } catch (error) {
-    console.error(`${error.message}\n${USAGE}`);
-    return 2;
-  }
-}
-
-if (require.main === module) process.exit(main(process.argv.slice(2)));
-
 module.exports = {
   isInt,
   ARCHIVE_EVIDENCE_ALLOWANCE_BYTES,
-  CLEANUP_RESERVE_S,
   CONTROL_FILES_ALLOWANCE_BYTES,
   END_REPORT_BUDGET_S,
   EXIT,
@@ -615,7 +515,6 @@ module.exports = {
   FINAL_QUESTION_BEFORE_BOUNDARY_S,
   HANDOVER_GRACE_S,
   MAX_SAMPLE_LINE_BYTES,
-  REPORT_GENERATION_LIMIT_S,
   RESOURCE_CADENCE_S,
   SETUP_BUDGET_S,
   STIMULUS_MARGIN_S,
@@ -628,7 +527,6 @@ module.exports = {
   MIN_COMPLETED_ROTATIONS,
   beganLate,
   classifyRotation,
-  judgeRotations,
   judgeTimestamps,
   resolveRun,
   timingFor,

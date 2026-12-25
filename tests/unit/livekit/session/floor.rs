@@ -11,16 +11,16 @@ fn fields(line: &str) -> HashMap<&str, &str> {
 #[test]
 fn emitted_floor_retains_precise_times_of_a_pause_resolved_before_teardown() {
     let start = Instant::now() - Duration::from_secs(1);
-    let mut activity = RuntimeActivity::for_interview(start, 0, 123);
+    let activity = RuntimeActivity::for_interview(start, 0, 123);
     let mut probes = TurnProbes::default();
     probes.latency.bind("synthetic", 123, 1, 1500);
     probes.latency.anchor(start);
-    activity
+    probes
         .floor_tracker
         .observe(Event::End, start + Duration::from_millis(100), &mut |_| {
             panic!("pause must remain pending")
         });
-    activity.floor_tracker.observe(
+    probes.floor_tracker.observe(
         Event::Output { audio: false },
         start + Duration::from_millis(250),
         &mut |_| panic!("responded pause emits at a later boundary"),
@@ -28,8 +28,8 @@ fn emitted_floor_retains_precise_times_of_a_pause_resolved_before_teardown() {
     let mut output = Vec::new();
     write_floor(
         "synthetic",
-        &mut activity,
-        &probes,
+        &activity,
+        &mut probes,
         || "coarse-clock".into(),
         Event::Reset,
         &mut output,
@@ -50,29 +50,29 @@ fn emitted_floor_retains_precise_times_of_a_pause_resolved_before_teardown() {
 #[test]
 fn missing_anchor_does_not_fabricate_a_clock_from_runtime_state() {
     let start = Instant::now();
-    let mut activity = RuntimeActivity::for_interview(start, 0, 123);
-    let probes = TurnProbes::default();
+    let activity = RuntimeActivity::for_interview(start, 0, 123);
+    let mut probes = TurnProbes::default();
     let mut output = Vec::new();
     write_floor(
         "synthetic",
-        &mut activity,
-        &probes,
+        &activity,
+        &mut probes,
         || "0:00".into(),
         Event::End,
         &mut output,
     );
     write_floor(
         "synthetic",
-        &mut activity,
-        &probes,
+        &activity,
+        &mut probes,
         || "0:00".into(),
         Event::Output { audio: false },
         &mut output,
     );
     write_floor(
         "synthetic",
-        &mut activity,
-        &probes,
+        &activity,
+        &mut probes,
         || "0:00".into(),
         Event::Reset,
         &mut output,

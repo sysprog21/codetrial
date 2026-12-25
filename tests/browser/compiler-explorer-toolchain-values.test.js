@@ -6,7 +6,6 @@ import { join } from "node:path";
 import {
   generateHarness,
   ORIGINAL_TREE_NODE_ERROR,
-  parseCompilerResults,
 } from "../../web/compiler-explorer.js";
 import { candidateSource, runCompiled } from "./source.js";
 import { judges } from "./compiler-explorer-fixture.js";
@@ -44,23 +43,11 @@ describe("toolchain harnesses: values", { concurrency: 4 }, () => {
       `C ${id} harness accepts an in-place string solution`,
       { skip: noCc },
       async () => {
-        const dir = mkdtempSync(join(tmpdir(), "codetrial-c-string-"));
-        try {
-          const source = join(dir, "solution.c");
-          const binary = join(dir, "solution");
-          writeFileSync(source, generateHarness("c", judges[id], solution));
-          await run("cc", ["-std=c17", source, "-o", binary]);
-          const parsed = parseCompilerResults(
-            (await run(binary, [], { encoding: "utf8" })).stdout,
-          );
-          assert.equal(parsed.setupError, undefined);
-          assert.deepEqual(
-            parsed.results.map((result) => result.actual),
-            judges[id].cases.map((testCase) => testCase.expected),
-          );
-        } finally {
-          rmSync(dir, { recursive: true, force: true });
-        }
+        const results = await runCompiled("c", judges[id], solution);
+        assert.deepEqual(
+          results.map((result) => result.actual),
+          judges[id].cases.map((testCase) => testCase.expected),
+        );
       },
     );
   }
@@ -70,33 +57,20 @@ describe("toolchain harnesses: values", { concurrency: 4 }, () => {
       `C double harness preserves all cases when returning ${value}`,
       { skip: noCc },
       async () => {
-        const dir = mkdtempSync(join(tmpdir(), "codetrial-c-double-"));
-        try {
-          const source = join(dir, "growth.c");
-          const binary = join(dir, "growth");
-          writeFileSync(
-            source,
-            generateHarness(
-              "c",
-              judges["powx-n"],
-              `double growthOverPeriods(double x, int n) {
+        const results = await runCompiled(
+          "c",
+          judges["powx-n"],
+          `double growthOverPeriods(double x, int n) {
     if (n < 0) return ${value};
     double result = 1.0;
     for (int i = 0; i < n; i++) result *= x;
     return result;
 }`,
-            ),
-          );
-          await run("cc", ["-std=c17", source, "-o", binary]);
-          const parsed = parseCompilerResults((await run(binary)).stdout);
-          assert.equal(parsed.setupError, undefined);
-          assert.deepEqual(
-            parsed.results.map((result) => result.actual),
-            [1024, 9.261000000000001, null, 1, null, null],
-          );
-        } finally {
-          rmSync(dir, { recursive: true, force: true });
-        }
+        );
+        assert.deepEqual(
+          results.map((result) => result.actual),
+          [1024, 9.261000000000001, null, 1, null, null],
+        );
       },
     );
   }
@@ -105,40 +79,27 @@ describe("toolchain harnesses: values", { concurrency: 4 }, () => {
     "C double array harness preserves finite elements beside non-finite values",
     { skip: noCc },
     async () => {
-      const dir = mkdtempSync(join(tmpdir(), "codetrial-c-double-array-"));
-      try {
-        const source = join(dir, "array.c");
-        const binary = join(dir, "array");
-        const spec = {
-          kind: "function",
-          entry: "numbers",
-          paramNames: [],
-          paramTypes: [],
-          returnType: "double[]",
-          cases: [{ input: [], expected: [1.25, null, null, null, 2.5] }],
-        };
-        writeFileSync(
-          source,
-          generateHarness(
-            "c",
-            spec,
-            `double* numbers(int* returnSize) {
+      const spec = {
+        kind: "function",
+        entry: "numbers",
+        paramNames: [],
+        paramTypes: [],
+        returnType: "double[]",
+        cases: [{ input: [], expected: [1.25, null, null, null, 2.5] }],
+      };
+      const results = await runCompiled(
+        "c",
+        spec,
+        `double* numbers(int* returnSize) {
     static double values[] = {1.25, INFINITY, -INFINITY, NAN, 2.5};
     *returnSize = 5;
     return values;
 }`,
-          ),
-        );
-        await run("cc", ["-std=c17", source, "-o", binary]);
-        const parsed = parseCompilerResults((await run(binary)).stdout);
-        assert.equal(parsed.setupError, undefined);
-        assert.deepEqual(
-          parsed.results.map((result) => result.actual),
-          [[1.25, null, null, null, 2.5]],
-        );
-      } finally {
-        rmSync(dir, { recursive: true, force: true });
-      }
+      );
+      assert.deepEqual(
+        results.map((result) => result.actual),
+        [[1.25, null, null, null, 2.5]],
+      );
     },
   );
 
@@ -146,34 +107,21 @@ describe("toolchain harnesses: values", { concurrency: 4 }, () => {
     "C Two Sum harness can produce passing Compiler Explorer JSON",
     { skip: noCc },
     async () => {
-      const dir = mkdtempSync(join(tmpdir(), "codetrial-c-"));
-      try {
-        const source = join(dir, "twosum.c");
-        const binary = join(dir, "twosum");
-        writeFileSync(
-          source,
-          generateHarness(
-            "c",
-            judges["two-sum"],
-            candidateSource("compiler-explorer-toolchain-values/two-sum.c"),
-          ),
-        );
-        await run("cc", ["-std=c17", source, "-o", binary]);
-        assert.deepEqual(
-          parseCompilerResults(
-            (await run(binary, [], { encoding: "utf8" })).stdout,
-          ).results.map((result) => result.actual),
-          [
-            [0, 1],
-            [1, 2],
-            [0, 1],
-            [0, 2],
-            [1, 2],
-          ],
-        );
-      } finally {
-        rmSync(dir, { recursive: true, force: true });
-      }
+      const results = await runCompiled(
+        "c",
+        judges["two-sum"],
+        candidateSource("compiler-explorer-toolchain-values/two-sum.c"),
+      );
+      assert.deepEqual(
+        results.map((result) => result.actual),
+        [
+          [0, 1],
+          [1, 2],
+          [0, 1],
+          [0, 2],
+          [1, 2],
+        ],
+      );
     },
   );
 
@@ -696,7 +644,6 @@ struct TreeNode* nearestSharedApprover(struct TreeNode* root, struct TreeNode* p
     "C harness keeps trigraph sequences and control characters in candidate strings",
     { skip: noCc },
     async () => {
-      const dir = mkdtempSync(join(tmpdir(), "codetrial-c-"));
       // Symbols are in this problem's domain. Under -std=c17 "??!" read as
       // "|" and "??=" as "#", so the run was 7 and 5 rather than 5 and 4, and
       // a trailing "??/" read as a backslash that escaped the closing quote, so
@@ -707,52 +654,38 @@ struct TreeNode* nearestSharedApprover(struct TreeNode* root, struct TreeNode* p
       // The echo also takes spellings no count would show: octal stopping at
       // three digits, and a typed backslash before "u0001" or a trigraph.
       const echoed = [...counted, "\u001f7", "\\u0001", "a\\??/b"];
-      const results = async (name, spec, solution, texts) => {
-        const source = join(dir, `${name}.c`);
-        const binary = join(dir, name);
+      const results = async (spec, solution, texts) => {
         const cases = texts.map((text) => ({ input: [text], expected: 0 }));
-        writeFileSync(
-          source,
-          generateHarness("c", { ...spec, cases }, solution),
-        );
-        await run("cc", ["-std=c17", source, "-o", binary]);
-        return parseCompilerResults(
-          (await run(binary, [], { encoding: "utf8" })).stdout,
-        ).results.map((result) => result.actual);
+        const run = await runCompiled("c", { ...spec, cases }, solution);
+        return run.map((result) => result.actual);
       };
-      try {
-        assert.deepEqual(
-          await results(
-            "distinct",
-            judges["longest-substring-without-repeating-characters"],
-            candidateSource(
-              "compiler-explorer-toolchain-values/longest-substring-without-repeating-characters.c",
-            ),
-            counted,
+      assert.deepEqual(
+        await results(
+          judges["longest-substring-without-repeating-characters"],
+          candidateSource(
+            "compiler-explorer-toolchain-values/longest-substring-without-repeating-characters.c",
           ),
-          [5, 4, 3, 3],
-        );
-        // A count cannot tell "abc??!def" from "abc??@def"; a solution that
-        // returns its input shows every byte arrived as typed.
-        assert.deepEqual(
-          await results(
-            "echo",
-            {
-              kind: "function",
-              entry: "echo",
-              checker: "exact",
-              paramNames: ["s"],
-              paramTypes: ["string"],
-              returnType: "string",
-            },
-            "char* echo(char* s) { return s; }",
-            echoed,
-          ),
+          counted,
+        ),
+        [5, 4, 3, 3],
+      );
+      // A count cannot tell "abc??!def" from "abc??@def"; a solution that
+      // returns its input shows every byte arrived as typed.
+      assert.deepEqual(
+        await results(
+          {
+            kind: "function",
+            entry: "echo",
+            checker: "exact",
+            paramNames: ["s"],
+            paramTypes: ["string"],
+            returnType: "string",
+          },
+          "char* echo(char* s) { return s; }",
           echoed,
-        );
-      } finally {
-        rmSync(dir, { recursive: true, force: true });
-      }
+        ),
+        echoed,
+      );
     },
   );
 

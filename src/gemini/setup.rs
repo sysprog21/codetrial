@@ -3,6 +3,7 @@
 
 use super::{
     ApiFailure, failure_from_reason, is_setup_complete_text, redact_api_keys, server_api_failure,
+    websocket_message_text,
 };
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use std::io;
@@ -40,42 +41,40 @@ where
 {
     while let Some(message) = stream.next().await {
         let message = message?;
-        let text = match &message {
-            Message::Text(text) => Some(text.as_str()),
-            Message::Binary(bytes) => std::str::from_utf8(bytes).ok(),
-            _ => None,
-        };
+
+        // A binary frame that is not UTF-8 is not a message the provider can
+        // mean, so setup fails on it rather than reading past it.
+        if let Message::Binary(bytes) = &message {
+            std::str::from_utf8(bytes)?;
+        }
+        let text = websocket_message_text(&message);
         if let Some(error) = text.and_then(server_api_failure) {
             return Err(error.into());
         }
-        match message {
-            Message::Text(text) if is_setup_complete_text(text.as_str()) => return Ok(()),
-            Message::Binary(bytes) if is_setup_complete_text(std::str::from_utf8(&bytes)?) => {
-                return Ok(());
-            }
-            Message::Close(frame) => {
-                let detail = match &frame {
-                    Some(frame) => format!(
-                        "Gemini closed before setupComplete: code={} reason={}",
-                        u16::from(frame.code),
-                        redact_api_keys(&frame.reason, api_keys)
-                    ),
-                    None => "Gemini closed before setupComplete without a reason".to_string(),
-                };
-                if let Some(failure) = frame
-                    .as_ref()
-                    .and_then(|frame| failure_from_reason(&frame.reason))
-                {
-                    return Err(ApiFailure {
-                        status: 0,
-                        credential: Some(failure),
-                        detail: Some(detail),
-                    }
-                    .into());
+        if text.is_some_and(is_setup_complete_text) {
+            return Ok(());
+        }
+        if let Message::Close(frame) = message {
+            let detail = match &frame {
+                Some(frame) => format!(
+                    "Gemini closed before setupComplete: code={} reason={}",
+                    u16::from(frame.code),
+                    redact_api_keys(&frame.reason, api_keys)
+                ),
+                None => "Gemini closed before setupComplete without a reason".to_string(),
+            };
+            if let Some(failure) = frame
+                .as_ref()
+                .and_then(|frame| failure_from_reason(&frame.reason))
+            {
+                return Err(ApiFailure {
+                    status: 0,
+                    credential: Some(failure),
+                    detail: Some(detail),
                 }
-                return Err(io::Error::new(io::ErrorKind::ConnectionAborted, detail).into());
+                .into());
             }
-            _ => {}
+            return Err(io::Error::new(io::ErrorKind::ConnectionAborted, detail).into());
         }
     }
 

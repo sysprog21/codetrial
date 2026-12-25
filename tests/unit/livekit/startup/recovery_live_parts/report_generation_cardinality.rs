@@ -142,26 +142,11 @@ fn g2_seed_report_state(state: &mut crate::agent::RuntimeState) {
 
 impl super::Rig {
     async fn g2_repeat_deadline(&mut self) -> Result<std::ops::ControlFlow<()>, String> {
-        let boot = crate::runtime::bootstrap(&self.config, self.room.name(), Some("two-sum"), 45);
-        let interview = crate::livekit::InterviewContext {
-            config: &self.config,
-            keys: &self.keys,
-            boot: &boot,
-            live_endpoint: Some(&self.endpoint),
-            started_at: std::time::Instant::now(),
-            candidate_identity: "candidate",
-            events: &self.events,
-            slot: None,
-        };
-        let mut context = self.turn.context(
-            &mut self.output,
-            &mut self.gemini,
-            &mut self.board,
-            &mut self.media,
-        );
-        crate::livekit::on_hard_deadline(&self.room, &mut context, &mut self.loops, interview)
-            .await
-            .map_err(|error| redact(&error.to_string()))
+        self.on_room(async |room, context, loops, interview| {
+            crate::livekit::packets::on_hard_deadline(room, context, loops, interview).await
+        })
+        .await
+        .map_err(|error| redact(&error.to_string()))
     }
 }
 
@@ -250,7 +235,7 @@ impl G2NativeRun {
                 default_duration_min: crate::config::DEFAULT_DURATION_MIN,
                 recording_max_min: None,
             },
-            br#"{"problemId":"two-sum","durationMin":10}"#,
+            &serde_json::json!({"problemId": "two-sum", "durationMin": 10}),
             &self.room_name,
             "candidate",
             crate::current_epoch_seconds(),

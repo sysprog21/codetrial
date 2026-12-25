@@ -212,13 +212,7 @@ async fn next_frame(
 }
 
 fn task_config() -> crate::config::AgentConfig {
-    crate::config::load_from_pairs([
-        ("LIVEKIT_URL", "wss://example.livekit.cloud"),
-        ("LIVEKIT_API_KEY", "devkey"),
-        ("LIVEKIT_API_SECRET", "devsecret"),
-        ("GOOGLE_API_KEY", "task-test-key"),
-    ])
-    .unwrap()
+    crate::livekit::tests::live_config("GOOGLE_API_KEY", "task-test-key")
 }
 
 /// A Gemini Live socket on a local port: completes setup, then hands every
@@ -229,22 +223,15 @@ async fn live_fixture(
     GeminiLiveSession,
     tokio::sync::mpsc::UnboundedReceiver<Option<String>>,
 ) {
-    use futures_util::{SinkExt, StreamExt};
+    use futures_util::StreamExt;
     use tokio_tungstenite::tungstenite::Message;
     let config = task_config();
     let keys = GeminiKeys::from_config(&config);
     let boot = TaskLive::new(&config, task);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://{}/", listener.local_addr().unwrap());
+    let (listener, url) = crate::livekit::tests::live_listener().await;
     let (frames, received) = tokio::sync::mpsc::unbounded_channel();
     tokio::spawn(async move {
-        let (socket, _) = listener.accept().await.unwrap();
-        let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
-        let _setup = socket.next().await;
-        socket
-            .send(Message::Text(r#"{"setupComplete":{}}"#.into()))
-            .await
-            .unwrap();
+        let mut socket = crate::livekit::tests::accept_live(&listener).await;
         loop {
             match socket.next().await {
                 Some(Ok(Message::Text(text))) => {
@@ -891,4 +878,105 @@ async fn a_task_room_names_its_models_and_refreshes_its_instructions() {
     live.refresh_instructions(&session);
     assert_eq!(live.instructions, session.recovery_instructions());
     assert_ne!(live.instructions, opening, "the prompt follows the phase");
+}
+
+/// A reconnecting connection holds a publish for up to a minute, and the task
+/// loop awaits its publishes between draining audio and firing the deadline.
+/// A state cut short that way is still owed: the page learns of the change
+/// from nothing else.
+#[tokio::test(start_paused = true)]
+async fn a_stalled_publish_frees_the_task_loop_and_the_state_is_sent_again() {
+    let (room, sent) = RoomLink::recording("task-room");
+    let session = TaskSession::new(admitted().await, 100);
+    let mut published = None;
+
+    // A state that must go out, as on a rejoin, is owed the same when it is the
+    // one already published.
+    for force in [false, true] {
+        let _held = sent.hold_data(TOPIC_TASK_STATE, None);
+        let started = Instant::now();
+        publish_session_state(&room, &session, &mut published, force).await;
+        assert_eq!(started.elapsed(), super::super::RECONNECT_NOTICE_LIMIT);
+        assert_eq!((published, sent.take()), (None, Vec::new()));
+
+        for _ in 0..2 {
+            publish_session_state(&room, &session, &mut published, false).await;
+        }
+        assert_eq!(published, Some(session.seq()));
+        assert_eq!(
+            sent.take().len(),
+            1,
+            "a state that went out is not repeated"
+        );
+    }
+}
+
+/// The log line is all an operator has to tell a page that was never told from
+/// one that ignored what it was told, so it names each packet that was lost
+/// and none that arrived.
+#[test]
+fn only_a_lost_publish_is_logged() {
+    let logged = |output: &std::process::Output| {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            stderr
+                .lines()
+                .filter(|line| line.contains("task_publish_degraded"))
+                .collect::<Vec<_>>(),
+            [format!(
+                "codetrial task_publish_degraded topic={TOPIC_TASK_REVIEW}"
+            )]
+        );
+    };
+    if crate::test_isolation::isolated_checked(
+        "livekit::tasks::tests::only_a_lost_publish_is_logged",
+        "CODETRIAL_TASK_PUBLISH_LOG_CHILD",
+        false,
+        logged,
+    ) {
+        return;
+    }
+    assert!(sent(TOPIC_TASK_STATE, Ok(())));
+    assert!(!sent(TOPIC_TASK_REVIEW, Err("timed out".into())));
+}
+
+/// A key Gemini turned down after setup is told only to the socket it closed.
+/// The replacement has to open on the backup, or every attempt goes to the key
+/// that was just refused.
+#[tokio::test]
+async fn a_replacement_opens_on_the_backup_of_the_key_that_closed_the_socket() {
+    use futures_util::SinkExt;
+    use tokio_tungstenite::tungstenite::Message;
+    use tokio_tungstenite::tungstenite::protocol::{CloseFrame, frame::coding::CloseCode};
+
+    let config = crate::livekit::tests::live_config(
+        "GOOGLE_API_KEYS",
+        "task-replacement-first,task-replacement-second",
+    );
+    let keys = GeminiKeys::from_config(&config);
+    let boot = TaskLive::new(&config, &admitted().await);
+    let (listener, url) = crate::livekit::tests::live_listener().await;
+    let server = tokio::spawn(async move {
+        let mut socket = crate::livekit::tests::accept_live(&listener).await;
+        let refusal = CloseFrame {
+            code: CloseCode::Policy,
+            reason: "RESOURCE_EXHAUSTED".into(),
+        };
+        socket.send(Message::Close(Some(refusal))).await.unwrap();
+    });
+    let mut gemini = crate::livekit::tests::fixture_session_at(&url, &keys, &boot, None)
+        .await
+        .unwrap();
+    assert_eq!(keys.select().unwrap(), "task-replacement-first");
+    assert_eq!(gemini.next_event().await, None);
+    server.await.unwrap();
+
+    let mut opened_on = None;
+    let replacement = open_replacement(&gemini, &keys, async || {
+        opened_on = keys.select().ok();
+        Err("no replacement is needed here".into())
+    })
+    .await;
+    assert!(replacement.is_none());
+    assert_eq!(opened_on.as_deref(), Some("task-replacement-second"));
 }

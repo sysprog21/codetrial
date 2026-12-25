@@ -2,8 +2,8 @@
 use super::side_calls::side_call_once;
 use super::{GENERATION_SEED, gemini_generate_content_url};
 use crate::config::{
-    ensure_private_directory, google_api_keys, peer_audio_storage_is_private, present,
-    report_model_or_default,
+    AUDIO_DIR_SERVED, ensure_private_directory, google_api_keys, peer_audio_storage_is_private,
+    present, report_model_or_default,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -70,7 +70,7 @@ impl PeerObserverConfig {
             .as_ref()
             .is_some_and(|dir| !peer_audio_storage_is_private(dir, web_dir))
         {
-            return Err("CODETRIAL_PEER_AUDIO_DIR must be outside CODETRIAL_WEB_DIR and its symlink targets".into());
+            return Err(AUDIO_DIR_SERVED.into());
         }
         Ok(())
     }

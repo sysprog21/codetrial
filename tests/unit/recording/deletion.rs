@@ -60,24 +60,32 @@ fn a_tombstone_clears_an_upload_still_pending() {
     assert!(!pending);
 }
 
-/// An account database holding one `ready` recording, `rec-1`.
-fn one_ready_recording() -> Accounts {
-    let accounts = Accounts::open(crate::accounts::GitHubLoginConfig {
-        oauth: None,
-        session_secret: "tombstone".into(),
-        db_path: ":memory:".into(),
-        oauth_base_url: String::new(),
-        api_base_url: String::new(),
-    })
-    .unwrap();
-    accounts.initialize_schema().unwrap();
+/// A reason the database fails to read is an error, not `expiry`. The
+/// tombstone keeps its reason for good, and a withdrawal or an operator's
+/// request written down as the deadline says the deadline came when it did
+/// not.
+#[test]
+fn a_deletion_reason_the_database_cannot_read_is_an_error() {
+    use crate::recording::store::recording_by_id;
+    use crate::recording::summary::deletion_reason;
+
+    let accounts = one_ready_recording();
+    let recording = recording_by_id(&accounts, "rec-1").unwrap().unwrap();
+    assert_eq!(deletion_reason(&accounts, &recording), Ok("expiry"));
+
     accounts
         .with(|c| {
             c.execute_batch(
-                "INSERT INTO users(id,github_id,login,created_at,updated_at) VALUES(1,1,'alice',1,1)",
+                "ALTER TABLE interviews RENAME COLUMN consent_withdrawn_at TO withdrawn_gone",
             )
         })
         .unwrap();
+    assert!(deletion_reason(&accounts, &recording).is_err());
+}
+
+/// An account database holding one `ready` recording, `rec-1`.
+fn one_ready_recording() -> Accounts {
+    let accounts = crate::accounts::fixture::memory_accounts();
     crate::accounts::interviews::create_interview(&accounts, "int-1", 1, "2026-08-21", 5).unwrap();
     accounts
         .with(|c| {

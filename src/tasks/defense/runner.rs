@@ -112,9 +112,7 @@ pub fn run(
     });
     let ended = wait_bounded(&mut child, started + limit);
 
-    // Whatever it left running, a daemon or a test runner's fork, goes too,
-    // unless its status could not be read: its id may then be another's.
-    if !matches!(ended, Ended::NotStarted(_)) {
+    if group_may_remain(&ended) {
         kill_group(&mut child);
     }
     let _ended = receiver.recv_timeout(Duration::from_secs(1));
@@ -146,6 +144,17 @@ fn wait_bounded(child: &mut Child, deadline: Instant) -> Ended {
         Ok(Some(status)) => status.code().map_or(Ended::Killed, Ended::Exited),
         Ok(None) => Ended::Timeout,
         Err(error) => Ended::NotStarted(format!("lost the process: {error}")),
+    }
+}
+
+/// Whether a command that ended this way may have left processes in its group,
+/// a daemon or a test runner's fork, that nobody has killed. A timeout killed
+/// the whole group before it reaped the leader, and after a status that could
+/// not be read or a second kill the group's id may already be another's.
+pub(super) fn group_may_remain(ended: &Ended) -> bool {
+    match ended {
+        Ended::Exited(_) | Ended::Killed => true,
+        Ended::Timeout | Ended::NotStarted(_) => false,
     }
 }
 

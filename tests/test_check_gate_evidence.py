@@ -1,7 +1,6 @@
 """Check the Rust-scope helper of scripts/check-gate-evidence.py."""
 
 import functools
-import importlib.util
 import json
 from pathlib import Path
 import posixpath
@@ -12,12 +11,12 @@ import tempfile
 import unittest
 from unittest import mock
 
+import support
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/check-gate-evidence.py"
 
-_spec = importlib.util.spec_from_file_location("check_gate_evidence", SCRIPT)
-gate_evidence = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(gate_evidence)
+gate_evidence = support.load(SCRIPT)
 
 
 def run(args, data):

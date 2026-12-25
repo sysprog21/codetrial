@@ -5,6 +5,15 @@
 use super::*;
 use crate::agent::InterviewMode;
 
+/// What the report calls each board it would show, in order.
+fn report_labels(board: &Board) -> Vec<&'static str> {
+    board
+        .report_boards()
+        .iter()
+        .map(|image| image.label)
+        .collect()
+}
+
 const CANDIDATE: &str = "candidate-4f2c";
 
 #[test]
@@ -216,11 +225,7 @@ fn a_repeat_checkpoint_sent_after_example_is_still_first() {
     // Arriving late, Repeat is not the board as it is now: the board after it
     // is, so it is neither shown as the newest nor added as the final board,
     // and the counts stay those of the board after it.
-    let labels = board
-        .report_boards()
-        .iter()
-        .map(|image| image.label)
-        .collect::<Vec<_>>();
+    let labels = report_labels(&board);
     assert_eq!(labels, ["Repeat checkpoint", "Example checkpoint"]);
     assert_eq!(board.latest.as_deref(), Some(&[0xff, 0xd8, 0][..]));
     assert_eq!(state.board_strokes, 12);
@@ -447,28 +452,14 @@ async fn live_session() -> (
     GeminiLiveSession,
     tokio::sync::mpsc::UnboundedReceiver<String>,
 ) {
-    use futures_util::SinkExt;
     use tokio_tungstenite::tungstenite::protocol::Message;
 
-    let config = crate::config::load_from_pairs([
-        ("LIVEKIT_URL", "wss://example.livekit.cloud"),
-        ("LIVEKIT_API_KEY", "devkey"),
-        ("LIVEKIT_API_SECRET", "devsecret"),
-        ("GOOGLE_API_KEY", "google"),
-    ])
-    .unwrap();
+    let config = crate::livekit::tests::live_config("GOOGLE_API_KEY", "google");
     let boot = crate::runtime::bootstrap(&config, "interview-board", Some("two-sum"), 45);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
+    let (listener, url) = crate::livekit::tests::live_listener().await;
     let (frames, received) = tokio::sync::mpsc::unbounded_channel();
     tokio::spawn(async move {
-        let (socket, _) = listener.accept().await.unwrap();
-        let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
-        let _ = socket.next().await;
-        socket
-            .send(Message::Text(r#"{"setupComplete":{}}"#.into()))
-            .await
-            .unwrap();
+        let mut socket = crate::livekit::tests::accept_live(&listener).await;
         while let Some(Ok(frame)) = socket.next().await {
             if let Message::Text(text) = frame {
                 let _ = frames.send(text.to_string());
@@ -477,7 +468,7 @@ async fn live_session() -> (
     });
     let session = tokio::time::timeout(
         Duration::from_secs(2),
-        crate::gemini::open_live_session_at(&format!("ws://{address}"), &boot, None),
+        crate::gemini::open_live_session_at(&url, &boot, None),
     )
     .await
     .expect("the fixture provider must complete setup")
@@ -669,11 +660,7 @@ fn a_second_capture_of_a_kept_phase_is_an_ordinary_board() {
             ("Repeat checkpoint", Some(2), vec![0xff, 0xd8, 2]),
         ]
     );
-    let labels = board
-        .report_boards()
-        .iter()
-        .map(|image| image.label)
-        .collect::<Vec<_>>();
+    let labels = report_labels(&board);
     assert_eq!(
         labels,
         ["Example checkpoint", UNPLACED_REPEAT, "Final board"]
@@ -700,11 +687,7 @@ fn checkpoints_reach_the_report_in_the_order_they_arrived() {
         };
         record(&mut board, &mut state, snapshot);
     }
-    let labels = board
-        .report_boards()
-        .iter()
-        .map(|image| image.label)
-        .collect::<Vec<_>>();
+    let labels = report_labels(&board);
     assert_eq!(labels, ["Example checkpoint", UNPLACED_REPEAT]);
 }
 
@@ -741,11 +724,7 @@ fn only_a_checkpoint_taken_before_one_kept_is_late() {
     // before the other, so neither is late.
     assert_eq!(arrive(6, "Complexity checkpoint", Some(3)), newest(6));
 
-    let labels = board
-        .report_boards()
-        .iter()
-        .map(|image| image.label)
-        .collect::<Vec<_>>();
+    let labels = report_labels(&board);
     assert_eq!(
         labels,
         [
@@ -780,11 +759,7 @@ fn a_repeat_taken_after_a_missing_checkpoint_is_not_the_repeat_image() {
             taken,
         };
         record(&mut board, &mut state, snapshot);
-        board
-            .report_boards()
-            .iter()
-            .map(|image| image.label)
-            .collect::<Vec<_>>()
+        report_labels(&board)
     };
     assert_eq!(
         arrive(1, Some("Repeat checkpoint"), Some(2)),
@@ -946,9 +921,8 @@ async fn a_task_room_keeps_a_board_for_read_board_alone() {
     assert!(!board.has_board());
     assert!(board.report_boards().is_empty());
 
-    assert!(board.keep(snapshot(1)), "the first board is new");
-    assert!(!board.keep(snapshot(1)), "the same picture is not");
-    assert!(board.keep(snapshot(2)));
+    board.keep(snapshot(1));
+    board.keep(snapshot(2));
     assert!(board.has_board());
     assert_eq!(board.latest.as_deref(), Some(&[0xff, 0xd8, 2][..]));
     assert!(board.report_boards().is_empty(), "never judged");
@@ -1039,11 +1013,7 @@ fn two_checkpoints_numbered_one_do_not_date_a_repeat() {
         };
         record(&mut board, &mut state, snapshot);
     }
-    let labels = board
-        .report_boards()
-        .iter()
-        .map(|image| image.label)
-        .collect::<Vec<_>>();
+    let labels = report_labels(&board);
     assert_eq!(labels[1], UNPLACED_REPEAT);
 }
 
@@ -1069,11 +1039,7 @@ fn a_repeat_numbered_first_among_several_is_placed() {
         };
         record(&mut board, &mut state, snapshot);
     }
-    let labels = board
-        .report_boards()
-        .iter()
-        .map(|image| image.label)
-        .collect::<Vec<_>>();
+    let labels = report_labels(&board);
     assert!(labels.contains(&REPEAT_CHECKPOINT));
     assert!(!labels.contains(&UNPLACED_REPEAT));
 }
@@ -1129,10 +1095,6 @@ fn an_unnumbered_checkpoint_leaves_a_repeat_unplaced() {
         };
         record(&mut board, &mut state, snapshot);
     }
-    let labels = board
-        .report_boards()
-        .iter()
-        .map(|image| image.label)
-        .collect::<Vec<_>>();
+    let labels = report_labels(&board);
     assert!(labels.contains(&UNPLACED_REPEAT));
 }

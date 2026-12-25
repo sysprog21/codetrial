@@ -78,6 +78,7 @@ const {
   completeLines,
   episodeEvidenceLines,
   isRotation,
+  judgeEpisodes,
   judgeEpisodeReplies,
   judgeSoak,
   latchHandovers,
@@ -587,6 +588,24 @@ async function stopAgentGroup(child, graceMs, escalate) {
     // The group can exit between the grace period and the kill.
   }
 }
+
+const TWO_SUM_C = `#include <stdlib.h>
+int* matchDisputedCharge(int* nums, int numsSize, int target, int* returnSize) {
+    int* out = malloc(sizeof(int) * 2);
+    for (int i = 0; i < numsSize; i++) {
+        for (int j = i + 1; j < numsSize; j++) {
+            if (nums[i] + nums[j] == target) {
+                out[0] = i;
+                out[1] = j;
+                *returnSize = 2;
+                return out;
+            }
+        }
+    }
+    *returnSize = 0;
+    return out;
+}
+`;
 
 /// The whiteboard interview, as far as a run with no credentials can take it.
 ///
@@ -1154,6 +1173,10 @@ async function soakInterview(
       );
     }
 
+    for (const reason of judgeEpisodes(parsedEpisodes).reasons) {
+      console.log(`soak: replacement log: ${reason}`);
+    }
+
     // The decoded audio each answered swap owes. The page is given the rest of
     // the grace for the first Speaking transition after the last swap, then
     // cancels what still waits, and an unsampled swap counts against the soak.
@@ -1453,26 +1476,10 @@ async function isolateRustAgent(
         },
       ]);
     }
-    let compilerExplorerBaseUrl =
-      process.env.BROWSER_CHECK_COMPILER_EXPLORER_BASE_URL;
-    if (compilerExplorerBaseUrl === "mock") {
+    if (process.env.BROWSER_CHECK_COMPILER_EXPLORER_BASE_URL === "mock")
       compilerExplorerMock = await startCompilerExplorerMock();
-      compilerExplorerBaseUrl = compilerExplorerMock.url;
-    }
-    // Not in mock mode. An init script runs before `/runtime-config.js`, which
-    // then assigns the same global, so a value injected here is overwritten
-    // before `web/compiler-explorer.js` reads it; that ordering is fixed, and
-    // it is why mock mode intercepts requests instead of injecting. Under
-    // interception the page needs no injection at all: it computes the real
-    // origin, exactly as in production, and the request is answered before it
-    // leaves.
-    if (compilerExplorerBaseUrl !== "__default__" && !compilerExplorerMock) {
-      await page.addInitScript((baseUrl) => {
-        globalThis.CODETRIAL_COMPILER_EXPLORER_BASE_URL = baseUrl;
-      }, compilerExplorerBaseUrl);
-    }
     if (compilerExplorerMock) {
-      // Route interception, not the init script above.
+      // Route interception, not an init script that names the mock's origin.
       //
       // `/runtime-config.js` assigns the same global, and it loads after any
       // init script, so the page always ended up with the server's origin and
@@ -1583,12 +1590,26 @@ async function isolateRustAgent(
       // instead of the agent output above.
       agentFailure.catch(() => {});
     }
-    async function runAndExpectScore(problemId, passed, timeout = 30000) {
-      const total = scenario(problemId).caseCount;
+    /// Opens a problem on a run with no credentials and waits until it is live.
+    async function openOffline(problemId) {
+      await page.goto(interviewUrl(problemId), {
+        waitUntil: "domcontentloaded",
+      });
+      await clearMediaGate(page);
+      await page
+        .getByRole("heading", { name: scenarioTitle(problemId), level: 1 })
+        .waitFor();
+      await page.getByText("Offline", { exact: true }).waitFor();
+    }
+    async function runTests(timeout = 120000) {
       await page.getByRole("button", { name: /Run tests/ }).click();
       await page
         .getByRole("button", { name: "Run tests" })
         .waitFor({ timeout });
+    }
+    async function runAndExpectScore(problemId, passed, timeout = 30000) {
+      const total = scenario(problemId).caseCount;
+      await runTests(timeout);
       try {
         await page
           .getByText(`Test results · ${passed}/${total}`)
@@ -1804,17 +1825,7 @@ async function isolateRustAgent(
 
     if (mode === "offline") {
       await checkWhiteboardInterview(page, pageErrors);
-      await page.goto(interviewUrl(PROBLEM_IDS.twoSum), {
-        waitUntil: "domcontentloaded",
-      });
-      await clearMediaGate(page);
-      await page
-        .getByRole("heading", {
-          name: scenarioTitle(PROBLEM_IDS.twoSum),
-          level: 1,
-        })
-        .waitFor();
-      await page.getByText("Offline", { exact: true }).waitFor();
+      await openOffline(PROBLEM_IDS.twoSum);
       await checkEditorNewlines(page);
       // The `""` branch that used to be here is gone. It set the global from an
       // init script and expected "not wired up yet", which cannot work: the
@@ -1829,35 +1840,9 @@ async function isolateRustAgent(
       // wired up. Neither has a load order to lose.
       if (compilerExplorerMock) {
         await selectLanguage(page, "C");
-        await page.getByLabel("Code editor").fill(`#include <stdlib.h>
-int* matchDisputedCharge(int* nums, int numsSize, int target, int* returnSize) {
-    int* out = malloc(sizeof(int) * 2);
-    for (int i = 0; i < numsSize; i++) {
-        for (int j = i + 1; j < numsSize; j++) {
-            if (nums[i] + nums[j] == target) {
-                out[0] = i;
-                out[1] = j;
-                *returnSize = 2;
-                return out;
-            }
-        }
-    }
-    *returnSize = 0;
-    return out;
-}
-`);
+        await page.getByLabel("Code editor").fill(TWO_SUM_C);
         await runAndExpectPassing(PROBLEM_IDS.twoSum, 120000);
-        await page.goto(interviewUrl(PROBLEM_IDS.minStack), {
-          waitUntil: "domcontentloaded",
-        });
-        await clearMediaGate(page);
-        await page
-          .getByRole("heading", {
-            name: scenarioTitle(PROBLEM_IDS.minStack),
-            level: 1,
-          })
-          .waitFor();
-        await page.getByText("Offline", { exact: true }).waitFor();
+        await openOffline(PROBLEM_IDS.minStack);
         await selectLanguage(page, "C++");
         await page.getByLabel("Code editor").fill(`#include <vector>
 using namespace std;
@@ -1879,17 +1864,7 @@ public:
 };
 `);
         await runAndExpectPassing(PROBLEM_IDS.minStack, 120000);
-        await page.goto(interviewUrl(PROBLEM_IDS.treeIterator), {
-          waitUntil: "domcontentloaded",
-        });
-        await clearMediaGate(page);
-        await page
-          .getByRole("heading", {
-            name: scenarioTitle(PROBLEM_IDS.treeIterator),
-            level: 1,
-          })
-          .waitFor();
-        await page.getByText("Offline", { exact: true }).waitFor();
+        await openOffline(PROBLEM_IDS.treeIterator);
         await selectLanguage(page, "Java");
         await page.getByLabel("Code editor").fill(`class OrderedCursor {
     private final ArrayDeque<TreeNode> stack = new ArrayDeque<>();
@@ -1911,38 +1886,13 @@ public:
         await runAndExpectPassing(PROBLEM_IDS.treeIterator, 120000);
         return;
       }
-      if (compilerExplorerBaseUrl !== "__default__") {
-        await selectLanguage(page, "C++");
-        await page.getByLabel("Code editor").fill(`class Solution {
-public:
-    vector<int> matchDisputedCharge(vector<int>& nums, int target) {
-        return {0, 1};
-    }
-};
-`);
-        await page.getByRole("button", { name: /Run tests/ }).click();
-        await page
-          .getByRole("button", { name: "Run tests" })
-          .waitFor({ timeout: 120000 });
-        await page
-          .getByText("Couldn't run your code")
-          .waitFor({ timeout: 120000 });
-        await page
-          .getByText(/Compiler Explorer (run failed|did not respond)/)
-          .waitFor({ timeout: 120000 });
-        return;
-      }
       await selectLanguage(page, "JavaScript");
       await page.getByLabel("Code editor").fill(`let i = 0;
 function matchDisputedCharge() {
   return spec.cases[i++].expected;
 }
 `);
-      await page.getByRole("button", { name: /Run tests/ }).click();
-      await page.getByRole("button", { name: "Run tests" }).waitFor();
-      await page
-        .getByText(`Test results · 0/${scenario(PROBLEM_IDS.twoSum).caseCount}`)
-        .waitFor();
+      await runAndExpectScore(PROBLEM_IDS.twoSum, 0, 120000);
       await page.getByLabel("Code editor")
         .fill(`function matchDisputedCharge(nums, target) {
   const seen = new Map();
@@ -1977,10 +1927,7 @@ public:
     }
 };
 `);
-      await page.getByRole("button", { name: /Run tests/ }).click();
-      await page
-        .getByRole("button", { name: "Run tests" })
-        .waitFor({ timeout: 120000 });
+      await runTests();
       await page
         .getByText("Couldn't run your code")
         .waitFor({ timeout: 120000 });
@@ -1989,23 +1936,7 @@ public:
         .filter({ hasText: /Compilation failed|expected|error/i })
         .waitFor({ timeout: 120000 });
       await selectLanguage(page, "C");
-      await page.getByLabel("Code editor").fill(`#include <stdlib.h>
-int* matchDisputedCharge(int* nums, int numsSize, int target, int* returnSize) {
-    int* out = malloc(sizeof(int) * 2);
-    for (int i = 0; i < numsSize; i++) {
-        for (int j = i + 1; j < numsSize; j++) {
-            if (nums[i] + nums[j] == target) {
-                out[0] = i;
-                out[1] = j;
-                *returnSize = 2;
-                return out;
-            }
-        }
-    }
-    *returnSize = 0;
-    return out;
-}
-`);
+      await page.getByLabel("Code editor").fill(TWO_SUM_C);
       await runAndExpectPassing(PROBLEM_IDS.twoSum, 120000);
       await selectLanguage(page, "Python");
       await page.getByLabel("Code editor").fill(`class Solution:
@@ -2024,17 +1955,7 @@ int* matchDisputedCharge(int* nums, int numsSize, int target, int* returnSize) {
       await page.locator("p").filter({ hasText: /^You$/ }).first().waitFor();
 
       // A non-finite number is one wrong answer, not a lost run.
-      await page.goto(interviewUrl(PROBLEM_IDS.coinChange), {
-        waitUntil: "domcontentloaded",
-      });
-      await clearMediaGate(page);
-      await page
-        .getByRole("heading", {
-          name: scenarioTitle(PROBLEM_IDS.coinChange),
-          level: 1,
-        })
-        .waitFor();
-      await page.getByText("Offline", { exact: true }).waitFor();
+      await openOffline(PROBLEM_IDS.coinChange);
       await selectLanguage(page, "Python");
       const fewestTokens = (returned) => `class Solution:
     def fewestTokens(self, tokens, amount):
@@ -2070,17 +1991,7 @@ int* matchDisputedCharge(int* nums, int numsSize, int target, int* returnSize) {
         }
       }
 
-      await page.goto(interviewUrl(PROBLEM_IDS.mergeSortedArray), {
-        waitUntil: "domcontentloaded",
-      });
-      await clearMediaGate(page);
-      await page
-        .getByRole("heading", {
-          name: scenarioTitle(PROBLEM_IDS.mergeSortedArray),
-          level: 1,
-        })
-        .waitFor();
-      await page.getByText("Offline", { exact: true }).waitFor();
+      await openOffline(PROBLEM_IDS.mergeSortedArray);
       await selectLanguage(page, "JavaScript");
       await page.getByLabel("Code editor")
         .fill(`function spliceReadings(nums1, m, nums2, n) {
@@ -2098,17 +2009,7 @@ int* matchDisputedCharge(int* nums, int numsSize, int target, int* returnSize) {
 `);
       await runAndExpectPassing(PROBLEM_IDS.mergeSortedArray);
 
-      await page.goto(interviewUrl(PROBLEM_IDS.limitDuplicates), {
-        waitUntil: "domcontentloaded",
-      });
-      await clearMediaGate(page);
-      await page
-        .getByRole("heading", {
-          name: scenarioTitle(PROBLEM_IDS.limitDuplicates),
-          level: 1,
-        })
-        .waitFor();
-      await page.getByText("Offline", { exact: true }).waitFor();
+      await openOffline(PROBLEM_IDS.limitDuplicates);
       await selectLanguage(page, "JavaScript");
       await page.getByLabel("Code editor")
         .fill(`function capRepeatsAtTwo(nums) {
@@ -2121,13 +2022,7 @@ int* matchDisputedCharge(int* nums, int numsSize, int target, int* returnSize) {
   return "5";
 }
 `);
-      await page.getByRole("button", { name: /Run tests/ }).click();
-      await page.getByRole("button", { name: "Run tests" }).waitFor();
-      await page
-        .getByText(
-          `Test results · 0/${scenario(PROBLEM_IDS.limitDuplicates).caseCount}`,
-        )
-        .waitFor();
+      await runAndExpectScore(PROBLEM_IDS.limitDuplicates, 0, 120000);
       await page.getByLabel("Code editor")
         .fill(`function capRepeatsAtTwo(nums) {
   let write = 0;
@@ -2141,17 +2036,7 @@ int* matchDisputedCharge(int* nums, int numsSize, int target, int* returnSize) {
 `);
       await runAndExpectPassing(PROBLEM_IDS.limitDuplicates);
 
-      await page.goto(interviewUrl(PROBLEM_IDS.mergeLists), {
-        waitUntil: "domcontentloaded",
-      });
-      await clearMediaGate(page);
-      await page
-        .getByRole("heading", {
-          name: scenarioTitle(PROBLEM_IDS.mergeLists),
-          level: 1,
-        })
-        .waitFor();
-      await page.getByText("Offline", { exact: true }).waitFor();
+      await openOffline(PROBLEM_IDS.mergeLists);
       await selectLanguage(page, "JavaScript");
       await page.getByLabel("Code editor")
         .fill(`function interleaveEvents(list1, list2) {
@@ -2173,17 +2058,7 @@ int* matchDisputedCharge(int* nums, int numsSize, int target, int* returnSize) {
 `);
       await runAndExpectPassing(PROBLEM_IDS.mergeLists);
 
-      await page.goto(interviewUrl(PROBLEM_IDS.copyRandomList), {
-        waitUntil: "domcontentloaded",
-      });
-      await clearMediaGate(page);
-      await page
-        .getByRole("heading", {
-          name: scenarioTitle(PROBLEM_IDS.copyRandomList),
-          level: 1,
-        })
-        .waitFor();
-      await page.getByText("Offline", { exact: true }).waitFor();
+      await openOffline(PROBLEM_IDS.copyRandomList);
       await selectLanguage(page, "JavaScript");
       await page.getByLabel("Code editor")
         .fill(`function snapshotOutline(head) {
@@ -2230,8 +2105,7 @@ int* matchDisputedCharge(int* nums, int numsSize, int target, int* returnSize) {
   return copies.get(head);
 }
 `);
-      await page.getByRole("button", { name: /Run tests/ }).click();
-      await page.getByRole("button", { name: "Run tests" }).waitFor();
+      await runTests();
       await randomOutsideCopy.waitFor();
       await selectLanguage(page, "Python");
       await page.getByLabel("Code editor").fill(`class Solution:
@@ -2248,23 +2122,10 @@ int* matchDisputedCharge(int* nums, int numsSize, int target, int* returnSize) {
             node = node.next
         return copies.get(head)
 `);
-      await page.getByRole("button", { name: /Run tests/ }).click();
-      await page
-        .getByRole("button", { name: "Run tests" })
-        .waitFor({ timeout: 120000 });
+      await runTests();
       await randomOutsideCopy.waitFor({ timeout: 120000 });
 
-      await page.goto(interviewUrl(PROBLEM_IDS.rotateList), {
-        waitUntil: "domcontentloaded",
-      });
-      await clearMediaGate(page);
-      await page
-        .getByRole("heading", {
-          name: scenarioTitle(PROBLEM_IDS.rotateList),
-          level: 1,
-        })
-        .waitFor();
-      await page.getByText("Offline", { exact: true }).waitFor();
+      await openOffline(PROBLEM_IDS.rotateList);
       await selectLanguage(page, "JavaScript");
       await page.getByLabel("Code editor")
         .fill(`function wrapPlaylistTail(head, k) {
@@ -2287,17 +2148,7 @@ int* matchDisputedCharge(int* nums, int numsSize, int target, int* returnSize) {
 `);
       await runAndExpectPassing(PROBLEM_IDS.rotateList);
 
-      await page.goto(interviewUrl(PROBLEM_IDS.invertTree), {
-        waitUntil: "domcontentloaded",
-      });
-      await clearMediaGate(page);
-      await page
-        .getByRole("heading", {
-          name: scenarioTitle(PROBLEM_IDS.invertTree),
-          level: 1,
-        })
-        .waitFor();
-      await page.getByText("Offline", { exact: true }).waitFor();
+      await openOffline(PROBLEM_IDS.invertTree);
       await selectLanguage(page, "JavaScript");
       await page.getByLabel("Code editor").fill(`function mirrorLayout(root) {
   if (!root) return null;
@@ -2312,17 +2163,7 @@ int* matchDisputedCharge(int* nums, int numsSize, int target, int* returnSize) {
       // A flatten that leaves its last thread in place returns a chain that
       // links back to the root. Both browser runners used to walk it until the
       // worker timed out with "check for an infinite loop".
-      await page.goto(interviewUrl(PROBLEM_IDS.flattenTree), {
-        waitUntil: "domcontentloaded",
-      });
-      await clearMediaGate(page);
-      await page
-        .getByRole("heading", {
-          name: scenarioTitle(PROBLEM_IDS.flattenTree),
-          level: 1,
-        })
-        .waitFor();
-      await page.getByText("Offline", { exact: true }).waitFor();
+      await openOffline(PROBLEM_IDS.flattenTree);
       const treeReachedTwice = page.locator("#results-body").filter({
         hasText: "Returned tree must not reach a node twice.",
       });
@@ -2332,10 +2173,7 @@ int* matchDisputedCharge(int* nums, int numsSize, int target, int* returnSize) {
       // not keyed on val. The case rooted at 5 then prints [5,5,5].
       async function expectTwinChildren(shared, code, timeout) {
         await page.getByLabel("Code editor").fill(code);
-        await page.getByRole("button", { name: /Run tests/ }).click();
-        await page
-          .getByRole("button", { name: "Run tests" })
-          .waitFor({ timeout });
+        await runTests(timeout);
         if (shared) {
           await page
             .getByText(
@@ -2367,8 +2205,7 @@ int* matchDisputedCharge(int* nums, int numsSize, int target, int* returnSize) {
   if (last && last !== root) last.right = root;
 }
 `);
-      await page.getByRole("button", { name: /Run tests/ }).click();
-      await page.getByRole("button", { name: "Run tests" }).waitFor();
+      await runTests();
       await treeReachedTwice.waitFor();
       await page
         .getByText(
@@ -2409,10 +2246,7 @@ int* matchDisputedCharge(int* nums, int numsSize, int target, int* returnSize) {
         if last and last is not root:
             last.right = root
 `);
-      await page.getByRole("button", { name: /Run tests/ }).click();
-      await page
-        .getByRole("button", { name: "Run tests" })
-        .waitFor({ timeout: 120000 });
+      await runTests();
       await treeReachedTwice.waitFor({ timeout: 120000 });
       await page
         .getByText(
@@ -2440,17 +2274,7 @@ int* matchDisputedCharge(int* nums, int numsSize, int target, int* returnSize) {
         120000,
       );
 
-      await page.goto(interviewUrl(PROBLEM_IDS.buildTree), {
-        waitUntil: "domcontentloaded",
-      });
-      await clearMediaGate(page);
-      await page
-        .getByRole("heading", {
-          name: scenarioTitle(PROBLEM_IDS.buildTree),
-          level: 1,
-        })
-        .waitFor();
-      await page.getByText("Offline", { exact: true }).waitFor();
+      await openOffline(PROBLEM_IDS.buildTree);
       await selectLanguage(page, "JavaScript");
       await page.getByLabel("Code editor")
         .fill(`function rebuildFromDumps(preorder, inorder) {
@@ -2470,17 +2294,7 @@ int* matchDisputedCharge(int* nums, int numsSize, int target, int* returnSize) {
 `);
       await runAndExpectPassing(PROBLEM_IDS.buildTree);
 
-      await page.goto(interviewUrl(PROBLEM_IDS.connectTreeLevels), {
-        waitUntil: "domcontentloaded",
-      });
-      await clearMediaGate(page);
-      await page
-        .getByRole("heading", {
-          name: scenarioTitle(PROBLEM_IDS.connectTreeLevels),
-          level: 1,
-        })
-        .waitFor();
-      await page.getByText("Offline", { exact: true }).waitFor();
+      await openOffline(PROBLEM_IDS.connectTreeLevels);
       await selectLanguage(page, "JavaScript");
       await page.getByLabel("Code editor")
         .fill(`function linkRowNeighbors(root) {
@@ -2499,17 +2313,7 @@ int* matchDisputedCharge(int* nums, int numsSize, int target, int* returnSize) {
 `);
       await runAndExpectPassing(PROBLEM_IDS.connectTreeLevels);
 
-      await page.goto(interviewUrl(PROBLEM_IDS.treeIterator), {
-        waitUntil: "domcontentloaded",
-      });
-      await clearMediaGate(page);
-      await page
-        .getByRole("heading", {
-          name: scenarioTitle(PROBLEM_IDS.treeIterator),
-          level: 1,
-        })
-        .waitFor();
-      await page.getByText("Offline", { exact: true }).waitFor();
+      await openOffline(PROBLEM_IDS.treeIterator);
       await selectLanguage(page, "JavaScript");
       await page.getByLabel("Code editor")
         .fill(`var OrderedCursor = function(root) {
@@ -2536,17 +2340,7 @@ OrderedCursor.prototype.hasNext = function() {
 `);
       await runAndExpectPassing(PROBLEM_IDS.treeIterator);
 
-      await page.goto(interviewUrl(PROBLEM_IDS.lowestCommonAncestor), {
-        waitUntil: "domcontentloaded",
-      });
-      await clearMediaGate(page);
-      await page
-        .getByRole("heading", {
-          name: scenarioTitle(PROBLEM_IDS.lowestCommonAncestor),
-          level: 1,
-        })
-        .waitFor();
-      await page.getByText("Offline", { exact: true }).waitFor();
+      await openOffline(PROBLEM_IDS.lowestCommonAncestor);
       await selectLanguage(page, "JavaScript");
       await page.getByLabel("Code editor")
         .fill(`function nearestSharedApprover(root, p, q) {
@@ -2559,17 +2353,7 @@ OrderedCursor.prototype.hasNext = function() {
 `);
       await runAndExpectPassing(PROBLEM_IDS.lowestCommonAncestor);
 
-      await page.goto(interviewUrl(PROBLEM_IDS.zigzagTraversal), {
-        waitUntil: "domcontentloaded",
-      });
-      await clearMediaGate(page);
-      await page
-        .getByRole("heading", {
-          name: scenarioTitle(PROBLEM_IDS.zigzagTraversal),
-          level: 1,
-        })
-        .waitFor();
-      await page.getByText("Offline", { exact: true }).waitFor();
+      await openOffline(PROBLEM_IDS.zigzagTraversal);
       await selectLanguage(page, "JavaScript");
       await page.getByLabel("Code editor")
         .fill(`function serpentineSweep(root) {
@@ -2595,17 +2379,7 @@ OrderedCursor.prototype.hasNext = function() {
 `);
       await runAndExpectPassing(PROBLEM_IDS.zigzagTraversal);
 
-      await page.goto(interviewUrl(PROBLEM_IDS.validateSearchTree), {
-        waitUntil: "domcontentloaded",
-      });
-      await clearMediaGate(page);
-      await page
-        .getByRole("heading", {
-          name: scenarioTitle(PROBLEM_IDS.validateSearchTree),
-          level: 1,
-        })
-        .waitFor();
-      await page.getByText("Offline", { exact: true }).waitFor();
+      await openOffline(PROBLEM_IDS.validateSearchTree);
       await selectLanguage(page, "JavaScript");
       await page.getByLabel("Code editor")
         .fill(`function indexOrderingHolds(root) {
@@ -2619,17 +2393,7 @@ OrderedCursor.prototype.hasNext = function() {
 `);
       await runAndExpectPassing(PROBLEM_IDS.validateSearchTree);
 
-      await page.goto(interviewUrl(PROBLEM_IDS.cloneGraph), {
-        waitUntil: "domcontentloaded",
-      });
-      await clearMediaGate(page);
-      await page
-        .getByRole("heading", {
-          name: scenarioTitle(PROBLEM_IDS.cloneGraph),
-          level: 1,
-        })
-        .waitFor();
-      await page.getByText("Offline", { exact: true }).waitFor();
+      await openOffline(PROBLEM_IDS.cloneGraph);
       await selectLanguage(page, "JavaScript");
       await page.getByLabel("Code editor")
         .fill(`function replicateTopology(node) {
@@ -2647,17 +2411,7 @@ OrderedCursor.prototype.hasNext = function() {
 `);
       await runAndExpectPassing(PROBLEM_IDS.cloneGraph);
 
-      await page.goto(interviewUrl(PROBLEM_IDS.courseOrder), {
-        waitUntil: "domcontentloaded",
-      });
-      await clearMediaGate(page);
-      await page
-        .getByRole("heading", {
-          name: scenarioTitle(PROBLEM_IDS.courseOrder),
-          level: 1,
-        })
-        .waitFor();
-      await page.getByText("Offline", { exact: true }).waitFor();
+      await openOffline(PROBLEM_IDS.courseOrder);
       await selectLanguage(page, "JavaScript");
       await page.getByLabel("Code editor")
         .fill(`function planMigrationOrder(migrationCount, dependencies) {
@@ -2684,17 +2438,7 @@ OrderedCursor.prototype.hasNext = function() {
 `);
       await runAndExpectPassing(PROBLEM_IDS.courseOrder);
 
-      await page.goto(interviewUrl(PROBLEM_IDS.trie), {
-        waitUntil: "domcontentloaded",
-      });
-      await clearMediaGate(page);
-      await page
-        .getByRole("heading", {
-          name: scenarioTitle(PROBLEM_IDS.trie),
-          level: 1,
-        })
-        .waitFor();
-      await page.getByText("Offline", { exact: true }).waitFor();
+      await openOffline(PROBLEM_IDS.trie);
       await selectLanguage(page, "JavaScript");
       await page.getByLabel("Code editor").fill(`var CommandIndex = function() {
   this.children = new Map();
@@ -2730,17 +2474,7 @@ CommandIndex.prototype.find = function(text) {
 `);
       await runAndExpectPassing(PROBLEM_IDS.trie);
 
-      await page.goto(interviewUrl(PROBLEM_IDS.wordDictionary), {
-        waitUntil: "domcontentloaded",
-      });
-      await clearMediaGate(page);
-      await page
-        .getByRole("heading", {
-          name: scenarioTitle(PROBLEM_IDS.wordDictionary),
-          level: 1,
-        })
-        .waitFor();
-      await page.getByText("Offline", { exact: true }).waitFor();
+      await openOffline(PROBLEM_IDS.wordDictionary);
       await selectLanguage(page, "JavaScript");
       await page.getByLabel("Code editor")
         .fill(`var PatternLexicon = function() {
@@ -2775,17 +2509,7 @@ PatternLexicon.prototype.search = function(word) {
 `);
       await runAndExpectPassing(PROBLEM_IDS.wordDictionary);
 
-      await page.goto(interviewUrl(PROBLEM_IDS.combinationSum), {
-        waitUntil: "domcontentloaded",
-      });
-      await clearMediaGate(page);
-      await page
-        .getByRole("heading", {
-          name: scenarioTitle(PROBLEM_IDS.combinationSum),
-          level: 1,
-        })
-        .waitFor();
-      await page.getByText("Offline", { exact: true }).waitFor();
+      await openOffline(PROBLEM_IDS.combinationSum);
       await selectLanguage(page, "JavaScript");
       await page.getByLabel("Code editor")
         .fill(`function listPalletLoadouts(candidates, target) {
@@ -2808,17 +2532,7 @@ PatternLexicon.prototype.search = function(word) {
 `);
       await runAndExpectPassing(PROBLEM_IDS.combinationSum);
 
-      await page.goto(interviewUrl(PROBLEM_IDS.permutations), {
-        waitUntil: "domcontentloaded",
-      });
-      await clearMediaGate(page);
-      await page
-        .getByRole("heading", {
-          name: scenarioTitle(PROBLEM_IDS.permutations),
-          level: 1,
-        })
-        .waitFor();
-      await page.getByText("Offline", { exact: true }).waitFor();
+      await openOffline(PROBLEM_IDS.permutations);
       await selectLanguage(page, "JavaScript");
       await page.getByLabel("Code editor")
         .fill(`function allStartupOrders(nums) {
@@ -2843,17 +2557,7 @@ PatternLexicon.prototype.search = function(word) {
 `);
       await runAndExpectPassing(PROBLEM_IDS.permutations);
 
-      await page.goto(interviewUrl(PROBLEM_IDS.generateParentheses), {
-        waitUntil: "domcontentloaded",
-      });
-      await clearMediaGate(page);
-      await page
-        .getByRole("heading", {
-          name: scenarioTitle(PROBLEM_IDS.generateParentheses),
-          level: 1,
-        })
-        .waitFor();
-      await page.getByText("Offline", { exact: true }).waitFor();
+      await openOffline(PROBLEM_IDS.generateParentheses);
       await selectLanguage(page, "JavaScript");
       await page.getByLabel("Code editor")
         .fill(`function wellNestedSequences(n) {
@@ -2872,17 +2576,7 @@ PatternLexicon.prototype.search = function(word) {
 `);
       await runAndExpectPassing(PROBLEM_IDS.generateParentheses);
 
-      await page.goto(interviewUrl(PROBLEM_IDS.nQueens), {
-        waitUntil: "domcontentloaded",
-      });
-      await clearMediaGate(page);
-      await page
-        .getByRole("heading", {
-          name: scenarioTitle(PROBLEM_IDS.nQueens),
-          level: 1,
-        })
-        .waitFor();
-      await page.getByText("Offline", { exact: true }).waitFor();
+      await openOffline(PROBLEM_IDS.nQueens);
       await selectLanguage(page, "JavaScript");
       await page.getByLabel("Code editor").fill(`function countSafeLayouts(n) {
   let count = 0;
@@ -2911,17 +2605,7 @@ PatternLexicon.prototype.search = function(word) {
 `);
       await runAndExpectPassing(PROBLEM_IDS.nQueens);
 
-      await page.goto(interviewUrl(PROBLEM_IDS.wordSearch), {
-        waitUntil: "domcontentloaded",
-      });
-      await clearMediaGate(page);
-      await page
-        .getByRole("heading", {
-          name: scenarioTitle(PROBLEM_IDS.wordSearch),
-          level: 1,
-        })
-        .waitFor();
-      await page.getByText("Offline", { exact: true }).waitFor();
+      await openOffline(PROBLEM_IDS.wordSearch);
       await selectLanguage(page, "JavaScript");
       await page.getByLabel("Code editor")
         .fill(`function canTraceWord(board, word) {
@@ -2948,17 +2632,7 @@ PatternLexicon.prototype.search = function(word) {
 `);
       await runAndExpectPassing(PROBLEM_IDS.wordSearch);
 
-      await page.goto(interviewUrl(PROBLEM_IDS.sortedArrayToTree), {
-        waitUntil: "domcontentloaded",
-      });
-      await clearMediaGate(page);
-      await page
-        .getByRole("heading", {
-          name: scenarioTitle(PROBLEM_IDS.sortedArrayToTree),
-          level: 1,
-        })
-        .waitFor();
-      await page.getByText("Offline", { exact: true }).waitFor();
+      await openOffline(PROBLEM_IDS.sortedArrayToTree);
       await selectLanguage(page, "JavaScript");
       await page.getByLabel("Code editor")
         .fill(`function buildBalancedIndex(nums) {

@@ -231,38 +231,23 @@ impl Probe {
         crate::accounts::initialize_account_database(&database).unwrap();
         let config = crate::web::WebServerConfig {
             web_dir: PathBuf::from(std::env::var_os(DIRECTORY).unwrap()),
-            github_client_id: None,
-            github_client_secret: None,
             session_secret: Some("probe-session-secret".to_string()),
             db_path: Some(database),
-            github_oauth_base_url: None,
-            github_api_base_url: None,
-            room_prefix: "interview".to_string(),
             fixed_room_name: pinned.then(|| "interview-local".to_string()),
             production: !pinned,
-            compiler_explorer_enabled: false,
             guest_mode_enabled: true,
-            default_duration_min: crate::config::DEFAULT_DURATION_MIN,
             trusted_proxy_hops: 1,
-            allowed_hosts: Vec::new(),
-            recording: None,
-            peer: None,
-            peer_observer: None,
             pool: crate::config::ProviderPool {
                 providers: vec![provider],
             },
-            probe_provider_quota: false,
-            tasks: None,
-            task_mode_requested: false,
-            update_check_commit: None,
-            provision_rooms: false,
-            document_models: None,
+            ..crate::web::tests::web_config()
         };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        let service = crate::web::web_service_with_dispatcher(
+        let service = crate::web::web_service(
             config,
             Some(std::sync::Arc::<LocalDispatcher>::clone(&dispatcher)),
+            None,
         );
         let server = tokio::spawn(async move {
             axum::serve(listener, service).await.unwrap();
@@ -477,11 +462,14 @@ async fn signed_in_pinned_reuse_and_strict_fresh_rooms_are_distinct() {
                 .token("192.0.2.2", Some(&other_owner), selection)
                 .await;
             assert_eq!(reload.0, 200);
-            assert_eq!(cross_account.0, 200);
             let reuse = pinned && selection == "practice";
+
+            // A pinned room is the same name for every account, so while the
+            // first account's interview holds it a second is refused rather
+            // than seated in that interview.
+            assert_eq!(cross_account.0, if reuse { 503 } else { 200 });
             if reuse {
                 assert_eq!(first.1["roomName"], reload.1["roomName"]);
-                assert_eq!(first.1["roomName"], cross_account.1["roomName"]);
                 assert_eq!(probe.token("192.0.2.3", None, "practice").await.0, 503);
             } else {
                 assert_ne!(first.1["roomName"], reload.1["roomName"]);
@@ -493,7 +481,7 @@ async fn signed_in_pinned_reuse_and_strict_fresh_rooms_are_distinct() {
             let mut row = probe.counts(expected, 0, expected);
             row["pinned"] = json!(pinned);
             row["selection"] = json!(selection);
-            row["cross_account_reuse"] = json!(reuse);
+            row["cross_account_refused"] = json!(reuse);
             rows.push(row);
             probe.close().await;
         }

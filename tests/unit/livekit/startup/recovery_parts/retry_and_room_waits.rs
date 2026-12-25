@@ -6,13 +6,7 @@ async fn a_ready_retry_session_remains_owned_when_its_attempt_notice_is_cancelle
     if isolated("a_ready_retry_session_remains_owned_when_its_attempt_notice_is_cancelled") {
         return;
     }
-    let config = load_from_pairs([
-        ("LIVEKIT_URL", "wss://example.livekit.cloud"),
-        ("LIVEKIT_API_KEY", "devkey"),
-        ("LIVEKIT_API_SECRET", "devsecret"),
-        ("GOOGLE_API_KEY", "retry-owned-test-key"),
-    ])
-    .unwrap();
+    let config = crate::livekit::tests::live_config("GOOGLE_API_KEY", "retry-owned-test-key");
     let keys = GeminiKeys::from_config(&config);
     let boot = crate::runtime::bootstrap(&config, "retry-owned", Some("two-sum"), 45);
     let (listener, endpoint) = listener().await;
@@ -33,24 +27,7 @@ async fn a_ready_retry_session_remains_owned_when_its_attempt_notice_is_cancelle
         drop(socket);
         let (socket, _) = listener.accept().await.unwrap();
         seen_accepts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
-        let setup = socket.next().await.unwrap().unwrap();
-        let setup: serde_json::Value = serde_json::from_str(setup.to_text().unwrap()).unwrap();
-        assert_eq!(
-            setup["setup"]["systemInstruction"]["parts"][0]["text"],
-            instructions
-        );
-        assert!(setup["setup"]["sessionResumption"]["handle"].is_null());
-        socket
-            .send(Message::Text(r#"{"setupComplete":{}}"#.into()))
-            .await
-            .unwrap();
-        socket
-            .send(Message::Text(
-                r#"{"usageMetadata":{"promptTokenCount":29}}"#.into(),
-            ))
-            .await
-            .unwrap();
+        let socket = accept_briefed(socket, &instructions, None).await;
         closed_tcp(socket.into_inner()).await;
         finished.await.unwrap();
         assert_eq!(
@@ -161,10 +138,7 @@ impl RetryWait {
 
 fn retry_usage(output: &std::process::Output, ready: bool) {
     let stderr = String::from_utf8_lossy(&output.stderr);
-    let lines = stderr
-        .lines()
-        .filter(|line| line.starts_with("codetrial live_turn_usage "))
-        .collect::<Vec<_>>();
+    let lines = log_lines(&stderr, "codetrial live_turn_usage ");
     assert_eq!(lines.len(), if ready { 10 } else { 5 });
     let mut expected = Vec::new();
     for _ in PREFIX_STOPS {
@@ -174,17 +148,7 @@ fn retry_usage(output: &std::process::Output, ready: bool) {
         }
     }
     for (line, (socket, cause, prompt, event)) in lines.into_iter().zip(expected) {
-        for field in [
-            format!("socket={socket}"),
-            format!("cause={cause}"),
-            format!("prompt_tokens={prompt}"),
-            format!("usage_event={event}"),
-        ] {
-            assert!(
-                line.split_whitespace().any(|value| value == field),
-                "{line}"
-            );
-        }
+        assert_usage(line, socket, cause, prompt, event);
     }
 }
 
@@ -218,25 +182,7 @@ async fn retry_wait_case_matrix(phase: RetryWait) {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 server_accepts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 if phase.ready() {
-                    let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
-                    let setup = socket.next().await.unwrap().unwrap();
-                    let setup: serde_json::Value =
-                        serde_json::from_str(setup.to_text().unwrap()).unwrap();
-                    assert_eq!(
-                        setup["setup"]["systemInstruction"]["parts"][0]["text"],
-                        instructions
-                    );
-                    assert!(setup["setup"]["sessionResumption"]["handle"].is_null());
-                    socket
-                        .send(Message::Text(r#"{"setupComplete":{}}"#.into()))
-                        .await
-                        .unwrap();
-                    socket
-                        .send(Message::Text(
-                            r#"{"usageMetadata":{"promptTokenCount":29}}"#.into(),
-                        ))
-                        .await
-                        .unwrap();
+                    let socket = accept_briefed(socket, &instructions, None).await;
                     accepted.send(()).unwrap();
                     closed_tcp(socket.into_inner()).await;
                 } else {
@@ -268,19 +214,10 @@ async fn retry_wait_case_matrix(phase: RetryWait) {
             } else {
                 Duration::from_millis(500)
             };
-        let deadline = rig.loops.deadline_at;
-        let presence_now = std::sync::Arc::new(std::sync::Mutex::new(Instant::now()));
-        if matches!(cause, OpenStop::Absent) {
-            rig.loops.presence.left(*presence_now.lock().unwrap());
-            rig.loops.presence.test_now = Some(std::sync::Arc::clone(&presence_now));
-        }
-        let (probe, mut observed) = mpsc::unbounded_channel();
-        rig.loops.recovery_terminal = Some(probe);
+        let mut stops = rig.stops(cause);
+        let deadline = stops.deadline;
         let (reader, mut readers) = mpsc::unbounded_channel();
         rig.loops.recovery_reader = Some(reader);
-        let (unused, _) = mpsc::unbounded_channel();
-        let mut room = Some(std::mem::replace(&mut rig._room_sender, unused));
-        let tx = rig.tx.clone();
         let recorder = std::sync::Arc::clone(&rig.recorder);
         let fresh_state = std::cell::RefCell::new(None::<crate::gemini::LiveReaderInspection>);
         let running = async {
@@ -359,15 +296,7 @@ async fn retry_wait_case_matrix(phase: RetryWait) {
                 accepts.load(std::sync::atomic::Ordering::SeqCst),
                 if phase.second_attempt() { 2 } else { 1 }
             );
-            stop_pending_open(
-                cause,
-                deadline,
-                &tx,
-                &mut room,
-                &mut observed,
-                &presence_now,
-            )
-            .await;
+            stops.stop(cause).await;
         };
         let (flow, ()) = tokio::join!(running, stimulus);
         assert!(flow.is_break());
@@ -400,7 +329,7 @@ async fn retry_wait_case_matrix(phase: RetryWait) {
             assert_eq!(ready.pending_usage_count(), 0);
         }
         assert!(readers.try_recv().is_err());
-        assert!(observed.try_recv().is_err());
+        assert!(stops.observed.try_recv().is_err());
         assert!(rig.recorder.take_live_readers().is_empty());
         assert!(!rig.recorder.take().iter().any(|record|matches!(record,room_link::Sent::Data{message,..} if message["type"]=="interviewer_state"&&message["reconnecting"]==false)));
         rig.finish().await;
@@ -454,23 +383,10 @@ async fn queued_terminals_preempt_the_replacement_entry_before_any_charge() {
         "queued_terminals_preempt_the_replacement_entry_before_any_charge",
         |output| {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            let usage = stderr
-                .lines()
-                .filter(|line| line.starts_with("codetrial live_turn_usage "))
-                .collect::<Vec<_>>();
+            let usage = log_lines(&stderr, "codetrial live_turn_usage ");
             assert_eq!(usage.len(), 5);
             for line in usage {
-                for field in [
-                    "socket=1",
-                    "usage_event=1",
-                    "cause=tool",
-                    "prompt_tokens=11",
-                ] {
-                    assert!(
-                        line.split_whitespace().any(|value| value == field),
-                        "{line}"
-                    );
-                }
+                assert_usage(line, 1, "tool", 11, 1);
             }
         },
     ) {
@@ -602,25 +518,7 @@ async fn end_is_intercepted_before_its_finish_producing_reducer() {
     assert_eq!(normally_reduced.code, "fn final_reducer_marker() {}");
 
     let original_code = rig.turn.state.code.clone();
-    {
-        let boot = crate::runtime::bootstrap(&rig.config, "recovery-test", Some("two-sum"), 45);
-        let interview = InterviewContext {
-            config: &rig.config,
-            keys: &rig.keys,
-            boot: &boot,
-            live_endpoint: Some(&rig.endpoint),
-            started_at: Instant::now(),
-            candidate_identity: "candidate",
-            events: &rig.events,
-            slot: None,
-        };
-        let mut context = rig.turn.context(
-            &mut rig.output,
-            &mut rig.gemini,
-            &mut rig.board,
-            &mut rig.media,
-        );
-        let mut driver = Driver::new(&rig.room, &mut context, &mut rig.loops, interview);
+    rig.drive(async |driver| {
         driver.packet(
             Some(TOPIC_CONTROL),
             Some("candidate"),
@@ -637,7 +535,8 @@ async fn end_is_intercepted_before_its_finish_producing_reducer() {
         );
         assert!(driver.action.is_none());
         assert!(driver.held_contexts.is_empty());
-    }
+    })
+    .await;
     rig.finish().await;
 }
 
@@ -761,33 +660,17 @@ async fn pending_eviction_service() -> PendingEviction {
 
 fn room_wait_usage(output: &std::process::Output, phase: RoomWait) {
     let stderr = String::from_utf8_lossy(&output.stderr);
-    let usage = stderr
-        .lines()
-        .filter(|line| line.starts_with("codetrial live_turn_usage "))
-        .collect::<Vec<_>>();
+    let usage = log_lines(&stderr, "codetrial live_turn_usage ");
     assert_eq!(usage.len(), 10);
     for pair in usage.as_chunks::<2>().0 {
         for (line, socket, cause, prompt, event) in [
             (pair[0], 1, "tool", 11, 1),
             (pair[1], 2, phase.drain_cause(), 29, 2),
         ] {
-            for field in [
-                format!("socket={socket}"),
-                format!("cause={cause}"),
-                format!("prompt_tokens={prompt}"),
-                format!("usage_event={event}"),
-            ] {
-                assert!(
-                    line.split_whitespace().any(|value| value == field),
-                    "{line}"
-                );
-            }
+            assert_usage(line, socket, cause, prompt, event);
         }
     }
-    let ingress = stderr
-        .lines()
-        .filter(|line| line.starts_with("recovery ingress: "))
-        .collect::<Vec<_>>();
+    let ingress = log_lines(&stderr, "recovery ingress: ");
     assert_eq!(ingress.len(), 5);
     for line in ingress {
         let expected = format!(
@@ -837,26 +720,8 @@ async fn room_wait_terminal_matrix(phase: RoomWait) {
         let (body, body_received) = oneshot::channel();
         let (finish, finished) = oneshot::channel();
         let server = tokio::spawn(async move {
-            use tokio_tungstenite::tungstenite::{Error as WsError, error::ProtocolError};
             let (socket, _) = listener.accept().await.unwrap();
-            let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
-            let setup = socket.next().await.unwrap().unwrap();
-            let setup: serde_json::Value = serde_json::from_str(setup.to_text().unwrap()).unwrap();
-            assert_eq!(
-                setup["setup"]["systemInstruction"]["parts"][0]["text"],
-                instructions
-            );
-            assert!(setup["setup"]["sessionResumption"]["handle"].is_null());
-            socket
-                .send(Message::Text(r#"{"setupComplete":{}}"#.into()))
-                .await
-                .unwrap();
-            socket
-                .send(Message::Text(
-                    r#"{"usageMetadata":{"promptTokenCount":29}}"#.into(),
-                ))
-                .await
-                .unwrap();
+            let mut socket = accept_briefed(socket, &instructions, None).await;
             let mut messages = Vec::new();
             for _ in 0..phase.briefing_frames() {
                 let frame = socket.next().await.unwrap().unwrap();
@@ -869,24 +734,7 @@ async fn room_wait_terminal_matrix(phase: RoomWait) {
             // Keep the physical peer alive until the caller has checked cleanup
             // in the return poll; no peer EOF can complete its reader.
             finished.await.unwrap();
-            while let Some(frame) = socket.next().await {
-                match frame {
-                    Ok(frame) if frame.is_close() => break,
-                    Ok(frame) => {
-                        messages.push(serde_json::from_str(frame.to_text().unwrap()).unwrap());
-                    }
-                    Err(WsError::Protocol(ProtocolError::ResetWithoutClosingHandshake)) => break,
-                    Err(WsError::Io(error))
-                        if matches!(
-                            error.kind(),
-                            std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::UnexpectedEof
-                        ) =>
-                    {
-                        break;
-                    }
-                    Err(error) => panic!("unexpected fresh peer error: {error}"),
-                }
-            }
+            drain_peer(&mut socket, &mut messages).await;
             assert_eq!(
                 listener.into_std().unwrap().accept().unwrap_err().kind(),
                 std::io::ErrorKind::WouldBlock
@@ -900,20 +748,11 @@ async fn room_wait_terminal_matrix(phase: RoomWait) {
             .map(|name| rig.recorder.hold_data(name, None));
         let (reader, mut readers) = mpsc::unbounded_channel();
         rig.loops.recovery_reader = Some(reader);
-        let (probe, mut observed) = mpsc::unbounded_channel();
-        rig.loops.recovery_terminal = Some(probe);
         let (phase_probe, mut phases) = mpsc::unbounded_channel();
         rig.loops.recovery_phase = Some(phase_probe);
         rig.loops.deadline_at = tokio::time::Instant::now() + Duration::from_secs(8);
-        let deadline = rig.loops.deadline_at;
-        let presence_now = std::sync::Arc::new(std::sync::Mutex::new(Instant::now()));
-        if matches!(cause, OpenStop::Absent) {
-            rig.loops.presence.left(*presence_now.lock().unwrap());
-            rig.loops.presence.test_now = Some(std::sync::Arc::clone(&presence_now));
-        }
-        let (unused, _) = mpsc::unbounded_channel();
-        let mut room = Some(std::mem::replace(&mut rig._room_sender, unused));
-        let tx = rig.tx.clone();
+        let mut stops = rig.stops(cause);
+        let deadline = stops.deadline;
         let fresh_state = std::cell::RefCell::new(None::<crate::gemini::LiveReaderInspection>);
         let running = async {
             let flow = rig.run().await;
@@ -940,11 +779,14 @@ async fn room_wait_terminal_matrix(phase: RoomWait) {
             fresh_state.replace(Some(fresh));
             match phase {
                 RoomWait::Round => control(
-                    &tx,
+                    &stops.tx,
                     serde_json::json!({"type":"round_transition", "round":"behavioral"}),
                 ),
                 RoomWait::Thinking => {
-                    control(&tx, serde_json::json!({"type":"thinking", "thinking":true}));
+                    control(
+                        &stops.tx,
+                        serde_json::json!({"type":"thinking", "thinking":true}),
+                    );
                 }
                 _ => {}
             }
@@ -959,15 +801,7 @@ async fn room_wait_terminal_matrix(phase: RoomWait) {
             body_received.await.unwrap();
             assert!(tokio::time::Instant::now() < deadline);
             assert!(!fresh_state.borrow().as_ref().unwrap().is_finished());
-            stop_pending_open(
-                cause,
-                deadline,
-                &tx,
-                &mut room,
-                &mut observed,
-                &presence_now,
-            )
-            .await;
+            stops.stop(cause).await;
         };
         let (flow, ()) = tokio::join!(running, stimulus);
         assert!(flow.is_break());
@@ -979,7 +813,7 @@ async fn room_wait_terminal_matrix(phase: RoomWait) {
         assert_eq!(rig.turn.activity.live_usage.prompt, 40);
         assert!(!rig.turn.activity.phase_judge.is_running());
         assert!(rig.turn.activity.pending_round_transition.is_none());
-        assert!(observed.try_recv().is_err());
+        assert!(stops.observed.try_recv().is_err());
         assert!(readers.try_recv().is_err());
         assert!(
             rig.gemini
@@ -1131,10 +965,7 @@ fn write_site_usage(
     reference: Option<&str>,
 ) {
     let stderr = String::from_utf8_lossy(&output.stderr);
-    let usage = stderr
-        .lines()
-        .filter(|line| line.starts_with("codetrial live_turn_usage "))
-        .collect::<Vec<_>>();
+    let usage = log_lines(&stderr, "codetrial live_turn_usage ");
     let total_rows = rows + usize::from(reference.is_some());
     assert_eq!(usage.len(), total_rows * 2);
     for (index, pair) in usage.as_chunks::<2>().0.iter().enumerate() {
@@ -1146,17 +977,7 @@ fn write_site_usage(
         for (line, socket, cause, prompt, event) in
             [(pair[0], 1, "tool", 11, 1), (pair[1], 2, drain, 29, 2)]
         {
-            for field in [
-                format!("socket={socket}"),
-                format!("cause={cause}"),
-                format!("prompt_tokens={prompt}"),
-                format!("usage_event={event}"),
-            ] {
-                assert!(
-                    line.split_whitespace().any(|value| value == field),
-                    "{line}"
-                );
-            }
+            assert_usage(line, socket, cause, prompt, event);
         }
     }
     assert_eq!(

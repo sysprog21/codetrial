@@ -4,6 +4,7 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 . "$ROOT/scripts/session-cookie.sh"
 . "$ROOT/scripts/wait-for-server.sh"
+. "$ROOT/scripts/find-playwright.sh"
 BROWSER_CHECK_AGENT=${BROWSER_CHECK_AGENT:-home}
 
 # Flows: voice (default), report, barge, avatar, soak, long-interview,
@@ -133,11 +134,14 @@ if [ "$BROWSER_CHECK_FLOW" = soak ]; then
             ;;
     esac
 fi
-if [ "${BROWSER_CHECK_COMPILER_EXPLORER_BASE_URL+x}" ]; then
-    COMPILER_EXPLORER_BASE_URL_ARG=$BROWSER_CHECK_COMPILER_EXPLORER_BASE_URL
-else
-    COMPILER_EXPLORER_BASE_URL_ARG=__default__
-fi
+case ${BROWSER_CHECK_COMPILER_EXPLORER_BASE_URL-} in
+    '' | mock) ;;
+    *)
+        echo "BROWSER_CHECK_COMPILER_EXPLORER_BASE_URL takes mock, or nothing" >&2
+        echo "for the service the server names." >&2
+        exit 2
+        ;;
+esac
 TMP=$(mktemp -d)
 SERVER_LOG="$TMP/web.log"
 BARGE_AUDIO_FILE=${BROWSER_CHECK_BARGE_AUDIO_FILE:-}
@@ -512,17 +516,8 @@ fi
 # still looked like it worked.
 "$ROOT/scripts/fetch-vendor.sh"
 
-# Resolved after the env-only exit above, which never needs Playwright. Comes
-# from the repo's own devDependencies so the usual path is `npm install` with no
-# environment variable. PLAYWRIGHT_PATH stays an override for a Playwright
-# installed elsewhere.
-if [ -z "${PLAYWRIGHT_PATH:-}" ]; then
-    PLAYWRIGHT_PATH=$(node -e "console.log(require.resolve('playwright', { paths: ['$ROOT'] }))" 2> /dev/null || true)
-fi
-if [ -z "$PLAYWRIGHT_PATH" ]; then
-    echo "Playwright is not installed. From the repo root:" >&2
-    echo "  npm install && npx playwright install chromium" >&2
-    echo "Or set PLAYWRIGHT_PATH to an existing Playwright module." >&2
+# Resolved after the env-only exit above, which never needs Playwright.
+if ! find_playwright "$ROOT"; then
 
     # Its own code, so a caller can tell "no browser here" from "the check
     # failed". tests/web.rs skips on this one and fails on everything else;
@@ -586,16 +581,7 @@ else
         set -- cargo run --quiet --manifest-path "$ROOT/Cargo.toml" --
     fi
 
-    PORT=${PORT:-}
-    if [ -z "$PORT" ]; then
-        PORT=$(node -e "const s=require('net').createServer();s.listen(0,'127.0.0.1',()=>{console.log(s.address().port);s.close();});")
-    fi
-    BASE_URL="http://127.0.0.1:$PORT"
-
-    if curl -fsS "$BASE_URL" > /dev/null 2>&1; then
-        echo "Port $PORT is already serving HTTP; set PORT to a free port." >&2
-        exit 1
-    fi
+    choose_port || exit 1
 
     case $BROWSER_CHECK_AGENT in
         home | offline)
@@ -689,7 +675,6 @@ BASE_URL="$BASE_URL" \
     BROWSER_CHECK_REQUIRE_MODEL="${BROWSER_CHECK_REQUIRE_MODEL:-}" \
     BROWSER_CHECK_CAPTURE="${BROWSER_CHECK_CAPTURE:-}" \
     BROWSER_CHECK_BARGE_AUDIO_FILE="$BARGE_AUDIO_FILE" \
-    BROWSER_CHECK_COMPILER_EXPLORER_BASE_URL="$COMPILER_EXPLORER_BASE_URL_ARG" \
     BROWSER_CHECK_SESSION_COOKIE="$SESSION_COOKIE" \
     BROWSER_CHECK_PREBUILT_BIN="$PREBUILT_BIN" \
     BROWSER_CHECK_FIXED_ROOM="$FIXED_ROOM" \

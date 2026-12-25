@@ -1,10 +1,11 @@
 use std::collections::HashMap;
 use std::io;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
+use super::locked;
 use crate::config::AgentConfig;
 
 pub(crate) const QUOTA_COOLDOWN: Duration = Duration::from_secs(60);
@@ -16,11 +17,13 @@ const INVALID_COOLDOWN: Duration = Duration::from_secs(60);
 
 // A poisoned lock is recovered: `failed` only extends deadlines and nothing in
 // it can panic, so a poisoned lock never holds a half-updated map.
-static COOLDOWNS: OnceLock<Mutex<HashMap<String, Cooldown>>> = OnceLock::new();
+static COOLDOWNS: LazyLock<Mutex<HashMap<String, Cooldown>>> = LazyLock::new(Mutex::default);
 
-/// The reasons Google gives for refusing a key, and for refusing it on quota.
-/// A response carries them as `details[].reason`, a Live close frame only
-/// inside its reason text, so both classifiers read these lists.
+/// The reasons Google gives for refusing a key, for refusing it on quota, and
+/// for a project that cannot pay. A response carries them as
+/// `details[].reason`, a Live close frame only inside its reason text, so both
+/// classifiers read these lists.
+const BILLING_REASONS: &[&str] = &["BILLING_DISABLED"];
 const INVALID_REASONS: &[&str] = &[
     "API_KEY_INVALID",
     "API_KEY_EXPIRED",
@@ -46,7 +49,6 @@ const BILLING_PHRASES: &[&str] = &[
     "billing is not enabled",
     "billing has not been enabled",
     "billing account",
-    "billing_disabled",
 ];
 const QUOTA_PHRASES: &[&str] = &[
     "resource_exhausted",
@@ -58,21 +60,42 @@ const INVALID_PHRASES: &[&str] = &[
     "api key not valid",
     "api key was reported as leaked",
     "api key has expired",
+    "api key expired",
     "api key is disabled",
 ];
 
 #[derive(Default)]
 struct Cooldown {
-    live: Option<Instant>,
-    report: Option<Instant>,
-
-    // Rejections cannot recover just by waiting. Each marker expires no later
-    // than its surface deadline, so pruning needs only those deadlines.
-    live_rejected: Option<Instant>,
-    report_rejected: Option<Instant>,
+    live: SurfaceCooldown,
+    report: SurfaceCooldown,
 
     // Read only to say why a rotation ran dry, in the same way.
     billing: Option<Instant>,
+}
+
+#[derive(Default)]
+struct SurfaceCooldown {
+    until: Option<Instant>,
+
+    // Rejections cannot recover just by waiting. The marker expires no later
+    // than `until`, so pruning needs only that deadline.
+    rejected: Option<Instant>,
+}
+
+impl SurfaceCooldown {
+    fn reject(&mut self, until: Instant) {
+        extend(&mut self.until, until);
+        extend(&mut self.rejected, until);
+    }
+}
+
+impl Cooldown {
+    fn on(&self, surface: ApiSurface) -> &SurfaceCooldown {
+        match surface {
+            ApiSurface::Live => &self.live,
+            ApiSurface::Report => &self.report,
+        }
+    }
 }
 
 // Pruning and selection share the same expiry boundary.
@@ -115,7 +138,8 @@ impl GeminiKeys {
         Self::new(config.google_api_keys.clone())
     }
 
-    pub fn single(key: &str) -> Self {
+    #[cfg(test)]
+    pub(crate) fn single(key: &str) -> Self {
         Self::new(if key.is_empty() {
             Vec::new()
         } else {
@@ -186,19 +210,13 @@ impl GeminiKeys {
                 .cloned()
                 .ok_or_else(|| exhausted(None, false));
         }
-        let mut cooldowns = COOLDOWNS
-            .get_or_init(Mutex::default)
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let mut cooldowns = locked(&COOLDOWNS);
         if prune {
             cooldowns.retain(|_, cooldown| {
-                cooling_down(cooldown.live, now) || cooling_down(cooldown.report, now)
+                cooling_down(cooldown.live.until, now) || cooling_down(cooldown.report.until, now)
             });
         }
-        let mut current = self
-            .current
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let mut current = locked(&self.current);
         let start = match surface {
             ApiSurface::Live => current.live,
             ApiSurface::Report => current.report.unwrap_or(current.live),
@@ -208,41 +226,21 @@ impl GeminiKeys {
             .chain(0..start)
             .find(|&index| {
                 self.keys.get(index).is_some_and(|key| {
-                    !cooldowns.get(key).is_some_and(|cooldown| {
-                        cooling_down(
-                            match surface {
-                                ApiSurface::Live => cooldown.live,
-                                ApiSurface::Report => cooldown.report,
-                            },
-                            now,
-                        )
-                    })
+                    !cooldowns
+                        .get(key)
+                        .is_some_and(|cooldown| cooling_down(cooldown.on(surface).until, now))
                 })
             })
             .ok_or_else(|| {
                 // A quota deadline can recover either surface. A rejected
                 // credential must not masquerade as a temporary rate limit.
-                let retry_at = match surface {
-                    ApiSurface::Live => self
-                        .keys
-                        .iter()
-                        .filter_map(|key| cooldowns.get(key))
-                        .filter(|cooldown| !cooling_down(cooldown.live_rejected, now))
-                        .filter_map(|cooldown| cooldown.live)
-                        .min(),
-                    ApiSurface::Report => self
-                        .keys
-                        .iter()
-                        .filter_map(|key| cooldowns.get(key))
-                        .filter(|cooldown| !cooling_down(cooldown.report_rejected, now))
-                        .filter_map(|cooldown| cooldown.report)
-                        .min(),
-                };
-                let billing = self.keys.iter().any(|key| {
-                    cooldowns
-                        .get(key)
-                        .is_some_and(|cooldown| cooling_down(cooldown.billing, now))
-                });
+                let held = || self.keys.iter().filter_map(|key| cooldowns.get(key));
+                let retry_at = held()
+                    .map(|cooldown| cooldown.on(surface))
+                    .filter(|cooldown| !cooling_down(cooldown.rejected, now))
+                    .filter_map(|cooldown| cooldown.until)
+                    .min();
+                let billing = held().any(|cooldown| cooling_down(cooldown.billing, now));
                 exhausted(retry_at, billing)
             })?;
         match surface {
@@ -256,42 +254,26 @@ impl GeminiKeys {
         if !self.has_backups() {
             return;
         }
-        let mut cooldowns = COOLDOWNS
-            .get_or_init(Mutex::default)
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let mut cooldowns = locked(&COOLDOWNS);
         let entry = cooldowns.entry(key.to_string()).or_default();
         let now = Instant::now();
         let rejected = now + INVALID_COOLDOWN;
+        let failed = match surface {
+            ApiSurface::Live => &mut entry.live,
+            ApiSurface::Report => &mut entry.report,
+        };
         match failure {
             // Credit belongs to the project behind the key, so both surfaces
             // are out until someone pays; another project's key may not be.
             CredentialFailure::Invalid | CredentialFailure::Billing => {
-                extend(&mut entry.live, rejected);
-                extend(&mut entry.report, rejected);
-                extend(&mut entry.live_rejected, rejected);
-                extend(&mut entry.report_rejected, rejected);
+                entry.live.reject(rejected);
+                entry.report.reject(rejected);
                 if failure == CredentialFailure::Billing {
                     extend(&mut entry.billing, rejected);
                 }
             }
-            CredentialFailure::Refused => match surface {
-                ApiSurface::Live => {
-                    extend(&mut entry.live, rejected);
-                    extend(&mut entry.live_rejected, rejected);
-                }
-                ApiSurface::Report => {
-                    extend(&mut entry.report, rejected);
-                    extend(&mut entry.report_rejected, rejected);
-                }
-            },
-            CredentialFailure::Quota => extend(
-                match surface {
-                    ApiSurface::Live => &mut entry.live,
-                    ApiSurface::Report => &mut entry.report,
-                },
-                now + QUOTA_COOLDOWN,
-            ),
+            CredentialFailure::Refused => failed.reject(rejected),
+            CredentialFailure::Quota => extend(&mut failed.until, now + QUOTA_COOLDOWN),
         }
     }
 
@@ -422,9 +404,20 @@ impl ApiFailure {
         // Billing first, as `failure_from_reason` reads it: a depleted project
         // can answer 429 or RESOURCE_EXHAUSTED, and a quota cooldown on the
         // same key would never bring it back.
+        let error = &body["error"];
+        let gives = |reasons: &[&str]| {
+            error["details"].as_array().is_some_and(|details| {
+                details.iter().any(|detail| {
+                    detail["reason"]
+                        .as_str()
+                        .is_some_and(|reason| reasons.contains(&reason))
+                })
+            })
+        };
         let billing = matches!(status, 400 | 403 | 429)
-            && failure_from_reason(body["error"]["message"].as_str().unwrap_or_default())
-                == Some(CredentialFailure::Billing);
+            && (gives(BILLING_REASONS)
+                || failure_from_reason(error["message"].as_str().unwrap_or_default())
+                    == Some(CredentialFailure::Billing));
         let credential = if status == 402 || billing {
             Some(CredentialFailure::Billing)
         } else if status == 429 {
@@ -432,16 +425,6 @@ impl ApiFailure {
         } else if status == 401 {
             Some(CredentialFailure::Invalid)
         } else if matches!(status, 400 | 403) {
-            let error = &body["error"];
-            let gives = |reasons: &[&str]| {
-                error["details"].as_array().is_some_and(|details| {
-                    details.iter().any(|detail| {
-                        detail["reason"]
-                            .as_str()
-                            .is_some_and(|reason| reasons.contains(&reason))
-                    })
-                })
-            };
             if gives(INVALID_REASONS) {
                 Some(CredentialFailure::Invalid)
             } else if error["status"].as_str() == Some("RESOURCE_EXHAUSTED") || gives(QUOTA_REASONS)
@@ -475,7 +458,7 @@ impl ApiFailure {
         // message with something in it, or the card reads "(status=503):."
         // where the status-only wording would have done.
         let detail = (status >= 500)
-            .then(|| body["error"]["message"].as_str())
+            .then(|| error["message"].as_str())
             .flatten()
             .map(|message| {
                 message
@@ -502,7 +485,7 @@ pub(super) fn failure_from_reason(reason: &str) -> Option<CredentialFailure> {
     let names = |reasons: &[&str]| reasons.iter().any(|reason| code.contains(reason));
     let reason = reason.to_ascii_lowercase();
     let says = |phrases: &[&str]| phrases.iter().any(|phrase| reason.contains(phrase));
-    if says(BILLING_PHRASES) {
+    if says(BILLING_PHRASES) || names(BILLING_REASONS) {
         Some(CredentialFailure::Billing)
     } else if says(QUOTA_PHRASES) || names(QUOTA_REASONS) {
         Some(CredentialFailure::Quota)
@@ -516,8 +499,17 @@ pub(super) fn failure_from_reason(reason: &str) -> Option<CredentialFailure> {
 pub(super) fn credential_failure(
     error: &(dyn std::error::Error + 'static),
 ) -> Option<CredentialFailure> {
+    status_and_credential(error).1
+}
+
+/// The HTTP status an error carries and what it says of the key: an
+/// `ApiFailure`'s own, or what a rejected WebSocket handshake answered. Status
+/// 0 when it carries neither.
+pub(super) fn status_and_credential(
+    error: &(dyn std::error::Error + 'static),
+) -> (u16, Option<CredentialFailure>) {
     if let Some(error) = error.downcast_ref::<ApiFailure>() {
-        return error.credential;
+        return (error.status, error.credential);
     }
     if let Some(tokio_tungstenite::tungstenite::Error::Http(response)) =
         error.downcast_ref::<tokio_tungstenite::tungstenite::Error>()
@@ -527,9 +519,10 @@ pub(super) fn credential_failure(
             .as_deref()
             .and_then(|body| serde_json::from_slice(body).ok())
             .unwrap_or(Value::Null);
-        return ApiFailure::from_response(response.status().as_u16(), &body).credential;
+        let status = response.status().as_u16();
+        return (status, ApiFailure::from_response(status, &body).credential);
     }
-    None
+    (0, None)
 }
 
 #[cfg(test)]

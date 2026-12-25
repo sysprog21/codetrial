@@ -1,17 +1,16 @@
 """Check the pull request title and description rules of CONTRIBUTING.md."""
 
-import importlib.util
 from pathlib import Path
 import subprocess
 import sys
 import unittest
 
+import support
+
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/check-pr-text.py"
 FENCE = "`" * 3
 
-_spec = importlib.util.spec_from_file_location("check_pr_text", SCRIPT)
-check_pr_text = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(check_pr_text)
+check_pr_text = support.load(SCRIPT)
 
 BODY = """## Problem and behavior
 

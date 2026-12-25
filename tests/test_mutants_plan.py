@@ -1,6 +1,5 @@
 """Exercise mutation planning against real Git diffs and a recorded tool stub."""
 
-import importlib.util
 import json
 import os
 import subprocess
@@ -8,11 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-SPEC = importlib.util.spec_from_file_location(
-    "support", Path(__file__).with_name("support.py")
-)
-support = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(support)
+import support
 
 
 def planner_step(name):
@@ -66,22 +61,7 @@ done
         return dict(line.split("=", 1) for line in self.output.read_text().splitlines())
 
     def git(self, *args):
-        return subprocess.run(
-            [
-                "git",
-                "-c",
-                "core.hooksPath=/dev/null",
-                "-c",
-                "user.name=Test",
-                "-c",
-                "user.email=test@example.invalid",
-                *args,
-            ],
-            cwd=self.directory,
-            capture_output=True,
-            text=True,
-            check=True,
-        )
+        return support.git(self.directory, *args)
 
     def diff_fixture(self, rust=False):
         self.git("init", "-q")
@@ -122,14 +102,14 @@ done
         self.assertFalse(self.output.exists())
 
     def test_mutant_counts_assign_every_shard(self):
-        for count in (0, 1, 15, 16, 400, 401, 960, 961, 1152, 1440, 1441):
+        for count in (0, 1, 10, 11, 400, 401, 960, 961, 1630, 1920, 1921):
             with self.subTest(count=count):
                 self.output.unlink(missing_ok=True)
                 self.env["FAKE_COUNT"] = str(count)
                 result = self.run_step("Count the mutants this diff is worth")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 outputs = self.outputs()
-                width = min(96, max(1, (count + 14) // 15))
+                width = min(192, max(1, (count + 9) // 10))
                 self.assertEqual(int(outputs["count"]), count)
                 self.assertEqual(int(outputs["width"]), width)
                 self.assertEqual(

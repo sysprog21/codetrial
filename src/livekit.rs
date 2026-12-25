@@ -140,9 +140,8 @@ use candidate::{
 use open::{OpenSession, OpenSessionOutcome, open_cold_session_into, open_session};
 use readiness::{candidate_returned, handle_candidate_packet};
 use replacement::{
-    Fallback, Replacement, Trigger, end_without_interviewer, fallback_reason, hand_over,
-    handover_kind, interviewer_state, prepare_recovery_brief, reconnect_wait, replacement_fields,
-    replacement_notice_line,
+    Fallback, Trigger, end_without_interviewer, fallback_reason, hand_over, handover_kind,
+    interviewer_state, reconnect_wait, replacement_fields, replacement_notice_line,
 };
 use report::{freeze_assessment, generate_report_bounded};
 use restart::{DeferredRestart, ResumeRecovery, replaced_socket_age, take_restart_attempt};
@@ -163,16 +162,13 @@ pub(crate) use candidate::arriving_candidate;
 use {
     open::{retry_cold_open, retry_cold_open_into},
     readiness::startup_failure_line,
-    replacement::{
-        Handover, brief_replacement, clear_abandoned_socket_work, keep_recovery_debt,
-        replacement_notice, send_recovery_brief,
-    },
+    replacement::{Handover, clear_abandoned_socket_work, replacement_notice},
     side_calls::take_interim_review_window,
 };
 
 // Re-exported rather than merely used: `web::setup` calls this to check the
 // credentials a Setup form was given, and it names it through this module.
-pub(crate) use rooms::validate_livekit_credentials;
+pub(crate) use rooms::{remove_observers, validate_livekit_credentials};
 
 pub(crate) use room_service::{create_interview_room, create_peer_waiting_room, delete_room};
 
@@ -376,8 +372,8 @@ fn note_live_terminal(room: &str, terminal: &'static str) {
 
 /// The room loop's own bookkeeping, distinct from the session it runs on.
 ///
-/// Four things only the loop reads, bundled so an arm that needs three of them
-/// takes one parameter rather than three.
+/// Bundled so an arm that needs three of these takes one parameter rather than
+/// three.
 struct RoomLoop {
     pending_round_notice: Option<&'static str>,
     deadline_at: tokio::time::Instant,
@@ -394,6 +390,12 @@ struct RoomLoop {
     recovery_writes: std::collections::VecDeque<recovery::WriteBarrier>,
     #[cfg(test)]
     recovery_after: std::collections::VecDeque<recovery::AfterWrite>,
+    /// Why the loop let the interview go when that was not an error return,
+    /// for the summary line's `outcome`.
+    exit: LiveOutcome,
+    /// The page asked for the ready notice while a socket replacement held
+    /// the room and could not answer; the replacement's caller does.
+    startup_sync_pending: bool,
     /// Consecutive charged restart attempts, including cancelled opens.
     restarts: usize,
     deferred_restart: DeferredRestart,
@@ -410,30 +412,6 @@ struct RoomLoop {
     /// already runs, and a resolution of one tick is plenty for a ninety-second
     /// grace.
     presence: CandidatePresence,
-}
-
-/// The interview reached the deadline the server holds for it.
-async fn on_hard_deadline(
-    room: &RoomLink,
-    context: &mut GeminiEventContext<'_>,
-    loops: &mut RoomLoop,
-    interview: InterviewContext<'_>,
-) -> Result<ControlFlow<()>, Box<dyn std::error::Error + Send + Sync>> {
-    eprintln!(
-        "interview reached its server-side deadline: room={} duration={}min",
-        interview.boot.room_name, interview.boot.duration_min
-    );
-
-    end_through_control(
-        room,
-        context,
-        interview,
-        "time_up",
-        &mut loops.interim_review,
-    )
-    .await?;
-    // `end_through_control` has already published the report and left the room.
-    Ok(ControlFlow::Break(()))
 }
 
 /// Reconcile compressed context as soon as usage and output boundaries permit.
@@ -526,12 +504,10 @@ async fn on_watch_tick(
     }
 
     if let Some(status) = loops.pending_round_notice {
-        let message =
-            serde_json::json!({"type":"round_state", "round":"behavioral", "status":status});
-        if let Ok(packet) = browser_packet(TOPIC_CONTROL, &message)
-            && tokio::time::timeout(RECONNECT_NOTICE_LIMIT, room.publish_data(packet))
-                .await
-                .is_ok_and(|result| result.is_ok())
+        let packet = browser_packet(TOPIC_CONTROL, &packets::behavioral_round_notice(status));
+        if tokio::time::timeout(RECONNECT_NOTICE_LIMIT, room.publish_data(packet))
+            .await
+            .is_ok_and(|result| result.is_ok())
         {
             loops.pending_round_notice = None;
         }
@@ -568,19 +544,8 @@ async fn on_watch_tick(
     // watch, which stays out of a requested close, and of the nudges it holds
     // back, which were what used to provoke the event.
     if ready_to_close(context.state, context.activity) {
-        eprintln!(
-            "interviewer ended the interview: trigger=stalled_acknowledgement room={}",
-            interview.boot.room_name
-        );
-        end_through_control(
-            room,
-            context,
-            interview,
-            "interview_complete",
-            &mut loops.interim_review,
-        )
-        .await?;
-        return Ok(ControlFlow::Break(()));
+        return close_for_interviewer(room, context, interview, loops, "stalled_acknowledgement")
+            .await;
     }
     if !context.state.interviewer_silenced()
         && !context.state.end_requested
@@ -742,19 +707,7 @@ async fn on_watch_tick(
             interview.boot.room_name
         );
         // Owed either way: a replacement socket gives it instead.
-        if let Err(error) = send_model_text(
-            context.gemini,
-            context.state,
-            ModelInputKind::Turn,
-            TurnCause::Turn,
-            &prompt,
-        )
-        .await
-        {
-            eprintln!(
-                "Gemini thinking reply failed ({error}); waiting for the close to be reported"
-            );
-        }
+        session::ask_turn(context.gemini, context.state, &prompt, "thinking reply").await;
         session::mark_asked(context.activity, context.probes, tick_at, &prompt);
     }
     if context
@@ -1065,13 +1018,7 @@ async fn on_gemini_event(
             );
         }
         loops.deferred_restart.cancel();
-        if replace_gemini_session(room, context, interview, loops, Trigger::Close, None)
-            .await?
-            .is_break()
-        {
-            return Ok(ControlFlow::Break(()));
-        }
-        return Ok(ControlFlow::Continue(()));
+        return replace_gemini_session(room, context, interview, loops, Trigger::Close, None).await;
     };
 
     // Completed output proves recovery worked, unless it answered the recovery
@@ -1118,13 +1065,8 @@ async fn on_gemini_event(
             );
             return Ok(ControlFlow::Continue(()));
         }
-        if replace_gemini_session(room, context, interview, loops, Trigger::GoAway, None)
-            .await?
-            .is_break()
-        {
-            return Ok(ControlFlow::Break(()));
-        }
-        return Ok(ControlFlow::Continue(()));
+        return replace_gemini_session(room, context, interview, loops, Trigger::GoAway, None)
+            .await;
     }
     handle_gemini_event(room, context, event, Interruptible::Yes).await?;
     maybe_refresh_context(room, context).await;
@@ -1152,19 +1094,7 @@ async fn on_gemini_event(
     // instead until the hold ends; if it never does, the deadline still ends
     // the interview.
     if ready_to_close(context.state, context.activity) {
-        eprintln!(
-            "interviewer ended the interview: trigger=acknowledged room={}",
-            interview.boot.room_name
-        );
-        end_through_control(
-            room,
-            context,
-            interview,
-            "interview_complete",
-            &mut loops.interim_review,
-        )
-        .await?;
-        return Ok(ControlFlow::Break(()));
+        return close_for_interviewer(room, context, interview, loops, "acknowledged").await;
     }
 
     // Asked after every event, not only after a turn boundary. A candidate
@@ -1172,14 +1102,7 @@ async fn on_gemini_event(
     // on an `InputTranscript`, and Gemini sends no `Interrupted` for a turn it
     // already considers finished, so a boundary-only check waits out the whole
     // `timeLeft` and lets the socket drop cold instead.
-    if spend_deferred_restart(room, context, loops, interview, "event")
-        .await?
-        .is_break()
-    {
-        return Ok(ControlFlow::Break(()));
-    }
-
-    Ok(ControlFlow::Continue(()))
+    spend_deferred_restart(room, context, loops, interview, "event").await
 }
 
 /// Spends a held `GoAway` if the floor has settled, and names what let it go.
@@ -1371,6 +1294,8 @@ pub(crate) async fn run_room_with_slot(
         recovery_writes: take_live_write_barriers(),
         #[cfg(test)]
         recovery_after: Default::default(),
+        exit: LiveOutcome::Ok,
+        startup_sync_pending: false,
         restarts,
         deferred_restart: DeferredRestart::default(),
         resume_recovery: ResumeRecovery::default(),
@@ -1408,7 +1333,7 @@ pub(crate) async fn run_room_with_slot(
                         &mut board,
                         &mut media,
                     );
-                    on_hard_deadline(&room, &mut context, &mut loops, interview).await?
+                    packets::on_hard_deadline(&room, &mut context, &mut loops, interview).await?
                 }
                 _ = watch.tick(), if !turn.state.ended => {
                     let mut context = turn.context(
@@ -1425,7 +1350,6 @@ pub(crate) async fn run_room_with_slot(
                             "LiveKit event stream ended for room={room_name}; ending with no report, \
                              because the room closed before the interview did"
                         );
-                        gemini.shutdown().await?;
                         return Ok(());
                     };
 
@@ -1548,8 +1472,8 @@ pub(crate) async fn run_room_with_slot(
             session::flush_thinking_notice(&room, &mut turn.state).await;
             session::reconcile_floor(
                 room.name(),
-                &mut turn.activity,
-                &turn.probes,
+                &turn.activity,
+                &mut turn.probes,
                 || log_clock(&turn.state),
                 output_audio.is_playing(),
                 &mut std::io::stderr().lock(),
@@ -1589,11 +1513,11 @@ pub(crate) async fn run_room_with_slot(
     if let Some(line) = turn.probes.latency.mic_summary(Instant::now()) {
         eprintln!("{line}");
     }
-    eprintln!("{}", turn.state.evidence_ledger.metrics.cost_line());
+    eprintln!("{}", turn.state.evidence_ledger.cost_line());
     let result = room.close_on_error(result).await;
     let outcome = match &result {
         Err(error) => LiveOutcome::from_error(error.as_ref(), LiveOutcome::Error),
-        Ok(()) => turn.activity.live_exit,
+        Ok(()) => loops.exit,
     };
     eprintln!(
         "{}",
@@ -1728,7 +1652,7 @@ async fn publish_interviewer_state(
     room: &RoomLink,
     notice: &serde_json::Value,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    room.publish_data(browser_packet(TOPIC_CONTROL, notice)?)
+    room.publish_data(browser_packet(TOPIC_CONTROL, notice))
         .await?;
     Ok(())
 }
@@ -1829,16 +1753,37 @@ fn initial_runtime_state(boot: &RuntimeBootstrap<'_>, started_at: Instant) -> Ru
 /// an unreliable one may be dropped on a bad network, and one with no topic
 /// lands on a channel nothing reads. Built in one place because it was written
 /// out at four call sites, where each field was free to go missing on its own.
-pub(super) fn browser_packet(
-    topic: &str,
-    message: &serde_json::Value,
-) -> Result<DataPacket, serde_json::Error> {
-    Ok(DataPacket {
-        payload: serde_json::to_vec(message)?,
+pub(super) fn browser_packet(topic: &str, message: &serde_json::Value) -> DataPacket {
+    DataPacket {
+        payload: serde_json::to_vec(message).expect("a JSON value always serializes"),
         topic: Some(topic.to_string()),
         reliable: true,
         ..Default::default()
-    })
+    }
+}
+
+/// Ends the interview the interviewer asked to close, `trigger` naming in the
+/// log what let the request through.
+async fn close_for_interviewer(
+    room: &RoomLink,
+    context: &mut GeminiEventContext<'_>,
+    interview: InterviewContext<'_>,
+    loops: &mut RoomLoop,
+    trigger: &str,
+) -> Result<ControlFlow<()>, Box<dyn std::error::Error + Send + Sync>> {
+    eprintln!(
+        "interviewer ended the interview: trigger={trigger} room={}",
+        interview.boot.room_name
+    );
+    end_through_control(
+        room,
+        context,
+        interview,
+        "interview_complete",
+        &mut loops.interim_review,
+    )
+    .await?;
+    Ok(ControlFlow::Break(()))
 }
 
 /// Whether the interviewer's request to close may be acted on yet.

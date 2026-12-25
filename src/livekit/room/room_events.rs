@@ -20,9 +20,6 @@ pub(in crate::livekit) type TimedRoomEvent = (Instant, RoomEvent);
 pub(in crate::livekit) struct RoomEventReader<Event = RoomEvent> {
     pub(in crate::livekit) events: tokio::sync::mpsc::UnboundedReceiver<Event>,
     pub(in crate::livekit) deferred: std::collections::VecDeque<(Instant, Event)>,
-    /// The page asked for the ready notice while a socket replacement held
-    /// the room and could not answer; the replacement's caller does.
-    pub(in crate::livekit) startup_sync_pending: bool,
 }
 
 impl<Event> From<tokio::sync::mpsc::UnboundedReceiver<Event>> for RoomEventReader<Event> {
@@ -30,7 +27,6 @@ impl<Event> From<tokio::sync::mpsc::UnboundedReceiver<Event>> for RoomEventReade
         Self {
             events,
             deferred: Default::default(),
-            startup_sync_pending: false,
         }
     }
 }
@@ -39,17 +35,6 @@ impl<Event> RoomEventReader<Event> {
     /// Holds `events` to be handed out ahead of anything newer.
     pub(in crate::livekit) fn replay(&mut self, events: Vec<(Instant, Event)>) {
         self.deferred = events.into();
-    }
-
-    /// Records that the page asked for the ready notice while nothing could
-    /// answer it.
-    pub(in crate::livekit) fn ask_startup_sync(&mut self) {
-        self.startup_sync_pending = true;
-    }
-
-    /// Whether the page asked since this was last called, and forgets it.
-    pub(in crate::livekit) fn take_startup_sync_request(&mut self) -> bool {
-        std::mem::take(&mut self.startup_sync_pending)
     }
 
     async fn recv_timed(&mut self) -> Option<(Instant, Event)> {

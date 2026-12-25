@@ -74,6 +74,14 @@ async fn saved_audio_download_and_withdrawal_are_member_scoped_and_expiry_blocks
     );
     let status = f.get(&format!("{route}/status"), 0).await;
     assert_eq!(status["status"], "deleted");
+
+    // A capture that failed expires at once, and nobody deleted it.
+    let set_status = "UPDATE peer_audio_records SET status=?2 WHERE session_id=?1";
+    connection.execute(set_status, [id, "failed"]).unwrap();
+    let status = f.get(&format!("{route}/status"), 0).await;
+    assert_eq!(status["status"], "failed");
+    assert_eq!(status["deletionPending"], false);
+    connection.execute(set_status, [id, "ready"]).unwrap();
     let deleted = f
         .request(reqwest::Method::DELETE, &route, 1, json!({}))
         .await;

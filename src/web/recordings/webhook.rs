@@ -16,12 +16,12 @@ use axum::body::Body;
 use axum::extract::State;
 use axum::http::{Request, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::accounts::{Accounts, blocking};
 
 use super::super::limits::read_body_or_refuse;
-use super::super::{AppState, MAX_WEBHOOK_BODY_BYTES, json_response};
+use super::super::{AppState, MAX_WEBHOOK_BODY_BYTES, error_response, server_error};
 use super::finish_recording;
 
 /// LiveKit's webhooks.
@@ -57,10 +57,7 @@ pub(crate) async fn recording_webhook_handler(
     // of them; the signature check below is still what decides.
     let Some((api_key, api_secret)) = webhook_credentials(&state, &recorder, authorization) else {
         eprintln!("recording webhook refused: unknown_key");
-        return json_response(
-            StatusCode::UNAUTHORIZED,
-            json!({ "error": "webhook_signature_invalid" }),
-        );
+        return error_response(StatusCode::UNAUTHORIZED, "webhook_signature_invalid");
     };
     if let Err(rejection) = crate::token::verify_livekit_webhook(
         &api_key,
@@ -70,23 +67,14 @@ pub(crate) async fn recording_webhook_handler(
         recorder.clock.now().max(0).cast_unsigned(),
     ) {
         eprintln!("recording webhook refused: {rejection}");
-        return json_response(
-            StatusCode::UNAUTHORIZED,
-            json!({ "error": "webhook_signature_invalid" }),
-        );
+        return error_response(StatusCode::UNAUTHORIZED, "webhook_signature_invalid");
     }
 
     let Ok(event) = serde_json::from_slice::<Value>(body.as_ref()) else {
-        return json_response(
-            StatusCode::BAD_REQUEST,
-            json!({ "error": "webhook_body_invalid" }),
-        );
+        return error_response(StatusCode::BAD_REQUEST, "webhook_body_invalid");
     };
     let Some(event_id) = event.get("id").and_then(Value::as_str).map(str::to_string) else {
-        return json_response(
-            StatusCode::BAD_REQUEST,
-            json!({ "error": "webhook_body_invalid" }),
-        );
+        return error_response(StatusCode::BAD_REQUEST, "webhook_body_invalid");
     };
 
     // Claimed before anything is acted on. A retry resends the same validly
@@ -99,6 +87,7 @@ pub(crate) async fn recording_webhook_handler(
     // below is idempotent by the table, so the outcome is the same one twice.
     let fresh = {
         let accounts = Arc::clone(&accounts);
+        let event_id = event_id.clone();
         let now = recorder.clock.now();
         blocking(move || crate::recording::claim_webhook_event(&accounts, &event_id, now)).await
     };
@@ -111,10 +100,7 @@ pub(crate) async fn recording_webhook_handler(
         Ok(false) => return StatusCode::OK.into_response(),
         Err(error) => {
             eprintln!("could not record a webhook event: {error}");
-            return json_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                json!({ "error": "webhook_not_recorded" }),
-            );
+            return server_error("webhook_not_recorded");
         }
     }
 
@@ -123,19 +109,11 @@ pub(crate) async fn recording_webhook_handler(
         // gets another attempt at it. There is no compensating write here on
         // purpose: the earlier version deleted the claim, and a delete that
         // itself failed lost the event.
-        return json_response(
-            StatusCode::SERVICE_UNAVAILABLE,
-            json!({ "error": "webhook_not_applied" }),
-        );
+        return error_response(StatusCode::SERVICE_UNAVAILABLE, "webhook_not_applied");
     }
 
     let applied = {
         let accounts = Arc::clone(&accounts);
-        let event_id = event
-            .get("id")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
         let now = recorder.clock.now();
         blocking(move || crate::recording::mark_webhook_applied(&accounts, &event_id, now)).await
     };
@@ -219,7 +197,8 @@ pub(super) fn signed_by_the_rooms_project(
 
 /// Whether the event was dealt with.
 ///
-/// `false` asks the caller to give the claim back so LiveKit delivers it again.
+/// `false` leaves the claim unapplied and answers 503, so LiveKit delivers it
+/// again.
 /// The case that matters is an egress event arriving before this server has
 /// written down the egress id it names: dropping it there would lose the only
 /// notice that a recording started, ended, or failed.
@@ -407,7 +386,7 @@ async fn apply_egress_status(
                 &accounts,
                 clock.as_ref(),
                 &id,
-                Some(&PROVIDER_OWNED),
+                &PROVIDER_OWNED,
                 next,
                 reason.as_deref(),
             )

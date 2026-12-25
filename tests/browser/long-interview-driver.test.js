@@ -187,6 +187,10 @@ function fakeController(clock, budget, options = {}) {
       if (options.promptReply) {
         return endAt !== null && clock.now() >= endAt + 100 ? 1 : 0;
       }
+      // A reply that starts in the quiet a clip ends with.
+      if (options.replyInQuiet) {
+        return endAt !== null && clock.now() >= endAt - 3500 ? 1 : 0;
+      }
       return endAt !== null && clock.now() >= endAt + 3000 ? 1 : 0;
     },
     async end() {
@@ -478,6 +482,16 @@ test("a reply that starts just after the final question ended is its answer", as
     await play(SMOKE, {
       controllerOptions: { promptReply: true, playDelayMs: 300 },
     }),
+  );
+  assert.deepEqual(finished.report.failure_classes, []);
+  assert.equal(finished.exitCode, EXIT.pass);
+});
+
+test("a reply that starts in the quiet after the final question is its answer", async () => {
+  // Every clip ends with five seconds of quiet, and the model answers within
+  // two of the speech ending.
+  const finished = finalize(
+    await play(SMOKE, { controllerOptions: { replyInQuiet: true } }),
   );
   assert.deepEqual(finished.report.failure_classes, []);
   assert.equal(finished.exitCode, EXIT.pass);

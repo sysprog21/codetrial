@@ -1,4 +1,5 @@
 use super::*;
+use crate::livekit::tests::startup::room_context;
 use crate::test_isolation as isolation;
 use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message;
@@ -70,25 +71,20 @@ impl TickFixture {
     async fn tick(&mut self) {
         let boot = crate::runtime::bootstrap(&self.config, "handoff-tick", Some("two-sum"), 45);
         let interview = InterviewContext {
-            config: &self.config,
-            keys: &self.keys,
-            boot: &boot,
             live_endpoint: Some(&self.endpoint),
-            started_at: Instant::now(),
-            candidate_identity: "candidate",
-            events: &self.events,
-            slot: None,
+            ..crate::livekit::tests::fixture_interview(
+                &self.config,
+                &self.keys,
+                &boot,
+                &self.events,
+                Instant::now(),
+            )
         };
         let flow = tokio::time::timeout(
             Duration::from_secs(3),
             on_watch_tick(
                 &self.room,
-                &mut self.turn.context(
-                    &mut self.output,
-                    &mut self.gemini,
-                    &mut self.board,
-                    &mut self.media,
-                ),
+                &mut room_context!(self),
                 &mut self.loops,
                 interview,
                 Instant::now(),
@@ -103,26 +99,21 @@ impl TickFixture {
     async fn replace_speech(&mut self, handoff: session::SpeechHandoff) {
         let boot = crate::runtime::bootstrap(&self.config, "handoff-tick", Some("two-sum"), 45);
         let interview = InterviewContext {
-            config: &self.config,
-            keys: &self.keys,
-            boot: &boot,
             live_endpoint: Some(&self.endpoint),
-            started_at: Instant::now(),
-            candidate_identity: "candidate",
-            events: &self.events,
-            slot: None,
+            ..crate::livekit::tests::fixture_interview(
+                &self.config,
+                &self.keys,
+                &boot,
+                &self.events,
+                Instant::now(),
+            )
         };
         assert!(
             tokio::time::timeout(
                 Duration::from_secs(10),
                 replace_gemini_session(
                     &self.room,
-                    &mut self.turn.context(
-                        &mut self.output,
-                        &mut self.gemini,
-                        &mut self.board,
-                        &mut self.media,
-                    ),
+                    &mut room_context!(self),
                     interview,
                     &mut self.loops,
                     Trigger::GoAway,

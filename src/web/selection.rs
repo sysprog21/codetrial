@@ -5,12 +5,12 @@
 use axum::http::StatusCode;
 use axum::response::Response;
 use ring::rand::SecureRandom;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::agent::{PROBLEMS, Problem, find_problem};
 use crate::token::{sign_hs256, verify_hs256};
 
-use super::json_response;
+use super::coded_error;
 
 const PURPOSE: &str = "strict-selection-v1";
 const DIFFICULTIES: &[&str] = &["Easy", "Medium", "Hard"];
@@ -64,11 +64,21 @@ impl SelectionError {
                 "A problem could not be assigned. Try again later.",
             ),
         };
-        json_response(status, json!({ "code": code, "error": error }))
+        coded_error(status, code, error)
     }
 }
 
-/// Missing means Practice for old pages, bookmarks and API clients.
+/// Whether the request asks for Strict Interview. Missing means Practice for
+/// old pages, bookmarks and API clients.
+pub(super) fn strict(request: &Value) -> Result<bool, SelectionError> {
+    match request.get("selectionMode") {
+        None => Ok(false),
+        Some(Value::String(mode)) if mode == "practice" => Ok(false),
+        Some(Value::String(mode)) if mode == "strict" => Ok(true),
+        _ => Err(SelectionError::Mode),
+    }
+}
+
 pub(super) fn assign(
     request: &Value,
     owner: i64,
@@ -87,11 +97,8 @@ fn assign_with_entropy(
     secret: &str,
     fill: impl FnMut(&mut [u8]) -> Result<(), SelectionError>,
 ) -> Result<Option<Assignment>, SelectionError> {
-    match request.get("selectionMode") {
-        None => return Ok(None),
-        Some(Value::String(mode)) if mode == "practice" => return Ok(None),
-        Some(Value::String(mode)) if mode == "strict" => {}
-        _ => return Err(SelectionError::Mode),
+    if !strict(request)? {
+        return Ok(None);
     }
     if request.get("problemId").is_some() {
         return Err(SelectionError::Problem);

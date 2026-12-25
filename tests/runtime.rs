@@ -50,10 +50,8 @@ fn example_drawing_is_explicit_and_coding_only() {
                     .any(|tool| tool["name"] == "read_board"),
                 active || mode == InterviewMode::Whiteboard
             );
-            let system = codetrial::agent::report_system_instruction_for_examples(
-                mode,
-                boot.example_drawing_enabled,
-            );
+            let system =
+                codetrial::agent::report_system_instruction(mode, boot.example_drawing_enabled);
             assert_eq!(system.contains("CODING EXAMPLE DRAWINGS:"), active);
         }
     }

@@ -23,7 +23,7 @@ impl ReadKind {
         match self {
             Self::ResumeSnippets => 6,
             Self::JdSnippets => 8,
-            Self::Doctor => 128,
+            Self::Doctor => MAX_ITEMS,
         }
     }
 

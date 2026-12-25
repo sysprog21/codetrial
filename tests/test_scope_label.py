@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Contract tests for scripts/scope-label.py against a stub `gh`."""
 
-import importlib.util
 import json
 import os
 import subprocess
@@ -10,11 +9,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-SUPPORT = importlib.util.spec_from_file_location(
-    "support", Path(__file__).with_name("support.py")
-)
-support = importlib.util.module_from_spec(SUPPORT)
-SUPPORT.loader.exec_module(support)
+import support
+
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "scope-label.py"
@@ -40,12 +36,8 @@ esac
 
 
 def load():
-    import importlib.util
 
-    spec = importlib.util.spec_from_file_location("scope_label", SCRIPT)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    return support.load(SCRIPT)
 
 
 scope = load()
@@ -109,7 +101,7 @@ def sweep(
             LABELS_FILE=str(tmp / "labels.txt"),
             CALLS=str(tmp / "calls"),
             WRITE_FAIL=write_fail,
-            SCOPE_LABEL_PAUSE="0",
+            GH_READ_PAUSE="0",
         )
         result = subprocess.run(
             [sys.executable, str(SCRIPT), *args, "o/r"],

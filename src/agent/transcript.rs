@@ -352,7 +352,7 @@ impl SpeakerTurn {
     /// reached the transcript gives up its id: one that was nothing but
     /// artifact never published a segment under it.
     pub fn finish(&mut self) {
-        if self.text.trim().is_empty() {
+        if self.text.is_empty() {
             return;
         }
         if self.is_open() {

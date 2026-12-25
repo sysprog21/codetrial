@@ -1,6 +1,5 @@
 """Exercise audits with real base commits and a deterministic cargo boundary."""
 
-import importlib.util
 import json
 import os
 import re
@@ -11,11 +10,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-SPEC = importlib.util.spec_from_file_location(
-    "support", Path(__file__).with_name("support.py")
-)
-support = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(support)
+import support
+
 
 CARGO = support.stub("audit/cargo-audit.py")
 

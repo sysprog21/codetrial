@@ -1,6 +1,5 @@
 """The hotspot ranking orders files by commits times lines, inside the window."""
 
-import importlib.util
 import os
 import subprocess
 import sys
@@ -8,9 +7,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import support
+
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/ceiling-hotspots.py"
 ROOT = SCRIPT.parents[1]
-SPEC = importlib.util.spec_from_file_location("ceiling_hotspots", SCRIPT)
 
 # A commit far outside any window the tests ask for.
 LONG_AGO = "2001-01-01T00:00:00 +0000"
@@ -38,8 +38,7 @@ def row_of(output, name):
 
 class Hotspots(unittest.TestCase):
     def setUp(self):
-        self.mod = importlib.util.module_from_spec(SPEC)
-        SPEC.loader.exec_module(self.mod)
+        self.mod = support.load(SCRIPT)
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.repo = Path(self.temp.name)

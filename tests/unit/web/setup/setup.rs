@@ -143,43 +143,22 @@ fn the_sweeper_wakes_hourly() {
 }
 
 /// A throwaway accounts database for one test, opened the way the server opens
-/// it and removed when the test ends. Removed on drop rather than by a line at
-/// the end of each test, because a test that ends by panicking is exactly the
-/// one whose leftovers would otherwise stay behind.
+/// it and removed when the test ends. The database is declared first so that it
+/// closes before its directory goes.
 struct AccountsScratch {
-    dir: std::path::PathBuf,
     accounts: std::sync::Arc<crate::accounts::Accounts>,
+    _dir: crate::scratch::Scratch,
 }
 
 impl AccountsScratch {
     fn new(label: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!(
-            "codetrial-{label}-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let accounts = crate::web::open_accounts(crate::web::GitHubLoginConfig {
-            oauth: None,
-            session_secret: "session".into(),
-            db_path: dir.join("accounts.db"),
-            oauth_base_url: String::new(),
-            api_base_url: String::new(),
-        })
-        .expect("a scratch accounts database opens");
-        Self { dir, accounts }
-    }
-}
-
-impl Drop for AccountsScratch {
-    fn drop(&mut self) {
-        #[expect(
-            clippy::unused_result_ok,
-            reason = "best effort: a scratch directory left behind fails no test"
-        )]
-        std::fs::remove_dir_all(&self.dir).ok();
+        let dir = crate::scratch::Scratch::dir(label);
+        let accounts = crate::web::open_accounts(&dir.join("accounts.db"))
+            .expect("a scratch accounts database opens");
+        Self {
+            accounts,
+            _dir: dir,
+        }
     }
 }
 

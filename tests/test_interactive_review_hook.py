@@ -1,6 +1,5 @@
 """Large-push rejection and durable interactive evidence using real Git objects."""
 
-import importlib.util
 import json
 import os
 import re
@@ -13,21 +12,15 @@ import tempfile
 import textwrap
 import unittest
 
-SPEC = importlib.util.spec_from_file_location(
-    "support", Path(__file__).with_name("support.py")
-)
-support = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(support)
+import support
+
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE = ROOT / "scripts/check-interactive-review.py"
 
 
 def load_gate(name="gate_under_test"):
-    spec = importlib.util.spec_from_file_location(name, GATE)
-    gate = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(gate)
-    return gate
+    return support.load(GATE)
 
 
 SKILL = ROOT / ".claude/skills/codetrial-review"
@@ -43,15 +36,8 @@ class InteractiveHookTests(unittest.TestCase):
         self.root = Path(self.temp.name).resolve()
         self.repo = self.root / "repo"
         self.repo.mkdir()
-        self.env = {
-            **os.environ,
-            "GIT_CONFIG_GLOBAL": os.devnull,
-            "GIT_CONFIG_NOSYSTEM": "1",
-        }
-        self.git("init", "-q")
-        self.git("config", "user.name", "Review Test")
-        self.git("config", "user.email", "review@example.test")
-        self.git("config", "commit.gpgsign", "false")
+        self.env = dict(support.GIT_ENV)
+        support.scratch_repo(self.repo)
         self.git("config", "codetrial.hookSuite", "true")
         # The contributor's own SSH key, the one on their GitHub account.
         self.key = self.root / "id_ed25519"
@@ -1011,8 +997,14 @@ print(json.dumps(seen))
                     "::error title=Interactive review missing::", result.stdout
                 )
                 self.assertNotIn("Traceback", result.stderr)
-        self.git("notes", "--ref=codetrial-review", "add", "-f", "-m", "not json", head)
-        self.assertEqual(self.pr().returncode, 1)
+        for body in ("not json", "[" * 20000):
+            with self.subTest(body=body[:8]):
+                self.git(
+                    "notes", "--ref=codetrial-review", "add", "-f", "-m", body, head
+                )
+                result = self.pr()
+                self.assertEqual(result.returncode, 1)
+                self.assertNotIn("Traceback", result.stderr)
 
     def test_updating_the_branch_from_main_keeps_the_record(self):
         head = self.reviewed_push()
@@ -1539,35 +1531,18 @@ class EvidenceLockPortabilityTests(unittest.TestCase):
 
 class QueueReviewTests(unittest.TestCase):
     def setUp(self):
-        spec = importlib.util.spec_from_file_location(
-            "queue_review", ROOT / "scripts/check-queue-review.py"
-        )
-        self.queue = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(self.queue)
+        self.queue = support.load(ROOT / "scripts/check-queue-review.py")
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.repo = Path(self.temp.name)
-        self.env = {
-            **os.environ,
-            "GIT_CONFIG_GLOBAL": os.devnull,
-            "GIT_CONFIG_NOSYSTEM": "1",
-        }
-        self.git("init", "-q")
-        self.git("config", "user.name", "Queue Test")
-        self.git("config", "user.email", "queue@example.test")
-        self.git("config", "commit.gpgsign", "false")
+        self.env = dict(support.GIT_ENV)
+        support.scratch_repo(self.repo)
         self.base = self.commit("base")
         # Bind the subprocess cwd without changing the test runner's process.
         self.queue.git = self.git
 
     def git(self, *args):
-        return subprocess.check_output(
-            ["git", *args],
-            cwd=self.repo,
-            env=self.env,
-            text=True,
-            stderr=subprocess.PIPE,
-        ).strip()
+        return support.git(self.repo, *args)
 
     def commit(self, value):
         (self.repo / "file").write_text(value)

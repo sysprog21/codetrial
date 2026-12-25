@@ -1,16 +1,8 @@
 use super::*;
-use crate::accounts::*;
 
 #[test]
 fn peer_migration_preserves_version_eleven_accounts() {
-    let accounts = Accounts::open(GitHubLoginConfig {
-        oauth: None,
-        session_secret: "migration".into(),
-        db_path: ":memory:".into(),
-        oauth_base_url: String::new(),
-        api_base_url: String::new(),
-    })
-    .unwrap();
+    let accounts = crate::accounts::fixture::unmigrated_accounts();
     accounts.with(|connection| {
         for migration in &ACCOUNT_MIGRATIONS[..11] {
             connection.execute_batch(migration)?;
@@ -49,25 +41,9 @@ fn peer_migration_preserves_version_eleven_accounts() {
         .unwrap();
 }
 
-/// Removes the database and its sidecars when the test ends, panic or not.
-struct Cleanup(std::path::PathBuf);
-
-impl Drop for Cleanup {
-    fn drop(&mut self) {
-        for suffix in ["", "-wal", "-shm"] {
-            let _ = std::fs::remove_file(format!("{}{suffix}", self.0.display()));
-        }
-    }
-}
-
 #[test]
 fn a_fresh_database_runs_every_migration_and_records_the_version() {
-    let path = std::env::temp_dir().join(format!(
-        "codetrial-peer-fresh-{}-{}.db",
-        std::process::id(),
-        random_token(12).unwrap()
-    ));
-    let _cleanup = Cleanup(path.clone());
+    let path = crate::scratch::Scratch::new("peer-fresh");
     initialize_account_database(&path).unwrap();
     {
         let connection = rusqlite::Connection::open(&path).unwrap();

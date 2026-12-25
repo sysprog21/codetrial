@@ -10,8 +10,9 @@
 
 // Each download and the later rendering phase share this budget. Byte
 // preparation has room for the remaining prefetch and one recovery; it never
-// spends the renderer's allowance. This import pulls in no Three.js or DOM.
+// spends the renderer's allowance. These imports pull in no Three.js or DOM.
 import { LOAD_TIMEOUT_MS } from "./avatar.js";
+import { sha256Hex } from "../lib.js";
 
 export const DEFAULT_MODEL_ID = "jim";
 // Each immutable pin binds a model's URL, digest and size. The origin must
@@ -58,13 +59,6 @@ const CACHE_PREFIX = "codetrial-avatar-";
 const SUPERSEDED_CACHE = new RegExp(`^${CACHE_PREFIX}[0-9a-f]{64}$`);
 export function modelCacheName(model) {
   return `${CACHE_PREFIX}${model.sha256}`;
-}
-
-async function sha256Hex(bytes) {
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
-  return Array.from(new Uint8Array(digest), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
 }
 
 /// Storage, not integrity, which is why every failure here returns null instead

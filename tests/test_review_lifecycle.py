@@ -2,7 +2,6 @@
 
 import contextlib
 import hashlib
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -15,13 +14,13 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import support
+
 HELPER = (
     Path(__file__).resolve().parents[1]
     / ".claude/skills/codetrial-review/review-lifecycle.py"
 )
-SPEC = importlib.util.spec_from_file_location("review_lifecycle", HELPER)
-lifecycle = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(lifecycle)
+lifecycle = support.load(HELPER)
 
 
 class LifecycleTest(unittest.TestCase):

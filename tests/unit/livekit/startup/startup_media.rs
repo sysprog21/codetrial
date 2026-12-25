@@ -15,9 +15,18 @@ impl StartupInputs for MeasuredStartupInput {
     }
 }
 
+/// One frame of the candidate's microphone.
+fn microphone(samples: Vec<i16>) -> StartupInput {
+    StartupInput::Audio(Some(::livekit::webrtc::audio_frame::AudioFrame {
+        samples_per_channel: u32::try_from(samples.len()).unwrap(),
+        data: samples.into(),
+        sample_rate: 16_000,
+        num_channels: 1,
+    }))
+}
+
 #[tokio::test]
 async fn startup_success_after_a_delayed_microphone_write_keeps_the_receive_time() {
-    use ::livekit::webrtc::audio_frame::AudioFrame;
     use futures_util::FutureExt;
 
     let config = startup_config("60");
@@ -31,25 +40,8 @@ async fn startup_success_after_a_delayed_microphone_write_keeps_the_receive_time
     let (answer, answered) = tokio::sync::oneshot::channel();
     let (release, released) = tokio::sync::oneshot::channel();
     let server = tokio::spawn(async move {
-        let (socket, _) = listener.accept().await.unwrap();
-        let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
-        socket.next().await.unwrap().unwrap();
-        socket
-            .send(Message::Text(r#"{"setupComplete":{}}"#.into()))
-            .await
-            .unwrap();
-        loop {
-            let message = startup_fixture_io("peer opening request", socket.next())
-                .await
-                .unwrap()
-                .unwrap();
-            if let Message::Text(text) = message {
-                let value: serde_json::Value = serde_json::from_str(&text).unwrap();
-                if value["clientContent"]["turnComplete"] == true {
-                    break;
-                }
-            }
-        }
+        let mut socket = crate::livekit::tests::accept_live(&listener).await;
+        read_opening_request(&mut socket).await;
         opened.send(()).unwrap();
         startup_fixture_io("peer output release", answered)
             .await
@@ -63,35 +55,11 @@ async fn startup_success_after_a_delayed_microphone_write_keeps_the_receive_time
         startup_fixture_io("peer read release", released)
             .await
             .unwrap();
-        let mut generations = 1;
-        let mut audio_bytes = 0;
-        while let Some(Ok(message)) = socket.next().await {
-            match message {
-                Message::Close(_) => break,
-                Message::Ping(bytes) => socket.send(Message::Pong(bytes)).await.unwrap(),
-                Message::Text(text) => {
-                    let value: serde_json::Value = serde_json::from_str(&text).unwrap();
-                    if value["clientContent"]["turnComplete"] == true
-                        || value["realtimeInput"]["text"].is_string()
-                        || value["toolResponse"].is_object()
-                    {
-                        generations += 1;
-                    }
-                    if let Some(data) = value["realtimeInput"]["audio"]["data"].as_str() {
-                        use base64::Engine;
-                        audio_bytes += base64::engine::general_purpose::STANDARD
-                            .decode(data)
-                            .unwrap()
-                            .len();
-                    }
-                }
-                _ => {}
-            }
-        }
+        let wire = StartupWire::read_until_closed(&mut socket).await;
         assert!(listener.accept().now_or_never().is_none());
-        (generations, audio_bytes)
+        wire
     });
-    let server = StartupPeer(server);
+    let server = StartupPeer::new(server);
     let mut gemini = crate::gemini::live_session_with_keys_at(&url, &keys, &boot, None)
         .await
         .unwrap();
@@ -99,10 +67,7 @@ async fn startup_success_after_a_delayed_microphone_write_keeps_the_receive_time
     let (observed_usage, reader) = gemini.startup_reader_observer();
     let mut state = startup_state_for(&config);
     let greeting = with_timer(&state, "opening".into());
-    let mut media = CandidateMedia::new();
-    let mut streams = CandidateStreams::default();
-    let mut deferred = Vec::new();
-    let mut room_closed = false;
+    let mut room = StartupRoom::new();
     let (tx, receiver) = mpsc::unbounded_channel();
     let yielded = Arc::new(AtomicUsize::new(0));
     let mut input = MeasuredStartupInput {
@@ -112,14 +77,7 @@ async fn startup_success_after_a_delayed_microphone_write_keeps_the_receive_time
     let requested_at = Instant::now();
     let limit = Duration::from_secs(10);
     let (ready_at, released_at, finished_at, blocked) = {
-        let mut context = StartupContext {
-            media: &mut media,
-            streams: &mut streams,
-            candidate_identity: "candidate",
-            candidate_video: false,
-            deferred_events: &mut deferred,
-            room_closed: &mut room_closed,
-        };
+        let mut context = room.context();
         let probe = crate::livekit::readiness::probe_live_output(
             &mut gemini,
             &mut state,
@@ -134,13 +92,8 @@ async fn startup_success_after_a_delayed_microphone_write_keeps_the_receive_time
             result = opening => result.unwrap(),
         }
         for value in 0..STARTUP_PRESSURE_FRAMES {
-            tx.send(StartupInput::Audio(Some(AudioFrame {
-                data: vec![i16::try_from(value).unwrap(); 160].into(),
-                sample_rate: 16_000,
-                num_channels: 1,
-                samples_per_channel: 160,
-            })))
-            .unwrap();
+            tx.send(microphone(vec![i16::try_from(value).unwrap(); 160]))
+                .unwrap();
         }
         tokio::select! {
             result = &mut probe => panic!("no model output yet: {result:?}"),
@@ -180,8 +133,8 @@ async fn startup_success_after_a_delayed_microphone_write_keeps_the_receive_time
         "no write-error rescue aborted the reader"
     );
     assert!(!gemini.audio_write_queued());
-    assert!(media.uplink.bytes.is_empty(), "the write succeeded");
-    assert!(!room_closed);
+    assert!(room.media.uplink.bytes.is_empty(), "the write succeeded");
+    assert!(!room.closed);
     let mut received_at = None;
     for expected in [
         GeminiEvent::InputTranscript("candidate".into()),
@@ -202,11 +155,11 @@ async fn startup_success_after_a_delayed_microphone_write_keeps_the_receive_time
     assert_eq!(gemini.startup_test_queue_len(), 0);
     gemini.shutdown().await.unwrap();
     assert!(reader.is_finished());
-    let (generations, audio_bytes) = startup_fixture_io("audio peer close", server)
+    let wire = startup_fixture_io("audio peer close", server)
         .await
         .unwrap();
-    assert_eq!(generations, 1);
-    assert_eq!(audio_bytes, yielded.load(Ordering::SeqCst) * 320);
+    assert_eq!(wire.generations, 0, "the opening is the only generation");
+    assert_eq!(wire.audio.len(), yielded.load(Ordering::SeqCst) * 320);
     assert!(yielded.load(Ordering::SeqCst) >= blocked);
     eprintln!(
         "normal startup: received={:?}, released={:?}, finished={:?}, ready={:?}, frames={blocked}",
@@ -294,27 +247,8 @@ async fn startup_deadline_reader_pause(
     let (answer, answered) = tokio::sync::oneshot::channel();
     let (release, released) = tokio::sync::oneshot::channel();
     let server = tokio::spawn(async move {
-        let (socket, _) = listener.accept().await.unwrap();
-        let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
-        socket.next().await.unwrap().unwrap();
-        socket
-            .send(Message::Text(r#"{"setupComplete":{}}"#.into()))
-            .await
-            .unwrap();
-        let mut generations = 0;
-        loop {
-            let message = startup_fixture_io("deadline peer opening request", socket.next())
-                .await
-                .unwrap()
-                .unwrap();
-            if let Message::Text(text) = message {
-                let value: serde_json::Value = serde_json::from_str(&text).unwrap();
-                if value["clientContent"]["turnComplete"] == true {
-                    generations += 1;
-                    break;
-                }
-            }
-        }
+        let mut socket = crate::livekit::tests::accept_live(&listener).await;
+        read_opening_request(&mut socket).await;
         opened.send(()).unwrap();
         if tokio::time::timeout(limit + Duration::from_secs(5), answered)
             .await
@@ -350,41 +284,14 @@ async fn startup_deadline_reader_pause(
         .await
         .expect("deadline peer read release")
         .unwrap();
-        let mut microphone = Vec::new();
-        while let Some(Ok(message)) = socket.next().await {
-            match message {
-                Message::Close(_) => break,
-                Message::Ping(bytes) => socket.send(Message::Pong(bytes)).await.unwrap(),
-                Message::Text(text) => {
-                    let value: serde_json::Value = serde_json::from_str(&text).unwrap();
-                    if value["clientContent"]["turnComplete"] == true
-                        || value["realtimeInput"]["text"].is_string()
-                        || value["toolResponse"].is_object()
-                    {
-                        generations += 1;
-                    }
-                    if let Some(data) = value["realtimeInput"]["audio"]["data"].as_str() {
-                        use base64::Engine;
-                        let bytes = base64::engine::general_purpose::STANDARD
-                            .decode(data)
-                            .unwrap();
-                        let (frames, remainder) = bytes.as_chunks::<320>();
-                        assert!(remainder.is_empty());
-                        for frame in frames {
-                            microphone.push(i16::from_le_bytes([frame[0], frame[1]]));
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
+        let wire = StartupWire::read_until_closed(&mut socket).await;
         assert!(
             listener.accept().now_or_never().is_none(),
             "no replacement socket"
         );
-        (generations, microphone)
+        wire
     });
-    let server = StartupPeer(server);
+    let server = StartupPeer::new(server);
     let (mut decoded, resume) = if pause_before_enqueue {
         let (decoded, resume) = GeminiLiveSession::pause_next_startup_test_output();
         (Some(decoded), Some(resume))
@@ -403,10 +310,7 @@ async fn startup_deadline_reader_pause(
     let (observed_usage, reader) = gemini.startup_reader_observer();
     let mut state = startup_state_for(&config);
     let greeting = with_timer(&state, "opening".into());
-    let mut media = CandidateMedia::new();
-    let mut streams = CandidateStreams::default();
-    let mut deferred = Vec::new();
-    let mut room_closed = false;
+    let mut room = StartupRoom::new();
     let (tx, receiver) = mpsc::unbounded_channel();
     let yielded = Arc::new(AtomicUsize::new(0));
     let mut input = MeasuredStartupInput {
@@ -417,14 +321,7 @@ async fn startup_deadline_reader_pause(
     let deadline = began + limit;
     let late = answer_at.is_some_and(|at| at >= limit);
     let mut decoded_at = None;
-    let mut context = StartupContext {
-        media: &mut media,
-        streams: &mut streams,
-        candidate_identity: "candidate",
-        candidate_video: false,
-        deferred_events: &mut deferred,
-        room_closed: &mut room_closed,
-    };
+    let mut context = room.context();
     let (result, finished_at) = {
         let probe = crate::livekit::readiness::probe_live_output(
             &mut gemini,
@@ -451,13 +348,8 @@ async fn startup_deadline_reader_pause(
         } else {
             0
         } {
-            tx.send(StartupInput::Audio(Some(AudioFrame {
-                data: vec![i16::try_from(value).unwrap(); 160].into(),
-                sample_rate: 16_000,
-                num_channels: 1,
-                samples_per_channel: 160,
-            })))
-            .unwrap();
+            tx.send(microphone(vec![i16::try_from(value).unwrap(); 160]))
+                .unwrap();
         }
         if let Some(writing) = writing {
             tokio::select! {
@@ -620,11 +512,11 @@ async fn startup_deadline_reader_pause(
     release.send(()).unwrap();
     if result.is_ok() {
         assert!(
-            media.uplink.bytes.is_empty(),
+            room.media.uplink.bytes.is_empty(),
             "the sink already owns the cancelled audio message"
         );
         pump_audio(
-            &mut media,
+            &mut room.media,
             &mut gemini,
             Some(AudioFrame {
                 data: vec![i16::try_from(STARTUP_PRESSURE_FRAMES).unwrap(); 160].into(),
@@ -637,16 +529,21 @@ async fn startup_deadline_reader_pause(
         .unwrap();
     } else if backpressure {
         assert!(
-            !media.uplink.bytes.is_empty(),
+            !room.media.uplink.bytes.is_empty(),
             "failed startup retains its audio buffer"
         );
     }
     gemini.shutdown().await.unwrap();
     assert!(reader.is_finished(), "teardown must join the reader");
-    let (generations, microphone) = startup_fixture_io("deadline peer close", server)
+    let wire = startup_fixture_io("deadline peer close", server)
         .await
         .unwrap();
-    assert_eq!(generations, 1);
+    assert_eq!(wire.generations, 0, "the opening is the only generation");
+    let (frames, _) = wire.audio.as_chunks::<320>();
+    let microphone: Vec<_> = frames
+        .iter()
+        .map(|frame| i16::from_le_bytes([frame[0], frame[1]]))
+        .collect();
     let expected = match (backpressure, result.is_ok()) {
         (false, _) => Vec::new(),
         (true, true) => vec![0, i16::try_from(STARTUP_PRESSURE_FRAMES).unwrap()],
@@ -679,15 +576,13 @@ async fn startup_deadline_reader_pause(
 
 #[tokio::test]
 async fn startup_microphone_write_failure_preserves_already_received_output() {
-    use ::livekit::webrtc::audio_frame::AudioFrame;
     use futures_util::FutureExt;
     use tokio::io::AsyncReadExt;
     for output in [false, true] {
         let config = startup_config("60");
         let keys = GeminiKeys::from_config(&config);
         let boot = crate::runtime::bootstrap(&config, "interview-fixed", Some("two-sum"), 45);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("ws://{}/", listener.local_addr().unwrap());
+        let (listener, url) = crate::livekit::tests::live_listener().await;
         let (finish, finished) = tokio::sync::oneshot::channel();
         let server = tokio::spawn(async move {
             let (socket, _) = listener.accept().await.unwrap();
@@ -704,18 +599,7 @@ async fn startup_microphone_write_failure_preserves_already_received_output() {
                 .send(Message::Text(r#"{"setupComplete":{}}"#.into()))
                 .await
                 .unwrap();
-            loop {
-                let opening = startup_fixture_io("write-failure opening request", socket.next())
-                    .await
-                    .unwrap()
-                    .unwrap();
-                if let Message::Text(opening) = opening {
-                    let opening: serde_json::Value = serde_json::from_str(&opening).unwrap();
-                    if opening["clientContent"]["turnComplete"] == true {
-                        break;
-                    }
-                }
-            }
+            read_opening_request(&mut socket).await;
 
             // Read only the start of the audio write, then stop draining it.
             // Output arrives while the production writer is backpressured,
@@ -741,41 +625,25 @@ async fn startup_microphone_write_failure_preserves_already_received_output() {
                 "startup must not open a replacement socket"
             );
         });
-        let server = StartupPeer(server);
+        let server = StartupPeer::new(server);
         GeminiLiveSession::constrain_next_startup_test_socket();
         let mut gemini = crate::gemini::live_session_with_keys_at(&url, &keys, &boot, None)
             .await
             .unwrap();
         let mut state = startup_state_for(&config);
         let greeting = with_timer(&state, "opening".into());
-        let mut media = CandidateMedia::new();
-        let mut streams = CandidateStreams::default();
-        let mut deferred = Vec::new();
-        let mut room_closed = false;
+        let mut room = StartupRoom::new();
         let (tx, mut input) = mpsc::unbounded_channel();
 
         // Larger than both constrained socket buffers, so the write cannot
         // finish merely because the kernel accepted one frame.
-        tx.send(StartupInput::Audio(Some(AudioFrame {
-            data: vec![1; 1024 * 1024].into(),
-            sample_rate: 16_000,
-            num_channels: 1,
-            samples_per_channel: 1024 * 1024,
-        })))
-        .unwrap();
+        tx.send(microphone(vec![1; 1024 * 1024])).unwrap();
         let result = crate::livekit::readiness::probe_live_output(
             &mut gemini,
             &mut state,
             &greeting,
             Duration::from_secs(30),
-            &mut StartupContext {
-                media: &mut media,
-                streams: &mut streams,
-                candidate_identity: "candidate",
-                candidate_video: false,
-                deferred_events: &mut deferred,
-                room_closed: &mut room_closed,
-            },
+            &mut room.context(),
             &mut input,
         )
         .await;
@@ -796,7 +664,7 @@ async fn startup_microphone_write_failure_preserves_already_received_output() {
             "only actual model output can rescue the failed write: {result:?}"
         );
         assert!(
-            !media.uplink.bytes.is_empty(),
+            !room.media.uplink.bytes.is_empty(),
             "the microphone write really failed"
         );
         assert_eq!(
@@ -837,7 +705,6 @@ pub(super) async fn startup_with_audio_until_output(
     first_output: &str,
     frames: usize,
 ) -> StartupWire {
-    use ::livekit::webrtc::audio_frame::AudioFrame;
     let expected: Vec<u8> = (0..frames)
         .flat_map(|i| (0..160).flat_map(move |_| (i as i16).to_le_bytes()))
         .collect();
@@ -849,10 +716,7 @@ pub(super) async fn startup_with_audio_until_output(
     );
     let mut state = startup_state_for(&config);
     let greeting = with_timer(&state, "opening".into());
-    let mut media = CandidateMedia::new();
-    let mut streams = CandidateStreams::default();
-    let mut deferred = Vec::new();
-    let mut left = false;
+    let mut room = StartupRoom::new();
     let (tx, mut rx) = mpsc::unbounded_channel();
 
     // LiveKit owns RemoteParticipant construction. Distinct opaque events prove
@@ -861,14 +725,7 @@ pub(super) async fn startup_with_audio_until_output(
         .unwrap();
     tx.send(StartupInput::Room(Some(RoomEvent::Reconnected)))
         .unwrap();
-    let mut context = StartupContext {
-        media: &mut media,
-        streams: &mut streams,
-        candidate_identity: "candidate",
-        candidate_video: false,
-        deferred_events: &mut deferred,
-        room_closed: &mut left,
-    };
+    let mut context = room.context();
     tokio::time::pause();
     let began = tokio::time::Instant::now();
     let observed_after = Instant::now();
@@ -885,13 +742,7 @@ pub(super) async fn startup_with_audio_until_output(
         for batch in 0..frames / 2 {
             for offset in 0..2 {
                 let value = (batch * 2 + offset) as i16;
-                tx.send(StartupInput::Audio(Some(AudioFrame {
-                    data: vec![value; 160].into(),
-                    sample_rate: 16_000,
-                    num_channels: 1,
-                    samples_per_channel: 160,
-                })))
-                .unwrap();
+                tx.send(microphone(vec![value; 160])).unwrap();
             }
 
             // Keep the scheduler awake while the real loopback socket drains;
@@ -912,18 +763,18 @@ pub(super) async fn startup_with_audio_until_output(
     let (ready, ()) = tokio::join!(probe, feed);
     ready.unwrap();
     assert!(began.elapsed() >= Duration::from_millis(frames as u64 * 10));
-    assert!(!left);
+    assert!(!room.closed);
     assert!(matches!(
-        deferred.as_slice(),
+        room.deferred.as_slice(),
         [(_, RoomEvent::Reconnecting), (_, RoomEvent::Reconnected)]
     ));
-    assert!(observed_after <= deferred[0].0 && deferred[0].0 <= deferred[1].0);
-    assert!(deferred[1].0 <= Instant::now());
+    assert!(observed_after <= room.deferred[0].0 && room.deferred[0].0 <= room.deferred[1].0);
+    assert!(room.deferred[1].0 <= Instant::now());
     let mut presence = CandidatePresence::default();
-    presence.left(deferred[0].0);
+    presence.left(room.deferred[0].0);
     assert_eq!(
         presence.deadline(CANDIDATE_ABSENCE_LIMIT),
-        Some(deferred[0].0 + CANDIDATE_ABSENCE_LIMIT)
+        Some(room.deferred[0].0 + CANDIDATE_ABSENCE_LIMIT)
     );
     assert_eq!(
         gemini.next_event().await,
@@ -949,10 +800,7 @@ async fn startup_room_loss_still_cancels_the_wait() {
         let config = startup_config("60");
         let mut state = startup_state_for(&config);
         let greeting = with_timer(&state, "opening".into());
-        let mut media = CandidateMedia::new();
-        let mut streams = CandidateStreams::default();
-        let mut deferred = Vec::new();
-        let mut left = false;
+        let mut room = StartupRoom::new();
         let (_tx, mut input) = mpsc::unbounded_channel();
         _tx.send(StartupInput::Room(Some(RoomEvent::Reconnecting)))
             .unwrap();
@@ -963,19 +811,12 @@ async fn startup_room_loss_still_cancels_the_wait() {
             &mut state,
             &greeting,
             startup_output_limit(&config),
-            &mut StartupContext {
-                media: &mut media,
-                streams: &mut streams,
-                candidate_identity: "candidate",
-                candidate_video: false,
-                deferred_events: &mut deferred,
-                room_closed: &mut left,
-            },
+            &mut room.context(),
             &mut input,
         )
         .await
         .unwrap_err();
-        assert!(left);
+        assert!(room.closed);
         assert!(before.elapsed() < Duration::from_secs(1));
         assert_eq!(
             error.downcast_ref::<std::io::Error>().unwrap().kind(),
@@ -998,23 +839,13 @@ async fn startup_uses_the_first_output_limit_despite_repeated_media_wakeups() {
         assert_eq!(startup_output_limit(&config), Duration::from_secs(seconds));
         let mut state = startup_state_for(&config);
         let greeting = with_timer(&state, "opening".into());
-        let mut media = CandidateMedia::new();
-        let mut streams = CandidateStreams::default();
-        let mut deferred = Vec::new();
-        let mut left = false;
+        let mut room = StartupRoom::new();
         let (tx, mut input) = mpsc::unbounded_channel();
         tx.send(StartupInput::ParticipantLeft(RoomEvent::Reconnecting))
             .unwrap();
         tx.send(StartupInput::Room(Some(RoomEvent::Reconnected)))
             .unwrap();
-        let mut context = StartupContext {
-            media: &mut media,
-            streams: &mut streams,
-            candidate_identity: "candidate",
-            candidate_video: false,
-            deferred_events: &mut deferred,
-            room_closed: &mut left,
-        };
+        let mut context = room.context();
         let done = std::sync::atomic::AtomicBool::new(false);
         tokio::time::pause();
         let run = async {
@@ -1067,9 +898,9 @@ async fn startup_uses_the_first_output_limit_despite_repeated_media_wakeups() {
             crate::gemini::startup_failure_reason(error.as_ref()),
             "unavailable"
         );
-        assert!(!left);
+        assert!(!room.closed);
         assert!(matches!(
-            deferred.as_slice(),
+            room.deferred.as_slice(),
             [(_, RoomEvent::Reconnecting), (_, RoomEvent::Reconnected)]
         ));
         gemini.shutdown().await.unwrap();

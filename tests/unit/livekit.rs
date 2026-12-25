@@ -35,6 +35,92 @@ use crate::runtime::TOPIC_REPORT;
 /// `accepts` compares it against the rate in the mime type a caller hands
 /// `capture`. A fixture pinned to the literal on both sides would keep passing
 /// while testing a rate production had moved off.
+/// The least configuration an interview loads with, its Gemini credential named
+/// by `setting`. Give each test that marks a key refused or cooling its own
+/// `value`, since that state is shared by the process.
+pub(super) fn live_config(setting: &str, value: &str) -> crate::config::AgentConfig {
+    load_from_pairs([
+        ("LIVEKIT_URL", "wss://example.livekit.cloud"),
+        ("LIVEKIT_API_KEY", "devkey"),
+        ("LIVEKIT_API_SECRET", "devsecret"),
+        (setting, value),
+    ])
+    .unwrap()
+}
+
+// The Live endpoint fakes belong to gemini's tests; these tests open them too.
+pub(crate) use crate::gemini::tests::live_startup::{live_listener, refuse_live};
+
+/// Accepts one Live connection and answers its setup.
+pub(super) async fn accept_live(
+    listener: &tokio::net::TcpListener,
+) -> tokio_tungstenite::WebSocketStream<tokio::net::TcpStream> {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+    let (socket, _) = listener.accept().await.unwrap();
+    let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
+    socket.next().await.unwrap().unwrap();
+    socket
+        .send(Message::Text(r#"{"setupComplete":{}}"#.into()))
+        .await
+        .unwrap();
+    socket
+}
+
+/// Every coding step, as spoken by the candidate.
+pub(super) fn record_completed_steps(state: &mut RuntimeState) {
+    for phase in crate::agent::REACTO_PHASE_IDS {
+        crate::agent::record_framework_evidence(
+            state,
+            &serde_json::json!({
+            "phase":phase,"source":"candidate_speech","kind":"observed",
+            "confidence":90,"summary":"Candidate completed this step."}),
+        )
+        .unwrap();
+    }
+}
+
+pub(super) fn completed_coding_idle_state(start: Instant) -> RuntimeState {
+    let mut state = RuntimeState {
+        started_at: start,
+        code_execution_disabled: true,
+        code: "def solve(): return 1".into(),
+        ..RuntimeState::default()
+    };
+    record_completed_steps(&mut state);
+    state
+}
+
+/// The interview a room step runs under, for its one candidate.
+pub(super) fn fixture_interview<'a>(
+    config: &'a crate::config::AgentConfig,
+    keys: &'a Arc<GeminiKeys>,
+    boot: &'a crate::runtime::RuntimeBootstrap<'a>,
+    events: &'a tokio::sync::Mutex<RoomEventReader>,
+    started_at: Instant,
+) -> InterviewContext<'a> {
+    InterviewContext {
+        config,
+        keys,
+        boot,
+        live_endpoint: None,
+        started_at,
+        candidate_identity: "candidate",
+        events,
+        slot: None,
+    }
+}
+
+/// A 100 ms mono microphone frame at one level.
+pub(super) fn pcm_frame(level: i16) -> ::livekit::webrtc::audio_frame::AudioFrame<'static> {
+    ::livekit::webrtc::audio_frame::AudioFrame {
+        data: vec![level; 1600].into(),
+        sample_rate: 16_000,
+        num_channels: 1,
+        samples_per_channel: 1600,
+    }
+}
+
 pub(super) fn test_output_audio() -> (OutputAudio, mpsc::Receiver<QueuedOutputFrame>) {
     let (frames, queued_frames) = mpsc::channel(4);
     (
@@ -48,6 +134,7 @@ pub(super) fn test_output_audio() -> (OutputAudio, mpsc::Receiver<QueuedOutputFr
             GEMINI_OUTPUT_AUDIO_SAMPLE_RATE,
             frames,
             "test-room".to_string(),
+            media::ToolAck::default(),
         ),
         queued_frames,
     )
@@ -79,13 +166,7 @@ pub(crate) fn observed_source(phase: &str) -> &'static str {
 /// into. A field dropped here is a default carried for the whole hour.
 #[test]
 fn the_interview_begins_from_the_plan_it_was_booked_with() {
-    let config = load_from_pairs([
-        ("LIVEKIT_URL", "wss://example.livekit.cloud"),
-        ("LIVEKIT_API_KEY", "devkey"),
-        ("LIVEKIT_API_SECRET", "devsecret"),
-        ("GOOGLE_API_KEY", "google-key"),
-    ])
-    .unwrap();
+    let config = live_config("GOOGLE_API_KEY", "google-key");
 
     // A plan that differs from the default in every field, because the default
     // is the forty-five minute two-round one: booked with that, a field dropped
@@ -171,13 +252,7 @@ fn the_interview_begins_from_the_plan_it_was_booked_with() {
 /// The other loop, which is the one that owes STAR phases as well.
 #[test]
 fn a_two_round_interview_leaves_both_frameworks_uncovered() {
-    let config = load_from_pairs([
-        ("LIVEKIT_URL", "wss://example.livekit.cloud"),
-        ("LIVEKIT_API_KEY", "devkey"),
-        ("LIVEKIT_API_SECRET", "devsecret"),
-        ("GOOGLE_API_KEY", "google-key"),
-    ])
-    .unwrap();
+    let config = live_config("GOOGLE_API_KEY", "google-key");
     let boot = crate::runtime::bootstrap_with_rounds(
         &config,
         "interview-fixed",
@@ -213,8 +288,7 @@ fn a_two_round_interview_leaves_both_frameworks_uncovered() {
 #[test]
 fn a_published_packet_carries_its_topic_and_arrives_reliably() {
     for topic in [TOPIC_CONTROL, TOPIC_REPORT] {
-        let packet = browser_packet(topic, &serde_json::json!({"type": "round_state"}))
-            .expect("a json object serializes");
+        let packet = browser_packet(topic, &serde_json::json!({"type": "round_state"}));
         assert_eq!(
             packet.topic.as_deref(),
             Some(topic),
@@ -654,13 +728,7 @@ fn the_absence_grace_starts_on_departure_and_a_return_clears_it() {
 
 #[test]
 fn candidate_bootstrap_uses_participant_metadata() {
-    let config = load_from_pairs([
-        ("LIVEKIT_URL", "wss://example.livekit.cloud"),
-        ("LIVEKIT_API_KEY", "devkey"),
-        ("LIVEKIT_API_SECRET", "devsecret"),
-        ("GOOGLE_API_KEY", "google-key"),
-    ])
-    .unwrap();
+    let config = live_config("GOOGLE_API_KEY", "google-key");
 
     let boot = candidate_bootstrap(
         &config,
@@ -686,13 +754,7 @@ fn candidate_bootstrap_uses_participant_metadata() {
 
 #[test]
 fn example_mutation_initial_state_carries_signed_drawing_choice() {
-    let config = load_from_pairs([
-        ("LIVEKIT_URL", "wss://example.livekit.cloud"),
-        ("LIVEKIT_API_KEY", "devkey"),
-        ("LIVEKIT_API_SECRET", "devsecret"),
-        ("GOOGLE_API_KEY", "google-key"),
-    ])
-    .unwrap();
+    let config = live_config("GOOGLE_API_KEY", "google-key");
     for mode in ["coding", "whiteboard"] {
         for enabled in [false, true] {
             let metadata =
@@ -715,13 +777,7 @@ fn example_mutation_initial_state_carries_signed_drawing_choice() {
 /// route through either line.
 #[test]
 fn candidate_led_initial_state_carries_signed_choice() {
-    let config = load_from_pairs([
-        ("LIVEKIT_URL", "wss://example.livekit.cloud"),
-        ("LIVEKIT_API_KEY", "devkey"),
-        ("LIVEKIT_API_SECRET", "devsecret"),
-        ("GOOGLE_API_KEY", "google-key"),
-    ])
-    .unwrap();
+    let config = live_config("GOOGLE_API_KEY", "google-key");
     for mode in ["coding", "whiteboard"] {
         for candidate_led in [Some(true), Some(false), None] {
             let mut metadata = serde_json::json!({"interviewMode": mode});
@@ -741,13 +797,7 @@ fn candidate_led_initial_state_carries_signed_choice() {
 /// afterwards still is.
 #[test]
 fn a_language_chosen_before_joining_starts_the_interview() {
-    let config = load_from_pairs([
-        ("LIVEKIT_URL", "wss://example.livekit.cloud"),
-        ("LIVEKIT_API_KEY", "devkey"),
-        ("LIVEKIT_API_SECRET", "devsecret"),
-        ("GOOGLE_API_KEY", "google-key"),
-    ])
-    .unwrap();
+    let config = live_config("GOOGLE_API_KEY", "google-key");
     let code_update = |state: &mut crate::agent::RuntimeState, language: &str| {
         let starter = state
             .code_templates
@@ -1568,13 +1618,7 @@ fn a_skip_is_acknowledged_before_the_agent_leaves() {
 /// point, not the words.
 #[test]
 fn a_pause_review_does_not_read_an_unrecognized_turn() {
-    let config = crate::config::load_from_pairs([
-        ("LIVEKIT_URL", "wss://example.livekit.cloud"),
-        ("LIVEKIT_API_KEY", "devkey"),
-        ("LIVEKIT_API_SECRET", "devsecret"),
-        ("GOOGLE_API_KEY", "google"),
-    ])
-    .unwrap();
+    let config = live_config("GOOGLE_API_KEY", "google");
     let boot = crate::runtime::bootstrap(&config, "interview-fixed", Some("two-sum"), 45);
     let mut state = RuntimeState {
         transcript: vec![
@@ -1593,13 +1637,7 @@ fn a_pause_review_does_not_read_an_unrecognized_turn() {
 
 #[test]
 fn each_pause_reviews_the_speech_since_the_last_one() {
-    let config = crate::config::load_from_pairs([
-        ("LIVEKIT_URL", "wss://example.livekit.cloud"),
-        ("LIVEKIT_API_KEY", "devkey"),
-        ("LIVEKIT_API_SECRET", "devsecret"),
-        ("GOOGLE_API_KEY", "google"),
-    ])
-    .unwrap();
+    let config = live_config("GOOGLE_API_KEY", "google");
     let boot = crate::runtime::bootstrap(&config, "interview-fixed", Some("two-sum"), 45);
     let mut state = RuntimeState {
         transcript: vec![
@@ -1678,13 +1716,7 @@ fn each_pause_reviews_the_speech_since_the_last_one() {
 /// whose last look at the editor found nothing in it.
 #[test]
 fn code_restored_after_an_empty_review_is_sent_again() {
-    let config = crate::config::load_from_pairs([
-        ("LIVEKIT_URL", "wss://example.livekit.cloud"),
-        ("LIVEKIT_API_KEY", "devkey"),
-        ("LIVEKIT_API_SECRET", "devsecret"),
-        ("GOOGLE_API_KEY", "google"),
-    ])
-    .unwrap();
+    let config = live_config("GOOGLE_API_KEY", "google");
     let boot = crate::runtime::bootstrap(&config, "interview-fixed", Some("two-sum"), 45);
     let mut state = RuntimeState {
         transcript: vec!["Candidate: here is my first pass".to_string()],
@@ -1893,8 +1925,7 @@ async fn first_cold_open_retries_a_503_on_the_selected_key() {
         let config = cold_open_config(setting, value);
         let keys = GeminiKeys::from_config(&config);
         let boot = crate::runtime::bootstrap(&config, "interview-fixed", Some("two-sum"), 45);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("ws://{}/", listener.local_addr().unwrap());
+        let (listener, url) = live_listener().await;
         let server = tokio::spawn(async move {
             let mut seen = Vec::new();
             loop {
@@ -1984,30 +2015,15 @@ async fn first_cold_open_retries_a_503_on_the_selected_key() {
 /// wrong thing for the whole cooldown. A sole key stays in rotation, so every
 /// retry takes this path; the bound stops the loop inside the second backoff.
 #[tokio::test]
-#[expect(
-    clippy::result_large_err,
-    reason = "the handshake callback's error type is a full HTTP response"
-)]
 async fn a_sole_key_rate_limit_is_announced_as_quota() {
-    use tokio_tungstenite::tungstenite::handshake::server;
-
     let config = cold_open_config("GOOGLE_API_KEY", "rate-limited-only");
     let keys = GeminiKeys::from_config(&config);
     let boot = crate::runtime::bootstrap(&config, "interview-fixed", Some("two-sum"), 45);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://{}/", listener.local_addr().unwrap());
+    let (listener, url) = live_listener().await;
     let server = tokio::spawn(async move {
         loop {
             let (socket, _) = listener.accept().await.unwrap();
-            let _ = tokio_tungstenite::accept_hdr_async(
-                socket,
-                |_: &server::Request, _: server::Response| {
-                    let mut refusal = server::ErrorResponse::new(None);
-                    *refusal.status_mut() = axum::http::StatusCode::TOO_MANY_REQUESTS;
-                    Err(refusal)
-                },
-            )
-            .await;
+            refuse_live(socket, axum::http::StatusCode::TOO_MANY_REQUESTS).await;
         }
     });
 
@@ -2050,33 +2066,18 @@ async fn a_sole_key_rate_limit_is_announced_as_quota() {
 /// bound cuts a retry off mid-backoff rather than letting another attempt
 /// start.
 #[tokio::test]
-#[expect(
-    clippy::result_large_err,
-    reason = "the handshake callback's error type is a full HTTP response"
-)]
 async fn a_first_open_gives_up_at_its_time_limit() {
-    use tokio_tungstenite::tungstenite::handshake::server;
-
     let config = cold_open_config("GOOGLE_API_KEY", "first-open-limit");
     let keys = GeminiKeys::from_config(&config);
     let boot = crate::runtime::bootstrap(&config, "interview-fixed", Some("two-sum"), 45);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://{}/", listener.local_addr().unwrap());
+    let (listener, url) = live_listener().await;
     let connections = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let seen = std::sync::Arc::clone(&connections);
     let server = tokio::spawn(async move {
         loop {
             let (socket, _) = listener.accept().await.unwrap();
             seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let _ = tokio_tungstenite::accept_hdr_async(
-                socket,
-                |_: &server::Request, _: server::Response| {
-                    let mut refusal = server::ErrorResponse::new(None);
-                    *refusal.status_mut() = axum::http::StatusCode::SERVICE_UNAVAILABLE;
-                    Err(refusal)
-                },
-            )
-            .await;
+            refuse_live(socket, axum::http::StatusCode::SERVICE_UNAVAILABLE).await;
         }
     });
     let started = Instant::now();
@@ -2103,30 +2104,15 @@ async fn a_first_open_gives_up_at_its_time_limit() {
 /// runs dry, and the error it hands back is still the billing failure, which
 /// is what the room's summary names, not the empty rotation it left behind.
 #[tokio::test]
-#[expect(
-    clippy::result_large_err,
-    reason = "the handshake callback's error type is a full HTTP response"
-)]
 async fn a_rotation_emptied_by_billing_failures_reports_billing() {
-    use tokio_tungstenite::tungstenite::handshake::server;
-
     let config = cold_open_config("GOOGLE_API_KEYS", "unpaid-a,unpaid-b");
     let keys = GeminiKeys::from_config(&config);
     let boot = crate::runtime::bootstrap(&config, "interview-fixed", Some("two-sum"), 45);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://{}/", listener.local_addr().unwrap());
+    let (listener, url) = live_listener().await;
     let server = tokio::spawn(async move {
         loop {
             let (socket, _) = listener.accept().await.unwrap();
-            let _ = tokio_tungstenite::accept_hdr_async(
-                socket,
-                |_: &server::Request, _: server::Response| {
-                    let mut refusal = server::ErrorResponse::new(None);
-                    *refusal.status_mut() = axum::http::StatusCode::PAYMENT_REQUIRED;
-                    Err(refusal)
-                },
-            )
-            .await;
+            refuse_live(socket, axum::http::StatusCode::PAYMENT_REQUIRED).await;
         }
     });
     let mut attempts = 0;
@@ -2162,13 +2148,7 @@ async fn a_rotation_emptied_by_billing_failures_reports_billing() {
 /// and neither does a spent budget. The wait is a minute, so a short bound
 /// stands in for it: it cuts the wait off where a stop would have returned.
 #[tokio::test]
-#[expect(
-    clippy::result_large_err,
-    reason = "the handshake callback's error type is a full HTTP response"
-)]
 async fn an_exhausted_rotation_waits_only_for_a_key_out_on_quota() {
-    use tokio_tungstenite::tungstenite::handshake::server;
-
     for (status, prefix, budget_left, waits) in [
         (
             axum::http::StatusCode::TOO_MANY_REQUESTS,
@@ -2192,20 +2172,11 @@ async fn an_exhausted_rotation_waits_only_for_a_key_out_on_quota() {
         let config = cold_open_config("GOOGLE_API_KEYS", &format!("{prefix}-a,{prefix}-b"));
         let keys = GeminiKeys::from_config(&config);
         let boot = crate::runtime::bootstrap(&config, "interview-fixed", Some("two-sum"), 45);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("ws://{}/", listener.local_addr().unwrap());
+        let (listener, url) = live_listener().await;
         let server = tokio::spawn(async move {
             loop {
                 let (socket, _) = listener.accept().await.unwrap();
-                let _ = tokio_tungstenite::accept_hdr_async(
-                    socket,
-                    move |_: &server::Request, _: server::Response| {
-                        let mut refusal = server::ErrorResponse::new(None);
-                        *refusal.status_mut() = status;
-                        Err(refusal)
-                    },
-                )
-                .await;
+                refuse_live(socket, status).await;
             }
         });
         // Both keys go out the way an interview's would, over the socket.
@@ -2549,16 +2520,16 @@ fn a_rename_or_code_that_does_not_parse_holds_the_review() {
 
 /// A checkpoint handshake must not be the last message the replacement gets:
 /// the browser result and the spoken answer can both postdate that checkpoint.
-/// Driven through `brief_replacement`, the branch `replace_gemini_session`
-/// takes, so a resumed socket that is sent nothing fails here.
+/// Driven through the driver's own `brief`, the step a replacement takes, so a
+/// resumed socket that is sent nothing fails here.
 #[tokio::test]
 async fn replacement_sockets_receive_local_progress_before_continuing() {
     use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::Message;
 
     /// What the replacement socket should receive, stated per case rather than
-    /// derived, so a wrong rule in `send_recovery_brief` cannot also be the
-    /// rule that predicts it.
+    /// derived, so a wrong rule in `prepare_recovery_brief` cannot also be
+    /// the rule that predicts it.
     #[derive(Clone, Copy, PartialEq, Debug)]
     enum Expect {
         /// Context only, and whether it asks for the owed reply.
@@ -2566,44 +2537,25 @@ async fn replacement_sockets_receive_local_progress_before_continuing() {
         /// The spoken cold briefing.
         Spoken,
     }
-    use Replacement::{Cold, Resumed};
 
     let mut tool_activity = RuntimeActivity::new(Instant::now());
     tool_activity.mark_prompted(Instant::now(), None, false);
     tool_activity.note_output(Instant::now());
     tool_activity.socket.tool_response_outstanding = true;
-    let tool_continuation = Resumed {
-        owed: tool_activity.owes_reply(),
-    };
+    let tool_owed = tool_activity.owes_reply();
 
-    // (replacement, a cold briefing already owed, expected)
-    for (replacement, pending, expect) in [
-        (Cold { owed: true }, false, Expect::Spoken),
-        (tool_continuation, false, Expect::Context { reply: true }),
-        (
-            Resumed { owed: false },
-            false,
-            Expect::Context { reply: false },
-        ),
-        (
-            Resumed { owed: true },
-            false,
-            Expect::Context { reply: true },
-        ),
-        (Resumed { owed: false }, true, Expect::Spoken),
+    // (resumed, a reply owed, a cold briefing already owed, expected)
+    for (resumed, owed, pending, expect) in [
+        (false, true, false, Expect::Spoken),
+        (true, tool_owed, false, Expect::Context { reply: true }),
+        (true, false, false, Expect::Context { reply: false }),
+        (true, true, false, Expect::Context { reply: true }),
+        (true, false, true, Expect::Spoken),
     ] {
-        let resumed = matches!(replacement, Resumed { .. });
-        let config = load_from_pairs([
-            ("LIVEKIT_URL", "wss://example.livekit.cloud"),
-            ("LIVEKIT_API_KEY", "devkey"),
-            ("LIVEKIT_API_SECRET", "devsecret"),
-            ("GOOGLE_API_KEY", "recovery-test-key"),
-        ])
-        .unwrap();
+        let config = live_config("GOOGLE_API_KEY", "recovery-test-key");
         let keys = GeminiKeys::from_config(&config);
         let boot = crate::runtime::bootstrap(&config, "interview-fixed", Some("two-sum"), 45);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("ws://{}/", listener.local_addr().unwrap());
+        let (listener, url) = live_listener().await;
         let server = tokio::spawn(async move {
             let (socket, _) = listener.accept().await.unwrap();
             let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
@@ -2656,15 +2608,11 @@ async fn replacement_sockets_receive_local_progress_before_continuing() {
         };
         let mut activity = RuntimeActivity::new(Instant::now());
         const OWED_EVENT: &str = "The owed test reaction.";
-        brief_replacement(
-            &mut gemini,
-            &mut state,
-            &mut activity,
-            &mut TurnProbes::default(),
-            replacement,
-            Some(OWED_EVENT),
-        )
-        .await;
+        activity.prompt_text = Some(OWED_EVENT.into());
+        if owed {
+            activity.owe_prompt(Instant::now(), Some(OWED_EVENT.into()));
+        }
+        brief_socket(&mut gemini, &mut state, &mut activity, resumed, None).await;
         let speaks = matches!(expect, Expect::Spoken | Expect::Context { reply: true });
         assert_eq!(activity.floor == Floor::Speaking, speaks, "{expect:?}");
         assert_eq!(activity.owes_reply(), speaks, "{expect:?}");
@@ -2686,7 +2634,6 @@ async fn replacement_sockets_receive_local_progress_before_continuing() {
         if expect == Expect::Spoken {
             // A cold socket remembers nothing, so only the briefing can say a
             // reply is owed.
-            let owed = replacement.owed();
             assert_eq!(text.contains("was lost with the connection"), owed);
             assert_eq!(text.matches(OWED_EVENT).count(), usize::from(owed));
         }
@@ -2703,7 +2650,7 @@ async fn replacement_sockets_receive_local_progress_before_continuing() {
 /// What the replaced socket owed survives the teardown that clears it, and
 /// the teardown leaves nothing of the old socket's turn behind.
 #[test]
-fn a_replaced_socket_reports_the_reply_it_owed_before_clearing_it() {
+fn a_replaced_socket_leaves_only_the_reply_it_owed_to_the_next() {
     let (mut output_audio, _frames) = test_output_audio();
     let now = Instant::now();
     type Setup = fn(&mut RuntimeActivity, Instant);
@@ -2756,15 +2703,17 @@ fn a_replaced_socket_reports_the_reply_it_owed_before_clearing_it() {
                 &mut TurnProbes::default(),
                 &mut output_audio
             ),
-            (
-                owed,
-                debt.to_string(),
-                (name == "prompt").then(|| "the owed event".to_string())
-            ),
+            (owed, debt.to_string()),
             "{name}"
         );
-        assert!(!activity.owes_reply(), "{name}");
-        assert!(activity.prompted_at.is_none(), "{name}");
+        assert_eq!(
+            activity.prompt_text.as_deref(),
+            (name == "prompt").then_some("the owed event"),
+            "{name}"
+        );
+        assert_eq!(activity.owes_reply(), owed, "{name}");
+        assert_eq!(activity.owes_prompt(), owed, "{name}: owed as a prompt");
+        assert!(!activity.reply_in_flight(), "{name}");
         assert_eq!(activity.floor, Floor::Listening, "{name}");
         assert!(!state.end_requested, "{name}");
         assert!(
@@ -2830,65 +2779,28 @@ fn only_real_output_answers_a_prompt() {
     }
 }
 
-/// A briefing that failed to send hands its debt to the next replacement:
-/// a cold one is retried as a cold briefing, an owed reply stays owed.
-#[test]
-fn a_failed_briefing_keeps_its_debt_for_the_next_socket() {
-    let now = Instant::now();
-
-    // A cold briefing asks for the reply the old socket owed, so a cold one
-    // that never went out leaves that reply owed as well as itself.
-    for (replacement, cold_owed, reply_owed) in [
-        (Replacement::Cold { owed: true }, true, true),
-        (Replacement::Cold { owed: false }, true, false),
-        (Replacement::Resumed { owed: true }, false, true),
-        (Replacement::Resumed { owed: false }, false, false),
-    ] {
-        let mut state = RuntimeState::default();
-        let mut activity = RuntimeActivity::new(now);
-        activity.mark_prompted(now, Some("an answered prompt"), false);
-        activity.note_output(Instant::now());
-        keep_recovery_debt(&mut state, &mut activity, replacement, Some("owed event"));
-        assert_eq!(state.needs_cold_brief, cold_owed);
-        assert_eq!(activity.owes_reply(), reply_owed);
-        if reply_owed {
-            assert_eq!(activity.prompt_text.as_deref(), Some("owed event"));
-        }
-    }
-}
-
-/// A briefing whose send fails leaves its debt for the next socket, through
-/// the same function a replacement calls. The socket is closed before the
-/// briefing, which is the state a replacement that died again is found in.
+/// A briefing whose send fails leaves its debt for the next socket: a cold one
+/// is retried as a cold briefing, and an owed reply stays owed, with no event
+/// text when a candidate turn was what went unanswered. The socket is closed
+/// before the briefing, as a replacement that died again is found.
 #[tokio::test]
 async fn a_briefing_that_fails_to_send_keeps_its_debt() {
-    use futures_util::{SinkExt, StreamExt};
-    use tokio_tungstenite::tungstenite::Message;
+    use futures_util::StreamExt;
 
-    use Replacement::{Cold, Resumed};
-    for (replacement, cold_owed, reply_owed) in [
-        (Cold { owed: true }, true, true),
-        (Resumed { owed: true }, false, true),
+    for (resumed, owed) in [
+        (false, Some(Some(REACTION))),
+        (false, Some(None)),
+        (false, None),
+        (true, Some(Some(REACTION))),
+        (true, Some(None)),
+        (true, None),
     ] {
-        let config = load_from_pairs([
-            ("LIVEKIT_URL", "wss://example.livekit.cloud"),
-            ("LIVEKIT_API_KEY", "devkey"),
-            ("LIVEKIT_API_SECRET", "devsecret"),
-            ("GOOGLE_API_KEY", "recovery-test-key"),
-        ])
-        .unwrap();
+        let config = live_config("GOOGLE_API_KEY", "recovery-test-key");
         let keys = GeminiKeys::from_config(&config);
         let boot = crate::runtime::bootstrap(&config, "interview-fixed", Some("two-sum"), 45);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("ws://{}/", listener.local_addr().unwrap());
+        let (listener, url) = live_listener().await;
         let server = tokio::spawn(async move {
-            let (socket, _) = listener.accept().await.unwrap();
-            let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
-            let _ = socket.next().await;
-            socket
-                .send(Message::Text(r#"{"setupComplete":{}}"#.into()))
-                .await
-                .unwrap();
+            let mut socket = accept_live(&listener).await;
             while socket.next().await.is_some() {}
         });
         let mut gemini = fixture_session_at(&url, &keys, &boot, None).await.unwrap();
@@ -2896,18 +2808,25 @@ async fn a_briefing_that_fails_to_send_keeps_its_debt() {
 
         let mut state = RuntimeState::default();
         let mut activity = RuntimeActivity::new(Instant::now());
-        brief_replacement(
-            &mut gemini,
-            &mut state,
-            &mut activity,
-            &mut TurnProbes::default(),
-            replacement,
-            Some(REACTION),
-        )
-        .await;
-        assert_eq!(activity.prompt_text.as_deref(), Some(REACTION));
-        assert_eq!(state.needs_cold_brief, cold_owed, "{cold_owed}");
-        assert_eq!(activity.owes_reply(), reply_owed);
+        activity.mark_prompted(Instant::now(), Some("an answered prompt"), false);
+        activity.note_output(Instant::now());
+        activity.note_turn_boundary(Instant::now());
+        activity.floor = Floor::Listening;
+        activity.take_handover_debt();
+        match owed {
+            Some(Some(prompt)) => activity.owe_prompt(Instant::now(), Some(prompt.to_string())),
+            Some(None) => {
+                activity.note_candidate_finished(Instant::now(), false);
+            }
+            None => {}
+        }
+        brief_socket(&mut gemini, &mut state, &mut activity, resumed, None).await;
+        assert_eq!(state.needs_cold_brief, !resumed, "{resumed} {owed:?}");
+        assert_eq!(activity.owes_reply(), owed.is_some(), "{resumed} {owed:?}");
+        assert_eq!(activity.owes_prompt(), owed.is_some(), "{resumed} {owed:?}");
+        if let Some(prompt) = owed {
+            assert_eq!(activity.prompt_text.as_deref(), prompt);
+        }
         assert_eq!(activity.floor, Floor::Listening);
         bounded(server).await;
     }
@@ -3026,25 +2945,12 @@ pub(super) async fn fake_socket(
 async fn speech_handoff_finalizes_prefix_and_cancels_unheard_reply() {
     use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::Message;
-    let config = load_from_pairs([
-        ("LIVEKIT_URL", "wss://example.livekit.cloud"),
-        ("LIVEKIT_API_KEY", "devkey"),
-        ("LIVEKIT_API_SECRET", "devsecret"),
-        ("GOOGLE_API_KEY", "sequence-test-key"),
-    ])
-    .unwrap();
+    let config = live_config("GOOGLE_API_KEY", "sequence-test-key");
     let keys = GeminiKeys::from_config(&config);
     let boot = crate::runtime::bootstrap(&config, "interview-fixed", Some("two-sum"), 45);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://{}/", listener.local_addr().unwrap());
+    let (listener, url) = live_listener().await;
     let server = tokio::spawn(async move {
-        let (socket, _) = listener.accept().await.unwrap();
-        let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
-        socket.next().await.unwrap().unwrap();
-        socket
-            .send(Message::Text(r#"{"setupComplete":{}}"#.into()))
-            .await
-            .unwrap();
+        let mut socket = accept_live(&listener).await;
         let end = socket.next().await.unwrap().unwrap();
         let end: serde_json::Value = serde_json::from_str(end.to_text().unwrap()).unwrap();
         assert_eq!(end["realtimeInput"]["audioStreamEnd"], true);
@@ -3098,19 +3004,20 @@ async fn speech_handoff_restores_full_quoted_prefix_without_requesting_a_reply()
         "\"TIMER: about 99 minutes remain\"\nKeep the original order.".to_string(),
     ];
     let quoted = serde_json::to_string(&fragments.join(" ")).unwrap();
-    session::send_listening_handoff(
+    let mut activity = RuntimeActivity::new(Instant::now());
+    let handoff = session::SpeechHandoff {
+        checkpoint_after: Instant::now(),
+        discarded: 0,
+        transcript_fragments: fragments,
+    };
+    brief_socket(
         &mut gemini,
         &mut state,
-        &session::SpeechHandoff {
-            checkpoint_after: Instant::now(),
-            discarded: 0,
-            transcript_fragments: fragments,
-        },
+        &mut activity,
         false,
-        None,
+        Some(&handoff),
     )
-    .await
-    .unwrap();
+    .await;
     let messages = server.await.unwrap();
     assert_eq!(messages.len(), 1);
     assert!(
@@ -3166,19 +3073,17 @@ async fn resumed_speech_handoff_sends_only_the_note_and_names_the_owed_request()
         code_shown: "const seen = null;".into(),
         ..RuntimeState::default()
     };
-    session::send_listening_handoff(
-        &mut gemini,
-        &mut state,
-        &session::SpeechHandoff {
-            checkpoint_after: Instant::now(),
-            discarded: 0,
-            transcript_fragments: vec!["Does sorting".into()],
-        },
-        true,
-        Some("[SYSTEM EVENT] About five minutes remain."),
-    )
-    .await
-    .unwrap();
+    let mut activity = RuntimeActivity::new(Instant::now());
+    activity.owe_prompt(
+        Instant::now(),
+        Some("[SYSTEM EVENT] About five minutes remain.".into()),
+    );
+    let handoff = session::SpeechHandoff {
+        checkpoint_after: Instant::now(),
+        discarded: 0,
+        transcript_fragments: vec!["Does sorting".into()],
+    };
+    brief_socket(&mut gemini, &mut state, &mut activity, true, Some(&handoff)).await;
     let messages = server.await.unwrap();
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0]["clientContent"]["turnComplete"], false);
@@ -3206,19 +3111,13 @@ async fn a_speech_handoff_names_the_reply_debt_the_hold_left() {
                 since: Instant::now(),
             };
         }
-        session::send_listening_handoff(
-            &mut gemini,
-            &mut state,
-            &session::SpeechHandoff {
-                checkpoint_after: Instant::now(),
-                discarded: 0,
-                transcript_fragments: vec!["Does sorting".into()],
-            },
-            true,
-            None,
-        )
-        .await
-        .unwrap();
+        let mut activity = RuntimeActivity::new(Instant::now());
+        let handoff = session::SpeechHandoff {
+            checkpoint_after: Instant::now(),
+            discarded: 0,
+            transcript_fragments: vec!["Does sorting".into()],
+        };
+        brief_socket(&mut gemini, &mut state, &mut activity, true, Some(&handoff)).await;
         let messages = server.await.unwrap();
         let body = sent_text(&messages[0]);
         assert_eq!(
@@ -3237,26 +3136,13 @@ async fn a_speech_handoff_names_the_reply_debt_the_hold_left() {
 async fn timed_reply_while_the_socket_is_busy_does_not_complete_a_client_turn() {
     use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::Message;
-    let config = load_from_pairs([
-        ("LIVEKIT_URL", "wss://example.livekit.cloud"),
-        ("LIVEKIT_API_KEY", "devkey"),
-        ("LIVEKIT_API_SECRET", "devsecret"),
-        ("GOOGLE_API_KEY", "sequence-test-key"),
-    ])
-    .unwrap();
+    let config = live_config("GOOGLE_API_KEY", "sequence-test-key");
     let keys = GeminiKeys::from_config(&config);
     let boot = crate::runtime::bootstrap(&config, "interview-fixed", Some("two-sum"), 45);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://{}/", listener.local_addr().unwrap());
+    let (listener, url) = live_listener().await;
     let (complete_tx, complete_rx) = tokio::sync::oneshot::channel::<()>();
     let server = tokio::spawn(async move {
-        let (socket, _) = listener.accept().await.unwrap();
-        let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
-        socket.next().await.unwrap().unwrap();
-        socket
-            .send(Message::Text(r#"{"setupComplete":{}}"#.into()))
-            .await
-            .unwrap();
+        let mut socket = accept_live(&listener).await;
         socket
             .send(Message::Text(
                 r#"{"serverContent":{"modelTurn":{"parts":[{"text":"Let me think"}]}}}"#.into(),
@@ -3338,19 +3224,13 @@ async fn resumed_speech_handoff_still_briefs_when_the_cold_briefing_is_owed() {
         code: "const seen = new Map();".into(),
         ..RuntimeState::default()
     };
-    session::send_listening_handoff(
-        &mut gemini,
-        &mut state,
-        &session::SpeechHandoff {
-            checkpoint_after: Instant::now(),
-            transcript_fragments: vec!["Does sorting".into()],
-            discarded: 0,
-        },
-        true,
-        None,
-    )
-    .await
-    .unwrap();
+    let mut activity = RuntimeActivity::new(Instant::now());
+    let handoff = session::SpeechHandoff {
+        checkpoint_after: Instant::now(),
+        transcript_fragments: vec!["Does sorting".into()],
+        discarded: 0,
+    };
+    brief_socket(&mut gemini, &mut state, &mut activity, true, Some(&handoff)).await;
     let messages = server.await.unwrap();
     assert!(sent_text(&messages[0]).contains("const seen = new Map();"));
     assert!(!state.needs_cold_brief);
@@ -3377,12 +3257,7 @@ fn voiced_frames_feed_the_idle_timers_before_the_first_transcription() {
     let start = Instant::now();
     let state = RuntimeState::default();
     let mut activity = RuntimeActivity::new(start);
-    let loud = ::livekit::webrtc::audio_frame::AudioFrame {
-        data: vec![1000i16; 1600].into(),
-        sample_rate: 16_000,
-        num_channels: 1,
-        samples_per_channel: 1600,
-    };
+    let loud = pcm_frame(1000);
     assert!(note_candidate_audio_frame(
         &state,
         &mut activity,
@@ -3406,15 +3281,7 @@ async fn a_briefing_delivered_during_a_hold_commits_the_editor_snapshot() {
     };
     let mut activity = RuntimeActivity::new(start);
     let (mut gemini, server) = fake_socket(None).await;
-    let spoke = brief_replacement(
-        &mut gemini,
-        &mut held,
-        &mut activity,
-        &mut TurnProbes::default(),
-        Replacement::Cold { owed: false },
-        None,
-    )
-    .await;
+    let spoke = brief_socket(&mut gemini, &mut held, &mut activity, false, None).await;
     let _ = gemini.close().await;
     let _ = tokio::time::timeout(Duration::from_secs(5), server).await;
     assert!(!spoke && !held.needs_cold_brief);
@@ -3427,25 +3294,12 @@ async fn a_briefing_delivered_during_a_hold_commits_the_editor_snapshot() {
 async fn a_failed_speech_handoff_reports_the_events_it_discarded() {
     use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::Message;
-    let config = load_from_pairs([
-        ("LIVEKIT_URL", "wss://example.livekit.cloud"),
-        ("LIVEKIT_API_KEY", "devkey"),
-        ("LIVEKIT_API_SECRET", "devsecret"),
-        ("GOOGLE_API_KEY", "sequence-test-key"),
-    ])
-    .unwrap();
+    let config = live_config("GOOGLE_API_KEY", "sequence-test-key");
     let keys = GeminiKeys::from_config(&config);
     let boot = crate::runtime::bootstrap(&config, "interview-fixed", Some("two-sum"), 45);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://{}/", listener.local_addr().unwrap());
+    let (listener, url) = live_listener().await;
     let server = tokio::spawn(async move {
-        let (socket, _) = listener.accept().await.unwrap();
-        let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
-        socket.next().await.unwrap().unwrap();
-        socket
-            .send(Message::Text(r#"{"setupComplete":{}}"#.into()))
-            .await
-            .unwrap();
+        let mut socket = accept_live(&listener).await;
         socket.next().await.unwrap().unwrap();
         socket
             .send(Message::Text(
@@ -3471,37 +3325,63 @@ async fn finalize_speech_handoff_for_test(
     state: &mut RuntimeState,
     audio: &mut Vec<u8>,
 ) -> Result<session::SpeechHandoff, Box<dyn std::error::Error + Send + Sync>> {
+    let mut activity = RuntimeActivity::new(Instant::now());
+    with_recovery_driver(gemini, state, &mut activity, async |driver, old| {
+        driver.prefix(old, audio).await
+    })
+    .await
+    .map_err(|_| std::io::Error::other("prefix recovery cancelled"))?
+}
+
+/// Briefs `gemini` as the socket that took over, through the step a replacement
+/// takes, and says whether the briefing asked for a reply. What the old socket
+/// owed is read from `activity`, where `hand_over` leaves it.
+pub(super) async fn brief_socket(
+    gemini: &mut GeminiLiveSession,
+    state: &mut RuntimeState,
+    activity: &mut RuntimeActivity,
+    resumed: bool,
+    handoff: Option<&session::SpeechHandoff>,
+) -> bool {
+    let (_, spoke) = with_recovery_driver(gemini, state, activity, async |driver, fresh| {
+        driver.brief(fresh, handoff, resumed).await
+    })
+    .await
+    .expect("nothing cancels the briefing");
+    spoke
+}
+
+/// Runs one step of the recovery driver on `gemini`, in a recorded room that
+/// sends nothing.
+async fn with_recovery_driver<T>(
+    gemini: &mut GeminiLiveSession,
+    state: &mut RuntimeState,
+    activity: &mut RuntimeActivity,
+    step: impl AsyncFnOnce(&mut recovery::Driver<'_, '_, '_>, &mut GeminiLiveSession) -> T,
+) -> T {
     let config = packet_config();
     let keys = Arc::new(GeminiKeys::from_config(&config));
-    let boot = crate::runtime::bootstrap(&config, "prefix-test", Some("two-sum"), 45);
+    let boot = crate::runtime::bootstrap(&config, "recovery-step", Some("two-sum"), 45);
     let (_sender, receiver) = mpsc::unbounded_channel();
     let events = tokio::sync::Mutex::new(receiver.into());
-    let interview = InterviewContext {
-        config: &config,
-        keys: &keys,
-        boot: &boot,
-        live_endpoint: None,
-        started_at: Instant::now(),
-        candidate_identity: "candidate",
-        events: &events,
-        slot: None,
-    };
+    let interview = fixture_interview(&config, &keys, &boot, &events, Instant::now());
     let mut loops = startup::room_loop(0);
     let mut turn = hold_turn(std::mem::take(state));
+    std::mem::swap(&mut turn.activity, activity);
     let (mut output, _frames) = test_output_audio();
     let mut board = board::Board::new();
     let mut media = CandidateMedia::new();
     media.identity = Some("candidate".into());
-    let (room, _recorder) = room_link::RoomLink::recording("prefix-test");
-    let mut old = gemini.retire();
-    let result = {
-        let mut context = turn.context(&mut output, gemini, &mut board, &mut media);
-        let mut driver = recovery::Driver::new(&room, &mut context, &mut loops, interview);
-        driver.prefix(&mut old, audio).await
-    };
-    *gemini = old;
+    let (room, _recorder) = room_link::RoomLink::recording("recovery-step");
+    let mut session = gemini.retire();
+    let mut context = turn.context(&mut output, gemini, &mut board, &mut media);
+    let mut driver = recovery::Driver::new(&room, &mut context, &mut loops, interview);
+    let result = step(&mut driver, &mut session).await;
+    drop(driver);
+    *gemini = session;
     *state = turn.state;
-    result.map_err(|_| std::io::Error::other("prefix recovery cancelled"))?
+    *activity = turn.activity;
+    result
 }
 
 /// A chunk of interviewer audio, as Gemini delivers one mid-reply.
@@ -3614,19 +3494,10 @@ async fn replace_after_stall(
     }
     assert_eq!(stalls.prompt_released, matches!(stall, Stall::Reaction));
 
-    let (owed, _, owed_prompt) =
-        hand_over(&mut state, &mut activity, &mut probes, &mut output_audio);
+    let (owed, _) = hand_over(&mut state, &mut activity, &mut probes, &mut output_audio);
     assert!(owed, "{stall:?}: the old socket owed a reply");
     let (mut gemini, server) = fake_resumed_socket().await;
-    let spoke = brief_replacement(
-        &mut gemini,
-        &mut state,
-        &mut activity,
-        &mut probes,
-        Replacement::Resumed { owed },
-        owed_prompt.as_deref(),
-    )
-    .await;
+    let spoke = brief_socket(&mut gemini, &mut state, &mut activity, true, None).await;
     let _ = gemini.close().await;
     let sent = tokio::time::timeout(Duration::from_secs(5), server)
         .await
@@ -4039,18 +3910,9 @@ async fn a_resumed_socket_waits_through_thinking_and_retains_its_reply() {
         ..RuntimeState::default()
     };
     let mut activity = RuntimeActivity::new(Instant::now());
+    activity.owe_prompt(Instant::now(), Some("the outstanding question".into()));
     let (mut gemini, server) = fake_resumed_socket().await;
-    assert!(
-        !brief_replacement(
-            &mut gemini,
-            &mut state,
-            &mut activity,
-            &mut TurnProbes::default(),
-            Replacement::Resumed { owed: true },
-            Some("the outstanding question")
-        )
-        .await
-    );
+    assert!(!brief_socket(&mut gemini, &mut state, &mut activity, true, None).await);
     assert!(
         state
             .owed_reply_on_resume
@@ -4081,7 +3943,7 @@ async fn a_socket_replacement_answers_an_unconfirmed_request_instead_of_strandin
     activity.note_candidate_finished(start, false);
     activity.observe_thinking_fragment(&mut state, "Let me think", Instant::now(), 100);
     let (mut output_audio, _frames) = test_output_audio();
-    let (owed, _, _) = hand_over(
+    let (owed, _) = hand_over(
         &mut state,
         &mut activity,
         &mut TurnProbes::default(),
@@ -4090,17 +3952,7 @@ async fn a_socket_replacement_answers_an_unconfirmed_request_instead_of_strandin
     assert!(owed);
     assert!(!state.thinking_hold.is_active());
     let (mut gemini, server) = fake_resumed_socket().await;
-    assert!(
-        brief_replacement(
-            &mut gemini,
-            &mut state,
-            &mut activity,
-            &mut TurnProbes::default(),
-            Replacement::Cold { owed },
-            None
-        )
-        .await
-    );
+    assert!(brief_socket(&mut gemini, &mut state, &mut activity, false, None).await);
     let sent = server.await.unwrap();
     assert!(
         sent["clientContent"]["turnComplete"] == true
@@ -4215,14 +4067,14 @@ async fn choosing_thinking_ends_the_audio_stream_and_ignores_the_transcript_it_r
 /// `settle_hold` against `turn`, clicked now, at the default grace.
 async fn settle(
     turn: &mut TurnState,
-    output_audio: &mut OutputAudio,
     gemini: &mut GeminiLiveSession,
     media: &mut CandidateMedia,
     result: &crate::agent::DataEventResult,
     reply: &mut Option<String>,
 ) -> HoldEffects {
+    let (mut output_audio, _frames) = test_output_audio();
     let mut board = board::Board::new();
-    let mut context = turn.context(output_audio, gemini, &mut board, media);
+    let mut context = turn.context(&mut output_audio, gemini, &mut board, media);
     settle_hold(
         &mut context,
         result,
@@ -4260,7 +4112,6 @@ async fn drawing_yields_finish_audio_and_ask_once_with_or_without_speech() {
                 "this box is one connected region",
             );
         }
-        let (mut output_audio, _frames) = test_output_audio();
         let (mut gemini, server) = fake_recording_socket(None, if speaking { 2 } else { 3 }).await;
         let mut media = CandidateMedia::new();
         let result = crate::agent::apply_data_event(
@@ -4270,15 +4121,7 @@ async fn drawing_yields_finish_audio_and_ask_once_with_or_without_speech() {
             0.0,
         );
         let mut reply = result.generate_reply.clone();
-        let effects = settle(
-            &mut turn,
-            &mut output_audio,
-            &mut gemini,
-            &mut media,
-            &result,
-            &mut reply,
-        )
-        .await;
+        let effects = settle(&mut turn, &mut gemini, &mut media, &result, &mut reply).await;
         assert_eq!(effects, HoldEffects::default());
         if speaking {
             assert!(
@@ -4317,7 +4160,6 @@ async fn drawing_yields_finish_audio_and_ask_once_with_or_without_speech() {
 #[tokio::test]
 async fn yielding_flushes_buffered_speech_then_ends_the_stream() {
     let mut turn = hold_turn(RuntimeState::default());
-    let (mut output_audio, _frames) = test_output_audio();
     let (mut gemini, server) = fake_recording_socket(Some("checkpoint-before-the-run"), 2).await;
     let mut media = CandidateMedia::new();
     media.uplink.bytes = vec![0; 640];
@@ -4326,15 +4168,7 @@ async fn yielding_flushes_buffered_speech_then_ends_the_stream() {
         ..Default::default()
     };
     let mut reply = None;
-    let effects = settle(
-        &mut turn,
-        &mut output_audio,
-        &mut gemini,
-        &mut media,
-        &result,
-        &mut reply,
-    )
-    .await;
+    let effects = settle(&mut turn, &mut gemini, &mut media, &result, &mut reply).await;
     assert_eq!(effects, HoldEffects::default());
     assert!(media.uplink.bytes.is_empty());
     let sent = server.await.unwrap();
@@ -4425,7 +4259,6 @@ async fn choosing_thinking_while_jim_talks_cuts_him_off_and_says_why() {
         ..RuntimeState::default()
     });
     turn.activity.mark_speaking();
-    let (mut output_audio, _frames) = test_output_audio();
     let (mut gemini, server) = fake_recording_socket(Some("checkpoint-before-the-run"), 2).await;
     let mut media = CandidateMedia::new();
     let result = crate::agent::DataEventResult {
@@ -4433,15 +4266,7 @@ async fn choosing_thinking_while_jim_talks_cuts_him_off_and_says_why() {
         ..Default::default()
     };
     let mut reply = None;
-    let effects = settle(
-        &mut turn,
-        &mut output_audio,
-        &mut gemini,
-        &mut media,
-        &result,
-        &mut reply,
-    )
-    .await;
+    let effects = settle(&mut turn, &mut gemini, &mut media, &result, &mut reply).await;
     assert_eq!(
         effects,
         HoldEffects {
@@ -4474,7 +4299,6 @@ async fn releasing_into_an_open_candidate_turn_delivers_the_prompt_as_context() 
         crate::agent::CANDIDATE_SPEAKER,
         "so I would sort first",
     );
-    let (mut output_audio, _frames) = test_output_audio();
     let (mut gemini, server) = fake_recording_socket(Some("checkpoint-before-the-run"), 2).await;
     let mut media = CandidateMedia::new();
     let result = crate::agent::DataEventResult {
@@ -4484,15 +4308,7 @@ async fn releasing_into_an_open_candidate_turn_delivers_the_prompt_as_context() 
         ..Default::default()
     };
     let mut reply = Some("[SYSTEM EVENT] The candidate is ready.".to_string());
-    let effects = settle(
-        &mut turn,
-        &mut output_audio,
-        &mut gemini,
-        &mut media,
-        &result,
-        &mut reply,
-    )
-    .await;
+    let effects = settle(&mut turn, &mut gemini, &mut media, &result, &mut reply).await;
     assert_eq!(effects, HoldEffects::default());
     assert!(reply.is_none(), "delivered as context, not asked for again");
     assert!(!turn.state.needs_cold_brief, "the debt it carried is paid");
@@ -4522,18 +4338,9 @@ async fn a_cold_replacement_during_a_hold_is_briefed_at_once_without_a_reply() {
         ..RuntimeState::default()
     };
     let mut activity = RuntimeActivity::new(Instant::now());
+    activity.owe_prompt(Instant::now(), Some("the outstanding question".into()));
     let (mut gemini, server) = fake_resumed_socket().await;
-    assert!(
-        !brief_replacement(
-            &mut gemini,
-            &mut state,
-            &mut activity,
-            &mut TurnProbes::default(),
-            Replacement::Cold { owed: true },
-            Some("the outstanding question"),
-        )
-        .await
-    );
+    assert!(!brief_socket(&mut gemini, &mut state, &mut activity, false, None).await);
     let sent = server.await.unwrap();
     assert_eq!(sent["clientContent"]["turnComplete"], false);
     assert!(sent.to_string().contains("return 42"), "{sent}");
@@ -4555,18 +4362,9 @@ async fn a_resumed_reply_carries_the_unheard_note_it_pays() {
         ..RuntimeState::default()
     };
     let mut activity = RuntimeActivity::new(Instant::now());
+    activity.owe_prompt(Instant::now(), Some("the outstanding question".into()));
     let (mut gemini, server) = fake_resumed_socket().await;
-    assert!(
-        brief_replacement(
-            &mut gemini,
-            &mut state,
-            &mut activity,
-            &mut TurnProbes::default(),
-            Replacement::Resumed { owed: true },
-            Some("the outstanding question"),
-        )
-        .await
-    );
+    assert!(brief_socket(&mut gemini, &mut state, &mut activity, true, None).await);
     assert!(!state.thinking_unheard_reply);
     let sent = server.await.unwrap();
     assert!(
@@ -4579,21 +4377,12 @@ async fn a_resumed_reply_carries_the_unheard_note_it_pays() {
 #[tokio::test]
 async fn an_ordinary_reply_leaves_the_audio_stream_alone() {
     let mut turn = hold_turn(RuntimeState::default());
-    let (mut output_audio, _frames) = test_output_audio();
     let (mut gemini, server) = fake_recording_socket(Some("checkpoint-before-the-run"), 1).await;
     let mut media = CandidateMedia::new();
     media.uplink.bytes = vec![0; 640];
     let result = crate::agent::DataEventResult::default();
     let mut reply = Some("[SYSTEM EVENT] The tests passed.".to_string());
-    let effects = settle(
-        &mut turn,
-        &mut output_audio,
-        &mut gemini,
-        &mut media,
-        &result,
-        &mut reply,
-    )
-    .await;
+    let effects = settle(&mut turn, &mut gemini, &mut media, &result, &mut reply).await;
     assert_eq!(effects, HoldEffects::default());
     assert_eq!(reply.as_deref(), Some("[SYSTEM EVENT] The tests passed."));
     assert_eq!(
@@ -4611,7 +4400,6 @@ async fn an_ordinary_reply_leaves_the_audio_stream_alone() {
 #[tokio::test]
 async fn releasing_with_no_candidate_turn_open_leaves_the_reply_to_be_asked_for() {
     let mut turn = hold_turn(RuntimeState::default());
-    let (mut output_audio, _frames) = test_output_audio();
     let (mut gemini, server) = fake_recording_socket(Some("checkpoint-before-the-run"), 2).await;
     let mut media = CandidateMedia::new();
     let result = crate::agent::DataEventResult {
@@ -4620,49 +4408,13 @@ async fn releasing_with_no_candidate_turn_open_leaves_the_reply_to_be_asked_for(
         ..Default::default()
     };
     let mut reply = Some("[SYSTEM EVENT] The candidate is ready.".to_string());
-    let effects = settle(
-        &mut turn,
-        &mut output_audio,
-        &mut gemini,
-        &mut media,
-        &result,
-        &mut reply,
-    )
-    .await;
+    let effects = settle(&mut turn, &mut gemini, &mut media, &result, &mut reply).await;
     assert_eq!(effects, HoldEffects::default());
     assert!(reply.is_some(), "a realtime prompt, sent after this");
     gemini.send_context("marker", false).await.unwrap();
     let sent = server.await.unwrap();
     assert_eq!(sent[0], crate::gemini::realtime_audio_end_message());
     assert!(sent[1].to_string().contains("marker"), "{sent:?}");
-}
-
-#[test]
-fn a_cold_briefing_that_never_went_out_keeps_the_reply_it_asked_for() {
-    let mut state = RuntimeState::default();
-    let mut activity = RuntimeActivity::new(Instant::now());
-    keep_recovery_debt(
-        &mut state,
-        &mut activity,
-        Replacement::Cold { owed: true },
-        Some("the outstanding question"),
-    );
-    assert!(state.needs_cold_brief);
-    assert!(activity.owes_prompt());
-    assert_eq!(
-        activity.prompt_text.as_deref(),
-        Some("the outstanding question")
-    );
-
-    // Nothing owed, nothing invented.
-    let mut activity = RuntimeActivity::new(Instant::now());
-    keep_recovery_debt(
-        &mut state,
-        &mut activity,
-        Replacement::Cold { owed: false },
-        None,
-    );
-    assert!(!activity.owes_prompt());
 }
 
 #[tokio::test]
@@ -5043,7 +4795,7 @@ async fn a_silent_provider_is_shown_and_recovered_until_its_budget_is_spent() {
             &mut restarts,
             replaced_socket_age(long_lived, true, &activity)
         ));
-        let (owed, _, owed_prompt) = hand_over(
+        let (owed, _) = hand_over(
             &mut state,
             &mut activity,
             &mut TurnProbes::default(),
@@ -5051,17 +4803,7 @@ async fn a_silent_provider_is_shown_and_recovered_until_its_budget_is_spent() {
         );
         assert!(owed, "{attempt}");
         let (mut gemini, server) = fake_socket(None).await;
-        assert!(
-            brief_replacement(
-                &mut gemini,
-                &mut state,
-                &mut activity,
-                &mut TurnProbes::default(),
-                Replacement::Cold { owed },
-                owed_prompt.as_deref(),
-            )
-            .await
-        );
+        assert!(brief_socket(&mut gemini, &mut state, &mut activity, false, None).await);
         let _ = gemini.close().await;
         let sent = tokio::time::timeout(Duration::from_secs(5), server)
             .await
@@ -5096,23 +4838,6 @@ async fn a_silent_provider_is_shown_and_recovered_until_its_budget_is_spent() {
         replaced_socket_age(long_lived, true, &activity)
     ));
     assert!(!should_send_wrap_up(INTERVIEWER_UNAVAILABLE));
-}
-
-/// A cold briefing that fails to send leaves an unanswered candidate turn owed
-/// on the next socket, with no event text to attach to it.
-#[test]
-fn a_failed_cold_briefing_keeps_an_unanswered_candidate_turn() {
-    let mut state = RuntimeState::default();
-    let mut activity = RuntimeActivity::new(Instant::now());
-    keep_recovery_debt(
-        &mut state,
-        &mut activity,
-        Replacement::Cold { owed: true },
-        None,
-    );
-    assert!(state.needs_cold_brief);
-    assert!(activity.owes_prompt());
-    assert_eq!(activity.prompt_text, None);
 }
 
 /// A hold's discard and the interruption guard can wait on the same old
@@ -5168,17 +4893,15 @@ enum DebtStep {
     TurnComplete,
     /// Gemini cutting its own turn for a barge-in.
     Interrupted,
-    /// The socket resumed and the briefing lost with it, which leaves the
+    /// The socket replaced and the briefing lost with it, which leaves the
     /// debt for the next socket.
     Replace,
-    /// The same, on a cold socket that has to be briefed from scratch.
-    ReplaceCold,
     /// A watch tick settling stalls, `PROMPT_STALL` after the step before, so
     /// what stalls does.
     Tick,
 }
 
-const DEBT_STEPS: [DebtStep; 10] = [
+const DEBT_STEPS: [DebtStep; 9] = [
     DebtStep::Candidate,
     DebtStep::Prompt,
     DebtStep::Review,
@@ -5187,7 +4910,6 @@ const DEBT_STEPS: [DebtStep; 10] = [
     DebtStep::TurnComplete,
     DebtStep::Interrupted,
     DebtStep::Replace,
-    DebtStep::ReplaceCold,
     DebtStep::Tick,
 ];
 
@@ -5264,15 +4986,8 @@ fn apply_debt_step(
             }
             delivered
         }
-        DebtStep::Replace | DebtStep::ReplaceCold => {
-            let (owed, _, owed_prompt) =
-                hand_over(state, activity, &mut TurnProbes::default(), output_audio);
-            let replacement = if step == DebtStep::Replace {
-                Replacement::Resumed { owed }
-            } else {
-                Replacement::Cold { owed }
-            };
-            keep_recovery_debt(state, activity, replacement, owed_prompt.as_deref());
+        DebtStep::Replace => {
+            hand_over(state, activity, &mut TurnProbes::default(), output_audio);
             false
         }
         DebtStep::Tick => {
@@ -6069,28 +5784,7 @@ fn goaway_waits_for_the_quiet_transcription_tail_but_can_resume_ongoing_speech()
 #[tokio::test]
 async fn completed_coding_idle_failed_watch_keeps_retry_throttle_without_spending_backoff() {
     let start = Instant::now() - Duration::from_secs(60);
-    let mut state = RuntimeState {
-        started_at: start,
-        code_execution_disabled: true,
-        code: "def solve(): return 1".into(),
-        ..RuntimeState::default()
-    };
-    for phase in [
-        "repeat",
-        "example",
-        "algorithm",
-        "coding",
-        "test",
-        "optimizations",
-    ] {
-        crate::agent::record_framework_evidence(
-            &mut state,
-            &serde_json::json!({
-            "phase":phase,"source":"candidate_speech","kind":"observed",
-            "confidence":90,"summary":"Candidate completed this step."}),
-        )
-        .unwrap();
-    }
+    let mut state = completed_coding_idle_state(start);
     let mut activity = RuntimeActivity::new(start);
     let failed = activity
         .watch_prompt(&mut state, start + Duration::from_secs(30))
@@ -6133,28 +5827,7 @@ async fn completed_coding_idle_failed_watch_keeps_retry_throttle_without_spendin
 #[tokio::test]
 async fn completed_coding_idle_public_thinking_release_preserves_debt_and_quiet_window() {
     let start = Instant::now() - Duration::from_secs(300);
-    let mut state = RuntimeState {
-        started_at: start,
-        code_execution_disabled: true,
-        code: "def solve(): return 1".into(),
-        ..RuntimeState::default()
-    };
-    for phase in [
-        "repeat",
-        "example",
-        "algorithm",
-        "coding",
-        "test",
-        "optimizations",
-    ] {
-        crate::agent::record_framework_evidence(
-            &mut state,
-            &serde_json::json!({
-            "phase":phase,"source":"candidate_speech","kind":"observed",
-            "confidence":90,"summary":"Candidate completed this step."}),
-        )
-        .unwrap();
-    }
+    let state = completed_coding_idle_state(start);
     let mut turn = hold_turn(state);
     turn.activity = RuntimeActivity::new(start);
     let nudge = turn
@@ -6163,7 +5836,6 @@ async fn completed_coding_idle_public_thinking_release_preserves_debt_and_quiet_
         .unwrap();
     turn.activity
         .commit_watch_prompt(&nudge, start + Duration::from_secs(30));
-    let (mut output_audio, _frames) = test_output_audio();
     let (mut gemini, server) = fake_recording_socket(None, 4).await;
     let mut media = CandidateMedia::new();
     for thinking in [true, false] {
@@ -6175,15 +5847,7 @@ async fn completed_coding_idle_public_thinking_release_preserves_debt_and_quiet_
         );
         assert_eq!(result.thinking_changed, Some(thinking));
         let mut reply = result.generate_reply.clone();
-        settle(
-            &mut turn,
-            &mut output_audio,
-            &mut gemini,
-            &mut media,
-            &result,
-            &mut reply,
-        )
-        .await;
+        settle(&mut turn, &mut gemini, &mut media, &result, &mut reply).await;
         if thinking {
             assert!(
                 turn.activity
@@ -6285,22 +5949,7 @@ fn completed_coding_idle_data_packet_hook_resets_real_work_but_not_noops() {
         true,
         1,
     );
-    for phase in [
-        "repeat",
-        "example",
-        "algorithm",
-        "coding",
-        "test",
-        "optimizations",
-    ] {
-        crate::agent::record_framework_evidence(
-            &mut state,
-            &serde_json::json!({
-            "phase":phase,"source":"candidate_speech","kind":"observed","confidence":90,
-            "summary":"Candidate completed this step."}),
-        )
-        .unwrap();
-    }
+    record_completed_steps(&mut state);
     activity.substantive_revision_at_last_review = state.evidence_ledger.code.substantive_revision;
     for seconds in [30, 90] {
         let prompt = activity
@@ -6391,256 +6040,6 @@ fn deferred_restart_shared_entry_waits_for_acoustic_end_on_every_trigger() {
     assert!(!restart.can_spend(&activity, quiet));
 }
 
-fn silent_editor_fixture(start: Instant) -> (RuntimeState, RuntimeActivity) {
-    let mut state = RuntimeState::default();
-    let mut activity = RuntimeActivity::new(start);
-    for (at, code) in [(0, "def solve(): pass"), (1, "def solve(): return 1")] {
-        reduce_data_packet(
-            &mut state,
-            &mut activity,
-            &mut TurnProbes::default(),
-            crate::runtime::TOPIC_CODE_UPDATE,
-            &serde_json::json!({"code":code,"language":"python"}),
-            true,
-            at,
-        );
-    }
-    activity.last_code_change = start;
-    (state, activity)
-}
-
-#[tokio::test]
-async fn silent_editor_context_orders_false_frame_before_later_audio_without_consuming_review_or_debt()
- {
-    let start = Instant::now();
-    let (mut state, mut activity) = silent_editor_fixture(start);
-    let now = start + Duration::from_secs(11);
-    activity.note_candidate_voice_activity(true, now);
-    activity.note_candidate_voice(now);
-    activity.prompted_at = Some(start);
-    activity.prompt_text = Some("latest question".into());
-    let review = activity.substantive_revision_at_last_review;
-    let body = activity.pending_silent_editor(&state, now).unwrap();
-    let (mut gemini, server) = fake_recording_socket(None, 2).await;
-    send_silent_editor(&mut gemini, &mut state, &mut activity, &body)
-        .await
-        .unwrap();
-    gemini.send_audio_pcm_16khz(&[0, 0, 1, 0]).await.unwrap();
-    let frames = server.await.unwrap();
-    assert_eq!(frames[0]["clientContent"]["turnComplete"], false);
-    assert!(sent_text(&frames[0]).contains("return 1"));
-    assert!(frames[1].get("realtimeInput").is_some());
-    assert_eq!(activity.prompted_at, Some(start));
-    assert_eq!(activity.prompt_text.as_deref(), Some("latest question"));
-    assert_eq!(activity.substantive_revision_at_last_review, review);
-
-    // Delivered code is the baseline later updates diff from, so the next
-    // evidence continuation does not send it again; the review stays owed.
-    assert_eq!(state.code_shown, state.code);
-    assert!(
-        crate::agent::changed_excerpt(&state.language, &state.code_shown, &state.code).is_none()
-    );
-    assert!(activity.pending_silent_editor(&state, now).is_none());
-}
-
-/// Code the model already holds by another route, a review or a read, is not
-/// sent silently again, and a later change is sent as the change since it.
-#[test]
-fn silent_editor_update_starts_from_the_code_already_shown() {
-    let start = Instant::now();
-    let (mut state, mut activity) = silent_editor_fixture(start);
-    let now = start + Duration::from_secs(11);
-    activity.note_candidate_voice_activity(true, now);
-    activity.note_candidate_voice(now);
-    state.code_shown = state.code.clone();
-    assert!(activity.pending_silent_editor(&state, now).is_none());
-
-    state.code_shown = "def solve(): return 0".into();
-    let body = activity.pending_silent_editor(&state, now).unwrap();
-    assert!(body.contains("return 1"));
-}
-
-#[test]
-fn silent_editor_context_settle_speech_noop_and_hold_boundaries() {
-    let start = Instant::now();
-    let (mut state, mut activity) = silent_editor_fixture(start);
-    let now = start + Duration::from_secs(11);
-    assert!(activity.pending_silent_editor(&state, now).is_none());
-    activity.note_candidate_voice_activity(true, now);
-    activity.note_candidate_voice(now);
-    assert!(activity.pending_silent_editor(&state, now).is_some());
-    activity.last_code_change = now;
-    assert!(activity.pending_silent_editor(&state, now).is_none());
-    activity.last_code_change = start;
-    state.behavioral_round_started = true;
-    assert!(activity.pending_silent_editor(&state, now).is_none());
-    state.behavioral_round_started = false;
-    activity.commit_silent_editor(&state);
-    let unchanged = state.code.clone();
-    reduce_data_packet(
-        &mut state,
-        &mut activity,
-        &mut TurnProbes::default(),
-        crate::runtime::TOPIC_CODE_UPDATE,
-        &serde_json::json!({"code":unchanged,"language":"python"}),
-        true,
-        2,
-    );
-    assert!(activity.pending_silent_editor(&state, now).is_none());
-}
-
-#[tokio::test]
-async fn silent_editor_context_failed_write_retains_pending_and_retry_uses_newest_edit() {
-    let start = Instant::now();
-    let (mut state, mut activity) = silent_editor_fixture(start);
-    let now = start + Duration::from_secs(11);
-    activity.note_candidate_voice_activity(true, now);
-    activity.note_candidate_voice(now);
-    let body = activity.pending_silent_editor(&state, now).unwrap();
-    let (mut closed, server) = fake_recording_socket(None, 1).await;
-    closed.shutdown().await.unwrap();
-    assert!(server.await.unwrap().is_empty());
-    assert!(
-        send_silent_editor(&mut closed, &mut state, &mut activity, &body)
-            .await
-            .is_err()
-    );
-    assert!(activity.silent_editor_delivery.is_none());
-    reduce_data_packet(
-        &mut state,
-        &mut activity,
-        &mut TurnProbes::default(),
-        crate::runtime::TOPIC_CODE_UPDATE,
-        &serde_json::json!({"code":"def solve(): return 2","language":"python"}),
-        true,
-        3,
-    );
-    activity.last_code_change = start;
-    let body = activity.pending_silent_editor(&state, now).unwrap();
-    assert!(body.contains("return 2"));
-    let (mut gemini, server) = fake_recording_socket(None, 1).await;
-    send_silent_editor(&mut gemini, &mut state, &mut activity, &body)
-        .await
-        .unwrap();
-    assert!(sent_text(&server.await.unwrap()[0]).contains("return 2"));
-    assert!(activity.pending_silent_editor(&state, now).is_none());
-}
-
-#[test]
-fn silent_editor_context_does_not_spend_optional_review_and_rejects_unparsed_edits() {
-    let start = Instant::now();
-    let (mut state, mut activity) = silent_editor_fixture(start);
-    activity.commit_silent_editor(&state);
-    activity.floor = Floor::Listening;
-    activity.last_nudge = start + Duration::from_secs(40);
-    let review = activity
-        .watch_prompt(&mut state, start + Duration::from_secs(45))
-        .unwrap();
-    assert!(review.allows_silence);
-    assert!(review.text.contains("return 1"));
-    activity.unsend_watch_prompt(&mut state);
-    activity.silent_editor_delivery = None;
-    let now = start + Duration::from_secs(50);
-    activity.note_candidate_voice_activity(true, now);
-    activity.note_candidate_voice(now);
-    state.evidence_ledger.code.parser_observation = None;
-    assert!(activity.pending_silent_editor(&state, now).is_none());
-}
-
-#[tokio::test]
-async fn silent_editor_context_socket_handoff_clears_delivery_and_successful_brief_dedups() {
-    let start = Instant::now();
-    let (mut state, mut activity) = silent_editor_fixture(start);
-    activity.commit_silent_editor(&state);
-    let (mut output, _frames) = test_output_audio();
-    hand_over(
-        &mut state,
-        &mut activity,
-        &mut TurnProbes::default(),
-        &mut output,
-    );
-    assert!(activity.silent_editor_delivery.is_none());
-    state.needs_cold_brief = false;
-    let (mut gemini, server) = fake_recording_socket(None, 1).await;
-    assert!(
-        !brief_replacement(
-            &mut gemini,
-            &mut state,
-            &mut activity,
-            &mut TurnProbes::default(),
-            Replacement::Resumed { owed: false },
-            None
-        )
-        .await
-    );
-    assert_eq!(
-        server.await.unwrap()[0]["clientContent"]["turnComplete"],
-        false
-    );
-    let now = start + Duration::from_secs(11);
-    activity.note_candidate_voice_activity(true, now);
-    activity.note_candidate_voice(now);
-    assert!(activity.pending_silent_editor(&state, now).is_none());
-}
-
-#[test]
-fn silent_editor_context_explicit_lifecycle_and_substantive_scope() {
-    let start = Instant::now();
-    let (mut state, mut activity) = silent_editor_fixture(start);
-    let now = start + Duration::from_secs(11);
-    activity.note_candidate_voice_activity(true, now);
-    activity.note_candidate_voice(now);
-    state.thinking_hold = ThinkingHold::Held { since: start };
-    assert!(activity.pending_silent_editor(&state, now).is_none());
-    state.thinking_hold = ThinkingHold::Off;
-    state.interview_mode = crate::agent::InterviewMode::Whiteboard;
-    assert!(activity.pending_silent_editor(&state, now).is_none());
-    state.interview_mode = RuntimeState::default().interview_mode;
-    state.ended = true;
-    assert!(activity.pending_silent_editor(&state, now).is_none());
-    state.ended = false;
-    state.end_requested = true;
-    assert!(activity.pending_silent_editor(&state, now).is_none());
-    state.end_requested = false;
-    activity.commit_silent_editor(&state);
-    let revision = state.evidence_ledger.code.substantive_revision;
-    let general_revision = state.evidence_ledger.code.revision;
-    reduce_data_packet(
-        &mut state,
-        &mut activity,
-        &mut TurnProbes::default(),
-        crate::runtime::TOPIC_CODE_UPDATE,
-        &serde_json::json!({"code":"def solve():  return 1","language":"python"}),
-        true,
-        4,
-    );
-    assert!(state.evidence_ledger.code.revision > general_revision);
-    assert_eq!(
-        state.evidence_ledger.code.parser_observation,
-        Some(crate::agent::CodeObservation::Parsed)
-    );
-    assert_eq!(state.evidence_ledger.code.substantive_revision, revision);
-    assert!(activity.pending_silent_editor(&state, now).is_none());
-    reduce_data_packet(
-        &mut state,
-        &mut activity,
-        &mut TurnProbes::default(),
-        crate::runtime::TOPIC_CODE_UPDATE,
-        &serde_json::json!({"code":"function solve() { return 2; }","language":"javascript"}),
-        true,
-        5,
-    );
-    assert_eq!(state.language, "javascript");
-    assert_eq!(
-        state.evidence_ledger.code.parser_observation,
-        Some(crate::agent::CodeObservation::Parsed)
-    );
-    activity.last_code_change = start;
-    let body = activity.pending_silent_editor(&state, now).unwrap();
-    assert!(body.contains("function solve()"));
-    assert!(!body.contains("def solve()"));
-}
-
 #[tokio::test]
 async fn self_contained_recovery_wire_keeps_clock_order_and_silent_context() {
     for resumed in [false, true] {
@@ -6658,18 +6057,11 @@ async fn self_contained_recovery_wire_keeps_clock_order_and_silent_context() {
                 ],
                 ..RuntimeState::default()
             };
-            let speaks = send_recovery_brief(
-                &mut gemini,
-                &mut state,
-                if resumed {
-                    Replacement::Resumed { owed: reply }
-                } else {
-                    Replacement::Cold { owed: reply }
-                },
-                Some("Unique owed request"),
-            )
-            .await
-            .unwrap();
+            let mut activity = RuntimeActivity::new(Instant::now());
+            if reply {
+                activity.owe_prompt(Instant::now(), Some("Unique owed request".into()));
+            }
+            let speaks = brief_socket(&mut gemini, &mut state, &mut activity, resumed, None).await;
             gemini.close().await.unwrap();
             let message = tokio::time::timeout(Duration::from_secs(5), server)
                 .await
@@ -6744,3 +6136,4 @@ async fn self_contained_checkpoint_wire_preserves_mode_context_without_reply() {
 include!("livekit_parts/voice_and_handoff_rules.rs");
 include!("livekit_parts/probe_helpers.rs");
 include!("livekit_parts/candidate_audio_frames.rs");
+include!("livekit_parts/silent_editor_context.rs");

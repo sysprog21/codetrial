@@ -9,18 +9,8 @@ fn voiced_frames_are_reported_after_transcription_without_provider_events() {
     let state = RuntimeState::default();
     let mut activity = RuntimeActivity::new(start);
     activity.transcribed_on_socket = true;
-    let loud = ::livekit::webrtc::audio_frame::AudioFrame {
-        data: vec![1000i16; 1600].into(),
-        sample_rate: 16_000,
-        num_channels: 1,
-        samples_per_channel: 1600,
-    };
-    let quiet = ::livekit::webrtc::audio_frame::AudioFrame {
-        data: vec![0i16; 1600].into(),
-        sample_rate: 16_000,
-        num_channels: 1,
-        samples_per_channel: 1600,
-    };
+    let loud = pcm_frame(1000);
+    let quiet = pcm_frame(0);
     assert!(note_candidate_audio_frame(
         &state,
         &mut activity,
@@ -41,18 +31,8 @@ fn voiced_frames_are_reported_after_transcription_without_provider_events() {
 #[test]
 fn timing_pcm_ignores_silent_missing_and_thinking_frames() {
     let start = Instant::now();
-    let loud = ::livekit::webrtc::audio_frame::AudioFrame {
-        data: vec![1000i16; 1600].into(),
-        sample_rate: 16_000,
-        num_channels: 1,
-        samples_per_channel: 1600,
-    };
-    let quiet = ::livekit::webrtc::audio_frame::AudioFrame {
-        data: vec![0i16; 1600].into(),
-        sample_rate: 16_000,
-        num_channels: 1,
-        samples_per_channel: 1600,
-    };
+    let loud = pcm_frame(1000);
+    let quiet = pcm_frame(0);
     for mode in 0..4 {
         let mut state = RuntimeState::default();
         if mode == 1 {
@@ -97,18 +77,8 @@ fn actual_pcm_path_protects_long_speech_but_not_silent_input() {
     let mut activity = RuntimeActivity::new(start);
     activity.mark_prompted(start, Some("resume"), false);
     activity.note_candidate_voice_activity(true, start);
-    let loud = ::livekit::webrtc::audio_frame::AudioFrame {
-        data: vec![1000i16; 1600].into(),
-        sample_rate: 16_000,
-        num_channels: 1,
-        samples_per_channel: 1600,
-    };
-    let quiet = ::livekit::webrtc::audio_frame::AudioFrame {
-        data: vec![0i16; 1600].into(),
-        sample_rate: 16_000,
-        num_channels: 1,
-        samples_per_channel: 1600,
-    };
+    let loud = pcm_frame(1000);
+    let quiet = pcm_frame(0);
     let mut restart = DeferredRestart::default();
     assert!(!restart.request(Floor::Listening, false, true, false));
     for seconds in 0..=180 {

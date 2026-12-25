@@ -1,5 +1,20 @@
 use super::*;
 
+/// How many text frames the driver still sends before it closes the socket.
+async fn texts_until_close(
+    socket: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
+) -> usize {
+    use futures_util::StreamExt;
+    let mut texts = 0;
+    while let Some(Ok(message)) = socket.next().await {
+        if message.is_close() {
+            break;
+        }
+        texts += usize::from(message.is_text());
+    }
+    texts
+}
+
 /// The interview starts once, at the opening's first output: the instant the
 /// browser places on its own clock from the ready notice's elapsed time.
 /// Stamping setup's or a later instant instead puts this process off the
@@ -51,27 +66,14 @@ fn startup_results_use_the_existing_control_path() {
 async fn startup_probe_waits_for_output_and_preserves_the_opening_events() {
     use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::Message;
-    let config = load_from_pairs([
-        ("LIVEKIT_URL", "wss://example.livekit.cloud"),
-        ("LIVEKIT_API_KEY", "devkey"),
-        ("LIVEKIT_API_SECRET", "devsecret"),
-        ("GOOGLE_API_KEY", "startup-success"),
-    ])
-    .unwrap();
+    let config = crate::livekit::tests::live_config("GOOGLE_API_KEY", "startup-success");
     let keys = GeminiKeys::from_config(&config);
     let boot = crate::runtime::bootstrap(&config, "interview-fixed", Some("two-sum"), 45);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://{}/", listener.local_addr().unwrap());
+    let (listener, url) = crate::livekit::tests::live_listener().await;
     let (asked, request) = tokio::sync::oneshot::channel();
     let (release, output) = tokio::sync::oneshot::channel();
     let server = tokio::spawn(async move {
-        let (socket, _) = listener.accept().await.unwrap();
-        let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
-        socket.next().await.unwrap().unwrap();
-        socket
-            .send(Message::Text(r#"{"setupComplete":{}}"#.into()))
-            .await
-            .unwrap();
+        let mut socket = crate::livekit::tests::accept_live(&listener).await;
         let clock = socket.next().await.unwrap().unwrap();
         let clock: serde_json::Value = serde_json::from_str(clock.to_text().unwrap()).unwrap();
         assert_eq!(clock["clientContent"]["turnComplete"], false);
@@ -102,16 +104,7 @@ async fn startup_probe_waits_for_output_and_preserves_the_opening_events() {
             ))
             .await
             .unwrap();
-        let mut generations = 1;
-        while let Some(Ok(message)) = socket.next().await {
-            if message.is_close() {
-                break;
-            }
-            if message.is_text() {
-                generations += 1;
-            }
-        }
-        generations
+        1 + texts_until_close(&mut socket).await
     });
     let mut gemini = crate::gemini::live_session_with_keys_at(&url, &keys, &boot, None)
         .await
@@ -144,7 +137,7 @@ async fn startup_probe_waits_for_output_and_preserves_the_opening_events() {
     );
     assert_eq!(gemini.event_received_at(), Some(ready));
     gemini.shutdown().await.unwrap();
-    assert_eq!(server.await.unwrap(), 1);
+    assert_eq!(StartupPeer::new(server).await.unwrap(), 1);
 }
 
 #[test]
@@ -200,25 +193,12 @@ async fn startup_probe_bounds_silence_without_retrying_or_guessing_quota() {
         r#"{"error":{"code":403,"message":"permission denied"}}"#,
         r#"{"error":{"code":503,"message":"internal error"}}"#,
     ] {
-        let config = load_from_pairs([
-            ("LIVEKIT_URL", "wss://example.livekit.cloud"),
-            ("LIVEKIT_API_KEY", "devkey"),
-            ("LIVEKIT_API_SECRET", "devsecret"),
-            ("GOOGLE_API_KEY", "startup-failure"),
-        ])
-        .unwrap();
+        let config = crate::livekit::tests::live_config("GOOGLE_API_KEY", "startup-failure");
         let keys = GeminiKeys::from_config(&config);
         let boot = crate::runtime::bootstrap(&config, "interview-fixed", Some("two-sum"), 45);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("ws://{}/", listener.local_addr().unwrap());
+        let (listener, url) = crate::livekit::tests::live_listener().await;
         let server = tokio::spawn(async move {
-            let (socket, _) = listener.accept().await.unwrap();
-            let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
-            socket.next().await.unwrap().unwrap();
-            socket
-                .send(Message::Text(r#"{"setupComplete":{}}"#.into()))
-                .await
-                .unwrap();
+            let mut socket = crate::livekit::tests::accept_live(&listener).await;
             let clock = socket.next().await.unwrap().unwrap();
             let clock: serde_json::Value = serde_json::from_str(clock.to_text().unwrap()).unwrap();
             assert_eq!(clock["clientContent"]["turnComplete"], false);
@@ -227,16 +207,7 @@ async fn startup_probe_bounds_silence_without_retrying_or_guessing_quota() {
                 serde_json::from_str(request.to_text().unwrap()).unwrap();
             assert_eq!(request["clientContent"]["turnComplete"], true);
             socket.send(Message::Text(frame.into())).await.unwrap();
-            let mut generations = 1;
-            while let Some(Ok(message)) = socket.next().await {
-                if message.is_close() {
-                    break;
-                }
-                if message.is_text() {
-                    generations += 1;
-                }
-            }
-            generations
+            1 + texts_until_close(&mut socket).await
         });
         let mut gemini = crate::gemini::live_session_with_keys_at(&url, &keys, &boot, None)
             .await
@@ -280,7 +251,7 @@ async fn startup_probe_bounds_silence_without_retrying_or_guessing_quota() {
 
 #[tokio::test]
 async fn startup_slow_ready_publication_keeps_the_original_greeting() {
-    use futures_util::{FutureExt, SinkExt, StreamExt};
+    use futures_util::{FutureExt, StreamExt};
     use tokio_tungstenite::tungstenite::Message;
 
     for (watch_first, prefix) in [
@@ -292,17 +263,10 @@ async fn startup_slow_ready_publication_keeps_the_original_greeting() {
         let config = packet_config();
         let keys = Arc::new(GeminiKeys::from_config(&config));
         let boot = crate::runtime::bootstrap(&config, "startup-handoff", Some("two-sum"), 45);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("ws://{}/", listener.local_addr().unwrap());
+        let (listener, url) = crate::livekit::tests::live_listener().await;
         let leading = prefix.clone();
         let server = tokio::spawn(async move {
-            let (socket, _) = listener.accept().await.unwrap();
-            let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
-            socket.next().await.unwrap().unwrap();
-            socket
-                .send(Message::Text(r#"{"setupComplete":{}}"#.into()))
-                .await
-                .unwrap();
+            let mut socket = crate::livekit::tests::accept_live(&listener).await;
             let mut generations = 0;
             while let Some(Ok(message)) = socket.next().await {
                 if message.is_close() {
@@ -390,16 +354,8 @@ async fn startup_slow_ready_publication_keeps_the_original_greeting() {
         };
         let (_tx, events) = mpsc::unbounded_channel();
         let events = tokio::sync::Mutex::new(RoomEventReader::from(events));
-        let interview = InterviewContext {
-            config: &config,
-            keys: &keys,
-            boot: &boot,
-            live_endpoint: None,
-            started_at: started,
-            candidate_identity: "candidate",
-            events: &events,
-            slot: None,
-        };
+        let interview =
+            crate::livekit::tests::fixture_interview(&config, &keys, &boot, &events, started);
         let (mut output_audio, _frames) = test_output_audio();
         let mut board = Board::new();
         let mut media = CandidateMedia::new();
@@ -460,7 +416,7 @@ async fn startup_slow_ready_publication_keeps_the_original_greeting() {
         assert!(sent.take().iter().all(|event| !matches!(event, room_link::Sent::Data { message, .. } if message["reconnecting"] == true)));
         gemini.shutdown().await.unwrap();
         assert_eq!(
-            server.await.unwrap(),
+            StartupPeer::new(server).await.unwrap(),
             1,
             "only the original greeting generation"
         );
@@ -539,22 +495,15 @@ fn startup_buffered_output_is_consumed_even_when_a_hold_drops_it() {
 
 #[tokio::test]
 async fn startup_silent_generation_times_out_on_the_controlled_clock() {
-    use futures_util::{FutureExt, SinkExt, StreamExt};
+    use futures_util::{FutureExt, StreamExt};
     use tokio_tungstenite::tungstenite::Message;
     let config = packet_config();
     let keys = GeminiKeys::from_config(&config);
     let boot = crate::runtime::bootstrap(&config, "startup-silent", Some("two-sum"), 45);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://{}/", listener.local_addr().unwrap());
+    let (listener, url) = crate::livekit::tests::live_listener().await;
     let (sent, requested) = tokio::sync::oneshot::channel();
     let server = tokio::spawn(async move {
-        let (socket, _) = listener.accept().await.unwrap();
-        let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
-        socket.next().await.unwrap().unwrap();
-        socket
-            .send(Message::Text(r#"{"setupComplete":{}}"#.into()))
-            .await
-            .unwrap();
+        let mut socket = crate::livekit::tests::accept_live(&listener).await;
         let mut sent = Some(sent);
         let mut generations = 0;
         while let Some(Ok(message)) = socket.next().await {
@@ -604,7 +553,7 @@ async fn startup_silent_generation_times_out_on_the_controlled_clock() {
     );
     gemini.shutdown().await.unwrap();
     assert_eq!(
-        server.await.unwrap(),
+        StartupPeer::new(server).await.unwrap(),
         1,
         "silence never requests another startup generation"
     );
@@ -615,25 +564,12 @@ async fn startup_ready_publication_preserves_observed_usage() {
     use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::Message;
     for outcome in ["success", "error", "stall"] {
-        let config = load_from_pairs([
-            ("LIVEKIT_URL", "wss://example.livekit.cloud"),
-            ("LIVEKIT_API_KEY", "devkey"),
-            ("LIVEKIT_API_SECRET", "devsecret"),
-            ("GOOGLE_API_KEY", "startup-accounting"),
-        ])
-        .unwrap();
+        let config = crate::livekit::tests::live_config("GOOGLE_API_KEY", "startup-accounting");
         let keys = GeminiKeys::from_config(&config);
         let boot = crate::runtime::bootstrap(&config, "interview-fixed", Some("two-sum"), 45);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("ws://{}/", listener.local_addr().unwrap());
+        let (listener, url) = crate::livekit::tests::live_listener().await;
         let server = tokio::spawn(async move {
-            let (socket, _) = listener.accept().await.unwrap();
-            let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
-            socket.next().await.unwrap().unwrap();
-            socket
-                .send(Message::Text(r#"{"setupComplete":{}}"#.into()))
-                .await
-                .unwrap();
+            let mut socket = crate::livekit::tests::accept_live(&listener).await;
             socket.next().await.unwrap().unwrap();
             socket.next().await.unwrap().unwrap();
             socket.send(Message::Text(r#"{"usageMetadata":{"promptTokenCount":42,"responseTokenCount":7,"totalTokenCount":49}}"#.into())).await.unwrap();
@@ -706,7 +642,10 @@ async fn startup_ready_publication_preserves_observed_usage() {
             assert_eq!(usage.total, 49);
             assert_eq!(usage.samples, 1);
             assert!(gemini.drain_usage().is_empty());
-            assert!(server.await.unwrap(), "the live session closes on shutdown");
+            assert!(
+                StartupPeer::new(server).await.unwrap(),
+                "the live session closes on shutdown"
+            );
             continue;
         }
         let error = result.unwrap_err();
@@ -762,13 +701,8 @@ async fn startup_ready_publication_preserves_observed_usage() {
 
 #[tokio::test]
 async fn startup_room_join_failure_is_accounted_exactly_once() {
-    let mut config = load_from_pairs([
-        ("LIVEKIT_URL", "wss://example.livekit.cloud"),
-        ("LIVEKIT_API_KEY", "devkey"),
-        ("LIVEKIT_API_SECRET", "devsecret"),
-        ("GOOGLE_API_KEY", "startup-join-accounting"),
-    ])
-    .unwrap();
+    let mut config =
+        crate::livekit::tests::live_config("GOOGLE_API_KEY", "startup-join-accounting");
     // Fail in the SDK before room setup, without reaching any external host.
     config.livekit_url = "not-a-livekit-url".to_string();
     let keys = Arc::new(GeminiKeys::from_config(&config));
@@ -964,8 +898,7 @@ async fn startup_open_failover_does_not_repeat_the_readiness_generation() {
         .unwrap();
         let keys = GeminiKeys::from_config(&config);
         let boot = crate::runtime::bootstrap(&config, "interview-fixed", Some("two-sum"), 45);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("ws://{}/", listener.local_addr().unwrap());
+        let (listener, url) = crate::livekit::tests::live_listener().await;
         let server = tokio::spawn(async move {
             let (socket, _) = listener.accept().await.unwrap();
             let mut refused = tokio_tungstenite::accept_async(socket).await.unwrap();
@@ -977,13 +910,7 @@ async fn startup_open_failover_does_not_repeat_the_readiness_generation() {
                 .await
                 .unwrap();
             drop(refused);
-            let (socket, _) = listener.accept().await.unwrap();
-            let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
-            socket.next().await.unwrap().unwrap();
-            socket
-                .send(Message::Text(r#"{"setupComplete":{}}"#.into()))
-                .await
-                .unwrap();
+            let mut socket = crate::livekit::tests::accept_live(&listener).await;
             let clock: serde_json::Value =
                 serde_json::from_str(socket.next().await.unwrap().unwrap().to_text().unwrap())
                     .unwrap();
@@ -1003,16 +930,7 @@ async fn startup_open_failover_does_not_repeat_the_readiness_generation() {
                 ))
                 .await
                 .unwrap();
-            let mut generations = 1;
-            while let Some(Ok(frame)) = socket.next().await {
-                if frame.is_close() {
-                    break;
-                }
-                if frame.is_text() {
-                    generations += 1;
-                }
-            }
-            generations
+            1 + texts_until_close(&mut socket).await
         });
         let mut restarts = 0;
         let mut gemini = crate::gemini::first_open_within(
@@ -1055,36 +973,17 @@ async fn startup_open_failover_does_not_repeat_the_readiness_generation() {
 }
 
 #[tokio::test]
-#[expect(
-    clippy::result_large_err,
-    reason = "the handshake callback's error type is a full HTTP response"
-)]
 async fn startup_open_preserves_quota_when_cooldown_outlasts_its_budget() {
-    use tokio_tungstenite::tungstenite::handshake::server;
-
-    let config = load_from_pairs([
-        ("LIVEKIT_URL", "wss://example.livekit.cloud"),
-        ("LIVEKIT_API_KEY", "devkey"),
-        ("LIVEKIT_API_SECRET", "devsecret"),
-        ("GOOGLE_API_KEYS", "startup-cooled-a,startup-cooled-b"),
-    ])
-    .unwrap();
+    let config =
+        crate::livekit::tests::live_config("GOOGLE_API_KEYS", "startup-cooled-a,startup-cooled-b");
     let keys = GeminiKeys::from_config(&config);
     let boot = crate::runtime::bootstrap(&config, "interview-fixed", Some("two-sum"), 45);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://{}/", listener.local_addr().unwrap());
+    let (listener, url) = crate::livekit::tests::live_listener().await;
     let server = tokio::spawn(async move {
         for _ in 0..2 {
             let (socket, _) = listener.accept().await.unwrap();
-            let _ = tokio_tungstenite::accept_hdr_async(
-                socket,
-                |_: &server::Request, _: server::Response| {
-                    let mut refusal = server::ErrorResponse::new(None);
-                    *refusal.status_mut() = axum::http::StatusCode::TOO_MANY_REQUESTS;
-                    Err(refusal)
-                },
-            )
-            .await;
+            crate::livekit::tests::refuse_live(socket, axum::http::StatusCode::TOO_MANY_REQUESTS)
+                .await;
         }
     });
     for _ in 0..2 {
@@ -1094,7 +993,13 @@ async fn startup_open_preserves_quota_when_cooldown_outlasts_its_budget() {
                 .is_err()
         );
     }
-    server.await.unwrap();
+
+    // Bounded, so a selection that never connects fails here rather than
+    // leaving the server waiting for a socket.
+    tokio::time::timeout(Duration::from_secs(5), server)
+        .await
+        .expect("both opens reached the server")
+        .unwrap();
 
     let mut restarts = 0;
     let mut attempts = 0;
@@ -1134,12 +1039,7 @@ async fn startup_open_preserves_quota_when_cooldown_outlasts_its_budget() {
 /// the reason the candidate is given is the provider's refusal, not a bare
 /// empty rotation that reads as an unanswered startup check.
 #[tokio::test]
-#[expect(
-    clippy::result_large_err,
-    reason = "the handshake callback's error type is a full HTTP response"
-)]
 async fn a_first_open_refused_on_every_key_reports_the_refusal() {
-    use tokio_tungstenite::tungstenite::handshake::server;
     for (status, prefix, expected) in [
         (
             axum::http::StatusCode::UNAUTHORIZED,
@@ -1158,17 +1058,11 @@ async fn a_first_open_refused_on_every_key_reports_the_refusal() {
         .unwrap();
         let keys = GeminiKeys::from_config(&config);
         let boot = crate::runtime::bootstrap(&config, "interview-fixed", Some("two-sum"), 45);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("ws://{}/", listener.local_addr().unwrap());
+        let (listener, url) = crate::livekit::tests::live_listener().await;
         let server = tokio::spawn(async move {
             loop {
                 let (socket, _) = listener.accept().await.unwrap();
-                let _ = tokio_tungstenite::accept_hdr_async(socket, |_: &server::Request, _| {
-                    let mut refusal = server::ErrorResponse::new(None);
-                    *refusal.status_mut() = status;
-                    Err(refusal)
-                })
-                .await;
+                crate::livekit::tests::refuse_live(socket, status).await;
             }
         });
         let error = crate::gemini::first_open_within(
@@ -1197,35 +1091,18 @@ async fn a_first_open_refused_on_every_key_reports_the_refusal() {
 /// A transient failure followed by the provider's own refusal reports the
 /// refusal, not the earlier failure.
 #[tokio::test]
-#[expect(
-    clippy::result_large_err,
-    reason = "the handshake callback's error type is a full HTTP response"
-)]
 async fn a_refusal_after_a_retried_failure_reports_the_refusal() {
-    use tokio_tungstenite::tungstenite::handshake::server;
-    let config = load_from_pairs([
-        ("LIVEKIT_URL", "wss://example.livekit.cloud"),
-        ("LIVEKIT_API_KEY", "devkey"),
-        ("LIVEKIT_API_SECRET", "devsecret"),
-        ("GOOGLE_API_KEY", "retry-then-refused"),
-    ])
-    .unwrap();
+    let config = crate::livekit::tests::live_config("GOOGLE_API_KEY", "retry-then-refused");
     let keys = GeminiKeys::from_config(&config);
     let boot = crate::runtime::bootstrap(&config, "interview-fixed", Some("two-sum"), 45);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://{}/", listener.local_addr().unwrap());
+    let (listener, url) = crate::livekit::tests::live_listener().await;
     let server = tokio::spawn(async move {
         for status in [
             axum::http::StatusCode::SERVICE_UNAVAILABLE,
             axum::http::StatusCode::UNAUTHORIZED,
         ] {
             let (socket, _) = listener.accept().await.unwrap();
-            let _ = tokio_tungstenite::accept_hdr_async(socket, |_: &server::Request, _| {
-                let mut refusal = server::ErrorResponse::new(None);
-                *refusal.status_mut() = status;
-                Err(refusal)
-            })
-            .await;
+            crate::livekit::tests::refuse_live(socket, status).await;
         }
     });
     let error = crate::gemini::first_open_within(
@@ -1262,28 +1139,15 @@ async fn a_refusal_after_a_retried_failure_reports_the_refusal() {
 async fn a_refused_probe_marks_its_key_only_while_the_room_is_open() {
     use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::Message;
-    let config = load_from_pairs([
-        ("LIVEKIT_URL", "wss://example.livekit.cloud"),
-        ("LIVEKIT_API_KEY", "devkey"),
-        ("LIVEKIT_API_SECRET", "devsecret"),
-        (
-            "GOOGLE_API_KEYS",
-            "probe-refused-first,probe-refused-second",
-        ),
-    ])
-    .unwrap();
+    let config = crate::livekit::tests::live_config(
+        "GOOGLE_API_KEYS",
+        "probe-refused-first,probe-refused-second",
+    );
     let keys = GeminiKeys::from_config(&config);
     let boot = crate::runtime::bootstrap(&config, "interview-fixed", Some("two-sum"), 45);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://{}/", listener.local_addr().unwrap());
+    let (listener, url) = crate::livekit::tests::live_listener().await;
     let server = tokio::spawn(async move {
-        let (socket, _) = listener.accept().await.unwrap();
-        let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
-        socket.next().await.unwrap().unwrap();
-        socket
-            .send(Message::Text(r#"{"setupComplete":{}}"#.into()))
-            .await
-            .unwrap();
+        let mut socket = crate::livekit::tests::accept_live(&listener).await;
         while let Some(Ok(message)) = socket.next().await {
             if let Message::Text(text) = message
                 && text.contains(r#""turnComplete":true"#)

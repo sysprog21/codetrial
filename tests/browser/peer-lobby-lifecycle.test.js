@@ -1,30 +1,26 @@
-import { after, before, test } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
-import { launchChromium, startStaticServer } from "./source.js";
+import {
+  base,
+  browserSuite,
+  it,
+  openPage,
+  suspendPage,
+  restorePage,
+  serveLiveKit,
+} from "./suite.js";
 import { until } from "./wait.js";
-let browser, server, base;
-before(async () => {
-  browser = await launchChromium();
-  if (browser) ({ server, base } = await startStaticServer());
-});
-after(async () => {
-  await browser?.close();
-  await new Promise((resolve) => (server ? server.close(resolve) : resolve()));
-});
+browserSuite();
 for (const expired of [false, true]) {
-  test(`synthetic persisted lobby lifecycle restores ${expired ? "expired" : "live"} availability`, async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
-    const page = await browser.newPage();
-    t.after(() => page.close());
+  it(`synthetic persisted lobby lifecycle restores ${expired ? "expired" : "live"} availability`, async (t) => {
+    const page = await openPage(t);
     let active = false,
       reads = 0,
       removed = 0,
       beats = 0;
-    await page.route("**/vendor/livekit-client.js", (route) =>
-      route.fulfill({
-        contentType: "text/javascript",
-        body: `window.connections=0;window.disconnections=0;window.LivekitClient={Room:class{async connect(){window.connections++}async disconnect(){window.disconnections++}}};`,
-      }),
+    await serveLiveKit(
+      page,
+      `window.connections=0;window.disconnections=0;window.LivekitClient={Room:class{async connect(){window.connections++}async disconnect(){window.disconnections++}}};`,
     );
     await page.route("**/api/session", (route) =>
       route.fulfill({
@@ -83,9 +79,7 @@ for (const expired of [false, true]) {
     await page.locator("#peer-opt-in").check();
     await page.locator("#peer-available").click();
     await page.waitForFunction(() => window.connections === 1);
-    await page.evaluate(() =>
-      dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })),
-    );
+    await suspendPage(page);
     await page.waitForFunction(() => window.disconnections === 1);
     assert.equal(
       removed,
@@ -94,9 +88,7 @@ for (const expired of [false, true]) {
     );
     if (expired) active = false;
     const readsBeforeRestore = reads;
-    await page.evaluate(() =>
-      dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })),
-    );
+    await restorePage(page);
     await until(
       () => reads > readsBeforeRestore,
       "the restoring refresh to reach the server",

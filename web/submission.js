@@ -4,17 +4,10 @@
 // recording is not in it: it goes on YouTube, and the manifest names it by
 // its link, so a recording and a submission of one attempt are told from
 // those of another.
+import { sha256Hex } from "./lib.js";
 import { zipStore } from "./zip.js";
 
 const encoder = new TextEncoder();
-
-/// The SHA-256 of `bytes`, in lower-case hex.
-export async function sha256Hex(bytes) {
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
-  return [...new Uint8Array(digest)]
-    .map((byte) => byte.toString(16).padStart(2, "0"))
-    .join("");
-}
 
 const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
 const PLAYLIST_ID = /^[A-Za-z0-9_-]{10,64}$/;

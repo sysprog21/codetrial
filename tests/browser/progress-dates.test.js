@@ -62,14 +62,14 @@ for (const [zone, midnight] of [
       `
       import assert from "node:assert/strict";
       import { progressDateRange } from ${JSON.stringify(dates)};
-      import { buildProgressModel } from ${JSON.stringify(model)};
+      import { normalizeProgressEntries, progressModelFrom } from ${JSON.stringify(model)};
       const { filters } = progressDateRange("2026-01-02", "2026-01-02");
       assert.equal(new Date(filters.from).toISOString(), ${JSON.stringify(midnight)});
       const times = [filters.from - 1, filters.from, filters.to - 1, filters.to];
       const entries = times.map((at, id) => ({ id: String(id), date: new Date(at).toISOString() }));
-      assert.deepEqual(buildProgressModel(entries, filters).attempts.map(row => row.id), ["1", "2"]);
+      assert.deepEqual(progressModelFrom(normalizeProgressEntries(entries), filters).attempts.map(row => row.id), ["1", "2"]);
       const account = times.map((at, id) => ({ id: String(id), createdAt: at / 1000, payload: {} }));
-      assert.deepEqual(buildProgressModel(account, filters).attempts.map(row => row.id), ["1", "2"]);
+      assert.deepEqual(progressModelFrom(normalizeProgressEntries(account), filters).attempts.map(row => row.id), ["1", "2"]);
     `,
     );
   });
@@ -96,7 +96,7 @@ test("date filters stop at the next local day's start after a skipped midnight",
     `
     import assert from "node:assert/strict";
     import { progressDateRange } from ${JSON.stringify(dates)};
-    import { buildProgressModel } from ${JSON.stringify(model)};
+    import { normalizeProgressEntries, progressModelFrom } from ${JSON.stringify(model)};
     for (const [day, start, end] of [
       ["2026-09-05", "2026-09-05T04:00:00Z", "2026-09-06T04:00:00Z"],
       ["2026-09-06", "2026-09-06T04:00:00Z", "2026-09-07T03:00:00Z"],
@@ -111,7 +111,7 @@ test("date filters stop at the next local day's start after a skipped midnight",
         assert.equal(range.filters.to, nextDay, day + " must end at the next local day's start");
         assert.equal(range.filters.from, from ? first : null);
         for (const history of [device, account])
-          assert.deepEqual(buildProgressModel(history, range.filters).attempts.map(row => row.id), from ? ["1", "2"] : ["0", "1", "2"]);
+          assert.deepEqual(progressModelFrom(normalizeProgressEntries(history), range.filters).attempts.map(row => row.id), from ? ["1", "2"] : ["0", "1", "2"]);
       }
     }
   `,

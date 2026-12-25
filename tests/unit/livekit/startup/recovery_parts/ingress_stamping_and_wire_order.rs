@@ -30,25 +30,7 @@ async fn ingress_stamps_sdk_frames_when_drained_not_when_captured() {
     source.capture_frame(&numbered_frame(7, 160)).await.unwrap();
     // The room loop is elsewhere for a while; the frame waits in the SDK.
     tokio::time::sleep(Duration::from_millis(300)).await;
-    let boot = crate::runtime::bootstrap(&rig.config, "recovery-test", Some("two-sum"), 45);
-    let interview = InterviewContext {
-        config: &rig.config,
-        keys: &rig.keys,
-        boot: &boot,
-        live_endpoint: Some(&rig.endpoint),
-        started_at: Instant::now(),
-        candidate_identity: "candidate",
-        events: &rig.events,
-        slot: None,
-    };
-    {
-        let mut context = rig.turn.context(
-            &mut rig.output,
-            &mut rig.gemini,
-            &mut rig.board,
-            &mut rig.media,
-        );
-        let mut driver = Driver::new(&rig.room, &mut context, &mut rig.loops, interview);
+    rig.drive(async |driver| {
         driver
             .wait(tokio::time::sleep(Duration::from_millis(50)))
             .await
@@ -59,7 +41,8 @@ async fn ingress_stamps_sdk_frames_when_drained_not_when_captured() {
             stamped.duration_since(captured_at) >= Duration::from_millis(300),
             "stamped when drained, so the SDK wait is not part of the local age"
         );
-    }
+    })
+    .await;
     rig.finish().await;
 }
 
@@ -188,13 +171,7 @@ struct Schedule {
 }
 
 fn outage_config() -> AgentConfig {
-    load_from_pairs([
-        ("LIVEKIT_URL", "wss://example.livekit.cloud"),
-        ("LIVEKIT_API_KEY", "devkey"),
-        ("LIVEKIT_API_SECRET", "devsecret"),
-        ("GOOGLE_API_KEY", "outage-schedule-key"),
-    ])
-    .unwrap()
+    crate::livekit::tests::live_config("GOOGLE_API_KEY", "outage-schedule-key")
 }
 
 /// A real socket that has completed setup, standing only for "an open
@@ -791,12 +768,7 @@ impl Rig {
                 return;
             }
         };
-        let mut context = self.turn.context(
-            &mut self.output,
-            &mut self.gemini,
-            &mut self.board,
-            &mut self.media,
-        );
+        let mut context = room_context!(self);
         session::handle_gemini_event(&self.room, &mut context, event, Interruptible::Yes)
             .await
             .unwrap();

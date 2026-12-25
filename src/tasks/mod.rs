@@ -116,6 +116,11 @@ pub(crate) fn record_id(value: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
+/// A character of an identifier token: alphanumeric or `_`.
+pub(crate) fn word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
 pub(crate) fn bounded_text(value: &str, limit: usize) -> bool {
     !value.trim().is_empty() && value.len() <= limit
 }

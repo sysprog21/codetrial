@@ -1,39 +1,35 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { after, before, test } from "node:test";
-import { STRICT_ASSIGNMENT_KEY } from "../../web/selection.js";
-import { grant, openInterview, strictFailure } from "./interview-fixture.js";
 import {
-  DEFAULT_RUNTIME_CONFIG,
-  launchChromium,
-  read,
-  startStaticServer,
-} from "./source.js";
+  grant,
+  openInterview,
+  strictFailure,
+  storedReceipt,
+} from "./interview-fixture.js";
+import { DEFAULT_RUNTIME_CONFIG, read } from "./source.js";
+import {
+  base,
+  browser,
+  browserSuite,
+  it,
+  readyToStart,
+  waitForText,
+  waitForEnabled,
+} from "./suite.js";
 import { until } from "./wait.js";
 
-let browser;
-let server;
-let base;
-before(async () => {
-  browser = await launchChromium();
-  if (browser)
-    ({ server, base } = await startStaticServer({
-      runtimeConfig: DEFAULT_RUNTIME_CONFIG,
-      // Leave the socket open so Chromium has to abort the fetch itself.
-      handle(request, response, url) {
-        if (url.pathname !== "/held-consent") return false;
-        request.resume();
-        if (url.search === "?body") {
-          response.writeHead(201, { "Content-Type": "application/json" });
-          response.write('{"interviewId":');
-        }
-        return true;
-      },
-    }));
-});
-after(async () => {
-  await browser?.close();
-  await new Promise((resolve) => (server ? server.close(resolve) : resolve()));
+browserSuite({
+  runtimeConfig: DEFAULT_RUNTIME_CONFIG,
+  // Leave the socket open so Chromium has to abort the fetch itself.
+  handle(request, response, url) {
+    if (url.pathname !== "/held-consent") return false;
+    request.resume();
+    if (url.search === "?body") {
+      response.writeHead(201, { "Content-Type": "application/json" });
+      response.write('{"interviewId":');
+    }
+    return true;
+  },
 });
 
 function interview(
@@ -57,15 +53,6 @@ function within(promise, label, ms = 10000) {
     );
   });
   return Promise.race([promise, deadline]).finally(() => clearTimeout(timer));
-}
-
-// Reach the point where Start is enabled without pressing it.
-async function readyToStart(page) {
-  await page.locator("#audio-heard").click();
-  await page.locator("#camera-skip").click();
-  await page.waitForFunction(
-    () => !document.querySelector("#audio-check-join").disabled,
-  );
 }
 
 // Two clicks in one task, before any response can re-render the button.
@@ -254,10 +241,6 @@ async function recordedPage(
   consentRefused = false,
   options = {},
 ) {
-  if (!browser) {
-    t.skip("playwright chromium unavailable");
-    return null;
-  }
   // Registered before context cleanup, so held handlers settle while their
   // page still exists. Only the explicitly superseded document request may be canceled.
   const pending = options.pendingReload ? await pendingResponses(t) : null;
@@ -413,8 +396,7 @@ for (const recording of [false, true]) {
     for (const selection of ["practice", "strict"]) {
       if (identity === "guest" && (recording || selection === "strict"))
         continue;
-      test(`pending token reload: ${recording ? "on" : "off"} ${identity} ${selection}`, async (t) => {
-        if (!browser) return t.skip("playwright chromium unavailable");
+      it(`pending token reload: ${recording ? "on" : "off"} ${identity} ${selection}`, async (t) => {
         let page, pending, seen;
         if (recording) {
           ({ page, pending, seen } = await recordedPage(
@@ -473,13 +455,7 @@ for (const recording of [false, true]) {
         );
         await ready();
         assert.equal(pending.calls.length, 1, "new document waits for Start");
-        assert.equal(
-          await page.evaluate(
-            (key) => sessionStorage.getItem(key),
-            STRICT_ASSIGNMENT_KEY,
-          ),
-          null,
-        );
+        assert.equal(await storedReceipt(page), null);
         await doubleStart(page);
         const second = await pending.waitFor(2);
         assert.equal(
@@ -509,17 +485,10 @@ for (const recording of [false, true]) {
         else {
           await page.waitForFunction(() => window.roomJoins.length === 1);
           if (recording)
-            await page.waitForFunction(
-              () =>
-                document.querySelector("#recording-state").textContent ===
-                "Recording.",
-            );
+            await waitForText(page, "#recording-state", "Recording.");
           if (selection === "strict")
             assert.equal(
-              await page.evaluate(
-                (key) => sessionStorage.getItem(key),
-                STRICT_ASSIGNMENT_KEY,
-              ),
+              await storedReceipt(page),
               recording ? "recorded-assignment-2" : "pending-off-2",
             );
         }
@@ -536,10 +505,7 @@ for (const recording of [false, true]) {
         );
         if (selection === "strict")
           assert.equal(
-            await page.evaluate(
-              (key) => sessionStorage.getItem(key),
-              STRICT_ASSIGNMENT_KEY,
-            ),
+            await storedReceipt(page),
             recording && identity === "self-declared"
               ? null
               : recording
@@ -574,9 +540,7 @@ async function recordedReady(page) {
   if (!restored)
     assert.equal(await page.locator("#audio-check-join").isDisabled(), true);
   await page.locator("#recording-consent").check();
-  await page.waitForFunction(
-    () => !document.querySelector("#audio-check-join").disabled,
-  );
+  await waitForEnabled(page, "#audio-check-join");
   return restored;
 }
 
@@ -588,31 +552,24 @@ async function recordedRefused(page, selection) {
       "Retry media preflight",
     );
   } else {
-    await page.waitForFunction(
-      () => document.querySelector("#agent-state").textContent === "Offline",
-    );
+    await waitForText(page, "#agent-state", "Offline");
     assert.equal(await page.evaluate(() => window.roomJoins.length), 0);
   }
   assert.notEqual(
     await page.locator("#recording-state").textContent(),
     "Recording.",
   );
-  if (selection === "strict")
-    assert.equal(
-      await page.evaluate(
-        (key) => sessionStorage.getItem(key),
-        STRICT_ASSIGNMENT_KEY,
-      ),
-      null,
-    );
+  if (selection === "strict") assert.equal(await storedReceipt(page), null);
 }
 
 for (const selection of ["practice", "strict"]) {
   for (const identity of ["oauth", "self-declared"]) {
-    test(`recording-enabled ${identity} ${selection} counts page lifecycle requests`, async (t) => {
-      const ctx = await recordedPage(t, selection, identity);
-      if (!ctx) return;
-      const { page, seen, release, firstToken } = ctx;
+    it(`recording-enabled ${identity} ${selection} counts page lifecycle requests`, async (t) => {
+      const { page, seen, release, firstToken } = await recordedPage(
+        t,
+        selection,
+        identity,
+      );
       assert.equal(await recordedReady(page), false);
       assert.deepEqual(
         [seen.consents.length, seen.tokens.length, seen.starts.length],
@@ -636,11 +593,7 @@ for (const selection of ["practice", "strict"]) {
       );
       release();
       if (identity === "oauth") {
-        await page.waitForFunction(
-          () =>
-            document.querySelector("#recording-state").textContent ===
-            "Recording.",
-        );
+        await waitForText(page, "#recording-state", "Recording.");
         assert.deepEqual(seen.order.slice(0, 3), [
           "consent:recorded-1",
           "token:recorded-1",
@@ -667,11 +620,7 @@ for (const selection of ["practice", "strict"]) {
       assert.equal(seen.tokens.length, 1, "reload waits for another Start");
       await page.locator("#audio-check-join").click();
       if (identity === "oauth") {
-        await page.waitForFunction(
-          () =>
-            document.querySelector("#recording-state").textContent ===
-            "Recording.",
-        );
+        await waitForText(page, "#recording-state", "Recording.");
         assert.equal(seen.starts.length, 2);
         assert.equal(
           seen.tokens[1].previousAssignment,
@@ -700,9 +649,8 @@ for (const selection of ["practice", "strict"]) {
       );
     });
   }
-  test(`recording-enabled guest ${selection} redirects before consent or token`, async (t) => {
+  it(`recording-enabled guest ${selection} redirects before consent or token`, async (t) => {
     const ctx = await recordedPage(t, selection, "guest");
-    if (!ctx) return;
     await ctx.page.waitForURL(`${base}/`);
     assert.deepEqual(
       [
@@ -719,12 +667,10 @@ for (const selection of ["practice", "strict"]) {
 
 for (const selection of ["practice", "strict"]) {
   for (const stage of ["headers", "body"]) {
-    test(`${selection} recovers from a recording consent timeout at ${stage}`, async (t) => {
-      const ctx = await recordedPage(t, selection, "oauth", false, {
+    it(`${selection} recovers from a recording consent timeout at ${stage}`, async (t) => {
+      const { page, seen } = await recordedPage(t, selection, "oauth", false, {
         stallConsent: stage,
       });
-      if (!ctx) return;
-      const { page, seen } = ctx;
       await recordedReady(page);
       // Keep the real fetch and body reader. Pick the deadline by its
       // signal, since the SDK and token waits have the same duration.
@@ -791,10 +737,7 @@ for (const selection of ["practice", "strict"]) {
         assert.equal(await retry.isEnabled(), true);
         assert.equal(await retry.isVisible(), true);
       } else {
-        await page.waitForFunction(
-          () =>
-            document.querySelector("#agent-state").textContent === "Offline",
-        );
+        await waitForText(page, "#agent-state", "Offline");
         assert.equal(
           await page.locator("#presence-banner").textContent(),
           "The interview connection timed out. Offline practice is ready. You can still work the problem, but it will not create a personalized evaluation.",
@@ -819,24 +762,14 @@ for (const selection of ["practice", "strict"]) {
     });
   }
 
-  test(`recording-enabled ${selection} consent refusal never asks for a token`, async (t) => {
+  it(`recording-enabled ${selection} consent refusal never asks for a token`, async (t) => {
     const ctx = await recordedPage(t, selection, "oauth", true);
-    if (!ctx) return;
     await recordedReady(ctx.page);
     await ctx.page.locator("#audio-check-join").click();
     if (selection === "strict") {
       await strictFailure(ctx.page, "Fixture consent refused");
-      assert.equal(
-        await ctx.page.evaluate(
-          (key) => sessionStorage.getItem(key),
-          STRICT_ASSIGNMENT_KEY,
-        ),
-        null,
-      );
-    } else
-      await ctx.page.waitForFunction(
-        () => document.querySelector("#agent-state").textContent === "Offline",
-      );
+      assert.equal(await storedReceipt(ctx.page), null);
+    } else await waitForText(ctx.page, "#agent-state", "Offline");
     assert.deepEqual(
       [
         ctx.seen.consents.length,
@@ -862,7 +795,7 @@ for (const selection of ["practice", "strict"]) {
 for (const identity of ["oauth", "self-declared", "guest"]) {
   for (const selection of ["practice", "strict"]) {
     if (identity === "guest" && selection === "strict") continue;
-    test(`${identity} ${selection} counts Start, reconnect and reload requests`, async (t) => {
+    it(`${identity} ${selection} counts Start, reconnect and reload requests`, async (t) => {
       let requests = 0;
       let consents = 0;
       const bodies = [];
@@ -901,7 +834,6 @@ for (const identity of ["oauth", "self-declared", "guest"]) {
           guestModeAvailable: true,
         },
       );
-      if (!page) return;
       await page.route("**/api/interviews", (route) => {
         consents++;
         return route.fulfill({

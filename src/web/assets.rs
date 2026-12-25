@@ -141,7 +141,7 @@ fn static_candidates(path: &str) -> Option<Vec<String>> {
 }
 
 /// Keeps filesystem metadata probes off the async runtime's worker threads.
-pub(crate) async fn file_metadata(path: &Path) -> Option<std::fs::Metadata> {
+async fn file_metadata(path: &Path) -> Option<std::fs::Metadata> {
     tokio::fs::metadata(path)
         .await
         .ok()
@@ -245,16 +245,15 @@ pub(crate) async fn runtime_config_handler(State(state): State<AppState>) -> Res
 }
 
 /// Revalidate ordinary assets without retransmitting unchanged bodies.
-pub(crate) const STATIC_CACHE_CONTROL: HeaderValue = HeaderValue::from_static("no-cache");
+const STATIC_CACHE_CONTROL: HeaderValue = HeaderValue::from_static("no-cache");
 
 /// Vendor upgrades keep filenames, so cache for a day rather than indefinitely.
-pub(crate) const VENDOR_CACHE_CONTROL: HeaderValue =
-    HeaderValue::from_static("public, max-age=86400");
+const VENDOR_CACHE_CONTROL: HeaderValue = HeaderValue::from_static("public, max-age=86400");
 
 /// A cheap weak validator from nanosecond modification time and length.
 /// It avoids hashing large assets per request but can miss edits preserving
 /// both.
-pub(crate) fn file_etag(metadata: &std::fs::Metadata) -> Option<HeaderValue> {
+fn file_etag(metadata: &std::fs::Metadata) -> Option<HeaderValue> {
     let modified = metadata
         .modified()
         .ok()?
@@ -417,7 +416,7 @@ fn embedded_etag(file: &rust_embed::EmbeddedFile) -> HeaderValue {
     HeaderValue::from_str(&format!("\"{digest:032x}\"")).expect("hex is a valid header value")
 }
 
-pub(crate) fn content_type(path: &Path) -> Option<HeaderValue> {
+fn content_type(path: &Path) -> Option<HeaderValue> {
     let value = match path.extension().and_then(|extension| extension.to_str()) {
         Some("css") => "text/css; charset=utf-8",
         Some("html") => "text/html; charset=utf-8",

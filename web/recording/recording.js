@@ -5,7 +5,7 @@
 // the credential arrive in the query string and this file asserts nothing about
 // their lifetime: the token is minted by Egress, not by CodeTrial.
 
-import { isAgent } from "/lib.js";
+import { formatTime, isAgent } from "/lib.js";
 import {
   BOARD_HEIGHT,
   BOARD_WIDTH,
@@ -235,10 +235,7 @@ export function applyReplayEvent(event) {
 }
 
 function clockText(remainingSeconds) {
-  const whole = Math.max(0, Math.floor(remainingSeconds));
-  const minutes = String(Math.floor(whole / 60)).padStart(2, "0");
-  const seconds = String(whole % 60).padStart(2, "0");
-  return `${minutes}:${seconds}`;
+  return formatTime(Math.max(0, Math.floor(remainingSeconds)));
 }
 
 function jimLabel(state) {

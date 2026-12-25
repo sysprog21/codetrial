@@ -1,6 +1,5 @@
 """The shape of the mutation job and the aggregate status in check.yml."""
 
-import importlib.util
 import os
 from pathlib import Path
 import re
@@ -10,12 +9,9 @@ import subprocess
 import tempfile
 import unittest
 
+import support
+
 ROOT = Path(__file__).resolve().parents[1]
-SPEC = importlib.util.spec_from_file_location(
-    "check_workflow_support", ROOT / "tests/support.py"
-)
-support = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(support)
 
 
 def header(body, key):

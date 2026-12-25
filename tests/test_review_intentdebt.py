@@ -1,6 +1,5 @@
 """The three-debt signals: what is observed, never a score, never written for anyone."""
 
-import importlib.util
 import json
 import subprocess
 import sys
@@ -8,19 +7,14 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import support
+
 SKILL = Path(__file__).resolve().parents[1] / ".claude/skills/codetrial-review"
 
 
-def load(name, file):
-    spec = importlib.util.spec_from_file_location(name, SKILL / file)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-debt = load("intentdebt", "intentdebt.py")
-diffmodel = load("diffmodel_for_debt", "diffmodel.py")
-workbench = load("review_workbench_for_debt", "workbench.py")
+debt = support.load(SKILL / "intentdebt.py")
+diffmodel = support.load(SKILL / "diffmodel.py")
+workbench = support.load(SKILL / "workbench.py")
 
 DIFF = """diff --git a/src/cache.rs b/src/cache.rs
 --- a/src/cache.rs

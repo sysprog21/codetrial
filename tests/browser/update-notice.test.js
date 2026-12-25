@@ -1,7 +1,7 @@
-import { test, before, after } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { launchChromium, startStaticServer } from "./source.js";
+import { base, browser, browserSuite, it, restorePage } from "./suite.js";
 import {
   UPDATE_DISMISSED_KEY,
   mountUpdateNotice,
@@ -389,31 +389,18 @@ test("a server with the check off, or one that cannot answer, is not asked again
 // The page itself, in Chromium: the markup, app.js wiring it on load, and the
 // keyboard path a candidate takes through it.
 
-let browser = null;
-let server = null;
-let base = "";
 let update = newer();
 
-before(async () => {
-  browser = await launchChromium();
-  if (!browser) return;
-  ({ server, base } = await startStaticServer({
-    handle: async (request, response, url) => {
-      if (url.pathname !== "/api/update") return false;
-      response.setHeader("content-type", "application/json");
-      response.end(JSON.stringify(update));
-      return true;
-    },
-  }));
+browserSuite({
+  handle: async (request, response, url) => {
+    if (url.pathname !== "/api/update") return false;
+    response.setHeader("content-type", "application/json");
+    response.end(JSON.stringify(update));
+    return true;
+  },
 });
 
-after(async () => {
-  await browser?.close();
-  await new Promise((closed) => (server ? server.close(closed) : closed()));
-});
-
-test("the lobby shows a newer release on load and dismisses it by keyboard", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("the lobby shows a newer release on load and dismisses it by keyboard", async (t) => {
   const context = await browser.newContext();
   t.after(() => context.close());
   const page = await context.newPage();
@@ -446,8 +433,7 @@ test("the lobby shows a newer release on load and dismisses it by keyboard", asy
   await notice.getByRole("status").filter({ hasText: "0123456" }).waitFor();
 });
 
-test("coming back to the lobby from an interview checks again", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("coming back to the lobby from an interview checks again", async (t) => {
   const context = await browser.newContext();
   t.after(() => context.close());
   const page = await context.newPage();
@@ -466,10 +452,6 @@ test("coming back to the lobby from an interview checks again", async (t) => {
 
   // Leaving an interview restores the cached lobby rather than loading it.
   update = newer("0123456");
-  await page.evaluate(() =>
-    window.dispatchEvent(
-      new PageTransitionEvent("pageshow", { persisted: true }),
-    ),
-  );
+  await restorePage(page);
   await notice.getByRole("status").filter({ hasText: "0123456" }).waitFor();
 });

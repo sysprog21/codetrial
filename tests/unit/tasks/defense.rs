@@ -214,6 +214,11 @@ fn a_trace_reads_into_the_table_of_its_window() {
     read_trace(b"no header").unwrap_err();
 }
 
+/// The first divergence of two whole logs, compared as an attempt does.
+fn first_divergence(clean: &str, bug: &str) -> Option<u64> {
+    obs::first_divergence(&obs::retire_digest(clean), &obs::retire_digest(bug))
+}
+
 #[test]
 fn the_first_divergence_is_the_bug_models_cycle_of_the_first_differing_record() {
     let clean =
@@ -230,6 +235,20 @@ fn the_first_divergence_is_the_bug_models_cycle_of_the_first_differing_record() 
             (3, "pc=00000004 b".to_owned()),
             (5, "pc=0000000c x".to_owned())
         ]
+    );
+}
+
+/// The retire log is the student's own harness output, so an idle count can
+/// be any number: the cycle stays at the last one countable rather than
+/// overflowing past it.
+#[test]
+fn a_retire_log_idle_to_the_last_cycle_does_not_overflow() {
+    let log = format!("idle {}\npc=00000000 a\npc=00000004 b\n", u64::MAX);
+    assert_eq!(first_divergence(&log, &log), None);
+    assert_eq!(
+        first_divergence(&log, "pc=00000000 a\n"),
+        Some(u64::MAX),
+        "the first record is at the last cycle"
     );
 }
 
@@ -713,18 +732,10 @@ fn an_attempt_records_predictions_runs_and_the_bug_claim() {
 /// prompt is the examiner's, with the items and without the bug.
 #[test]
 fn a_defense_is_admitted_with_its_attempt_and_examined_by_jim() {
-    use crate::tasks::access::{Admission, TaskService};
-    use crate::tasks::test_support::{SITE, assignment, preparation};
+    use crate::tasks::test_support::{admit_defense, assignment, defense_service, preparation};
 
     let repo = student_repo("admission");
-    let plaintext = json!({"packageVersion": 1, "setId": "mycpu", "setVersion": 1,
-        "rules": {"durationMin": 60, "maxHintRungs": 0, "closesAt": null,
-            "lookAwaySeconds": 8, "rulesNote": null},
-        "defense": config()});
-    let set = crate::tasks::package::decode("mycpu", 1, &serde_json::to_vec(&plaintext).unwrap())
-        .unwrap();
-    let service = TaskService::new();
-    service.insert_unlocked(1, SITE, std::sync::Arc::new(set));
+    let service = defense_service(1, &config());
     let assignment = assignment("mycpu", 1);
     let defense_config = service.defense_config(1, &assignment).unwrap();
 
@@ -743,23 +754,7 @@ fn a_defense_is_admitted_with_its_attempt_and_examined_by_jim() {
     assert_eq!(refused.code, "workspace_required");
 
     let slot = prepare((*defense_config).clone(), repo.path()).unwrap();
-    let admission = service
-        .begin_admission(
-            1,
-            ("learner", 42),
-            &assignment,
-            TASK_ID,
-            "with-slot",
-            crate::tasks::access::Preparation {
-                defense: Some(slot.clone()),
-                ..preparation()
-            },
-            100,
-        )
-        .unwrap();
-    let Admission::New(task) = admission else {
-        panic!("a first admission is new")
-    };
+    let task = admit_defense(&service, 1, ("learner", 42), "with-slot", &slot);
 
     // A retried Start is answered from its first admission, before any checkout
     // is prepared again; until that is answered, it waits.
@@ -1073,14 +1068,12 @@ fn a_defense_is_admitted_with_its_attempt_and_examined_by_jim() {
     // kept after the request before, and says so. This session finished, so its
     // marks are given.
     let held = slot.try_lock().unwrap();
-    slot.set_running(true);
     let asked = std::time::Instant::now();
-    let ended = crate::tasks::report::ended(&session, "room");
+    let ended = slot.while_running(|| crate::tasks::report::ended(&session, "room"));
     assert!(
         asked.elapsed() < std::time::Duration::from_secs(5),
         "a run in progress is not waited for"
     );
-    slot.set_running(false);
     drop(held);
     assert_eq!(ended["assessmentMode"], "defense");
     assert_eq!(ended["defense"]["runningAtEnd"], true);
@@ -1091,6 +1084,10 @@ fn a_defense_is_admitted_with_its_attempt_and_examined_by_jim() {
     );
     let free = crate::tasks::report::ended(&session, "room");
     assert_eq!(free["defense"]["runningAtEnd"], false);
+
+    // A run that panicked is over: the short request below is still waited for.
+    let work = std::panic::AssertUnwindSafe(|| slot.while_running(|| panic!("the run died")));
+    assert!(std::panic::catch_unwind(work).is_err());
 
     // A short request holding the attempt is waited for, not reported as a run
     // in progress. The lock is released only once the other thread is about to

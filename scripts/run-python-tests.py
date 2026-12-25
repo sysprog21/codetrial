@@ -29,6 +29,11 @@ def load_cases(path):
     By path rather than by module name: the gate names these files directly and
     `tests/` is not a package, so `unittest`'s own discovery refuses it.
     """
+    # A suite imports support.py beside it. Appended, so nothing there can hide
+    # a standard module.
+    beside = os.path.dirname(os.path.abspath(path))
+    if beside not in sys.path:
+        sys.path.append(beside)
     name = os.path.splitext(os.path.basename(path))[0]
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)

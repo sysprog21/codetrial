@@ -438,7 +438,11 @@ its Egress job is still running. `stopped_at` is what says it: a row with an
 egress id, no `stopped_at`, and a state the provider should not be running under
 is a job that has not agreed to end, and every sweep asks again until it does.
 It is written when a stop succeeds and when an `egress_ended` webhook arrives,
-because the job is over either way. An `egress_updated` carrying
+because the job is over either way. A stop LiveKit refuses with
+`failed_precondition` counts as one that succeeded: that is its answer for a job
+already ending or over, which is all the sweep can learn once `egress_ended` is
+lost. `not_found` stays a refusal, since a key for another project gets it about
+a job that is still running. An `egress_updated` carrying
 `EGRESS_ACTIVE` writes nothing: marking a running job stopped would tell the
 sweep to stop watching it.
 
@@ -470,6 +474,19 @@ produced is scheduled for deletion. The withdrawal is written down before the
 provider is told, because the other order loses the withdrawal when the stop
 fails.
 
+The withdrawal and the end of the recording are two writes, so the process can
+die, or the database fail, between them. Every sweep therefore starts with the
+active recordings whose interview has withdrawn consent, and ends them the same
+way whatever their age, the delivery queue or the kill switch say. A row that
+names no egress id may still have a job, from a start whose answer was lost, so
+the provider is asked first and that job is written on the row and stopped. While
+the provider cannot answer, the row waits for the next sweep, for at most fifteen
+minutes after consent was withdrawn. Counted from the withdrawal and not from
+the row's last write, which withdrawing does not touch: a start whose answer was
+lost long before would otherwise not wait at all, and the row would end naming
+no job for anything to stop. The stale rule below leaves a withdrawn row to this
+pass for the same reason.
+
 ### Retries and the sweeper
 
 Three retries after the first attempt: one minute, then five, then fifteen. The
@@ -484,7 +501,8 @@ anything. A start that succeeded and whose id this side never wrote down leaves
 a job nothing knows about, and starting again would make a second: two bills,
 two files, and neither stoppable by a candidate withdrawing consent. Not knowing
 is not permission to start a second one, so a failed reconciliation spends a
-retry rather than starting.
+retry rather than starting. The claim that takes a retry reads consent again, as
+the first attempt does.
 
 The sweeper runs at startup and every minute after. At startup because a process
 that died mid-interview left rows no request will ever touch again; repeatedly
@@ -492,7 +510,8 @@ because a schedule checked less often than its own first step is a different
 schedule. A row in an active state whose `updated_at` has not moved for its own
 bound is stopped and failed with reason `abandoned`, except a row the delivery
 queue still holds work for, which is the queue's to finish unless the kill
-switch is set.
+switch is set. A pass can spend minutes on provider calls after it reads its
+rows, so a row written since that read is left for the next pass.
 
 The bound is fifteen minutes for every state except `recording`, which gets
 `CODETRIAL_RECORDING_MAX_MINUTES` plus five. `recording` is the one state with
@@ -509,7 +528,8 @@ project could end another project's recording by naming its room.
 
 `CODETRIAL_RECORDING_KILL_SWITCH` refuses new starts inside the same statement
 that would have created them, and the next sweep stops everything already
-running with reason `kill_switch` and a structured line on stderr. A switch that
+running with reason `kill_switch` and a structured line on stderr, except a
+recording whose consent was withdrawn, which keeps that reason. A switch that
 can be raced is not a kill switch.
 
 ## Failures, and what a person does about them
@@ -547,8 +567,8 @@ object out from under that would leave a recording whose recovery is "retry the
 delivery" with nothing left to deliver. Not knowing the winner is not
 permission to delete either.
 
-The sweep fails a `transferring` row only under the kill switch or when no
-queue row names it. It first queues every `transferring` row it finds without
+With consent in place, the sweep fails a `transferring` row only under the kill
+switch or when no queue row names it. It first queues every `transferring` row it finds without
 one, so the second case takes an insert that failed. Outside the kill
 switch a row that already says `drive_failed` keeps it, because overwriting it
 with `abandoned` would change the recovery from "retry the delivery" to "record
@@ -732,7 +752,7 @@ review without a recording to review it beside.
 | `413 replay_event_too_large` | one payload over 64 KiB |
 | `413 replay_batch_too_large` | over 32 events, or over 256 KiB of body |
 | `413 replay_quota_exceeded` | the interview is at one of its two ceilings |
-| `404 recording_not_found` | no such interview, not this account's, or consent withdrawn |
+| `404 recording_not_found` | no such interview, not this account's, consent withdrawn, or its recording deleted |
 | `404 recording_not_enabled` | this server records nothing |
 
 A batch is all of its events or none. A batch that stored its first half and
@@ -747,6 +767,12 @@ while the replay keeps growing is not withdrawal. What is already stored is the
 deletion path's to remove, not ingest's, with one exception: an interview that
 has no recording has no deletion to wait for, so withdrawing consent removes its
 replay in the same transaction.
+
+A deleted recording closes ingest the same way. The deletion removes the
+replay, and a batch that arrives after it would store candidate material
+that retention already gave up, so it is answered as an id that was never
+this account's. The check runs inside the batch's write transaction, so a
+batch lands before the deletion or is refused after it.
 
 Cross-account is `404` rather than `403`, the same as everywhere else an
 interview id arrives from a browser: an account that does not own an interview
@@ -796,14 +822,14 @@ signed it has to belong to the project that owns that room, the same rule the
 webhook route applies. The room then names the recording, which names the
 interview, which is whose replay is returned.
 
-The rule this enforces, stated plainly, is that a participant of a room may read
-that room's replay. It is not narrower than that, and the ceiling is worth
-writing down: a candidate's own join token and an observer token would pass it
-too. Today that grants nothing, because every join token for an interview room
-belongs either to the account that owns the interview or to this server's own
-agent, and the observer route only issues one to the interview's owner. A
-credential handed to anyone else, a reviewer's viewing token among them, would
-have to narrow this check first. Whether the Egress token carries a
+The rule this enforces, stated plainly, is that a participant of a room other
+than the pages this server serves may read that room's replay. A candidate's
+join token and an observer token are refused by their identity, because a
+pinned development room is handed from one interview to the next and a token
+kept from an earlier one names it too. Egress chooses the recorder's identity,
+so the check turns away the identities this server mints rather than requiring
+the recorder's. A credential handed to anyone else, a reviewer's viewing token
+among them, would have to narrow this check first. Whether the Egress token carries a
 distinguishing grant, `hidden` or `recorder`, that this check could require is
 not known: it can only be read from a token LiveKit issues to a real Egress, and
 no check here records one.
@@ -1087,7 +1113,9 @@ never stored, which finishes a file with a hole in it.
 queue row by hand. The worker reopens a `drive_failed` recording when it claims
 one, guarded in the statement rather than in the transition table: "failed for
 this one reason" is not a state the table has, and giving it one would make every
-other failure re-openable too. The bytes never left the staging bucket, which is
+other failure re-openable too. When the database fails to write the reopen, the
+claim is left to expire rather than released, since releasing would delete the
+queue row and the retry with it. The bytes never left the staging bucket, which is
 why this is a delivery to retry rather than an interview to record again.
 The sweeper and the worker run side by side, so a deletion claims its row
 before it deletes anything, by writing `expires_at` on a row in `ready`,

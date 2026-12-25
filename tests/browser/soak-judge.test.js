@@ -8,10 +8,9 @@ import * as fixtures from "./soak-judge-fixtures.js";
 
 const ROOM = "interview-browser-1";
 
-function line(fields, room = ROOM) {
-  const { trigger, handover, fallback = "none", at = "1:00.000" } = fields;
-  return `replacement: at=${at} resumed=${handover === "resumed"} trigger=${trigger} handover=${handover} fallback=${fallback} rotation_gap_ms=500 checkpoint_age=none owed=true room=${room}\n`;
-}
+/// A line whose episode is the minute it was logged at.
+const line = (fields, room = ROOM) =>
+  identified(fields, Number.parseInt(fields.at ?? "1:00.000", 10), room);
 
 const parse = (log, room = ROOM) => judge.parseReplacements(log, room);
 const verdict = (log, flags = {}) =>
@@ -195,8 +194,7 @@ test("the advisory counts only in its own room", () => {
   assert.equal(judge.roomLogged(mine.trimEnd(), needle, ROOM), false);
 });
 
-// Lifecycle identity. The legacy `replacement:` line has no ids and is told
-// apart by its displayed clock; a line with ids is told apart by them.
+// Lifecycle identity.
 
 const ids = (n, extra = "") =>
   `pid=7 session=1 episode=${n} replacement=${n} old_socket=${n} new_socket=${n + 1} obligation=none interview_ms=${n * 1000}${extra}`;
@@ -205,6 +203,10 @@ function identified(fields, n, room = ROOM) {
   const { trigger, handover, fallback = "none", at = "1:00.000" } = fields;
   return `replacement: at=${at} resumed=${handover === "resumed"} trigger=${trigger} handover=${handover} fallback=${fallback} rotation_gap_ms=500 checkpoint_age=none owed=true (candidate=false) owed_chars=0 editor_chars=0 ${ids(n)} room=${room}\n`;
 }
+
+/// `line` with the named fields cut out of it.
+const without = (line, ...names) =>
+  names.reduce((cut, name) => cut.replace(` ${name}=`, " cut="), line);
 
 const start = (n, extra = {}, room = ROOM) => {
   const f = {
@@ -240,10 +242,10 @@ test("two swaps at the same displayed clock are two replacements by id", () => {
   const found = parse(log);
   assert.equal(found.length, 2);
   assert.deepEqual(
-    found.map((r) => [r.episode, r.replacement, r.legacy]),
+    found.map((r) => [r.episode, r.replacement]),
     [
-      [1, 1, false],
-      [2, 2, false],
+      [1, 1],
+      [2, 2],
     ],
   );
   assert.equal(found[0].at, found[1].at);
@@ -255,29 +257,43 @@ test("the same identified swap read from two logs is one replacement", () => {
   assert.equal(parse(line + again).length, 1);
 });
 
-test("legacy lines without ids still parse and still dedupe by clock", () => {
-  const legacy = line({ trigger: "goaway", handover: "resumed" });
-  const found = parse(legacy + legacy);
-  assert.equal(found.length, 1);
-  assert.equal(found[0].legacy, true);
-  assert.equal(found[0].episode, null);
-  // A legacy and an identified line at one clock are distinct replacements.
-  const both = parse(
-    legacy + identified({ trigger: "goaway", handover: "resumed" }, 1),
+test("a line missing any of its ids is kept and fails the soak", () => {
+  const rotation = { trigger: "goaway", handover: "resumed" };
+  const whole = identified(rotation, 1);
+  assert.equal(verdict(whole), "pass");
+  for (const missing of [
+    ["pid", "session", "episode", "replacement"],
+    ["pid"],
+    ["session"],
+    ["episode"],
+    ["replacement"],
+  ]) {
+    const log = without(whole, ...missing);
+    assert.equal(parse(log + log).length, 1);
+    assert.equal(parse(whole + log).length, 2);
+    const result = judge.judgeSoak({
+      replacements: parse(whole + log),
+      goAway: true,
+      expired: false,
+      mode: "pilot",
+    });
+    assert.equal(result.verdict, "fail", missing.join());
+    assert.match(result.reasons[0], /without its ids/);
+  }
+  // Two such lines logged at different clocks stay two, so the failure names
+  // each of them.
+  const ids = ["pid", "session", "episode", "replacement"];
+  const first = without(identified({ ...rotation, at: "1:00.000" }, 1), ...ids);
+  const second = without(
+    identified({ ...rotation, at: "2:00.000" }, 1),
+    ...ids,
   );
-  assert.equal(both.length, 2);
-  // The verdict still reads the legacy fields exactly as before.
-  assert.equal(verdict(legacy), "pass");
-});
-
-test("a line with only some ids is read as legacy, not as an identity", () => {
-  const partial = line({ trigger: "goaway", handover: "resumed" }).replace(
-    " room=",
-    " episode=1 room=",
-  );
-  const found = parse(partial + partial);
-  assert.equal(found.length, 1);
-  assert.equal(found[0].legacy, true);
+  assert.equal(parse(first + second).length, 2);
+  // At one clock, the ids that remain still tell two episodes apart.
+  const one = without(identified(rotation, 1), "replacement");
+  const two = without(identified(rotation, 2), "replacement");
+  assert.equal(parse(one + two).length, 2);
+  assert.equal(parse(one + one).length, 1);
 });
 
 test("every start resolves once: installed, failed, cancelled and no_setup", () => {
@@ -433,8 +449,6 @@ test("merging across reads keys replacements by id, not by displayed clock", () 
   const b = parse(identified({ trigger: "goaway", handover: "resumed" }, 2))[0];
   assert.equal(a.at, b.at);
   assert.notEqual(judge.replacementKey(a), judge.replacementKey(b));
-  const legacy = parse(line({ trigger: "goaway", handover: "resumed" }))[0];
-  assert.equal(judge.replacementKey(legacy), `at:${legacy.at}`);
 });
 
 test("a copy of a start read after its end does not reopen the episode", () => {
@@ -556,9 +570,9 @@ test("a logged swap with no installed episode is not covered by the others", () 
     0,
   );
   assert.equal(judge.replacementsWithoutEpisode(replacements, other).length, 1);
-  // A legacy line has no ids to match and is left to the zero-episode check.
-  const legacy = parse(line({ trigger: "goaway", handover: "resumed" }));
-  assert.equal(judge.replacementsWithoutEpisode(legacy, other).length, 0);
+  // A line without ids matches no episode.
+  const bare = parse(without(swap, "pid", "session", "episode", "replacement"));
+  assert.equal(judge.replacementsWithoutEpisode(bare, covered).length, 1);
 });
 
 test("an end line ahead of its start is pending until the verdict is final", () => {
@@ -1375,13 +1389,19 @@ test("rotation facts without the episodes leave the counts unknown", () => {
 
 test("rotation facts keep what a reader must not count as a rotation", () => {
   // Episode 2 never ended, so nothing says its replacement line is its own; a
-  // legacy line has no ids, a degraded handover kept nothing, and an end line
+  // line without ids has no episode, a degraded handover kept nothing, and an end line
   // names an episode that never started.
   const log =
     rotated(1) +
     start(2) +
     identified({ trigger: "goaway", handover: "resumed" }, 2) +
-    line({ trigger: "goaway", handover: "resumed", at: "9:00.000" }) +
+    without(
+      line({ trigger: "goaway", handover: "resumed", at: "9:00.000" }),
+      "pid",
+      "session",
+      "episode",
+      "replacement",
+    ) +
     start(3) +
     end(3, "installed") +
     identified({ trigger: "goaway", handover: "degraded" }, 3) +

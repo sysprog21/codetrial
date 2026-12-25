@@ -27,17 +27,14 @@ import unittest
 from unittest import mock
 from pathlib import Path
 
+import support
+
 ROOT = Path(__file__).resolve().parents[1]
 TOOL = ROOT / "scripts" / "interview-run-budget.py"
 STUBS = ROOT / "tests" / "stubs" / "interview-run-budget"
 WORKER = STUBS / "fake_worker.py"
 DRIVER = STUBS / "guard-driver.cjs"
 
-SUPPORT_SPEC = importlib.util.spec_from_file_location(
-    "support", Path(__file__).with_name("support.py")
-)
-support = importlib.util.module_from_spec(SUPPORT_SPEC)
-SUPPORT_SPEC.loader.exec_module(support)
 
 SPEC = importlib.util.spec_from_file_location("interview_run_budget", TOOL)
 irb = importlib.util.module_from_spec(SPEC)
@@ -46,6 +43,11 @@ SPEC.loader.exec_module(irb)
 
 ACTIONS = ["candidate_join", "mic_1", "edit_1", "board_1"]
 HEX = "a" * 64
+HARD_SCOPES = {
+    "scripted_actions": "hard",
+    "wall_time": "hard",
+    "agent_alive_exposure": "hard",
+}
 
 
 def sha256(path):
@@ -142,15 +144,8 @@ class Scratch(unittest.TestCase):
         path.write_text(json.dumps(self.manifest(**overrides)))
         return path
 
-    def launch(self, mode, *, extra=(), env=None, manifest=None, **overrides):
-        """The launcher over a fake worker; returns (process, seconds)."""
-        path = manifest or self.write_manifest(**overrides)
-        environment = dict(os.environ)
-        environment.update(
-            FAKE_MODE=mode, FAKE_DIR=str(self.fake), IRB_MODULE=str(TOOL), **(env or {})
-        )
-        started = time.monotonic()
-        command = [
+    def command(self, path, extra):
+        return [
             sys.executable,
             str(TOOL),
             "run",
@@ -169,8 +164,17 @@ class Scratch(unittest.TestCase):
             sys.executable,
             str(WORKER),
         ]
+
+    def launch(self, mode, *, extra=(), env=None, manifest=None, **overrides):
+        """The launcher over a fake worker; returns (process, seconds)."""
+        path = manifest or self.write_manifest(**overrides)
+        environment = dict(os.environ)
+        environment.update(
+            FAKE_MODE=mode, FAKE_DIR=str(self.fake), IRB_MODULE=str(TOOL), **(env or {})
+        )
+        started = time.monotonic()
         result = subprocess.run(
-            command,
+            self.command(path, extra),
             env=environment,
             stdin=subprocess.DEVNULL,
             capture_output=True,
@@ -433,17 +437,6 @@ class PermitServiceTests(Scratch):
         reply = self.ask(service, "mic_1", 2)
         self.assertEqual((reply["granted"], reply["reason"]), (False, "draining"))
         self.assertTrue(self.ask(service, "end", 2)["granted"])
-
-    def test_counts_survive_a_service_restart_from_the_ledger(self):
-        first = self.service()
-        self.assertTrue(self.ask(first, "candidate_join", 1)["granted"])
-        self.assertTrue(self.ask(first, "mic_1", 2)["granted"])
-        restarted = self.service()
-        self.assertEqual(restarted.count(), 2)
-        self.assertFalse(self.ask(restarted, "mic_1", 3)["granted"])
-        self.assertFalse(self.ask(restarted, "edit_1", 3)["granted"])
-        # The duplicate above was a fault, so only the reserved End is left.
-        self.assertTrue(self.ask(restarted, "end", 3)["granted"])
 
     def test_a_pinned_binary_that_changed_blocks_the_join(self):
         service = self.service(verify_join_binaries=True)
@@ -799,11 +792,7 @@ class LauncherRunTests(Scratch):
             cleanup_reserve_s=5,
             selected_duration_s=2,
             limits={"agent_alive_s": 100},
-            scopes={
-                "scripted_actions": "hard",
-                "wall_time": "hard",
-                "agent_alive_exposure": "hard",
-            },
+            scopes=HARD_SCOPES,
             extra=("--telemetry-stale", "1.0"),
         )
         self.assertEqual(result.returncode, irb.EXIT_INCOMPLETE_BUDGET, result.stderr)
@@ -819,11 +808,7 @@ class LauncherRunTests(Scratch):
         result, _ = self.launch(
             "exposure",
             limits={"agent_alive_s": 1},
-            scopes={
-                "scripted_actions": "hard",
-                "wall_time": "hard",
-                "agent_alive_exposure": "hard",
-            },
+            scopes=HARD_SCOPES,
         )
         self.assertEqual(result.returncode, irb.EXIT_INCOMPLETE_BUDGET, result.stderr)
         report = self.result()
@@ -841,25 +826,7 @@ class LauncherRunTests(Scratch):
             FAKE_MODE="lose_launcher", FAKE_DIR=str(self.fake), IRB_MODULE=str(TOOL)
         )
         launcher = subprocess.Popen(
-            [
-                sys.executable,
-                str(TOOL),
-                "run",
-                "--manifest",
-                str(path),
-                "--artifact-dir",
-                str(self.out),
-                "--allow-short-reserve",
-                "1",
-                "--sample-interval",
-                "0.05",
-                "--reap-budget",
-                "1.5",
-                *extra,
-                "--",
-                sys.executable,
-                str(WORKER),
-            ],
+            self.command(path, extra),
             env=environment,
             stdin=subprocess.DEVNULL,
             start_new_session=True,
@@ -926,11 +893,7 @@ class LauncherRunTests(Scratch):
             cleanup_reserve_s=2,
             selected_duration_s=3,
             limits={"agent_alive_s": 100},
-            scopes={
-                "scripted_actions": "hard",
-                "wall_time": "hard",
-                "agent_alive_exposure": "hard",
-            },
+            scopes=HARD_SCOPES,
             extra=("--telemetry-stale", "1.0"),
         )
         self.assertEqual(result.returncode, irb.EXIT_INCOMPLETE_BUDGET, result.stderr)

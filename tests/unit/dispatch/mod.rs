@@ -8,6 +8,23 @@ use super::*;
 #[path = "http.rs"]
 mod http_probe;
 
+/// A dispatcher on one LiveKit project, sharing `state` so a test can fill it
+/// or look into it.
+fn dispatcher_with(state: Arc<Mutex<DispatchState>>, max_concurrent: usize) -> LocalDispatcher {
+    LocalDispatcher {
+        config: crate::config::load_from_pairs([
+            ("LIVEKIT_URL", "wss://primary.example"),
+            ("LIVEKIT_API_KEY", "primary-key"),
+            ("LIVEKIT_API_SECRET", "primary-secret"),
+            ("GOOGLE_API_KEY", "primary-google"),
+        ])
+        .unwrap(),
+        runtime: tokio::runtime::Handle::current(),
+        state,
+        max_concurrent,
+    }
+}
+
 /// The capacity slot is released by dropping, so an interview that panics
 /// gives its slot back like one that ends. A cap's worth of leaked slots
 /// would refuse every interview after them for the life of the process.
@@ -42,20 +59,9 @@ async fn a_panicking_interview_gives_its_capacity_back() {
 /// writing its report is running: restarting would lose the report.
 #[tokio::test]
 async fn an_interview_writing_its_report_keeps_the_dispatcher_busy() {
-    let dispatcher = LocalDispatcher {
-        config: crate::config::load_from_pairs([
-            ("LIVEKIT_URL", "wss://primary.example"),
-            ("LIVEKIT_API_KEY", "primary-key"),
-            ("LIVEKIT_API_SECRET", "primary-secret"),
-            ("GOOGLE_API_KEY", "primary-google"),
-        ])
-        .unwrap(),
-        runtime: tokio::runtime::Handle::current(),
-        state: Arc::default(),
-        max_concurrent: 1,
-    };
+    let dispatcher = dispatcher_with(Arc::default(), 1);
     assert!(dispatcher.is_idle());
-    let Reservation::New(slot) = dispatcher.reserve_with_kind("interview-busy", false) else {
+    let Reservation::New(slot) = dispatcher.reserve_for("interview-busy", false, None, None) else {
         panic!("an idle dispatcher admits a new room");
     };
     assert!(!dispatcher.is_idle());
@@ -75,18 +81,7 @@ async fn the_configured_cap_is_the_one_enforced() {
         .unwrap()
         .live
         .insert("interview-first".to_string(), true);
-    let dispatcher = LocalDispatcher {
-        config: crate::config::load_from_pairs([
-            ("LIVEKIT_URL", "wss://primary.example"),
-            ("LIVEKIT_API_KEY", "primary-key"),
-            ("LIVEKIT_API_SECRET", "primary-secret"),
-            ("GOOGLE_API_KEY", "primary-google"),
-        ])
-        .unwrap(),
-        runtime: tokio::runtime::Handle::current(),
-        state: Arc::clone(&state),
-        max_concurrent: 1,
-    };
+    let dispatcher = dispatcher_with(Arc::clone(&state), 1);
     let provider = Provider {
         id: crate::config::PRIMARY_PROVIDER_ID.to_string(),
         url: "wss://primary.example".to_string(),
@@ -120,18 +115,7 @@ async fn no_show_dispatch_enforces_the_configured_cap() {
         .unwrap()
         .live
         .insert("interview-first".to_string(), true);
-    let dispatcher = LocalDispatcher {
-        config: crate::config::load_from_pairs([
-            ("LIVEKIT_URL", "wss://primary.example"),
-            ("LIVEKIT_API_KEY", "primary-key"),
-            ("LIVEKIT_API_SECRET", "primary-secret"),
-            ("GOOGLE_API_KEY", "primary-google"),
-        ])
-        .unwrap(),
-        runtime: tokio::runtime::Handle::current(),
-        state,
-        max_concurrent: 1,
-    };
+    let dispatcher = dispatcher_with(state, 1);
     let provider = Provider {
         id: crate::config::PRIMARY_PROVIDER_ID.to_string(),
         url: "wss://primary.example".to_string(),
@@ -187,16 +171,7 @@ fn claimed_interview(
 ) -> (Scratch, Arc<crate::accounts::Accounts>, i64) {
     let path = Scratch::new(label);
     crate::accounts::initialize_account_database(&path.0).unwrap();
-    let accounts = Arc::new(
-        crate::accounts::Accounts::open(crate::accounts::GitHubLoginConfig {
-            oauth: None,
-            session_secret: "session".into(),
-            db_path: path.0.clone(),
-            oauth_base_url: String::new(),
-            api_base_url: String::new(),
-        })
-        .unwrap(),
-    );
+    let accounts = Arc::new(crate::accounts::Accounts::open(&path.0).unwrap());
     let session = crate::accounts::create_session(
         &accounts,
         &crate::accounts::GitHubProfile {
@@ -333,18 +308,7 @@ fn pre_candidate_outcomes_release_consent() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_concurrent_burst_never_overbooks_and_released_capacity_returns() {
     let state = Arc::new(Mutex::new(DispatchState::default()));
-    let dispatcher = LocalDispatcher {
-        config: crate::config::load_from_pairs([
-            ("LIVEKIT_URL", "wss://primary.example"),
-            ("LIVEKIT_API_KEY", "primary-key"),
-            ("LIVEKIT_API_SECRET", "primary-secret"),
-            ("GOOGLE_API_KEY", "primary-google"),
-        ])
-        .unwrap(),
-        runtime: tokio::runtime::Handle::current(),
-        state: Arc::clone(&state),
-        max_concurrent: 8,
-    };
+    let dispatcher = dispatcher_with(Arc::clone(&state), 8);
 
     // Reserved from concurrent tasks released together, not in a loop: the cap
     // is a check and an insert under one lock, and a serial caller cannot tell
@@ -358,10 +322,10 @@ async fn a_concurrent_burst_never_overbooks_and_released_capacity_returns() {
         let gate = Arc::clone(&gate);
         tasks.push(tokio::spawn(async move {
             gate.wait().await;
-            match dispatcher.reserve_with_kind(&format!("interview-burst-{index}"), false) {
+            match dispatcher.reserve_for(&format!("interview-burst-{index}"), false, None, None) {
                 Reservation::New(slot) => Some(slot),
                 Reservation::Full { .. } => None,
-                Reservation::GuestRoomInUse => {
+                Reservation::RoomInUse => {
                     panic!("signed-in reservations must not hit the guest room limit")
                 }
                 Reservation::Existing
@@ -385,14 +349,14 @@ async fn a_concurrent_burst_never_overbooks_and_released_capacity_returns() {
     // eight does not survive running them at once.
     let winner = held[0].room_name.clone();
     assert!(matches!(
-        dispatcher.reserve_with_kind(&winner, false),
+        dispatcher.reserve_for(&winner, false, None, None),
         Reservation::Existing
     ));
     held.truncate(3);
     assert_eq!(state.lock().unwrap().live.len(), 3);
     for index in 100..105 {
         assert!(matches!(
-            dispatcher.reserve_with_kind(&format!("interview-burst-{index}"), false),
+            dispatcher.reserve_for(&format!("interview-burst-{index}"), false, None, None),
             Reservation::New(_)
         ));
     }
@@ -403,25 +367,14 @@ async fn a_concurrent_burst_never_overbooks_and_released_capacity_returns() {
 #[tokio::test]
 async fn guest_capacity_is_limited_separately_and_released() {
     let state = Arc::new(Mutex::new(DispatchState::default()));
-    let dispatcher = LocalDispatcher {
-        config: crate::config::load_from_pairs([
-            ("LIVEKIT_URL", "wss://primary.example"),
-            ("LIVEKIT_API_KEY", "primary-key"),
-            ("LIVEKIT_API_SECRET", "primary-secret"),
-            ("GOOGLE_API_KEY", "primary-google"),
-        ])
-        .unwrap(),
-        runtime: tokio::runtime::Handle::current(),
-        state: Arc::clone(&state),
-        max_concurrent: 8,
-    };
+    let dispatcher = dispatcher_with(Arc::clone(&state), 8);
 
-    let first = dispatcher.reserve_with_kind("guest-one", true);
-    let second = dispatcher.reserve_with_kind("guest-two", true);
+    let first = dispatcher.reserve_for("guest-one", true, None, None);
+    let second = dispatcher.reserve_for("guest-two", true, None, None);
     assert!(matches!(first, Reservation::New(_)));
     assert!(matches!(second, Reservation::New(_)));
     assert!(matches!(
-        dispatcher.reserve_with_kind("guest-three", true),
+        dispatcher.reserve_for("guest-three", true, None, None),
         Reservation::Full {
             guest_cap: true,
             ..
@@ -429,11 +382,11 @@ async fn guest_capacity_is_limited_separately_and_released() {
     ));
 
     // Signed-in interviews can still use the remaining global capacity.
-    let signed_in = dispatcher.reserve_with_kind("signed-in-one", false);
+    let signed_in = dispatcher.reserve_for("signed-in-one", false, None, None);
     assert!(matches!(signed_in, Reservation::New(_)));
     drop(first);
     assert!(matches!(
-        dispatcher.reserve_with_kind("guest-three", true),
+        dispatcher.reserve_for("guest-three", true, None, None),
         Reservation::New(_)
     ));
 }
@@ -491,38 +444,27 @@ fn provider_credentials_replace_the_base_without_blanking_the_key() {
 #[tokio::test]
 async fn guest_and_signed_in_interviews_cannot_share_a_live_room() {
     let state = Arc::new(Mutex::new(DispatchState::default()));
-    let dispatcher = LocalDispatcher {
-        config: crate::config::load_from_pairs([
-            ("LIVEKIT_URL", "wss://primary.example"),
-            ("LIVEKIT_API_KEY", "primary-key"),
-            ("LIVEKIT_API_SECRET", "primary-secret"),
-            ("GOOGLE_API_KEY", "primary-google"),
-        ])
-        .unwrap(),
-        runtime: tokio::runtime::Handle::current(),
-        state: Arc::clone(&state),
-        max_concurrent: 4,
-    };
+    let dispatcher = dispatcher_with(Arc::clone(&state), 4);
 
     // A guest must not join a room already reserved by a signed-in interview.
-    let signed_in_slot = match dispatcher.reserve_with_kind("shared-room", false) {
+    let signed_in_slot = match dispatcher.reserve_for("shared-room", false, None, None) {
         Reservation::New(slot) => slot,
         _ => panic!("signed-in reservation should succeed"),
     };
     assert!(matches!(
-        dispatcher.reserve_with_kind("shared-room", true),
-        Reservation::GuestRoomInUse
+        dispatcher.reserve_for("shared-room", true, None, None),
+        Reservation::RoomInUse
     ));
     drop(signed_in_slot);
 
     // A signed-in user must not join a room reserved by a guest.
-    let guest_slot = match dispatcher.reserve_with_kind("shared-room", true) {
+    let guest_slot = match dispatcher.reserve_for("shared-room", true, None, None) {
         Reservation::New(slot) => slot,
         _ => panic!("guest reservation should succeed after release"),
     };
     assert!(matches!(
-        dispatcher.reserve_with_kind("shared-room", false),
-        Reservation::GuestRoomInUse
+        dispatcher.reserve_for("shared-room", false, None, None),
+        Reservation::RoomInUse
     ));
     drop(guest_slot);
 
@@ -530,41 +472,60 @@ async fn guest_and_signed_in_interviews_cannot_share_a_live_room() {
     assert!(state.lock().unwrap().guest_live.is_empty());
 }
 
+/// A live room belongs to the account that started it. Asking again is that
+/// account's reload and gets the room back; another account is refused rather
+/// than seated in it, and so is a caller with no account.
+#[tokio::test]
+async fn a_live_room_is_refused_to_every_account_but_its_own() {
+    let state = Arc::new(Mutex::new(DispatchState::default()));
+    let dispatcher = dispatcher_with(Arc::clone(&state), 4);
+    let Reservation::New(slot) = dispatcher.reserve_for("pinned-room", false, None, Some(7)) else {
+        panic!("the first start should be reserved");
+    };
+    assert!(matches!(
+        dispatcher.reserve_for("pinned-room", false, None, Some(7)),
+        Reservation::Existing
+    ));
+    for other in [Some(8), None] {
+        assert!(
+            matches!(
+                dispatcher.reserve_for("pinned-room", false, None, other),
+                Reservation::RoomInUse
+            ),
+            "{other:?}"
+        );
+    }
+    drop(slot);
+    assert!(matches!(
+        dispatcher.reserve_for("pinned-room", false, None, Some(8)),
+        Reservation::New(_)
+    ));
+}
+
 #[tokio::test]
 async fn a_room_finalizing_its_report_cannot_be_reused_for_a_new_interview() {
     let state = Arc::new(Mutex::new(DispatchState::default()));
-    let dispatcher = LocalDispatcher {
-        config: crate::config::load_from_pairs([
-            ("LIVEKIT_URL", "wss://primary.example"),
-            ("LIVEKIT_API_KEY", "primary-key"),
-            ("LIVEKIT_API_SECRET", "primary-secret"),
-            ("GOOGLE_API_KEY", "primary-google"),
-        ])
-        .unwrap(),
-        runtime: tokio::runtime::Handle::current(),
-        state: Arc::clone(&state),
-        max_concurrent: 2,
-    };
-    let Reservation::New(slot) = dispatcher.reserve_with_kind("local-room", false) else {
+    let dispatcher = dispatcher_with(Arc::clone(&state), 2);
+    let Reservation::New(slot) = dispatcher.reserve_for("local-room", false, None, None) else {
         panic!("fresh slot");
     };
     assert!(matches!(
-        dispatcher.reserve_with_kind("local-room", false),
+        dispatcher.reserve_for("local-room", false, None, None),
         Reservation::Existing
     ));
     slot.assessment_finished();
     assert!(matches!(
-        dispatcher.reserve_with_kind("local-room", false),
+        dispatcher.reserve_for("local-room", false, None, None),
         Reservation::Finalizing
     ));
     assert_eq!(state.lock().unwrap().live.len(), 1);
     // Other rooms can still use the unoccupied capacity.
-    let Reservation::New(other) = dispatcher.reserve_with_kind("another-room", false) else {
+    let Reservation::New(other) = dispatcher.reserve_for("another-room", false, None, None) else {
         panic!("spare slot");
     };
     drop(slot);
     assert!(matches!(
-        dispatcher.reserve_with_kind("local-room", false),
+        dispatcher.reserve_for("local-room", false, None, None),
         Reservation::New(_)
     ));
     drop(other);
@@ -574,26 +535,17 @@ async fn a_room_finalizing_its_report_cannot_be_reused_for_a_new_interview() {
 #[tokio::test]
 async fn released_guest_room_can_be_reserved_again_without_losing_its_marker() {
     let state = Arc::new(Mutex::new(DispatchState::default()));
-    let dispatcher = LocalDispatcher {
-        config: crate::config::load_from_pairs([
-            ("LIVEKIT_URL", "wss://primary.example"),
-            ("LIVEKIT_API_KEY", "primary-key"),
-            ("LIVEKIT_API_SECRET", "primary-secret"),
-            ("GOOGLE_API_KEY", "primary-google"),
-        ])
-        .unwrap(),
-        runtime: tokio::runtime::Handle::current(),
-        state: Arc::clone(&state),
-        max_concurrent: 4,
-    };
+    let dispatcher = dispatcher_with(Arc::clone(&state), 4);
 
-    let Reservation::New(first_slot) = dispatcher.reserve_with_kind("guest-reused-room", true)
+    let Reservation::New(first_slot) =
+        dispatcher.reserve_for("guest-reused-room", true, None, None)
     else {
         panic!("the first guest reservation should succeed");
     };
     drop(first_slot);
 
-    let Reservation::New(second_slot) = dispatcher.reserve_with_kind("guest-reused-room", true)
+    let Reservation::New(second_slot) =
+        dispatcher.reserve_for("guest-reused-room", true, None, None)
     else {
         panic!("the released guest room should be reservable again");
     };
@@ -605,8 +557,8 @@ async fn released_guest_room_can_be_reserved_again_without_losing_its_marker() {
     }
 
     assert!(matches!(
-        dispatcher.reserve_with_kind("guest-reused-room", false),
-        Reservation::GuestRoomInUse
+        dispatcher.reserve_for("guest-reused-room", false, None, None),
+        Reservation::RoomInUse
     ));
 
     drop(second_slot);
@@ -636,8 +588,8 @@ async fn local_dispatcher_enforces_guest_admission_capacity() {
 
     assert!(dispatcher.supports_guest_admission());
 
-    let first = dispatcher.reserve_with_kind("guest-capacity-one", true);
-    let second = dispatcher.reserve_with_kind("guest-capacity-two", true);
+    let first = dispatcher.reserve_for("guest-capacity-one", true, None, None);
+    let second = dispatcher.reserve_for("guest-capacity-two", true, None, None);
 
     assert!(matches!(first, Reservation::New(_)));
     assert!(matches!(second, Reservation::New(_)));
@@ -684,18 +636,7 @@ async fn candidate_video_reports_the_local_agent_setting() {
 }
 
 fn release_dispatcher(max_concurrent: usize) -> LocalDispatcher {
-    LocalDispatcher {
-        config: crate::config::load_from_pairs([
-            ("LIVEKIT_URL", "wss://primary.example"),
-            ("LIVEKIT_API_KEY", "primary-key"),
-            ("LIVEKIT_API_SECRET", "primary-secret"),
-            ("GOOGLE_API_KEY", "primary-google"),
-        ])
-        .unwrap(),
-        runtime: tokio::runtime::Handle::current(),
-        state: Arc::default(),
-        max_concurrent,
-    }
+    dispatcher_with(Arc::default(), max_concurrent)
 }
 
 fn started(dispatcher: &LocalDispatcher, room: &str, guest: bool, candidate: &str) -> Slot {
@@ -888,7 +829,7 @@ async fn a_released_guest_start_gives_its_guest_slot_back() {
     let first = started(&dispatcher, "guest-released", true, "candidate-a");
     let _second = started(&dispatcher, "guest-kept", true, "candidate-b");
     assert!(matches!(
-        dispatcher.reserve_with_kind("guest-third", true),
+        dispatcher.reserve_for("guest-third", true, None, None),
         Reservation::Full {
             guest_cap: true,
             ..
@@ -908,7 +849,7 @@ async fn a_released_guest_start_gives_its_guest_slot_back() {
             .contains("guest-released")
     );
     assert!(matches!(
-        dispatcher.reserve_with_kind("guest-third", true),
+        dispatcher.reserve_for("guest-third", true, None, None),
         Reservation::New(_)
     ));
 }
@@ -972,11 +913,11 @@ async fn a_closed_dispatcher_admits_no_new_room_but_keeps_the_ones_it_has() {
     dispatcher.close_admission();
 
     assert!(matches!(
-        dispatcher.reserve_with_kind("interview-after-close", false),
+        dispatcher.reserve_for("interview-after-close", false, None, None),
         Reservation::Closed
     ));
     assert!(matches!(
-        dispatcher.reserve_with_kind("guest-after-close", true),
+        dispatcher.reserve_for("guest-after-close", true, None, None),
         Reservation::Closed
     ));
     assert_eq!(
@@ -993,7 +934,7 @@ async fn a_closed_dispatcher_admits_no_new_room_but_keeps_the_ones_it_has() {
     );
     // The room that was admitted is still the dispatcher's, and still live.
     assert!(matches!(
-        dispatcher.reserve_with_kind("interview-before-close", false),
+        dispatcher.reserve_for("interview-before-close", false, None, None),
         Reservation::Existing
     ));
     assert!(!dispatcher.is_idle());
@@ -1075,18 +1016,7 @@ async fn a_room_task_that_panics_is_settled_by_whether_a_candidate_joined() {
 }
 
 fn roomy_dispatcher() -> LocalDispatcher {
-    LocalDispatcher {
-        config: crate::config::load_from_pairs([
-            ("LIVEKIT_URL", "wss://primary.example"),
-            ("LIVEKIT_API_KEY", "primary-key"),
-            ("LIVEKIT_API_SECRET", "primary-secret"),
-            ("GOOGLE_API_KEY", "primary-google"),
-        ])
-        .unwrap(),
-        runtime: tokio::runtime::Handle::current(),
-        state: Arc::default(),
-        max_concurrent: 64,
-    }
+    dispatcher_with(Arc::default(), 64)
 }
 
 /// An account holds a few starts nobody has joined, and no more. Each start

@@ -9,6 +9,7 @@ use std::fs::File;
 use std::io::Write;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::State;
@@ -16,7 +17,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 
-use super::{AppState, RoomDispatcher, json_response};
+use super::{AppState, RoomDispatcher, error_response, json_response, server_error};
 
 /// What Change keys needs of the launch serving it. No `Debug`: it holds keys.
 pub struct SetupContext {
@@ -28,7 +29,8 @@ pub struct SetupContext {
     port: u16,
     code: String,
     /// One save at a time. The next one finds the file changed and is refused.
-    saving: tokio::sync::Mutex<()>,
+    /// Shared, because the write keeps its turn after its request is dropped.
+    saving: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl SetupContext {
@@ -54,14 +56,14 @@ impl SetupContext {
         trusted_proxy_hops: u32,
     ) -> Option<Self> {
         let code = code.filter(|_| bound.ip().is_loopback() && trusted_proxy_hops == 0)?;
-        let contents = regular_file(&path)?;
+        let contents = String::from_utf8(regular_file(&path).ok()??).ok()?;
         Some(Self {
             path,
             contents,
             values,
             port: bound.port(),
             code,
-            saving: tokio::sync::Mutex::new(()),
+            saving: Arc::default(),
         })
     }
 
@@ -71,14 +73,35 @@ impl SetupContext {
     }
 
     /// What the page may show of the running config. Never a key.
-    fn summary(&self) -> Value {
+    async fn summary(&self) -> Value {
         let value = |key: &str| self.values.get(key).map_or("", |value| value.trim());
         json!({
             "configured": true,
             "livekitEndpoint": super::setup::public_endpoint(value("LIVEKIT_URL")),
             "googleApiKey": !value("GOOGLE_API_KEY").is_empty() || !value("GOOGLE_API_KEYS").is_empty(),
-            "restartPending": regular_file(&self.path).as_deref() != Some(self.contents.as_str()),
+            "restartPending": !self.unchanged().await.unwrap_or(false),
         })
+    }
+
+    /// Whether the config file still holds what this launch read.
+    async fn unchanged(&self) -> std::io::Result<bool> {
+        let path = self.path.clone();
+        let read = tokio::task::spawn_blocking(move || regular_file(&path)).await??;
+        Ok(read.is_some_and(|contents| contents == self.contents.as_bytes()))
+    }
+
+    /// Refuses a save over a file that is not what this launch read, with
+    /// `changed`, or with the reason one could not be read: restarting, which
+    /// is what `changed` asks for, would not help with that.
+    async fn refuse_changed(&self, changed: &str) -> Option<Response> {
+        match self.unchanged().await {
+            Ok(true) => None,
+            Ok(false) => Some(error_response(StatusCode::CONFLICT, changed)),
+            Err(error) => Some(server_error(&format!(
+                "could not read {}: {error}",
+                self.path.display()
+            ))),
+        }
     }
 
     async fn save(&self, submission: &Value, dispatcher: Option<&dyn RoomDispatcher>) -> Response {
@@ -87,25 +110,25 @@ impl SetupContext {
         let given = submission.get("code").and_then(Value::as_str).unwrap_or("");
         let digest = |code: &str| ring::digest::digest(&ring::digest::SHA256, code.as_bytes());
         if digest(given).as_ref() != digest(&self.code).as_ref() {
-            return json_response(
+            return error_response(
                 StatusCode::FORBIDDEN,
-                json!({ "error": "Enter the Change keys code this server printed when it started, or the one the desktop app that started it shows." }),
+                "Enter the Change keys code this server printed when it started, or the one the desktop app that started it shows.",
             );
         }
-        let _saving = self.saving.lock().await;
+        let saving = Arc::clone(&self.saving).lock_owned().await;
 
         // The new keys are merged into the file as this launch read it, which
         // is what the running config was validated from. Once the file differs,
         // by a save here or an edit elsewhere, it is not what this process runs
         // on, and only a restart makes it so again.
-        if regular_file(&self.path).as_deref() != Some(self.contents.as_str()) {
-            return json_response(
-                StatusCode::CONFLICT,
-                json!({
-                    "error": "The config file has changed since this server started. Restart the \
-                              server before changing keys again."
-                }),
-            );
+        if let Some(refusal) = self
+            .refuse_changed(
+                "The config file has changed since this server started. Restart the \
+                 server before changing keys again.",
+            )
+            .await
+        {
+            return refusal;
         }
 
         // Read the way a first-time submission is, a missing or blank field
@@ -126,7 +149,7 @@ impl SetupContext {
                 continue;
             }
             if let Some(error) = super::setup::unwritable(field, value) {
-                return json_response(StatusCode::BAD_REQUEST, json!({ "error": error }));
+                return error_response(StatusCode::BAD_REQUEST, &error);
             }
             replacements.push((key, value));
         }
@@ -141,9 +164,9 @@ impl SetupContext {
         }
         let contents = merge(&self.contents, &replacements);
         if contents == self.contents {
-            return json_response(
+            return error_response(
                 StatusCode::BAD_REQUEST,
-                json!({ "error": "Nothing to change: every field is blank or matches the config file." }),
+                "Nothing to change: every field is blank or matches the config file.",
             );
         }
 
@@ -165,39 +188,46 @@ impl SetupContext {
         // Last, because an interview can start and the file can be edited while
         // the probes run, which can take seconds.
         if dispatcher.is_some_and(|dispatcher| !dispatcher.is_idle()) {
-            return json_response(
+            return error_response(
                 StatusCode::CONFLICT,
-                json!({
-                    "error": "An interview is running on this server or still writing its report. \
-                              Save again once it has ended."
-                }),
+                "An interview is running on this server or still writing its report. \
+                              Save again once it has ended.",
             );
         }
-        if regular_file(&self.path).as_deref() != Some(self.contents.as_str()) {
-            return json_response(
-                StatusCode::CONFLICT,
-                json!({
-                    "error": "The config file changed while the new keys were being checked. \
-                              Restart the server before changing keys again."
-                }),
-            );
+        if let Some(refusal) = self
+            .refuse_changed(
+                "The config file changed while the new keys were being checked. \
+                 Restart the server before changing keys again.",
+            )
+            .await
+        {
+            return refusal;
         }
-        if let Err(error) = replace_file(&self.path, &contents) {
-            return json_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                json!({ "error": format!("could not write {}: {error}", self.path.display()) }),
-            );
+
+        // The turn goes with the write: a client that hangs up drops this
+        // future, and the write finishes without it.
+        let path = self.path.clone();
+        let written = tokio::task::spawn_blocking(move || {
+            let _saving = saving;
+            replace_file(&path, &contents)
+        })
+        .await;
+        if let Err(error) = written.unwrap_or_else(|error| Err(error.into())) {
+            return server_error(&format!("could not write {}: {error}", self.path.display()));
         }
         json_response(StatusCode::OK, json!({ "saved": true }))
     }
 }
 
-/// The file's text, when `path` is a regular file and not a symlink to one.
-fn regular_file(path: &Path) -> Option<String> {
-    std::fs::symlink_metadata(path)
-        .ok()
-        .filter(std::fs::Metadata::is_file)
-        .and_then(|_| std::fs::read_to_string(path).ok())
+/// What the file at `path` holds; `None` when there is none, or it is not a
+/// regular file but, say, a symlink to one.
+fn regular_file(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    let read = std::fs::symlink_metadata(path)
+        .and_then(|metadata| metadata.is_file().then(|| std::fs::read(path)).transpose());
+    match read {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        read => read,
+    }
 }
 
 /// `contents` with every `KEY=value` line of a replaced key rewritten and a
@@ -332,12 +362,10 @@ fn allowed<'a>(state: &'a AppState, headers: &HeaderMap) -> Result<&'a SetupCont
     if super::setup::host_is_loopback(headers.get(header::HOST), context.port) {
         Ok(context)
     } else {
-        Err(json_response(
+        Err(error_response(
             StatusCode::FORBIDDEN,
-            json!({
-                "error": "Change keys answers only to a loopback Host. Open it at the address the \
-                          console printed."
-            }),
+            "Change keys answers only to a loopback Host. Open it at the address the \
+                          console printed.",
         ))
     }
 }
@@ -351,7 +379,7 @@ pub(super) async fn page_handler(State(state): State<AppState>, headers: HeaderM
 
 pub(super) async fn summary_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
     match allowed(&state, &headers) {
-        Ok(context) => json_response(StatusCode::OK, context.summary()),
+        Ok(context) => json_response(StatusCode::OK, context.summary().await),
         Err(refusal) => refusal,
     }
 }

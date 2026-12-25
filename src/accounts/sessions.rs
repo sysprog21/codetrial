@@ -35,11 +35,12 @@ pub(crate) fn create_session(
             email_verified = excluded.email_verified,
             updated_at = excluded.updated_at
     ";
-        let statement = if profile.github_id < 0 {
-            INSERT_USER.to_string()
+        let adopt = if profile.github_id < 0 {
+            ""
         } else {
-            format!("{INSERT_USER}{ADOPT_EXISTING}")
+            ADOPT_EXISTING
         };
+        let statement = format!("{INSERT_USER}{adopt} RETURNING id");
 
         // A verified address is only ever written for a positive id, which is
         // an account GitHub vouched for. A self-declared login carries a
@@ -55,7 +56,7 @@ pub(crate) fn create_session(
             .map(str::trim)
             .filter(|email| !email.is_empty())
             .filter(|_| profile.github_id > 0);
-        transaction.execute(
+        let user_id = transaction.query_row(
             &statement,
             (
                 profile.github_id,
@@ -65,10 +66,6 @@ pub(crate) fn create_session(
                 verified_email,
                 i64::from(verified_email.is_some()),
             ),
-        )?;
-        let user_id = transaction.query_row(
-            "SELECT id FROM users WHERE github_id = ?1",
-            [profile.github_id],
             |row| row.get::<_, i64>(0),
         )?;
         transaction.execute(
@@ -144,13 +141,16 @@ pub fn delete_session(accounts: &Accounts, session_id: &str) -> rusqlite::Result
 /// must outlive its sessions, and any account still owning a report is kept
 /// whatever its id, because the report is the thing worth keeping.
 ///
-/// Recordings are excluded for a harder reason than reports. Deleting an
-/// account cascades into `interviews`, and `recordings` references that with
-/// `ON DELETE RESTRICT`, so such a row would not be skipped, it would fail this
-/// statement. No self-declared account can own a recording today, because
-/// recording needs a verified address and that needs a positive id, but a sweep
-/// whose correctness rests on a rule enforced two modules away is one refactor
-/// from failing on every boot.
+/// Recordings and the peer tables are excluded for a harder reason than
+/// reports. Deleting an account cascades into `interviews`, and `recordings`
+/// references that with `ON DELETE RESTRICT`; the peer tables reference `users`
+/// with no `ON DELETE` at all. Such a row would not be skipped, it would fail
+/// this statement. No self-declared account can own either today, because
+/// recording needs a verified address and peer practice a verified identity,
+/// and both need a positive id, but a sweep whose correctness rests on a rule
+/// enforced two modules away is one refactor from failing on every boot.
+/// `consumed_by` is the one nullable column, and a NULL inside `NOT IN` would
+/// keep every row.
 ///
 /// Returns the rows removed, so the caller can say so rather than sweeping
 /// silently.
@@ -167,8 +167,18 @@ pub fn sweep_expired_sessions(accounts: &Accounts, now: i64) -> rusqlite::Result
             DELETE FROM users
             WHERE github_id < 0
               AND id NOT IN (SELECT user_id FROM sessions)
-              AND id NOT IN (SELECT user_id FROM reports)
-              AND id NOT IN (SELECT account_id FROM recordings)
+              AND id NOT IN (
+                SELECT user_id FROM reports
+                UNION ALL SELECT account_id FROM recordings
+                UNION ALL SELECT creator_id FROM peer_sessions
+                UNION ALL SELECT user_id FROM peer_members
+                UNION ALL SELECT consumed_by FROM peer_invites WHERE consumed_by IS NOT NULL
+                UNION ALL SELECT user_id FROM peer_active_users
+                UNION ALL SELECT user_id FROM peer_problem_exposures
+                UNION ALL SELECT user_id FROM peer_availability
+                UNION ALL SELECT from_user_id FROM peer_pair_requests
+                UNION ALL SELECT to_user_id FROM peer_pair_requests
+              )
             ",
             [],
         )?;
@@ -193,8 +203,10 @@ pub fn session_key(token: &str) -> String {
 
 pub fn random_token(bytes: usize) -> std::io::Result<String> {
     let mut token = vec![0; bytes];
-    ring::rand::SystemRandom::new()
-        .fill(&mut token)
-        .map_err(|_| std::io::Error::other("could not read system entropy"))?;
+    fill_random(&mut token)?;
     Ok(URL_SAFE_NO_PAD.encode(token))
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/accounts/sessions.rs"]
+mod tests;

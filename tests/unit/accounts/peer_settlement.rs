@@ -1,40 +1,9 @@
 use super::*;
+use crate::accounts::fixture::{active_round, memory_accounts, paired_session};
 
 fn fixture() -> (Accounts, Session) {
-    let accounts = Accounts::open(crate::accounts::GitHubLoginConfig {
-        oauth: None,
-        session_secret: "settlement-test".into(),
-        db_path: ":memory:".into(),
-        oauth_base_url: String::new(),
-        api_base_url: String::new(),
-    })
-    .unwrap();
-    accounts.initialize_schema().unwrap();
-    accounts.with(|c| c.execute_batch("INSERT INTO users(id,github_id,login,created_at,updated_at) VALUES(1,1,'alice',1,1),(2,2,'bob',1,1)")).unwrap();
-    let created = create(
-        &accounts,
-        1,
-        Settings {
-            topic: String::new(),
-            difficulty: "easy".into(),
-            language: "python".into(),
-            round_minutes: 25,
-            interviewer_first: 0,
-            save_transcript: false,
-            save_audio: false,
-        },
-        &crate::config::PeerConfig::default(),
-        100,
-    )
-    .unwrap()
-    .unwrap();
-    accept(&accounts, 2, created["inviteToken"].as_str().unwrap(), 101)
-        .unwrap()
-        .unwrap();
-    let session = accounts
-        .with(|c| load(c, created["sessionId"].as_str().unwrap()))
-        .unwrap()
-        .unwrap();
+    let accounts = memory_accounts();
+    let session = paired_session(&accounts);
     (accounts, session)
 }
 
@@ -42,21 +11,7 @@ fn activate(session: &mut Session) {
     session.status = "active".into();
     session.current_round = Some(0);
     session.hard_deadline = Some(5500);
-    session.rounds = vec![Round {
-        index: 0,
-        interviewer_slot: 0,
-        candidate_slot: 1,
-        problem_id: "two-sum".into(),
-        status: "active".into(),
-        version: 0,
-        started_at: Some(100),
-        deadline: Some(1600),
-        finishing_at: None,
-        sealed_at: None,
-        writer_lease: None,
-        writer_lease_until: 0,
-        final_capture_incomplete: false,
-    }];
+    session.rounds = vec![active_round()];
 }
 
 #[test]

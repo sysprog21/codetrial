@@ -2,7 +2,7 @@ use std::sync::{Arc, LazyLock};
 
 use serde_json::json;
 
-use crate::tasks::access::{Admission, PinnedTask, Preparation, TaskService};
+use crate::tasks::access::{AccessError, Admission, PinnedTask, Preparation, TaskService};
 use crate::tasks::package::Assignment;
 use crate::tasks::package::{Download, LoadedSet, open_package};
 
@@ -48,22 +48,37 @@ pub(crate) fn unlocked_service() -> TaskService {
     service
 }
 
-pub(crate) fn admit(service: &TaskService, request_key: &str, now: u64) -> PinnedTask {
-    match service
-        .begin_admission(
-            1,
-            ("learner", 42),
-            &assignment("classroom", 7),
-            "delimiter-closer",
-            request_key,
-            preparation(),
-            now,
-        )
-        .unwrap()
-    {
+/// Account 1 starting the customized fixture task of the set `link` names.
+pub(crate) fn begin(
+    service: &TaskService,
+    link: &Assignment,
+    request_key: &str,
+    choice: Preparation,
+    now: u64,
+) -> Result<Admission, AccessError> {
+    let learner = ("learner", 42);
+    service.begin_admission(
+        1,
+        learner,
+        link,
+        "delimiter-closer",
+        request_key,
+        choice,
+        now,
+    )
+}
+
+/// The attempt a first admission made.
+pub(crate) fn admission(answer: Result<Admission, AccessError>) -> PinnedTask {
+    match answer.unwrap() {
         Admission::New(task) => task,
         Admission::Replayed(_) => panic!("unexpected replay"),
     }
+}
+
+pub(crate) fn admit(service: &TaskService, request_key: &str, now: u64) -> PinnedTask {
+    let link = assignment("classroom", 7);
+    admission(begin(service, &link, request_key, preparation(), now))
 }
 
 /// An attempt whose admission has answered with `room`.
@@ -83,21 +98,49 @@ pub(crate) async fn admitted() -> PinnedTask {
     admit(&unlocked_service(), "fixture", 100)
 }
 
+/// A service with a defense set, `mycpu` version 1, unlocked for `owner`.
+pub(crate) fn defense_service(owner: i64, defense: &serde_json::Value) -> TaskService {
+    let plaintext = json!({"packageVersion": 1, "setId": "mycpu", "setVersion": 1,
+        "rules": {"durationMin": 60, "maxHintRungs": 0, "closesAt": null,
+            "lookAwaySeconds": 8, "rulesNote": null},
+        "defense": defense});
+    let set = crate::tasks::package::decode("mycpu", 1, &serde_json::to_vec(&plaintext).unwrap());
+    let service = TaskService::new();
+    service.insert_unlocked(owner, SITE, Arc::new(set.unwrap()));
+    service
+}
+
+/// `owner`'s attempt at the set of [`defense_service`], held in `slot`.
+pub(crate) fn admit_defense(
+    service: &TaskService,
+    owner: i64,
+    github: (&str, u64),
+    request_key: &str,
+    slot: &crate::tasks::defense::Slot,
+) -> PinnedTask {
+    admission(service.begin_admission(
+        owner,
+        github,
+        &assignment("mycpu", 1),
+        crate::tasks::defense::TASK_ID,
+        request_key,
+        Preparation {
+            defense: Some(slot.clone()),
+            ..preparation()
+        },
+        100,
+    ))
+}
+
 /// A throwaway git repository, as a student's checkout is, removed when
 /// dropped. Its commits are made without the user's hooks or signing.
-pub(crate) struct Repo(std::path::PathBuf);
+pub(crate) struct Repo(crate::scratch::Scratch);
 
 impl Repo {
     /// An empty repository on `main` in a directory of its own, named by
     /// `label`.
     pub(crate) fn new(label: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!(
-            "codetrial-defense-test-{label}-{}",
-            std::process::id()
-        ));
-        let _gone = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let repo = Self(dir);
+        let repo = Self(crate::scratch::Scratch::dir(label));
         repo.git(&["init", "-q", "-b", "main"]);
         repo
     }
@@ -105,7 +148,7 @@ impl Repo {
     pub(crate) fn git(&self, args: &[&str]) -> String {
         let output = std::process::Command::new("git")
             .arg("-C")
-            .arg(&self.0)
+            .arg(&*self.0)
             .args(["-c", "user.name=T", "-c", "user.email=t@example.invalid"])
             .args([
                 "-c",
@@ -134,12 +177,6 @@ impl Repo {
 
     pub(crate) fn path(&self) -> &std::path::Path {
         &self.0
-    }
-}
-
-impl Drop for Repo {
-    fn drop(&mut self) {
-        let _gone = std::fs::remove_dir_all(&self.0);
     }
 }
 

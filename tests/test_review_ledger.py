@@ -6,7 +6,6 @@ for what a process owns: exit codes, the printed text and a relative root. It
 is never an in-process stdout redirect, since the gate runs cases on threads.
 """
 
-import importlib.util
 import json
 import os
 import subprocess
@@ -15,16 +14,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import support
+
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / ".claude" / "skills" / "codetrial-review" / "review-ledger.py"
-SPEC = importlib.util.spec_from_file_location("review_ledger", SCRIPT)
-ledger = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(ledger)
-SUPPORT = importlib.util.spec_from_file_location(
-    "support", Path(__file__).with_name("support.py")
-)
-support = importlib.util.module_from_spec(SUPPORT)
-SUPPORT.loader.exec_module(support)
+ledger = support.load(SCRIPT)
 
 OLD, NEW = "1111111", "2222222"
 

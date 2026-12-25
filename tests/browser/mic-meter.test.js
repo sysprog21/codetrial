@@ -13,7 +13,35 @@ import {
   MIC_CONFIRM_FRAMES,
   preflightReadiness,
 } from "../../web/audio-check.js";
-import { createMicMeter } from "../../web/mic-meter.js";
+import { createMicMeter, startMediaMeter } from "../../web/mic-meter.js";
+
+test("a failed meter setup closes the audio context before retrying", async (t) => {
+  let closed = 0;
+  const failures = [];
+  const saved = globalThis.AudioContext;
+  t.after(() => (globalThis.AudioContext = saved));
+  globalThis.AudioContext = class {
+    createAnalyser() {
+      return {};
+    }
+    createMediaStreamSource() {
+      throw new Error("no audio track");
+    }
+    async close() {
+      closed += 1;
+    }
+  };
+
+  await startMediaMeter(
+    {},
+    () => assert.fail("a failed meter reported a level"),
+    (error) => failures.push(error),
+    () => false,
+  );
+
+  assert.deepEqual(failures, ["no audio track"]);
+  assert.equal(closed, 1);
+});
 
 /// A pool with one audio track, whose readiness a test can change.
 function fakePool(audioState = "live") {

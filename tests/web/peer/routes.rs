@@ -2,14 +2,11 @@ use super::*;
 
 fn session_row(f: &PeerFixture, path: &str, column: &str) -> i64 {
     let id = path.rsplit('/').next().unwrap();
-    rusqlite::Connection::open(&f.path)
-        .unwrap()
-        .query_row(
-            &format!("SELECT {column} FROM peer_sessions WHERE id=?1"),
-            [id],
-            |row| row.get(0),
-        )
-        .unwrap()
+    cell(
+        &f.path,
+        &format!("SELECT {column} FROM peer_sessions WHERE id=?1"),
+        [id],
+    )
 }
 
 #[test]
@@ -398,5 +395,34 @@ async fn production_peer_writes_accept_only_an_https_origin() {
     .await;
     let accepted = send(format!("https://{authority}")).await;
     assert_ne!(accepted.status(), 403);
+    f.close().await;
+}
+
+/// A body that is never finished is answered at the deadline every other route
+/// reads under, instead of holding its connection for as long as it is open.
+#[tokio::test]
+async fn a_peer_body_that_stalls_is_refused_at_the_deadline() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let f = PeerFixture::new("peer-stalled-body").await;
+    let host = f.base.strip_prefix("http://").unwrap();
+    let mut socket = tokio::net::TcpStream::connect(host).await.unwrap();
+    socket
+        .write_all(
+            format!(
+                "POST /api/peer/sessions HTTP/1.1\r\nHost: {host}\r\nOrigin: {}\r\nCookie: {}\r\nContent-Type: application/json\r\nContent-Length: 100\r\nConnection: close\r\n\r\n{{",
+                f.base, f.cookies[0]
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    let mut response = Vec::new();
+    tokio::time::timeout(Duration::from_secs(30), socket.read_to_end(&mut response))
+        .await
+        .expect("the body deadline should finish the request")
+        .unwrap();
+    let response = String::from_utf8(response).unwrap();
+    assert!(response.starts_with("HTTP/1.1 408 "), "{response:?}");
     f.close().await;
 }

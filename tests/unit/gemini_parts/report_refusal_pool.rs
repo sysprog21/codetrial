@@ -30,9 +30,7 @@ async fn a_refusal_left_unrepaired_by_a_spent_pool_fails_as_a_refusal() {
             }
         }),
     );
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (url, server) = serve(app).await;
     let keys = GeminiKeys::single("refusal-pool-key");
     let refused = std::sync::atomic::AtomicBool::new(false);
     let run = ReportRun {

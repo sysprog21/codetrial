@@ -132,3 +132,17 @@ fn a_command_that_ends_takes_its_leftovers_with_it() {
     std::thread::sleep(Duration::from_millis(2500));
     assert!(!marker.exists(), "the leftover was killed with its group");
 }
+
+/// The group is signalled again only while its id is still the command's. A
+/// timeout killed the group and reaped its leader, and an unreadable status
+/// says nothing about whose the id is now, so a second signal could reach a
+/// process that is not ours.
+#[test]
+fn only_a_command_that_ended_by_itself_has_its_group_killed_after() {
+    use super::runner::group_may_remain;
+
+    assert!(group_may_remain(&Ended::Exited(0)));
+    assert!(group_may_remain(&Ended::Killed));
+    assert!(!group_may_remain(&Ended::Timeout));
+    assert!(!group_may_remain(&Ended::NotStarted("lost".to_owned())));
+}

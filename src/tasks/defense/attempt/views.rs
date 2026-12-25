@@ -39,13 +39,15 @@ impl Attempt {
         let brief = self.bug_brief();
 
         // The result the student keeps names the attempt's bug only by its
-        // place in the package's list, which the instructors resolve.
+        // place in the package's list, which the instructors resolve. Its
+        // `buildError` is the models' alone: the mark reads it as a build that
+        // failed, and a program that could not be copied is not one.
         json!({
             "stamp": plan.stamp,
             "items": items,
             "bug": {"id": "bug", "task": plan.bug.task, "variant": plan.bug.variant,
-                "bugIndex": plan.bug_index, "begunAt": self.begun_at("bug"), "modelsBuilt": brief.built, "buildError": brief.build_error,
-                "simulations": self.sims.len(),
+                "bugIndex": plan.bug_index, "begunAt": self.begun_at("bug"), "modelsBuilt": brief.built, "buildError": self.build_error,
+                "simulations": self.simulations,
                 "claim": self.claim.as_ref().map(|c| &c.stated),
                 // What the marks read; `marked` takes them out of the result.
                 "checks": self.claim.as_ref().map(|c| json!({"cycleClose": c.cycle_close,
@@ -82,8 +84,8 @@ impl Attempt {
             "lines": lines, "runs": self.runs, "bug": self.bug_brief(),
             "bugBegun": self.begun_at("bug").is_some(),
             "itemsOpen": items_open,
-            "sims": self.sims.last().into_iter().collect::<Vec<_>>(),
-            "simulations": self.sims.len(),
+            "sims": self.last_sim.iter().collect::<Vec<_>>(),
+            "simulations": self.simulations,
             "claim": self.claim.as_ref().map(|c| &c.stated),
             "hints": {"allowed": hints.allowed, "given": hints.given}})
     }

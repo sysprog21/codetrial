@@ -9,7 +9,6 @@ sweep sees after an edit or a deletion.
 
 import contextlib
 import copy
-import importlib.util
 import gzip
 import hashlib
 import io
@@ -26,11 +25,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-SPEC = importlib.util.spec_from_file_location(
-    "support", Path(__file__).with_name("support.py")
-)
-support = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(support)
+import support
+
 
 MEMORY = support.ROOT / ".claude" / "skills" / "codetrial-review" / "memory.py"
 REPO = "repos/sysprog21/codetrial"
@@ -259,12 +255,7 @@ class MemoryCase(unittest.TestCase):
         self.tmp.cleanup()
 
     def git(self, *args):
-        subprocess.run(
-            ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
-            cwd=self.repo,
-            check=True,
-            capture_output=True,
-        )
+        return support.git(self.repo, *args)
 
     def answer(self, data):
         self.data.write_text(json.dumps(data))
@@ -294,9 +285,7 @@ class MemoryCase(unittest.TestCase):
 
     def memory_module(self):
         """memory.py loaded in this process, for cases that patch gh or now."""
-        spec = importlib.util.spec_from_file_location("review_memory", MEMORY)
-        memory = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(memory)
+        memory = support.load(MEMORY)
         support.quiet_meter(memory)
         return memory
 
@@ -3465,6 +3454,54 @@ class ReviewFixTests(MemoryCase):
         self.assertEqual(replies["review_comment:24"], True)
         self.assertEqual(replies["review_comment:21"], False)
         self.assertTrue(all(row["source"] == "review_comment" for row in rows))
+
+    def test_an_export_whose_reader_stops_early_is_not_a_failure(self):
+        body = "Long enough that the rows do not fit one pipe. " * 1000
+        self.answer_with(
+            "/pulls/comments",
+            *(comment(100 + n, 2, body, path="src/livekit.rs") for n in range(4)),
+        )
+        self.run_memory("backfill")
+        done = subprocess.run(
+            ["sh", "-c", '{ "$@"; echo "exit $?" >&2; } | head -c 1', "sh"]
+            + [sys.executable, str(MEMORY), "export"],
+            cwd=self.repo,
+            env=os.environ | {"CODETRIAL_MEMORY": str(self.dir / "memory.db")},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(done.stderr, "exit 0\n")
+
+    def test_a_long_body_is_made_safe_in_time_that_grows_with_its_length(self):
+        # Anyone may post a body of this size. Doubling one of these took four
+        # times as long, up to 45 seconds at GitHub's limit, which is past every
+        # budget a sync has.
+        memory = self.memory_module()
+        size = 65536
+        for body in (
+            "<<<" + " " * size,
+            "TOKEN=" * (size // 6),
+            "-----BEGIN PRIVATE KEY-----" + "\n" * size,
+        ):
+            with self.subTest(body=body[:12]):
+                started = time.process_time()
+                self.assertEqual(memory.safe_text(body), body)
+                self.assertLess(time.process_time() - started, 5)
+
+    def test_redaction_still_finds_what_the_long_bodies_resemble(self):
+        memory = self.memory_module()
+        key = "-----BEGIN {0}PRIVATE KEY-----{1}{2}{1}-----END {0}PRIVATE KEY-----"
+        for body, want in (
+            (key.format("", "\n", "Ab1+" * 20), "[redacted:private-key]"),
+            (key.format("RSA ", "\n\n  ", "Ab1+" * 16), "[redacted:private-key]"),
+            ("TOKEN=" + "a" * 60 + "1", "[redacted:secret-assignment]"),
+            ("<<< / CODETRIAL X>>>", "[quoted model marker: CODETRIALX]"),
+            ("<<<  CODETRIAL X>>>", "[quoted model marker: CODETRIALX]"),
+            ("<<</CODETRIAL X>>>", "[quoted model marker: CODETRIALX]"),
+        ):
+            with self.subTest(want=want, body=body[:12]):
+                self.assertEqual(memory.safe_text(body), want)
 
     def test_an_unstable_tie_leaves_no_cursor_behind(self):
         memory = self.memory_module()

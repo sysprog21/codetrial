@@ -1,6 +1,5 @@
 """Replay inputs expose only the reviewed revision and the chosen kit."""
 
-import importlib.util
 import json
 import os
 import sqlite3
@@ -11,14 +10,10 @@ import unittest
 from pathlib import Path
 import re
 
+import support
+
 KIT = Path(__file__).resolve().parents[1] / ".claude/skills/codetrial-review"
 REPLAY = KIT / "replay"
-
-SPEC = importlib.util.spec_from_file_location(
-    "support", Path(__file__).with_name("support.py")
-)
-support = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(support)
 
 
 class ReplayTest(unittest.TestCase):

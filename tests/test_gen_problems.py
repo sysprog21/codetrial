@@ -29,6 +29,19 @@ assert CARDS_SPEC.loader
 CARDS_SPEC.loader.exec_module(CARDS)
 
 
+def original_problem(problem_id, difficulty, **extra):
+    return {
+        "id": problem_id,
+        "origin": "original",
+        "difficulty": difficulty,
+        "topics": ["Array"],
+        "summary": "Summary.",
+        "optimal": "Optimal.",
+        "pitfalls": "Pitfalls.",
+        **extra,
+    }
+
+
 class ProblemMetadataGeneratorTests(unittest.TestCase):
     def test_invalid_origin_types_are_reported(self):
         self.assertEqual(GEN.invalid_origins([{"id": "bad", "origin": []}]), ["bad"])
@@ -142,21 +155,9 @@ class ProblemMetadataGeneratorTests(unittest.TestCase):
                 GEN.validated_problems(path)
 
     def test_a_sequel_names_a_problem_exactly_one_level_harder(self):
-        def problem(problem_id, difficulty, **extra):
-            return {
-                "id": problem_id,
-                "origin": "original",
-                "difficulty": difficulty,
-                "topics": ["Array"],
-                "summary": "Summary.",
-                "optimal": "Optimal.",
-                "pitfalls": "Pitfalls.",
-                **extra,
-            }
-
-        easy = problem("easy", "Easy", sequel="medium")
-        medium = problem("medium", "Medium", sequel="hard")
-        hard = problem("hard", "Hard")
+        easy = original_problem("easy", "Easy", sequel="medium")
+        medium = original_problem("medium", "Medium", sequel="hard")
+        hard = original_problem("hard", "Hard")
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "problems.json"
             path.write_text(json.dumps([easy, medium, hard]))
@@ -177,21 +178,9 @@ class ProblemMetadataGeneratorTests(unittest.TestCase):
                     GEN.validated_problems(path)
 
     def test_a_sibling_names_another_problem_at_the_same_level(self):
-        def problem(problem_id, difficulty, **extra):
-            return {
-                "id": problem_id,
-                "origin": "original",
-                "difficulty": difficulty,
-                "topics": ["Array"],
-                "summary": "Summary.",
-                "optimal": "Optimal.",
-                "pitfalls": "Pitfalls.",
-                **extra,
-            }
-
-        first = problem("first", "Easy", sibling="second")
-        second = problem("second", "Easy", sibling="first")
-        harder = problem("harder", "Medium")
+        first = original_problem("first", "Easy", sibling="second")
+        second = original_problem("second", "Easy", sibling="first")
+        harder = original_problem("harder", "Medium")
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "problems.json"
             path.write_text(json.dumps([first, second, harder]))
@@ -208,7 +197,7 @@ class ProblemMetadataGeneratorTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "at the same level"):
                     GEN.validated_problems(path)
             # A one-way link: `first` names `third`, which names nothing back.
-            third = problem("third", "Easy")
+            third = original_problem("third", "Easy")
             # Only that link is broken, so the refusal has to come from it.
             path.write_text(json.dumps([{**first, "sibling": "third"}, third]))
             with self.assertRaisesRegex(

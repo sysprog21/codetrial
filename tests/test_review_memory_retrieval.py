@@ -1,18 +1,15 @@
 #!/usr/bin/env python3
 """Bounded retrieval keeps explicit scopes and reports incomplete windows."""
 
-import importlib.util
 import json
 from pathlib import Path
 import sqlite3
 import subprocess
 import sys
 
-SPEC = importlib.util.spec_from_file_location(
-    "retrieval_fixtures", Path(__file__).with_name("test_review_memory.py")
-)
-fixtures = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(fixtures)
+import support
+
+fixtures = support.load(Path(__file__).with_name("test_review_memory.py"))
 
 
 class FetchRecorder:
@@ -194,11 +191,7 @@ class RetrievalTests(fixtures.MemoryCase):
                 self.memory.search_report(self.db, "reconnect", **args)
 
     def test_evaluation_observer_supports_bounded_search_count_queries(self):
-        spec = importlib.util.spec_from_file_location(
-            "bounded_evaluation", fixtures.MEMORY.with_name("evaluate-memory.py")
-        )
-        tool = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(tool)
+        tool = support.load(fixtures.MEMORY.with_name("evaluate-memory.py"))
         observed = tool.ObservedDatabase(self.db)
         rows = self.memory.search(observed, "reconnect", limit=2)
         self.assertEqual(len(rows), 2)

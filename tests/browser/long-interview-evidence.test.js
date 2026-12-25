@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 
 import evidence_ from "../../scripts/long-interview-evidence.cjs";
 import sched from "../../scripts/long-interview-schedule.cjs";
+import { answerFor } from "./long-interview-answer.js";
 
 const {
   assessCheckpoint,
@@ -19,7 +20,7 @@ const {
   summarize,
   verdictFields,
 } = evidence_;
-const { answerFor, generateSchedule } = sched;
+const { generateSchedule } = sched;
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const BUNDLE = generateSchedule("coding", {

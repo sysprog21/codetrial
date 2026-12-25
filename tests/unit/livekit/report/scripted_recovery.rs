@@ -71,3 +71,76 @@ async fn a_late_rejoin_fits_the_browser_report_wait() {
         "browser wait {browser_wait:?} must cover holder return {returned_at:?} and delivery {delivery:?}"
     );
 }
+
+/// A room whose roster has already dropped the candidate while the event that
+/// says so is still unread, until their return is read.
+struct RosterAhead(RecoveryFixture);
+
+impl RecoveryRoom for RosterAhead {
+    fn candidate_present(&self) -> bool {
+        self.0.candidate_present()
+    }
+
+    async fn next(&mut self) -> RecoveryEvent {
+        let event = self.0.next().await;
+        if event == RecoveryEvent::Back {
+            self.0.3 = true;
+        }
+        event
+    }
+
+    async fn notify(&mut self, notice: RecoveryNotice) {
+        self.0.notify(notice).await;
+    }
+
+    async fn publish(
+        &mut self,
+        packet: DataPacket,
+    ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
+        self.0.publish(packet).await
+    }
+}
+
+/// A regeneration can finish before the candidate's departure is read. The
+/// report still waits for them, since a report sent to an empty room is sent
+/// once and lost.
+#[tokio::test(start_paused = true)]
+async fn a_report_finished_before_the_departure_is_read_waits_for_the_rejoin() {
+    for rejoins in [true, false] {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        tx.send(RecoveryEvent::Retry).unwrap();
+        let mut room = RosterAhead(RecoveryFixture::new(rx));
+        room.0.3 = false;
+        let started = tokio::time::Instant::now();
+        let ((result, returned_at), _tx) = tokio::join!(
+            async {
+                let result = recover_report(
+                    &mut room,
+                    None,
+                    async { Ok(Ok(serde_json::json!({"result": "complete"}))) },
+                    REPORT_RECOVERY_WINDOW,
+                    Duration::ZERO,
+                    started,
+                    || Readiness::Ready,
+                )
+                .await;
+                (result, started.elapsed())
+            },
+            async move {
+                tokio::time::sleep(Duration::from_secs(19)).await;
+                if rejoins {
+                    tx.send(RecoveryEvent::Away).unwrap();
+                    tx.send(RecoveryEvent::Back).unwrap();
+                }
+                tx
+            },
+        );
+        if rejoins {
+            assert_eq!(result.unwrap().unwrap().unwrap()["result"], "complete");
+            assert_eq!(returned_at, Duration::from_secs(19));
+        } else {
+            assert!(result.is_none());
+            assert_eq!(returned_at, REJOIN_GRACE);
+        }
+    }
+}

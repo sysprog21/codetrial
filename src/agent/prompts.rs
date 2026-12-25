@@ -16,8 +16,7 @@ pub use assessment::{
     BehavioralRound, InterimReviewInput, PhaseJudgeInput, RepeatCue, ReportPromptInput,
     interim_review_prompt, interim_system_instruction, phase_judge_prompt,
     phase_judge_system_instruction, phase_judgment_note, received_test_note, report_prompt,
-    report_system_instruction, report_system_instruction_for_examples, rolling_assessment,
-    unvoiced_record_note,
+    report_system_instruction, rolling_assessment, unvoiced_record_note,
 };
 pub use instructions::{RuntimeOptions, build_instructions_for_plan};
 #[cfg(test)]
@@ -28,11 +27,10 @@ pub use material::{
     log_hint_text, numbered, numbered_from, open_question_note, read_board_text, read_editor_text,
     unlogged_help_note,
 };
-pub(crate) use material::{editor_update_body, hint_rung_held_text};
 pub(crate) use material::{
-    numbered_bounded_line, numbered_from_with_limit, numbered_page, read_editor_text_from_numbered,
-    untrusted_block,
+    cuts_a_line, numbered_bounded_line, numbered_from_with_limit, numbered_page, untrusted_block,
 };
+pub(crate) use material::{editor_update_body, hint_rung_held_text};
 pub use nudges::{
     behavioral_silence_nudge, behavioral_time_warning, board_silence_nudge, early_close_correction,
     proactive_review, round_skipped, round_started, silence_nudge, time_warning, wrap_up,

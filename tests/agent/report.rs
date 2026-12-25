@@ -9,15 +9,6 @@
 
 use super::*;
 
-/// The rounds a report is judged under, with the follow-ups released.
-fn rounds(behavioral_opened: bool) -> ReportRounds {
-    ReportRounds {
-        behavioral_opened,
-        follow_up_release: codetrial::agent::FollowUpRelease::All,
-        communication_evidence: CommunicationEvidence::Sufficient,
-    }
-}
-
 /// The validator and the sanitizer that repairs its refusals read a sentence
 /// at a time. A word that makes a visual reference "the candidate's" must be in
 /// the same sentence as the reference, or the validator refuses text the
@@ -653,15 +644,12 @@ fn log_hint_hands_out_one_rung_per_request_and_holds_the_last_for_an_approach() 
         "Coding evidence did not release the key step"
     );
 
-    record_framework_evidence(
+    note_observed(
         &mut state,
-        &json!({
-            "phase": "algorithm",
-            "source": "candidate_speech",
-            "kind": "observed",
-            "confidence": 90,
-            "summary": "Candidate proposed pinning one value."
-        }),
+        "algorithm",
+        "candidate_speech",
+        90,
+        "Candidate proposed pinning one value.",
     )
     .unwrap();
     let three = record_hint(&mut state, true);
@@ -1026,52 +1014,8 @@ fn an_improvement_plan_may_carry_eight_entries() {
         ("Action", "Name your own action"),
         ("Result", "State the result"),
     ];
-    let phases = [
-        "Repeat",
-        "Example",
-        "Algorithm",
-        "Coding",
-        "Test",
-        "Optimizations",
-        "Situation",
-        "Task",
-        "Action",
-        "Result",
-    ];
     let mut report = valid_strict_report();
-    report["codingFeedback"]["improvements"] = json!(
-        improvements[..4]
-            .iter()
-            .map(|(_, weakness)| *weakness)
-            .collect::<Vec<_>>()
-    );
-    report["communicationFeedback"]["improvements"] = json!(
-        improvements[4..]
-            .iter()
-            .map(|(_, weakness)| *weakness)
-            .collect::<Vec<_>>()
-    );
-    report["improvementPlan"] = json!(
-        improvements
-            .iter()
-            .map(|(phase, weakness)| json!({
-                "phase": phase, "weakness": weakness, "impact": "medium", "frequency": 1,
-                "drill": "Practice the missing step", "durationMin": 5,
-                "successCriterion": "State it without prompting",
-                "selfReview": ["Grounded in evidence"],
-            }))
-            .collect::<Vec<_>>()
-    );
-    report["frameworkAssessment"] = json!({
-        "rubricVersion": 1,
-        "phases": phases.iter().map(|phase| json!({
-            "phase": phase, "score": 75,
-            "weaknessTags": improvements.iter()
-                .filter(|(assigned, _)| assigned == phase)
-                .map(|(_, weakness)| *weakness)
-                .collect::<Vec<_>>(),
-        })).collect::<Vec<_>>()
-    });
+    set_improvements(&mut report, &improvements);
 
     assert!(
         validate_report_candidate(&report, get_problem(Some("two-sum"))).is_ok(),

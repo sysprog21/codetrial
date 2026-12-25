@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Contract tests for the credentialed recording provisioning checker."""
 
-import importlib.util
 import json
 import os
 import subprocess
@@ -11,12 +10,8 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import support
 
-SPEC = importlib.util.spec_from_file_location(
-    "support", Path(__file__).with_name("support.py")
-)
-support = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(support)
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "recording-provision-check.sh"

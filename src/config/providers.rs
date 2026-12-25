@@ -5,8 +5,8 @@ use std::fmt;
 use std::path::Path;
 
 use super::{
-    google_api_keys, host_of, livekit_authority, read_config_file, same_livekit_project,
-    validate_livekit_url,
+    google_api_keys, google_api_keys_overlap, host_of, livekit_authority, read_config_file,
+    same_livekit_project, validate_livekit_url,
 };
 
 /// The credentials that came from the process environment, or from
@@ -297,15 +297,36 @@ const EXPECTED_NON_PROVIDER_IDS: [&str; 2] = ["local", "example"];
 /// project must not be able to stop the primary one from serving.
 pub fn discover_providers(dir: &Path, production: bool) -> (Vec<Provider>, Vec<String>) {
     let mut warnings = Vec::new();
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return (Vec::new(), warnings);
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) => {
+            // A server without a config directory has no extra projects, which
+            // is most of them. Any other failure hides ones it may have.
+            if error.kind() != std::io::ErrorKind::NotFound {
+                warnings.push(format!(
+                    "{}: no extra provider was loaded, could not list it: {error}",
+                    dir.display()
+                ));
+            }
+            return (Vec::new(), warnings);
+        }
     };
 
     // Anything named like a provider file that is not going to be loaded says
     // so. Dropping it silently is how an operator ends up with a project they
     // believe is in the pool and rooms that never reach it.
     let mut files = Vec::new();
-    for entry in entries.flatten() {
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                warnings.push(format!(
+                    "{}: a provider may be missing, could not list it all: {error}",
+                    dir.display()
+                ));
+                continue;
+            }
+        };
         let name = entry.file_name().to_string_lossy().into_owned();
         let Some(id) = name.strip_prefix(PROVIDER_FILE_PREFIX) else {
             continue;
@@ -337,7 +358,7 @@ pub fn discover_providers(dir: &Path, production: bool) -> (Vec<Provider>, Vec<S
     let providers = files
         .into_iter()
         .filter_map(
-            |(id, path)| match provider_from_file(&id, &path, production) {
+            |(id, path)| match provider_from_file(&id, &path, production, &mut warnings) {
                 Ok(provider) => Some(provider),
                 Err(warning) => {
                     warnings.push(warning);
@@ -349,17 +370,20 @@ pub fn discover_providers(dir: &Path, production: bool) -> (Vec<Provider>, Vec<S
     (providers, warnings)
 }
 
-fn provider_from_file(id: &str, path: &Path, production: bool) -> Result<Provider, String> {
+fn provider_from_file(
+    id: &str,
+    path: &Path,
+    production: bool,
+    warnings: &mut Vec<String>,
+) -> Result<Provider, String> {
     let values = read_config_file(path)
         .map_err(|message| format!("{}: skipped, {message}", path.display()))?
         .into_iter()
         .collect::<BTreeMap<_, _>>();
-    let value = |key: &str| {
-        values
-            .get(key)
-            .map(|value| value.trim())
-            .filter(|value| !value.is_empty())
-    };
+    if let Some(overlap) = google_api_keys_overlap(&values) {
+        warnings.push(format!("{}: {overlap}", path.display()));
+    }
+    let value = |key: &str| super::present(&values, key);
     let (Some(url), Some(api_key), Some(api_secret)) = (
         value("LIVEKIT_URL"),
         value("LIVEKIT_API_KEY"),

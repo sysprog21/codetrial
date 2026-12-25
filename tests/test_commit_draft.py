@@ -4,7 +4,6 @@ The backend is a stub that records each prompt, so the cases see exactly what
 would leave the machine and when nothing does.
 """
 
-import importlib.util
 import os
 import shlex
 from pathlib import Path
@@ -13,14 +12,14 @@ import sys
 import tempfile
 import unittest
 
+import support
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/commit-draft.py"
 BACKEND = ROOT / "tests/stubs/commit-draft/backend.py"
 FENCE = "`" * 3
 
-_spec = importlib.util.spec_from_file_location("commit_draft", SCRIPT)
-commit_draft = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(commit_draft)
+commit_draft = support.load(SCRIPT)
 
 GOOD = """Recheck setup after the capture picker closes
 
@@ -137,23 +136,14 @@ class Scratch(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name) / "repo"
         self.root.mkdir()
-        self.env = {
-            key: value
-            for key, value in os.environ.items()
-            if not key.startswith("GIT_")
-        }
         self.log = Path(self.temp.name) / "prompts"
         self.replies = Path(self.temp.name) / "replies"
-        self.env.update(
-            GIT_CONFIG_GLOBAL=os.devnull,
-            GIT_CONFIG_NOSYSTEM="1",
+        self.env = dict(
+            support.GIT_ENV,
             DRAFT_LOG=str(self.log),
             DRAFT_REPLIES=str(self.replies),
         )
-        self.git("init", "-q")
-        self.git("config", "user.email", "fixture@example.org")
-        self.git("config", "user.name", "Fixture")
-        self.git("config", "core.hooksPath", os.devnull)
+        support.scratch_repo(self.root)
         (self.root / "setup.js").write_text("export const ready = 1;\n")
         self.git("add", ".")
         self.git("commit", "-q", "-m", "Add the setup check\n\nIt starts here.")

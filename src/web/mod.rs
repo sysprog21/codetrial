@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -247,12 +247,12 @@ pub(crate) struct AppState {
     web_dir_exists: bool,
     /// `None` when this server has no cookie secret and no database, and also
     /// when it has both but the database would not open. Those are different
-    /// problems, so `accounts_required` separates them.
+    /// problems, so `accounts_required()` separates them.
     accounts: Option<Arc<Accounts>>,
-    /// Whether accounts are configured at all, which is what the browser needs
-    /// to know: a server whose database is merely broken still requires a
-    /// login, and must not answer as though anyone may start an interview.
-    accounts_required: bool,
+    /// What signs a visitor in: the cookie secret and any OAuth app. `None`
+    /// when accounts are not configured. Kept beside the database rather than
+    /// in it, since no query needs a credential.
+    login: Option<Arc<GitHubLoginConfig>>,
     /// Absent in a web-only deployment, where agents are started elsewhere.
     dispatcher: Option<Arc<dyn RoomDispatcher>>,
     /// Change keys, present only for the launch `SetupContext::new` allows.
@@ -329,8 +329,8 @@ pub(crate) struct AppState {
 /// through lock contention, so reaching a failure arm means something is wrong
 /// with the database itself, and saying so once at startup beats one log line
 /// per request.
-pub(crate) fn open_accounts(login: GitHubLoginConfig) -> Option<Arc<Accounts>> {
-    let accounts = Accounts::open(login)
+pub(crate) fn open_accounts(db_path: &Path) -> Option<Arc<Accounts>> {
+    let accounts = Accounts::open(db_path)
         .inspect_err(|error| {
             eprintln!("account database will not open, refusing account requests: {error}");
         })
@@ -480,7 +480,6 @@ pub(crate) fn web_router(
         eprintln!("peer audio storage is publicly served or unavailable; refusing audio capture");
     }
     let login = login_config(&config);
-    let accounts_required = login.is_some();
 
     // The binaries refuse to start in this state, because an operator can fix
     // it. This constructor is also public, and an embedder reaching it with the
@@ -508,7 +507,9 @@ pub(crate) fn web_router(
              self-declared and /api/token will refuse every interview"
         );
     }
-    let accounts = login.and_then(open_accounts);
+    let accounts = login
+        .as_ref()
+        .and_then(|login| open_accounts(&login.db_path));
     let mut background = BackgroundTasks::default();
     if let (Some(accounts), Some(recorder)) = (&accounts, &recorder) {
         background.absorb(spawn_recording_workers(
@@ -666,7 +667,7 @@ pub(crate) fn web_router(
                 .map(|models| Arc::new(models.keys())),
             config: Arc::new(config),
             accounts,
-            accounts_required,
+            login: login.map(Arc::new),
             dispatcher,
             setup,
             recorder,
@@ -681,7 +682,7 @@ pub(crate) fn web_router(
             read_limit: TokenRateLimit::with_limit(recordings::READ_RATE_LIMIT),
             peer_limit: TokenRateLimit::with_limit(PEER_RATE_LIMIT),
             peer_snapshot_limit: TokenRateLimit::with_limit(PEER_SNAPSHOT_RATE_LIMIT),
-            peer_observers: Arc::new(peer::observer::PeerObservers::new()),
+            peer_observers: Arc::new(peer::observer::PeerObservers::default()),
             provider_counter: Arc::new(AtomicUsize::new(0)),
             provider_quota,
             background: Arc::new(background),
@@ -703,9 +704,9 @@ async fn allowed_host(
     if host_is_allowed(&allowed, request.headers().get(header::HOST)) {
         return next.run(request).await;
     }
-    json_response(
+    error_response(
         StatusCode::MISDIRECTED_REQUEST,
-        json!({ "error": "This server does not answer to that host name." }),
+        "This server does not answer to that host name.",
     )
 }
 
@@ -719,18 +720,32 @@ impl AppState {
     fn guest_mode_available(&self) -> bool {
         self.config.guest_mode_enabled
             && self.config.recording.is_none()
-            && (!self.accounts_required || self.accounts.is_some())
+            && (!self.accounts_required() || self.accounts.is_some())
             && self
                 .dispatcher
                 .as_ref()
                 .is_some_and(|dispatcher| dispatcher.supports_guest_admission())
     }
 
+    /// Whether accounts are configured at all, which is what the browser needs
+    /// to know: a server whose database is merely broken still requires a
+    /// login, and must not answer as though anyone may start an interview.
+    fn accounts_required(&self) -> bool {
+        self.login.is_some()
+    }
+
+    /// The account database and what signs people in to it, for the routes that
+    /// need both. `None` where either is missing, as [`Self::accounts_error`]
+    /// then explains.
+    fn accounts_and_login(&self) -> Option<(Arc<Accounts>, Arc<GitHubLoginConfig>)> {
+        self.accounts.clone().zip(self.login.clone())
+    }
+
     /// The response for a request that needed accounts when there are none.
     /// Not configured and configured-but-unreachable are different operator
     /// problems and must not answer alike.
     fn accounts_error(&self) -> Response {
-        if self.accounts_required {
+        if self.accounts_required() {
             accounts_unavailable_response()
         } else {
             account_disabled_response()
@@ -777,8 +792,6 @@ impl NoShowConsent {
     }
 }
 
-/// Rate limiting needs the peer address, which only exists when the router is
-/// served with connect info attached.
 /// Puts an interviewer in a room this server just named.
 ///
 /// `/api/token` invents a room name per request in production, and the agent
@@ -903,10 +916,6 @@ pub enum DispatchRefusal {
     Stopping,
 }
 
-pub fn web_service(config: WebServerConfig) -> IntoMakeServiceWithConnectInfo<Router, SocketAddr> {
-    web_service_with_dispatcher(config, None)
-}
-
 /// The router with a recording provider supplied rather than built.
 ///
 /// Every failure the pipeline has to survive is the provider's: a start that
@@ -922,20 +931,15 @@ pub fn web_service_with_recorder(
         .into_make_service_with_connect_info::<SocketAddr>()
 }
 
+/// The router, served with connect info attached, which is where rate limiting
+/// gets the peer address.
+///
 /// The dispatcher is optional because a web-only deployment is a supported
 /// shape: an operator may run `codetrial web` here and `codetrial run-livekit`
 /// elsewhere, and that server has no Gemini key and no business starting
-/// agents. `None` preserves exactly the behaviour that mode already had.
-pub fn web_service_with_dispatcher(
-    config: WebServerConfig,
-    dispatcher: Option<Arc<dyn RoomDispatcher>>,
-) -> IntoMakeServiceWithConnectInfo<Router, SocketAddr> {
-    web_service_with_setup(config, dispatcher, None)
-}
-
-/// The same server with Change keys, which only `run_web` can grant: whether
-/// a launch may rewrite its own config depends on how it was started.
-pub fn web_service_with_setup(
+/// agents. `setup` is Change keys, which only `run_web` can grant: whether a
+/// launch may rewrite its own config depends on how it was started.
+pub fn web_service(
     config: WebServerConfig,
     dispatcher: Option<Arc<dyn RoomDispatcher>>,
     setup: Option<SetupContext>,
@@ -964,30 +968,36 @@ pub fn web_service_with_setup(
 }
 
 pub(crate) fn unauthorized_response() -> Response {
-    json_response(
-        StatusCode::UNAUTHORIZED,
-        json!({ "error": "Sign in to use account reports." }),
+    error_response(StatusCode::UNAUTHORIZED, "Sign in to use account reports.")
+}
+
+/// What every recording route answers on a server that records nothing.
+pub(crate) fn recording_not_enabled() -> Response {
+    coded_error(
+        StatusCode::NOT_FOUND,
+        "recording_not_enabled",
+        "This server does not record interviews.",
     )
 }
 
 pub(crate) fn account_disabled_response() -> Response {
-    json_response(
+    error_response(
         StatusCode::NOT_FOUND,
-        json!({ "error": "GitHub username recording is not configured." }),
+        "GitHub username recording is not configured.",
     )
 }
 
 pub(crate) fn accounts_unavailable_response() -> Response {
-    json_response(
+    error_response(
         StatusCode::SERVICE_UNAVAILABLE,
-        json!({ "error": "The account database is unavailable." }),
+        "The account database is unavailable.",
     )
 }
 
 pub(crate) fn oauth_not_configured_response() -> Response {
-    json_response(
+    error_response(
         StatusCode::BAD_REQUEST,
-        json!({ "error": "Submit a GitHub username to start an interview." }),
+        "Submit a GitHub username to start an interview.",
     )
 }
 
@@ -997,12 +1007,7 @@ pub(crate) fn retry_after() -> HeaderValue {
 }
 
 pub(crate) fn rate_limited_response(message: &str) -> Response {
-    let mut response = (
-        StatusCode::TOO_MANY_REQUESTS,
-        [(header::CONTENT_TYPE, "application/json")],
-        json!({ "error": message }).to_string(),
-    )
-        .into_response();
+    let mut response = error_response(StatusCode::TOO_MANY_REQUESTS, message);
     response
         .headers_mut()
         .insert(header::RETRY_AFTER, retry_after());
@@ -1030,8 +1035,9 @@ pub(crate) fn query_unescape(value: &str) -> Option<String> {
                 index += 1;
             }
             b'%' if index + 2 < bytes.len() => {
-                let hex = std::str::from_utf8(&bytes[index + 1..index + 3]).ok()?;
-                output.push(u8::from_str_radix(hex, 16).ok()?);
+                let digit = |byte: u8| char::from(byte).to_digit(16);
+                let value = digit(bytes[index + 1])? * 16 + digit(bytes[index + 2])?;
+                output.push(u8::try_from(value).expect("two hex digits fit a byte"));
                 index += 3;
             }
             byte => {
@@ -1041,6 +1047,21 @@ pub(crate) fn query_unescape(value: &str) -> Option<String> {
         }
     }
     String::from_utf8(output).ok()
+}
+
+/// A refusal in the one shape every page reads: a sentence under `error`.
+pub(crate) fn error_response(status: StatusCode, message: &str) -> Response {
+    json_response(status, json!({ "error": message }))
+}
+
+/// The same refusal with a `code` a page branches on.
+pub(crate) fn coded_error(status: StatusCode, code: &str, message: &str) -> Response {
+    json_response(status, json!({ "code": code, "error": message }))
+}
+
+/// A refusal for a failure of this server rather than of the request.
+pub(crate) fn server_error(message: &str) -> Response {
+    error_response(StatusCode::INTERNAL_SERVER_ERROR, message)
 }
 
 pub(crate) fn json_response(status: StatusCode, value: Value) -> Response {
@@ -1109,14 +1130,11 @@ fn forwarded_client(headers: &header::HeaderMap, peer: SocketAddr, hops: u32) ->
     // Every line, in order: HTTP reads repeated lines as one list, and a proxy
     // may add its own line rather than append to the client's, so the first
     // line alone is the client's to write.
-    let forwarded = headers
+    let entries = headers
         .get_all("x-forwarded-for")
         .iter()
         .filter_map(|value| value.to_str().ok())
-        .collect::<Vec<_>>()
-        .join(",");
-    let entries = forwarded
-        .split(',')
+        .flat_map(|line| line.split(','))
         .map(str::trim)
         .filter(|entry| !entry.is_empty())
         .collect::<Vec<_>>();
@@ -1159,21 +1177,20 @@ pub(crate) fn replay_response(
 
     match view {
         Ok(SnapshotView::Ready(snapshot)) => json_response(StatusCode::OK, replay_body(&snapshot)),
-        Ok(SnapshotView::Expired) => json_response(
+        Ok(SnapshotView::Expired) => coded_error(
             StatusCode::GONE,
-            json!({ "code": "replay_expired", "error": "This replay is past its retention deadline." }),
+            "replay_expired",
+            "This replay is past its retention deadline.",
         ),
-        Ok(SnapshotView::Deleted) => json_response(
+        Ok(SnapshotView::Deleted) => coded_error(
             StatusCode::GONE,
-            json!({ "code": "recording_deleted", "error": "This recording has been deleted." }),
+            "recording_deleted",
+            "This recording has been deleted.",
         ),
         Ok(SnapshotView::NoInterview) => missing(),
         Err(error) => {
             eprintln!("{context}: {error}");
-            json_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                json!({ "error": "Could not read the replay." }),
-            )
+            server_error("Could not read the replay.")
         }
     }
 }
@@ -1229,4 +1246,4 @@ pub(crate) fn suffix(len: usize) -> String {
 
 #[cfg(test)]
 #[path = "../../tests/unit/web/mod.rs"]
-mod tests;
+pub(crate) mod tests;

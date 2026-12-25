@@ -1,10 +1,10 @@
 // Run with: node --test tests/browser/setup-page.test.js
 // The setup page is embedded in Rust, so serve that exact HTML to Chromium.
 
-import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 
-import { launchChromium, read, startStaticServer } from "./source.js";
+import { read } from "./source.js";
+import { base, browser, browserSuite, it, openPage } from "./suite.js";
 
 const source = read("src/web/setup.rs");
 const start = source.indexOf('const SETUP_PAGE: &str = r#"');
@@ -20,9 +20,6 @@ const paletteTokens = [
 ];
 assert.ok(paletteTokens.length > 0, "setup palette tokens exist");
 
-let browser = null;
-let server = null;
-let base = "";
 let submissions = [];
 // What /api/setup/offer answers, or null for the 404 of no offer.
 let offered = null;
@@ -32,50 +29,40 @@ let running = null;
 // What a submission is answered with, or null for a refusal.
 let saved = null;
 
-before(async () => {
-  browser = await launchChromium();
-  if (!browser) return;
-  ({ server, base } = await startStaticServer({
-    handle: async (request, response, url) => {
-      if (url.pathname === "/setup") {
-        response.setHeader("content-type", "text/html");
-        response.end(html);
-        return true;
-      }
-      if (url.pathname === "/api/setup/offer") {
-        response.statusCode = offered ? 200 : 404;
-        response.setHeader("content-type", "application/json");
-        response.end(JSON.stringify(offered ?? {}));
-        return true;
-      }
-      if (url.pathname === "/api/setup" && request.method === "GET") {
-        response.setHeader("content-type", "application/json");
-        response.end(JSON.stringify(running ?? { configured: false }));
-        return true;
-      }
-      if (url.pathname === "/api/setup") {
-        let body = "";
-        for await (const chunk of request) body += chunk;
-        submissions.push(JSON.parse(body));
-        response.statusCode = saved ? 200 : 400;
-        response.setHeader("content-type", "application/json");
-        response.end(
-          JSON.stringify(saved ?? { error: "Check the LiveKit credentials" }),
-        );
-        return true;
-      }
-      return false;
-    },
-  }));
+browserSuite({
+  handle: async (request, response, url) => {
+    if (url.pathname === "/setup") {
+      response.setHeader("content-type", "text/html");
+      response.end(html);
+      return true;
+    }
+    if (url.pathname === "/api/setup/offer") {
+      response.statusCode = offered ? 200 : 404;
+      response.setHeader("content-type", "application/json");
+      response.end(JSON.stringify(offered ?? {}));
+      return true;
+    }
+    if (url.pathname === "/api/setup" && request.method === "GET") {
+      response.setHeader("content-type", "application/json");
+      response.end(JSON.stringify(running ?? { configured: false }));
+      return true;
+    }
+    if (url.pathname === "/api/setup") {
+      let body = "";
+      for await (const chunk of request) body += chunk;
+      submissions.push(JSON.parse(body));
+      response.statusCode = saved ? 200 : 400;
+      response.setHeader("content-type", "application/json");
+      response.end(
+        JSON.stringify(saved ?? { error: "Check the LiveKit credentials" }),
+      );
+      return true;
+    }
+    return false;
+  },
 });
 
-after(async () => {
-  await browser?.close();
-  await new Promise((closed) => (server ? server.close(closed) : closed()));
-});
-
-test("setup palette stays aligned with the lobby", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("setup palette stays aligned with the lobby", async (t) => {
   for (const colorScheme of ["light", "dark"]) {
     const setupPage = await browser.newPage({ colorScheme });
     const lobbyPage = await browser.newPage({ colorScheme });
@@ -106,8 +93,7 @@ test("setup palette stays aligned with the lobby", async (t) => {
 
 // The desktop app's starting page loads before any server can serve the lobby's
 // stylesheet, so it carries a copy; this is what keeps the copy from drifting.
-test("desktop start page palette stays aligned with the lobby", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("desktop start page palette stays aligned with the lobby", async (t) => {
   const startCss = read("desktop/ui/start.css");
   const startTokens = [
     ...new Set(
@@ -152,14 +138,12 @@ test("desktop start page palette stays aligned with the lobby", async (t) => {
   }
 });
 
-test("setup shows distinct credential groups without narrow-screen overflow", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("setup shows distinct credential groups without narrow-screen overflow", async (t) => {
   for (const colorScheme of ["light", "dark"]) {
-    const page = await browser.newPage({
+    const page = await openPage(t, {
       viewport: { width: 320, height: 800 },
       colorScheme,
     });
-    t.after(() => page.close());
     await page.goto(`${base}/setup`);
     assert.equal(await page.locator("fieldset").count(), 2);
     assert.match(
@@ -211,11 +195,9 @@ test("setup shows distinct credential groups without narrow-screen overflow", as
   }
 });
 
-test("setup validates required fields and preserves retry after server error", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("setup validates required fields and preserves retry after server error", async (t) => {
   submissions = [];
-  const page = await browser.newPage();
-  t.after(() => page.close());
+  const page = await openPage(t);
   await page.goto(`${base}/setup`);
   assert.notEqual(
     await page
@@ -253,11 +235,9 @@ const configFile = (name, text) => ({
   buffer: Buffer.from(text),
 });
 
-test("setup fills its fields from a chosen config file without sending it", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("setup fills its fields from a chosen config file without sending it", async (t) => {
   submissions = [];
-  const page = await browser.newPage();
-  t.after(() => page.close());
+  const page = await openPage(t);
   await page.goto(`${base}/setup`);
   assert.notEqual(
     await page
@@ -318,10 +298,8 @@ test("setup fills its fields from a chosen config file without sending it", asyn
   ]);
 });
 
-test("setup takes the first key of an imported rotation list and says so", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
-  const page = await browser.newPage();
-  t.after(() => page.close());
+it("setup takes the first key of an imported rotation list and says so", async (t) => {
+  const page = await openPage(t);
   await page.goto(`${base}/setup`);
   await page
     .locator("#import-file")
@@ -345,10 +323,8 @@ test("setup takes the first key of an imported rotation list and says so", async
   );
 });
 
-test("setup refuses an imported file it cannot read and keeps the fields", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
-  const page = await browser.newPage();
-  t.after(() => page.close());
+it("setup refuses an imported file it cannot read and keeps the fields", async (t) => {
+  const page = await openPage(t);
   await page.goto(`${base}/setup`);
   await page.locator("#livekitApiKey").fill("typed");
 
@@ -384,19 +360,16 @@ test("setup refuses an imported file it cannot read and keeps the fields", async
   assert.equal(await page.locator("#livekitUrl").inputValue(), "");
 });
 
-test("setup offers nothing when the launcher found no config", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("setup offers nothing when the launcher found no config", async (t) => {
   offered = null;
-  const page = await browser.newPage();
-  t.after(() => page.close());
+  const page = await openPage(t);
   await page.goto(`${base}/setup`);
   await page.locator("#offer[data-checked]").waitFor({ state: "attached" });
   assert.equal(await page.locator("#offer").isVisible(), false);
   assert.equal(await page.locator("#import-status").innerText(), "");
 });
 
-test("setup names an offered config and uses it without the keys", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("setup names an offered config and uses it without the keys", async (t) => {
   submissions = [];
   offered = {
     path: "/home/me/checkout/config/codetrial.env.local",
@@ -407,8 +380,7 @@ test("setup names an offered config and uses it without the keys", async (t) => 
   t.after(() => {
     offered = null;
   });
-  const page = await browser.newPage();
-  t.after(() => page.close());
+  const page = await openPage(t);
   await page.goto(`${base}/setup`);
   await page.locator("#offer").waitFor();
   assert.equal(
@@ -441,8 +413,7 @@ test("setup names an offered config and uses it without the keys", async (t) => 
   }
 });
 
-test("setup reports an offered config it cannot use", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("setup reports an offered config it cannot use", async (t) => {
   offered = {
     path: "/home/me/codetrial.env.local",
     error:
@@ -451,8 +422,7 @@ test("setup reports an offered config it cannot use", async (t) => {
   t.after(() => {
     offered = null;
   });
-  const page = await browser.newPage();
-  t.after(() => page.close());
+  const page = await openPage(t);
   await page.goto(`${base}/setup`);
   await page.locator("#offer").waitFor();
   assert.match(
@@ -463,8 +433,7 @@ test("setup reports an offered config it cannot use", async (t) => {
   assert.equal(await page.locator("#import-status").innerText(), "");
 });
 
-test("change keys keeps blank fields, asks for the code and says a restart is due", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("change keys keeps blank fields, asks for the code and says a restart is due", async (t) => {
   submissions = [];
   running = {
     configured: true,
@@ -476,8 +445,7 @@ test("change keys keeps blank fields, asks for the code and says a restart is du
     running = null;
     saved = null;
   });
-  const page = await browser.newPage({ viewport: { width: 320, height: 800 } });
-  t.after(() => page.close());
+  const page = await openPage(t, { viewport: { width: 320, height: 800 } });
   await page.goto(`${base}/setup`);
   await page.getByRole("heading", { name: "Change keys" }).waitFor();
   assert.equal(

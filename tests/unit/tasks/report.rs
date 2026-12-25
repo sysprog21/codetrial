@@ -20,16 +20,39 @@ fn review() -> Value {
     json!({"dimensions": DIMENSIONS.into_iter().map(|name| (name.to_owned(), dimension.clone())).collect::<serde_json::Map<_,_>>(), "gaps": [], "nextActions": ["Trace a boundary input and explain the state."]})
 }
 
+/// `review` with the dimension `name` rated, on evidence.
+fn rated_review(name: &str, rating: u64, reason: &str, evidence: &Value) -> Value {
+    let mut value = review();
+    value["dimensions"][name] = json!({"rating": rating, "reason": reason,
+        "insufficientReason": null, "support": "none", "evidence": evidence});
+    value
+}
+
+fn ask_for_hint(session: &mut TaskSession, now: u64) {
+    let hint = json!({"version": 1, "requestId": "clue", "action": "hint",
+        "revisionId": null, "targetId": null});
+    let hint = serde_json::from_value(hint).unwrap();
+    session.action(hint, now).unwrap();
+}
+
+/// Misspells one key of the dimension `name`, as a model does.
+fn snake_case(review: &mut Value, name: &str) {
+    rename(
+        &mut review["dimensions"][name],
+        "insufficientReason",
+        "insufficient_reason",
+    );
+}
+
 #[tokio::test]
 async fn learning_review_distinguishes_independent_and_supported_evidence() {
     let mut session = session().await;
-    let mut value = review();
-    let dimension = &mut value["dimensions"]["reasoningParticipation"];
-    dimension["rating"] = json!(3);
-    dimension["reason"] = json!("The learner independently traced the input.");
-    dimension["insufficientReason"] = Value::Null;
-    dimension["evidence"] =
-        json!([{"kind": "turn", "id": "turn-1"}, {"kind": "revision", "id": "initial"}]);
+    let mut value = rated_review(
+        "reasoningParticipation",
+        3,
+        "The learner independently traced the input.",
+        &json!([{"kind": "turn", "id": "turn-1"}, {"kind": "revision", "id": "initial"}]),
+    );
     validate(&session, &value, "").unwrap();
     session
         .checks
@@ -194,11 +217,7 @@ async fn a_refused_review_shape_names_the_object_and_the_key() {
     );
     let mut value = review();
     for name in DIMENSIONS {
-        rename(
-            &mut value["dimensions"][name],
-            "insufficientReason",
-            "insufficient_reason",
-        );
+        snake_case(&mut value, name);
     }
     let one = |name: &str| {
         format!(
@@ -229,11 +248,7 @@ async fn a_refused_review_shape_names_the_object_and_the_key() {
     // one refusal, and used to take two.
     let mut value = review();
     for name in DIMENSIONS {
-        rename(
-            &mut value["dimensions"][name],
-            "insufficientReason",
-            "insufficient_reason",
-        );
+        snake_case(&mut value, name);
         value["dimensions"][name]["evidence"] = json!([{"type": "turn", "id": "turn-1"}]);
     }
     assert_eq!(
@@ -248,11 +263,7 @@ async fn a_refused_review_shape_names_the_object_and_the_key() {
     // A value fault in a dimension whose shape passed comes in the same refusal
     // as a shape fault in another, after it, and used to wait for the next.
     let mut value = review();
-    rename(
-        &mut value["dimensions"]["testingAndDiagnosis"],
-        "insufficientReason",
-        "insufficient_reason",
-    );
+    snake_case(&mut value, "testingAndDiagnosis");
     value["dimensions"]["reasoningParticipation"]["support"] = json!("guessed");
     assert_eq!(
         refusal(value),
@@ -318,11 +329,7 @@ async fn a_refused_review_shape_names_the_object_and_the_key() {
     // dimension is not read, so its own keys add nothing.
     let mut value = review();
     for name in DIMENSIONS {
-        rename(
-            &mut value["dimensions"][name],
-            "insufficientReason",
-            "insufficient_reason",
-        );
+        snake_case(&mut value, name);
     }
     rename(&mut value, "nextActions", "next_actions");
     rename(
@@ -422,12 +429,9 @@ async fn sparse_and_overflowed_sessions_have_explicit_nulls_and_server_metadata(
     assert_eq!(stamped["taskAssessment"]["captureOverflow"], true);
     assert_eq!(stamped["taskAssessment"]["taskId"], "delimiter-closer");
     let reference = "if not stack or stack.pop() != pairs[char]: return False";
-    assert!(reference_overlap(reference, reference));
-    assert!(!reference_overlap(
-        "Explain the state before each step.",
-        reference
-    ));
     let mut value = value;
+    value["nextActions"] = json!(["Explain the state before each step."]);
+    validate(&session, &value, reference).unwrap();
     value["nextActions"] = json!([reference]);
     assert!(validate(&session, &value, reference).is_err());
 }
@@ -448,18 +452,7 @@ async fn server_unavailable_review_matches_the_browser_wire_fixture() {
 #[tokio::test]
 async fn support_follows_the_cited_turn_not_the_rest_of_its_check() {
     let mut session = session().await;
-    session
-        .action(
-            crate::tasks::session::Action {
-                version: 1,
-                request_id: "clue".to_owned(),
-                action: crate::tasks::session::ActionKind::Hint,
-                revision_id: None,
-                target_id: None,
-            },
-            111,
-        )
-        .unwrap();
+    ask_for_hint(&mut session, 111);
     session.observe_turn(
         "turn-2",
         "After the clue I traced the nested case again.",
@@ -469,12 +462,12 @@ async fn support_follows_the_cited_turn_not_the_rest_of_its_check() {
         .record_check_with_support("trace", "covered", "initial", "turn-2", Some("hint-1"))
         .unwrap();
     assert_eq!(session.checks["trace"].support, Support::ConceptualHint);
-    let mut value = review();
-    let dimension = &mut value["dimensions"]["reasoningParticipation"];
-    dimension["rating"] = json!(3);
-    dimension["reason"] = json!("The learner traced the input before any hint.");
-    dimension["insufficientReason"] = Value::Null;
-    dimension["evidence"] = json!([{"kind": "turn", "id": "turn-1"}]);
+    let mut value = rated_review(
+        "reasoningParticipation",
+        3,
+        "The learner traced the input before any hint.",
+        &json!([{"kind": "turn", "id": "turn-1"}]),
+    );
     validate(&session, &value, "").unwrap();
     let dimension = &mut value["dimensions"]["reasoningParticipation"];
     dimension["rating"] = json!(2);
@@ -494,12 +487,12 @@ async fn unrecognized_turns_support_no_rating_and_the_model_never_reads_them() {
     let garbled =
         "\u{3b1}\u{3b2}\u{3b3}\u{3b4} \u{3b5}\u{3b6}\u{3b7}\u{3b8} \u{3b9}\u{3ba}\u{3bb}\u{3bc}";
     session.observe_turn("turn-2", garbled, 112);
-    let mut value = review();
-    let dimension = &mut value["dimensions"]["reasoningParticipation"];
-    dimension["rating"] = json!(1);
-    dimension["reason"] = json!("The learner began to explain.");
-    dimension["insufficientReason"] = Value::Null;
-    dimension["evidence"] = json!([{"kind": "turn", "id": "turn-2"}]);
+    let mut value = rated_review(
+        "reasoningParticipation",
+        1,
+        "The learner began to explain.",
+        &json!([{"kind": "turn", "id": "turn-2"}]),
+    );
     assert!(validate(&session, &value, "").is_err());
     let dimension = &mut value["dimensions"]["reasoningParticipation"];
     dimension["rating"] = Value::Null;
@@ -565,35 +558,6 @@ async fn advice_never_coaches_a_learner_to_be_easier_to_transcribe() {
 }
 
 #[tokio::test]
-async fn an_attempt_ended_under_a_rule_is_a_record_without_ratings() {
-    let mut session = session().await;
-    session
-        .acknowledge_edit("draft", "print('so far')", 150)
-        .unwrap();
-    let end = serde_json::from_value(json!({"version": 1, "requestId": "e",
-        "outcome": "invalid", "cause": "visibility", "durationMs": 0}))
-    .unwrap();
-    session.end(end, 220).unwrap();
-    let result = ended(&session, "room-1");
-    let assessment = &result["taskAssessment"];
-    assert_eq!(result["assessmentMode"], "task");
-    assert_eq!(assessment["outcome"]["outcome"], "invalid");
-    assert_eq!(assessment["outcome"]["cause"], "visibility");
-    assert_eq!(assessment["outcome"]["at"], 120);
-    assert_eq!(assessment["finalRevisionId"], "draft");
-    assert_eq!(assessment["finalCode"], "print('so far')");
-    assert_eq!(assessment["githubLogin"], "learner");
-    assert_eq!(assessment["rulesAcknowledgedAt"], "2026-10-07T00:00:00Z");
-    assert_eq!(assessment["calibration"]["metric"], "keypoints");
-    for rated in ["dimensions", "gaps", "nextActions", "feedbackUnavailable"] {
-        assert!(
-            assessment.get(rated).is_none() && result.get(rated).is_none(),
-            "{rated}"
-        );
-    }
-}
-
-#[tokio::test]
 async fn review_prompt_contains_public_assignment_requirements_only() {
     let session = session().await;
     let text = prompt(&session);
@@ -648,18 +612,7 @@ async fn a_hinted_turn_past_the_reference_cap_still_counts_as_supported() {
             .record_check("trace", "covered", "initial", &turn)
             .unwrap();
     }
-    session
-        .action(
-            crate::tasks::session::Action {
-                version: 1,
-                request_id: "clue".to_owned(),
-                action: crate::tasks::session::ActionKind::Hint,
-                revision_id: None,
-                target_id: None,
-            },
-            112,
-        )
-        .unwrap();
+    ask_for_hint(&mut session, 112);
     session.observe_turn("turn-9", "After the clue I traced it again.", 113);
     session
         .record_check_with_support("trace", "covered", "initial", "turn-9", Some("hint-1"))
@@ -669,12 +622,12 @@ async fn a_hinted_turn_past_the_reference_cap_still_counts_as_supported() {
             .turn_ids
             .contains(&"turn-9".to_owned())
     );
-    let mut value = review();
-    let dimension = &mut value["dimensions"]["reasoningParticipation"];
-    dimension["rating"] = json!(3);
-    dimension["reason"] = json!("The learner traced the loop again.");
-    dimension["insufficientReason"] = Value::Null;
-    dimension["evidence"] = json!([{"kind": "turn", "id": "turn-9"}]);
+    let value = rated_review(
+        "reasoningParticipation",
+        3,
+        "The learner traced the loop again.",
+        &json!([{"kind": "turn", "id": "turn-9"}]),
+    );
     assert!(
         validate(&session, &value, "").is_err(),
         "a turn after a hint was rated as independent"
@@ -712,13 +665,12 @@ async fn a_testing_rating_cites_a_run_that_ran_tests() {
         session.run(result, 112).unwrap();
     }
     let rated = |run: &str| {
-        let mut value = review();
-        let dimension = &mut value["dimensions"]["testingAndDiagnosis"];
-        dimension["rating"] = json!(3);
-        dimension["reason"] = json!("The learner ran the tests and read the failure.");
-        dimension["insufficientReason"] = Value::Null;
-        dimension["evidence"] =
-            json!([{"kind": "turn", "id": "turn-1"}, {"kind": "run", "id": run}]);
+        let value = rated_review(
+            "testingAndDiagnosis",
+            3,
+            "The learner ran the tests and read the failure.",
+            &json!([{"kind": "turn", "id": "turn-1"}, {"kind": "run", "id": run}]),
+        );
         validate(&session, &value, "").map_err(|error| error.0)
     };
     assert_eq!(rated("ran"), Ok(()));

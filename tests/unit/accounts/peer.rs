@@ -1,40 +1,13 @@
 use super::*;
-
-fn accounts() -> Accounts {
-    let a = Accounts::open(crate::accounts::GitHubLoginConfig {
-        oauth: None,
-        session_secret: "peer-test".into(),
-        db_path: ":memory:".into(),
-        oauth_base_url: String::new(),
-        api_base_url: String::new(),
-    })
-    .unwrap();
-    a.initialize_schema().unwrap();
-    a.with(|c|c.execute_batch("INSERT INTO users(id,github_id,login,created_at,updated_at) VALUES(1,1,'alice',1,1),(2,2,'bob',1,1),(3,3,'eve',1,1)")).unwrap();
-    a
-}
+use crate::accounts::fixture::{easy_settings, memory_accounts};
 
 #[test]
 fn invitation_membership_is_fixed_and_accepting_reserves_nothing() {
-    let a = accounts();
+    let a = memory_accounts();
     let config = crate::config::PeerConfig::default();
-    let created = create(
-        &a,
-        1,
-        Settings {
-            topic: String::new(),
-            difficulty: "easy".into(),
-            language: "python".into(),
-            round_minutes: 25,
-            interviewer_first: 0,
-            save_transcript: false,
-            save_audio: false,
-        },
-        &config,
-        100,
-    )
-    .unwrap()
-    .unwrap();
+    let created = create(&a, 1, easy_settings(), &config, 100)
+        .unwrap()
+        .unwrap();
     let token = created["inviteToken"].as_str().unwrap();
     let id = created["sessionId"].as_str().unwrap();
     assert_eq!(
@@ -60,7 +33,7 @@ fn invitation_membership_is_fixed_and_accepting_reserves_nothing() {
 
 #[test]
 fn an_unavailable_topic_is_refused_before_an_invite_is_created() {
-    let a = accounts();
+    let a = memory_accounts();
     let settings = Settings {
         topic: "missing-topic".into(),
         difficulty: "easy".into(),
@@ -86,21 +59,13 @@ fn an_unavailable_topic_is_refused_before_an_invite_is_created() {
 
 #[test]
 fn both_confirm_current_state_and_new_sessions_avoid_exposed_problems() {
-    let a = accounts();
+    let a = memory_accounts();
     let mut seen = Vec::new();
     for now in [100, 1000] {
         let created = create(
             &a,
             1,
-            Settings {
-                topic: String::new(),
-                difficulty: "easy".into(),
-                language: "python".into(),
-                round_minutes: 25,
-                interviewer_first: 0,
-                save_transcript: false,
-                save_audio: false,
-            },
+            easy_settings(),
             &crate::config::PeerConfig::default(),
             now,
         )
@@ -169,7 +134,7 @@ fn both_confirm_current_state_and_new_sessions_avoid_exposed_problems() {
 
 #[test]
 fn creation_refuses_languages_without_a_browser_test_runner() {
-    let a = accounts();
+    let a = memory_accounts();
     for language in ["rust", "go", "typescript"] {
         let result = create(
             &a,
@@ -192,20 +157,12 @@ fn creation_refuses_languages_without_a_browser_test_runner() {
 }
 
 fn easy() -> Settings {
-    Settings {
-        topic: String::new(),
-        difficulty: "easy".into(),
-        language: "python".into(),
-        round_minutes: 25,
-        interviewer_first: 0,
-        save_transcript: false,
-        save_audio: false,
-    }
+    easy_settings()
 }
 
 #[test]
 fn a_new_session_stores_its_settings_and_expires_after_the_invite_lifetime() {
-    let a = accounts();
+    let a = memory_accounts();
     let config = crate::config::PeerConfig {
         invite_ttl_days: 3,
         ..Default::default()
@@ -242,7 +199,7 @@ fn a_new_session_stores_its_settings_and_expires_after_the_invite_lifetime() {
 
 #[test]
 fn accepting_an_invite_advances_the_session_version_by_one() {
-    let a = accounts();
+    let a = memory_accounts();
     let created = create(&a, 1, easy(), &crate::config::PeerConfig::default(), 100)
         .unwrap()
         .unwrap();
@@ -260,7 +217,7 @@ fn accepting_an_invite_advances_the_session_version_by_one() {
 
 #[test]
 fn listing_returns_the_members_sessions_and_persists_their_settlement() {
-    let a = accounts();
+    let a = memory_accounts();
     let config = crate::config::PeerConfig::default();
     let created = create(&a, 1, easy(), &config, 100).unwrap().unwrap();
     let id = created["sessionId"].as_str().unwrap();
@@ -339,7 +296,7 @@ fn each_invalid_setting_is_refused_on_its_own() {
 /// number of them waiting.
 #[test]
 fn an_account_cannot_keep_unbounded_invitations_waiting() {
-    let a = accounts();
+    let a = memory_accounts();
     let config = crate::config::PeerConfig::default();
     for n in 0..MAX_PENDING_SESSIONS_PER_USER {
         create(&a, 1, easy(), &config, 100 + n)
@@ -357,7 +314,7 @@ fn an_account_cannot_keep_unbounded_invitations_waiting() {
 
 #[test]
 fn a_stored_session_that_does_not_parse_says_so() {
-    let a = accounts();
+    let a = memory_accounts();
     let created = create(&a, 1, easy(), &crate::config::PeerConfig::default(), 100)
         .unwrap()
         .unwrap();
@@ -380,6 +337,6 @@ fn a_stored_session_that_does_not_parse_says_so() {
 
 #[test]
 fn a_round_index_past_the_stored_width_names_the_overflow() {
-    let error = round_idx(300).unwrap_err().to_string();
+    let error = stored_index(300).unwrap_err().to_string();
     assert!(error.contains("too large"), "{error}");
 }

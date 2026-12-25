@@ -51,17 +51,7 @@ async fn retained_audio_boundary_received_during_the_briefing_keeps_wire_order_a
         match (expected, input) {
             (Some(true), Ok(input @ CandidateInput::BufferedFrame(_)))
             | (Some(false), Ok(input @ CandidateInput::Yield)) => {
-                on_candidate_input(
-                    &mut rig.turn.context(
-                        &mut rig.output,
-                        &mut rig.gemini,
-                        &mut rig.board,
-                        &mut rig.media,
-                    ),
-                    input,
-                    1500,
-                )
-                .await;
+                rig.take_input(input).await;
             }
 
             // With no live track the drained ring ends the stream; nothing else
@@ -80,12 +70,7 @@ async fn retained_audio_boundary_received_during_the_briefing_keeps_wire_order_a
     }
     assert!(rig.media.uplink.bytes.is_empty());
     on_candidate_input(
-        &mut rig.turn.context(
-            &mut rig.output,
-            &mut rig.gemini,
-            &mut rig.board,
-            &mut rig.media,
-        ),
+        &mut room_context!(rig),
         CandidateInput::Frame(AudioFrame {
             data: vec![9; 160].into(),
             sample_rate: 16000,
@@ -140,33 +125,10 @@ async fn the_last_briefing_does_not_settle_a_debt_a_newer_hold_made_current() {
         .activity
         .owe_prompt(Instant::now(), Some("raw-question-marker".into()));
     for thinking in [false, true] {
-        let (entered, open) = (
-            std::sync::Arc::new(tokio::sync::Notify::new()),
-            std::sync::Arc::new(tokio::sync::Notify::new()),
-        );
-        rig.loops.recovery_writes.push_back(WriteBarrier {
-            phase: "recovery_brief",
-            entered: std::sync::Arc::clone(&entered),
-            release: std::sync::Arc::clone(&open),
-        });
-        let tx = rig.tx.clone();
-        tokio::spawn(async move {
-            entered.notified().await;
-            control(
-                &tx,
-                serde_json::json!({"type":"thinking", "thinking":thinking}),
-            );
-            open.notify_one();
-        });
+        rig.think_at_write("recovery_brief", thinking);
     }
     let server = tokio::spawn(async move {
-        let (socket, _) = listener.accept().await.unwrap();
-        let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
-        socket.next().await.unwrap().unwrap();
-        socket
-            .send(Message::Text(r#"{"setupComplete":{}}"#.into()))
-            .await
-            .unwrap();
+        let mut socket = crate::livekit::tests::accept_live(&listener).await;
         let mut messages = Vec::new();
         while let Some(Ok(frame)) = socket.next().await {
             if frame.is_close() {
@@ -221,13 +183,7 @@ fn run_held_replacement_case(name: &str, owe: bool, hold: Option<Duration>) -> R
         let mut rig =
             Rig::with_old_resumption("ws://127.0.0.1:9/".into(), Some(11), case.update.clone())
                 .await;
-        let config = load_from_pairs([
-            ("LIVEKIT_URL", "wss://example.livekit.cloud"),
-            ("LIVEKIT_API_KEY", "devkey"),
-            ("LIVEKIT_API_SECRET", "devsecret"),
-            ("GOOGLE_API_KEYS", case.keys),
-        ])
-        .unwrap();
+        let config = crate::livekit::tests::live_config("GOOGLE_API_KEYS", case.keys);
         rig.keys = Arc::new(GeminiKeys::from_config(&config));
         rig.config = config;
         let (fresh, endpoint) = listener().await;
@@ -622,15 +578,7 @@ async fn each_released_socket_logs_one_bounded_pressure_summary() {
     run.rig.gemini.shutdown().await.unwrap();
     for _ in 0..2 {
         let rig = &mut run.rig;
-        session::drain_live_usage(
-            &rig.room,
-            &mut rig.turn.context(
-                &mut rig.output,
-                &mut rig.gemini,
-                &mut rig.board,
-                &mut rig.media,
-            ),
-        );
+        session::drain_live_usage(&rig.room, &mut room_context!(rig));
     }
     run.finish().await;
 }
@@ -709,13 +657,7 @@ impl Rig {
         rig.old.take().unwrap().abort();
         let (listener, endpoint) = listener().await;
         rig.old = Some(tokio::spawn(async move {
-            let (socket, _) = listener.accept().await.unwrap();
-            let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
-            socket.next().await.unwrap().unwrap();
-            socket
-                .send(Message::Text(r#"{"setupComplete":{}}"#.into()))
-                .await
-                .unwrap();
+            let mut socket = crate::livekit::tests::accept_live(&listener).await;
             for frame in held_mixed_frames() {
                 socket.send(Message::Text(frame.into())).await.unwrap();
             }
@@ -758,12 +700,7 @@ impl Rig {
         let mut delivered = 0;
         for _ in 0..count {
             let event = self.gemini.next_event().await.unwrap();
-            let mut context = self.turn.context(
-                &mut self.output,
-                &mut self.gemini,
-                &mut self.board,
-                &mut self.media,
-            );
+            let mut context = room_context!(self);
             session::handle_gemini_event(&self.room, &mut context, event, Interruptible::Yes)
                 .await
                 .unwrap();
@@ -774,37 +711,13 @@ impl Rig {
 
     /// The actual replacement, entered by `trigger` with events still queued.
     async fn replace_with(&mut self, trigger: Trigger) -> ControlFlow<()> {
-        let boot = crate::runtime::bootstrap(&self.config, "recovery-test", Some("two-sum"), 45);
-        let interview = InterviewContext {
-            config: &self.config,
-            keys: &self.keys,
-            boot: &boot,
-            live_endpoint: Some(&self.endpoint),
-            started_at: Instant::now(),
-            candidate_identity: "candidate",
-            events: &self.events,
-            slot: None,
-        };
-        tokio::time::timeout(Duration::from_secs(10), async {
-            let mut context = self.turn.context(
-                &mut self.output,
-                &mut self.gemini,
-                &mut self.board,
-                &mut self.media,
-            );
-            replace_gemini_session(
-                &self.room,
-                &mut context,
-                interview,
-                &mut self.loops,
-                trigger,
-                None,
-            )
+        let replaced = self.on_room(async |room, context, loops, interview| {
+            replace_gemini_session(room, context, interview, loops, trigger, None).await
+        });
+        tokio::time::timeout(Duration::from_secs(10), replaced)
             .await
-        })
-        .await
-        .expect("the real room recovery must be bounded in the test")
-        .unwrap()
+            .expect("the replacement is bounded")
+            .unwrap()
     }
 
     fn delivered_frames(&mut self) -> usize {
@@ -1007,13 +920,9 @@ async fn queued_mixed_frames_are_accounted_once_when_a_stop_cancels_the_resume_o
         // reach first would end the open before the server sees it, and the
         // stimulus would then wait for it until the isolation bound; the rig's
         // deadline is far enough that it cannot.
-        let deadline = rig.loops.deadline_at;
+        let mut stops = rig.stops(OpenStop::End);
+        let deadline = stops.deadline;
         assert!(deadline > tokio::time::Instant::now() + Duration::from_secs(600));
-        let (probe, mut observed) = mpsc::unbounded_channel();
-        rig.loops.recovery_terminal = Some(probe);
-        let (unused, _) = mpsc::unbounded_channel();
-        let mut room = Some(std::mem::replace(&mut rig._room_sender, unused));
-        let presence_now = std::sync::Arc::new(std::sync::Mutex::new(Instant::now()));
         let (entered, pending) = oneshot::channel();
         let server = tokio::spawn(async move {
             use tokio::io::AsyncReadExt;
@@ -1027,18 +936,9 @@ async fn queued_mixed_frames_are_accounted_once_when_a_stop_cancels_the_resume_o
             closed_tcp(socket).await;
             fresh
         });
-        let tx = rig.tx.clone();
         let stimulus = async {
             pending.await.unwrap();
-            stop_pending_open(
-                OpenStop::End,
-                deadline,
-                &tx,
-                &mut room,
-                &mut observed,
-                &presence_now,
-            )
-            .await;
+            stops.stop(OpenStop::End).await;
         };
         let (flow, ()) = tokio::join!(rig.replace_with(Trigger::GoAway), stimulus);
         assert!(flow.is_break(), "{label}");
@@ -1059,7 +959,7 @@ async fn queued_mixed_frames_are_accounted_once_when_a_stop_cancels_the_resume_o
             u32::from(cut >= 3),
             "{label}"
         );
-        assert!(observed.try_recv().is_err(), "{label}: one terminal");
+        assert!(stops.observed.try_recv().is_err(), "{label}: one terminal");
         let old = rig.old_frames().await;
         assert_eq!(
             tool_response_ids(&old),
@@ -1266,13 +1166,7 @@ async fn recovery_wire_orders_the_unsent_tail_before_live_ingress_and_counts_eve
             .recovery_audio
             .push(numbered_frame(9, 160), now);
         let server = tokio::spawn(async move {
-            let (socket, _) = listener.accept().await.unwrap();
-            let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
-            socket.next().await.unwrap().unwrap();
-            socket
-                .send(Message::Text(r#"{"setupComplete":{}}"#.into()))
-                .await
-                .unwrap();
+            let mut socket = crate::livekit::tests::accept_live(&listener).await;
             for _ in 0..2 {
                 socket.next().await.unwrap().unwrap();
             }
@@ -1302,22 +1196,8 @@ async fn recovery_wire_orders_the_unsent_tail_before_live_ingress_and_counts_eve
             if uncertain { vec![] } else { vec![1, 2] }
         );
         for _ in 0..3 {
-            let input = next_candidate_input(
-                &mut rig.turn.streams.audio,
-                &mut rig.turn.streams.recovery_audio,
-            )
-            .await;
-            on_candidate_input(
-                &mut rig.turn.context(
-                    &mut rig.output,
-                    &mut rig.gemini,
-                    &mut rig.board,
-                    &mut rig.media,
-                ),
-                input,
-                1500,
-            )
-            .await;
+            let input = rig.next_input().await;
+            rig.take_input(input).await;
         }
         assert!(rig.turn.streams.recovery_audio.is_empty());
         assert_eq!(
@@ -1371,30 +1251,13 @@ async fn same_poll_terminal_wins_and_leaves_the_sdk_frame_unread() {
     // merely because the frame had not arrived.
     tokio::time::sleep(Duration::from_millis(100)).await;
     control(&rig.tx, serde_json::json!({"type":"end_interview"}));
-    let boot = crate::runtime::bootstrap(&rig.config, "recovery-test", Some("two-sum"), 45);
-    let interview = InterviewContext {
-        config: &rig.config,
-        keys: &rig.keys,
-        boot: &boot,
-        live_endpoint: Some(&rig.endpoint),
-        started_at: Instant::now(),
-        candidate_identity: "candidate",
-        events: &rig.events,
-        slot: None,
-    };
-    {
-        let mut context = rig.turn.context(
-            &mut rig.output,
-            &mut rig.gemini,
-            &mut rig.board,
-            &mut rig.media,
-        );
-        let mut driver = Driver::new(&rig.room, &mut context, &mut rig.loops, interview);
+    rig.drive(async |driver| {
         assert!(driver.wait(std::future::pending::<()>()).await.is_err());
         assert!(matches!(driver.terminal, Some(Terminal::End { .. })));
         assert!(driver.ingress.is_empty(), "the frame was not moved");
         assert_eq!(driver.ingress.dropped_bytes, 0);
-    }
+    })
+    .await;
     let frame = next_audio_frame(&mut rig.turn.streams.audio)
         .await
         .expect("the SDK store still holds the frame");

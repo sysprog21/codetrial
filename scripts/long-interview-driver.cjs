@@ -259,7 +259,7 @@ async function runLongInterview(o) {
     reportCompleteMs: null,
     finalAskedAtMs: null,
     finalRepliedAtMs: null,
-    finalClipEndMs: null,
+    finalQuestionEndMs: null,
     performanceReceived: false,
     reportReceived: false,
     endPermitGranted: false,
@@ -275,7 +275,7 @@ async function runLongInterview(o) {
     if (
       run.finalAskedAtMs !== null &&
       run.finalRepliedAtMs === null &&
-      clock.now() >= run.finalClipEndMs
+      clock.now() >= run.finalQuestionEndMs
     ) {
       const count = await controller.agentReplyCount();
       // The baseline is the count when the question ended, so only a reply
@@ -294,8 +294,8 @@ async function runLongInterview(o) {
       // A tick lands on the moment the final question ends, so the reply
       // baseline is read then and not up to a tick later.
       const untilQuestionEnds =
-        run.finalClipEndMs !== null && run.finalClipEndMs > clock.now()
-          ? run.finalClipEndMs - clock.now()
+        run.finalQuestionEndMs !== null && run.finalQuestionEndMs > clock.now()
+          ? run.finalQuestionEndMs - clock.now()
           : TICK_MS;
       await Promise.race([
         failure,
@@ -324,8 +324,13 @@ async function runLongInterview(o) {
         if (step.checkpoint_id === "cp_final") {
           run.finalAskedAtMs = sentMs;
           // A reply that starts while the question is still being asked is
-          // not an answer to it.
-          run.finalClipEndMs = sentMs + entry.duration_s * 1000;
+          // not an answer to it. One that starts in the quiet the clip ends
+          // with is: the model answers as soon as the speech has stopped.
+          const clip = clipSource.manifest.clips.find(
+            (c) => c.clip_id === entry.clip_id,
+          );
+          run.finalQuestionEndMs =
+            sentMs + (entry.duration_s - clip.trailing_quiet_s) * 1000;
         }
         await controller.playClip(entry, clipSource.audio.get(entry.clip_id));
         run.transmitted.push({
@@ -607,16 +612,15 @@ function finalizeLongRun(o) {
           rotation: rotationFacts({
             ...o.rotation,
             episodes: o.episodes
-              ? timing_
-                  .judgeRotations(o.episodes, timing)
-                  .rows.map((episode) => ({
-                    ...episode,
-                    // Begun after the stimuli stopped and never ended: the end
-                    // of the run is what cut it off, whatever triggered it.
-                    preemptedByEnd:
-                      episode.result === "incomplete" &&
-                      timing_.beganLate(episode, timing),
-                  }))
+              ? o.episodes.map((episode) => ({
+                  ...episode,
+                  class: timing_.classifyRotation(episode, timing),
+                  // Begun after the stimuli stopped and never ended: the end
+                  // of the run is what cut it off, whatever triggered it.
+                  preemptedByEnd:
+                    episode.result === "incomplete" &&
+                    timing_.beganLate(episode, timing),
+                }))
               : undefined,
             unmatched: o.unmatchedEpisodes,
           }),
@@ -693,20 +697,13 @@ function writeArtifacts(env, resolved) {
 }
 
 module.exports = {
-  ARTIFACT_DIR_ENV,
-  CLIP_DIR_ENV,
   CLIP_SOURCE,
   DriverRefused,
-  END_ACTION_ID,
   MODE_ENV,
-  TONE_FIXTURE_ENV,
   finalizeLongRun,
   judgeDispatch,
   modeFromEnv,
   prepareLongRun,
-  realClock,
-  resolveClipSource,
   runLongInterview,
-  timingForPlan,
   writeArtifacts,
 };

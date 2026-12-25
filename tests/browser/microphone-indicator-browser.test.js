@@ -1,32 +1,17 @@
-import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
+import { fakeLiveKit, read } from "./source.js";
 import {
-  FAKE_SPEECH_CAPTURE,
-  fakeLiveKit,
-  launchChromium,
-  read,
-  startStaticServer,
-} from "./source.js";
+  FAKE_MEDIA,
+  base,
+  browserSuite,
+  clearPreflight,
+  fakeRoom,
+  it,
+  openPage,
+  serveLiveKit,
+} from "./suite.js";
 
-let browser;
-let server;
-let base;
-
-before(async () => {
-  browser = await launchChromium({
-    args: [
-      "--use-fake-device-for-media-stream",
-      "--use-fake-ui-for-media-stream",
-      FAKE_SPEECH_CAPTURE,
-    ],
-  });
-  if (browser) ({ server, base } = await startStaticServer());
-});
-
-after(async () => {
-  await browser?.close();
-  await new Promise((done) => (server ? server.close(done) : done()));
-});
+browserSuite({ args: FAKE_MEDIA });
 
 // A started interview needs the shared ready-room contract. Keep the real
 // captured track so the native setter still exercises failed unmute and retry.
@@ -182,26 +167,18 @@ async function connectedPage(
     holdLevels = false,
   } = {},
 ) {
-  if (!browser) {
-    t.skip("playwright chromium unavailable");
-    return null;
-  }
-  const page = await browser.newPage();
-  t.after(() => page.close());
+  const page = await openPage(t);
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   // Playwright leaves the order of separate init scripts undefined, and
   // SWITCHABLE extends the room ROOM defines, so the two go in as one script.
-  await page.addInitScript(switchable ? `${ROOM}\n${SWITCHABLE}` : ROOM);
+  await fakeRoom(page, switchable ? `${ROOM}\n${SWITCHABLE}` : ROOM);
   if (traceTracks) await page.addInitScript(TRACE_TRACKS);
   if (switchable) await page.addInitScript(TRACE_LEVEL_CONTEXTS);
   // Playwright's routing does not see a worklet's module request, so the hold
   // is in the page: the watch's context stays in `addModule()` and no level
   // reaches the watch for the rest of the test.
   if (holdLevels) await page.addInitScript("window.__holdLevels = true;");
-  await page.route("**/vendor/livekit-client.js", (route) =>
-    route.fulfill({ contentType: "text/javascript", body: "" }),
-  );
   // Face detection and the avatar stall headless Chromium's main thread for
   // seconds after joining, which every test here waits through and none is
   // about, so by default the page runs neither: the detector reports itself
@@ -220,25 +197,11 @@ async function connectedPage(
     );
     await page.route("**/*.vrm", (route) => route.abort());
   }
-  await page.route("**/api/token", (route) =>
-    route.fulfill({
-      contentType: "application/json",
-      body: JSON.stringify({
-        serverUrl: "wss://fake.invalid",
-        token: "token",
-        durationMin: 10,
-      }),
-    }),
-  );
   await page.goto(`${base}/interview.html?problem=chargeback-pair-match`);
   await page.waitForFunction(
     () => document.querySelector("#candidate-case-input").placeholder !== "",
   );
-  await page.getByRole("button", { name: "Play test tone" }).click();
-  await page.getByRole("button", { name: "I heard it" }).click();
-  await page.waitForFunction(
-    () => !document.querySelector("#audio-check-join").disabled,
-  );
+  await clearPreflight(page);
   if (remindWhileMuted) await page.check("#muted-speech-consent");
   await page.click("#audio-check-join");
   await page.waitForFunction(
@@ -249,10 +212,8 @@ async function connectedPage(
   return { page, errors };
 }
 
-test("Space and Enter toggle the microphone without losing focus, including a failed unmute", async (t) => {
-  const context = await connectedPage(t);
-  if (!context) return;
-  const { page, errors } = context;
+it("Space and Enter toggle the microphone without losing focus, including a failed unmute", async (t) => {
+  const { page, errors } = await connectedPage(t);
   const mic = page.locator("#mic");
   await mic.focus();
   await page.keyboard.press("Space");
@@ -308,10 +269,8 @@ test("Space and Enter toggle the microphone without losing focus, including a fa
   assert.deepEqual(errors, []);
 });
 
-test("mute remains visible beside changing interviewer states at narrow widths", async (t) => {
-  const context = await connectedPage(t);
-  if (!context) return;
-  const { page, errors } = context;
+it("mute remains visible beside changing interviewer states at narrow widths", async (t) => {
+  const { page, errors } = await connectedPage(t);
   await page.locator("#mic").click();
   for (const [state, label] of [
     ["listening", "Listening"],
@@ -347,10 +306,8 @@ test("mute remains visible beside changing interviewer states at narrow widths",
 
 // The fake capture plays speech on a loop, so a muted microphone is one a
 // candidate is talking into.
-test("speaking while muted reminds once consented, and unmuting clears it", async (t) => {
-  const context = await connectedPage(t, { remindWhileMuted: true });
-  if (!context) return;
-  const { page, errors } = context;
+it("speaking while muted reminds once consented, and unmuting clears it", async (t) => {
+  const { page, errors } = await connectedPage(t, { remindWhileMuted: true });
   const reminder = page.locator("#muted-speech-reminder");
   await page.locator("#mic").click();
   await reminder.waitFor({ state: "visible", timeout: 10000 });
@@ -365,10 +322,8 @@ test("speaking while muted reminds once consented, and unmuting clears it", asyn
 
 // A status region is read whole whenever its text changes, so the reminder and
 // the Mic status each need their own, or a change to one re-reads the other.
-test("the reminder and the Mic status are announced from separate regions", async (t) => {
-  const context = await connectedPage(t);
-  if (!context) return;
-  const { page } = context;
+it("the reminder and the Mic status are announced from separate regions", async (t) => {
+  const { page } = await connectedPage(t);
   assert.deepEqual(
     await page.evaluate(() => {
       const status = document.querySelector("#mic-control-status");
@@ -393,13 +348,11 @@ test("the reminder and the Mic status are announced from separate regions", asyn
 // time with them. The fake capture's first loop holds enough speech within
 // about 1.2 s of audio; the 30 s allow for a page that starts up the face model
 // and the avatar on a loaded runner and handles the messages in one late burst.
-test("speaking while muted reminds with face detection and the avatar running", async (t) => {
-  const context = await connectedPage(t, {
+it("speaking while muted reminds with face detection and the avatar running", async (t) => {
+  const { page, errors } = await connectedPage(t, {
     remindWhileMuted: true,
     realPage: true,
   });
-  if (!context) return;
-  const { page, errors } = context;
   await page.locator("#mic").click();
   await page
     .locator("#muted-speech-reminder")
@@ -408,10 +361,8 @@ test("speaking while muted reminds with face detection and the avatar running", 
   assert.deepEqual(errors, []);
 });
 
-test("without consent a muted microphone is not listened to", async (t) => {
-  const context = await connectedPage(t, { traceTracks: true });
-  if (!context) return;
-  const { page, errors } = context;
+it("without consent a muted microphone is not listened to", async (t) => {
+  const { page, errors } = await connectedPage(t, { traceTracks: true });
   await page.locator("#mic").click();
   await page.locator("#mic-muted-status").waitFor({ state: "visible" });
   // The watch clones in the task that paints Muted, so a clone taken without
@@ -441,13 +392,11 @@ async function mutedAndWatched(page) {
   );
 }
 
-test("the clone stays out of the stream, the room and the recorder, and pagehide releases it", async (t) => {
-  const context = await connectedPage(t, {
+it("the clone stays out of the stream, the room and the recorder, and pagehide releases it", async (t) => {
+  const { page, errors } = await connectedPage(t, {
     remindWhileMuted: true,
     traceTracks: true,
   });
-  if (!context) return;
-  const { page, errors } = context;
   await mutedAndWatched(page);
   const reached = await page.evaluate(() =>
     window.__clones.filter(
@@ -474,13 +423,11 @@ test("the clone stays out of the stream, the room and the recorder, and pagehide
 
 // A switch that strands the input stops it with `stop()`, which fires no
 // `ended` and leaves the room in place, so only the watch can notice.
-test("an input stopped without `ended` releases its clone", async (t) => {
-  const context = await connectedPage(t, {
+it("an input stopped without `ended` releases its clone", async (t) => {
+  const { page, errors } = await connectedPage(t, {
     remindWhileMuted: true,
     traceTracks: true,
   });
-  if (!context) return;
-  const { page, errors } = context;
   await mutedAndWatched(page);
   await page.evaluate(() => window.__microphone.stop());
   await page.waitForFunction(() =>
@@ -508,14 +455,13 @@ async function pickRefused(page, refuse, note) {
 // input on: one still loading its module, or one whose context stays
 // suspended. The clone has to go with the input all the same.
 for (const waiting of ["loading", "suspended"]) {
-  test(`a stranded switch releases the clone while its level context is ${waiting}`, async (t) => {
+  it(`a stranded switch releases the clone while its level context is ${waiting}`, async (t) => {
     const context = await connectedPage(t, {
       remindWhileMuted: true,
       traceTracks: true,
       switchable: true,
       holdLevels: waiting === "loading",
     });
-    if (!context) return;
     const { page, errors } = context;
     if (waiting === "suspended")
       await page.evaluate(() => (window.__suspendLevels = true));
@@ -571,14 +517,12 @@ for (const waiting of ["loading", "suspended"]) {
 
 // The fix must not reach a refused pick that handed the input back: the watch
 // keeps the same clone and still reminds once Jim stops speaking.
-test("a refused switch that keeps the input keeps the watch", async (t) => {
-  const context = await connectedPage(t, {
+it("a refused switch that keeps the input keeps the watch", async (t) => {
+  const { page, errors } = await connectedPage(t, {
     remindWhileMuted: true,
     traceTracks: true,
     switchable: true,
   });
-  if (!context) return;
-  const { page, errors } = context;
   await mutedAndWatched(page);
   await pickRefused(page, "new", "previous microphone is still in use");
   assert.deepEqual(
@@ -608,13 +552,11 @@ test("a refused switch that keeps the input keeps the watch", async (t) => {
 // whole loop without reminding was held by Jim speaking, and one that reminds
 // once he stops was listening all along. Waited out in the audio time the
 // watch has been handed, not in wall time: a busy page handles the levels late.
-test("no reminder while Jim speaks, and one once he stops", async (t) => {
-  const context = await connectedPage(t, {
+it("no reminder while Jim speaks, and one once he stops", async (t) => {
+  const { page, errors } = await connectedPage(t, {
     remindWhileMuted: true,
     traceTracks: true,
   });
-  if (!context) return;
-  const { page, errors } = context;
   await page.evaluate(TRACE_LEVELS);
   await mutedAndWatched(page);
   // The 3.6 s loop and a second more.
@@ -639,13 +581,11 @@ test("no reminder while Jim speaks, and one once he stops", async (t) => {
 
 // With an interviewer in the room, End waits for the report, and the watch
 // would go on reading the microphone for as long as that takes.
-test("ending the interview releases the watch", async (t) => {
-  const context = await connectedPage(t, {
+it("ending the interview releases the watch", async (t) => {
+  const { page, errors } = await connectedPage(t, {
     remindWhileMuted: true,
     traceTracks: true,
   });
-  if (!context) return;
-  const { page, errors } = context;
   await mutedAndWatched(page);
   await page.locator("#end").click();
   await page.waitForFunction(() =>
@@ -654,10 +594,8 @@ test("ending the interview releases the watch", async (t) => {
   assert.deepEqual(errors, []);
 });
 
-test("ending the interview hides the reminder", async (t) => {
-  const context = await connectedPage(t, { remindWhileMuted: true });
-  if (!context) return;
-  const { page, errors } = context;
+it("ending the interview hides the reminder", async (t) => {
+  const { page, errors } = await connectedPage(t, { remindWhileMuted: true });
   const reminder = page.locator("#muted-speech-reminder");
   await page.locator("#mic").click();
   await reminder.waitFor({ state: "visible", timeout: 10000 });
@@ -669,13 +607,11 @@ test("ending the interview hides the reminder", async (t) => {
 // Local recording can keep the microphone live after the room drops, and a
 // reminder already showing would go on telling the candidate that a Jim who
 // is no longer there cannot hear them.
-test("a dropped room hides the reminder even when the microphone stays live", async (t) => {
-  const context = await connectedPage(t, {
+it("a dropped room hides the reminder even when the microphone stays live", async (t) => {
+  const { page, errors } = await connectedPage(t, {
     remindWhileMuted: true,
     traceTracks: true,
   });
-  if (!context) return;
-  const { page, errors } = context;
   const reminder = page.locator("#muted-speech-reminder");
   await page.locator("#mic").click();
   await reminder.waitFor({ state: "visible", timeout: 10000 });
@@ -693,13 +629,11 @@ test("a dropped room hides the reminder even when the microphone stays live", as
 
 // The phase stays live after a drop, so a later mute toggle would otherwise
 // clone the live microphone again and remind about a room not there.
-test("no watch starts again once the room has dropped", async (t) => {
-  const context = await connectedPage(t, {
+it("no watch starts again once the room has dropped", async (t) => {
+  const { page, errors } = await connectedPage(t, {
     remindWhileMuted: true,
     traceTracks: true,
   });
-  if (!context) return;
-  const { page, errors } = context;
   await mutedAndWatched(page);
   await page.evaluate(() => {
     window.__microphone.stop = () => {};
@@ -726,17 +660,10 @@ test("no watch starts again once the room has dropped", async (t) => {
 
 // Browsers restore a checkbox across a reload or a history visit unless told
 // not to, which would carry the consent into the next interview.
-test("the consent is not carried into a revisited page", async (t) => {
-  if (!browser) {
-    t.skip("playwright chromium unavailable");
-    return;
-  }
-  const page = await browser.newPage();
-  t.after(() => page.close());
+it("the consent is not carried into a revisited page", async (t) => {
+  const page = await openPage(t);
   await page.addInitScript(ROOM);
-  await page.route("**/vendor/livekit-client.js", (route) =>
-    route.fulfill({ contentType: "text/javascript", body: "" }),
-  );
+  await serveLiveKit(page);
   await page.goto(`${base}/interview.html?problem=chargeback-pair-match`);
   await page.check("#muted-speech-consent");
   await page.goto(`${base}/`);

@@ -36,7 +36,10 @@ use crate::current_epoch_seconds_i64;
 
 use super::consent::recording_requires_consent;
 use super::owner::Owner;
-use super::{AppState, json_response, rate_limited_response, replay_response};
+use super::{
+    AppState, coded_error, error_response, json_response, rate_limited_response, replay_response,
+    server_error,
+};
 
 /// What one account may spend reading its own recordings in a window.
 ///
@@ -92,29 +95,21 @@ pub(crate) async fn start_recording_handler(
     Owner { accounts, user }: Owner,
 ) -> Response {
     let Some(recorder) = state.recorder.clone() else {
-        return json_response(
-            StatusCode::NOT_FOUND,
-            json!({ "code": "recording_not_enabled", "error": "This server does not record interviews." }),
-        );
+        return super::recording_not_enabled();
     };
 
     // The address is read from the account rather than from the request, and
     // copied into the row: the file is delivered to whoever GitHub vouched for
     // at this moment, and the account's address can change afterwards.
     let Some(recipient) = user.verified_email.clone() else {
-        return json_response(
+        return coded_error(
             StatusCode::FORBIDDEN,
-            json!({
-                "code": "recording_requires_verified_identity",
-                "error": "This interview is recorded, so it needs a GitHub sign-in."
-            }),
+            "recording_requires_verified_identity",
+            "This interview is recorded, so it needs a GitHub sign-in.",
         );
     };
     let Ok(recording_id) = random_token(16) else {
-        return json_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            json!({ "error": "Could not start recording." }),
-        );
+        return server_error("Could not start recording.");
     };
 
     let begun = {
@@ -138,12 +133,7 @@ pub(crate) async fn start_recording_handler(
     let (recording, mine) = match begun {
         Ok(Ok(begun)) => begun,
         Ok(Err(refusal)) => return start_refusal_response(refusal),
-        Err(_) => {
-            return json_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                json!({ "error": "Could not start recording." }),
-            );
-        }
+        Err(_) => return server_error("Could not start recording."),
     };
 
     // Only the caller that inserted the row calls the provider. Two concurrent
@@ -211,31 +201,22 @@ fn start_refusal_response(refusal: crate::recording::StartRefusal) -> Response {
     use crate::recording::StartRefusal;
     match refusal {
         StartRefusal::NoConsent => recording_requires_consent(),
-        StartRefusal::NoRoom => json_response(
+        StartRefusal::NoRoom => coded_error(
             StatusCode::CONFLICT,
-            json!({
-                "code": "recording_has_no_room",
-                "error": "Join the interview before starting the recording."
-            }),
+            "recording_has_no_room",
+            "Join the interview before starting the recording.",
         ),
-        StartRefusal::KillSwitch => json_response(
+        StartRefusal::KillSwitch => coded_error(
             StatusCode::SERVICE_UNAVAILABLE,
-            json!({
-                "code": "recording_disabled",
-                "error": "Recording is turned off on this server right now."
-            }),
+            "recording_disabled",
+            "Recording is turned off on this server right now.",
         ),
-        StartRefusal::AlreadyActive => json_response(
+        StartRefusal::AlreadyActive => coded_error(
             StatusCode::CONFLICT,
-            json!({
-                "code": "recording_already_active",
-                "error": "This account already has an interview recording."
-            }),
+            "recording_already_active",
+            "This account already has an interview recording.",
         ),
-        StartRefusal::Database => json_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            json!({ "error": "Could not start recording." }),
-        ),
+        StartRefusal::Database => server_error("Could not start recording."),
     }
 }
 
@@ -255,9 +236,10 @@ pub(crate) async fn recording_status_handler(
     // sentence: this route is asked about an interview, and the two others
     // about a recording id, so the words differ where the code does not.
     let no_recording = || {
-        json_response(
+        coded_error(
             StatusCode::NOT_FOUND,
-            json!({ "code": "recording_not_found", "error": "No recording for that interview." }),
+            "recording_not_found",
+            "No recording for that interview.",
         )
     };
     if state.recorder.is_none() {
@@ -295,10 +277,7 @@ pub(crate) async fn recording_status_handler(
         }
         Err(error) => {
             eprintln!("could not read a recording status: {error}");
-            json_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                json!({ "error": "Could not read the recording status." }),
-            )
+            server_error("Could not read the recording status.")
         }
     }
 }
@@ -376,9 +355,10 @@ pub(crate) async fn list_recordings_handler(
             match parsed {
                 Some(parsed) => Some(parsed),
                 None => {
-                    return json_response(
+                    return coded_error(
                         StatusCode::BAD_REQUEST,
-                        json!({ "code": "cursor_invalid", "error": "That is not a page cursor." }),
+                        "cursor_invalid",
+                        "That is not a page cursor.",
                     );
                 }
             }
@@ -388,10 +368,7 @@ pub(crate) async fn list_recordings_handler(
         blocking(move || crate::recording::recordings_for_account(&accounts, user.id, before))
             .await;
     let Ok(mut page) = page else {
-        return json_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            json!({ "error": "Could not read recordings." }),
-        );
+        return server_error("Could not read recordings.");
     };
 
     // One more than a page was asked for, which is how "is there another page"
@@ -424,6 +401,47 @@ pub(crate) async fn list_recordings_handler(
     )
 }
 
+/// The recording both reads below start from, or the answer that ends them: a
+/// server that records nothing, a spent read rate, a recording that is not this
+/// account's, or one that is gone.
+#[expect(
+    clippy::result_large_err,
+    reason = "the error is the response sent to the client"
+)]
+async fn owned_recording(
+    state: &AppState,
+    accounts: &Arc<Accounts>,
+    recording_id: String,
+    user_id: i64,
+    now: i64,
+) -> Result<crate::recording::RecordingSummary, Response> {
+    if state.recorder.is_none() {
+        return Err(recording_missing());
+    }
+    if let Some(refused) = read_allowed(state, user_id) {
+        return Err(refused);
+    }
+    let accounts = Arc::clone(accounts);
+    let found =
+        blocking(move || crate::recording::recording_summary(&accounts, &recording_id, user_id))
+            .await;
+    match found {
+        Ok(Some(summary)) => match gone_response(&summary, now) {
+            Some(gone) => Err(gone),
+            None => Ok(summary),
+        },
+        Ok(None) => Err(recording_missing()),
+
+        // A read that failed is not a recording that does not exist. Answering
+        // `404` for it tells a person their interview is gone when the database
+        // merely had a bad moment.
+        Err(error) => {
+            eprintln!("could not read a recording: {error}");
+            Err(server_error("Could not read the recording."))
+        }
+    }
+}
+
 /// One recording, as the person it belongs to may see it.
 ///
 /// No object path, no Drive file id, no permission id. Those are handles to
@@ -434,27 +452,11 @@ pub(crate) async fn recording_handler(
     UriPath(recording_id): UriPath<String>,
     Owner { accounts, user }: Owner,
 ) -> Response {
-    if state.recorder.is_none() {
-        return recording_missing();
-    }
-    if let Some(refused) = read_allowed(&state, user.id) {
-        return refused;
-    }
-    let found =
-        blocking(move || crate::recording::recording_summary(&accounts, &recording_id, user.id))
-            .await;
-    let Ok(found) = found else {
-        return json_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            json!({ "error": "Could not read the recording." }),
-        );
+    let now = current_epoch_seconds_i64();
+    let summary = match owned_recording(&state, &accounts, recording_id, user.id, now).await {
+        Ok(summary) => summary,
+        Err(refused) => return refused,
     };
-    let Some(summary) = found else {
-        return recording_missing();
-    };
-    if let Some(gone) = gone_response(&summary, current_epoch_seconds_i64()) {
-        return gone;
-    }
 
     let failure = summary
         .error
@@ -495,12 +497,6 @@ pub(crate) async fn recording_events_handler(
     Query(params): Query<HashMap<String, String>>,
     Owner { accounts, user }: Owner,
 ) -> Response {
-    if state.recorder.is_none() {
-        return recording_missing();
-    }
-    if let Some(refused) = read_allowed(&state, user.id) {
-        return refused;
-    }
     let now = current_epoch_seconds_i64();
     let after = replay_after(&params);
 
@@ -509,30 +505,10 @@ pub(crate) async fn recording_events_handler(
     // of quietly widening the answer.
     let avatar_history = params.get("avatar").map(String::as_str) == Some("history");
 
-    let found = {
-        let accounts = Arc::clone(&accounts);
-        let recording_id = recording_id.clone();
-        blocking(move || crate::recording::recording_summary(&accounts, &recording_id, user.id))
-            .await
+    let summary = match owned_recording(&state, &accounts, recording_id, user.id, now).await {
+        Ok(summary) => summary,
+        Err(refused) => return refused,
     };
-    let summary = match found {
-        Ok(Some(summary)) => summary,
-        Ok(None) => return recording_missing(),
-
-        // A read that failed is not a recording that does not exist. Answering
-        // `404` for it tells a person their interview is gone when the database
-        // merely had a bad moment.
-        Err(error) => {
-            eprintln!("could not read a recording: {error}");
-            return json_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                json!({ "error": "Could not read the recording." }),
-            );
-        }
-    };
-    if let Some(gone) = gone_response(&summary, now) {
-        return gone;
-    }
 
     // After `gone_response`, and `replay_view` checks expiry and deletion again
     // inside its own transaction. Both guards cover the review read for the
@@ -562,9 +538,10 @@ pub(crate) async fn recording_events_handler(
 /// each says why where it says it: one is asked about an interview and one
 /// about a room.
 fn recording_missing() -> Response {
-    json_response(
+    coded_error(
         StatusCode::NOT_FOUND,
-        json!({ "code": "recording_not_found", "error": "No such recording." }),
+        "recording_not_found",
+        "No such recording.",
     )
 }
 
@@ -576,18 +553,20 @@ fn recording_missing() -> Response {
 /// `410` would be two answers to one question.
 fn gone_response(summary: &crate::recording::RecordingSummary, now: i64) -> Option<Response> {
     if summary.deleted_at.is_some() {
-        return Some(json_response(
+        return Some(coded_error(
             StatusCode::GONE,
-            json!({ "code": "recording_deleted", "error": "This recording has been deleted." }),
+            "recording_deleted",
+            "This recording has been deleted.",
         ));
     }
     if summary
         .expires_at
         .is_some_and(|expires_at| expires_at <= now)
     {
-        return Some(json_response(
+        return Some(coded_error(
             StatusCode::GONE,
-            json!({ "code": "replay_expired", "error": "This recording is past its retention deadline." }),
+            "replay_expired",
+            "This recording is past its retention deadline.",
         ));
     }
     None
@@ -616,26 +595,18 @@ pub(crate) async fn recording_replay_handler(
     let Some(recorder) = state.recorder.clone() else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let refused = || {
-        json_response(
-            StatusCode::UNAUTHORIZED,
-            json!({ "error": "room_token_invalid" }),
-        )
-    };
+    let refused = || error_response(StatusCode::UNAUTHORIZED, "room_token_invalid");
     let authorization = request
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default()
         .to_string();
-    let Some(key) = crate::token::livekit_token_issuer(&authorization) else {
-        return refused();
-    };
     let Some((api_key, api_secret)) = webhook_credentials(&state, &recorder, &authorization) else {
         return refused();
     };
     let now = recorder.clock.now().max(0);
-    let Ok(room_name) = crate::token::livekit_room_from_token(
+    let Ok((room_name, identity)) = crate::token::livekit_join_from_token(
         &api_key,
         &api_secret,
         &authorization,
@@ -644,9 +615,23 @@ pub(crate) async fn recording_replay_handler(
         return refused();
     };
 
+    // The recorder's, not a page's. A pinned room is handed to one interview
+    // after another, and a candidate or observer token kept from an earlier one
+    // names it too: without this it would read the replay of whichever
+    // interview holds the room now.
+    if [
+        crate::token::CANDIDATE_IDENTITY_PREFIX,
+        crate::token::OBSERVER_IDENTITY_PREFIX,
+    ]
+    .iter()
+    .any(|prefix| identity.starts_with(prefix))
+    {
+        return refused();
+    }
+
     // The same rule the webhook route applies: a credential from one project
     // must not read another project's room.
-    if !signed_by_the_rooms_project(&state, &recorder, Some(&room_name), &key) {
+    if !signed_by_the_rooms_project(&state, &recorder, Some(&room_name), &api_key) {
         return refused();
     }
 
@@ -659,9 +644,10 @@ pub(crate) async fn recording_replay_handler(
     let recording = match found {
         Ok(Some(recording)) => recording,
         Ok(None) => {
-            return json_response(
+            return coded_error(
                 StatusCode::NOT_FOUND,
-                json!({ "code": "recording_not_found", "error": "No recording for that room." }),
+                "recording_not_found",
+                "No recording for that room.",
             );
         }
 
@@ -671,10 +657,7 @@ pub(crate) async fn recording_replay_handler(
         // to a temporary condition and one no caller retries.
         Err(error) => {
             eprintln!("could not read the recording for a room: {error}");
-            return json_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                json!({ "error": "Could not read the recording." }),
-            );
+            return server_error("Could not read the recording.");
         }
     };
 
@@ -700,9 +683,10 @@ pub(crate) async fn recording_replay_handler(
     replay_response(
         view,
         || {
-            json_response(
+            coded_error(
                 StatusCode::NOT_FOUND,
-                json!({ "code": "recording_not_found", "error": "No replay for that room." }),
+                "recording_not_found",
+                "No replay for that room.",
             )
         },
         "could not read a replay for a room",

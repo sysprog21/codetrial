@@ -9,7 +9,7 @@ use std::time::Duration;
 use serde::Serialize;
 
 use super::checkout::{Checkout, Worktree, safe_name};
-use super::obs::{Table, ended_by_itself, first_divergence_in, read, retire_digest, retire_window};
+use super::obs::{Table, ended_by_itself, first_divergence, read, retire_digest, retire_window};
 use super::runner::{Ended, run};
 use super::{Config, CourseTask, LineItem, Plan, edit_matches};
 
@@ -218,7 +218,12 @@ pub struct Attempt {
     runs: Vec<SpecRun>,
     models: BTreeMap<Model, PathBuf>,
     build_error: Option<String>,
-    sims: Vec<SimRun>,
+    /// The last simulation, the one the panel draws. The earlier ones are kept
+    /// only as `simulations` and `simulated`: a run's table can be as large as
+    /// the trace the student's build wrote.
+    last_sim: Option<SimRun>,
+    simulations: usize,
+    simulated: BTreeSet<(Model, String)>,
     /// The retire records of the last whole run of each model on each
     /// program, by cycle and digest: all a divergence check compares.
     logs: BTreeMap<(Model, String), Vec<(u64, u64)>>,
@@ -230,6 +235,9 @@ pub struct Attempt {
     /// Their files as they were then: both models run these, whatever the
     /// student rebuilds later. None when the copy could not be made.
     program_files: Option<Scratch>,
+    /// Which of them could not be copied, and why: the student built them, so
+    /// a list that is only shorter would leave them looking for a reason.
+    uncopied: Option<String>,
     /// When the learner opened each item, by id (`bug` for the bug item):
     /// an item's overview comes first, and nothing acts on it before.
     begun: BTreeMap<String, u64>,
@@ -266,24 +274,15 @@ impl Attempt {
             .unwrap_or_default();
 
         // The names and the files are taken together, now: a program is the one
-        // the attempt began with, and only a regular file is copied, so a link
-        // cannot lead the copy out of the checkout.
-        let program_files = built.and_then(|from| {
-            let scratch = scratch_dir().ok()?;
-            programs.retain(|name| {
-                let source = from.join(name);
-                std::fs::symlink_metadata(&source).is_ok_and(|meta| meta.is_file())
-                    && std::fs::copy(&source, scratch.0.join(name)).is_ok()
-            });
-            Some(scratch)
+        // the attempt began with.
+        let (program_files, uncopied) = built.map_or((None, None), |from| {
+            copy_programs(&from, &mut programs, scratch_dir())
         });
-        if program_files.is_none() {
-            programs.clear();
-        }
         Self {
             specs,
             programs,
             program_files,
+            uncopied,
             tools,
             config,
             checkout,
@@ -293,7 +292,9 @@ impl Attempt {
             runs: Vec::new(),
             models: BTreeMap::new(),
             build_error: None,
-            sims: Vec::new(),
+            last_sim: None,
+            simulations: 0,
+            simulated: BTreeSet::new(),
             logs: BTreeMap::new(),
             claim: None,
             begun: BTreeMap::new(),
@@ -335,18 +336,6 @@ impl Attempt {
         self.config.hints
     }
 
-    pub fn runs(&self) -> &[SpecRun] {
-        &self.runs
-    }
-
-    pub fn sims(&self) -> &[SimRun] {
-        &self.sims
-    }
-
-    pub fn claim(&self) -> Option<&Claim> {
-        self.claim.as_ref()
-    }
-
     pub fn prediction(&self, item: &str) -> Option<&Prediction> {
         self.predictions.get(item)
     }
@@ -376,7 +365,7 @@ impl Attempt {
             variant: self.plan.bug.variant.clone(),
             programs: self.programs.clone(),
             built: self.models.len() == 2,
-            build_error: self.build_error.clone(),
+            build_error: self.build_error.clone().or_else(|| self.uncopied.clone()),
         }
     }
 
@@ -394,25 +383,19 @@ impl Attempt {
         if fails.iter().any(|f| !specs.contains(f)) || fails.len() > specs.len() {
             return Err("spec_unknown");
         }
-        if !super::super::bounded_text(how, 1024) {
-            return Err("prediction_invalid");
-        }
         let fails: BTreeSet<String> = fails.into_iter().collect();
-        self.record_prediction(item, fails.into_iter().collect(), true, how, now);
-        Ok(())
+        self.record_prediction(item, fails.into_iter().collect(), true, how, now)
     }
 
     /// Record a prediction that the change will not compile.
     pub fn predict_no_compile(&mut self, item: &str, how: &str, now: u64) -> Result<(), Refusal> {
         self.item(item)?;
         self.opened(item)?;
-        if !super::super::bounded_text(how, 1024) {
-            return Err("prediction_invalid");
-        }
-        self.record_prediction(item, Vec::new(), false, how, now);
-        Ok(())
+        self.record_prediction(item, Vec::new(), false, how, now)
     }
 
+    /// Keeps a prediction for an item already checked, once `how` says how
+    /// in a bounded sentence.
     fn record_prediction(
         &mut self,
         item: &str,
@@ -420,7 +403,10 @@ impl Attempt {
         compiles: bool,
         how: &str,
         now: u64,
-    ) {
+    ) -> Result<(), Refusal> {
+        if !super::super::bounded_text(how, 1024) {
+            return Err("prediction_invalid");
+        }
         self.predictions.insert(
             item.to_owned(),
             Prediction {
@@ -430,6 +416,7 @@ impl Attempt {
                 how: how.trim().to_owned(),
             },
         );
+        Ok(())
     }
 
     /// Check what a run of `item` needs before it starts: the edit is the
@@ -489,11 +476,14 @@ impl Attempt {
         let indent = &original[..original.len() - original.trim_start().len()];
         let replacement = format!("{indent}{}", edited.trim());
         let with = line.changed_line.as_ref().map(|_| replacement.as_str());
-        let (outcome, tail) = match self.worktree() {
-            Err(reason) => (Outcome::TelemetryGap { reason }, String::new()),
+
+        // A refused edit wrote nothing, so only a failed restore leaves a
+        // worktree that is not the student's.
+        let (outcome, tail, restored) = match self.worktree() {
+            Err(reason) => (Outcome::TelemetryGap { reason }, String::new(), true),
             Ok(worktree) => match worktree.edit(&line.file, line.line, with) {
-                Err(reason) => (Outcome::TelemetryGap { reason }, String::new()),
-                Ok(_restore) => {
+                Err(reason) => (Outcome::TelemetryGap { reason }, String::new(), true),
+                Ok(edit) => {
                     let command = format!("{project}/testOnly {}", specs.join(" "));
                     let ran = run(
                         &sbt,
@@ -502,10 +492,18 @@ impl Attempt {
                         &env,
                         limit,
                     );
-                    (outcome_of(&ran.ended, &ran.tail, specs), ran.tail)
+                    let restored = edit.restore().is_ok();
+                    (outcome_of(&ran.ended, &ran.tail, specs), ran.tail, restored)
                 }
             },
         };
+        if !restored {
+            // This run saw its own edit; a later one would see it too. The
+            // models go with the worktree their files are in, to be built again
+            // from the student's own source.
+            self.worktree = None;
+            self.models.clear();
+        }
         let matched = match &outcome {
             // Both lists are sorted and without repeats.
             Outcome::Tests { failed } => Some(prediction.compiles && prediction.fails == *failed),
@@ -662,22 +660,22 @@ impl Attempt {
             // Its reason names the model's path, and the path the mutant.
             Ended::NotStarted(_) => (None, Some("the model could not start".to_owned())),
         };
-        let full_log = read_bounded(&log);
-        if full_log.is_none() && log.exists() {
-            error.get_or_insert_with(|| "the run's retire log is too long to compare".to_owned());
-        }
+        let full_log = read_bounded(
+            &log,
+            "the run's retire log is too long to compare",
+            &mut error,
+        )
+        .map(|bytes| {
+            // A log is ASCII; only a damaged one pays for the lossy copy.
+            String::from_utf8(bytes)
+                .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+        });
         let retire = full_log
             .as_deref()
             .map(|text| retire_window(text, first, count))
             .unwrap_or_default();
-        let table = match std::fs::read(&trace).map(|bytes| read(&bytes)) {
-            Ok(Ok(table)) => Some(table),
-            Ok(Err(why)) => {
-                error.get_or_insert(why);
-                None
-            }
-            Err(_) => None,
-        };
+        let table = read_bounded(&trace, "the run's trace is too long to show", &mut error)
+            .and_then(|bytes| read(&bytes).map_err(|why| error.get_or_insert(why)).ok());
 
         // Only a run that ended by itself has a whole log to compare.
         if let (Some(text), Ended::Exited(_)) = (full_log, &ran.ended)
@@ -686,7 +684,9 @@ impl Attempt {
             self.logs
                 .insert((model, program.to_owned()), retire_digest(&text));
         }
-        self.sims.push(SimRun {
+        self.simulations += 1;
+        self.simulated.insert((model, program.to_owned()));
+        Ok(self.last_sim.insert(SimRun {
             at: now,
             model,
             program: program.to_owned(),
@@ -696,8 +696,7 @@ impl Attempt {
             retire,
             table,
             error,
-        });
-        self.sims.last().ok_or("run_lost")
+        }))
     }
 
     /// Record the student's account of the bug, and check what can be
@@ -729,20 +728,15 @@ impl Attempt {
         // one made before would be final unseen, and a bug model that never
         // finishes the program must not block it. Only two whole logs give a
         // cycle to check.
-        let ran_on: BTreeSet<Model> = self
-            .sims
-            .iter()
-            .filter(|sim| sim.program == program)
-            .map(|sim| sim.model)
-            .collect();
-        if ran_on.len() < MODELS.len() {
+        let ran_on = |model| self.simulated.contains(&(model, program.to_owned()));
+        if !MODELS.into_iter().all(ran_on) {
             return Err("claim_unrun");
         }
         let divergence = match (
             self.logs.get(&(Model::Clean, program.to_owned())),
             self.logs.get(&(Model::Bug, program.to_owned())),
         ) {
-            (Some(clean), Some(bug)) => first_divergence_in(clean, bug),
+            (Some(clean), Some(bug)) => first_divergence(clean, bug),
             _ => None,
         };
         let cycle_close = divergence.map(|at| at.abs_diff(cycle) <= CYCLE_SLACK);
@@ -787,7 +781,8 @@ impl Attempt {
             copy_tree(
                 &self.checkout.root().join("build/sw"),
                 &worktree.dir().join("build/sw"),
-            );
+            )
+            .map_err(|error| format!("your built programs could not be copied: {error}"))?;
             self.worktree = Some(worktree);
         }
         self.worktree
@@ -852,22 +847,13 @@ fn exercise_number(text: &str) -> Option<String> {
 /// What an sbt `testOnly` run says: the specs ScalaTest lists as failed or
 /// as erroring, a confirmed compile failure, or a telemetry gap.
 pub fn outcome_of(ended: &Ended, tail: &str, specs: &[String]) -> Outcome {
+    let gap = |reason: &str| Outcome::TelemetryGap {
+        reason: reason.to_owned(),
+    };
     match ended {
-        Ended::Timeout => {
-            return Outcome::TelemetryGap {
-                reason: "timeout".to_owned(),
-            };
-        }
-        Ended::NotStarted(why) => {
-            return Outcome::TelemetryGap {
-                reason: why.clone(),
-            };
-        }
-        Ended::Killed => {
-            return Outcome::TelemetryGap {
-                reason: "killed".to_owned(),
-            };
-        }
+        Ended::Timeout => return gap("timeout"),
+        Ended::NotStarted(why) => return gap(why),
+        Ended::Killed => return gap("killed"),
         Ended::Exited(_) => {}
     }
     let mut failed = BTreeSet::new();
@@ -893,9 +879,7 @@ pub fn outcome_of(ended: &Ended, tail: &str, specs: &[String]) -> Outcome {
     }) {
         Outcome::CompileError
     } else {
-        Outcome::TelemetryGap {
-            reason: "unclassified sbt failure".to_owned(),
-        }
+        gap("unclassified sbt failure")
     }
 }
 
@@ -928,37 +912,100 @@ fn find_model(
 }
 
 /// Copies the directories and regular files under `from` to `to`, leaving
-/// links behind; what cannot be copied is left out.
-fn copy_tree(from: &Path, to: &Path) {
-    let Ok(entries) = std::fs::read_dir(from) else {
-        return;
+/// links behind. What is not there is not copied: a student may never have
+/// built any program, or be rebuilding one now. Anything else that keeps a
+/// file from being copied is an error.
+pub(super) fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    let Some(entries) = present(std::fs::read_dir(from))? else {
+        return Ok(());
     };
-    let _made = std::fs::create_dir_all(to);
-    for entry in entries.flatten() {
-        let Ok(kind) = entry.file_type() else {
+    std::fs::create_dir_all(to)?;
+    for entry in entries {
+        let entry = entry?;
+        let Some(kind) = present(entry.file_type())? else {
             continue;
         };
         let target = to.join(entry.file_name());
         if kind.is_dir() {
-            copy_tree(&entry.path(), &target);
+            copy_tree(&entry.path(), &target)?;
         } else if kind.is_file() {
-            let _copied = std::fs::copy(entry.path(), target);
+            present(std::fs::copy(entry.path(), target))?;
         }
+    }
+    Ok(())
+}
+
+/// `read`, or `None` when what it reads does not exist.
+fn present<T>(read: std::io::Result<T>) -> std::io::Result<Option<T>> {
+    match read {
+        Ok(found) => Ok(Some(found)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
     }
 }
 
-fn read_bounded(path: &Path) -> Option<String> {
-    let length = std::fs::metadata(path).ok()?.len();
-    let bytes = (length <= MAX_LOG_BYTES).then(|| std::fs::read(path).ok())??;
-    // A log is ASCII; only a damaged one pays for the lossy copy.
-    Some(
-        String::from_utf8(bytes)
-            .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()),
-    )
+/// The files of `programs` under `from`, copied aside into `scratch`, with
+/// the ones that could not be dropped from the list and named in the message.
+/// A scratch directory that could not be made drops them all.
+///
+/// Only a regular file is copied, so a link cannot lead the copy out of the
+/// checkout.
+pub(super) fn copy_programs(
+    from: &Path,
+    programs: &mut Vec<String>,
+    scratch: std::io::Result<Scratch>,
+) -> (Option<Scratch>, Option<String>) {
+    let scratch = match scratch {
+        Ok(scratch) => scratch,
+        Err(error) => {
+            let why = (!programs.is_empty())
+                .then(|| format!("your programs could not be copied: {error}"));
+            programs.clear();
+            return (None, why);
+        }
+    };
+    let mut failed = Vec::new();
+    programs.retain(|name| {
+        let source = from.join(name);
+        let copied = present(std::fs::symlink_metadata(&source)).and_then(|meta| {
+            Ok(meta.is_some_and(|meta| meta.is_file())
+                && present(std::fs::copy(&source, scratch.0.join(name)))?.is_some())
+        });
+        copied.unwrap_or_else(|error| {
+            failed.push(format!("{name} ({error})"));
+            false
+        })
+    });
+    let why = (!failed.is_empty()).then(|| {
+        format!(
+            "these programs could not be copied, so they cannot be run: {}",
+            failed.join(", ")
+        )
+    });
+    (Some(scratch), why)
+}
+
+/// A file a run wrote, read back whole. One over [`MAX_LOG_BYTES`], or there
+/// but unreadable, goes into `error` unless that already says what went wrong;
+/// one the run did not write is only absent.
+fn read_bounded(path: &Path, too_long: &str, error: &mut Option<String>) -> Option<Vec<u8>> {
+    let read = std::fs::metadata(path).and_then(|metadata| {
+        (metadata.len() <= MAX_LOG_BYTES)
+            .then(|| std::fs::read(path))
+            .transpose()
+    });
+    let why = match read {
+        Ok(Some(bytes)) => return Some(bytes),
+        Ok(None) => too_long,
+        Err(why) if why.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(_) => "a file the run wrote could not be read",
+    };
+    error.get_or_insert_with(|| why.to_owned());
+    None
 }
 
 /// A temporary directory removed when dropped.
-struct Scratch(PathBuf);
+pub(super) struct Scratch(PathBuf);
 
 impl Drop for Scratch {
     fn drop(&mut self) {

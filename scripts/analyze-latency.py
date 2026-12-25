@@ -87,19 +87,6 @@ SEGMENTS = (
     "output_queue",
     "native_capture",
 )
-SEGMENT_HELP = {
-    "candidate_yield": "candidate's own time before choosing their turn is done",
-    "silence_window": "configured silence allowance, not measured provider time",
-    "endpointing": "rest of origin to provider END (uplink, VAD, any work before END)",
-    "response_start": "END (or origin) to first provider output",
-    "tool_decision": "END (or origin) to first tool call",
-    "tool_rounds": "first tool call to last tool response sent",
-    "post_tool_response": "last tool response to first audio accepted",
-    "output_to_audio": "first output (transcript) to first audio accepted",
-    "output_queue": "audio accepted to worker dequeue",
-    "native_capture": "LiveKit capture_frame of the first frame",
-}
-
 
 # What an owed reply can end as, `open` for every record before its terminal
 # one. `missing` is never logged: it is a reply with no terminal record.
@@ -2589,128 +2576,6 @@ def render_paired(report):
     return "\n".join(lines)
 
 
-# Control revisions the adapter knows. A control log predates the lifecycle
-# ids, so only the metrics a legacy log carries are comparable; the adapter is
-# pinned to the revision that produced it, and an unlisted revision is refused
-# rather than assumed to behave the same.
-CONTROL_REVISIONS = {
-    "1ceda0efffe4e934d63c15867788b38258b92c95": "legacy reply_latency v2 without lifecycle ids",
-}
-OBSERVABLE_IN_CONTROL = (
-    "reply count and captured count",
-    "stalls as a rate",
-    "beyond-window time by origin and tool round, with each kind's session line",
-    "origin to native capture (server_total_ms)",
-    "origin to first provider output",
-)
-UNOBSERVABLE_IN_CONTROL = (
-    "owed_gap_s and censoring (no obligation start on the assessment clock)",
-    "owed seconds per interview-hour (no interview clock samples)",
-    "obligation outcomes: answered, superseded, ended, missing",
-    "carried debt across replacements",
-    "replacement episodes and whether a new socket satisfied them",
-    "setup-to-first-output after a replacement",
-    "per-socket event-channel pressure",
-    "recovery ingress, quarantine and omission counts by episode",
-    "sockets observed per interview",
-    "runtime task counts (no runtime tasks lines)",
-    "microphone dequeue gaps (no mic_gap fields)",
-)
-
-
-class AdapterRefused(ValueError):
-    pass
-
-
-def control_view(report):
-    """The control report restricted to what a legacy log can show: the
-    comparison reads typical and stalled replies, their sessions and the stall
-    rate."""
-    keep = (
-        "typical",
-        "origin",
-        "beyond_window_ms",
-        "tool_batches",
-        "stalled",
-        "pid",
-        "room",
-        "session",
-    )
-    return {
-        "turns": [{k: r[k] for k in keep} for r in report["turns"]],
-        "stalls": report["stalls"],
-    }
-
-
-def legacy_metrics(report):
-    """What a legacy log shows, from either side of the comparison."""
-    captured_rows = [r for r in report["turns"] if r["captured"]]
-    return {
-        "replies": len(report["turns"]),
-        "captured": len(captured_rows),
-        "stalls": report["stalls"],
-        "origin_to_native_capture_ms": report["server_total_by_origin"],
-        "origin_to_first_output_ms": statistics(
-            [
-                r["first_audio"]["first_provider_output_ms"]
-                for r in captured_rows
-                if r["origin"] != "provider_event"
-                and r["first_audio"].get("first_provider_output_ms") is not None
-            ]
-        ),
-    }
-
-
-def adapt_control(sha, control, candidate):
-    """Compares a legacy control with a candidate on the legacy metrics only.
-
-    The candidate must carry the lifecycle ids; there is no fallback that reads
-    a candidate without them, because a candidate that quietly lost its ids
-    would compare as healthy.
-    """
-    if sha not in CONTROL_REVISIONS:
-        raise AdapterRefused(f"control revision {sha} has no adapter")
-    if not candidate["turns"]:
-        raise AdapterRefused("candidate log has no replies")
-    if not any(r["origin"] != "provider_event" for r in candidate["turns"]):
-        raise AdapterRefused(
-            "candidate log has no reply owed to a local input, so there are "
-            "no lifecycle ids to require"
-        )
-    if any(r["obligation"] is not None for r in control["turns"]):
-        raise AdapterRefused(
-            "control log carries lifecycle ids, so it is not a log of a legacy revision"
-        )
-    if candidate["rejected_records"]:
-        reasons = ", ".join(
-            f"{name} x{count}"
-            for name, count in sorted(candidate["rejected_reasons"].items())
-        )
-        raise AdapterRefused(
-            f"candidate log has rejected records, so its ids cannot be trusted: {reasons}"
-        )
-    if candidate["identity_gaps"]:
-        missing = ", ".join(
-            f"{name} x{count}"
-            for name, count in sorted(candidate["identity_gaps"].items())
-        )
-        raise AdapterRefused(f"candidate log lacks required lifecycle ids: {missing}")
-    comparison = compare(control_view(control), control_view(candidate))
-    return {
-        "control_revision": sha,
-        "control_log": CONTROL_REVISIONS[sha],
-        "comparison": comparison,
-        "control": legacy_metrics(control),
-        "candidate_legacy": legacy_metrics(candidate),
-        "observable": list(OBSERVABLE_IN_CONTROL),
-        "unobservable": list(UNOBSERVABLE_IN_CONTROL),
-        "candidate": {
-            "owed": {k: v for k, v in candidate["owed"].items() if k != "scopes"},
-            "resources": candidate["resources"],
-        },
-    }
-
-
 def turn_id(row):
     return f"{row['room']}/s{row['session']}/t{row['turn']}"
 
@@ -2966,26 +2831,6 @@ def analyze_stream(stream, args):
     return analyze(lines, args.slow_ms, args.stall_ms, tail_open)
 
 
-def render_adapted(adapted):
-    lines = [
-        f"Control revision {adapted['control_revision']} ({adapted['control_log']}).",
-        render_comparison(adapted["comparison"]),
-        *[
-            f"{side}: replies={m['replies']} captured={m['captured']} "
-            f"{stat_line('first_output', m['origin_to_first_output_ms'])}"
-            for side, m in (
-                ("control", adapted["control"]),
-                ("candidate", adapted["candidate_legacy"]),
-            )
-        ],
-        "\nObservable in the control:",
-        *[f"  {name}" for name in adapted["observable"]],
-        "Not observable in the control, so not compared:",
-        *[f"  {name}" for name in adapted["unobservable"]],
-    ]
-    return "\n".join(lines)
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("log", nargs="?", help="server log; omit to read stdin")
@@ -3018,13 +2863,6 @@ def main():
         "descriptive only, never an adoption verdict",
     )
     parser.add_argument(
-        "--control-adapter",
-        metavar="SHA",
-        help="with --compare: read the earlier log as a legacy control from this "
-        "pinned revision and compare only what it can show; the log under test "
-        "must carry the lifecycle ids",
-    )
-    parser.add_argument(
         "--floor",
         action="store_true",
         help="report only the floor observations per session; fails when the "
@@ -3046,8 +2884,6 @@ def main():
         parser.error("--floor is a report of its own")
     if args.endpoints and (args.floor or args.paired or args.compare):
         parser.error("--endpoints is a report of its own")
-    if args.control_adapter is not None and not args.compare:
-        parser.error("--control-adapter needs --compare")
     if args.endpoints:
         try:
             with open(args.endpoints, encoding="utf-8") as stream:
@@ -3096,20 +2932,7 @@ def main():
         with open(args.compare, encoding="utf-8", errors="replace") as stream:
             before = analyze_stream(stream, args)
         if not report["turns"] or not before["turns"]:
-            if args.control_adapter is not None:
-                side = "candidate" if not report["turns"] else "control"
-                print(f"error: {side} log has no replies", file=sys.stderr)
             return 1
-        if args.control_adapter is not None:
-            try:
-                adapted = adapt_control(args.control_adapter, before, report)
-            except AdapterRefused as error:
-                print(f"error: {error}", file=sys.stderr)
-                return 1
-            print(
-                json.dumps(adapted, indent=2) if args.json else render_adapted(adapted)
-            )
-            return int(args.strict and not all(map(strict_pass, (before, report))))
         comparison = compare(before, report)
         print(
             json.dumps(comparison, indent=2)

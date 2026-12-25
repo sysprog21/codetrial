@@ -253,8 +253,10 @@ def mark_edits(hunk):
             best, best_ratio = None, PAIR_MIN
             for slot in range(floor, min(len(added), floor + PAIR_WINDOW)):
                 new = added[slot][1]
+                # The start of a longer line stands for it: the ratio takes time
+                # with the square of the length, and a minified file is one line.
                 matcher = difflib.SequenceMatcher(
-                    None, old["t"], new["t"], autojunk=False
+                    None, old["t"][:LINE_MAX], new["t"][:LINE_MAX], autojunk=False
                 )
                 if (
                     matcher.real_quick_ratio() <= best_ratio
@@ -313,14 +315,15 @@ def mark_moves(files):
     for position, entry in enumerate(removed):
         if strong(entry["norm"]):
             by_text[entry["norm"]].append(position)
+
+    def sources(entry):
+        """Where a run may start; by_text holds strong lines alone."""
+        found = by_text.get(entry["norm"], [])
+        return found if len(found) <= MOVE_CANDIDATES else []
+
     found = []
     for i, entry in enumerate(added):
-        if not strong(entry["norm"]):
-            continue
-        sources = by_text.get(entry["norm"], [])
-        if len(sources) > MOVE_CANDIDATES:
-            continue
-        for j in sources:
+        for j in sources(entry):
             if removed[j]["block"] == entry["block"]:
                 continue
             before = i > 0 and j > 0 and added[i - 1]["run"] == entry["run"]
@@ -328,6 +331,7 @@ def mark_moves(files):
                 before
                 and removed[j - 1]["run"] == removed[j]["run"]
                 and added[i - 1]["norm"] == removed[j - 1]["norm"]
+                and sources(added[i - 1])
             ):
                 continue  # inside a longer run that started earlier
             length = 1

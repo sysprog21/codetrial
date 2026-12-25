@@ -10,9 +10,9 @@
 use crate::livekit::{
     AGENT_STATE_LISTENING, CandidateMedia, ControlFlow, Duration, Floor, GeminiEventContext,
     GeminiLiveSession, Instant, InterviewContext, ModelInputKind, PHASE_JUDGE_SETTLE, RoomLink,
-    RuntimeActivity, RuntimeState, SideCall, TOPIC_CONTROL, TRANSCRIPT_FLUSH_LIMIT, TestRunLine,
-    TurnCause, TurnProbes, apply_data_event_at, close_turns, defers_round_transition, floor,
-    flush_candidate_audio, freeze_assessment, generate_report_bounded, latency, log_clock,
+    RoomLoop, RuntimeActivity, RuntimeState, SideCall, TOPIC_CONTROL, TRANSCRIPT_FLUSH_LIMIT,
+    TestRunLine, TurnCause, TurnProbes, apply_data_event_at, close_turns, defers_round_transition,
+    floor, flush_candidate_audio, freeze_assessment, generate_report_bounded, latency, log_clock,
     prompt_line, publish_control, record_event_prompt, record_interim_notes, report,
     send_model_context, send_model_text, send_wrap_up_and_wait, session, set_agent_state,
     settle_phase_judge, settles_phase_judge, should_send_wrap_up, spawn_phase_judge,
@@ -128,7 +128,7 @@ pub(in crate::livekit) async fn settle_hold(
     let finalize_prompt = reply.clone();
     let finalize = async {
         flush_candidate_audio(context.gemini, context.media).await?;
-        if context.turns_candidate_open()
+        if context.turns.candidate_is_open()
             && let Some(prompt) = reply.as_deref()
         {
             context.probes.latency.recovery_prompt(at);
@@ -204,6 +204,30 @@ pub(in crate::livekit) async fn end_through_control(
     Ok(())
 }
 
+/// The interview reached the deadline the server holds for it.
+pub(in crate::livekit) async fn on_hard_deadline(
+    room: &RoomLink,
+    context: &mut GeminiEventContext<'_>,
+    loops: &mut RoomLoop,
+    interview: InterviewContext<'_>,
+) -> Result<ControlFlow<()>, Box<dyn std::error::Error + Send + Sync>> {
+    eprintln!(
+        "interview reached its server-side deadline: room={} duration={}min",
+        interview.boot.room_name, interview.boot.duration_min
+    );
+
+    end_through_control(
+        room,
+        context,
+        interview,
+        "time_up",
+        &mut loops.interim_review,
+    )
+    .await?;
+    // `end_through_control` has already published the report and left the room.
+    Ok(ControlFlow::Break(()))
+}
+
 /// Applies one decoded data packet. `Break` means the interview is over and the
 /// report has been published.
 pub(in crate::livekit) async fn handle_data_packet(
@@ -273,19 +297,11 @@ pub(in crate::livekit) fn reduce_recovery_packet(
     context
         .activity
         .settle_thinking_request(was_requested, context.state, &result);
-    if let Some(summary) = context
+    let summary = context
         .probes
         .turn_timing
-        .finish_thinking_change(at, result.thinking_changed)
-    {
-        session::log_turn_timing(
-            room.name(),
-            context.activity,
-            &log_clock(context.state),
-            summary,
-            &mut std::io::stderr().lock(),
-        );
-    }
+        .finish_thinking_change(at, result.thinking_changed);
+    session::log_timing(room, context, summary, &mut std::io::stderr().lock());
     if result.thinking_changed == Some(true) {
         if context.activity.reply_unfinished() {
             let prompt = context.activity.prompt_text.clone();
@@ -403,19 +419,11 @@ pub(in crate::livekit) async fn apply_data_packet(
     // the page without waiting on that write.
     session::flush_framework_progress(room, context.state).await;
     let mut reply = result.generate_reply.take();
-    if let Some(summary) = context
+    let summary = context
         .probes
         .turn_timing
-        .finish_thinking_change(Instant::now(), result.thinking_changed)
-    {
-        session::log_turn_timing(
-            room.name(),
-            context.activity,
-            &log_clock(context.state),
-            summary,
-            &mut std::io::stderr().lock(),
-        );
-    }
+        .finish_thinking_change(Instant::now(), result.thinking_changed);
+    session::log_timing(room, context, summary, &mut std::io::stderr().lock());
     let grace = thinking_transcript_grace(interview.boot.silence_ms);
     if result.thinking_changed == Some(true) {
         session::observe_floor(
@@ -460,14 +468,7 @@ pub(in crate::livekit) async fn apply_data_packet(
         }
     }
     if let Some(status) = result.round_changed {
-        publish_control(
-            room,
-            &serde_json::json!({
-                "type": "round_state", "round": "behavioral", "status": status
-            }),
-            "the round state",
-        )
-        .await;
+        publish_control(room, &behavioral_round_notice(status), "the round state").await;
     }
 
     // Every result the browser reports, reacted to or not: one inside the
@@ -731,6 +732,11 @@ fn settle_early_follow_up(
 /// the state for the next socket.
 pub(in crate::livekit) fn owes_failed_reply(result: &crate::agent::DataEventResult) -> bool {
     result.carries_thinking_debt
+}
+
+/// What tells the page the behavioral round moved to `status`.
+pub(in crate::livekit) fn behavioral_round_notice(status: &str) -> serde_json::Value {
+    serde_json::json!({"type": "round_state", "round": "behavioral", "status": status})
 }
 
 #[cfg(test)]

@@ -60,19 +60,7 @@ pub(crate) async fn generate_phase_judgment_with_keys(
     judgment_at(keys, &url, system, surface, prompt, scope).await
 }
 
-/// The phase judge against a given endpoint, for the tests that stand one up.
-#[cfg(test)]
-pub(super) async fn generate_phase_judgment_at(
-    keys: &GeminiKeys,
-    url: &str,
-    prompt: &str,
-    scope: &str,
-) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
-    let system = crate::agent::phase_judge_system_instruction();
-    judgment_at(keys, url, &system, "phase", prompt, scope).await
-}
-
-async fn judgment_at(
+pub(super) async fn judgment_at(
     keys: &GeminiKeys,
     url: &str,
     system: &str,

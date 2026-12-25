@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
 
 import {
   FACE_ANOMALY_THRESHOLD_MS,
@@ -9,9 +10,7 @@ import {
   FACE_ASSET_FILES,
   faceAssetUrl,
   loadFaceAssets,
-  faceGeometry,
   facePresenceVerdict,
-  normalizeFaceResults,
 } from "../../web/face-presence.js";
 
 const vendorFile = (file) =>
@@ -68,9 +67,10 @@ test("the wasm loaders request the binaries that are vendored", () => {
   }
 });
 
-test("face detector wrapper loads, configures, and normalizes results", async () => {
-  const calls = [];
-  class Detector {
+/// A page whose Worker runs the real `face-worker.js`, with `send` standing in
+/// for MediaPipe: what it returns is the result the detector is handed.
+function pageWithWorker(send, calls = []) {
+  class FaceDetection {
     constructor(options) {
       calls.push(["ctor", options.locateFile("face_detection_short.binarypb")]);
     }
@@ -84,13 +84,40 @@ test("face detector wrapper loads, configures, and normalizes results", async ()
       this.callback = callback;
     }
     async send() {
-      this.callback({ detections: [{ score: [0.75] }] });
+      this.callback(await send());
     }
   }
+  class Worker {
+    constructor(url) {
+      const self = {
+        postMessage: (data) => this.onmessage({ data: structuredClone(data) }),
+      };
+      runInNewContext(
+        readFileSync(new URL(`../../web${url}`, import.meta.url), "utf8"),
+        {
+          self,
+          FaceDetection,
+          importScripts: (script) => calls.push(["import", script]),
+        },
+      );
+      this.postMessage = (data) => self.onmessage({ data });
+    }
+    terminate() {}
+  }
+  return { document: {}, Worker, createImageBitmap: async () => ({}) };
+}
 
+async function sampleOf(detections) {
   const detector = await createFacePresenceDetector({
-    Detector,
-    loadScript: async () => {},
+    scope: pageWithWorker(() => ({ detections })),
+  });
+  return detector.detect({});
+}
+
+test("face detector worker loads, configures, and normalizes results", async () => {
+  const calls = [];
+  const detector = await createFacePresenceDetector({
+    scope: pageWithWorker(() => ({ detections: [{ score: [0.75] }] }), calls),
   });
   const sample = await detector.detect({});
 
@@ -102,6 +129,7 @@ test("face detector wrapper loads, configures, and normalizes results", async ()
     face: null,
   });
   assert.deepEqual(calls, [
+    ["import", "/vendor/face-detection/face_detection.js"],
     ["ctor", "/vendor/face-detection/face_detection_short.binarypb"],
     ["options", "short", 0.5],
     ["initialize"],
@@ -109,9 +137,7 @@ test("face detector wrapper loads, configures, and normalizes results", async ()
 });
 
 test("face detector unavailable skips instead of blocking", async () => {
-  const detector = await createFacePresenceDetector({
-    loadScript: async () => {},
-  });
+  const detector = await createFacePresenceDetector({ scope: {} });
 
   assert.equal(detector.available, false);
 });
@@ -124,9 +150,9 @@ test("face detector uses native FaceDetector when available", async () => {
   }
 
   const detector = await createFacePresenceDetector({
-    scope: { FaceDetector },
-    loadScript: async () => {
-      throw new Error("native path should not load MediaPipe");
+    scope: {
+      ...pageWithWorker(() => assert.fail("native path loaded MediaPipe")),
+      FaceDetector,
     },
   });
 
@@ -139,18 +165,8 @@ test("face detector uses native FaceDetector when available", async () => {
 });
 
 test("a detection that throws reports unavailable, not zero faces", async () => {
-  class Detector {
-    setOptions() {}
-    async initialize() {}
-    onResults() {}
-    send() {
-      return Promise.reject(new Error("wasm gone"));
-    }
-  }
-
   const detector = await createFacePresenceDetector({
-    Detector,
-    loadScript: async () => {},
+    scope: pageWithWorker(() => Promise.reject(new Error("wasm gone"))),
   });
 
   // Zero faces would put the tracker fifteen seconds away from ending a valid
@@ -245,19 +261,17 @@ test("a gap in sampling is not an absence", () => {
   );
 });
 
-test("face normalization handles empty and multi-face results", () => {
-  assert.deepEqual(normalizeFaceResults({}), {
-    count: 0,
-    confidence: 0,
-    face: null,
+test("face normalization handles empty and multi-face results", async () => {
+  const none = { available: true, count: 0, confidence: 0, face: null };
+  assert.deepEqual(await sampleOf(undefined), none);
+  assert.deepEqual(await sampleOf([{ score: [0.4] }, { score: [0.8] }]), {
+    ...none,
+    count: 2,
+    confidence: 0.8,
   });
-  assert.deepEqual(
-    normalizeFaceResults({ detections: [{ score: [0.4] }, { score: [0.8] }] }),
-    { count: 2, confidence: 0.8, face: null },
-  );
 });
 
-test("face normalization keeps the most confident face's box and keypoints", () => {
+test("face normalization keeps the most confident face's box and keypoints", async () => {
   const detection = (score, yCenter) => ({
     score: [score],
     boundingBox: { xCenter: 0.5, yCenter, width: 0.2, height: 0.3 },
@@ -268,58 +282,40 @@ test("face normalization keeps the most confident face's box and keypoints", () 
       { x: 0.5, y: yCenter + 0.06 },
     ],
   });
-  const result = normalizeFaceResults({
-    detections: [detection(0.6, 0.7), detection(0.9, 0.4)],
-  });
+  const result = await sampleOf([detection(0.6, 0.7), detection(0.9, 0.4)]);
   assert.equal(result.count, 2);
   assert.deepEqual(result.face.box, [0.5, 0.4, 0.2, 0.3]);
   assert.equal(result.face.landmarks.length, 4);
   assert.ok(Math.abs(result.face.landmarks[2][1] - 0.4) < 1e-9);
 });
 
-test("face geometry is whole or absent, never shifted", () => {
-  const score = () => 1;
-  const box = { xCenter: 0.5, yCenter: 0.4, width: 0.2, height: 0.3 };
-  const points = [
+test("face geometry is whole or absent, never shifted", async () => {
+  const boundingBox = { xCenter: 0.5, yCenter: 0.4, width: 0.2, height: 0.3 };
+  const landmarks = [
     { x: 0.45, y: 0.35 },
     { x: 0.55, y: 0.35 },
     { x: 0.5, y: 0.4 },
     { x: 0.5, y: 0.46 },
   ];
-  assert.equal(
-    faceGeometry([{ boundingBox: box, landmarks: points }], score).landmarks
-      .length,
-    4,
-  );
+  const faceOf = async (detection) => (await sampleOf([detection])).face;
+  assert.equal((await faceOf({ boundingBox, landmarks })).landmarks.length, 4);
   // One bad point would move the nose into the mouth's place if dropped; the
   // set is refused instead and the measure falls back to the box.
-  const broken = [...points];
+  const broken = [...landmarks];
   broken[1] = { x: 0.55, y: Number.NaN };
   assert.deepEqual(
-    faceGeometry([{ boundingBox: box, landmarks: broken }], score).landmarks,
+    (await faceOf({ boundingBox, landmarks: broken })).landmarks,
     [],
   );
   for (const key of ["xCenter", "yCenter", "width", "height"])
     assert.equal(
-      faceGeometry(
-        [{ boundingBox: { ...box, [key]: undefined }, landmarks: points }],
-        score,
-      ),
+      await faceOf({
+        boundingBox: { ...boundingBox, [key]: undefined },
+        landmarks,
+      }),
       null,
       key,
     );
-});
-
-test("the worker measures faces with the same code as the page", () => {
-  const body = (file) => {
-    const source = readFileSync(new URL(file, import.meta.url), "utf8");
-    const start = source.indexOf("function faceGeometry(");
-    return source.slice(start, source.indexOf("\n}\n", start));
-  };
-  assert.equal(
-    body("../../web/face-worker.js"),
-    body("../../web/face-presence.js"),
-  );
 });
 
 // The preflight camera gate. It is mandatory, it has no bypass, and the two

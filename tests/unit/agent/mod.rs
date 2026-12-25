@@ -8,6 +8,155 @@ use super::{
 };
 
 #[test]
+fn parse_budget_refills_after_a_backward_clock_step() {
+    let mut budget = super::ParseBudget::default();
+    assert!(budget.admit(100_000, 1024 * 1024));
+    assert!(!budget.admit(1_000, 1));
+    assert!(budget.admit(1_001, 1));
+    assert!(!budget.admit(1_001, 1));
+}
+
+#[test]
+fn unnamed_test_runs_preserve_the_last_named_language() {
+    let mut state = RuntimeState::default();
+    for (receipt, language, passed) in [
+        (100, Some("python"), 1),
+        (200, None, 2),
+        (300, Some("python"), 3),
+        (400, None, 4),
+        (500, Some("javascript"), 1),
+    ] {
+        super::apply_data_event_at(
+            &mut state,
+            crate::runtime::TOPIC_TEST_RESULTS,
+            &serde_json::json!({ "language": language, "passed": passed, "total": 5 }),
+            0.0,
+            receipt,
+        );
+        let ledger = &state.evidence_ledger;
+        let comparable = (200..=400).contains(&receipt);
+        assert_eq!(ledger.tests.follows_executed_run, comparable, "{receipt}");
+        assert_eq!(ledger.tests.newly_passed, 1, "{receipt}");
+        assert_eq!(
+            ledger.stuck.last_test_progress_ms,
+            match receipt {
+                100 => None,
+                500 => Some(400),
+                _ => Some(receipt),
+            },
+        );
+    }
+}
+
+#[test]
+fn whitespace_only_turns_are_cleared_on_completion() {
+    let mut turn = super::SpeakerTurn::default();
+    let mut transcript = Vec::new();
+    turn.record(&mut transcript, "Candidate", "  \n");
+    assert!(transcript.is_empty());
+    turn.finish();
+    assert_eq!(turn, super::SpeakerTurn::default());
+}
+
+/// How an edit from `before` to `after` is classified, with nothing cached.
+fn classified(language: &str, before: &str, after: &str) -> Option<super::CodeChangeClass> {
+    let mut cache = super::ParseCache::default();
+    super::analyze_code(&mut cache, language, before, after)
+        .0
+        .classification
+}
+
+#[test]
+fn javascript_method_parameters_are_local_to_the_method() {
+    assert_eq!(
+        classified(
+            "javascript",
+            "class C { m(a, b) { return a; } }",
+            "class C { m(a, b) { return b; } }",
+        ),
+        Some(super::CodeChangeClass::Expression),
+    );
+    assert_eq!(
+        classified(
+            "javascript",
+            "class C { m(a) { return a; } }",
+            "class C { m(b) { return b; } }",
+        ),
+        Some(super::CodeChangeClass::IdentifierOnly),
+    );
+}
+
+/// What a definition's header names outside its parameters and body is read
+/// where the definition stands, whatever the body declares: the same edit in
+/// both places changes what the header evaluates to.
+#[test]
+fn a_header_outside_the_parameters_is_read_outside_the_definition() {
+    let header = |language, program: &str| {
+        classified(
+            language,
+            &program.replace("OLD", "parseInt"),
+            &program.replace("OLD", "parseFloat"),
+        )
+    };
+    for (language, program) in [
+        ("python", "class Foo(OLD):\n    OLD = 1\n"),
+        ("python", "class Foo(Base, metaclass=OLD):\n    OLD = 1\n"),
+        ("python", "def f() -> OLD:\n    OLD = 1\n    return OLD\n"),
+        ("python", "@OLD\ndef f():\n    OLD = 1\n    return OLD\n"),
+        ("python", "def f(x=OLD):\n    OLD = 1\n    return OLD\n"),
+        ("python", "def f(x: OLD):\n    OLD = 1\n    return OLD\n"),
+        (
+            "javascript",
+            "class C { [OLD('1.5')]() { let OLD = 0; return OLD; } }",
+        ),
+        (
+            "javascript",
+            "class C { @OLD m() { let OLD = 0; return OLD; } }",
+        ),
+        (
+            "java",
+            "class C { @A(OLD) int f() { int OLD = 1; return OLD; } }",
+        ),
+        (
+            "cpp",
+            "std::array<int, OLD + 1> f() { int OLD = 1; return {OLD}; }",
+        ),
+        (
+            "cpp",
+            "void f() { auto g = [n = OLD + 1] { int OLD = 1; return OLD; }; }",
+        ),
+    ] {
+        assert_eq!(
+            header(language, program),
+            Some(super::CodeChangeClass::Expression),
+            "{language}: {program}"
+        );
+    }
+
+    // The parameters and everything that reads them stay inside.
+    for (language, program) in [
+        ("python", "class Foo(Base):\n    OLD = 1\n    x = OLD\n"),
+        ("python", "def f(OLD) -> int:\n    return OLD\n"),
+        ("python", "f = lambda OLD: OLD + 1\n"),
+        ("javascript", "const f = (OLD) => OLD + 1;"),
+        (
+            "java",
+            "class C { @A(1) int f(int OLD) throws E { return OLD; } }",
+        ),
+        ("c", "static int f(int OLD) { return OLD; }"),
+        ("cpp", "struct S { S(int OLD) : n(OLD) {} int n; };"),
+        ("cpp", "auto f(int OLD) -> decltype(OLD) { return OLD; }"),
+        ("cpp", "auto g = [](int OLD) { return OLD; };"),
+    ] {
+        assert_eq!(
+            header(language, program),
+            Some(super::CodeChangeClass::IdentifierOnly),
+            "{language}: {program}"
+        );
+    }
+}
+
+#[test]
 fn refusing_an_early_end_requests_traces_when_execution_is_disabled() {
     for interview_loop in [
         super::InterviewLoop::CodingOnly,

@@ -119,6 +119,9 @@ def recover(bank):
 def _existing(bank):
     """The bank's files as they stand, refusing a bank that is already
     invalid rather than repairing it."""
+    # A set is a defense or a bank of tasks, and `build` refuses one that is both.
+    if (bank / "defense.json").exists():
+        raise ValueError(f"{bank} holds a defense, which takes no tasks")
     present = [name for name in BANK_FILES if (bank / f"{name}.json").exists()]
     empty = {"problems": [], "judges": {}, "variants": {}, "task-mode": {}}
     try:

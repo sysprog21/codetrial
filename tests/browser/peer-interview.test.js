@@ -1,4 +1,4 @@
-import { test, before, after } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createMuteToggle, createPeerAudio } from "../../web/peer-audio.js";
 
@@ -86,24 +86,49 @@ test("peer audio attaches once, detaches on unsubscribe and reconnect, stops loc
   assert.equal(room.disconnected, true);
 });
 
-import { launchChromium, startStaticServer } from "./source.js";
-let browser, server, base;
-before(async () => {
-  browser = await launchChromium();
-  if (browser) ({ server, base } = await startStaticServer());
-});
-after(async () => {
-  await browser?.close();
-  await new Promise((resolve) => (server ? server.close(resolve) : resolve()));
+test("peer audio removes the element the SDK already detached", async () => {
+  Room.instances = [];
+  const container = [];
+  const element = () => ({
+    play: async () => {},
+    remove() {
+      container.splice(container.indexOf(this), 1);
+    },
+  });
+  // The SDK detaches a track before it announces the unsubscription, so by
+  // then the track names no elements.
+  const track = () => {
+    const own = element();
+    return { kind: "audio", attach: () => own, detach: () => [] };
+  };
+  const audio = createPeerAudio({
+    sdk: { Room, RoomEvent },
+    container: { append: (child) => container.push(child) },
+    enableSound: new Button(),
+  });
+  const room = await audio.connect("wss://example", "token");
+  const [first, second] = [track(), track()];
+  room.emit("track", first);
+  room.emit("track", second);
+  room.emit("untrack", first);
+  assert.equal(container.length, 1);
+  room.emit("disconnected");
+  assert.equal(container.length, 0);
 });
 
-test("peer interview renders partner code read-only and only the interviewer guide", async (t) => {
-  if (!browser) {
-    t.skip("playwright chromium unavailable");
-    return;
-  }
-  const page = await browser.newPage();
-  t.after(() => page.close());
+import {
+  base,
+  browserSuite,
+  it,
+  openPage,
+  waitForWords,
+  waitForEnabled,
+  serveLiveKit,
+} from "./suite.js";
+browserSuite();
+
+it("peer interview renders partner code read-only and only the interviewer guide", async (t) => {
+  const page = await openPage(t);
   const failures = [];
   page.on("pageerror", (failure) => failures.push(failure.message));
   const state = {
@@ -202,11 +227,7 @@ test("peer interview renders partner code read-only and only the interviewer gui
   );
   await page.locator("#peer-stop-saved-audio").waitFor({ state: "visible" });
   await page.locator("#peer-stop-saved-audio").click();
-  await page.waitForFunction(() =>
-    document
-      .getElementById("peer-audio-capture-status")
-      .textContent.includes("stopped and deleted"),
-  );
+  await waitForWords(page, "#peer-audio-capture-status", "stopped and deleted");
   assert.equal(captureStopped, true);
   assert.equal(state.settings.saveAudio, true);
   await page.setViewportSize({ width: 390, height: 844 });
@@ -235,13 +256,8 @@ test("peer interview renders partner code read-only and only the interviewer gui
   assert.deepEqual(failures, []);
 });
 
-test("prestart requires entering, connected audio, readiness and explicit observer consent", async (t) => {
-  if (!browser) {
-    t.skip("playwright chromium unavailable");
-    return;
-  }
-  const page = await browser.newPage();
-  t.after(() => page.close());
+it("prestart requires entering, connected audio, readiness and explicit observer consent", async (t) => {
+  const page = await openPage(t);
   const failures = [];
   page.on("pageerror", (failure) => failures.push(failure.message));
   let starts = 0;
@@ -278,11 +294,9 @@ test("prestart requires entering, connected audio, readiness and explicit observ
     ],
     currentRound: null,
   };
-  await page.route("**/vendor/livekit-client.js", (route) =>
-    route.fulfill({
-      contentType: "text/javascript",
-      body: `window.LivekitClient={RoomEvent:{TrackSubscribed:'track',TrackUnsubscribed:'untrack',Disconnected:'disconnected',Reconnected:'reconnected',DataReceived:'data'},Room:class{constructor(){window.peerTestRoom=this}handlers=new Map();remoteParticipants=new Map();localParticipant={trackPublications:new Map(),setMicrophoneEnabled:async()=>{}};on(k,f){this.handlers.set(k,f)}async connect(){}async disconnect(){}}};`,
-    }),
+  await serveLiveKit(
+    page,
+    `window.LivekitClient={RoomEvent:{TrackSubscribed:'track',TrackUnsubscribed:'untrack',Disconnected:'disconnected',Reconnected:'reconnected',DataReceived:'data'},Room:class{constructor(){window.peerTestRoom=this}handlers=new Map();remoteParticipants=new Map();localParticipant={trackPublications:new Map(),setMicrophoneEnabled:async()=>{}};on(k,f){this.handlers.set(k,f)}async connect(){}async disconnect(){}}};`,
   );
   await page.route("**/api/peer/sessions/pre", (route) =>
     route.fulfill({ json: state }),
@@ -323,22 +337,14 @@ test("prestart requires entering, connected audio, readiness and explicit observ
     () => document.getElementById("peer-session-enter").disabled,
   );
   await page.locator("#peer-connect").click();
-  await page.waitForFunction(
-    () => !document.getElementById("peer-session-ready").disabled,
-  );
+  await waitForEnabled(page, "#peer-session-ready");
   await page.locator("#peer-session-ready").click();
-  await page.waitForFunction(() =>
-    document
-      .getElementById("peer-prestart-members")
-      .textContent.includes("Lucky7: ready"),
-  );
+  await waitForWords(page, "#peer-prestart-members", "Lucky7: ready");
   assert.equal(await page.locator("#peer-session-start").isDisabled(), true);
   assert.equal(starts, 0);
   await page.locator("#peer-session-consent").check();
   await page.locator("#peer-session-start").click();
-  await page.waitForFunction(() =>
-    document.getElementById("peer-error").textContent.includes("Waiting"),
-  );
+  await waitForWords(page, "#peer-error", "Waiting");
   assert.equal(starts, 1);
   const reset = page.waitForRequest(
     (request) =>

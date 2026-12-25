@@ -37,6 +37,7 @@ import {
   loadPageMapWithin,
   loadProblem,
 } from "./problem-data.js";
+import { requestDeadline } from "./request.js";
 import { downloadMarkdown, reportFilename } from "./download.js";
 import { createMutedSpeechWatch } from "./muted-speech.js";
 import {
@@ -341,10 +342,6 @@ const JIM_STAGE_PHONE_WINDOW = "(max-width: 480px)";
 const JIM_DRAWING_RESERVED_REM = 21;
 // Match the compact self view's fixed width in styles.css.
 const JIM_SELF_VIEW_WIDTH_PX = 120;
-/// In rem. A fixed ladder rather than a free number, so a stored value is
-/// either one of these or ignored, and every size the page can show is one the
-/// browser check has seen keep the three editor layers in line.
-
 /// In px, between the editor toolbar's bottom and the top of Jim's stage.
 const JIM_STAGE_TOOLBAR_GAP_PX = 6;
 /// In px, between the last row the page scrolls into view and the card below.
@@ -378,7 +375,7 @@ const strict = params.get("selection") === "strict";
 // gate, and a problem that fails to load throws out of the top-level await
 // below so nothing ever will, leaving a rejected promise no handler ever
 // claims. Null means "no answer", which is not a reason to bounce anyone.
-const sessionPromise = fetch("/api/session")
+const sessionPromise = fetch("/api/session", { signal: requestDeadline() })
   .then((response) => (response.ok ? response.json() : null))
   .catch(() => null);
 /// Read once, through `storageArea`: at module scope a blocked `sessionStorage`
@@ -636,8 +633,6 @@ const state = {
   // Set once the room is joined and never cleared. Offline practice may score
   // itself; a real interview may not be scored by the browser.
   joinedRoom: false,
-  // What face presence last had to say, kept so the interviewer taking the
-  // element over defers that warning instead of discarding it.
 };
 
 const beforeUnloadGuard = createBeforeUnloadGuard(window);
@@ -646,28 +641,21 @@ const beforeUnloadGuard = createBeforeUnloadGuard(window);
 // module again. Recheck Strict preflight only when the existing unload policy
 // allows leaving: an active attempt or unsaved report must remain available.
 window.addEventListener("pageshow", (event) => {
-  if (
-    !strict ||
-    !event.persisted ||
-    shouldWarnBeforeUnload({
-      endsAt: state.endsAt,
-      workStarted: state.workStarted,
-      reportPersisted: state.reportPersisted,
-    })
-  )
-    return;
+  if (!strict || !event.persisted || warnBeforeUnload()) return;
   beforeUnloadGuard.setEnabled(false);
   window.location.reload();
 });
 
+function warnBeforeUnload() {
+  return shouldWarnBeforeUnload({
+    endsAt: state.endsAt,
+    workStarted: state.workStarted,
+    reportPersisted: state.reportPersisted,
+  });
+}
+
 function updateBeforeUnloadGuard() {
-  beforeUnloadGuard.setEnabled(
-    shouldWarnBeforeUnload({
-      endsAt: state.endsAt,
-      workStarted: state.workStarted,
-      reportPersisted: state.reportPersisted,
-    }),
-  );
+  beforeUnloadGuard.setEnabled(warnBeforeUnload());
 }
 
 const nodes = {
@@ -999,9 +987,9 @@ async function init() {
   nodes.editorStack.classList.toggle("plain-text", !editorOptions.highlight);
   if (!editorOptions.monospace)
     nodes.editorStack.style.setProperty("--editor-font-family", "inherit");
-  applyEditorFontSize(readStored(EDITOR_FONT_SIZE_KEY));
-  applyEditorTheme(readStored(EDITOR_THEME_KEY));
-  applyEditorWrap(readStored(EDITOR_WRAP_KEY));
+  applyWorkspaceFontSize(nodes, readStored(EDITOR_FONT_SIZE_KEY));
+  applyWorkspaceTheme(nodes, readStored(EDITOR_THEME_KEY));
+  applyWorkspaceWrap(nodes, readStored(EDITOR_WRAP_KEY));
   if (problem) {
     renderProblem();
     initializeLanguages();
@@ -1063,7 +1051,7 @@ async function init() {
           },
         },
       );
-      setResultsOpen(false);
+      setWorkspaceResultsOpen(nodes, false);
       nodes.editorPanel.dataset.exampleDrawing = "true";
       nodes.testDrawerResizer.classList.remove(
         "splitter",
@@ -1511,7 +1499,7 @@ function bindEvents() {
     retryMicrophone();
   });
   nodes.resultsToggle.addEventListener("click", () =>
-    setResultsOpen(nodes.resultsBody.hidden),
+    setWorkspaceResultsOpen(nodes, nodes.resultsBody.hidden),
   );
   nodes.hidePassedTests.addEventListener("change", () => {
     if (
@@ -1543,7 +1531,7 @@ function bindEvents() {
       const index = EDITOR_FONT_SIZES.indexOf(editorFontSize()) + step;
       const size = EDITOR_FONT_SIZES[index];
       if (!size) return;
-      applyEditorFontSize(size);
+      applyWorkspaceFontSize(nodes, size);
       // The default is stored as no preference, so a later change of default
       // reaches whoever never moved off it.
       writeStored(
@@ -1559,15 +1547,15 @@ function bindEvents() {
     // yet, dataset.theme is unset while the editor can already be light from
     // the CSS media query, and comparing the attribute directly would toggle
     // back to the theme already on screen.
-    const current = resolveEditorTheme(nodes.editorStack.dataset.theme);
+    const current = resolveWorkspaceTheme(nodes.editorStack.dataset.theme);
     const theme = current === "light" ? "dark" : "light";
-    applyEditorTheme(theme);
+    applyWorkspaceTheme(nodes, theme);
     writeStored(EDITOR_THEME_KEY, theme);
   });
   nodes.editorWrapToggle.addEventListener("click", () => {
     const on = !nodes.editorStack.classList.contains("wrap");
-    applyEditorWrap(on ? "1" : "0");
-    syncEditorScroll();
+    applyWorkspaceWrap(nodes, on ? "1" : "0");
+    syncWorkspaceScroll(nodes);
     writeStored(EDITOR_WRAP_KEY, on ? "1" : "0");
   });
   // Back to the editor first, as Restore does: the caret the formatter maps
@@ -1582,7 +1570,7 @@ function bindEvents() {
   // no-op under an explicit choice, since that already overrides the system
   // theme, and only moves aria-pressed when there was none.
   matchMedia("(prefers-color-scheme: light)").addEventListener("change", () =>
-    applyEditorTheme(nodes.editorStack.dataset.theme),
+    applyWorkspaceTheme(nodes, nodes.editorStack.dataset.theme),
   );
   const workspace = mountWorkspace({
     nodes,
@@ -1632,7 +1620,6 @@ function bindEvents() {
       finishEditorComposition,
       editorHistory,
       finishEditorDrag,
-      syncEditorScroll,
       scheduleEditorPaint,
       paintEditor,
       restoreEditorHistory,
@@ -1813,29 +1800,24 @@ function runAudioCheck() {
 
     let previewTrack = null;
 
+    const hideCameraPreview = () => {
+      nodes.cameraPreviewContainer.hidden = true;
+      nodes.cameraPreview.pause();
+      nodes.cameraPreview.srcObject = null;
+    };
+
     const stopCameraPreview = () => {
       if (previewTrack) {
         previewTrack.removeEventListener("mute", updateCameraPreview);
         previewTrack.removeEventListener("unmute", updateCameraPreview);
         previewTrack = null;
       }
-
-      const video = nodes.cameraPreview;
-      nodes.cameraPreviewContainer.hidden = true;
-      video.pause();
-      video.srcObject = null;
+      hideCameraPreview();
     };
 
     const updateCameraPreview = () => {
       const track = pool.trackOf("video");
-
-      if (!videoTrackReady(track) || finished) {
-        const video = nodes.cameraPreview;
-        nodes.cameraPreviewContainer.hidden = true;
-        video.pause();
-        video.srcObject = null;
-        return;
-      }
+      if (!videoTrackReady(track) || finished) return hideCameraPreview();
 
       const video = nodes.cameraPreview;
 
@@ -2586,12 +2568,6 @@ async function connect(preflight, presenting, liveKitSdkReady) {
   return offlineStartup;
 }
 
-// The replay: what the candidate was looking at, sent to the server so the
-// recording template can render it and the replay page can play it back. The
-// video is the provider's; this is the part CodeTrial owns.
-//
-// Batched, because an event per keystroke is a request per keystroke. Thirty
-// two events and a second are both the server's limits, not guesses.
 /// `presenting` is threaded through explicitly. It was read here while only
 /// `connect` had it in scope, so every single interview threw
 /// `ReferenceError: presenting is not defined` immediately after joining the
@@ -3381,18 +3357,22 @@ function openAudioTiming() {
 function dropRemoteAudio(track) {
   if (track.kind !== "audio") return;
   audioTiming?.detach(track);
-  // Cleared only if the element that went away was Jim's. Any other remote
+  // Cleared only if the track that went away was Jim's. Any other remote
   // audio track unsubscribing -- a second participant leaving -- would
   // otherwise drop the handle while the element is still playing, and
-  // setSinkId would have nothing to route for the rest of the session.
-  for (const element of track.detach?.() || []) {
+  // setSinkId would have nothing to route for the rest of the session. Known
+  // by jimTrack, not by track.detach(): the SDK detaches a track before it
+  // announces the unsubscription, so by then detach() names no elements.
+  // jimTrack is the one-entry form of web/remote-audio.js, kept apart because
+  // the one element passes from track to track across a reconnect.
+  if (track === jimTrack && jimAudio) {
+    const element = jimAudio;
+    jimTrack.detach?.(element);
     audioPlayback.forget(element);
     element.remove();
-    if (element === jimAudio) {
-      jimAudio = jimTrack = null;
-      jimVolume.setRoutingHeld(false);
-      setBanner("output", "");
-    }
+    jimAudio = jimTrack = null;
+    jimVolume.setRoutingHeld(false);
+    setBanner("output", "");
   }
   // Only if it was the analyser's own track. The guard above already refuses to
   // drop Jim's element for someone else's track; without the same guard here, a
@@ -3406,10 +3386,6 @@ function dropRemoteAudio(track) {
   releaseAvatarAnalyser();
 }
 
-/// Presentation only. The renderer is imported here and nowhere else, so a
-/// session that never reaches this point never downloads Three.js, and a
-/// browser without WebGL, or a model that cannot be fetched or verified, lands on
-/// the neutral panel that web/interview.html already carries.
 async function consumeTranscript(room, reader, participant) {
   const attrs = reader.info?.attributes || {};
   const id = attrs["lk.segment_id"] || reader.info?.id || randomId();
@@ -3981,7 +3957,9 @@ function receiveControl(bytes, participant, room) {
         else exampleBoard?.refresh();
         updateRunAvailability();
         renderFrameworkProgress();
-        showFrameworkHint();
+        // The card sits above the ending overlay, which hides it on the way
+        // in; a notice the agent retried after End must not bring it back.
+        if (state.phase === "live") showFrameworkHint();
       }
     }
   } catch {
@@ -4324,13 +4302,6 @@ function applyThinking(thinking) {
   });
 }
 
-/// The test results open or closed, with the toggle saying which: its
-/// chevron is drawn from aria-expanded, so a run that opens the results turns
-/// it too.
-function setResultsOpen(open) {
-  setWorkspaceResultsOpen(nodes, open);
-}
-
 async function runTests() {
   if (strict) {
     updateRunAvailability();
@@ -4343,8 +4314,8 @@ async function runTests() {
   state.runningTests = true;
   nodes.run.disabled = true;
   nodes.run.textContent = "Running...";
-  setResultsOpen(true);
-  setTestStatus(firstRunnerStatus(state.language));
+  setWorkspaceResultsOpen(nodes, true);
+  setTestStatus(firstWorkspaceRunnerStatus(state.language));
   if (nodes.candidateCaseInput.value.trim()) {
     // Only a refusal stops the run. A sixth case the cap turned away is not a
     // reason to withhold the judge's cases and the five already added.
@@ -4494,22 +4465,29 @@ function updateCandidateCaseHint(spec) {
   renderCandidateCasePlaceholder();
 }
 
-/// Leaves out each restored case holding a character the form now refuses,
-/// before the list can be used, and says why.
+/// Strict mode keeps no cases across a reload, so it writes nowhere.
+function saveCandidateCases() {
+  writeStored(
+    candidateCaseStorageKey,
+    JSON.stringify(state.candidateCases),
+    strict ? null : tabStorage,
+  );
+}
+
+/// Leaves out each restored entry that is not a case, or holds a character
+/// the form now refuses, before the list can be used, and says why.
 function dropRefusedSavedCases() {
   const reasons = [];
   state.candidateCases = state.candidateCases.filter((testCase) => {
-    const refused = refusedSavedCharacter(testCase?.input);
+    const refused = Array.isArray(testCase?.input)
+      ? refusedSavedCharacter(testCase.input)
+      : "no argument array";
     if (refused) reasons.push(`A saved case was removed: it holds ${refused}.`);
     return !refused;
   });
   renderCandidateCases();
   if (!reasons.length) return;
-  writeStored(
-    candidateCaseStorageKey,
-    JSON.stringify(state.candidateCases),
-    tabStorage,
-  );
+  saveCandidateCases();
   // The status sits inside the closed panel, and a case that vanished with
   // its reason folded away would read as lost.
   nodes.candidateCase.open = true;
@@ -4599,11 +4577,7 @@ async function addCandidateCaseNow() {
     const testCase = candidateCaseFromForm(spec);
     state.candidateCases.push(testCase);
     clearCandidateCaseUndo();
-    writeStored(
-      candidateCaseStorageKey,
-      JSON.stringify(state.candidateCases),
-      strict ? null : tabStorage,
-    );
+    saveCandidateCases();
     nodes.candidateCaseInput.value = "";
     nodes.candidateCaseExpected.value = "";
     nodes.candidateCaseStatus.textContent = "Case added.";
@@ -4663,11 +4637,7 @@ async function saveCandidateCaseEdit() {
     state.candidateCases[edit.index] = replacement;
     clearCandidateCaseUndo();
 
-    writeStored(
-      candidateCaseStorageKey,
-      JSON.stringify(state.candidateCases),
-      strict ? null : tabStorage,
-    );
+    saveCandidateCases();
 
     invalidateCandidateCaseResults();
     saved = true;
@@ -4832,11 +4802,7 @@ function removeCandidateCase(index) {
   state.candidateCases = state.candidateCases.filter(
     (_, current) => current !== index,
   );
-  writeStored(
-    candidateCaseStorageKey,
-    JSON.stringify(state.candidateCases),
-    strict ? null : tabStorage,
-  );
+  saveCandidateCases();
   renderCandidateCases();
   // renderCandidateCases leaves the status alone on an empty list, so the
   // removal path writes the count itself and a removal down to zero is still
@@ -4874,11 +4840,7 @@ function undoCandidateCaseRemoval() {
   }
   clearCandidateCaseUndo();
   state.candidateCases.splice(removed.index, 0, removed.testCase);
-  writeStored(
-    candidateCaseStorageKey,
-    JSON.stringify(state.candidateCases),
-    strict ? null : tabStorage,
-  );
+  saveCandidateCases();
   renderCandidateCases();
   invalidateCandidateCaseResults();
   nodes.candidateCaseStatus.textContent = `Case ${removed.index + 1} restored. ${candidateCaseReadyStatus()}`;
@@ -4912,10 +4874,6 @@ function updateRunAvailability() {
     state.runningTests ||
     codingClosed() ||
     !languages.includes(state.language);
-}
-
-function firstRunnerStatus(language) {
-  return firstWorkspaceRunnerStatus(language);
 }
 
 function setTestStatus(status) {
@@ -4985,7 +4943,7 @@ function navigateToDiagnostic(location) {
     );
   }
   nodes.editor.scrollLeft = 0;
-  syncEditorScroll();
+  syncWorkspaceScroll(nodes);
   paintEditor(true);
   if (status) status.textContent = "";
 }
@@ -5177,7 +5135,8 @@ function endInterview(reason) {
     Boolean(roomInterviewer(roomParticipants(), state.agentIdentity));
   nodes.forceReport.hidden = reportComing;
   // Only while an agent is writing a report there is something to skip; with
-  // none in the room the offline summary follows within a moment instead.
+  // none in the room the offline summary follows by itself, once a run still
+  // going has finished or OFFLINE_RUN_WAIT_MS has passed.
   nodes.skipReport.hidden = !reportComing;
   startEndingClock();
   if (reportComing) {
@@ -5236,7 +5195,13 @@ function endInterview(reason) {
         nodes.forceReport.hidden = false;
     });
   }
-  if (!reportComing) setTimeout(showReport, 300);
+  // The offline summary is built from the page's own results, so a run still
+  // going is waited for, though not for ever: its judge may never arrive.
+  if (!reportComing)
+    void Promise.race([
+      activeRun.catch(() => {}),
+      new Promise((done) => setTimeout(done, OFFLINE_RUN_WAIT_MS)),
+    ]).then(() => setTimeout(showReport, 300));
 }
 
 /// How long the candidate has been waiting, counted up rather than promised.
@@ -5619,8 +5584,9 @@ async function saveHistory(report = state.report) {
   //
   // One id per interview, so an outcome saved over a provisional failure
   // replaces it in both stores instead of filing a second attempt.
-  // The token response is authoritative for guest mode. Always try to
-  // preserve a local copy; guests must not write account history.
+  // The token response is authoritative for guest mode. A signed-in report
+  // is kept on this device as well as in the account; a guest's is kept in
+  // neither, and the page tells them to download it.
   state.reportId ||= randomId();
 
   // No language at a whiteboard: nothing is compiled, the tabs are not on
@@ -5806,6 +5772,11 @@ function dropPendingPublishes() {
 /// payload carries the final buffer, so a send still stuck past this has lost
 /// its race with the end, not the candidate's work.
 const RESULTS_BEFORE_END_MS = 2000;
+
+/// How long an offline End waits for a run before the summary goes without it.
+/// Longer than the wait above, since here the run is all the summary has to
+/// show, and enough for an ordinary run, compiled ones included.
+const OFFLINE_RUN_WAIT_MS = 10_000;
 
 /// The send, or one that settles when the outage queue drains: resolved once
 /// it went, rejected when the queue was full or its send failed. Marked
@@ -6129,12 +6100,6 @@ function scheduleEditorPaint() {
   });
 }
 
-/// The overlay and the gutter do not scroll on their own; they follow the
-/// textarea.
-function syncEditorScroll() {
-  syncWorkspaceScroll(nodes);
-}
-
 /// Repaints the syntax layer and the gutter behind the textarea.
 ///
 /// One read of the buffer rather than two, and the gutter is rebuilt only when
@@ -6155,31 +6120,12 @@ function paintEditor(showMatch = document.activeElement === nodes.editor) {
   );
 }
 
-/// Sets one custom property that the textarea, the highlight overlay and the
-/// gutter all read, rather than a font size on each: three writes could leave
-/// them disagreeing for a frame, or for good if one were missed, and the caret
-/// then sits apart from the glyphs it edits.
-function applyEditorFontSize(stored) {
-  applyWorkspaceFontSize(nodes, stored);
+/// One rem in pixels, read on each call: the browser's font size setting can
+/// change while the page is open.
+function rootRem() {
+  return Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
 }
 
-/// Sets data-theme only for an explicit choice; the CSS media query in
-/// theme.css carries the no-choice default so the first paint already
-/// matches the system theme, before this runs at all (init() waits on
-/// loadProblem first) and however the system theme changes afterward. The
-/// toggle's own label is cosmetic, so it still reads matchMedia once here
-/// rather than subscribing to its change event.
-function resolveEditorTheme(stored) {
-  return resolveWorkspaceTheme(stored);
-}
-
-function applyEditorTheme(stored) {
-  applyWorkspaceTheme(nodes, stored);
-}
-
-function applyEditorWrap(stored) {
-  applyWorkspaceWrap(nodes, stored);
-}
 /// How wide the sidebar may be, in pixels, for the window as it is now: no
 /// narrower than it was before it could be resized, no wider than half the
 /// window, and never so wide that the panel beside it loses its minimum. The
@@ -6189,9 +6135,7 @@ function applyEditorWrap(stored) {
 /// floored at `min`: the layout already lets the minimum win, and a range
 /// announced upside down would have End save a width below it.
 function sidebarBounds() {
-  const rem = Number.parseFloat(
-    getComputedStyle(document.documentElement).fontSize,
-  );
+  const rem = rootRem();
   const neighbour = whiteboard ? nodes.boardPanel : nodes.editorPanel;
   const room =
     nodes.sidebar.getBoundingClientRect().width +
@@ -6220,10 +6164,7 @@ function testDrawerBounds() {
     nodes.editorToolbar.offsetHeight -
     nodes.testDrawerResizer.offsetHeight -
     nodes.compileDisclosure.offsetHeight;
-  const rootFontSize = Number.parseFloat(
-    getComputedStyle(document.documentElement).fontSize,
-  );
-  const editorMin = rootFontSize * 6;
+  const editorMin = rootRem() * 6;
   return {
     min,
     max: Math.max(min, room - editorMin),
@@ -6245,9 +6186,7 @@ function compactJimStageBesideNarrowPanel(panel) {
   const phoneWindow = matchMedia(JIM_STAGE_PHONE_WINDOW);
   const example = document.querySelector("#example-board");
   const fit = () => {
-    const rem = Number.parseFloat(
-      getComputedStyle(document.documentElement).fontSize,
-    );
+    const rem = rootRem();
     const panelWidth = panel.getBoundingClientRect().width;
     const cardWidth = panelWidth - JIM_DRAWING_RESERVED_REM * rem;
     nodes.jimStage.style.maxWidth =

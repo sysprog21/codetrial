@@ -144,6 +144,20 @@ export function momentTime(at) {
   return Number.isNaN(when.getTime()) ? "" : when.toLocaleTimeString();
 }
 
+/// One page at a time: a second press while the first is on its way would ask
+/// for the same page again and list it twice.
+async function loadMore() {
+  nodes.more.disabled = true;
+  try {
+    await loadList();
+  } catch {
+    nodes.empty.hidden = false;
+    nodes.empty.textContent = "Could not read your recordings.";
+  } finally {
+    nodes.more.disabled = false;
+  }
+}
+
 async function loadList() {
   const query = cursor ? `?before=${encodeURIComponent(cursor)}` : "";
   const response = await fetch(`/api/recordings${query}`);
@@ -163,7 +177,13 @@ async function loadList() {
     button.className = "replay-item";
     button.dataset.recording = recording.recordingId;
     button.textContent = `${new Date(recording.createdAt * 1000).toLocaleString()} · ${recording.state}`;
-    button.addEventListener("click", () => void select(recording.recordingId));
+    button.addEventListener("click", () => {
+      select(recording.recordingId).catch(() => {
+        if (selected === recording.recordingId)
+          nodes.tests.textContent =
+            "Could not load the replay for this interview.";
+      });
+    });
     item.append(button);
     nodes.list.append(item);
   }
@@ -538,5 +558,5 @@ async function loadReport(interviewId, recordingId) {
   );
 }
 
-nodes.more.addEventListener("click", () => void loadList());
-void loadList();
+nodes.more.addEventListener("click", () => void loadMore());
+void loadMore();

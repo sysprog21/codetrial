@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import sched from "../../scripts/long-interview-schedule.cjs";
 import plan_ from "../../scripts/long-interview-plan.cjs";
 import timing_ from "../../scripts/long-interview-timing.cjs";
+import { answerFor } from "./long-interview-answer.js";
 
 const { archiveBounds } = timing_;
 
@@ -18,18 +19,12 @@ const {
   AUTHORED_SHA256,
   CYCLE_S,
   MIN_RECALL_GAP_S,
-  answerFor,
   budgetFields,
   checkAuthoredPin,
-  ffmpegDecodes,
-  ffmpegPreflight,
   generateSchedule,
   hashOf,
-  judgeBarge,
   judgeCheckpoint,
-  judgeThinkingHold,
   playbackPlan,
-  summarizeCompression,
   syntheticClipSet,
   validateClipBytes,
   validateClipSet,
@@ -1046,63 +1041,6 @@ test("the final pending question is judged", () => {
   );
 });
 
-test("thinking, barge and compression have their own verdicts", () => {
-  const think = bundles.coding.schedule.steps.find(
-    (s) => s.kind === "thinking_start",
-  );
-  assert.equal(
-    judgeThinkingHold(think, { agent_speech_spans: [[0, 5]] }).verdict,
-    "pass",
-  );
-  assert.equal(
-    judgeThinkingHold(think, {
-      agent_speech_spans: [[think.at_s + 2, think.at_s + 4]],
-    }).verdict,
-    "fail",
-  );
-  assert.equal(
-    judgeBarge({ agent_speaking_at_dispatch: false }).verdict,
-    "uncovered",
-  );
-  assert.equal(
-    judgeBarge({
-      agent_speaking_at_dispatch: true,
-      dispatched: true,
-      agent_yielded: false,
-    }).verdict,
-    "fail",
-  );
-  assert.equal(
-    judgeBarge({
-      agent_speaking_at_dispatch: true,
-      dispatched: true,
-      agent_yielded: true,
-    }).verdict,
-    "pass",
-  );
-  assert.deepEqual(summarizeCompression([]), {
-    usage_high_water_tokens: 0,
-    compression_events: 0,
-    compression_claim: "open",
-  });
-  assert.deepEqual(
-    summarizeCompression([
-      { usage_tokens: 900 },
-      { usage_tokens: 4200, compression: true },
-      { usage_tokens: 3000 },
-    ]),
-    {
-      usage_high_water_tokens: 4200,
-      compression_events: 1,
-      compression_claim: "observed",
-    },
-  );
-  assert.equal(
-    summarizeCompression([{ usage_tokens: 900 }]).compression_claim,
-    "open",
-  );
-});
-
 // ------------------------------------------------------------------- audio
 
 const synthetic = syntheticClipSet(bundles.coding.schedule);
@@ -1211,39 +1149,10 @@ test("clip duration, PCM format and hash are checked", () => {
   );
 });
 
-test("ffmpeg is a required preflight", () => {
-  const absent = ffmpegPreflight({
-    run: () => ({ error: { code: "ENOENT" }, status: null }),
-  });
-  assert.equal(absent.ok, false);
-  assert.match(absent.error, /required before launch/);
-  const impostor = ffmpegPreflight({
-    run: () => ({ status: 0, stdout: "something else\n" }),
-  });
-  assert.equal(impostor.ok, false);
-  const present = ffmpegPreflight({
-    run: () => ({ status: 0, stdout: "ffmpeg version 6.0\n" }),
-  });
-  assert.deepEqual(present, { ok: true, version: "ffmpeg version 6.0" });
-  assert.equal(
-    ffmpegDecodes("x", { run: () => ({ status: 0, stderr: "" }) }),
-    true,
-  );
-  assert.equal(
-    ffmpegDecodes("x", { run: () => ({ status: 0, stderr: "Invalid data" }) }),
-    false,
-  );
-  assert.equal(
-    ffmpegDecodes("x", { run: () => ({ status: 1, stderr: "" }) }),
-    false,
-  );
-});
-
 test("real ffmpeg decodes the synthetic clips when the host has it", (t) => {
   const bin = process.env.FFMPEG || "ffmpeg";
-  const preflight = ffmpegPreflight({ bin });
-  if (!preflight.ok) {
-    t.skip(`ffmpeg is not on this host: ${preflight.error}`);
+  if (spawnSync(bin, ["-version"]).status !== 0) {
+    t.skip(`${bin} is not on this host`);
     return;
   }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lis-ff-"));
@@ -1251,11 +1160,17 @@ test("real ffmpeg decodes the synthetic clips when the host has it", (t) => {
     for (const entry of synthetic.manifest.clips.slice(0, 3)) {
       const file = path.join(dir, entry.file);
       fs.writeFileSync(file, synthetic.audio.get(entry.clip_id));
-      assert.equal(ffmpegDecodes(file, { bin }), true, entry.clip_id);
+      const { status, stderr } = spawnSync(
+        bin,
+        ["-v", "error", "-i", file, "-f", "null", "-"],
+        { encoding: "utf8" },
+      );
+      assert.deepEqual(
+        { status, stderr },
+        { status: 0, stderr: "" },
+        entry.clip_id,
+      );
     }
-    const bad = path.join(dir, "bad.wav");
-    fs.writeFileSync(bad, "not audio at all");
-    assert.equal(ffmpegDecodes(bad, { bin }), false);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

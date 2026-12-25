@@ -1,7 +1,11 @@
 //! Which tree-sitter node kinds count as control flow, loops, closures,
 //! data structures and interfaces, for telling one kind of edit from another.
 
-use super::CLOSURE_PREFIX;
+/// Qualifies a node kind that was found inside a closure, so that the facts can
+/// tell a lambda's parameter list from the enclosing function's. Both are
+/// spelled `formal_parameters` in Java and `parameter_list` in C++, and reading
+/// them as one kind made a sort comparator a signature change.
+pub(super) const CLOSURE_PREFIX: &str = "closure.";
 
 /// Every spelling of a branch or a loop the five grammars use, because a list
 /// that holds only the shapes C happens to name is a list that answers for one
@@ -61,12 +65,23 @@ pub(super) fn unnest(kind: &str) -> &str {
 
 /// A function the candidate wrote inline to pass somewhere, as opposed to one a
 /// caller can find by name. What is inside one is qualified by
-/// [`syntax_facts`], and the kinds here are what that walk keys off.
+/// `code_change::syntax_facts`, and the kinds here are what that walk keys off.
 pub(super) fn closure_kind(kind: &str) -> bool {
     matches!(
         kind,
         "lambda" | "lambda_expression" | "arrow_function" | "function_expression"
     )
+}
+
+pub(super) fn function_scope_kind(kind: &str) -> bool {
+    closure_kind(kind)
+        || matches!(
+            kind,
+            "function_definition"
+                | "function_declaration"
+                | "method_declaration"
+                | "method_definition"
+        )
 }
 
 /// A list rather than a chain of alternatives, because the alternatives

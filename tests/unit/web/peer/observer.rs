@@ -1,50 +1,17 @@
 use super::*;
+use crate::accounts::fixture::{active_round, memory_accounts, paired_session};
 use serde_json::Value;
 
+#[path = "observer/captures.rs"]
+mod captures;
+#[path = "observer/rounds.rs"]
+mod rounds;
+
 fn fixture() -> (Accounts, Session) {
-    let accounts = Accounts::open(crate::accounts::GitHubLoginConfig {
-        oauth: None,
-        session_secret: "observer-tests".into(),
-        db_path: ":memory:".into(),
-        oauth_base_url: String::new(),
-        api_base_url: String::new(),
-    })
-    .unwrap();
-    accounts.initialize_schema().unwrap();
-    accounts.with(|c|c.execute_batch("INSERT INTO users(id,github_id,login,created_at,updated_at) VALUES(1,1,'alice',1,1),(2,2,'bob',1,1),(3,3,'eve',1,1)")).unwrap();
-    let settings=serde_json::from_value(json!({"topic":"","difficulty":"easy","language":"python","roundMinutes":25,"interviewerFirst":0,"saveTranscript":false,"saveAudio":false})).unwrap();
-    let created = peer::create(
-        &accounts,
-        1,
-        settings,
-        &crate::config::PeerConfig::default(),
-        100,
-    )
-    .unwrap()
-    .unwrap();
-    peer::accept(&accounts, 2, created["inviteToken"].as_str().unwrap(), 101)
-        .unwrap()
-        .unwrap();
-    let mut s = accounts
-        .with(|c| peer::load(c, created["sessionId"].as_str().unwrap()))
-        .unwrap()
-        .unwrap();
-    s.rounds = vec![peer::Round {
-        index: 0,
-        interviewer_slot: 0,
-        candidate_slot: 1,
-        problem_id: "two-sum".into(),
-        status: "active".into(),
-        version: 0,
-        started_at: Some(100),
-        deadline: Some(1600),
-        finishing_at: None,
-        sealed_at: None,
-        writer_lease: None,
-        writer_lease_until: 0,
-        final_capture_incomplete: false,
-    }];
-    (accounts, s)
+    let accounts = memory_accounts();
+    let mut session = paired_session(&accounts);
+    session.rounds = vec![active_round()];
+    (accounts, session)
 }
 
 #[test]
@@ -265,7 +232,7 @@ async fn dropping_observers_cancels_owned_provider_work() {
     let flag = Arc::clone(&cancelled);
     let started = Arc::new(tokio::sync::Notify::new());
     let task_started = Arc::clone(&started);
-    let observers = PeerObservers::new();
+    let observers = PeerObservers::default();
     let task = tokio::spawn(async move {
         let _cancelled = Cancelled(flag);
         task_started.notify_one();
@@ -710,15 +677,6 @@ fn start_fixture() -> (
     crate::gemini::PeerObserverConfig,
     crate::config::Provider,
 ) {
-    let accounts = Accounts::open(crate::accounts::GitHubLoginConfig {
-        oauth: None,
-        session_secret: "start-ready-test".into(),
-        db_path: ":memory:".into(),
-        oauth_base_url: String::new(),
-        api_base_url: String::new(),
-    })
-    .unwrap();
-    accounts.initialize_schema().unwrap();
     let config = crate::gemini::load_peer_observer(&std::collections::BTreeMap::from([(
         "GOOGLE_API_KEY".to_owned(),
         "start-ready-key".to_owned(),
@@ -732,7 +690,12 @@ fn start_fixture() -> (
         api_secret: "s".into(),
         google_api_keys: vec!["g".into()],
     };
-    (PeerObservers::new(), Arc::new(accounts), config, provider)
+    (
+        PeerObservers::default(),
+        Arc::new(memory_accounts()),
+        config,
+        provider,
+    )
 }
 
 /// An observer that is already in the room, with the outcome of its join.
@@ -847,6 +810,7 @@ async fn observation_with_provider()
     .unwrap();
     config.endpoint = Some(endpoint);
     let (accounts, session) = fixture();
+    accounts.with(|c| peer::save(c, &session)).unwrap();
     let observation = Observation {
         accounts: Arc::new(accounts),
         config,
@@ -921,7 +885,7 @@ async fn at_most_four_transcriptions_run_at_once() {
 #[tokio::test]
 async fn a_failed_audio_write_marks_the_capture_incomplete_and_drops_the_writer() {
     let (mut observation, _, server) = observation_with_provider().await;
-    let dir = std::env::temp_dir().join(format!("codetrial-observation-{}", std::process::id()));
+    let dir = crate::scratch::Scratch::new("observation");
     crate::peer_audio::ensure_private_directory(&dir).unwrap();
     let writer = PeerAudioWriter::begin(&dir, "failing", 60).unwrap();
     *observation.audio.lock().unwrap() = Some(writer);
@@ -929,7 +893,6 @@ async fn a_failed_audio_write_marks_the_capture_incomplete_and_drops_the_writer(
     observation.chunk(speech(2, 0, 160), &mut jobs).await;
     assert!(observation.incomplete);
     assert!(observation.audio.lock().unwrap().is_none());
-    std::fs::remove_dir_all(dir).unwrap();
     server.abort();
 }
 
@@ -939,7 +902,7 @@ async fn a_failed_audio_write_marks_the_capture_incomplete_and_drops_the_writer(
 #[test]
 fn a_writer_that_cannot_be_created_fails_the_audio_and_not_the_observation() {
     let (accounts, session) = fixture();
-    let dir = std::env::temp_dir().join(format!("codetrial-open-writer-{}", std::process::id()));
+    let dir = crate::scratch::Scratch::new("open-writer");
     crate::peer_audio::ensure_private_directory(&dir).unwrap();
     crate::peer_audio::mark_started(&accounts, &session.id, 100, 60).unwrap();
     let first = open_audio_writer(&accounts, &dir, &session.id, 60);
@@ -954,7 +917,6 @@ fn a_writer_that_cannot_be_created_fails_the_audio_and_not_the_observation() {
         "failed"
     );
     drop(first);
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[tokio::test]
@@ -1123,7 +1085,7 @@ fn a_chunk_belongs_to_the_round_that_began_before_it_and_to_none_that_changes_in
 async fn withdrawing_audio_closes_the_open_writer() {
     let (observers, _, _, _) = start_fixture();
     let sender = resident(&observers, "s", Some(Ok(())));
-    let dir = std::env::temp_dir().join(format!("codetrial-withdraw-{}", std::process::id()));
+    let dir = crate::scratch::Scratch::new("withdraw");
     crate::peer_audio::ensure_private_directory(&dir).unwrap();
     let writer = PeerAudioWriter::begin(&dir, "withdrawn", 60).unwrap();
     let slot = Arc::clone(&observers.tasks.lock().unwrap()["s"].audio);
@@ -1134,7 +1096,6 @@ async fn withdrawing_audio_closes_the_open_writer() {
     assert!(!dir.join("withdrawn.wav.part").exists());
     assert!(observers.withdraw_audio("unknown").await);
     drop(sender);
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[tokio::test]

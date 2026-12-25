@@ -98,13 +98,7 @@ fn observer_token_cannot_publish() {
 #[test]
 fn token_response_matches_frontend_contract() {
     let response = token_response(
-        &TokenConfig {
-            api_key: "devkey",
-            api_secret: "devsecret",
-            server_url: "wss://example.livekit.cloud",
-            recording_max_min: None,
-            default_duration_min: DEFAULT_DURATION_MIN,
-        },
+        &TOKEN_CONFIG,
         br#"{"problemId":"merge-intervals","durationMin":120}"#,
         "interview-fixed",
         "candidate-fixed",
@@ -132,20 +126,13 @@ fn token_response_matches_frontend_contract() {
 /// something.
 #[test]
 fn token_ignores_a_mode_a_stale_client_still_sends() {
-    let config = TokenConfig {
-        api_key: "devkey",
-        api_secret: "devsecret",
-        server_url: "wss://example.livekit.cloud",
-        recording_max_min: None,
-        default_duration_min: DEFAULT_DURATION_MIN,
-    };
     for body in [
         br#"{"mode":"practice"}"#.as_slice(),
         br#"{"mode":"scored"}"#.as_slice(),
         br#"{"mode":"forged"}"#.as_slice(),
         br#"{}"#.as_slice(),
     ] {
-        let response = token_response(&config, body, "room", "candidate", 2_000).unwrap();
+        let response = token_response(&TOKEN_CONFIG, body, "room", "candidate", 2_000).unwrap();
         let claims = claims(&response.token);
         let metadata: Value = serde_json::from_str(claims["metadata"].as_str().unwrap()).unwrap();
         assert!(
@@ -160,13 +147,6 @@ fn token_ignores_a_mode_a_stale_client_still_sends() {
 /// rather than on something in between.
 #[test]
 fn token_interview_mode_is_allowlisted_and_defaults_to_the_editor() {
-    let config = TokenConfig {
-        api_key: "key",
-        api_secret: "secret",
-        server_url: "wss://example.test",
-        recording_max_min: None,
-        default_duration_min: DEFAULT_DURATION_MIN,
-    };
     for (body, expected) in [
         (
             br#"{"interviewMode":"whiteboard"}"#.as_slice(),
@@ -178,7 +158,7 @@ fn token_interview_mode_is_allowlisted_and_defaults_to_the_editor() {
         (br#"{"interviewMode":42}"#.as_slice(), "coding"),
         (br#"{}"#.as_slice(), "coding"),
     ] {
-        let response = token_response(&config, body, "room", "candidate", 2_000).unwrap();
+        let response = token_response(&TOKEN_CONFIG, body, "room", "candidate", 2_000).unwrap();
         let metadata: Value =
             serde_json::from_str(claims(&response.token)["metadata"].as_str().unwrap()).unwrap();
         assert_eq!(
@@ -190,13 +170,6 @@ fn token_interview_mode_is_allowlisted_and_defaults_to_the_editor() {
 
 #[test]
 fn token_interview_loop_is_allowlisted_and_defaults_to_combined() {
-    let config = TokenConfig {
-        api_key: "key",
-        api_secret: "secret",
-        server_url: "wss://example.test",
-        recording_max_min: None,
-        default_duration_min: DEFAULT_DURATION_MIN,
-    };
     for (body, expected) in [
         (
             br#"{"interviewLoop":"coding_only"}"#.as_slice(),
@@ -208,7 +181,7 @@ fn token_interview_loop_is_allowlisted_and_defaults_to_combined() {
         ),
         (br#"{}"#.as_slice(), "coding_behavioral"),
     ] {
-        let response = token_response(&config, body, "room", "candidate", 2_000).unwrap();
+        let response = token_response(&TOKEN_CONFIG, body, "room", "candidate", 2_000).unwrap();
         let metadata: Value =
             serde_json::from_str(claims(&response.token)["metadata"].as_str().unwrap()).unwrap();
         assert_eq!(metadata["interviewLoop"], expected);
@@ -217,13 +190,6 @@ fn token_interview_loop_is_allowlisted_and_defaults_to_combined() {
 
 #[test]
 fn only_explicit_false_disables_execution_in_signed_metadata() {
-    let config = TokenConfig {
-        api_key: "key",
-        api_secret: "secret",
-        server_url: "wss://example.test",
-        recording_max_min: None,
-        default_duration_min: DEFAULT_DURATION_MIN,
-    };
     for value in [
         json!(false),
         json!(true),
@@ -233,7 +199,7 @@ fn only_explicit_false_disables_execution_in_signed_metadata() {
         json!({}),
     ] {
         let body = serde_json::to_vec(&json!({"codeExecution": value})).unwrap();
-        let response = token_response(&config, &body, "room", "candidate", 2_000).unwrap();
+        let response = token_response(&TOKEN_CONFIG, &body, "room", "candidate", 2_000).unwrap();
         let token_claims = claims(&response.token);
         let metadata = token_claims["metadata"].as_str().unwrap();
         let parsed: Value = serde_json::from_str(metadata).unwrap();
@@ -263,13 +229,7 @@ fn only_explicit_false_disables_execution_in_signed_metadata() {
 #[test]
 fn token_profile_is_bounded_and_enum_validated_before_signed_metadata() {
     let response = token_response(
-        &TokenConfig {
-            api_key: "key",
-            api_secret: "secret",
-            server_url: "wss://example.test",
-            recording_max_min: None,
-            default_duration_min: DEFAULT_DURATION_MIN,
-        },
+        &TOKEN_CONFIG,
         serde_json::to_string(&json!({"interviewProfile": {
             "role": format!("  {}\n", "r".repeat(100)),
             "seniority": "staff",
@@ -301,13 +261,7 @@ fn token_profile_is_bounded_and_enum_validated_before_signed_metadata() {
     );
 
     let invalid = token_response(
-        &TokenConfig {
-            api_key: "key",
-            api_secret: "secret",
-            server_url: "wss://example.test",
-            recording_max_min: None,
-            default_duration_min: DEFAULT_DURATION_MIN,
-        },
+        &TOKEN_CONFIG,
         br#"{"interviewProfile":{"seniority":"founder","role":4}}"#,
         "room",
         "candidate",
@@ -322,14 +276,7 @@ fn token_profile_is_bounded_and_enum_validated_before_signed_metadata() {
 
 #[test]
 fn token_grounding_is_signed_only_after_valid_consent_and_shape() {
-    let config = TokenConfig {
-        api_key: "key",
-        api_secret: "secret",
-        server_url: "wss://example.test",
-        recording_max_min: None,
-        default_duration_min: DEFAULT_DURATION_MIN,
-    };
-    let signed = token_response(&config, br#"{"interviewGrounding":{"consentVersion":1,"requirements":["Must know Rust"],"skills":["Rust"],"anchors":["Built a parser"]}}"#, "room", "candidate", 2_000).unwrap();
+    let signed = token_response(&TOKEN_CONFIG, br#"{"interviewGrounding":{"consentVersion":1,"requirements":["Must know Rust"],"skills":["Rust"],"anchors":["Built a parser"]}}"#, "room", "candidate", 2_000).unwrap();
     let metadata: Value =
         serde_json::from_str(claims(&signed.token)["metadata"].as_str().unwrap()).unwrap();
     assert_eq!(
@@ -342,7 +289,7 @@ fn token_grounding_is_signed_only_after_valid_consent_and_shape() {
         br#"{"interviewGrounding":{"consentVersion":2,"requirements":[],"skills":[],"anchors":[]}}"#.as_slice(),
         br#"{"interviewGrounding":{"consentVersion":1,"requirements":"bad","skills":[],"anchors":[]}}"#.as_slice(),
     ] {
-        let response = token_response(&config, body, "room", "candidate", 2_000).unwrap();
+        let response = token_response(&TOKEN_CONFIG, body, "room", "candidate", 2_000).unwrap();
         let metadata: Value = serde_json::from_str(claims(&response.token)["metadata"].as_str().unwrap()).unwrap();
         assert!(metadata.get("interviewGrounding").is_none());
     }
@@ -353,15 +300,8 @@ fn token_grounding_is_signed_only_after_valid_consent_and_shape() {
 /// told the examples are on screen.
 #[test]
 fn token_carries_hidden_examples_only_when_true() {
-    let config = TokenConfig {
-        api_key: "key",
-        api_secret: "secret",
-        server_url: "wss://example.test",
-        recording_max_min: None,
-        default_duration_min: DEFAULT_DURATION_MIN,
-    };
     let metadata = |body: &[u8]| -> Value {
-        let response = token_response(&config, body, "room", "candidate", 2_000).unwrap();
+        let response = token_response(&TOKEN_CONFIG, body, "room", "candidate", 2_000).unwrap();
         serde_json::from_str(claims(&response.token)["metadata"].as_str().unwrap()).unwrap()
     };
 
@@ -397,15 +337,8 @@ fn token_carries_hidden_examples_only_when_true() {
 /// Coding steps it is scoped to exist at a whiteboard too.
 #[test]
 fn token_carries_candidate_led_only_when_true() {
-    let config = TokenConfig {
-        api_key: "key",
-        api_secret: "secret",
-        server_url: "wss://example.test",
-        recording_max_min: None,
-        default_duration_min: DEFAULT_DURATION_MIN,
-    };
     let metadata = |body: &[u8]| -> Value {
-        let response = token_response(&config, body, "room", "candidate", 2_000).unwrap();
+        let response = token_response(&TOKEN_CONFIG, body, "room", "candidate", 2_000).unwrap();
         serde_json::from_str(claims(&response.token)["metadata"].as_str().unwrap()).unwrap()
     };
 
@@ -433,15 +366,8 @@ fn token_carries_candidate_led_only_when_true() {
 /// whiteboard, which has no language.
 #[test]
 fn token_carries_only_an_offered_language() {
-    let config = TokenConfig {
-        api_key: "key",
-        api_secret: "secret",
-        server_url: "wss://example.test",
-        recording_max_min: None,
-        default_duration_min: DEFAULT_DURATION_MIN,
-    };
     let metadata = |body: &[u8]| -> Value {
-        let response = token_response(&config, body, "room", "candidate", 2_000).unwrap();
+        let response = token_response(&TOKEN_CONFIG, body, "room", "candidate", 2_000).unwrap();
         serde_json::from_str(claims(&response.token)["metadata"].as_str().unwrap()).unwrap()
     };
 
@@ -472,13 +398,7 @@ fn token_carries_only_an_offered_language() {
 #[test]
 fn token_response_mints_the_candidate_identity() {
     let response = token_response(
-        &TokenConfig {
-            api_key: "devkey",
-            api_secret: "devsecret",
-            server_url: "wss://example.livekit.cloud",
-            recording_max_min: None,
-            default_duration_min: DEFAULT_DURATION_MIN,
-        },
+        &TOKEN_CONFIG,
         br#"{"candidateIdentity":"candidate-a1b2c3"}"#,
         "interview-fixed",
         "candidate-fallback",
@@ -506,13 +426,7 @@ fn token_duration_matches_current_frontend_clamp() {
     ] {
         let body = serde_json::to_vec(&json!({"durationMin": input})).unwrap();
         let response = token_response(
-            &TokenConfig {
-                api_key: "devkey",
-                api_secret: "devsecret",
-                server_url: "wss://example.livekit.cloud",
-                recording_max_min: None,
-                default_duration_min: DEFAULT_DURATION_MIN,
-            },
+            &TOKEN_CONFIG,
             &body,
             "interview-fixed",
             "candidate-fixed",
@@ -531,13 +445,7 @@ fn token_duration_matches_current_frontend_clamp() {
 #[test]
 fn token_duration_preserves_a_fractional_length() {
     let response = token_response(
-        &TokenConfig {
-            api_key: "devkey",
-            api_secret: "devsecret",
-            server_url: "wss://example.livekit.cloud",
-            recording_max_min: None,
-            default_duration_min: DEFAULT_DURATION_MIN,
-        },
+        &TOKEN_CONFIG,
         br#"{"durationMin":42.8}"#,
         "interview-fixed",
         "candidate-fixed",
@@ -569,11 +477,8 @@ fn token_duration_stops_at_the_recording_cap() {
         let body = serde_json::to_vec(&json!({"durationMin": requested})).unwrap();
         let response = token_response(
             &TokenConfig {
-                api_key: "devkey",
-                api_secret: "devsecret",
-                server_url: "wss://example.livekit.cloud",
                 recording_max_min,
-                default_duration_min: DEFAULT_DURATION_MIN,
+                ..TOKEN_CONFIG
             },
             &body,
             "interview-fixed",
@@ -609,11 +514,8 @@ fn token_response_reports_the_length_it_granted() {
         let body = serde_json::to_vec(&json!({"durationMin": requested})).unwrap();
         let response = token_response(
             &TokenConfig {
-                api_key: "devkey",
-                api_secret: "devsecret",
-                server_url: "wss://example.livekit.cloud",
                 recording_max_min,
-                default_duration_min: DEFAULT_DURATION_MIN,
+                ..TOKEN_CONFIG
             },
             &body,
             "interview-fixed",
@@ -651,11 +553,8 @@ fn token_duration_survives_a_recording_cap_under_the_floor() {
     // interview on offer has to land on the floor rather than in the handler.
     let response = token_response(
         &TokenConfig {
-            api_key: "devkey",
-            api_secret: "devsecret",
-            server_url: "wss://example.livekit.cloud",
             recording_max_min: Some(1),
-            default_duration_min: DEFAULT_DURATION_MIN,
+            ..TOKEN_CONFIG
         },
         br#"{"durationMin":45}"#,
         "interview-fixed",
@@ -712,13 +611,13 @@ async fn token_endpoint_rate_limits_a_noisy_client() {
 async fn token_api_matches_frontend_contract_over_http() {
     let (config, cookie, db_path) = signed_in_web_config("contract");
     let (base, server) = spawn_web_server(config).await;
-    let response = http_client()
-        .post(format!("{base}/api/token"))
-        .header("cookie", &cookie)
-        .json(&json!({"problemId":"merge-intervals","durationMin":120}))
-        .send()
-        .await
-        .unwrap();
+    let response = post_token(
+        &http_client(),
+        &base,
+        &cookie,
+        &json!({"problemId":"merge-intervals","durationMin":120}),
+    )
+    .await;
 
     assert_eq!(response.status(), 200);
     let body: Value = response.json().await.unwrap();
@@ -763,13 +662,8 @@ async fn observer_is_not_the_candidate() {
     let (config, cookie, db_path) = signed_in_web_config("observer");
     let (base, server) = spawn_web_server(config).await;
     let client = http_client();
-    let candidate: Value = client
-        .post(format!("{base}/api/token"))
-        .header("cookie", &cookie)
-        .json(&json!({}))
-        .send()
+    let candidate: Value = post_token(&client, &base, &cookie, &json!({}))
         .await
-        .unwrap()
         .json()
         .await
         .unwrap();
@@ -834,13 +728,8 @@ async fn observer_tokens_belong_to_the_account_that_minted_the_room() {
     let client = http_client();
     let observer_url = format!("{base}/api/observer-token");
 
-    let minted: Value = client
-        .post(format!("{base}/api/token"))
-        .header("cookie", &cookie)
-        .json(&json!({}))
-        .send()
+    let minted: Value = post_token(&client, &base, &cookie, &json!({}))
         .await
-        .unwrap()
         .json()
         .await
         .unwrap();
@@ -930,13 +819,7 @@ async fn token_api_rejects_malformed_body_and_defaults_an_empty_one() {
         }
     }
     for payload in invalid_payloads {
-        let invalid = client
-            .post(format!("{base}/api/token"))
-            .header("cookie", &cookie)
-            .json(&payload)
-            .send()
-            .await
-            .unwrap();
+        let invalid = post_token(&client, &base, &cookie, &payload).await;
         assert_eq!(invalid.status(), 400, "{payload}");
         assert!(dispatcher.rooms().is_empty());
     }
@@ -980,13 +863,7 @@ async fn token_api_accepts_interviewer_selections() {
             .chain(choices.iter().copied())
         {
             let request = json!({(field): selected});
-            let response = client
-                .post(format!("{base}/api/token"))
-                .header("cookie", &cookie)
-                .json(&request)
-                .send()
-                .await
-                .unwrap();
+            let response = post_token(&client, &base, &cookie, &request).await;
             assert_eq!(response.status(), 200, "{request}");
             let body: Value = response.json().await.unwrap();
             let token_claims = claims(body["token"].as_str().unwrap());
@@ -1070,16 +947,16 @@ async fn token_api_staffs_every_room_it_hands_out() {
 
     let mut handed_out = Vec::new();
     for _ in 0..2 {
-        let body: Value = client
-            .post(format!("{base}/api/token"))
-            .header("cookie", &cookie)
-            .json(&json!({"problemId":"two-sum","durationMin":45}))
-            .send()
-            .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
+        let body: Value = post_token(
+            &client,
+            &base,
+            &cookie,
+            &json!({"problemId":"two-sum","durationMin":45}),
+        )
+        .await
+        .json()
+        .await
+        .unwrap();
         handed_out.push(body["roomName"].as_str().unwrap().to_string());
     }
 
@@ -1110,13 +987,8 @@ async fn a_staffed_room_names_the_project_that_signed_the_token() {
     let (base, server) =
         spawn_web_server_with_dispatcher(config, std::sync::Arc::clone(&dispatcher)).await;
 
-    let body: Value = http_client()
-        .post(format!("{base}/api/token"))
-        .header("cookie", &cookie)
-        .json(&json!({}))
-        .send()
+    let body: Value = post_token(&http_client(), &base, &cookie, &json!({}))
         .await
-        .unwrap()
         .json()
         .await
         .unwrap();
@@ -1149,13 +1021,13 @@ async fn a_room_that_cannot_be_staffed_is_refused_rather_than_sold() {
     let (base, server) =
         spawn_web_server_with_dispatcher(config, std::sync::Arc::clone(&dispatcher)).await;
 
-    let response = http_client()
-        .post(format!("{base}/api/token"))
-        .header("cookie", &cookie)
-        .json(&json!({"problemId":"two-sum","durationMin":45}))
-        .send()
-        .await
-        .unwrap();
+    let response = post_token(
+        &http_client(),
+        &base,
+        &cookie,
+        &json!({"problemId":"two-sum","durationMin":45}),
+    )
+    .await;
 
     assert_eq!(response.status(), 503);
     let body: Value = response.json().await.unwrap();
@@ -1183,13 +1055,13 @@ async fn a_room_still_finishing_a_report_says_so() {
     let (base, server) =
         spawn_web_server_with_dispatcher(config, std::sync::Arc::clone(&dispatcher)).await;
 
-    let response = http_client()
-        .post(format!("{base}/api/token"))
-        .header("cookie", &cookie)
-        .json(&json!({"problemId":"two-sum","durationMin":45}))
-        .send()
-        .await
-        .unwrap();
+    let response = post_token(
+        &http_client(),
+        &base,
+        &cookie,
+        &json!({"problemId":"two-sum","durationMin":45}),
+    )
+    .await;
 
     assert_eq!(response.status(), 503);
     let body: Value = response.json().await.unwrap();
@@ -1235,13 +1107,13 @@ async fn token_api_fails_closed_with_frontend_error_shape_without_livekit_creden
     let (mut config, cookie, db_path) = signed_in_web_config("missing-livekit");
     config.pool = Default::default();
     let (base, server) = spawn_web_server(config).await;
-    let response = http_client()
-        .post(format!("{base}/api/token"))
-        .header("cookie", &cookie)
-        .json(&json!({"problemId":"two-sum","durationMin":45}))
-        .send()
-        .await
-        .unwrap();
+    let response = post_token(
+        &http_client(),
+        &base,
+        &cookie,
+        &json!({"problemId":"two-sum","durationMin":45}),
+    )
+    .await;
 
     assert_eq!(response.status(), 500);
     let body: Value = response.json().await.unwrap();
@@ -1291,32 +1163,10 @@ async fn token_rejects_guest_when_guest_mode_is_disabled() {
 /// must not grant access to observer tokens.
 #[tokio::test]
 async fn token_allows_guest_when_accounts_exist_and_recording_is_disabled() {
-    let path = std::env::temp_dir().join(format!(
-        "codetrial-token-gate-{}-{}.db",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    initialize_account_database(&path).unwrap();
-    {
-        let connection = rusqlite::Connection::open(&path).unwrap();
-        connection
-            .execute(
-                "INSERT INTO users (id, github_id, login, created_at, updated_at) VALUES (1, 101, 'one', 1, 1)",
-                [],
-            )
-            .unwrap();
-        insert_session(&connection, "session-one", 1);
-    }
-
-    let mut config = web_config();
+    let (mut config, cookie, path) = signed_in_web_config("token-gate");
     config.guest_mode_enabled = true;
     config.github_client_id = Some("client".to_string());
     config.github_client_secret = Some("secret".to_string());
-    config.session_secret = Some("session-secret".to_string());
-    config.db_path = Some(path.clone());
     let (base, server) = spawn_web_server_with_guest_dispatcher(config).await;
     let url = format!("{base}/api/token");
     let body = json!({"problemId": "two-sum", "durationMin": 45});
@@ -1360,13 +1210,7 @@ async fn token_allows_guest_when_accounts_exist_and_recording_is_disabled() {
 
     let signed_in = http_client()
         .post(&url)
-        .header(
-            "cookie",
-            format!(
-                "codetrial_session={}",
-                signed_cookie("codetrial_session", "session-one", "session-secret")
-            ),
-        )
+        .header("cookie", cookie)
         .json(&body)
         .send()
         .await
@@ -1428,12 +1272,8 @@ async fn recorded_typed_and_guest_starts_cannot_claim_a_room() {
     let client = http_client();
     let cookie = record_login(&client, &base, "fixture-typed").await;
     let cookie = cookie.as_str();
-    let session: Value = client
-        .get(format!("{base}/api/session"))
-        .header("cookie", cookie)
-        .send()
+    let session: Value = get(&client, &format!("{base}/api/session"), cookie)
         .await
-        .unwrap()
         .json()
         .await
         .unwrap();
@@ -1441,27 +1281,24 @@ async fn recorded_typed_and_guest_starts_cannot_claim_a_room() {
     assert_eq!(session["identityVerified"], false);
     let pending = start_interview(&client, &base, cookie).await;
     for selection in ["practice", "strict"] {
-        let refused = client
-            .post(format!("{base}/api/token"))
-            .header("cookie", cookie)
-            .json(&json!({"selectionMode": selection, "interviewId": pending}))
-            .send()
-            .await
-            .unwrap();
+        let refused = post_token(
+            &client,
+            &base,
+            cookie,
+            &json!({"selectionMode": selection, "interviewId": pending}),
+        )
+        .await;
         assert_eq!(refused.status(), 403);
         assert_eq!(
             refused.json::<Value>().await.unwrap()["code"],
             "recording_requires_verified_identity"
         );
     }
-    let room: Option<String> = rusqlite::Connection::open(&path)
-        .unwrap()
-        .query_row(
-            "SELECT room_name FROM interviews WHERE id = ?1",
-            [&pending],
-            |row| row.get(0),
-        )
-        .unwrap();
+    let room: Option<String> = cell(
+        &path,
+        "SELECT room_name FROM interviews WHERE id = ?1",
+        [&pending],
+    );
     assert_eq!(room, None);
     assert_eq!(start_interview(&client, &base, cookie).await, pending);
     let anonymous: Value = client
@@ -1530,13 +1367,7 @@ async fn token_requires_verified_recording_identity() {
             .unwrap();
     }
     let interview = start_interview(&client, &base, &cookie).await;
-    let allowed = client
-        .post(format!("{base}/api/token"))
-        .header("cookie", cookie)
-        .json(&json!({ "interviewId": interview }))
-        .send()
-        .await
-        .unwrap();
+    let allowed = post_interview_token(&client, &base, &cookie, &interview).await;
     assert_eq!(allowed.status(), 200);
 
     server.shutdown().await;
@@ -1545,13 +1376,6 @@ async fn token_requires_verified_recording_identity() {
 
 #[test]
 fn token_resolves_voice_and_accent_independently() {
-    let config = TokenConfig {
-        api_key: "key",
-        api_secret: "secret",
-        server_url: "wss://example.test",
-        recording_max_min: None,
-        default_duration_min: DEFAULT_DURATION_MIN,
-    };
     for voice in ["", "Default", "Random"]
         .into_iter()
         .chain(codetrial::agent::INTERVIEWER_VOICES.iter().copied())
@@ -1562,7 +1386,7 @@ fn token_resolves_voice_and_accent_independently() {
         {
             let body = json!({"interviewerVoice": voice, "interviewerAccent": accent}).to_string();
             let response =
-                token_response(&config, body.as_bytes(), "room", "candidate", 2_000).unwrap();
+                token_response(&TOKEN_CONFIG, body.as_bytes(), "room", "candidate", 2_000).unwrap();
             let raw = claims(&response.token)["metadata"]
                 .as_str()
                 .unwrap()
@@ -1591,7 +1415,7 @@ fn token_resolves_voice_and_accent_independently() {
             assert_eq!(parsed.accent, metadata["interviewerAccent"].as_str());
         }
     }
-    let response = token_response(&config, b"{}", "room", "candidate", 2_000).unwrap();
+    let response = token_response(&TOKEN_CONFIG, b"{}", "room", "candidate", 2_000).unwrap();
     let metadata: Value =
         serde_json::from_str(claims(&response.token)["metadata"].as_str().unwrap()).unwrap();
     assert!(metadata.get("interviewerVoice").is_none());
@@ -1728,13 +1552,7 @@ async fn strict_assignments_ignore_the_fixed_room_and_exclude_only_the_previous_
         if let Some(receipt) = previous {
             request["previousAssignment"] = receipt;
         }
-        let response = client
-            .post(format!("{base}/api/token"))
-            .header("cookie", &cookie)
-            .json(&request)
-            .send()
-            .await
-            .unwrap();
+        let response = post_token(&client, &base, &cookie, &request).await;
         assert_eq!(response.status(), 200);
         let body: Value = response.json().await.unwrap();
         assert_eq!(body["guest"], false);
@@ -1784,13 +1602,8 @@ async fn strict_assignments_ignore_the_fixed_room_and_exclude_only_the_previous_
         if let Some(selection) = selection {
             request["selectionMode"] = json!(selection);
         }
-        let body: Value = client
-            .post(format!("{base}/api/token"))
-            .header("cookie", &cookie)
-            .json(&request)
-            .send()
+        let body: Value = post_token(&client, &base, &cookie, &request)
             .await
-            .unwrap()
             .json()
             .await
             .unwrap();
@@ -1831,13 +1644,7 @@ async fn strict_refuses_url_selection_invalid_receipts_and_anonymous_callers_bef
         ),
         (json!({"selectionMode": "typo"}), "selection_mode_invalid"),
     ] {
-        let response = client
-            .post(format!("{base}/api/token"))
-            .header("cookie", &cookie)
-            .json(&request)
-            .send()
-            .await
-            .unwrap();
+        let response = post_token(&client, &base, &cookie, &request).await;
         assert_eq!(response.status(), 400);
         let body: Value = response.json().await.unwrap();
         assert_eq!(body["code"], code);
@@ -1851,25 +1658,20 @@ async fn strict_refuses_url_selection_invalid_receipts_and_anonymous_callers_bef
         .unwrap();
     assert_eq!(anonymous.status(), 401);
     assert!(dispatcher.rooms().is_empty());
-    let granted: Value = client
-        .post(format!("{base}/api/token"))
-        .header("cookie", &cookie)
-        .json(&json!({"selectionMode": "strict"}))
-        .send()
+    let granted: Value = post_token(&client, &base, &cookie, &json!({"selectionMode": "strict"}))
         .await
-        .unwrap()
         .json()
         .await
         .unwrap();
     let (other_cookie, _) = second_account(&client, &base, &db_path).await;
-    let borrowed = client
-        .post(format!("{base}/api/token"))
-        .header("cookie", &other_cookie)
-        .json(&json!({"selectionMode": "strict",
-            "previousAssignment": granted["previousAssignment"]}))
-        .send()
-        .await
-        .unwrap();
+    let borrowed = post_token(
+        &client,
+        &base,
+        &other_cookie,
+        &json!({"selectionMode": "strict",
+            "previousAssignment": granted["previousAssignment"]}),
+    )
+    .await;
     assert_eq!(borrowed.status(), 400);
     assert_eq!(
         borrowed.json::<Value>().await.unwrap()["code"],
@@ -1883,49 +1685,43 @@ async fn strict_refuses_url_selection_invalid_receipts_and_anonymous_callers_bef
 #[tokio::test]
 async fn strict_refresh_needs_fresh_consent_and_keeps_the_recording_duration_cap() {
     let (base, server, path, client, cookie) = recorded_server("strict-consent").await;
-    let refused = client
-        .post(format!("{base}/api/token"))
-        .header("cookie", &cookie)
-        .json(&json!({"selectionMode": "strict"}))
-        .send()
-        .await
-        .unwrap();
+    let refused = post_token(&client, &base, &cookie, &json!({"selectionMode": "strict"})).await;
     assert_eq!(refused.status(), 403);
     let first_consent = start_interview(&client, &base, &cookie).await;
-    let first: Value = client
-        .post(format!("{base}/api/token"))
-        .header("cookie", &cookie)
-        .json(&json!({"selectionMode": "strict",
-            "interviewId": first_consent, "durationMin": 90}))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    let first: Value = post_token(
+        &client,
+        &base,
+        &cookie,
+        &json!({"selectionMode": "strict",
+            "interviewId": first_consent, "durationMin": 90}),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
     assert_eq!(first["durationMin"], recording_config().max_minutes);
-    let refused = client
-        .post(format!("{base}/api/token"))
-        .header("cookie", &cookie)
-        .json(&json!({"selectionMode": "strict",
-            "interviewId": first_consent, "previousAssignment": first["previousAssignment"]}))
-        .send()
-        .await
-        .unwrap();
+    let refused = post_token(
+        &client,
+        &base,
+        &cookie,
+        &json!({"selectionMode": "strict",
+            "interviewId": first_consent, "previousAssignment": first["previousAssignment"]}),
+    )
+    .await;
     assert_eq!(refused.status(), 403);
     let next_consent = start_interview(&client, &base, &cookie).await;
     assert_ne!(first_consent, next_consent);
-    let next: Value = client
-        .post(format!("{base}/api/token"))
-        .header("cookie", &cookie)
-        .json(&json!({"selectionMode": "strict",
-            "interviewId": next_consent, "previousAssignment": first["previousAssignment"]}))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    let next: Value = post_token(
+        &client,
+        &base,
+        &cookie,
+        &json!({"selectionMode": "strict",
+            "interviewId": next_consent, "previousAssignment": first["previousAssignment"]}),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
     assert_ne!(next["problemPage"], first["problemPage"]);
     assert_ne!(next["roomName"], first["roomName"]);
     assert_eq!(interview_rows(&path).len(), 2);
@@ -2008,13 +1804,13 @@ async fn invalid_strict_difficulties_are_refused_before_dispatch() {
         json!(["Easy", "Easy"]),
         json!(["Easy", "Medium", "Hard", "Easy"]),
     ] {
-        let response = client
-            .post(format!("{base}/api/token"))
-            .header("cookie", &cookie)
-            .json(&json!({"selectionMode": "strict", "difficulties": value}))
-            .send()
-            .await
-            .unwrap();
+        let response = post_token(
+            &client,
+            &base,
+            &cookie,
+            &json!({"selectionMode": "strict", "difficulties": value}),
+        )
+        .await;
         assert_eq!(response.status(), 400);
         let body: Value = response.json().await.unwrap();
         assert_eq!(body["code"], "strict_difficulty_invalid");

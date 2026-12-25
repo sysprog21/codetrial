@@ -21,8 +21,8 @@ export const FACE_SAMPLE_UNAVAILABLE = {
 // emscripten loader asks `locateFile` for its own binary, got the untranslated
 // name back, and every request 404ed. Renaming one file is now the only way to
 // break this, instead of renaming one file and forgetting one of two maps.
-export function faceAssetUrl(file, baseUrl = FACE_VENDOR_BASE) {
-  return `${baseUrl}${file}`;
+export function faceAssetUrl(file) {
+  return `${FACE_VENDOR_BASE}${file}`;
 }
 
 // Every file the detector asks the server for, by MediaPipe's own names. The
@@ -47,7 +47,6 @@ export const FACE_ASSET_FILES = [
 /// and the total the responses announced, which grows as headers arrive.
 export async function loadFaceAssets({
   fetchFn = globalThis.fetch,
-  baseUrl = FACE_VENDOR_BASE,
   onProgress = () => {},
 } = {}) {
   const missing = [];
@@ -57,7 +56,7 @@ export async function loadFaceAssets({
   await Promise.all(
     FACE_ASSET_FILES.map(async (file) => {
       try {
-        const response = await fetchFn(faceAssetUrl(file, baseUrl));
+        const response = await fetchFn(faceAssetUrl(file));
         if (response.status === 404) {
           missing.push({ file, status: 404 });
           return;
@@ -84,59 +83,6 @@ export async function loadFaceAssets({
   return {
     missing: missing.sort((a, b) => a.file.localeCompare(b.file)),
     unreachable: unreachable.sort(),
-  };
-}
-
-// The most confident face's box and keypoints, in frame-relative units, for
-// the task workspace's look-away rule; null when there is no face or the
-// detector gives no geometry. Nothing else about the face is kept.
-export function faceGeometry(detections, score) {
-  let best = null;
-  for (const detection of detections) {
-    if (!best || score(detection) > score(best)) best = detection;
-  }
-  const box = best?.boundingBox;
-  if (
-    !box ||
-    !["xCenter", "yCenter", "width", "height"].every((key) =>
-      Number.isFinite(box[key]),
-    )
-  )
-    return null;
-  // All or none: the head-down measure reads eyes, nose and mouth by
-  // position, so dropping one bad point would shift the rest into the wrong
-  // places. Without them the measure falls back to the box.
-  const points = Array.isArray(best.landmarks) ? best.landmarks : [];
-  const landmarks = points.every(
-    (point) => Number.isFinite(point?.x) && Number.isFinite(point?.y),
-  )
-    ? points.map((point) => [point.x, point.y])
-    : [];
-  return {
-    box: [box.xCenter, box.yCenter, box.width, box.height],
-    landmarks,
-  };
-}
-
-// The twin of `normalize` in `face-worker.js`; change both together.
-export function normalizeFaceResults(results = {}) {
-  const detections = Array.isArray(results.detections)
-    ? results.detections
-    : [];
-  const score = (detection) => {
-    const value = Array.isArray(detection.score)
-      ? detection.score[0]
-      : detection.score;
-    return Number.isFinite(value) ? value : 0;
-  };
-  const confidence = detections.reduce(
-    (best, detection) => Math.max(best, score(detection)),
-    0,
-  );
-  return {
-    count: detections.length,
-    confidence,
-    face: faceGeometry(detections, score),
   };
 }
 
@@ -247,26 +193,30 @@ export function createFacePresenceTracker({
 
 export async function createFacePresenceDetector({
   scope = globalThis,
-  loadScript = defaultLoadScript,
-  baseUrl = FACE_VENDOR_BASE,
-  Detector = null,
   // `false` skips the browser's own detector, which reports a count but no
   // face geometry.
   native = true,
 } = {}) {
   try {
     const NativeFaceDetector = scope.FaceDetector;
-    if (!Detector && native && typeof NativeFaceDetector === "function") {
+    if (native && typeof NativeFaceDetector === "function") {
       const detector = new NativeFaceDetector({ fastMode: true });
       return {
         available: true,
         async detect(image) {
-          const detections = await detector.detect(image);
-          return {
-            available: true,
-            count: detections.length,
-            confidence: detections.length ? 1 : 0,
-          };
+          // It rejects an image it cannot read, such as a video that lost its
+          // frame. That is a sample not taken, and left to reject it ended the
+          // preflight's check loop with Start still disabled.
+          try {
+            const detections = await detector.detect(image);
+            return {
+              available: true,
+              count: detections.length,
+              confidence: detections.length ? 1 : 0,
+            };
+          } catch {
+            return FACE_SAMPLE_UNAVAILABLE;
+          }
         },
         close() {},
       };
@@ -277,41 +227,13 @@ export async function createFacePresenceDetector({
     // initialization and the preflight quietly loses its face check. The worker
     // is the one response the server grants eval to.
     if (
-      !Detector &&
       scope.document &&
       typeof scope.Worker === "function" &&
       typeof scope.createImageBitmap === "function"
     ) {
       return createWorkerFaceDetector(scope);
     }
-    await loadScript(scope, baseUrl);
-    const FaceDetection = Detector || scope.FaceDetection;
-    if (typeof FaceDetection !== "function")
-      return { available: false, reason: "detector_unavailable" };
-    const detector = new FaceDetection({
-      locateFile: (file) => faceAssetUrl(file, baseUrl),
-    });
-    detector.setOptions?.({ model: "short", minDetectionConfidence: 0.5 });
-    await detector.initialize?.();
-    return {
-      available: true,
-      detect(image) {
-        return new Promise((resolve) => {
-          detector.onResults((results) =>
-            resolve({ available: true, ...normalizeFaceResults(results) }),
-          );
-          // A detection that threw says nothing about the candidate. Reporting
-          // it as zero faces is what let a wasm load failure end a valid
-          // interview fifteen seconds later.
-          Promise.resolve(detector.send({ image })).catch(() =>
-            resolve(FACE_SAMPLE_UNAVAILABLE),
-          );
-        });
-      },
-      close() {
-        return detector.close?.();
-      },
-    };
+    return { available: false, reason: "detector_unavailable" };
   } catch {
     return { available: false, reason: "detector_load_failed" };
   }
@@ -381,9 +303,4 @@ function createWorkerFaceDetector(scope) {
       worker.terminate();
     },
   };
-}
-
-async function defaultLoadScript(scope, baseUrl) {
-  if (scope.FaceDetection) return;
-  await import(`${baseUrl}face_detection.js`);
 }

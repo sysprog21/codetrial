@@ -40,25 +40,11 @@ pub(super) fn phase_judge_repeat_samples(problem: &Problem) -> [(&'static str, S
 #[test]
 fn contract_is_not_credited_as_candidate_restatement() {
     let prompt = report_prompt(ReportPromptInput {
-        problem: get_problem(Some("best-time-to-buy-and-sell-stock")),
-        interview_mode: InterviewMode::Coding,
-        board_attached: false,
         transcript: "Candidate: So I get the list of daily prices and return the maximum price.\n\
                      Interviewer: That's right, go ahead with an example.",
-        rolling_assessment: "",
-        final_code: "",
         language: "c",
-        hints_used: 0,
-        hint_rung: 0,
-        volunteered_hints: 0,
-        duration_min: 45,
         elapsed_min: 10.0,
-        test_summary: "",
-        practice_level: None,
-        evidence: "",
-        behavioral_round: BehavioralRound::Opened,
-        follow_up_release: codetrial::agent::FollowUpRelease::Withheld,
-        communication_evidence: CommunicationEvidence::Sufficient,
+        ..report_input(get_problem(Some("best-time-to-buy-and-sell-stock")))
     });
 
     // Preconditions: these confirm the fixture is the misstated resale
@@ -72,7 +58,7 @@ fn contract_is_not_credited_as_candidate_restatement() {
     assert!(prompt.contains("Interviewer: That's right"));
 
     for mode in [InterviewMode::Coding, InterviewMode::Whiteboard] {
-        let rules = report_system_instruction(mode)
+        let rules = report_system_instruction(mode, false)
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");

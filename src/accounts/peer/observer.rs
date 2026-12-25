@@ -1,5 +1,5 @@
 //! Member-only observation records are separate from AI interview reports.
-use super::{Accounts, PeerResult, load};
+use super::{Accounts, PeerResult, load, stored_index};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -31,15 +31,23 @@ fn ensure_row(
     c.execute("INSERT INTO peer_observations(session_id,status,created_at,last_seen_at,expires_at,transcript_withdrawn) VALUES(?1,'observing',?2,?2,?3,?4) ON CONFLICT(session_id) DO NOTHING",params![id,now,expires_at,withdrawn]).map(|_|())
 }
 
+/// A row a withdrawal made in the lobby has waited without an observer, and
+/// `recover` may have called it interrupted, so it is marked live again here.
 pub(crate) fn begin(accounts: &Accounts, id: &str, now: i64) -> rusqlite::Result<()> {
-    accounts.with(|c| {
+    accounts.transaction(|c| {
         ensure_row(
             c,
             id,
             now,
             now.saturating_add(OBSERVATION_RETENTION_SECONDS),
             false,
+        )?;
+        c.execute(
+            "UPDATE peer_observations SET status='observing',error=NULL,completed_at=NULL,
+             last_seen_at=?2 WHERE session_id=?1",
+            params![id, now],
         )
+        .map(drop)
     })
 }
 
@@ -58,7 +66,7 @@ pub(crate) fn append(
         if usize::try_from(bytes).unwrap_or(usize::MAX).saturating_add(segment.text.len())>MAX_TRANSCRIPT_BYTES {
             return Err(rusqlite::Error::InvalidQuery);
         }
-        c.execute("INSERT INTO peer_transcripts(session_id,seq,slot,round_idx,started_at,ended_at,text) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![id,seq,u8::try_from(segment.slot).map_err(crate::accounts::unwritable)?,segment.round_index.and_then(|i|u8::try_from(i).ok()),segment.started_at,segment.ended_at,segment.text])?;
+        c.execute("INSERT INTO peer_transcripts(session_id,seq,slot,round_idx,started_at,ended_at,text) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![id,seq,stored_index(segment.slot)?,segment.round_index.and_then(|i|u8::try_from(i).ok()),segment.started_at,segment.ended_at,segment.text])?;
         Ok(())
     })
 }

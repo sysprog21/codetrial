@@ -3,6 +3,8 @@
 //! `super`, so it is a unit test and not an integration test: private items
 //! are in scope.
 
+use axum::response::IntoResponse;
+
 use super::*;
 
 #[test]
@@ -161,14 +163,36 @@ fn delivery_reading_from(base: String) -> GoogleDelivery {
     }
 }
 
+/// Gives `delivery` the token it would have cached from an earlier call.
+fn remember(delivery: &GoogleDelivery, token: &str, expires_at: i64) {
+    *delivery.token.try_lock().unwrap() = Some(CachedToken {
+        value: token.to_string(),
+        expires_at,
+    });
+}
+
+/// A delivery that signs with the test key, reads its time from `now`, and
+/// holds a token good until second 120.
+fn signing_delivery(base: String, now: Arc<std::sync::atomic::AtomicI64>) -> GoogleDelivery {
+    let credentials = ServiceAccount {
+        client_email: "delivery@example.com".to_string(),
+        private_key: rsa_key(include_str!("../test-only-private-key.pem")).unwrap(),
+        token_uri: format!("{base}/token"),
+    };
+    let delivery = GoogleDelivery {
+        credentials,
+        now: Arc::new(move || now.load(std::sync::atomic::Ordering::SeqCst)),
+        ..delivery_reading_from(base)
+    };
+    remember(&delivery, "old-token", 120);
+    delivery
+}
+
 #[tokio::test]
 async fn only_an_unauthorized_response_discards_the_cached_token() {
     let delivery = delivery_reading_from(String::new());
     for status in [200, 403, 429, 500, 401] {
-        *delivery.token.lock().await = Some(CachedToken {
-            value: "cached-token".into(),
-            expires_at: 3600,
-        });
+        remember(&delivery, "cached-token", 3600);
         let response = reqwest::Response::from(
             axum::http::Response::builder()
                 .status(status)
@@ -178,6 +202,14 @@ async fn only_an_unauthorized_response_discards_the_cached_token() {
         delivery.note_status(&response).await;
         assert_eq!(delivery.token.lock().await.is_none(), status == 401);
     }
+}
+
+/// Serves `router` on a loopback port and returns its base URL.
+async fn serve(router: axum::Router) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    base
 }
 
 /// Serve `respond` on loopback and record each request's path, query and
@@ -198,17 +230,13 @@ async fn storage_stub(
             respond()
         },
     );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    (format!("http://{address}"), seen)
+    (serve(router).await, seen)
 }
 
 /// The size is what the resumable upload declares up front, so a wrong one
 /// finishes a truncated file or never finishes at all.
 #[tokio::test]
 async fn the_staged_size_is_read_from_the_named_object() {
-    use axum::response::IntoResponse;
     let (base, seen) = storage_stub(|| axum::Json(json!({ "size": "4096" })).into_response()).await;
     let delivery = delivery_reading_from(base);
 
@@ -222,7 +250,6 @@ async fn the_staged_size_is_read_from_the_named_object() {
 /// A chunk is uploaded as returned, so its bytes have to be the object's.
 #[tokio::test]
 async fn a_range_returns_the_bytes_the_object_holds() {
-    use axum::response::IntoResponse;
     let (base, seen) =
         storage_stub(|| (axum::http::StatusCode::PARTIAL_CONTENT, "hello").into_response()).await;
     let delivery = delivery_reading_from(base);
@@ -244,7 +271,6 @@ async fn a_range_returns_the_bytes_the_object_holds() {
 /// a second copy.
 #[tokio::test]
 async fn the_duplicate_search_returns_the_file_it_found() {
-    use axum::response::IntoResponse;
     let (base, seen) =
         storage_stub(|| axum::Json(json!({ "files": [{ "id": "drive-file-7" }] })).into_response())
             .await;
@@ -265,7 +291,6 @@ async fn the_duplicate_search_returns_the_file_it_found() {
 /// the staged object while the file it searched for stayed in the Drive.
 #[tokio::test]
 async fn the_duplicate_search_reads_past_empty_pages_and_reports_incomplete_absence() {
-    use axum::response::IntoResponse;
     for last_file in [None, Some("drive-file-7")] {
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
         let log = Arc::clone(&seen);
@@ -284,10 +309,7 @@ async fn the_duplicate_search_reads_past_empty_pages_and_reports_incomplete_abse
             };
             axum::Json(page).into_response()
         });
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        let delivery = delivery_reading_from(format!("http://{address}"));
+        let delivery = delivery_reading_from(serve(router).await);
 
         let found = delivery.existing_file("rec-1", "token").await;
         if let Some(id) = last_file {
@@ -306,7 +328,6 @@ async fn the_duplicate_search_reads_past_empty_pages_and_reports_incomplete_abse
 /// staged object on it and lose the file.
 #[tokio::test]
 async fn a_duplicate_search_without_an_end_fails() {
-    use axum::response::IntoResponse;
     let (base, seen) = storage_stub(|| {
         axum::Json(json!({ "files": [], "nextPageToken": "again" })).into_response()
     })
@@ -320,15 +341,11 @@ async fn a_duplicate_search_without_an_end_fails() {
 /// search that answered `None` regardless would leave the file in the Drive.
 #[tokio::test]
 async fn retention_finds_a_file_by_its_recording_id() {
-    use axum::response::IntoResponse;
     let (base, seen) =
         storage_stub(|| axum::Json(json!({ "files": [{ "id": "drive-file-7" }] })).into_response())
             .await;
     let delivery = delivery_reading_from(base);
-    *delivery.token.lock().await = Some(CachedToken {
-        value: "cached-token".into(),
-        expires_at: 3600,
-    });
+    remember(&delivery, "cached-token", 3600);
     assert_eq!(
         delivery.find_file("rec-1").await,
         Ok(Some("drive-file-7".to_string()))
@@ -342,7 +359,6 @@ async fn retention_finds_a_file_by_its_recording_id() {
 /// the recording nowhere.
 #[tokio::test]
 async fn an_upload_session_is_the_location_it_answered_with() {
-    use axum::response::IntoResponse;
     let (base, seen) = storage_stub(|| {
         (
             [(
@@ -369,7 +385,6 @@ async fn an_upload_session_is_the_location_it_answered_with() {
 /// zero-length session would finish an empty file.
 #[tokio::test]
 async fn an_empty_staged_object_is_refused() {
-    use axum::response::IntoResponse;
     let (base, _) = storage_stub(|| axum::Json(json!({ "size": "0" })).into_response()).await;
     let delivery = delivery_reading_from(base);
 
@@ -385,17 +400,9 @@ async fn an_empty_staged_object_is_refused() {
 /// has to mint a new one instead of failing the same way until it expires.
 #[tokio::test]
 async fn a_rejected_token_is_forgotten_by_both_reads() {
-    use axum::response::IntoResponse;
     let (base, _) = storage_stub(|| axum::http::StatusCode::UNAUTHORIZED.into_response()).await;
     let delivery = delivery_reading_from(base);
-    let remember = |delivery: &GoogleDelivery| {
-        *delivery.token.try_lock().unwrap() = Some(CachedToken {
-            value: "stale".to_string(),
-            expires_at: i64::MAX,
-        });
-    };
-
-    remember(&delivery);
+    remember(&delivery, "stale", i64::MAX);
     assert!(
         delivery
             .object_size("codetrial/abc.mp4", "stale")
@@ -404,7 +411,7 @@ async fn a_rejected_token_is_forgotten_by_both_reads() {
     );
     assert!(delivery.token.try_lock().unwrap().is_none(), "object_size");
 
-    remember(&delivery);
+    remember(&delivery, "stale", i64::MAX);
     assert!(
         delivery
             .object_range("codetrial/abc.mp4", "stale", 0, 4)
@@ -425,7 +432,7 @@ async fn transfer_with_expiry(
     use axum::body::Bytes;
     use axum::extract::{DefaultBodyLimit, State};
     use axum::http::{HeaderMap, Method, StatusCode, Uri};
-    use axum::response::{IntoResponse, Response};
+    use axum::response::Response;
     use std::sync::atomic::{AtomicI64, Ordering};
 
     struct Stub {
@@ -562,16 +569,7 @@ async fn transfer_with_expiry(
         .with_state(std::sync::Arc::clone(&stub));
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
 
-    let mut delivery = delivery_reading_from(base.clone());
-    delivery.credentials.private_key =
-        rsa_key(include_str!("../test-only-private-key.pem")).unwrap();
-    delivery.credentials.client_email = "delivery@example.com".to_string();
-    delivery.credentials.token_uri = format!("{base}/token");
-    delivery.now = Arc::new(move || now.load(Ordering::SeqCst));
-    *delivery.token.lock().await = Some(CachedToken {
-        value: "old-token".to_string(),
-        expires_at: 120,
-    });
+    let delivery = signing_delivery(base, now);
 
     let result = tokio::time::timeout(Duration::from_secs(10), async {
         let file = match delivery.find_file("rec-1").await? {
@@ -590,38 +588,26 @@ async fn transfer_with_expiry(
     (result, requests)
 }
 
+/// How many of `requests` start with `prefix`.
+fn sent(requests: &[String], prefix: &str) -> usize {
+    requests
+        .iter()
+        .filter(|request| request.starts_with(prefix))
+        .count()
+}
+
 async fn assert_transfer_refreshes_after(stage: &'static str) {
     let (result, requests) = transfer_with_expiry(stage, false).await;
     assert_eq!(result, Ok(()), "{stage}: {requests:?}");
+    assert_eq!(sent(&requests, "POST /token "), 1, "{stage}: {requests:?}");
     assert_eq!(
-        requests
-            .iter()
-            .filter(|request| request.starts_with("POST /token "))
-            .count(),
+        sent(&requests, "PATCH /upload/drive/v3/files/file-1 "),
         1,
         "{stage}: {requests:?}"
     );
+    assert_eq!(sent(&requests, "PUT /session "), 2, "{stage}: {requests:?}");
     assert_eq!(
-        requests
-            .iter()
-            .filter(|request| request.starts_with("PATCH /upload/drive/v3/files/file-1 "))
-            .count(),
-        1,
-        "{stage}: {requests:?}"
-    );
-    assert_eq!(
-        requests
-            .iter()
-            .filter(|request| request.starts_with("PUT /session "))
-            .count(),
-        2,
-        "{stage}: {requests:?}"
-    );
-    assert_eq!(
-        requests
-            .iter()
-            .filter(|request| request.starts_with("GET /b/staging/o/recording.mp4 "))
-            .count(),
+        sent(&requests, "GET /b/staging/o/recording.mp4 "),
         3,
         "metadata and exactly two ranges: {stage}: {requests:?}"
     );
@@ -647,16 +633,8 @@ async fn a_transfer_refreshes_after_duplicate_search() {
 async fn a_transfer_adopts_metadata_left_by_a_lost_creation_reply() {
     let (result, requests) = transfer_with_expiry("placeholder", false).await;
     assert_eq!(result, Ok(()), "{requests:?}");
-    assert!(
-        requests
-            .iter()
-            .any(|request| request.starts_with("PATCH /upload/drive/v3/files/file-1 "))
-    );
-    assert!(
-        !requests
-            .iter()
-            .any(|request| request.starts_with("POST /drive/v3/files "))
-    );
+    assert!(sent(&requests, "PATCH /upload/drive/v3/files/file-1 ") > 0);
+    assert_eq!(sent(&requests, "POST /drive/v3/files "), 0);
 }
 
 #[tokio::test]
@@ -668,22 +646,12 @@ async fn a_transfer_refreshes_after_metadata() {
 async fn a_transfer_reuses_a_valid_cached_token() {
     let (result, requests) = transfer_with_expiry("", false).await;
     assert_eq!(result, Ok(()), "{requests:?}");
-    assert!(
-        requests
-            .iter()
-            .all(|request| !request.starts_with("POST /token "))
-    );
+    assert_eq!(sent(&requests, "POST /token "), 0);
     assert_eq!(
-        requests.iter().filter(|request| request.starts_with("GET /b/staging/o/recording.mp4 Bearer old-token")).count(),
+        sent(&requests, "GET /b/staging/o/recording.mp4 Bearer old-token"),
         3
     );
-    assert_eq!(
-        requests
-            .iter()
-            .filter(|request| request.starts_with("PUT /session "))
-            .count(),
-        2
-    );
+    assert_eq!(sent(&requests, "PUT /session "), 2);
 }
 
 #[tokio::test]
@@ -693,18 +661,9 @@ async fn a_failed_refresh_stops_before_the_next_range() {
         result.unwrap_err().contains("token request was refused"),
         "{requests:?}"
     );
+    assert_eq!(sent(&requests, "POST /token "), 1);
     assert_eq!(
-        requests
-            .iter()
-            .filter(|request| request.starts_with("POST /token "))
-            .count(),
-        1
-    );
-    assert_eq!(
-        requests
-            .iter()
-            .filter(|request| request.starts_with("GET /b/staging/o/recording.mp4 "))
-            .count(),
+        sent(&requests, "GET /b/staging/o/recording.mp4 "),
         2,
         "metadata and the first range only: {requests:?}"
     );
@@ -713,27 +672,14 @@ async fn a_failed_refresh_stops_before_the_next_range() {
 /// The margin is strict: 61 seconds left is reusable, exactly 60 is not.
 #[tokio::test]
 async fn the_token_refreshes_at_the_sixty_second_margin() {
-    use axum::response::IntoResponse;
     use std::sync::atomic::{AtomicI64, Ordering};
 
     let (base, seen) = storage_stub(|| {
         axum::Json(json!({"access_token": "fresh-token", "expires_in": 3600})).into_response()
     })
     .await;
-    let mut delivery = delivery_reading_from(base.clone());
-    delivery.credentials.private_key =
-        rsa_key(include_str!("../test-only-private-key.pem")).unwrap();
-    delivery.credentials.client_email = "delivery@example.com".to_string();
-    delivery.credentials.token_uri = format!("{base}/token");
     let clock = Arc::new(AtomicI64::new(59));
-    delivery.now = Arc::new({
-        let clock = std::sync::Arc::clone(&clock);
-        move || clock.load(Ordering::SeqCst)
-    });
-    *delivery.token.lock().await = Some(CachedToken {
-        value: "old-token".to_string(),
-        expires_at: 120,
-    });
+    let delivery = signing_delivery(base, Arc::clone(&clock));
 
     assert_eq!(delivery.access_token().await, Ok("old-token".to_string()));
     assert!(seen.lock().unwrap().is_empty());
@@ -773,7 +719,6 @@ async fn a_failed_status_query_does_not_name_the_session_address() {
 /// that is only unwell, and a session that is gone.
 #[tokio::test]
 async fn a_session_status_says_progress_finished_unwell_or_gone() {
-    use axum::response::IntoResponse;
     let answer = |status: u16, range: Option<&'static str>, body: &'static str| async move {
         let router = axum::Router::new().fallback(move || async move {
             let mut response =
@@ -786,9 +731,7 @@ async fn a_session_status_says_progress_finished_unwell_or_gone() {
             }
             response
         });
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let base = serve(router).await;
         let delivery = delivery_reading_from(base.clone());
         delivery
             .session_progress(&format!("{base}/session"), 100)
@@ -841,7 +784,7 @@ async fn transfer_whose_chunk_is_answered(
     use axum::body::Bytes;
     use axum::extract::State;
     use axum::http::{HeaderMap, Method, StatusCode, Uri};
-    use axum::response::{IntoResponse, Response};
+    use axum::response::Response;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct Stub {
@@ -923,10 +866,7 @@ async fn transfer_whose_chunk_is_answered(
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
 
     let delivery = delivery_reading_from(base);
-    *delivery.token.lock().await = Some(CachedToken {
-        value: "token".to_string(),
-        expires_at: 100_000,
-    });
+    remember(&delivery, "token", 100_000);
     let result = tokio::time::timeout(
         Duration::from_secs(10),
         delivery.transfer("recording.mp4", "file-9"),
@@ -1017,7 +957,6 @@ async fn an_upload_answer_naming_another_file_fails_the_transfer() {
 /// go on to record an empty file id and upload to it.
 #[tokio::test]
 async fn a_created_file_without_an_id_is_refused() {
-    use axum::response::IntoResponse;
     let (base, seen) = storage_stub(|| axum::Json(json!({})).into_response()).await;
     let delivery = delivery_reading_from(base);
     assert_eq!(
@@ -1039,7 +978,6 @@ async fn a_created_file_without_an_id_is_refused() {
 #[tokio::test]
 async fn a_failed_create_says_whether_drive_may_have_made_the_file() {
     use axum::http::StatusCode;
-    use axum::response::IntoResponse;
     let answers: [(fn() -> axum::response::Response, bool); 4] = [
         (|| StatusCode::BAD_REQUEST.into_response(), false),
         (|| StatusCode::TOO_MANY_REQUESTS.into_response(), false),
@@ -1088,13 +1026,9 @@ async fn a_failed_create_says_whether_drive_may_have_made_the_file() {
 /// `?` or `#` in one would address another resource or drop the query.
 #[tokio::test]
 async fn drive_ids_are_escaped_as_one_path_segment() {
-    use axum::response::IntoResponse;
     let (base, seen) = storage_stub(|| axum::Json(json!({ "id": "perm-1" })).into_response()).await;
     let delivery = delivery_reading_from(base);
-    *delivery.token.lock().await = Some(CachedToken {
-        value: "cached-token".into(),
-        expires_at: 3600,
-    });
+    remember(&delivery, "cached-token", 3600);
     let file = "a/b?c#d";
 
     assert_eq!(

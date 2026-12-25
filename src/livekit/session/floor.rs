@@ -15,8 +15,8 @@ fn value(time: Option<i64>) -> String {
 /// so the clock is only read when a record is written.
 pub(in crate::livekit) fn observe_floor(
     room: &str,
-    activity: &mut RuntimeActivity,
-    probes: &TurnProbes,
+    activity: &RuntimeActivity,
+    probes: &mut TurnProbes,
     state: &RuntimeState,
     event: Event,
 ) {
@@ -32,8 +32,8 @@ pub(in crate::livekit) fn observe_floor(
 
 pub(super) fn write_floor(
     room: &str,
-    activity: &mut RuntimeActivity,
-    probes: &TurnProbes,
+    activity: &RuntimeActivity,
+    probes: &mut TurnProbes,
     clock: impl Fn() -> String,
     event: Event,
     output: &mut impl std::io::Write,
@@ -45,7 +45,7 @@ pub(super) fn write_floor(
     // Sampling is lazy: most events emit nothing, including audio chunks.
     let mut at = None;
     let mut sample = None;
-    activity.floor_tracker.observe(event, now, &mut |record| {
+    probes.floor_tracker.observe(event, now, &mut |record| {
         let at = at.get_or_insert_with(&clock);
         let sample = sample.get_or_insert_with(|| latency.observation_clock());
         let number = |key: &str| value(sample[key].as_i64());
@@ -61,8 +61,8 @@ pub(super) fn write_floor(
 
 pub(in crate::livekit) fn reconcile_floor(
     room: &str,
-    activity: &mut RuntimeActivity,
-    probes: &TurnProbes,
+    activity: &RuntimeActivity,
+    probes: &mut TurnProbes,
     clock: impl Fn() -> String,
     playing: bool,
     output: &mut impl std::io::Write,

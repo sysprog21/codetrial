@@ -8,7 +8,6 @@ The receipt is written by the function scripts/test.sh defines, in a scratch
 repository, not by a copy of its shape.
 """
 
-import importlib.util
 import json
 import re
 import shlex
@@ -18,16 +17,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import support
+
 try:
     import tomllib  # noqa: F401  (the checker reads the toolchain pin with it)
 except ImportError:
     tomllib = None
 
-SPEC = importlib.util.spec_from_file_location(
-    "support", Path(__file__).with_name("support.py")
-)
-support = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(support)
 
 ROOT = support.ROOT
 SOURCE = (ROOT / "scripts/test.sh").read_text()
@@ -74,10 +70,7 @@ def run_script(script, *args):
 
 
 def load(path):
-    spec = importlib.util.spec_from_file_location(path.stem.replace("-", "_"), path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    return support.load(path)
 
 
 class SharedSchema(unittest.TestCase):

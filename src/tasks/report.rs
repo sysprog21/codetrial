@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use serde_json::{Value, json};
 
 use super::session::{Support, TaskSession};
-use super::{TaskError, bounded_text, invalid};
+use super::{TaskError, bounded_text, invalid, word_char};
 
 /// Evidence references per dimension, and gaps or next actions per review.
 const MAX_REVIEW_ROWS: usize = 8;
@@ -124,7 +124,7 @@ fn tokens(text: &str) -> Vec<String> {
     let mut result = Vec::new();
     let mut word = String::new();
     for c in text.chars().chain(std::iter::once('\0')) {
-        if c.is_alphanumeric() || c == '_' {
+        if word_char(c) {
             word.push(c);
         } else {
             if !word.is_empty() {
@@ -136,20 +136,6 @@ fn tokens(text: &str) -> Vec<String> {
         }
     }
     result
-}
-
-/// Whether `text` shares a run of twelve consecutive tokens with the
-/// reference, given the reference's runs.
-fn shares_run(windows: &HashSet<&[String]>, text: &str) -> bool {
-    tokens(text)
-        .windows(12)
-        .any(|window| windows.contains(window))
-}
-
-#[cfg(test)]
-pub fn reference_overlap(text: &str, reference: &str) -> bool {
-    let reference = tokens(reference);
-    shares_run(&reference.windows(12).collect(), text)
 }
 
 pub fn validate(session: &TaskSession, value: &Value, reference: &str) -> Result<(), TaskError> {
@@ -167,7 +153,13 @@ pub(crate) fn refusals(
     // The reference is tokenized once per review, not once per narrative.
     let reference = tokens(reference);
     let windows: HashSet<&[String]> = reference.windows(12).collect();
-    let reference_overlap = |text: &str| shares_run(&windows, text);
+
+    // Whether `text` shares a run of twelve consecutive tokens with it.
+    let reference_overlap = |text: &str| {
+        tokens(text)
+            .windows(12)
+            .any(|window| windows.contains(window))
+    };
     let defense = session.facts().defense();
     let fields: &[&str] = if defense.is_some() {
         &["dimensions", "gaps", "nextActions", "explanations"]
@@ -385,14 +377,19 @@ fn rated(
             .filter(|rating| *rating <= 3)
             .ok_or_else(|| invalid("rating must be integer 0..3 or null"))?;
 
+        let cited: Vec<&str> = evidence
+            .iter()
+            .filter(|reference| reference["kind"] == "turn")
+            .filter_map(|reference| reference["id"].as_str())
+            .collect();
+
         // A turn the recognizer did not return as English carries no content
         // the review can rate; it may only explain a null.
-        let has_turn = evidence.iter().any(|reference| {
-            reference["kind"] == "turn"
-                && reference["id"]
-                    .as_str()
-                    .and_then(|id| session.evidence().turn_text(id))
-                    .is_some_and(|text| !crate::agent::is_unrecognized_speech(text))
+        let has_turn = cited.iter().any(|id| {
+            session
+                .evidence()
+                .turn_text(id)
+                .is_some_and(|text| !crate::agent::is_unrecognized_speech(text))
         });
         let has_run = evidence.iter().any(|reference| {
             reference["kind"] == "run"
@@ -408,21 +405,14 @@ fn rated(
         {
             return Err(invalid("numeric rating needs reliable evidence"));
         }
-        let cited: Vec<&str> = evidence
-            .iter()
-            .filter(|reference| reference["kind"] == "turn")
-            .filter_map(|reference| reference["id"].as_str())
-            .collect();
         if rating == 0 && !session.evidence().unresolved_check_kept_any(&cited) {
             return Err(invalid("zero needs an observed unresolved opportunity"));
         }
 
         // The support each cited turn was recorded with, on every check that
         // kept it.
-        let bindings: Vec<Support> = evidence
+        let bindings: Vec<Support> = cited
             .iter()
-            .filter(|reference| reference["kind"] == "turn")
-            .filter_map(|reference| reference["id"].as_str())
             .flat_map(|id| session.evidence().turn_supports(id))
             .collect();
         let supported = bindings.iter().any(|kind| *kind != Support::None);
@@ -434,11 +424,7 @@ fn rated(
         // provenance of a hinted rating. It does not make a later independent
         // answer supported, as a hint is about one item.
         let hinted = support == Support::ConceptualHint
-            && evidence
-                .iter()
-                .filter(|reference| reference["kind"] == "turn")
-                .filter_map(|reference| reference["id"].as_str())
-                .any(|id| session.after_defense_hint(id));
+            && cited.iter().any(|id| session.after_defense_hint(id));
         if rating == 2 && (support == Support::None || !(supported || hinted)) {
             return Err(invalid("supported rating needs support provenance"));
         }

@@ -1,36 +1,21 @@
-import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
+import { DEFAULT_RUNTIME_CONFIG } from "./source.js";
 import {
-  DEFAULT_RUNTIME_CONFIG,
-  FAKE_SPEECH_CAPTURE,
-  launchChromium,
-  startStaticServer,
-} from "./source.js";
+  FAKE_MEDIA,
+  base,
+  browserSuite,
+  it,
+  openPage,
+  readyToStart,
+  waitForEnabled,
+  waitForWords,
+  waitForText,
+} from "./suite.js";
 
-let browser;
-let server;
-let base;
-before(async () => {
-  browser = await launchChromium({
-    args: [
-      "--use-fake-device-for-media-stream",
-      "--use-fake-ui-for-media-stream",
-      FAKE_SPEECH_CAPTURE,
-    ],
-  });
-  if (browser)
-    ({ server, base } = await startStaticServer({
-      runtimeConfig: DEFAULT_RUNTIME_CONFIG,
-    }));
-});
-after(async () => {
-  await browser?.close();
-  await new Promise((resolve) => (server ? server.close(resolve) : resolve()));
-});
+browserSuite({ args: FAKE_MEDIA, runtimeConfig: DEFAULT_RUNTIME_CONFIG });
 
 async function preflight(t, { enumeration = true, deviceIds = true } = {}) {
-  const page = await browser.newPage();
-  t.after(() => page.close());
+  const page = await openPage(t);
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   t.after(() => assert.deepEqual(errors, []));
@@ -106,8 +91,7 @@ async function preflight(t, { enumeration = true, deviceIds = true } = {}) {
   return page;
 }
 
-test("preflight offers one default and microphone devices without changing initial capture", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("preflight offers one default and microphone devices without changing initial capture", async (t) => {
   const page = await preflight(t);
   assert.deepEqual(
     await page.locator("#preflight-input option").allTextContents(),
@@ -134,14 +118,9 @@ test("preflight offers one default and microphone devices without changing initi
   );
 });
 
-test("switching microphones closes the gate until the replacement proves sound", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("switching microphones closes the gate until the replacement proves sound", async (t) => {
   const page = await preflight(t);
-  await page.locator("#camera-skip").click();
-  await page.locator("#audio-heard").click();
-  await page.waitForFunction(
-    () => !document.querySelector("#audio-check-join").disabled,
-  );
+  await readyToStart(page);
   await page.evaluate(() => {
     window.heldInput = "usb";
   });
@@ -164,14 +143,11 @@ test("switching microphones closes the gate until the replacement proves sound",
     window.heldInput = null;
     window.releaseInput();
   });
-  await page.waitForFunction(
-    () => !document.querySelector("#audio-check-join").disabled,
-  );
+  await waitForEnabled(page, "#audio-check-join");
   assert.equal(await page.locator("#audio-heard").textContent(), "Confirmed");
 });
 
-test("rapid microphone selections discard an earlier pending grant", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("rapid microphone selections discard an earlier pending grant", async (t) => {
   const page = await preflight(t);
   await page.evaluate(() => {
     window.heldInput = "usb";
@@ -205,8 +181,7 @@ test("rapid microphone selections discard an earlier pending grant", async (t) =
   );
 });
 
-test("a browser without device enumeration still captures the default microphone", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("a browser without device enumeration still captures the default microphone", async (t) => {
   const page = await preflight(t, { enumeration: false });
   assert.equal(await page.locator("#preflight-input").isDisabled(), true);
   assert.match(
@@ -222,8 +197,7 @@ test("a browser without device enumeration still captures the default microphone
   );
 });
 
-test("unsupported device-id constraints keep microphone selection on default", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("unsupported device-id constraints keep microphone selection on default", async (t) => {
   const page = await preflight(t, { deviceIds: false });
   assert.equal(await page.locator("#preflight-input").isDisabled(), true);
   assert.equal(await page.locator("#preflight-input").inputValue(), "");
@@ -233,17 +207,16 @@ test("unsupported device-id constraints keep microphone selection on default", a
   );
 });
 
-test("a refused microphone blocks preflight until a different device succeeds", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("a refused microphone blocks preflight until a different device succeeds", async (t) => {
   const page = await preflight(t);
   await page.evaluate(() => {
     window.refusedInput = "usb";
   });
   await page.locator("#preflight-input").selectOption("usb");
-  await page.waitForFunction(() =>
-    document
-      .querySelector("#audio-check-status")
-      .textContent.includes("Selected microphone refused"),
+  await waitForWords(
+    page,
+    "#audio-check-status",
+    "Selected microphone refused",
   );
   assert.equal(await page.locator("#audio-check-join").isDisabled(), true);
   assert.equal(
@@ -260,8 +233,7 @@ test("a refused microphone blocks preflight until a different device succeeds", 
   );
 });
 
-test("failed capture retries preserve device menus until a grant or devicechange", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("failed capture retries preserve device menus until a grant or devicechange", async (t) => {
   const page = await preflight(t);
   await page.evaluate(() => {
     const enumerate = navigator.mediaDevices.enumerateDevices;
@@ -293,25 +265,24 @@ test("failed capture retries preserve device menus until a grant or devicechange
       "Granted headset";
   });
   await page.locator("#preflight-input").selectOption("headset");
-  await page.waitForFunction(
-    () =>
-      document.querySelector('#preflight-input option[value="headset"]')
-        .textContent === "Granted headset",
+  await waitForText(
+    page,
+    '#preflight-input option[value="headset"]',
+    "Granted headset",
   );
   await page.evaluate(() => {
     window.inputs.find((device) => device.deviceId === "usb").label =
       "Reconnected USB";
     navigator.mediaDevices.dispatchEvent(new Event("devicechange"));
   });
-  await page.waitForFunction(
-    () =>
-      document.querySelector('#preflight-input option[value="usb"]')
-        .textContent === "Reconnected USB",
+  await waitForText(
+    page,
+    '#preflight-input option[value="usb"]',
+    "Reconnected USB",
   );
 });
 
-test("unplugging the selected microphone requests default and reconnecting refreshes choices", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("unplugging the selected microphone requests default and reconnecting refreshes choices", async (t) => {
   const page = await preflight(t);
   await page.locator("#preflight-input").selectOption("usb");
   await page.waitForFunction(
@@ -347,8 +318,7 @@ test("unplugging the selected microphone requests default and reconnecting refre
   assert.equal(await page.locator("#preflight-input").inputValue(), "");
 });
 
-test("microphone enumeration errors recover and ignore an older reply", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("microphone enumeration errors recover and ignore an older reply", async (t) => {
   const page = await preflight(t);
   await page.evaluate(() => {
     navigator.mediaDevices.enumerateDevices = async () => {
@@ -356,11 +326,7 @@ test("microphone enumeration errors recover and ignore an older reply", async (t
     };
     navigator.mediaDevices.dispatchEvent(new Event("devicechange"));
   });
-  await page.waitForFunction(() =>
-    document
-      .querySelector("#preflight-input-note")
-      .textContent.includes("could not be listed"),
-  );
+  await waitForWords(page, "#preflight-input-note", "could not be listed");
   assert.equal(
     await page.locator("#preflight-input-note").textContent(),
     "Microphones could not be listed. Check your browser permissions and reload the page.",
@@ -391,15 +357,10 @@ test("microphone enumeration errors recover and ignore an older reply", async (t
   assert.equal(await page.locator("#preflight-input option").count(), 3);
 });
 
-test("the chosen microphone track is the one handed to LiveKit", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("the chosen microphone track is the one handed to LiveKit", async (t) => {
   const page = await preflight(t);
   await page.locator("#preflight-input").selectOption("usb");
-  await page.locator("#camera-skip").click();
-  await page.locator("#audio-heard").click();
-  await page.waitForFunction(
-    () => !document.querySelector("#audio-check-join").disabled,
-  );
+  await readyToStart(page);
   const selected = await page.evaluate(() => window.microphones.at(-1).id);
   await page.route("**/api/token", (route) =>
     route.fulfill({
@@ -443,8 +404,7 @@ test("the chosen microphone track is the one handed to LiveKit", async (t) => {
   ]);
 });
 
-test("leaving preflight stops a microphone grant that arrives late", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("leaving preflight stops a microphone grant that arrives late", async (t) => {
   const page = await preflight(t);
   await page.evaluate(() => {
     window.heldInput = "usb";

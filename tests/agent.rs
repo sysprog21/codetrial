@@ -19,18 +19,7 @@ fn instructions(problem: &Problem, duration_min: u32) -> String {
     build_instructions_for_plan(
         problem,
         duration_min,
-        &codetrial::runtime::RuntimeOptions {
-            voice: None,
-            accent: None,
-            example_drawing_enabled: false,
-            candidate_led_enabled: false,
-            profile: InterviewProfile::default(),
-            grounding: InterviewGrounding::default(),
-            interview_loop: InterviewLoop::CodingBehavioral,
-            examples_hidden: false,
-            interview_mode: InterviewMode::Coding,
-            code_execution_disabled: false,
-        },
+        &codetrial::runtime::RuntimeOptions::default(),
     )
 }
 
@@ -40,16 +29,8 @@ fn board_instructions(problem: &Problem, duration_min: u32) -> String {
         problem,
         duration_min,
         &codetrial::runtime::RuntimeOptions {
-            voice: None,
-            accent: None,
-            example_drawing_enabled: false,
-            candidate_led_enabled: false,
-            profile: InterviewProfile::default(),
-            grounding: InterviewGrounding::default(),
-            interview_loop: InterviewLoop::CodingBehavioral,
-            examples_hidden: false,
             interview_mode: InterviewMode::Whiteboard,
-            code_execution_disabled: false,
+            ..Default::default()
         },
     )
 }
@@ -58,6 +39,68 @@ fn board_instructions(problem: &Problem, duration_min: u32) -> String {
 /// written from, by the rule `words::names_title` shares with the generator.
 fn names_source(problem: &Problem, text: &str) -> bool {
     words::names_title(problem.source_title().unwrap_or(""), text)
+}
+
+/// A report request with nothing in it but the problem.
+fn report_input(problem: &Problem) -> ReportPromptInput<'_> {
+    ReportPromptInput {
+        problem,
+        interview_mode: InterviewMode::Coding,
+        board_attached: false,
+        transcript: "",
+        rolling_assessment: "",
+        final_code: "",
+        language: "python",
+        hints_used: 0,
+        hint_rung: 0,
+        volunteered_hints: 0,
+        duration_min: 45,
+        elapsed_min: 12.0,
+        test_summary: "",
+        practice_level: None,
+        evidence: "",
+        behavioral_round: BehavioralRound::Opened,
+        follow_up_release: FollowUpRelease::Withheld,
+        communication_evidence: CommunicationEvidence::Sufficient,
+    }
+}
+
+/// An event that arrives long after the last test reaction.
+fn deliver(state: &mut RuntimeState, topic: &str, payload: &Value) -> DataEventResult {
+    apply_data_event(state, topic, payload, 99.0)
+}
+
+/// The interviewer recording `phase` as observed.
+fn note_observed(
+    state: &mut RuntimeState,
+    phase: impl AsRef<str>,
+    source: &str,
+    confidence: impl Into<Value>,
+    summary: impl AsRef<str>,
+) -> Result<FrameworkEvidence, &'static str> {
+    record_framework_evidence(
+        state,
+        &json!({
+            "phase": phase.as_ref(),
+            "source": source,
+            "kind": "observed",
+            "confidence": confidence.into(),
+            "summary": summary.as_ref(),
+        }),
+    )
+}
+
+/// A phase recorded from what the candidate said.
+fn spoken(at_ms: u64, phase: FrameworkPhase, summary: &str) -> FrameworkEvidence {
+    FrameworkEvidence {
+        at_ms,
+        phase,
+        source: EvidenceSource::CandidateSpeech,
+        kind: EvidenceKind::Observed,
+        confidence: 90,
+        summary: summary.to_string(),
+        framework_version: FRAMEWORK_VERSION,
+    }
 }
 
 struct IntegrityEventInput<'a> {
@@ -69,6 +112,21 @@ struct IntegrityEventInput<'a> {
     source: &'a str,
     duration_ms: u64,
     detail: Option<&'a str>,
+}
+
+impl Default for IntegrityEventInput<'_> {
+    fn default() -> Self {
+        Self {
+            seq: 1,
+            prev_hash: "",
+            event_type: "MEDIA_PREFLIGHT_PASSED",
+            at: "2026-08-15T00:00:00.000Z",
+            severity: "info",
+            source: "preflight",
+            duration_ms: 0,
+            detail: None,
+        }
+    }
 }
 
 fn integrity_event(input: IntegrityEventInput<'_>) -> Value {
@@ -277,625 +335,389 @@ fn prompt_samples() -> Value {
     let reaction_test_summary = format_test_run_for_reaction(&sample_test_run, 1);
     let report_test_summary = format_test_run(Some(&sample_test_run), 1);
     let mut prompts = json!({
-        "roundStarted": round_started(),
-        "roundSkipped": round_skipped(InterviewMode::Coding),
-        "roundSkippedBoard": round_skipped(InterviewMode::Whiteboard),
-        "compressedContextBehavioral": compressed_context(&behavioral_state),
-        "compressedContextEmpty": compressed_context(&RuntimeState::default()),
-        "compressedContextCoding": compressed_context(&cold_state),
-        "compressedContextBehavioralTruncated": compressed_context(&RuntimeState {
-            behavioral_round_started: true,
-            behavioral_round_transcript_start: 0,
-            transcript: vec![overflowing_turn()],
-            ..RuntimeState::default()
-        }),
-        "coldRestartBehavioral": cold_restart(&behavioral_state),
-        "coldRestartBehavioralInFlight": cold_restart(&RuntimeState {
-            behavioral_round_started: true,
-            behavioral_round_transcript_start: 1,
-            behavioral_round_prior_turn: Some((0, "Interviewer: That covers the code.".to_string())),
-            transcript: vec!["Interviewer: That covers the code. Tell me about a tricky bug you tracked down.".to_string()],
-            ..RuntimeState::default()
-        }),
-        "coldRestartBehavioralOpened": cold_restart(&RuntimeState {
-            behavioral_round_started: true,
-            behavioral_round_transcript_start: 1,
-            transcript: vec!["Candidate: The map lookup is constant time.".to_string()],
-            ..RuntimeState::default()
-        }),
-        "coldRestartBehavioralTruncated": cold_restart(&RuntimeState {
-            behavioral_round_started: true,
-            behavioral_round_transcript_start: 0,
-            transcript: vec![overflowing_turn()],
-            ..RuntimeState::default()
-        }),
-        "timeBehavioral": behavioral_time_warning(),
-        "interviewerAccents": INTERVIEWER_ACCENTS.iter().map(|accent| (*accent, interviewer_accent_instruction(accent).unwrap())).collect::<std::collections::BTreeMap<_, _>>(),
-        "instructions": instructions(problem, 45),
-        "instructionsProfile": build_instructions_for_plan(problem,
-            45,
-            &codetrial::runtime::RuntimeOptions {
-                voice: None,
-                accent: None,
-            example_drawing_enabled: false,
-            candidate_led_enabled: false,
-                profile: full_profile,
-                grounding: InterviewGrounding::default(),
-                interview_loop: InterviewLoop::CodingBehavioral,
-                examples_hidden: false,
+            "roundStarted": round_started(),
+            "roundSkipped": round_skipped(InterviewMode::Coding),
+            "roundSkippedBoard": round_skipped(InterviewMode::Whiteboard),
+            "compressedContextBehavioral": compressed_context(&behavioral_state),
+            "compressedContextEmpty": compressed_context(&RuntimeState::default()),
+            "compressedContextCoding": compressed_context(&cold_state),
+            "compressedContextBehavioralTruncated": compressed_context(&RuntimeState {
+                behavioral_round_started: true,
+                behavioral_round_transcript_start: 0,
+                transcript: vec![overflowing_turn()],
+                ..RuntimeState::default()
+            }),
+            "coldRestartBehavioral": cold_restart(&behavioral_state),
+            "coldRestartBehavioralInFlight": cold_restart(&RuntimeState {
+                behavioral_round_started: true,
+                behavioral_round_transcript_start: 1,
+                behavioral_round_prior_turn: Some((0, "Interviewer: That covers the code.".to_string())),
+                transcript: vec!["Interviewer: That covers the code. Tell me about a tricky bug you tracked down.".to_string()],
+                ..RuntimeState::default()
+            }),
+            "coldRestartBehavioralOpened": cold_restart(&RuntimeState {
+                behavioral_round_started: true,
+                behavioral_round_transcript_start: 1,
+                transcript: vec!["Candidate: The map lookup is constant time.".to_string()],
+                ..RuntimeState::default()
+            }),
+            "coldRestartBehavioralTruncated": cold_restart(&RuntimeState {
+                behavioral_round_started: true,
+                behavioral_round_transcript_start: 0,
+                transcript: vec![overflowing_turn()],
+                ..RuntimeState::default()
+            }),
+            "timeBehavioral": behavioral_time_warning(),
+            "interviewerAccents": INTERVIEWER_ACCENTS.iter().map(|accent| (*accent, interviewer_accent_instruction(accent).unwrap())).collect::<std::collections::BTreeMap<_, _>>(),
+            "instructions": instructions(problem, 45),
+            "instructionsProfile": build_instructions_for_plan(problem,
+                45,
+                &codetrial::runtime::RuntimeOptions {
+                    profile: full_profile,
+    ..Default::default()
+    },
+            ),
+            "instructionsExamplesHidden": build_instructions_for_plan(problem,
+                45,
+                &codetrial::runtime::RuntimeOptions {
+                    examples_hidden: true,
+    ..Default::default()
+    },
+            ),
+            "boardInstructions": board_instructions(problem, 45),
+            "greeting": greeting(InterviewMode::Coding),
+            "chosenLanguageGreeting": greeting_with_language("Java"),
+            "boardGreeting": greeting(InterviewMode::Whiteboard),
+            "boardSilenceEmpty": board_silence_nudge(&empty, 0, false),
+            "boardSilenceDrawn": board_silence_nudge(&board_working, 17, false),
+            "boardSilenceCandidateLed": board_silence_nudge(&board_working, 17, true),
+            "boardColdRestart": cold_restart(&RuntimeState {
+                interview_mode: InterviewMode::Whiteboard,
+                board_snapshots: 4,
+                board_strokes: 22,
+                ..RuntimeState::default()
+            }),
+            "boardColdRestartEmpty": cold_restart(&RuntimeState {
+                interview_mode: InterviewMode::Whiteboard,
+                ..RuntimeState::default()
+            }),
+            "readBoard": read_board_text(22, 4, Some(9), 31),
+            "readBoardEmpty": read_board_text(0, 0, None, 44),
+            "languageChoice": language_choice("C++", LanguageChoiceContext::Start),
+            "languageSwitch": language_choice("Java", LanguageChoiceContext::SwitchWithCode),
+            "languageContinue": language_choice("C", LanguageChoiceContext::Continue),
+            "silenceBehavioral": behavioral_silence_nudge(),
+            "silenceEmpty": silence_nudge(&RuntimeState::default(), &empty, None),
+            "silenceEarly": silence_nudge(&RuntimeState::default(), &early, None),
+            "silenceWorking": silence_nudge(&working_state, &working, Some(&excerpt)),
+            "silenceCandidateLed": silence_nudge(
+                &RuntimeState {
+                    candidate_led_enabled: true,
+                    ..RuntimeState::default()
+                },
+                &empty,
+                None,
+            ),
+
+            // Repeat and Example recorded but Algorithm is not: the
+            // conversation could still be back in Example, so
+            // `candidate_led_certain` must stay false and the hedged
+            // `unwritten` branch, with the trailing candidate-led clause
+            // appended, must run unchanged.
+            "silenceCandidateLedInExample": silence_nudge(
+                &RuntimeState {
+                    candidate_led_enabled: true,
+                    framework_evidence: vec![
+                        spoken(0, FrameworkPhase::Repeat, "Restated the problem."),
+                        spoken(0, FrameworkPhase::Example, "Walked through an example."),
+                    ],
+                    ..RuntimeState::default()
+                },
+                &empty,
+                None,
+            ),
+
+            // Repeat, Example and Algorithm all recorded, an untouched editor,
+            // and `unwritten` would name the next step: the scoped open
+            // question must lead the branch instead of being appended beside
+            // the unwritten text, which is what caused the two instructions at
+            // once this guards against.
+            "silenceCandidateLedBeforeCoding": silence_nudge(
+                &RuntimeState {
+                    candidate_led_enabled: true,
+                    framework_evidence: vec![
+                        spoken(0, FrameworkPhase::Repeat, "Restated the problem."),
+                        spoken(0, FrameworkPhase::Example, "Walked through an example."),
+                        spoken(0, FrameworkPhase::Algorithm, "Outlined a planned algorithm."),
+                    ],
+                    ..RuntimeState::default()
+                },
+                &empty,
+                None,
+            ),
+
+            // Same evidence as `silenceCandidateLedBeforeCoding`, but Example
+            // has a second entry recorded after Algorithm: accumulated evidence
+            // cannot tell this apart from a candidate who covered all three
+            // phases once and stalled before touching the editor, which is
+            // exactly the gap `candidate_led_scoped_question` closes. The
+            // output must be the same scoped text, not an outright open
+            // question, so a live return to Example still gets what it would
+            // without candidate-led enabled.
+            "silenceCandidateLedReturnedToExample": silence_nudge(
+                &RuntimeState {
+                    candidate_led_enabled: true,
+                    framework_evidence: vec![
+                        spoken(0, FrameworkPhase::Repeat, "Restated the problem."),
+                        spoken(0, FrameworkPhase::Example, "Walked through an example."),
+                        spoken(0, FrameworkPhase::Algorithm, "Outlined a planned algorithm."),
+                        spoken(1_000, FrameworkPhase::Example, "Reconsidered the example after a new edge case."),
+                    ],
+                    ..RuntimeState::default()
+                },
+                &empty,
+                None,
+            ),
+
+            // Repeat, Example and Algorithm recorded, same as above, but the
+            // editor already holds the candidate's own code: the usual Coding
+            // stall, where `candidate_led_certain` is also true but `branch`
+            // never touches `unwritten`. The trailing append must still carry
+            // the candidate-led instruction here, or an opted-in candidate gets
+            // none at all on the stall they hit most.
+            "silenceCandidateLedWriting": silence_nudge(
+                &RuntimeState {
+                    candidate_led_enabled: true,
+                    framework_evidence: vec![
+                        spoken(0, FrameworkPhase::Repeat, "Restated the problem."),
+                        spoken(0, FrameworkPhase::Example, "Walked through an example."),
+                        spoken(0, FrameworkPhase::Algorithm, "Outlined a planned algorithm."),
+                    ],
+                    language: "python".to_string(),
+                    code_templates: [(
+                        "python".to_string(),
+                        "def two_sum(nums, target):\n    return []\n".to_string(),
+                    )]
+                    .into(),
+                    code: "def two_sum(nums, target):\n    seen = {}\n    return []\n".to_string(),
+                    ..RuntimeState::default()
+                },
+                &working,
+                Some(&excerpt),
+            ),
+
+            // Repeat, Example and Algorithm recorded, same as
+            // `silenceCandidateLedBeforeCoding`, but the editor holds one
+            // character over the starter: too little to count as written
+            // (`code_written` needs `MIN_WRITTEN_CHARS`), yet not the starter
+            // either, so `code_untouched` is also false. This is the one
+            // `candidate_led_certain` branch with no prior golden coverage;
+            // replacing it with the plain open question would leave the suite
+            // green.
+            "silenceCandidateLedTouchedNotWritten": silence_nudge(
+                &RuntimeState {
+                    candidate_led_enabled: true,
+                    framework_evidence: vec![
+                        spoken(0, FrameworkPhase::Repeat, "Restated the problem."),
+                        spoken(0, FrameworkPhase::Example, "Walked through an example."),
+                        spoken(0, FrameworkPhase::Algorithm, "Outlined a planned algorithm."),
+                    ],
+                    language: "python".to_string(),
+                    code_templates: [(
+                        "python".to_string(),
+                        "def two_sum(nums, target):\n    return []\n".to_string(),
+                    )]
+                    .into(),
+                    code: "def two_sum(nums, target):\n    return [x]\n".to_string(),
+                    ..RuntimeState::default()
+                },
+                &empty,
+                None,
+            ),
+            "coldRestart": cold_restart(&cold_state),
+            "coldRestartEmpty": cold_restart(&RuntimeState::default()),
+
+            // The form a recovery actually sends when a reply was owed: a cold
+            // briefing naming the lost event. Joined at the call site rather
+            // than built by one builder, so without this the digest could not
+            // see it.
+            "coldRestartOwed": with_owed_reply(
+                cold_restart(&cold_state),
+                Some(Some("[SYSTEM EVENT] The candidate just ran the built-in test cases and every one passed.")),
+            ),
+            "review": proactive_review(&RuntimeState::default(), &working_changed, Some(&excerpt)),
+            "reviewWithoutExcerpt": proactive_review(&RuntimeState::default(), &working, None),
+            "time": time_warning(&RuntimeState::default()),
+            "wrapCandidate": wrap_up("candidate_ended", false),
+            "wrapTimer": wrap_up("time_up", false),
+            "wrapBehavioral": wrap_up("time_up", true),
+            "wrapComplete": wrap_up("interview_complete", false),
+            "interim": interim_review_prompt(&InterimReviewInput {
+                example_drawing_enabled: false,
+                problem,
                 interview_mode: InterviewMode::Coding,
-                code_execution_disabled: false,
-            },
-        ),
-        "instructionsExamplesHidden": build_instructions_for_plan(problem,
-            45,
-            &codetrial::runtime::RuntimeOptions {
-                voice: None,
-                accent: None,
-            example_drawing_enabled: false,
-            candidate_led_enabled: false,
-                profile: InterviewProfile::default(),
-                grounding: InterviewGrounding::default(),
-                interview_loop: InterviewLoop::CodingBehavioral,
-                examples_hidden: true,
+                transcript_window: "Candidate: I will use a hash map.",
+                code: "seen = {}",
+                language: "python",
+                already_recorded: "Candidate restated the inputs and the return shape.",
+                evidence: &working_interim,
+            }),
+            "boardInterim": interim_review_prompt(&InterimReviewInput {
+                example_drawing_enabled: false,
+                problem,
+                interview_mode: InterviewMode::Whiteboard,
+                transcript_window: "Candidate: I will draw the array and walk two pointers inward.",
+                code: "",
+                language: "python",
+                already_recorded: "",
+                evidence: &empty,
+            }),
+            "interimEmpty": interim_review_prompt(&InterimReviewInput {
+                example_drawing_enabled: false,
+                problem,
                 interview_mode: InterviewMode::Coding,
-                code_execution_disabled: false,
-            },
-        ),
-        "boardInstructions": board_instructions(problem, 45),
-        "greeting": greeting(InterviewMode::Coding),
-        "chosenLanguageGreeting": greeting_with_language("Java"),
-        "boardGreeting": greeting(InterviewMode::Whiteboard),
-        "boardSilenceEmpty": board_silence_nudge(&empty, 0, false),
-        "boardSilenceDrawn": board_silence_nudge(&board_working, 17, false),
-        "boardSilenceCandidateLed": board_silence_nudge(&board_working, 17, true),
-        "boardColdRestart": cold_restart(&RuntimeState {
-            interview_mode: InterviewMode::Whiteboard,
-            board_snapshots: 4,
-            board_strokes: 22,
-            ..RuntimeState::default()
-        }),
-        "boardColdRestartEmpty": cold_restart(&RuntimeState {
-            interview_mode: InterviewMode::Whiteboard,
-            ..RuntimeState::default()
-        }),
-        "readBoard": read_board_text(22, 4, Some(9), 31),
-        "readBoardEmpty": read_board_text(0, 0, None, 44),
-        "languageChoice": language_choice("C++", LanguageChoiceContext::Start),
-        "languageSwitch": language_choice("Java", LanguageChoiceContext::SwitchWithCode),
-        "languageContinue": language_choice("C", LanguageChoiceContext::Continue),
-        "silenceBehavioral": behavioral_silence_nudge(),
-        "silenceEmpty": silence_nudge(&RuntimeState::default(), &empty, None),
-        "silenceEarly": silence_nudge(&RuntimeState::default(), &early, None),
-        "silenceWorking": silence_nudge(&working_state, &working, Some(&excerpt)),
-        "silenceCandidateLed": silence_nudge(
-            &RuntimeState {
-                candidate_led_enabled: true,
-                ..RuntimeState::default()
-            },
-            &empty,
-            None,
-        ),
-
-        // Repeat and Example recorded but Algorithm is not: the conversation
-        // could still be back in Example, so `candidate_led_certain` must stay
-        // false and the hedged `unwritten` branch, with the trailing
-        // candidate-led clause appended, must run unchanged.
-        "silenceCandidateLedInExample": silence_nudge(
-            &RuntimeState {
-                candidate_led_enabled: true,
-                framework_evidence: vec![
-                    FrameworkEvidence {
-                        at_ms: 0,
-                        phase: FrameworkPhase::Repeat,
-                        source: EvidenceSource::CandidateSpeech,
-                        kind: EvidenceKind::Observed,
-                        confidence: 90,
-                        summary: "Restated the problem.".to_string(),
-                        framework_version: FRAMEWORK_VERSION,
-                    },
-                    FrameworkEvidence {
-                        at_ms: 0,
-                        phase: FrameworkPhase::Example,
-                        source: EvidenceSource::CandidateSpeech,
-                        kind: EvidenceKind::Observed,
-                        confidence: 90,
-                        summary: "Walked through an example.".to_string(),
-                        framework_version: FRAMEWORK_VERSION,
-                    },
-                ],
-                ..RuntimeState::default()
-            },
-            &empty,
-            None,
-        ),
-
-        // Repeat, Example and Algorithm all recorded, an untouched editor, and
-        // `unwritten` would name the next step: the scoped open question must
-        // lead the branch instead of being appended beside the unwritten text,
-        // which is what caused the two instructions at once this guards
-        // against.
-        "silenceCandidateLedBeforeCoding": silence_nudge(
-            &RuntimeState {
-                candidate_led_enabled: true,
-                framework_evidence: vec![
-                    FrameworkEvidence {
-                        at_ms: 0,
-                        phase: FrameworkPhase::Repeat,
-                        source: EvidenceSource::CandidateSpeech,
-                        kind: EvidenceKind::Observed,
-                        confidence: 90,
-                        summary: "Restated the problem.".to_string(),
-                        framework_version: FRAMEWORK_VERSION,
-                    },
-                    FrameworkEvidence {
-                        at_ms: 0,
-                        phase: FrameworkPhase::Example,
-                        source: EvidenceSource::CandidateSpeech,
-                        kind: EvidenceKind::Observed,
-                        confidence: 90,
-                        summary: "Walked through an example.".to_string(),
-                        framework_version: FRAMEWORK_VERSION,
-                    },
-                    FrameworkEvidence {
-                        at_ms: 0,
-                        phase: FrameworkPhase::Algorithm,
-                        source: EvidenceSource::CandidateSpeech,
-                        kind: EvidenceKind::Observed,
-                        confidence: 90,
-                        summary: "Outlined a planned algorithm.".to_string(),
-                        framework_version: FRAMEWORK_VERSION,
-                    },
-                ],
-                ..RuntimeState::default()
-            },
-            &empty,
-            None,
-        ),
-
-        // Same evidence as `silenceCandidateLedBeforeCoding`, but Example has a
-        // second entry recorded after Algorithm: accumulated evidence cannot
-        // tell this apart from a candidate who covered all three phases once
-        // and stalled before touching the editor, which is exactly the gap
-        // `candidate_led_scoped_question` closes. The output must be the same
-        // scoped text, not an outright open question, so a live return to
-        // Example still gets what it would without candidate-led enabled.
-        "silenceCandidateLedReturnedToExample": silence_nudge(
-            &RuntimeState {
-                candidate_led_enabled: true,
-                framework_evidence: vec![
-                    FrameworkEvidence {
-                        at_ms: 0,
-                        phase: FrameworkPhase::Repeat,
-                        source: EvidenceSource::CandidateSpeech,
-                        kind: EvidenceKind::Observed,
-                        confidence: 90,
-                        summary: "Restated the problem.".to_string(),
-                        framework_version: FRAMEWORK_VERSION,
-                    },
-                    FrameworkEvidence {
-                        at_ms: 0,
-                        phase: FrameworkPhase::Example,
-                        source: EvidenceSource::CandidateSpeech,
-                        kind: EvidenceKind::Observed,
-                        confidence: 90,
-                        summary: "Walked through an example.".to_string(),
-                        framework_version: FRAMEWORK_VERSION,
-                    },
-                    FrameworkEvidence {
-                        at_ms: 0,
-                        phase: FrameworkPhase::Algorithm,
-                        source: EvidenceSource::CandidateSpeech,
-                        kind: EvidenceKind::Observed,
-                        confidence: 90,
-                        summary: "Outlined a planned algorithm.".to_string(),
-                        framework_version: FRAMEWORK_VERSION,
-                    },
-                    FrameworkEvidence {
-                        at_ms: 1_000,
-                        phase: FrameworkPhase::Example,
-                        source: EvidenceSource::CandidateSpeech,
-                        kind: EvidenceKind::Observed,
-                        confidence: 90,
-                        summary: "Reconsidered the example after a new edge case.".to_string(),
-                        framework_version: FRAMEWORK_VERSION,
-                    },
-                ],
-                ..RuntimeState::default()
-            },
-            &empty,
-            None,
-        ),
-
-        // Repeat, Example and Algorithm recorded, same as above, but the editor
-        // already holds the candidate's own code: the usual Coding stall, where
-        // `candidate_led_certain` is also true but `branch` never touches
-        // `unwritten`. The trailing append must still carry the candidate-led
-        // instruction here, or an opted-in candidate gets none at all on the
-        // stall they hit most.
-        "silenceCandidateLedWriting": silence_nudge(
-            &RuntimeState {
-                candidate_led_enabled: true,
-                framework_evidence: vec![
-                    FrameworkEvidence {
-                        at_ms: 0,
-                        phase: FrameworkPhase::Repeat,
-                        source: EvidenceSource::CandidateSpeech,
-                        kind: EvidenceKind::Observed,
-                        confidence: 90,
-                        summary: "Restated the problem.".to_string(),
-                        framework_version: FRAMEWORK_VERSION,
-                    },
-                    FrameworkEvidence {
-                        at_ms: 0,
-                        phase: FrameworkPhase::Example,
-                        source: EvidenceSource::CandidateSpeech,
-                        kind: EvidenceKind::Observed,
-                        confidence: 90,
-                        summary: "Walked through an example.".to_string(),
-                        framework_version: FRAMEWORK_VERSION,
-                    },
-                    FrameworkEvidence {
-                        at_ms: 0,
-                        phase: FrameworkPhase::Algorithm,
-                        source: EvidenceSource::CandidateSpeech,
-                        kind: EvidenceKind::Observed,
-                        confidence: 90,
-                        summary: "Outlined a planned algorithm.".to_string(),
-                        framework_version: FRAMEWORK_VERSION,
-                    },
-                ],
-                language: "python".to_string(),
-                code_templates: [(
-                    "python".to_string(),
-                    "def two_sum(nums, target):\n    return []\n".to_string(),
-                )]
-                .into(),
-                code: "def two_sum(nums, target):\n    seen = {}\n    return []\n".to_string(),
-                ..RuntimeState::default()
-            },
-            &working,
-            Some(&excerpt),
-        ),
-
-        // Repeat, Example and Algorithm recorded, same as
-        // `silenceCandidateLedBeforeCoding`, but the editor holds one character
-        // over the starter: too little to count as written (`code_written`
-        // needs `MIN_WRITTEN_CHARS`), yet not the starter either, so
-        // `code_untouched` is also false. This is the one
-        // `candidate_led_certain` branch with no prior golden coverage;
-        // replacing it with the plain open question would leave the suite
-        // green.
-        "silenceCandidateLedTouchedNotWritten": silence_nudge(
-            &RuntimeState {
-                candidate_led_enabled: true,
-                framework_evidence: vec![
-                    FrameworkEvidence {
-                        at_ms: 0,
-                        phase: FrameworkPhase::Repeat,
-                        source: EvidenceSource::CandidateSpeech,
-                        kind: EvidenceKind::Observed,
-                        confidence: 90,
-                        summary: "Restated the problem.".to_string(),
-                        framework_version: FRAMEWORK_VERSION,
-                    },
-                    FrameworkEvidence {
-                        at_ms: 0,
-                        phase: FrameworkPhase::Example,
-                        source: EvidenceSource::CandidateSpeech,
-                        kind: EvidenceKind::Observed,
-                        confidence: 90,
-                        summary: "Walked through an example.".to_string(),
-                        framework_version: FRAMEWORK_VERSION,
-                    },
-                    FrameworkEvidence {
-                        at_ms: 0,
-                        phase: FrameworkPhase::Algorithm,
-                        source: EvidenceSource::CandidateSpeech,
-                        kind: EvidenceKind::Observed,
-                        confidence: 90,
-                        summary: "Outlined a planned algorithm.".to_string(),
-                        framework_version: FRAMEWORK_VERSION,
-                    },
-                ],
-                language: "python".to_string(),
-                code_templates: [(
-                    "python".to_string(),
-                    "def two_sum(nums, target):\n    return []\n".to_string(),
-                )]
-                .into(),
-                code: "def two_sum(nums, target):\n    return [x]\n".to_string(),
-                ..RuntimeState::default()
-            },
-            &empty,
-            None,
-        ),
-        "coldRestart": cold_restart(&cold_state),
-        "coldRestartEmpty": cold_restart(&RuntimeState::default()),
-
-        // The form a recovery actually sends when a reply was owed: a cold
-        // briefing naming the lost event. Joined at the call site rather than
-        // built by one builder, so without this the digest could not see it.
-        "coldRestartOwed": with_owed_reply(
-            cold_restart(&cold_state),
-            Some(Some("[SYSTEM EVENT] The candidate just ran the built-in test cases and every one passed.")),
-        ),
-        "review": proactive_review(&RuntimeState::default(), &working_changed, Some(&excerpt)),
-        "reviewWithoutExcerpt": proactive_review(&RuntimeState::default(), &working, None),
-        "time": time_warning(&RuntimeState::default()),
-        "wrapCandidate": wrap_up("candidate_ended", false),
-        "wrapTimer": wrap_up("time_up", false),
-        "wrapBehavioral": wrap_up("time_up", true),
-        "wrapComplete": wrap_up("interview_complete", false),
-        "interim": interim_review_prompt(&InterimReviewInput {
-            example_drawing_enabled: false,
-            problem,
-            interview_mode: InterviewMode::Coding,
-            transcript_window: "Candidate: I will use a hash map.",
-            code: "seen = {}",
-            language: "python",
-            already_recorded: "Candidate restated the inputs and the return shape.",
-            evidence: &working_interim,
-        }),
-        "boardInterim": interim_review_prompt(&InterimReviewInput {
-            example_drawing_enabled: false,
-            problem,
-            interview_mode: InterviewMode::Whiteboard,
-            transcript_window: "Candidate: I will draw the array and walk two pointers inward.",
-            code: "",
-            language: "python",
-            already_recorded: "",
-            evidence: &empty,
-        }),
-        "interimEmpty": interim_review_prompt(&InterimReviewInput {
-            example_drawing_enabled: false,
-            problem,
-            interview_mode: InterviewMode::Coding,
-            transcript_window: "",
-            code: "",
-            language: "python",
-            already_recorded: "",
-            evidence: &empty,
-        }),
-        "interimSystem": interim_system_instruction(),
-        "phaseJudge": phase_judge_prompt(&PhaseJudgeInput {
-            problem,
-            open: &["repeat", "optimizations"],
-            repeat: RepeatCue::None,
-            transcript_window: "Candidate: I return the indices of the two numbers.",
-            code: "seen = {}",
-            language: "python",
-            interview_mode: InterviewMode::Coding,
-        }),
-        "phaseJudgeBoard": phase_judge_prompt(&PhaseJudgeInput {
-            problem,
-            open: &["repeat", "algorithm"],
-            repeat: RepeatCue::None,
-            transcript_window: "Candidate: I draw the array and sweep it once.",
-            code: "",
-            language: "python",
-            interview_mode: InterviewMode::Whiteboard,
-        }),
-        "phaseJudgeSystem": phase_judge_system_instruction(),
-        "receivedTestNote": received_test_note(&RuntimeState::default(), false),
-        "unvoicedRecordNote": unvoiced_record_note(),
-        "phaseJudgmentNote": phase_judgment_note(
-            &RuntimeState::default(),
-            &[FrameworkEvidence {
-                at_ms: 0,
-                phase: FrameworkPhase::Repeat,
-                source: EvidenceSource::CandidateSpeech,
-                kind: EvidenceKind::Observed,
-                confidence: 70,
-                summary: "Restated it.".to_string(),
-                framework_version: FRAMEWORK_VERSION,
-            }],
-            false,
-        ),
-        "exampleInstructions": build_instructions_for_plan(problem, 45, &codetrial::runtime::RuntimeOptions { example_drawing_enabled: true, ..Default::default() }),
-        "candidateLedInstructions": build_instructions_for_plan(problem, 45, &codetrial::runtime::RuntimeOptions { candidate_led_enabled: true, ..Default::default() }),
-        "exampleReportSystem": report_system_instruction_for_examples(InterviewMode::Coding, true),
-        "exampleInterim": interim_review_prompt(&InterimReviewInput { problem, example_drawing_enabled: true, interview_mode: InterviewMode::Coding, transcript_window: "Candidate: I will use a hash map.", code: "seen = {}", language: "python", already_recorded: "", evidence: &working_interim }),
-        "reportSystem": report_system_instruction(InterviewMode::Coding),
-        "boardReportSystem": report_system_instruction(InterviewMode::Whiteboard),
-        "testsPass": test_results_reaction("3/3 passed", true, TestRecord::Record, None, &RuntimeState::default(), SincePrevious::Other,),
-        "testsFail": test_results_reaction(
-            &reaction_test_summary,
-            false,
-            TestRecord::Record,
-            changed_excerpt("python", "", "def two_sum(nums, target):\n    return []").as_deref(),
-            &RuntimeState::default(),
-            SincePrevious::Other,
-        ),
-        "testsSetupError": test_setup_error_reaction("The runner could not start.", None),
-        "logHint": log_hint_text(2),
-        "unloggedHelpNote": codetrial::agent::unlogged_help_note(3),
-        "hintRung": hint_rung_text(2, 2, "Compare the current value with what you recorded."),
-        "hintRungWithheld": hint_rung_withheld_text(2),
-        "hintLadderUsed": hint_ladder_used_text(4),
-        "hintRungHeld": ({ let mut state = RuntimeState { candidate_led_enabled: true, hint_ladder: &["Look at the ends."; 3], ..RuntimeState::default() }; record_hint(&mut state, true); record_hint(&mut state, true) }),
-        "hintRungHeldForWork": ({ let mut state = RuntimeState { candidate_led_enabled: true, hint_ladder: &["Look at the ends."; 3], ..RuntimeState::default() }; record_hint(&mut state, true); for phase in ["repeat", "example", "algorithm"] { let said = json!({"phase": phase, "source": "candidate_speech", "kind": "observed", "confidence": 90, "summary": "Said it."}); record_framework_evidence(&mut state, &said).unwrap(); } record_hint(&mut state, true) }),
-        "report": report_prompt(ReportPromptInput {
-            problem,
-            interview_mode: InterviewMode::Coding,
-            board_attached: false,
-            transcript: "Candidate: I will use a hash map.",
-            rolling_assessment: "",
-            final_code: "def two_sum(nums, target): return []",
-            language: "python",
-            hints_used: 2,
-            hint_rung: 2,
-            volunteered_hints: 0,
-            duration_min: 45,
-            elapsed_min: 12.4,
-            test_summary: &report_test_summary,
-            practice_level: None,
-            evidence: &working_report,
-            behavioral_round: BehavioralRound::Opened,
-            follow_up_release: codetrial::agent::FollowUpRelease::All,
-            communication_evidence: CommunicationEvidence::Sufficient,
-        }),
-        "boardReport": report_prompt(ReportPromptInput {
-            problem,
-            interview_mode: InterviewMode::Whiteboard,
-            board_attached: true,
-            transcript: "Candidate: I will keep a map of what I have seen.",
-            rolling_assessment: "",
-            final_code: "",
-            language: "python",
-            hints_used: 1,
-            hint_rung: 1,
-            volunteered_hints: 0,
-            duration_min: 45,
-            elapsed_min: 31.0,
-            test_summary: "",
-            practice_level: None,
-            evidence: "",
-            behavioral_round: BehavioralRound::NotConfigured,
-            follow_up_release: codetrial::agent::FollowUpRelease::Withheld,
-            communication_evidence: CommunicationEvidence::Sufficient,
-        }),
-        "boardReportNoBoard": report_prompt(ReportPromptInput {
-            problem,
-            interview_mode: InterviewMode::Whiteboard,
-            board_attached: false,
-            transcript: "Candidate: I would rather talk it through.",
-            rolling_assessment: "",
-            final_code: "",
-            language: "python",
-            hints_used: 0,
-            hint_rung: 0,
-            volunteered_hints: 0,
-            duration_min: 45,
-            elapsed_min: 8.0,
-            test_summary: "",
-            practice_level: None,
-            evidence: "",
-            behavioral_round: BehavioralRound::NotConfigured,
-            follow_up_release: codetrial::agent::FollowUpRelease::Withheld,
-            communication_evidence: CommunicationEvidence::Sufficient,
-        }),
-        "reportEmpty": report_prompt(ReportPromptInput {
-            problem,
-            interview_mode: InterviewMode::Coding,
-            board_attached: false,
-            transcript: "",
-            rolling_assessment: "",
-            final_code: "",
-            language: "python",
-            hints_used: 0,
-            hint_rung: 0,
-            volunteered_hints: 0,
-            duration_min: 45,
-            elapsed_min: 0.0,
-            test_summary: "",
-            practice_level: None,
-            evidence: "",
-            behavioral_round: BehavioralRound::NeverOpened,
-            follow_up_release: codetrial::agent::FollowUpRelease::Withheld,
-            communication_evidence: CommunicationEvidence::NoSpeech,
-        }),
-        "reportInsufficient": report_prompt(ReportPromptInput {
-            problem,
-            interview_mode: InterviewMode::Coding,
-            board_attached: false,
-            transcript: "Candidate: yes",
-            rolling_assessment: "",
-            final_code: "",
-            language: "python",
-            hints_used: 0,
-            hint_rung: 0,
-            volunteered_hints: 0,
-            duration_min: 45,
-            elapsed_min: 0.0,
-            test_summary: "",
-            practice_level: None,
-            evidence: "",
-            behavioral_round: BehavioralRound::NeverOpened,
-            follow_up_release: codetrial::agent::FollowUpRelease::Withheld,
-            communication_evidence: CommunicationEvidence::Insufficient,
-        }),
-        "reportHalfElapsed": report_prompt(ReportPromptInput {
-            problem,
-            interview_mode: InterviewMode::Coding,
-            board_attached: false,
-            transcript: "",
-            rolling_assessment: "",
-            final_code: "",
-            language: "python",
-            hints_used: 0,
-            hint_rung: 0,
-            volunteered_hints: 0,
-            duration_min: 45,
-            elapsed_min: 12.5,
-            test_summary: "",
-            practice_level: None,
-            evidence: "",
-            behavioral_round: BehavioralRound::NotConfigured,
-            follow_up_release: codetrial::agent::FollowUpRelease::Withheld,
-            communication_evidence: CommunicationEvidence::NoSpeech,
-        }),
-
-        // Assembled by the real builder rather than written out here. A
-        // hand-copied literal would freeze the shape this fixture believes in,
-        // which is the one thing a golden fixture must not do: the two labels
-        // could then drift and nothing would notice.
-        "reportProgressive": report_prompt(ReportPromptInput {
-            problem,
-            interview_mode: InterviewMode::Coding,
-            board_attached: false,
-            transcript: "Candidate: I will use a hash map.",
-            rolling_assessment: &rolling_assessment(
-
-                // A real row, not a hand-copied approximation of one. `at_ms`
-                // is the only field a fixture cannot freeze, and the rendering
-                // deliberately leaves it out.
+                transcript_window: "",
+                code: "",
+                language: "python",
+                already_recorded: "",
+                evidence: &empty,
+            }),
+            "interimSystem": interim_system_instruction(),
+            "phaseJudge": phase_judge_prompt(&PhaseJudgeInput {
+                problem,
+                open: &["repeat", "optimizations"],
+                repeat: RepeatCue::None,
+                transcript_window: "Candidate: I return the indices of the two numbers.",
+                code: "seen = {}",
+                language: "python",
+                interview_mode: InterviewMode::Coding,
+            }),
+            "phaseJudgeBoard": phase_judge_prompt(&PhaseJudgeInput {
+                problem,
+                open: &["repeat", "algorithm"],
+                repeat: RepeatCue::None,
+                transcript_window: "Candidate: I draw the array and sweep it once.",
+                code: "",
+                language: "python",
+                interview_mode: InterviewMode::Whiteboard,
+            }),
+            "phaseJudgeSystem": phase_judge_system_instruction(),
+            "receivedTestNote": received_test_note(&RuntimeState::default(), false),
+            "unvoicedRecordNote": unvoiced_record_note(),
+            "phaseJudgmentNote": phase_judgment_note(
+                &RuntimeState::default(),
                 &[FrameworkEvidence {
                     at_ms: 0,
-                    phase: FrameworkPhase::Algorithm,
+                    phase: FrameworkPhase::Repeat,
                     source: EvidenceSource::CandidateSpeech,
                     kind: EvidenceKind::Observed,
-                    confidence: 90,
-                    summary: "Candidate chose a hash map and said why.".to_string(),
+                    confidence: 70,
+                    summary: "Restated it.".to_string(),
                     framework_version: FRAMEWORK_VERSION,
                 }],
-                &["Candidate named the duplicate-value case unprompted.".to_string()],
+                false,
             ),
-            final_code: "def two_sum(nums, target): return []",
-            language: "python",
-            hints_used: 2,
-            hint_rung: 2,
-            volunteered_hints: 0,
-            duration_min: 45,
-            elapsed_min: 12.4,
-            test_summary: "Latest test run: 2/3 cases passed.",
-            practice_level: None,
-            evidence: "",
-            behavioral_round: BehavioralRound::Opened,
-            follow_up_release: codetrial::agent::FollowUpRelease::Withheld,
-            communication_evidence: CommunicationEvidence::Sufficient,
-        }),
-        "reportMultiline": report_prompt(ReportPromptInput {
-            problem,
-            interview_mode: InterviewMode::Coding,
-            board_attached: false,
-            transcript: "Candidate: I will use a hash map.",
-            rolling_assessment: "",
-            final_code: "def two_sum(nums, target):\n    return [0, 1]",
-            language: "python",
-            hints_used: 1,
-            hint_rung: 1,
-            volunteered_hints: 0,
-            duration_min: 45,
-            elapsed_min: 12.0,
-            test_summary: "Latest test run (run #1, python): 2/3 cases passed.",
-            practice_level: None,
-            evidence: "",
-            behavioral_round: BehavioralRound::Opened,
-            follow_up_release: codetrial::agent::FollowUpRelease::Withheld,
-            communication_evidence: CommunicationEvidence::Sufficient,
-        }),
-    });
+            "exampleInstructions": build_instructions_for_plan(problem, 45, &codetrial::runtime::RuntimeOptions { example_drawing_enabled: true, ..Default::default() }),
+            "candidateLedInstructions": build_instructions_for_plan(problem, 45, &codetrial::runtime::RuntimeOptions { candidate_led_enabled: true, ..Default::default() }),
+            "exampleReportSystem": report_system_instruction(InterviewMode::Coding, true),
+            "exampleInterim": interim_review_prompt(&InterimReviewInput { problem, example_drawing_enabled: true, interview_mode: InterviewMode::Coding, transcript_window: "Candidate: I will use a hash map.", code: "seen = {}", language: "python", already_recorded: "", evidence: &working_interim }),
+            "reportSystem": report_system_instruction(InterviewMode::Coding, false),
+            "boardReportSystem": report_system_instruction(InterviewMode::Whiteboard, false),
+            "testsPass": test_results_reaction("3/3 passed", true, TestRecord::Record, None, &RuntimeState::default(), SincePrevious::Other,),
+            "testsFail": test_results_reaction(
+                &reaction_test_summary,
+                false,
+                TestRecord::Record,
+                changed_excerpt("python", "", "def two_sum(nums, target):\n    return []").as_deref(),
+                &RuntimeState::default(),
+                SincePrevious::Other,
+            ),
+            "testsSetupError": test_setup_error_reaction("The runner could not start.", None),
+            "logHint": log_hint_text(2),
+            "unloggedHelpNote": codetrial::agent::unlogged_help_note(3),
+            "hintRung": hint_rung_text(2, 2, "Compare the current value with what you recorded."),
+            "hintRungWithheld": hint_rung_withheld_text(2),
+            "hintLadderUsed": hint_ladder_used_text(4),
+            "hintRungHeld": ({ let mut state = RuntimeState { candidate_led_enabled: true, hint_ladder: &["Look at the ends."; 3], ..RuntimeState::default() }; record_hint(&mut state, true); record_hint(&mut state, true) }),
+            "hintRungHeldForWork": ({ let mut state = RuntimeState { candidate_led_enabled: true, hint_ladder: &["Look at the ends."; 3], ..RuntimeState::default() }; record_hint(&mut state, true); for phase in ["repeat", "example", "algorithm"] { let said = json!({"phase": phase, "source": "candidate_speech", "kind": "observed", "confidence": 90, "summary": "Said it."}); record_framework_evidence(&mut state, &said).unwrap(); } record_hint(&mut state, true) }),
+            "report": report_prompt(ReportPromptInput {
+                transcript: "Candidate: I will use a hash map.",
+                final_code: "def two_sum(nums, target): return []",
+                hints_used: 2,
+                hint_rung: 2,
+                elapsed_min: 12.4,
+                test_summary: &report_test_summary,
+                evidence: &working_report,
+                follow_up_release: codetrial::agent::FollowUpRelease::All,
+    ..report_input(problem)
+    }),
+            "boardReport": report_prompt(ReportPromptInput {
+                interview_mode: InterviewMode::Whiteboard,
+                board_attached: true,
+                transcript: "Candidate: I will keep a map of what I have seen.",
+                hints_used: 1,
+                hint_rung: 1,
+                elapsed_min: 31.0,
+                behavioral_round: BehavioralRound::NotConfigured,
+    ..report_input(problem)
+    }),
+            "boardReportNoBoard": report_prompt(ReportPromptInput {
+                interview_mode: InterviewMode::Whiteboard,
+                transcript: "Candidate: I would rather talk it through.",
+                elapsed_min: 8.0,
+                behavioral_round: BehavioralRound::NotConfigured,
+    ..report_input(problem)
+    }),
+            "reportEmpty": report_prompt(ReportPromptInput {
+                elapsed_min: 0.0,
+                behavioral_round: BehavioralRound::NeverOpened,
+                communication_evidence: CommunicationEvidence::NoSpeech,
+    ..report_input(problem)
+    }),
+            "reportInsufficient": report_prompt(ReportPromptInput {
+                transcript: "Candidate: yes",
+                elapsed_min: 0.0,
+                behavioral_round: BehavioralRound::NeverOpened,
+                communication_evidence: CommunicationEvidence::Insufficient,
+    ..report_input(problem)
+    }),
+            "reportHalfElapsed": report_prompt(ReportPromptInput {
+                elapsed_min: 12.5,
+                behavioral_round: BehavioralRound::NotConfigured,
+                communication_evidence: CommunicationEvidence::NoSpeech,
+    ..report_input(problem)
+    }),
+
+            // Assembled by the real builder rather than written out here. A
+            // hand-copied literal would freeze the shape this fixture believes
+            // in, which is the one thing a golden fixture must not do: the two
+            // labels could then drift and nothing would notice.
+            "reportProgressive": report_prompt(ReportPromptInput {
+                transcript: "Candidate: I will use a hash map.",
+                rolling_assessment: &rolling_assessment(
+
+                    // A real row, not a hand-copied approximation of one.
+                    // `at_ms` is the only field a fixture cannot freeze, and
+                    // the rendering deliberately leaves it out.
+                    &[spoken(0, FrameworkPhase::Algorithm, "Candidate chose a hash map and said why.")],
+                    &["Candidate named the duplicate-value case unprompted.".to_string()],
+                ),
+                final_code: "def two_sum(nums, target): return []",
+                hints_used: 2,
+                hint_rung: 2,
+                elapsed_min: 12.4,
+                test_summary: "Latest test run: 2/3 cases passed.",
+    ..report_input(problem)
+    }),
+            "reportMultiline": report_prompt(ReportPromptInput {
+                transcript: "Candidate: I will use a hash map.",
+                final_code: "def two_sum(nums, target):\n    return [0, 1]",
+                hints_used: 1,
+                hint_rung: 1,
+                test_summary: "Latest test run (run #1, python): 2/3 cases passed.",
+    ..report_input(problem)
+    }),
+        });
     for (key, prompt) in report_grounding::phase_judge_repeat_samples(problem) {
         prompts[key] = json!(prompt);
     }
@@ -925,16 +747,8 @@ fn prompt_samples() -> Value {
         problem,
         45,
         &codetrial::runtime::RuntimeOptions {
-            voice: None,
-            accent: None,
-            example_drawing_enabled: false,
-            candidate_led_enabled: false,
-            profile: InterviewProfile::default(),
-            grounding: InterviewGrounding::default(),
-            interview_loop: InterviewLoop::CodingBehavioral,
-            examples_hidden: false,
-            interview_mode: InterviewMode::Coding,
             code_execution_disabled: true,
+            ..Default::default()
         },
     ));
     prompts["timeExecutionDisabled"] = json!(time_warning(&execution_disabled));
@@ -958,17 +772,21 @@ fn prompt_samples() -> Value {
         ..RuntimeState::default()
     };
     let mut solved_state = tested_state.clone();
-    record_framework_evidence(
+    note_observed(
         &mut solved_state,
-        &json!({"phase": "optimizations", "source": "candidate_speech", "kind": "observed",
-            "confidence": 90, "summary": "candidate completed optimizations"}),
+        "optimizations",
+        "candidate_speech",
+        90,
+        "candidate completed optimizations",
     )
     .unwrap();
     let mut both = solved_state.clone();
-    record_framework_evidence(
+    note_observed(
         &mut both,
-        &json!({"phase": "test", "source": "test_event", "kind": "observed",
-            "confidence": 90, "summary": "candidate completed test"}),
+        "test",
+        "test_event",
+        90,
+        "candidate completed test",
     )
     .unwrap();
     let solved_state = both;
@@ -1089,41 +907,80 @@ fn prompt_samples() -> Value {
 }
 
 fn valid_strict_report() -> Value {
-    let improvements = [
-        ("Algorithm", "Explain complexity"),
-        ("Test", "Test boundaries"),
-        ("Action", "Name your own action"),
-        ("Result", "State the result"),
-    ];
-    let phases = [
-        "Repeat",
-        "Example",
-        "Algorithm",
-        "Coding",
-        "Test",
-        "Optimizations",
-        "Situation",
-        "Task",
-        "Action",
-        "Result",
-    ];
-    json!({
+    let mut report = json!({
         "codingScore": 82,
         "communicationScore": 74,
         "decision": "HIRE",
         "summary": "You produced a grounded solution and explained the main trade-offs.",
-        "codingFeedback": {"strengths": ["Correct core", "Clear implementation"], "improvements": ["Explain complexity", "Test boundaries"]},
-        "communicationFeedback": {"strengths": ["Clear narration", "Direct answers"], "improvements": ["Name your own action", "State the result"]},
-        "improvementPlan": improvements.iter().map(|(phase, weakness)| json!({
-            "phase": phase, "weakness": weakness, "impact": "medium", "frequency": 1,
-            "drill": "Practice the missing step", "durationMin": 5,
-            "successCriterion": "State it without prompting", "selfReview": ["Grounded in evidence"]
-        })).collect::<Vec<_>>(),
-        "frameworkAssessment": {"rubricVersion": 1, "phases": phases.iter().map(|phase| json!({
-            "phase": phase, "score": 75,
-            "weaknessTags": improvements.iter().filter(|(assigned, _)| assigned == phase).map(|(_, weakness)| *weakness).collect::<Vec<_>>()
-        })).collect::<Vec<_>>()}
+        "codingFeedback": {"strengths": ["Correct core", "Clear implementation"]},
+        "communicationFeedback": {"strengths": ["Clear narration", "Direct answers"]},
+    });
+    set_improvements(
+        &mut report,
+        &[
+            ("Algorithm", "Explain complexity"),
+            ("Test", "Test boundaries"),
+            ("Action", "Name your own action"),
+            ("Result", "State the result"),
+        ],
+    );
+    report
+}
+
+/// What a report of an interview that said `lines` is told about its speech.
+fn communication_evidence(lines: &[String]) -> CommunicationEvidence {
+    ReportRounds::of(&RuntimeState {
+        transcript: lines.to_vec(),
+        ..RuntimeState::default()
     })
+    .communication_evidence
+}
+
+/// The rounds a report is judged under, with the follow-ups released.
+fn rounds(behavioral_opened: bool) -> ReportRounds {
+    ReportRounds {
+        behavioral_opened,
+        follow_up_release: codetrial::agent::FollowUpRelease::All,
+        communication_evidence: CommunicationEvidence::Sufficient,
+    }
+}
+
+/// A report as the longest interview is judged: both rounds, every follow-up,
+/// enough speech, and no example drawing.
+fn validate_report_candidate(raw: &Value, problem: &Problem) -> Result<Value, Vec<String>> {
+    validate_report_for_round(raw, problem, rounds(true), InterviewMode::Coding, false)
+}
+
+/// Puts each phase's weakness everywhere the validator looks for it. The first
+/// half are the coding feedback's and the rest the communication feedback's.
+fn set_improvements(report: &mut Value, improvements: &[(&str, &str)]) {
+    let weaknesses: Vec<_> = improvements.iter().map(|(_, weakness)| *weakness).collect();
+    let (coding, communication) = weaknesses.split_at(weaknesses.len() / 2);
+    report["codingFeedback"]["improvements"] = json!(coding);
+    report["communicationFeedback"]["improvements"] = json!(communication);
+    report["improvementPlan"] = improvements
+        .iter()
+        .map(|(phase, weakness)| {
+            json!({
+                "phase": phase, "weakness": weakness, "impact": "medium", "frequency": 1,
+                "drill": "Practice the missing step", "durationMin": 5,
+                "successCriterion": "State it without prompting",
+                "selfReview": ["Grounded in evidence"],
+            })
+        })
+        .collect();
+    let phases: Vec<_> = FRAMEWORK_PHASE_NAMES
+        .iter()
+        .map(|phase| {
+            let tags: Vec<_> = improvements
+                .iter()
+                .filter(|(assigned, _)| assigned == phase)
+                .map(|(_, weakness)| *weakness)
+                .collect();
+            json!({"phase": phase, "score": 75, "weaknessTags": tags})
+        })
+        .collect();
+    report["frameworkAssessment"] = json!({"rubricVersion": 1, "phases": phases});
 }
 
 const FRAMEWORK_PHASE_NAMES: [&str; 10] = [
@@ -1158,7 +1015,7 @@ fn exact_fixture_keys(value: &Value, expected: &[&str], path: &str) {
 fn model_report_input(brief: String) -> String {
     format!(
         "{}\n\n{brief}",
-        report_system_instruction(InterviewMode::Coding)
+        report_system_instruction(InterviewMode::Coding, false)
     )
 }
 
@@ -1205,11 +1062,10 @@ fn run_tests(state: &mut RuntimeState, passed: i64, total: i64) -> DataEventResu
 /// Publishes the editor buffer under `language`, as a keystroke or a tab click
 /// sends it.
 fn type_code(state: &mut RuntimeState, language: &str, code: &str) -> DataEventResult {
-    apply_data_event(
+    deliver(
         state,
         TOPIC_CODE_UPDATE,
         &json!({"language": language, "code": code}),
-        99.0,
     )
 }
 
@@ -1227,11 +1083,10 @@ fn evaluation_reaction(case: &Value, state: &mut RuntimeState) -> String {
     let reaction = &case["reaction"];
     let code = reaction["code"].as_str().expect("reaction code is text");
     if !code.is_empty() && case["round"] != "started" {
-        let result = apply_data_event(
+        let result = deliver(
             state,
             TOPIC_CODE_UPDATE,
             &json!({"code": code, "language": "python"}),
-            99.0,
         );
         assert!(
             result.update_last_code_change,
@@ -1252,14 +1107,13 @@ fn evaluation_reaction(case: &Value, state: &mut RuntimeState) -> String {
         "tests_failed" | "tests_passed" => {
             let all_passed = reaction["kind"] == "tests_passed";
             let before = state.test_runs;
-            let result = apply_data_event(
+            let result = deliver(
                 state,
                 TOPIC_TEST_RESULTS,
                 &json!({
                     "language": "python", "passed": if all_passed { 3 } else { 1 },
                     "total": 3, "cases": [], "setupError": null, "code": state.code
                 }),
-                99.0,
             );
             assert_eq!(state.test_runs, before + 1);
             assert!(state.last_test_run.is_some());
@@ -1269,11 +1123,10 @@ fn evaluation_reaction(case: &Value, state: &mut RuntimeState) -> String {
         }
         "round_gate" => {
             past_the_coding_round(state);
-            apply_data_event(
+            deliver(
                 state,
                 TOPIC_CONTROL,
                 &json!({"type":"round_transition", "round":"behavioral"}),
-                99.0,
             )
             .generate_reply
             .expect("round gate produces a reaction")
@@ -1283,24 +1136,14 @@ fn evaluation_reaction(case: &Value, state: &mut RuntimeState) -> String {
             let communication_evidence =
                 communication_evidence(&transcript.lines().map(str::to_owned).collect::<Vec<_>>());
             model_report_input(report_prompt(ReportPromptInput {
-                problem: get_problem(Some("two-sum")),
-                interview_mode: InterviewMode::Coding,
-                board_attached: false,
                 transcript,
-                rolling_assessment: "",
                 final_code: code,
-                language: "python",
                 hints_used: case["hintsUsed"].as_u64().expect("hint count is integer") as u32,
-                hint_rung: 0,
-                volunteered_hints: 0,
-                duration_min: 45,
                 elapsed_min: 20.0,
                 test_summary: "No trusted server-side test was available.",
-                practice_level: None,
-                evidence: "",
                 behavioral_round: BehavioralRound::of(state),
-                follow_up_release: codetrial::agent::FollowUpRelease::Withheld,
                 communication_evidence,
+                ..report_input(get_problem(Some("two-sum")))
             }))
         }
         other => panic!("unknown reaction kind {other}"),
@@ -1415,15 +1258,13 @@ impl Chain {
                 seq: self.seq,
                 prev_hash: &self.prev_hash,
                 event_type,
-                at: "2026-08-15T00:00:00.000Z",
                 severity,
                 source: if event_type == "INTEGRITY_HEARTBEAT" {
                     "heartbeat"
                 } else {
                     "camera"
                 },
-                duration_ms: 0,
-                detail: None,
+                ..Default::default()
             },
             source_event_ids,
         );

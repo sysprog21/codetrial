@@ -19,15 +19,12 @@ use crate::current_epoch_seconds;
 use crate::token::{LivekitTokenInput, TOKEN_TTL_SECONDS, livekit_observer_token, livekit_token};
 
 use super::consent::{checked_consent, claim_consent};
-use super::limits::{
-    TOKEN_BODY_READ_LIMIT, TokenBodyReadError, default_duration, duration_ceiling,
-    read_body_or_refuse, read_token_body,
-};
-use super::owner::{Owner, current_user};
+use super::limits::{default_duration, duration_ceiling, read_body_or_refuse, read_body_with};
+use super::owner::{Owner, signed_in};
 use super::pool::{ProviderChoice, room_and_available_provider};
 use super::{
-    AppState, MAX_BODY_BYTES, NoShowConsent, client_ip, json_response, number_json,
-    rate_limited_response, suffix, unauthorized_response,
+    AppState, MAX_BODY_BYTES, NoShowConsent, client_ip, coded_error, error_response, json_response,
+    number_json, rate_limited_response, server_error, suffix, unauthorized_response,
 };
 
 /// No `Debug`, for the reason [`crate::config::AgentConfig`] has none: one
@@ -124,8 +121,11 @@ pub(crate) struct RoomAuthorizations {
 
 impl RoomAuthorizations {
     /// Records that `owner_id` may observe `room_name` until their token
-    /// expires.
-    pub(crate) fn grant(&mut self, room_name: String, owner_id: i64, now: u64) {
+    /// expires, and says whether the room changed hands: no live grant on it
+    /// was theirs.
+    pub(crate) fn grant(&mut self, room_name: String, owner_id: i64, now: u64) -> bool {
+        let kept = self.allows(&room_name, owner_id, now);
+
         // At most once per token lifetime, because nothing in the map can
         // expire faster than that and a sweep that finds nothing is pure cost.
         if now.saturating_sub(self.last_sweep) >= TOKEN_TTL_SECONDS {
@@ -139,6 +139,14 @@ impl RoomAuthorizations {
                 expires_at: now + TOKEN_TTL_SECONDS,
             },
         );
+        !kept
+    }
+
+    /// Ends any grant on `room_name`. A guest who starts in a pinned room has
+    /// no account to grant it to, and the owner of the interview before must
+    /// not go on listening to it.
+    pub(crate) fn revoke(&mut self, room_name: &str) {
+        self.grants.remove(room_name);
     }
 
     /// Whether `owner_id` may observe `room_name` right now. A grant left
@@ -195,18 +203,11 @@ fn resolve_interviewer_choice(
 
 pub fn token_response(
     config: &TokenConfig<'_>,
-    body: &[u8],
+    request: &Value,
     room_name: &str,
     default_identity: &str,
     now_seconds: u64,
 ) -> Result<TokenResponse, Box<dyn std::error::Error + Send + Sync>> {
-    // No body means "give me the defaults". A body that is present but broken
-    // is a client bug, and silently handing back a Two Sum interview hides it.
-    let request = if body.is_empty() {
-        json!({})
-    } else {
-        serde_json::from_slice::<Value>(body)?
-    };
     let problem_id = request
         .get("problemId")
         .and_then(Value::as_str)
@@ -231,29 +232,17 @@ pub fn token_response(
         "candidateIdentity": default_identity,
     });
     if !grounding.is_empty() {
-        metadata
-            .as_object_mut()
-            .expect("metadata is an object")
-            .insert(
-                "interviewGrounding".to_string(),
-                crate::agent::interview_grounding_json(&grounding),
-            );
+        metadata["interviewGrounding"] = crate::agent::interview_grounding_json(&grounding);
     }
 
     // Only a literal true hides them, and an absent key means shown, so a
     // session that never ticked the box mints the same metadata as before.
     if request.get("hideExamples") == Some(&Value::Bool(true)) {
-        metadata
-            .as_object_mut()
-            .expect("metadata is an object")
-            .insert("hideExamples".to_string(), Value::Bool(true));
+        metadata["hideExamples"] = Value::Bool(true);
     }
     if !interview_mode.is_whiteboard() && request.get("exampleDrawing") == Some(&Value::Bool(true))
     {
-        metadata
-            .as_object_mut()
-            .expect("metadata is an object")
-            .insert("exampleDrawing".to_string(), Value::Bool(true));
+        metadata["exampleDrawing"] = Value::Bool(true);
     }
 
     // Only an id the language tabs offer: the agent interpolates it into the
@@ -264,22 +253,13 @@ pub fn token_response(
             .and_then(Value::as_str)
             .filter(|language| crate::agent::spoken_language(language).is_some())
     {
-        metadata
-            .as_object_mut()
-            .expect("metadata is an object")
-            .insert("language".to_string(), json!(language));
+        metadata["language"] = json!(language);
     }
     if request.get("codeExecution") == Some(&Value::Bool(false)) {
-        metadata
-            .as_object_mut()
-            .expect("metadata is an object")
-            .insert("codeExecution".to_string(), Value::Bool(false));
+        metadata["codeExecution"] = Value::Bool(false);
     }
     if request.get("candidateLed") == Some(&Value::Bool(true)) {
-        metadata
-            .as_object_mut()
-            .expect("metadata is an object")
-            .insert("candidateLed".to_string(), Value::Bool(true));
+        metadata["candidateLed"] = Value::Bool(true);
     }
     for (field, choices) in interviewer_choices() {
         if let Some(choice) = resolve_interviewer_choice(request.get(field), choices, || {
@@ -314,7 +294,11 @@ pub fn token_response(
 /// The server, rather than the browser, mints the identity the room agent uses
 /// to recognize its candidate.
 pub(crate) fn generated_candidate_identity() -> String {
-    format!("candidate-{}", suffix(CANDIDATE_SUFFIX_LEN))
+    format!(
+        "{}{}",
+        crate::token::CANDIDATE_IDENTITY_PREFIX,
+        suffix(CANDIDATE_SUFFIX_LEN)
+    )
 }
 
 pub(crate) const CANDIDATE_SUFFIX_LEN: usize = 6;
@@ -354,11 +338,8 @@ pub(crate) async fn reserved_room(
 ) -> Result<(String, &crate::config::Provider), Response> {
     match room_and_available_provider(state, require_fresh_room).await {
         ProviderChoice::Ready(room_name, provider) => Ok((room_name, provider)),
-        ProviderChoice::NoneConfigured => Err(json_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            json!({
-                "error": "Server is missing LiveKit credentials. Create config/codetrial.env.local or set LIVEKIT_URL, LIVEKIT_API_KEY and LIVEKIT_API_SECRET."
-            }),
+        ProviderChoice::NoneConfigured => Err(server_error(
+            "Server is missing LiveKit credentials. Create config/codetrial.env.local or set LIVEKIT_URL, LIVEKIT_API_KEY and LIVEKIT_API_SECRET.",
         )),
 
         // Naming the cause, because the browser cannot. A refused upgrade
@@ -384,12 +365,6 @@ pub(crate) async fn reserved_room(
     }
 }
 
-/// The caller admitted to request an interview token.
-enum AdmittedCaller {
-    Guest,
-    Owner(Owner),
-}
-
 /// Every gate that can refuse a request before any external work happens.
 ///
 /// One function rather than four checks spread down the handler, because the
@@ -399,7 +374,7 @@ enum AdmittedCaller {
 ///
 /// Guests and authenticated callers use separate IP-based token limits,
 /// so anonymous traffic cannot spend a signed-in candidate's allowance.
-/// Guests are admitted only when recording is disabled.
+/// A guest, admitted only when recording is disabled, is `None`.
 #[expect(
     clippy::result_large_err,
     reason = "the error is the response sent to the client"
@@ -408,44 +383,36 @@ async fn admit_caller(
     state: &AppState,
     headers: &axum::http::HeaderMap,
     peer: SocketAddr,
-) -> Result<AdmittedCaller, Response> {
-    let user = match current_user(state.accounts.as_ref(), headers).await {
-        Ok(user) => user,
-        Err(_) => {
-            return Err(json_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                json!({ "error": "Could not read account session." }),
-            ));
-        }
-    };
+) -> Result<Option<Owner>, Response> {
+    let user = signed_in(state, headers).await?;
 
     let client = client_ip(headers, peer, state.config.trusted_proxy_hops);
     let now = Instant::now();
 
     let Some(user) = user else {
         if !state.config.guest_mode_enabled {
-            return Err(json_response(
+            return Err(error_response(
                 StatusCode::UNAUTHORIZED,
-                json!({ "error": "Enter your GitHub username to start an interview." }),
+                "Enter your GitHub username to start an interview.",
             ));
         }
 
         // A configured but unavailable account database must fail closed.
-        if state.accounts_required && state.accounts.is_none() {
+        if state.accounts_required() && state.accounts.is_none() {
             return Err(state.accounts_error());
         }
 
         if state.config.recording.is_some() {
-            return Err(json_response(
+            return Err(error_response(
                 StatusCode::UNAUTHORIZED,
-                json!({ "error": "Sign in with GitHub to start a recorded interview." }),
+                "Sign in with GitHub to start a recorded interview.",
             ));
         }
 
         if !state.guest_mode_available() {
-            return Err(json_response(
+            return Err(error_response(
                 StatusCode::FORBIDDEN,
-                json!({ "error": "Guest interviews are disabled." }),
+                "Guest interviews are disabled.",
             ));
         }
 
@@ -455,7 +422,7 @@ async fn admit_caller(
             ));
         }
 
-        return Ok(AdmittedCaller::Guest);
+        return Ok(None);
     };
 
     let Some(accounts) = state.accounts.clone() else {
@@ -463,12 +430,10 @@ async fn admit_caller(
     };
 
     if state.config.recording.is_some() && user.verified_email.is_none() {
-        return Err(json_response(
+        return Err(coded_error(
             StatusCode::FORBIDDEN,
-            json!({
-                "code": "recording_requires_verified_identity",
-                "error": "This interview is recorded, so it needs a GitHub sign-in. A typed username cannot receive the recording."
-            }),
+            "recording_requires_verified_identity",
+            "This interview is recorded, so it needs a GitHub sign-in. A typed username cannot receive the recording.",
         ));
     }
 
@@ -478,7 +443,7 @@ async fn admit_caller(
         ));
     }
 
-    Ok(AdmittedCaller::Owner(Owner { accounts, user }))
+    Ok(Some(Owner { accounts, user }))
 }
 /// Release recorded interview consent when dispatch refuses a room.
 /// Guests have no persisted consent to release.
@@ -534,9 +499,9 @@ async fn dispatch_or_release_consent(
 
     let error = match refusal {
         super::DispatchRefusal::TooManyWaiting => {
-            return Some(json_response(
+            return Some(error_response(
                 StatusCode::TOO_MANY_REQUESTS,
-                json!({ "error": "You already have several interviews waiting to start. Join or close one, or wait a few minutes." }),
+                "You already have several interviews waiting to start. Join or close one, or wait a few minutes.",
             ));
         }
         super::DispatchRefusal::AtCapacity => {
@@ -550,10 +515,7 @@ async fn dispatch_or_release_consent(
         }
     };
 
-    Some(json_response(
-        StatusCode::SERVICE_UNAVAILABLE,
-        json!({ "error": error }),
-    ))
+    Some(error_response(StatusCode::SERVICE_UNAVAILABLE, error))
 }
 
 /// Keeps the consent claim and its dispatch in one task if the client drops
@@ -582,7 +544,7 @@ async fn claim_and_dispatch(
         provision_room(&provider, &room_name).await;
     }
 
-    dispatch_or_release_consent(
+    let refusal = dispatch_or_release_consent(
         &state,
         owner.as_ref(),
         interview.as_deref(),
@@ -590,7 +552,72 @@ async fn claim_and_dispatch(
         &provider,
         &identity,
     )
-    .await
+    .await;
+
+    // Here rather than in the handler, which a dropped request ends early: a
+    // start that goes on without its request still takes the room over from
+    // whoever could observe it.
+    if refusal.is_some() {
+        return refusal;
+    }
+    let changed_hands = {
+        let mut authorizations = state
+            .room_authorizations
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        match &owner {
+            Some(owner) => {
+                authorizations.grant(room_name.clone(), owner.user.id, current_epoch_seconds())
+            }
+            None => {
+                authorizations.revoke(&room_name);
+                true
+            }
+        }
+    };
+
+    // Only a change of hands: the owner asking again for the interview they are
+    // in, after a reload, keeps the observers they admitted.
+    if changed_hands
+        && state.config.provision_rooms
+        && state.config.fixed_room_name.as_deref() == Some(room_name.as_str())
+    {
+        remove_stale_observers(&provider, &room_name).await;
+    }
+    None
+}
+
+/// A bound on clearing a pinned room's observers, which a stalled LiveKit
+/// must not turn into a start that never answers. Room creation before it can
+/// take six seconds, and the page gives up on the whole start at twenty.
+const OBSERVER_REMOVAL_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Disconnects whoever still observes the pinned room from the interview
+/// before, after the grant above has stopped them taking another seat.
+///
+/// Only the pinned room is reused, so only it can hold an observer from an
+/// earlier interview. Best effort, as `provision_room` is: a failure is
+/// logged, never a refused start. Every observer goes, the new owner's
+/// included, since none of them was admitted to this interview.
+async fn remove_stale_observers(provider: &crate::config::Provider, room_name: &str) {
+    let outcome = tokio::time::timeout(
+        OBSERVER_REMOVAL_LIMIT,
+        crate::livekit::remove_observers(provider, room_name, current_epoch_seconds()),
+    )
+    .await;
+    match outcome {
+        Ok(Ok(0)) => {}
+        Ok(Ok(removed)) => {
+            eprintln!("codetrial observers_removed room={room_name} count={removed}");
+        }
+        Ok(Err(error)) => {
+            eprintln!("codetrial observer_removal_failed room={room_name}: {error}");
+        }
+        Err(_elapsed) => eprintln!(
+            "codetrial observer_removal_failed room={room_name}: no answer within \
+             {OBSERVER_REMOVAL_LIMIT:?}"
+        ),
+    }
 }
 
 /// Creates the room with the interview's timeouts before the agent or the
@@ -617,87 +644,48 @@ async fn provision_room(provider: &crate::config::Provider, room_name: &str) {
     }
 }
 
-fn minted_token(
-    state: &AppState,
-    provider: &crate::config::Provider,
-    body: &[u8],
-    room_name: &str,
-    identity: &str,
-) -> Result<TokenResponse, String> {
-    match token_response(
-        &TokenConfig {
-            api_key: &provider.api_key,
-            api_secret: &provider.api_secret,
-            server_url: &provider.url,
-            recording_max_min: state.config.recording.as_ref().map(|it| it.max_minutes),
-            default_duration_min: state.config.default_duration_min,
-        },
-        body,
-        room_name,
-        identity,
-        current_epoch_seconds(),
-    ) {
-        Ok(response) => Ok(response),
-
-        // No arm for a parse failure. `token_response` parses only a body that
-        // is not empty, and `token_handler` has already refused a non-empty
-        // body that will not parse, with the same call and the same 400. An arm
-        // here could only answer a request that cannot reach it, which is why
-        // both of its mutants survived the gate: nothing distinguishes a guard
-        // that is never true from one that is never false.
-        Err(error) => Err(error.to_string()),
-    }
-}
-
 pub(crate) async fn token_handler(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     request: Request<Body>,
 ) -> Response {
     let owner = match admit_caller(&state, request.headers(), peer).await {
-        Ok(AdmittedCaller::Guest) => None,
-        Ok(AdmittedCaller::Owner(owner)) => Some(owner),
+        Ok(owner) => owner,
         Err(response) => return response,
     };
 
-    let body =
-        match read_token_body(request.into_body(), TOKEN_BODY_READ_LIMIT, MAX_BODY_BYTES).await {
-            Ok(body) => body,
-            Err(TokenBodyReadError::TimedOut) => {
-                return json_response(
-                    StatusCode::REQUEST_TIMEOUT,
-                    json!({ "error": "Session request body timed out." }),
-                );
-            }
-            Err(TokenBodyReadError::Rejected) => {
-                return StatusCode::PAYLOAD_TOO_LARGE.into_response();
-            }
-        };
+    let timed_out = "Session request body timed out.";
+    let too_large = || StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    let body = match read_body_with(request.into_body(), MAX_BODY_BYTES, timed_out, too_large).await
+    {
+        Ok(body) => body,
+        Err(refusal) => return refusal,
+    };
 
     // Before the token is minted, and therefore before any Egress call can be
     // made for this room. A recorded interview with no persisted consent is the
-    // one state this whole feature exists to make impossible. Ahead of the
-    // consent check, because that check reads the body too and answers 403 to
-    // anything it cannot parse. A malformed body is a client error whether or
-    // not this server records, and turning it into "you did not consent" sends
-    // the candidate looking for a checkbox they already ticked.
-    if !body.is_empty() && serde_json::from_slice::<Value>(body.as_ref()).is_err() {
-        return json_response(
-            StatusCode::BAD_REQUEST,
-            json!({ "error": "Session request must be JSON." }),
-        );
-    }
+    // one state this whole feature exists to make impossible. The parse comes
+    // ahead of the consent check, which answers 403 to a body naming no
+    // interview. A malformed body is a client error whether or not this server
+    // records, and turning it into "you did not consent" sends the candidate
+    // looking for a checkbox they already ticked.
+    //
+    // No body at all means "give me the defaults". One that is present but
+    // broken is a client bug, and a Two Sum interview handed back would hide
+    // it.
     let mut request = if body.is_empty() {
         json!({})
+    } else if let Ok(request) = serde_json::from_slice::<Value>(&body) {
+        request
     } else {
-        serde_json::from_slice::<Value>(&body).expect("JSON was checked above")
+        return error_response(StatusCode::BAD_REQUEST, "Session request must be JSON.");
     };
     if let Err(error) = validate_interviewer_selections(&request) {
-        return json_response(StatusCode::BAD_REQUEST, json!({ "error": error }));
+        return error_response(StatusCode::BAD_REQUEST, &error);
     }
 
     let interview = if let Some(owner) = owner.as_ref() {
-        match checked_consent(&state, &owner.accounts, &owner.user, body.as_ref()).await {
+        match checked_consent(&state, &owner.accounts, &owner.user, &request).await {
             Ok(interview) => interview,
             Err(response) => return response,
         }
@@ -707,30 +695,27 @@ pub(crate) async fn token_handler(
     };
 
     let assignment = if let Some(owner) = owner.as_ref() {
-        match super::selection::assign(
-            &request,
-            owner.user.id,
-            &owner.accounts.config().session_secret,
-        ) {
+        // An owner was read from a cookie this secret signed.
+        let Some(login) = &state.login else {
+            return state.accounts_error();
+        };
+        match super::selection::assign(&request, owner.user.id, &login.session_secret) {
             Ok(assignment) => assignment,
             Err(error) => return error.response(),
         }
     } else {
         // Strict receipts authenticate an account's preceding assignment.
         // Practice guests need neither an account nor a receipt secret.
-        match request.get("selectionMode") {
-            None => None,
-            Some(Value::String(mode)) if mode == "practice" => None,
-            Some(Value::String(mode)) if mode == "strict" => {
-                return json_response(
+        match super::selection::strict(&request) {
+            Ok(false) => None,
+            Ok(true) => {
+                return coded_error(
                     StatusCode::UNAUTHORIZED,
-                    json!({
-                        "code": "strict_login_required",
-                        "error": "Sign in to start Strict Interview. Guest interviews use Practice."
-                    }),
+                    "strict_login_required",
+                    "Sign in to start Strict Interview. Guest interviews use Practice.",
                 );
             }
-            _ => return super::selection::SelectionError::Mode.response(),
+            Err(error) => return error.response(),
         }
     };
 
@@ -740,18 +725,21 @@ pub(crate) async fn token_handler(
         Ok(reserved) => reserved,
         Err(response) => return response,
     };
-    let body = if let Some(assignment) = &assignment {
+    if let Some(assignment) = &assignment {
         request["problemId"] = json!(assignment.page);
-        serde_json::to_vec(&request).expect("JSON value is serializable")
-    } else {
-        body.to_vec()
-    };
+    }
     let identity = generated_candidate_identity();
-    let response = match minted_token(&state, provider, body.as_ref(), &room_name, &identity) {
+    let config = TokenConfig {
+        api_key: &provider.api_key,
+        api_secret: &provider.api_secret,
+        server_url: &provider.url,
+        recording_max_min: state.config.recording.as_ref().map(|it| it.max_minutes),
+        default_duration_min: state.config.default_duration_min,
+    };
+    let now = current_epoch_seconds();
+    let response = match token_response(&config, &request, &room_name, &identity, now) {
         Ok(response) => response,
-        Err(error) => {
-            return json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": error }));
-        }
+        Err(error) => return server_error(&error.to_string()),
     };
 
     // Before the dispatcher, so two requests racing on one interview cannot
@@ -762,33 +750,19 @@ pub(crate) async fn token_handler(
     // task, so this pair finishes even when the browser has gone away.
     let startup = tokio::spawn(claim_and_dispatch(
         state.clone(),
-        owner.as_ref().map(|owner| Owner {
-            accounts: Arc::clone(&owner.accounts),
-            user: owner.user.clone(),
-        }),
-        interview.clone(),
-        room_name.clone(),
+        owner.clone(),
+        interview,
+        room_name,
         provider.clone(),
-        identity.clone(),
+        identity,
     ));
     match startup.await {
         Ok(Some(refusal)) => return refusal,
         Ok(None) => {}
         Err(error) => {
             eprintln!("could not finish the consent claim and room dispatch: {error}");
-            return json_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                json!({ "error": "Could not start the interview." }),
-            );
+            return server_error("Could not start the interview.");
         }
-    }
-
-    if let Some(owner) = owner.as_ref() {
-        state
-            .room_authorizations
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .grant(room_name, owner.user.id, current_epoch_seconds());
     }
 
     let mut body = json!({
@@ -833,23 +807,18 @@ pub(crate) async fn release_start_handler(
         return rate_limited_response("Too many release requests. Wait a minute and try again.");
     }
 
-    let body = match read_token_body(
+    let timed_out = "Release request body timed out.";
+    let too_large = || StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    let body = match read_body_with(
         request.into_body(),
-        TOKEN_BODY_READ_LIMIT,
         RELEASE_BODY_BYTES,
+        timed_out,
+        too_large,
     )
     .await
     {
         Ok(body) => body,
-        Err(TokenBodyReadError::TimedOut) => {
-            return json_response(
-                StatusCode::REQUEST_TIMEOUT,
-                json!({ "error": "Release request body timed out." }),
-            );
-        }
-        Err(TokenBodyReadError::Rejected) => {
-            return StatusCode::PAYLOAD_TOO_LARGE.into_response();
-        }
+        Err(refusal) => return refusal,
     };
     let request = serde_json::from_slice::<Value>(&body).ok();
     let field = |name: &str| {
@@ -859,16 +828,16 @@ pub(crate) async fn release_start_handler(
             .filter(|value| !value.is_empty())
     };
     let (Some(room_name), Some(token)) = (field("roomName"), field("token")) else {
-        return json_response(
+        return error_response(
             StatusCode::BAD_REQUEST,
-            json!({ "error": "Release requests need a room name and a token." }),
+            "Release requests need a room name and a token.",
         );
     };
 
     let forbidden = || {
-        json_response(
+        error_response(
             StatusCode::FORBIDDEN,
-            json!({ "error": "This token cannot release that room." }),
+            "This token cannot release that room.",
         )
     };
     let Some(provider) = state
@@ -902,15 +871,10 @@ pub(crate) async fn observer_token_handler(
     State(state): State<AppState>,
     request: Request<Body>,
 ) -> Response {
-    let user = match current_user(state.accounts.as_ref(), request.headers()).await {
+    let user = match signed_in(&state, request.headers()).await {
         Ok(Some(user)) => user,
         Ok(None) => return unauthorized_response(),
-        Err(_) => {
-            return json_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                json!({ "error": "Could not read account session." }),
-            );
-        }
+        Err(refusal) => return refusal,
     };
     let body = match read_body_or_refuse(request.into_body(), MAX_BODY_BYTES).await {
         Ok(body) => body,
@@ -920,9 +884,9 @@ pub(crate) async fn observer_token_handler(
         .ok()
         .and_then(|body| body.get("roomName")?.as_str().map(str::to_owned))
     else {
-        return json_response(
+        return error_response(
             StatusCode::BAD_REQUEST,
-            json!({ "error": "Observer requests need a room name." }),
+            "Observer requests need a room name.",
         );
     };
     let now = current_epoch_seconds();
@@ -932,9 +896,9 @@ pub(crate) async fn observer_token_handler(
         .unwrap_or_else(|error| error.into_inner())
         .allows(&room_name, user.id, now);
     if !authorized {
-        return json_response(
+        return error_response(
             StatusCode::FORBIDDEN,
-            json!({ "error": "You are not allowed to observe this room." }),
+            "You are not allowed to observe this room.",
         );
     }
     let Some(provider) = state
@@ -942,12 +906,9 @@ pub(crate) async fn observer_token_handler(
         .pool
         .for_room(&room_name, &state.config.room_prefix)
     else {
-        return json_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            json!({ "error": "Server is missing LiveKit credentials." }),
-        );
+        return server_error("Server is missing LiveKit credentials.");
     };
-    let identity = format!("observer-{}", suffix(12));
+    let identity = format!("{}{}", crate::token::OBSERVER_IDENTITY_PREFIX, suffix(12));
     match livekit_observer_token(
         &provider.api_key,
         &provider.api_secret,
@@ -959,10 +920,7 @@ pub(crate) async fn observer_token_handler(
             StatusCode::OK,
             json!({ "token": token, "serverUrl": provider.url, "roomName": room_name }),
         ),
-        Err(error) => json_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            json!({ "error": error.to_string() }),
-        ),
+        Err(error) => server_error(&error.to_string()),
     }
 }
 

@@ -1,41 +1,29 @@
-import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 
+import { closeSetupCheck, DEFAULT_RUNTIME_CONFIG } from "./source.js";
 import {
-  closeSetupCheck,
-  DEFAULT_RUNTIME_CONFIG,
-  launchChromium,
-  startStaticServer,
-} from "./source.js";
+  base,
+  browser,
+  browserSuite,
+  it,
+  openPage,
+  waitForText,
+} from "./suite.js";
 
-let browser;
-let server;
-let base;
-
-before(async () => {
-  browser = await launchChromium();
-  if (browser)
-    ({ server, base } = await startStaticServer({
-      runtimeConfig:
-        DEFAULT_RUNTIME_CONFIG +
-        `
+browserSuite({
+  runtimeConfig:
+    DEFAULT_RUNTIME_CONFIG +
+    `
 globalThis.CODETRIAL_COMPILER_EXPLORER_ENABLED = true;
 globalThis.CODETRIAL_COMPILER_EXPLORER_BASE_URL = "https://compiler.invalid";
 `,
-    }));
-});
-
-after(async () => {
-  await browser?.close();
-  if (server) await new Promise((resolve) => server.close(resolve));
 });
 
 async function waitForPaint(page) {
   await page.evaluate(() => new Promise(requestAnimationFrame));
 }
 
-test("an interview loads only selected grammars and Enter works during a switch", async (t) => {
-  if (!browser) return t.skip("Chromium is not installed");
+it("an interview loads only selected grammars and Enter works during a switch", async (t) => {
   const page = await browser.newPage();
   const requests = [];
   const errors = [];
@@ -148,11 +136,7 @@ test("an interview loads only selected grammars and Enter works during a switch"
       const { prepareLanguage } = await import("/syntax-parser.js");
       await prepareLanguage("javascript");
     });
-    await page.waitForFunction(
-      () =>
-        document.querySelector("#editor-highlight .tok-string")?.textContent ===
-        "/\\/*/",
-    );
+    await waitForText(page, "#editor-highlight .tok-string", "/\\/*/");
     assert.equal(
       await page.locator("#editor-highlight .tok-comment").count(),
       0,
@@ -208,8 +192,7 @@ test("an interview loads only selected grammars and Enter works during a switch"
   }
 });
 
-test("a grammar completing after a switch does not repaint the active language", async (t) => {
-  if (!browser) return t.skip("Chromium is not installed");
+it("a grammar completing after a switch does not repaint the active language", async (t) => {
   const page = await browser.newPage();
   let release;
   const download = new Promise((resolve) => {
@@ -275,139 +258,125 @@ test("a grammar completing after a switch does not repaint the active language",
   }
 });
 
-test("a failed grammar download leaves highlighting, Enter and undo usable", async (t) => {
-  if (!browser) return t.skip("Chromium is not installed");
-  const page = await browser.newPage();
+it("a failed grammar download leaves highlighting, Enter and undo usable", async (t) => {
+  const page = await openPage(t);
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.route("**/tree-sitter-javascript.wasm", (route) => route.abort());
-  try {
-    await page.goto(base + "/interview.html?problem=chargeback-pair-match", {
-      waitUntil: "domcontentloaded",
-    });
-    await closeSetupCheck(page);
-    await page.waitForSelector("#editor:not([disabled])");
-    const code = "const text = `\n/*\n`;\n    if (ready) {";
-    await page.locator("#language-select").selectOption("javascript");
-    await page.evaluate(async (code) => {
-      const { prepareLanguage } = await import("/syntax-parser.js");
-      await prepareLanguage("javascript").catch(() => {});
-      const editor = document.querySelector("#editor");
-      editor.value = code;
-      editor.setSelectionRange(code.length, code.length);
-      editor.dispatchEvent(new Event("input", { bubbles: true }));
-      editor.focus();
-      await new Promise(requestAnimationFrame);
-    }, code);
-    assert.equal(
-      await page.locator("#editor-highlight .tok-comment").count(),
-      0,
+  await page.goto(base + "/interview.html?problem=chargeback-pair-match", {
+    waitUntil: "domcontentloaded",
+  });
+  await closeSetupCheck(page);
+  await page.waitForSelector("#editor:not([disabled])");
+  const code = "const text = `\n/*\n`;\n    if (ready) {";
+  await page.locator("#language-select").selectOption("javascript");
+  await page.evaluate(async (code) => {
+    const { prepareLanguage } = await import("/syntax-parser.js");
+    await prepareLanguage("javascript").catch(() => {});
+    const editor = document.querySelector("#editor");
+    editor.value = code;
+    editor.setSelectionRange(code.length, code.length);
+    editor.dispatchEvent(new Event("input", { bubbles: true }));
+    editor.focus();
+    await new Promise(requestAnimationFrame);
+  }, code);
+  assert.equal(await page.locator("#editor-highlight .tok-comment").count(), 0);
+  assert.equal(
+    await page.locator("#editor-highlight .tok-string").textContent(),
+    "`\n/*\n`",
+  );
+  await page.keyboard.press("Enter");
+  await waitForPaint(page);
+  const expected = code + "\n        ";
+  assert.equal(await page.locator("#editor").inputValue(), expected);
+  assert.equal(
+    await page.locator("#editor-highlight code").textContent(),
+    expected,
+  );
+  assert.equal(
+    await page.locator("#editor-lines").textContent(),
+    "1\n2\n3\n4\n5",
+  );
+  await page.keyboard.press("ControlOrMeta+z");
+  await waitForPaint(page);
+  assert.equal(await page.locator("#editor").inputValue(), code);
+  assert.equal(
+    await page.locator("#editor-highlight code").textContent(),
+    code,
+  );
+  assert.deepEqual(errors, []);
+});
+
+it("highlighting and Enter share comment and string regions in every language", async (t) => {
+  const page = await openPage(t);
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.goto(base + "/interview.html?problem=chargeback-pair-match", {
+    waitUntil: "domcontentloaded",
+  });
+  await closeSetupCheck(page);
+  await page.waitForFunction(() => {
+    const option = document.querySelector(
+      '#language-select [data-language="c"]',
     );
-    assert.equal(
-      await page.locator("#editor-highlight .tok-string").textContent(),
-      "`\n/*\n`",
+    return option && !option.disabled;
+  });
+  for (const [language, declaration, literal, comment] of [
+    ["python", "text = ", '"""\n/*\n"""', "# if ready:"],
+    ["javascript", "const text = ", "`\n/*\n`", "/*\n    if (ready) {"],
+    ["c", "const char *text = ", '"/*"', "/*\n    if (ready) {"],
+    ["cpp", "auto text = ", 'R"tag(\n/*\n)tag"', "/*\n    if (ready) {"],
+    ["java", "String text = ", '"""\n/*\n"""', "/*\n    if (ready) {"],
+  ]) {
+    const code = declaration + literal + ";\n    " + comment;
+    await page.locator("#language-select").selectOption(language);
+    await page.evaluate(
+      async ({ code, language }) => {
+        const { prepareLanguage } = await import("/syntax-parser.js");
+        await prepareLanguage(language);
+        const editor = document.querySelector("#editor");
+        editor.value = code;
+        editor.setSelectionRange(code.length, code.length);
+        editor.dispatchEvent(new Event("input", { bubbles: true }));
+        editor.focus();
+        await new Promise(requestAnimationFrame);
+      },
+      { code, language },
     );
-    await page.keyboard.press("Enter");
-    await waitForPaint(page);
-    const expected = code + "\n        ";
-    assert.equal(await page.locator("#editor").inputValue(), expected);
-    assert.equal(
-      await page.locator("#editor-highlight code").textContent(),
-      expected,
+    assert.deepEqual(
+      await page.locator("#editor-highlight .tok-string").allTextContents(),
+      [literal],
+      language,
     );
-    assert.equal(
-      await page.locator("#editor-lines").textContent(),
-      "1\n2\n3\n4\n5",
+    assert.deepEqual(
+      await page.locator("#editor-highlight .tok-comment").allTextContents(),
+      [comment],
+      language,
     );
-    await page.keyboard.press("ControlOrMeta+z");
-    await waitForPaint(page);
-    assert.equal(await page.locator("#editor").inputValue(), code);
     assert.equal(
       await page.locator("#editor-highlight code").textContent(),
       code,
+      language,
     );
-    assert.deepEqual(errors, []);
-  } finally {
-    await page.close();
+    await page.keyboard.press("Enter");
+    await waitForPaint(page);
+    const expected = code + "\n    ";
+    assert.equal(
+      await page.locator("#editor").inputValue(),
+      expected,
+      language,
+    );
+    assert.equal(
+      await page.locator("#editor-highlight code").textContent(),
+      expected,
+      language,
+    );
   }
+  assert.deepEqual(errors, []);
 });
 
-test("highlighting and Enter share comment and string regions in every language", async (t) => {
-  if (!browser) return t.skip("Chromium is not installed");
-  const page = await browser.newPage();
-  const errors = [];
-  page.on("pageerror", (error) => errors.push(error.message));
-  try {
-    await page.goto(base + "/interview.html?problem=chargeback-pair-match", {
-      waitUntil: "domcontentloaded",
-    });
-    await closeSetupCheck(page);
-    await page.waitForFunction(() => {
-      const option = document.querySelector(
-        '#language-select [data-language="c"]',
-      );
-      return option && !option.disabled;
-    });
-    for (const [language, declaration, literal, comment] of [
-      ["python", "text = ", '"""\n/*\n"""', "# if ready:"],
-      ["javascript", "const text = ", "`\n/*\n`", "/*\n    if (ready) {"],
-      ["c", "const char *text = ", '"/*"', "/*\n    if (ready) {"],
-      ["cpp", "auto text = ", 'R"tag(\n/*\n)tag"', "/*\n    if (ready) {"],
-      ["java", "String text = ", '"""\n/*\n"""', "/*\n    if (ready) {"],
-    ]) {
-      const code = declaration + literal + ";\n    " + comment;
-      await page.locator("#language-select").selectOption(language);
-      await page.evaluate(
-        async ({ code, language }) => {
-          const { prepareLanguage } = await import("/syntax-parser.js");
-          await prepareLanguage(language);
-          const editor = document.querySelector("#editor");
-          editor.value = code;
-          editor.setSelectionRange(code.length, code.length);
-          editor.dispatchEvent(new Event("input", { bubbles: true }));
-          editor.focus();
-          await new Promise(requestAnimationFrame);
-        },
-        { code, language },
-      );
-      assert.deepEqual(
-        await page.locator("#editor-highlight .tok-string").allTextContents(),
-        [literal],
-        language,
-      );
-      assert.deepEqual(
-        await page.locator("#editor-highlight .tok-comment").allTextContents(),
-        [comment],
-        language,
-      );
-      assert.equal(
-        await page.locator("#editor-highlight code").textContent(),
-        code,
-        language,
-      );
-      await page.keyboard.press("Enter");
-      await waitForPaint(page);
-      const expected = code + "\n    ";
-      assert.equal(
-        await page.locator("#editor").inputValue(),
-        expected,
-        language,
-      );
-      assert.equal(
-        await page.locator("#editor-highlight code").textContent(),
-        expected,
-        language,
-      );
-    }
-    assert.deepEqual(errors, []);
-  } finally {
-    await page.close();
-  }
-});
-
-test("the browser loads all grammars locally and reuses prepared languages", async (t) => {
-  if (!browser) return t.skip("Chromium is not installed");
-  const page = await browser.newPage();
+it("the browser loads all grammars locally and reuses prepared languages", async (t) => {
+  const page = await openPage(t);
   const requests = [];
   const errors = [];
   page.on("request", (request) => {
@@ -426,53 +395,43 @@ test("the browser loads all grammars locally and reuses prepared languages", asy
       body: "<!doctype html><title>Syntax parser</title>",
     }),
   );
-  try {
-    await page.goto(base + "/syntax-parser-probe");
-    const cases = [
-      ["c", "int value = 1;", "translation_unit"],
-      ["cpp", 'auto text = R"tag(/*)tag";', "translation_unit"],
-      ["java", "class A {}", "program"],
-      [
-        "javascript",
-        "class A { #return=4; f() { return this.#return / 2; } }",
-        "program",
-      ],
-      ["python", "value = 1\n", "module"],
-    ];
-    const parsed = await page.evaluate(async (cases) => {
-      const { prepareLanguage, parseSyntax } =
-        await import("/syntax-parser.js");
-      await Promise.all(cases.map(([language]) => prepareLanguage(language)));
-      await prepareLanguage("javascript");
-      return cases.map(([language, code]) => {
-        const tree = parseSyntax(code, language);
-        try {
-          return [
-            language,
-            tree.rootNode.type,
-            tree.rootNode.hasError,
-            tree.rootNode.endIndex,
-          ];
-        } finally {
-          tree?.delete();
-        }
-      });
-    }, cases);
-    assert.deepEqual(
-      parsed,
-      cases.map(([language, code, root]) => [
-        language,
-        root,
-        false,
-        code.length,
-      ]),
-    );
-    assert.deepEqual(errors, []);
-    assert.ok(requests.every((url) => url.startsWith(base + "/")));
-    const assets = requests.filter((url) => url.includes("/vendor/"));
-    assert.equal(assets.length, 7);
-    assert.equal(new Set(assets).size, 7);
-  } finally {
-    await page.close();
-  }
+  await page.goto(base + "/syntax-parser-probe");
+  const cases = [
+    ["c", "int value = 1;", "translation_unit"],
+    ["cpp", 'auto text = R"tag(/*)tag";', "translation_unit"],
+    ["java", "class A {}", "program"],
+    [
+      "javascript",
+      "class A { #return=4; f() { return this.#return / 2; } }",
+      "program",
+    ],
+    ["python", "value = 1\n", "module"],
+  ];
+  const parsed = await page.evaluate(async (cases) => {
+    const { prepareLanguage, parseSyntax } = await import("/syntax-parser.js");
+    await Promise.all(cases.map(([language]) => prepareLanguage(language)));
+    await prepareLanguage("javascript");
+    return cases.map(([language, code]) => {
+      const tree = parseSyntax(code, language);
+      try {
+        return [
+          language,
+          tree.rootNode.type,
+          tree.rootNode.hasError,
+          tree.rootNode.endIndex,
+        ];
+      } finally {
+        tree?.delete();
+      }
+    });
+  }, cases);
+  assert.deepEqual(
+    parsed,
+    cases.map(([language, code, root]) => [language, root, false, code.length]),
+  );
+  assert.deepEqual(errors, []);
+  assert.ok(requests.every((url) => url.startsWith(base + "/")));
+  const assets = requests.filter((url) => url.includes("/vendor/"));
+  assert.equal(assets.length, 7);
+  assert.equal(new Set(assets).size, 7);
 });

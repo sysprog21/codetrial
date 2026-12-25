@@ -1,22 +1,16 @@
 """Each added-line rule fires on a line written to break it, stays quiet on the
 forms this tree uses on purpose, and judges only what the change adds."""
 
-import importlib.util
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
+import support
+
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/check-added-lines.py"
-SPEC = importlib.util.spec_from_file_location("added_lines", SCRIPT)
-CHECK = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(CHECK)
-SUPPORT = importlib.util.spec_from_file_location(
-    "support", Path(__file__).with_name("support.py")
-)
-support = importlib.util.module_from_spec(SUPPORT)
-SUPPORT.loader.exec_module(support)
+CHECK = support.load(SCRIPT)
 
 
 def rules(rel, text, added=None):
@@ -337,14 +331,7 @@ class EndToEnd(unittest.TestCase):
         self.git("branch", "base")
 
     def git(self, *args):
-        env = dict(
-            support.GIT_ENV,
-            GIT_AUTHOR_NAME="t",
-            GIT_AUTHOR_EMAIL="t@example.invalid",
-            GIT_COMMITTER_NAME="t",
-            GIT_COMMITTER_EMAIL="t@example.invalid",
-        )
-        subprocess.run(["git", *args], cwd=self.root, check=True, env=env)
+        return support.git(self.root, *args)
 
     def write(self, rel, text):
         path = self.root / rel

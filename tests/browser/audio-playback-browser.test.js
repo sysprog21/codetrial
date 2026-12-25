@@ -1,36 +1,22 @@
-import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
+import { DEFAULT_RUNTIME_CONFIG } from "./source.js";
 import {
-  DEFAULT_RUNTIME_CONFIG,
-  FAKE_SPEECH_CAPTURE,
-  launchChromium,
-  startStaticServer,
-} from "./source.js";
+  FAKE_MEDIA,
+  base,
+  browserSuite,
+  it,
+  openPage,
+  readyToStart,
+  serveLiveKit,
+} from "./suite.js";
 
-let browser, server, base;
-before(async () => {
-  browser = await launchChromium({
-    args: [
-      "--autoplay-policy=document-user-activation-required",
-      "--use-fake-device-for-media-stream",
-      "--use-fake-ui-for-media-stream",
-      FAKE_SPEECH_CAPTURE,
-    ],
-  });
-  if (browser)
-    ({ server, base } = await startStaticServer({
-      runtimeConfig: DEFAULT_RUNTIME_CONFIG,
-    }));
-});
-after(async () => {
-  await browser?.close();
-  await new Promise((resolve) => (server ? server.close(resolve) : resolve()));
+browserSuite({
+  args: ["--autoplay-policy=document-user-activation-required", ...FAKE_MEDIA],
+  runtimeConfig: DEFAULT_RUNTIME_CONFIG,
 });
 
-test("real autoplay denial is visible and a gesture starts native audio", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
-  const page = await browser.newPage();
-  t.after(() => page.close());
+it("real autoplay denial is visible and a gesture starts native audio", async (t) => {
+  const page = await openPage(t);
   // page.evaluate grants synthetic user activation. Run setup as a page
   // module instead, so the first play really occurs before any gesture.
   await page.route("**/playback-probe", (route) =>
@@ -74,10 +60,8 @@ test("real autoplay denial is visible and a gesture starts native audio", async 
   assert.equal(await page.evaluate(() => document.activeElement.id), "anchor");
 });
 
-test("interview reconnect wiring recovers blocked Jim audio and clears on disconnect", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
-  const page = await browser.newPage();
-  t.after(() => page.close());
+it("interview reconnect wiring recovers blocked Jim audio and clears on disconnect", async (t) => {
+  const page = await openPage(t);
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   // The final check never runs when an earlier step fails; report the
@@ -99,10 +83,9 @@ test("interview reconnect wiring recovers blocked Jim audio and clears on discon
         : nativePlay.call(this);
     };
   });
-  await page.route("**/vendor/livekit-client.js", (route) =>
-    route.fulfill({
-      contentType: "text/javascript",
-      body: `
+  await serveLiveKit(
+    page,
+    `
       class Room {
         constructor() {
           window.testRoom = this;
@@ -122,7 +105,6 @@ test("interview reconnect wiring recovers blocked Jim audio and clears on discon
       const RoomEvent = Object.fromEntries(['DataReceived','ParticipantAttributesChanged','ParticipantConnected','ParticipantDisconnected','TrackSubscribed','TrackUnsubscribed','Reconnecting','Reconnected','Disconnected','AudioPlaybackStatusChanged'].map(name => [name, name]));
       window.LivekitClient = { Room, RoomEvent, Track: {Source: {Microphone: 'mic', Camera: 'camera'}} };
     `,
-    }),
   );
   await page.route("**/api/token", (route) =>
     route.fulfill({
@@ -135,11 +117,7 @@ test("interview reconnect wiring recovers blocked Jim audio and clears on discon
     }),
   );
   await page.goto(`${base}/interview.html?problem=chargeback-pair-match`);
-  await page.locator("#camera-skip").click();
-  await page.locator("#audio-heard").click();
-  await page.waitForFunction(
-    () => !document.querySelector("#audio-check-join").disabled,
-  );
+  await readyToStart(page);
   const outputNote = await page.locator("#preflight-output-note").textContent();
   assert.match(outputNote, /cannot choose an output device/);
   await page.locator("#audio-check-join").click();

@@ -163,31 +163,17 @@ impl GeminiLiveSession {
 
 #[tokio::test]
 async fn startup_go_away_is_replayed_before_output_with_original_timestamps() {
-    let config = live_config(&[]);
-    let boot = bootstrap(&config, "interview-fixed", Some("two-sum"), 45);
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move {
-        let (socket, _) = listener.accept().await.unwrap();
-        let mut socket = accept_async(socket).await.unwrap();
-        socket.next().await.unwrap().unwrap();
-        socket
-            .send(Message::Text(r#"{"setupComplete":{}}"#.into()))
-            .await
-            .unwrap();
+    let boot = fixture_boot();
+    let (url, server) = live_server(move |mut socket| async move {
         let request = socket.next().await.unwrap().unwrap();
         let request: Value = serde_json::from_str(request.to_text().unwrap()).unwrap();
         assert_eq!(request["clientContent"]["turnComplete"], true);
-        socket
-            .send(Message::Text(r#"{"goAway":{"timeLeft":"9.5s"}}"#.into()))
-            .await
-            .unwrap();
-        socket
-            .send(Message::Text(
-                r#"{"serverContent":{"modelTurn":{"parts":[{"text":"Hello"}]}}}"#.into(),
-            ))
-            .await
-            .unwrap();
+        send_frame(&mut socket, r#"{"goAway":{"timeLeft":"9.5s"}}"#).await;
+        send_frame(
+            &mut socket,
+            r#"{"serverContent":{"modelTurn":{"parts":[{"text":"Hello"}]}}}"#,
+        )
+        .await;
         let mut generations = 1;
         while let Some(Ok(message)) = socket.next().await {
             if message.is_close() {
@@ -198,7 +184,8 @@ async fn startup_go_away_is_replayed_before_output_with_original_timestamps() {
             }
         }
         generations
-    });
+    })
+    .await;
     let mut session = open_live_session_at(&url, &boot, None).await.unwrap();
 
     // Tap the real reader, retaining its timestamps rather than inventing the
@@ -256,10 +243,8 @@ async fn startup_go_away_is_replayed_before_output_with_original_timestamps() {
 async fn startup_speech_extraction_preserves_remaining_events_and_timestamps() {
     let config = live_config(&[]);
     let boot = bootstrap(&config, "startup-extract", Some("two-sum"), 45);
-    let (address, _frames) = stalled_live_server(false).await;
-    let mut session = open_live_session_at(&format!("ws://{address}"), &boot, None)
-        .await
-        .unwrap();
+    let (url, _frames) = stalled_live_server(false).await;
+    let mut session = open_live_session_at(&url, &boot, None).await.unwrap();
     let events = [
         GeminiEvent::InputTranscript("first candidate turn".into()),
         GeminiEvent::TurnComplete,
@@ -291,12 +276,9 @@ async fn startup_speech_extraction_preserves_remaining_events_and_timestamps() {
 
 #[tokio::test]
 async fn startup_output_requires_content_and_keeps_a_bounded_replay() {
-    let config = live_config(&[]);
-    let boot = bootstrap(&config, "interview-fixed", Some("two-sum"), 45);
-    let (address, _frames) = stalled_live_server(false).await;
-    let mut session = open_live_session_at(&format!("ws://{address}"), &boot, None)
-        .await
-        .unwrap();
+    let boot = fixture_boot();
+    let (url, _frames) = stalled_live_server(false).await;
+    let mut session = open_live_session_at(&url, &boot, None).await.unwrap();
     let empty = [
         GeminiEvent::Audio {
             bytes: vec![],
@@ -412,10 +394,8 @@ async fn startup_output_requires_content_and_keeps_a_bounded_replay() {
 async fn startup_buffered_rescue_uses_an_exclusive_fixed_deadline() {
     let config = live_config(&[]);
     let boot = bootstrap(&config, "startup-cutoff", Some("two-sum"), 45);
-    let (address, _frames) = stalled_live_server(false).await;
-    let mut session = open_live_session_at(&format!("ws://{address}"), &boot, None)
-        .await
-        .unwrap();
+    let (url, _frames) = stalled_live_server(false).await;
+    let mut session = open_live_session_at(&url, &boot, None).await.unwrap();
     let deadline = std::time::Instant::now();
     for pending in [false, true] {
         for received_at in [
@@ -491,10 +471,8 @@ async fn startup_buffered_rescue_uses_an_exclusive_fixed_deadline() {
 async fn startup_reader_observation_keeps_the_cutoff_and_prefix_bound() {
     let config = live_config(&[]);
     let boot = bootstrap(&config, "startup-observation", Some("two-sum"), 45);
-    let (address, _frames) = stalled_live_server(false).await;
-    let mut session = open_live_session_at(&format!("ws://{address}"), &boot, None)
-        .await
-        .unwrap();
+    let (url, _frames) = stalled_live_server(false).await;
+    let mut session = open_live_session_at(&url, &boot, None).await.unwrap();
     let deadline = std::time::Instant::now();
     // No published state cannot be rescued without waiting for the reader.
     assert_eq!(session.buffered_startup_output(deadline).unwrap(), None);
@@ -557,21 +535,11 @@ async fn startup_reader_observation_keeps_the_cutoff_and_prefix_bound() {
 
 #[tokio::test]
 async fn startup_output_wait_keeps_a_late_first_reply_alive() {
-    let config = live_config(&[]);
-    let boot = bootstrap(&config, "interview-fixed", Some("two-sum"), 45);
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
+    let boot = fixture_boot();
     let (asked, request) = tokio::sync::oneshot::channel();
     let (release, mut output) = tokio::sync::oneshot::channel();
     let (acknowledged, mut acks) = tokio::sync::mpsc::unbounded_channel();
-    let server = tokio::spawn(async move {
-        let (socket, _) = listener.accept().await.unwrap();
-        let mut socket = accept_async(socket).await.unwrap();
-        socket.next().await.unwrap().unwrap();
-        socket
-            .send(Message::Text(r#"{"setupComplete":{}}"#.into()))
-            .await
-            .unwrap();
+    let (url, server) = live_server(move |mut socket| async move {
         let frame = socket.next().await.unwrap().unwrap();
         let input: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
         assert_eq!(input["realtimeInput"]["text"], "opening");
@@ -582,7 +550,7 @@ async fn startup_output_wait_keeps_a_late_first_reply_alive() {
         loop {
             tokio::select! {
                 _ = &mut output, if !sent_output => {
-                    socket.send(Message::Text(r#"{"serverContent":{"modelTurn":{"parts":[{"text":"late answer"}]}}}"#.into())).await.unwrap();
+                    send_frame(&mut socket, r#"{"serverContent":{"modelTurn":{"parts":[{"text":"late answer"}]}}}"#).await;
                     sent_output = true;
                 }
                 frame = socket.next() => match frame.unwrap().unwrap() {
@@ -591,7 +559,7 @@ async fn startup_output_wait_keeps_a_late_first_reply_alive() {
 
                         // The observation acknowledges receipt by the reader,
                         // not just completion of the server's loopback write.
-                        socket.send(Message::Text(r#"{"usageMetadata":{"promptTokenCount":0}}"#.into())).await.unwrap();
+                        send_frame(&mut socket, r#"{"usageMetadata":{"promptTokenCount":0}}"#).await;
                         pings += 1;
                         acknowledged.send(pings).unwrap();
                     }
@@ -602,10 +570,8 @@ async fn startup_output_wait_keeps_a_late_first_reply_alive() {
             }
         }
         (generations, pings)
-    });
-    let mut session = open_live_session_at(&format!("ws://{address}"), &boot, None)
-        .await
-        .unwrap();
+    }).await;
+    let mut session = open_live_session_at(&url, &boot, None).await.unwrap();
     session.send_text("opening").await.unwrap();
     let request = tokio::time::timeout(Duration::from_secs(5), request).await;
     if !matches!(request, Ok(Ok(()))) {
@@ -671,13 +637,53 @@ async fn startup_output_wait_keeps_a_late_first_reply_alive() {
     );
 }
 
-/// A check that reached a key the interview's first open never could would
-/// pass on a configuration that cannot start an interview.
-#[tokio::test]
+/// A local port for a fake Gemini Live peer, and the endpoint naming it.
+pub(crate) async fn live_listener() -> (tokio::net::TcpListener, String) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("ws://{}/", listener.local_addr().unwrap());
+    (listener, endpoint)
+}
+
+/// Refuses one Live connection's handshake with this status.
 #[expect(
     clippy::result_large_err,
     reason = "the handshake callback's error type is a full HTTP response"
 )]
+pub(crate) async fn refuse_live(socket: tokio::net::TcpStream, status: axum::http::StatusCode) {
+    use tokio_tungstenite::tungstenite::handshake::server;
+    let _ = tokio_tungstenite::accept_hdr_async(socket, |_: &server::Request, _| {
+        let mut refusal = server::ErrorResponse::new(None);
+        *refusal.status_mut() = status;
+        Err(refusal)
+    })
+    .await;
+}
+
+/// A Live endpoint that answers every handshake with `status`, and how many it
+/// has answered.
+async fn refusing_server(
+    status: axum::http::StatusCode,
+) -> (
+    String,
+    Arc<std::sync::atomic::AtomicUsize>,
+    tokio::task::JoinHandle<()>,
+) {
+    let (listener, url) = live_listener().await;
+    let connections = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = Arc::clone(&connections);
+    let server = tokio::spawn(async move {
+        loop {
+            let (socket, _) = listener.accept().await.unwrap();
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            refuse_live(socket, status).await;
+        }
+    });
+    (url, connections, server)
+}
+
+/// A check that reached a key the interview's first open never could would
+/// pass on a configuration that cannot start an interview.
+#[tokio::test]
 async fn check_stops_where_the_first_interview_open_would() {
     let names: Vec<String> = (0..crate::livekit::GEMINI_RESTART_LIMIT + 3)
         .map(|index| format!("check-budget-{index}"))
@@ -685,27 +691,7 @@ async fn check_stops_where_the_first_interview_open_would() {
     let config = live_config(&[("GOOGLE_API_KEYS", &names.join(","))]);
     let keys = GeminiKeys::from_config(&config);
     let boot = bootstrap(&config, "interview-fixed", Some("two-sum"), 45);
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://{}/", listener.local_addr().unwrap());
-    let connections = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let seen = Arc::clone(&connections);
-    let server = tokio::spawn(async move {
-        loop {
-            let (socket, _) = listener.accept().await.unwrap();
-            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let _ = tokio_tungstenite::accept_hdr_async(
-                socket,
-                |_: &tokio_tungstenite::tungstenite::handshake::server::Request,
-                 _: tokio_tungstenite::tungstenite::handshake::server::Response| {
-                    let mut refusal =
-                        tokio_tungstenite::tungstenite::handshake::server::ErrorResponse::new(None);
-                    *refusal.status_mut() = axum::http::StatusCode::UNAUTHORIZED;
-                    Err(refusal)
-                },
-            )
-            .await;
-        }
-    });
+    let (url, connections, server) = refusing_server(axum::http::StatusCode::UNAUTHORIZED).await;
     assert!(check_live_session_at(&url, &keys, &boot).await.is_err());
     server.abort();
     assert_eq!(
@@ -717,35 +703,12 @@ async fn check_stops_where_the_first_interview_open_would() {
 /// A 503 says nothing about the key, so a check reports it instead of
 /// spreading the outage across the backups.
 #[tokio::test]
-#[expect(
-    clippy::result_large_err,
-    reason = "the handshake callback's error type is a full HTTP response"
-)]
 async fn check_reports_a_503_without_trying_the_backups() {
     let config = live_config(&[("GOOGLE_API_KEYS", "check-503-first,check-503-backup")]);
     let keys = GeminiKeys::from_config(&config);
     let boot = bootstrap(&config, "interview-fixed", Some("two-sum"), 45);
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://{}/", listener.local_addr().unwrap());
-    let connections = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let seen = Arc::clone(&connections);
-    let server = tokio::spawn(async move {
-        loop {
-            let (socket, _) = listener.accept().await.unwrap();
-            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let _ = tokio_tungstenite::accept_hdr_async(
-                socket,
-                |_: &tokio_tungstenite::tungstenite::handshake::server::Request,
-                 _: tokio_tungstenite::tungstenite::handshake::server::Response| {
-                    let mut refusal =
-                        tokio_tungstenite::tungstenite::handshake::server::ErrorResponse::new(None);
-                    *refusal.status_mut() = axum::http::StatusCode::SERVICE_UNAVAILABLE;
-                    Err(refusal)
-                },
-            )
-            .await;
-        }
-    });
+    let (url, connections, server) =
+        refusing_server(axum::http::StatusCode::SERVICE_UNAVAILABLE).await;
     assert!(check_live_session_at(&url, &keys, &boot).await.is_err());
     server.abort();
     assert_eq!(connections.load(std::sync::atomic::Ordering::SeqCst), 1);
@@ -788,10 +751,7 @@ async fn check_moves_past_a_rejected_key_to_a_working_backup() {
             seen.push(key);
             if let Ok(mut socket) = accepted {
                 socket.next().await.unwrap().unwrap();
-                socket
-                    .send(Message::Text(r#"{"setupComplete":{}}"#.into()))
-                    .await
-                    .unwrap();
+                send_frame(&mut socket, r#"{"setupComplete":{}}"#).await;
 
                 // Bounded: a close that never arrives is `shutdown`'s failure
                 // to report, and this test is about which keys were tried.

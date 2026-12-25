@@ -103,6 +103,14 @@ SNAPSHOT_KINDS = frozenset(
     ("issue", "issue_comment", "review_comment", "pull", "review", "files", "commits")
 )
 SNAPSHOT_MARKS = frozenset(("poll", "sweep"))
+# Every sync mark a snapshot carries, the two above included.
+PUBLISHED_MARKS = SNAPSHOT_MARKS | {
+    "authority_source",
+    "authority_attempt",
+    "sweep_attempt",
+    "detail_complete",
+    "detail_attempt",
+}
 SNAPSHOT_CLOCK_SKEW = timedelta(minutes=10)
 MAX_SNAPSHOT_BYTES = 512 * 1024 * 1024
 MAX_DATABASE_BYTES = 2 * 1024 * 1024 * 1024
@@ -346,6 +354,11 @@ HIDDEN = re.compile(
 NOT_AFTER_WORD = r"(?<![A-Za-z0-9])"
 # Every redaction starts with this; the credential class and "]" follow.
 REDACTED = "[redacted:"
+# Every body GitHub holds goes through these on each rebuild, and anyone may
+# post one of 65,536 characters. A pattern that puts two unbounded repeats of the
+# same text side by side, or a lookahead with no bound, spends tens of seconds
+# on one, which is more than a sync is given. A credential has a digit well
+# before its 1024th character.
 CREDENTIALS = (
     (
         "github",
@@ -365,7 +378,7 @@ CREDENTIALS = (
     (
         "private-key",
         re.compile(
-            r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----\s*[A-Za-z0-9+/=\s]{64,}-----END (?:[A-Z]+ )?PRIVATE KEY-----"
+            r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----[A-Za-z0-9+/=\s]{64,}-----END (?:[A-Z]+ )?PRIVATE KEY-----"
         ),
     ),
     (
@@ -385,13 +398,13 @@ CREDENTIALS = (
         "secret-assignment",
         re.compile(
             r"\b[A-Za-z0-9_]{0,64}(?:SECRET|TOKEN|PASSWORD|API_?KEY)[A-Za-z0-9_]{0,64}\s*[=:]\s*"
-            r"[\"']?(?=[A-Za-z+/_=-]*[0-9])[A-Za-z0-9+/_=-]{16,}(?![\w(.])",
+            r"[\"']?(?=[A-Za-z+/_=-]{0,1024}[0-9])[A-Za-z0-9+/_=-]{16,}(?![\w(.])",
             re.I,
         ),
     ),
 )
 MODEL_MARKERS = re.compile(
-    r"<\|([^\n|>]{1,64})\|>|\[/?INST\]|<</?SYS>>|<<<\s*/?\s*CODETRIAL[^>\n]{0,80}>>>",
+    r"<\|([^\n|>]{1,64})\|>|\[/?INST\]|<</?SYS>>|<<<\s*(?:/\s*)?CODETRIAL[^>\n]{0,80}>>>",
     re.I,
 )
 
@@ -2154,30 +2167,16 @@ def cmd_status(db, args):
     counts = {
         name: db.execute(sql).fetchone()[0]
         for name, sql in (
-            ("threads", "SELECT count(*) FROM threads WHERE deleted IS NULL"),
             (
                 "prs",
                 "SELECT count(*) FROM threads WHERE kind = 'pr' AND deleted IS NULL",
             ),
-            ("documents", "SELECT count(*) FROM documents"),
             ("superseded", "SELECT count(*) FROM history"),
             ("decisions", "SELECT count(*) FROM decisions"),
-            (
-                "incomplete_files",
-                "SELECT count(*) FROM threads WHERE files_complete = 0 AND deleted IS NULL",
-            ),
+            ("maintainers_known", "SELECT count(*) FROM authority"),
         )
     }
-    counts["prs_needing_detail"] = len(stale_prs(db))
-    counts["maintainers_known"] = db.execute(
-        "SELECT count(*) FROM authority"
-    ).fetchone()[0]
-    counts["passes"] = {
-        row["pass"]: {"mark": row["mark"], "at": row["at"]}
-        for row in db.execute("SELECT * FROM sync_state")
-    }
-    counts.update(memory_status(db))
-    print(json.dumps(counts, indent=2))
+    print(json.dumps({**counts, **memory_status(db)}, indent=2))
 
 
 # --- Queries ------------------------------------------------------------------
@@ -2428,38 +2427,8 @@ def search_report(db, *args, **kwargs):
         db.execute("RELEASE review_memory_search", [])
 
 
-def search(
-    db,
-    text="",
-    files=(),
-    symbols=(),
-    errors=(),
-    trust_in=None,
-    kinds=(),
-    state=None,
-    since=None,
-    exclude=(),
-    limit=10,
-    per_thread=3,
-    strict=False,
-    candidate_limit=256,
-):
-    return search_report(
-        db,
-        text,
-        files,
-        symbols,
-        errors,
-        trust_in,
-        kinds,
-        state,
-        since,
-        exclude,
-        limit,
-        per_thread,
-        strict,
-        candidate_limit,
-    )["rows"]
+def search(db, *args, **kwargs):
+    return search_report(db, *args, **kwargs)["rows"]
 
 
 def render(row, ref=None):
@@ -3280,6 +3249,15 @@ def snapshot_counts(db):
     }
 
 
+def file_digest(path):
+    value = hashlib.sha256()
+    with open(path, "rb") as source:
+        for block in iter(lambda: source.read(1024 * 1024), b""):
+            remaining()
+            value.update(block)
+    return value.hexdigest()
+
+
 def publication_ready(db, generated=None):
     generated = generated or now()
     if mark(db, "walk") or mark(db, "backfill_detail"):
@@ -3372,13 +3350,7 @@ def build_snapshot(db, args):
                     source.execute("SELECT login FROM authority"),
                 )
                 for row in source.execute("SELECT * FROM sync_state"):
-                    if row["pass"] in SNAPSHOT_MARKS or row["pass"] in (
-                        "authority_source",
-                        "authority_attempt",
-                        "sweep_attempt",
-                        "detail_complete",
-                        "detail_attempt",
-                    ):
+                    if row["pass"] in PUBLISHED_MARKS:
                         clean.execute(
                             "INSERT INTO sync_state VALUES (?,?,?)", tuple(row)
                         )
@@ -3405,11 +3377,7 @@ def build_snapshot(db, args):
                     fileobj=out, mode="wb", filename="", mtime=0
                 ) as zipped:
                     shutil.copyfileobj(inp, zipped)
-            with open(compressed, "rb") as inp:
-                hasher = hashlib.sha256()
-                for block in iter(lambda: inp.read(1024 * 1024), b""):
-                    hasher.update(block)
-                digest = hasher.hexdigest()
+            digest = file_digest(compressed)
             manifest = {
                 "artifact": "review-memory",
                 "repository": args.repo,
@@ -3642,12 +3610,7 @@ def fetch_snapshot(repo, directory):
     if os.path.getsize(zipped) != data["compressed_bytes"]:
         raise Fail("snapshot compressed size mismatch")
     verify_artifact(zipped, repo, data["generator_commit"])
-    hasher = hashlib.sha256()
-    with open(zipped, "rb") as inp:
-        for block in iter(lambda: inp.read(1024 * 1024), b""):
-            remaining()
-            hasher.update(block)
-    if hasher.hexdigest() != data["sha256"]:
+    if file_digest(zipped) != data["sha256"]:
         raise Fail("snapshot digest mismatch")
     path = os.path.join(directory, "memory.db")
     size = 0
@@ -3697,14 +3660,10 @@ def validate_snapshot(path, data, repo):
             for table in ("history", "decisions", "decision_sources", "stale")
         ):
             raise Fail("snapshot includes excluded local data")
-        allowed = SNAPSHOT_MARKS | {
-            "authority_source",
-            "authority_attempt",
-            "sweep_attempt",
-            "detail_complete",
-            "detail_attempt",
-        }
-        if any(r[0] not in allowed for r in db.execute("SELECT pass FROM sync_state")):
+        if any(
+            r[0] not in PUBLISHED_MARKS
+            for r in db.execute("SELECT pass FROM sync_state")
+        ):
             raise Fail("snapshot includes unfinished synchronization")
         if snapshot_counts(db) != data["counts"]:
             raise Fail("snapshot row counts mismatch")
@@ -4219,6 +4178,11 @@ def main(argv=None):
             )
         )
         return 2
+    except BrokenPipeError:
+        # A reader that stopped early (export | head) is not a failure.
+        # Ahead of OSError, which it is one of.
+        sys.stdout = open(os.devnull, "w")
+        return 0
     except (Fail, OSError, subprocess.TimeoutExpired) as e:
         if args.command == "ensure":
             print(
@@ -4261,10 +4225,6 @@ def main(argv=None):
             err=True,
         )
         return 1
-    except BrokenPipeError:
-        # A reader that stopped early (export | head) is not a failure.
-        sys.stdout = open(os.devnull, "w")
-        return 0
     finally:
         if alarm is not None:
             signal.setitimer(signal.ITIMER_REAL, 0)

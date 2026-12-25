@@ -17,17 +17,6 @@ function judgeCases(problemId) {
   return fixture.cases;
 }
 
-function judgeCaseCount(problemId) {
-  return judgeCases(problemId).length;
-}
-
-function validateJudgeCaseCounts() {
-  const problemIds = Object.keys(problemPages);
-  if (!problemIds.length) throw new Error("no judge fixtures to check");
-  for (const problemId of problemIds) judgeCaseCount(problemId);
-  return problemIds.length;
-}
-
 function reportCaseCounts(resultText) {
   const result =
     typeof resultText === "string"
@@ -48,7 +37,7 @@ function reportCaseCounts(resultText) {
 
 function validateReportCaseCount(resultText, problemId) {
   const result = reportCaseCounts(resultText);
-  const actual = judgeCaseCount(problemId);
+  const actual = judgeCases(problemId).length;
   if (result.total !== actual)
     throw new Error(
       `${problemId}: report result ${JSON.stringify(resultText)} does not match ${actual} judge cases`,
@@ -59,8 +48,6 @@ function validateReportCaseCount(resultText, problemId) {
 module.exports = {
   problemPages,
   judgeCases,
-  judgeCaseCount,
-  validateJudgeCaseCounts,
   reportCaseCounts,
   validateReportCaseCount,
 };

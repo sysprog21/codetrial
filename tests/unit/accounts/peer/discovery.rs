@@ -1,29 +1,6 @@
 use super::*;
+use crate::accounts::fixture::{easy_settings, memory_accounts};
 
-fn fixture() -> Accounts {
-    let a = Accounts::open(crate::accounts::GitHubLoginConfig {
-        oauth: None,
-        session_secret: "discovery-test".into(),
-        db_path: ":memory:".into(),
-        oauth_base_url: String::new(),
-        api_base_url: String::new(),
-    })
-    .unwrap();
-    a.initialize_schema().unwrap();
-    a.with(|c|c.execute_batch("INSERT INTO users(id,github_id,login,created_at,updated_at)VALUES(1,1,'alice',1,1),(2,2,'bob',1,1),(3,3,'eve',1,1)")).unwrap();
-    a
-}
-fn easy() -> Settings {
-    Settings {
-        topic: String::new(),
-        difficulty: "easy".into(),
-        language: "python".into(),
-        round_minutes: 25,
-        interviewer_first: 0,
-        save_transcript: false,
-        save_audio: false,
-    }
-}
 fn available(a: &Accounts, user: i64, now: i64) -> Availability {
     set_profile(a, user, if user == 1 { "Alice" } else { "Bob" }, now)
         .unwrap()
@@ -31,7 +8,7 @@ fn available(a: &Accounts, user: i64, now: i64) -> Availability {
     let row = prepare(
         a,
         user,
-        easy(),
+        easy_settings(),
         Some((&format!("interview-wait{user}"), "primary")),
         &crate::config::PeerConfig::default(),
         now,
@@ -43,27 +20,29 @@ fn available(a: &Accounts, user: i64, now: i64) -> Availability {
 
 #[test]
 fn refreshing_an_available_entry_needs_no_provider_but_a_new_room_does() {
-    let a = fixture();
+    let a = memory_accounts();
     let row = available(&a, 1, 100);
     let config = crate::config::PeerConfig::default();
-    let refreshed = prepare(&a, 1, easy(), None, &config, 101).unwrap().unwrap();
+    let refreshed = prepare(&a, 1, easy_settings(), None, &config, 101)
+        .unwrap()
+        .unwrap();
     assert_eq!(refreshed.id, row.id);
     set_profile(&a, 2, "Bob", 100).unwrap().unwrap();
     assert!(matches!(
-        prepare(&a, 2, easy(), None, &config, 101).unwrap(),
+        prepare(&a, 2, easy_settings(), None, &config, 101).unwrap(),
         Err("provider_unavailable")
     ));
 }
 
 #[test]
 fn nickname_is_required_and_rejects_numeric_non_ascii_and_punctuation() {
-    let a = fixture();
+    let a = memory_accounts();
     assert!(profile(&a, 1).unwrap()["nickname"].is_null());
     assert!(matches!(
         prepare(
             &a,
             1,
-            easy(),
+            easy_settings(),
             Some(("interview-wait1", "primary")),
             &crate::config::PeerConfig::default(),
             100
@@ -92,12 +71,12 @@ fn nickname_is_required_and_rejects_numeric_non_ascii_and_punctuation() {
 
 #[test]
 fn only_published_fresh_availability_is_in_the_roster() {
-    let a = fixture();
+    let a = memory_accounts();
     set_profile(&a, 1, "Alice", 100).unwrap().unwrap();
     let pending = prepare(
         &a,
         1,
-        easy(),
+        easy_settings(),
         Some(("interview-wait1", "primary")),
         &crate::config::PeerConfig::default(),
         100,
@@ -141,7 +120,7 @@ fn only_published_fresh_availability_is_in_the_roster() {
 
 #[test]
 fn both_members_consent_to_the_same_proposal_before_any_session_is_created() {
-    let a = fixture();
+    let a = memory_accounts();
     let host = available(&a, 1, 100);
     set_profile(&a, 2, "Bob", 100).unwrap().unwrap();
     let request = request(&a, 2, &host.id, 101).unwrap().unwrap();
@@ -198,7 +177,7 @@ fn both_members_consent_to_the_same_proposal_before_any_session_is_created() {
 
 #[test]
 fn opt_out_expires_requests_and_room_cleanup_is_claimed_once() {
-    let a = fixture();
+    let a = memory_accounts();
     let host = available(&a, 1, 100);
     set_profile(&a, 2, "Bob", 100).unwrap().unwrap();
     let r = request(&a, 2, &host.id, 101).unwrap().unwrap();
@@ -225,7 +204,7 @@ fn opt_out_expires_requests_and_room_cleanup_is_claimed_once() {
 
 #[test]
 fn abandoned_confirmed_pair_releases_its_bound_room_after_ten_minutes() {
-    let a = fixture();
+    let a = memory_accounts();
     let host = available(&a, 1, 100);
     set_profile(&a, 2, "Bob", 100).unwrap().unwrap();
     let r = request(&a, 2, &host.id, 101).unwrap().unwrap();
@@ -258,10 +237,10 @@ fn abandoned_confirmed_pair_releases_its_bound_room_after_ten_minutes() {
 #[test]
 fn persistence_choices_are_independent_and_immutable_in_a_pairing_proposal() {
     for (transcript, audio) in [(false, false), (false, true), (true, false), (true, true)] {
-        let a = fixture();
+        let a = memory_accounts();
         set_profile(&a, 1, "Alice", 100).unwrap().unwrap();
         set_profile(&a, 2, "Bob", 100).unwrap().unwrap();
-        let mut choices = easy();
+        let mut choices = easy_settings();
         choices.save_transcript = transcript;
         choices.save_audio = audio;
         let host = prepare(
@@ -307,7 +286,7 @@ fn persistence_choices_are_independent_and_immutable_in_a_pairing_proposal() {
 
 #[test]
 fn a_member_entering_a_private_session_disappears_from_discovery() {
-    let a = fixture();
+    let a = memory_accounts();
     let host = available(&a, 1, 100);
     let created = create_on_fixture(&a, 101);
     a.with(|c| {
@@ -338,10 +317,10 @@ fn a_member_entering_a_private_session_disappears_from_discovery() {
 /// with a full list of waiting invitations must still be able to pair.
 #[test]
 fn a_full_invitation_list_does_not_block_a_pairing() {
-    let a = fixture();
+    let a = memory_accounts();
     let config = crate::config::PeerConfig::default();
     for n in 0..super::super::MAX_PENDING_SESSIONS_PER_USER {
-        super::super::create(&a, 1, easy(), &config, 100 + n)
+        super::super::create(&a, 1, easy_settings(), &config, 100 + n)
             .unwrap()
             .unwrap();
     }
@@ -356,9 +335,15 @@ fn a_full_invitation_list_does_not_block_a_pairing() {
 }
 
 fn create_on_fixture(a: &Accounts, now: i64) -> String {
-    super::super::create(a, 1, easy(), &crate::config::PeerConfig::default(), now)
-        .unwrap()
-        .unwrap()["sessionId"]
+    super::super::create(
+        a,
+        1,
+        easy_settings(),
+        &crate::config::PeerConfig::default(),
+        now,
+    )
+    .unwrap()
+    .unwrap()["sessionId"]
         .as_str()
         .unwrap()
         .to_owned()
@@ -366,12 +351,12 @@ fn create_on_fixture(a: &Accounts, now: i64) -> String {
 
 #[test]
 fn an_empty_pending_room_does_not_hold_capacity() {
-    let a = fixture();
+    let a = memory_accounts();
     let config = crate::config::PeerConfig {
         max_sessions: 1,
         ..Default::default()
     };
-    let created = crate::accounts::peer::create(&a, 1, easy(), &config, 100)
+    let created = crate::accounts::peer::create(&a, 1, easy_settings(), &config, 100)
         .unwrap()
         .unwrap();
     let id = created["sessionId"].as_str().unwrap().to_owned();
@@ -380,7 +365,7 @@ fn an_empty_pending_room_does_not_hold_capacity() {
         prepare(
             &a,
             2,
-            easy(),
+            easy_settings(),
             Some(("interview-wait2", "primary")),
             &config,
             now,
@@ -419,9 +404,15 @@ fn hold(a: &Accounts, user: i64, session: &str) {
 }
 
 fn private_session(a: &Accounts, user: i64, now: i64) -> String {
-    super::super::create(a, user, easy(), &crate::config::PeerConfig::default(), now)
-        .unwrap()
-        .unwrap()["sessionId"]
+    super::super::create(
+        a,
+        user,
+        easy_settings(),
+        &crate::config::PeerConfig::default(),
+        now,
+    )
+    .unwrap()
+    .unwrap()["sessionId"]
         .as_str()
         .unwrap()
         .to_owned()
@@ -429,7 +420,7 @@ fn private_session(a: &Accounts, user: i64, now: i64) -> String {
 
 #[test]
 fn nickname_length_is_capped_at_twenty_four_bytes() {
-    let a = fixture();
+    let a = memory_accounts();
     let longest = "a".repeat(24);
     assert_eq!(
         set_profile(&a, 1, &longest, 100).unwrap().unwrap()["nickname"],
@@ -445,7 +436,7 @@ fn nickname_length_is_capped_at_twenty_four_bytes() {
 
 #[test]
 fn a_member_in_a_live_session_can_neither_publish_nor_request() {
-    let a = fixture();
+    let a = memory_accounts();
     let host = available(&a, 1, 100);
     set_profile(&a, 2, "Bob", 100).unwrap().unwrap();
     let session = private_session(&a, 3, 100);
@@ -458,7 +449,7 @@ fn a_member_in_a_live_session_can_neither_publish_nor_request() {
         prepare(
             &a,
             2,
-            easy(),
+            easy_settings(),
             Some(("interview-wait2", "primary")),
             &crate::config::PeerConfig::default(),
             101
@@ -470,7 +461,7 @@ fn a_member_in_a_live_session_can_neither_publish_nor_request() {
 
 #[test]
 fn a_request_cannot_target_the_requesters_own_availability() {
-    let a = fixture();
+    let a = memory_accounts();
     let own = available(&a, 1, 100);
     assert_eq!(
         request(&a, 1, &own.id, 101).unwrap().unwrap_err(),
@@ -487,13 +478,13 @@ fn a_request_cannot_target_the_requesters_own_availability() {
 
 #[test]
 fn one_outgoing_request_at_a_time_and_repeating_it_returns_the_same_one() {
-    let a = fixture();
+    let a = memory_accounts();
     let first = available(&a, 1, 100);
     set_profile(&a, 3, "Eve", 100).unwrap().unwrap();
     let row = prepare(
         &a,
         3,
-        easy(),
+        easy_settings(),
         Some(("interview-wait3", "primary")),
         &crate::config::PeerConfig::default(),
         100,
@@ -513,7 +504,7 @@ fn one_outgoing_request_at_a_time_and_repeating_it_returns_the_same_one() {
 
 #[test]
 fn each_confirmation_is_recorded_for_the_member_who_gave_it() {
-    let a = fixture();
+    let a = memory_accounts();
     let host = available(&a, 1, 100);
     set_profile(&a, 2, "Bob", 100).unwrap().unwrap();
     let r = request(&a, 2, &host.id, 101).unwrap().unwrap();
@@ -529,7 +520,7 @@ fn each_confirmation_is_recorded_for_the_member_who_gave_it() {
 
 #[test]
 fn a_requester_who_became_busy_cannot_complete_a_pairing() {
-    let a = fixture();
+    let a = memory_accounts();
     let host = available(&a, 1, 100);
     set_profile(&a, 2, "Bob", 100).unwrap().unwrap();
     let r = request(&a, 2, &host.id, 101).unwrap().unwrap();
@@ -545,7 +536,7 @@ fn a_requester_who_became_busy_cannot_complete_a_pairing() {
 
 #[test]
 fn a_new_pair_session_starts_at_the_version_after_acceptance_and_binding() {
-    let a = fixture();
+    let a = memory_accounts();
     let host = available(&a, 1, 100);
     set_profile(&a, 2, "Bob", 100).unwrap().unwrap();
     let r = request(&a, 2, &host.id, 101).unwrap().unwrap();
@@ -563,7 +554,7 @@ fn a_new_pair_session_starts_at_the_version_after_acceptance_and_binding() {
 
 #[test]
 fn declining_closes_a_pending_request_once() {
-    let a = fixture();
+    let a = memory_accounts();
     let host = available(&a, 1, 100);
     set_profile(&a, 2, "Bob", 100).unwrap().unwrap();
     let r = request(&a, 2, &host.id, 101).unwrap().unwrap();
@@ -581,13 +572,13 @@ fn declining_closes_a_pending_request_once() {
 
 #[test]
 fn availability_lasts_forty_five_seconds_from_each_refresh() {
-    let a = fixture();
+    let a = memory_accounts();
     set_profile(&a, 1, "Alice", 100).unwrap().unwrap();
     let config = crate::config::PeerConfig::default();
     let row = prepare(
         &a,
         1,
-        easy(),
+        easy_settings(),
         Some(("interview-wait1", "primary")),
         &config,
         100,
@@ -597,7 +588,9 @@ fn availability_lasts_forty_five_seconds_from_each_refresh() {
     assert_eq!(row.expires_at, 100 + AVAILABILITY_TTL_SECONDS);
     let published = publish(&a, &row.id, 1, true, 110).unwrap().unwrap();
     assert_eq!(published.expires_at, 110 + AVAILABILITY_TTL_SECONDS);
-    let refreshed = prepare(&a, 1, easy(), None, &config, 120).unwrap().unwrap();
+    let refreshed = prepare(&a, 1, easy_settings(), None, &config, 120)
+        .unwrap()
+        .unwrap();
     assert_eq!(refreshed.expires_at, 120 + AVAILABILITY_TTL_SECONDS);
     assert_eq!(
         lobby(&a, 2, 164).unwrap()["available"]
@@ -617,13 +610,13 @@ fn availability_lasts_forty_five_seconds_from_each_refresh() {
 
 #[test]
 fn only_the_owner_can_publish_and_only_while_the_entry_is_live() {
-    let a = fixture();
+    let a = memory_accounts();
     set_profile(&a, 1, "Alice", 100).unwrap().unwrap();
     let config = crate::config::PeerConfig::default();
     let row = prepare(
         &a,
         1,
-        easy(),
+        easy_settings(),
         Some(("interview-wait1", "primary")),
         &config,
         100,
@@ -643,7 +636,7 @@ fn only_the_owner_can_publish_and_only_while_the_entry_is_live() {
 
 #[test]
 fn a_profile_reports_the_nickname_that_was_saved() {
-    let a = fixture();
+    let a = memory_accounts();
     assert_eq!(profile(&a, 1).unwrap(), json!({"nickname":null}));
     set_profile(&a, 1, "Alice", 100).unwrap().unwrap();
     assert_eq!(profile(&a, 1).unwrap(), json!({"nickname":"Alice"}));
@@ -653,7 +646,7 @@ fn a_profile_reports_the_nickname_that_was_saved() {
 /// told, and the first eight are unaffected.
 #[test]
 fn a_ninth_pending_request_to_one_host_is_refused() {
-    let a = fixture();
+    let a = memory_accounts();
     a.with(|c| {
         c.execute_batch(
             "INSERT INTO users(id,github_id,login,created_at,updated_at) VALUES

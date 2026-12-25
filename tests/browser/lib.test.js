@@ -1067,7 +1067,10 @@ test("ending waits for a report only after startup and while the interviewer rem
     "const reportComing = !startupPending && Boolean(roomInterviewer(roomParticipants(), state.agentIdentity))",
   );
   assert.match(end, /nodes\.forceReport\.hidden = reportComing;/);
-  assert.match(end, /if \(!reportComing\) setTimeout\(showReport, /);
+  assert.match(
+    end,
+    /if \(!reportComing\)\s+void Promise\.race\(\[\s*activeRun\.catch\(\(\) => \{\}\),[^\]]+OFFLINE_RUN_WAIT_MS\)\),\s*\]\)\.then\(\(\) => setTimeout\(showReport, /,
+  );
   assert.doesNotMatch(
     end,
     /if \(!?state\.room\)/,

@@ -19,6 +19,7 @@ import { runBrowserTests } from "./runners.js";
 import { initLocalRecording } from "./local-recorder.js";
 import { defenseSubmission, youtubeUrl } from "./submission.js";
 import { downloadText } from "./download.js";
+import { requestDeadline } from "./request.js";
 import { readStored, storageArea, writeStored } from "./audio-output.js";
 import {
   applyEditorEdit,
@@ -232,10 +233,11 @@ async function signedInFlow(
   return next();
 }
 
-async function api(path, body) {
+async function api(path, body, signal) {
   const response = await fetch(path, {
     method: body ? "POST" : "GET",
     credentials: "same-origin",
+    signal,
     headers: {
       "content-type": "application/json",
       "x-codetrial-task-request": "1",
@@ -1603,14 +1605,19 @@ async function pollReview() {
   // once the attempt is over or the room is gone.
   if (monitoring() || st.attempt === "starting") return;
   st.reviewPolling = true;
+  const signal = requestDeadline();
   let value;
   let refused = false;
   try {
     value = await api(
       `/api/task-reviews/${encodeURIComponent(st.activeRoomName)}`,
+      undefined,
+      signal,
     );
   } catch (refusal) {
-    value = refusal;
+    value = signal.aborted
+      ? new Error("The server did not answer in time.")
+      : refusal;
     refused = true;
   } finally {
     st.reviewPolling = false;

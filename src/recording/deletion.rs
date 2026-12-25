@@ -4,43 +4,16 @@ use std::sync::Arc;
 
 use rusqlite::{OptionalExtension, named_params};
 
-use crate::accounts::{Accounts, blocking};
+use crate::accounts::Accounts;
 
 use super::store::{
     CREATE_UNSETTLED, DELETABLE_STATES, DELIVERY_CLAIM_SECONDS, FORGET_DRIVE_FILE, Handle,
-    clear_handle,
+    clear_handle, on_row,
 };
 use super::{
     Clock, DeliveryProvider, Failure, Recorder, Recording, RecordingState, audit, gcs_object_path,
     transition,
 };
-
-/// One step of releasing a recording's media: what to ask the provider for, and
-/// the handle the row stops naming once that lands.
-///
-/// The call is named rather than built. `DeliveryProvider` returns boxed
-/// futures that happen to be lazy today, so building all three up front would
-/// work, but nothing in the trait says an implementation cannot do its work
-/// before it boxes anything. Deleting the file before the revoke landed is not
-/// a failure worth resting on that.
-struct Release<'a> {
-    // `'static` and `Copy`: both cross into the blocking pool, which takes only
-    // what it can own, and neither is anything a caller passed.
-    step: &'static str,
-    clear_step: &'static str,
-    handle: Handle,
-    call: Call<'a>,
-}
-
-/// Which provider call a [`Release`] makes when its turn comes.
-enum Call<'a> {
-    Revoke {
-        drive_file_id: &'a str,
-        permission_id: &'a str,
-    },
-    DeleteFile(&'a str),
-    DeleteObject(&'a str),
-}
 
 /// Revokes, deletes, and tombstones, in that order.
 ///
@@ -60,12 +33,11 @@ pub async fn delete_recording(
     // refuses: one side's conditional write lands and the other's does not. A
     // retry that has already finished leaves the row `ready` or `failed` again,
     // so the claim also asks that the row was not written since.
-    let claimed = {
-        let accounts = Arc::clone(accounts);
-        let now = recorder.clock.now();
-        let (id, read_at) = (recording.id.clone(), recording.updated_at);
-        blocking(move || claim_for_deletion(&accounts, now, &id, read_at)).await
-    };
+    let (now, read_at) = (recorder.clock.now(), recording.updated_at);
+    let claimed = on_row(accounts, &recording.id, move |accounts, id| {
+        claim_for_deletion(accounts, now, id, read_at)
+    })
+    .await;
     let Held {
         drive_file_id,
         drive_permission_id,
@@ -122,36 +94,18 @@ pub async fn delete_recording(
     // progress, and every step idempotent by construction, because a handle
     // that is null is a step nothing repeats. The object is the one exception:
     // see below.
-    let mut releases = Vec::new();
-    if let (Some(file_id), Some(permission_id)) =
-        (drive_file_id.as_deref(), drive_permission_id.as_deref())
-    {
-        releases.push(Release {
-            step: "revoke",
-            clear_step: "clear_permission",
-            handle: Handle::DrivePermission,
-            call: Call::Revoke {
-                drive_file_id: file_id,
-                permission_id,
-            },
-        });
-    }
-    if let Some(file_id) = drive_file_id.as_deref() {
-        releases.push(Release {
-            step: "delete_file",
-            clear_step: "clear_file",
-            handle: Handle::DriveFile,
-            call: Call::DeleteFile(file_id),
-        });
-    }
-
+    //
+    // Each call is made when its turn comes rather than built ahead: nothing in
+    // `DeliveryProvider` says a call does no work before it is awaited, and the
+    // file must not be deleted before the revoke landed.
+    //
     // The column is written when a delivery stages the object, but egress
     // writes the file from the moment it starts. A recording withdrawn before
     // any delivery has no column and still has bytes in the bucket, at the path
     // the id derives; a 404 on a file that never landed counts as done.
     //
-    // So this step is pushed on every pass whatever the column holds, and must
-    // stay unconditional: a retry after `clear_object` landed deletes the
+    // So the object's step runs on every pass whatever the column holds, and
+    // must stay unconditional: a retry after `clear_object` landed deletes the
     // derived path again and takes the 404 as done. The one pass that skips it
     // is inside a wait an earlier pass started, which returned above, and the
     // pass that ends the wait deletes the derived path again. It also means
@@ -159,27 +113,28 @@ pub async fn delete_recording(
     // storage token.
     let gcs_object =
         gcs_object.unwrap_or_else(|| gcs_object_path(&recorder.config.gcs_prefix, &recording.id));
-    releases.push(Release {
-        step: "delete_object",
-        clear_step: "clear_object",
-        handle: Handle::GcsObject,
-        call: Call::DeleteObject(&gcs_object),
-    });
-
-    for Release {
-        step,
-        clear_step,
-        handle,
-        call,
-    } in releases
-    {
-        let made = match call {
-            Call::Revoke {
-                drive_file_id,
-                permission_id,
-            } => delivery.revoke(drive_file_id, permission_id).await,
-            Call::DeleteFile(drive_file_id) => delivery.delete_file(drive_file_id).await,
-            Call::DeleteObject(gcs_object) => delivery.delete_object(gcs_object).await,
+    for handle in [
+        Handle::DrivePermission,
+        Handle::DriveFile,
+        Handle::GcsObject,
+    ] {
+        let (step, clear_step, made) = match (handle, &drive_file_id, &drive_permission_id) {
+            (Handle::DrivePermission, Some(file), Some(permission)) => (
+                "revoke",
+                "clear_permission",
+                delivery.revoke(file, permission).await,
+            ),
+            (Handle::DriveFile, Some(file), _) => (
+                "delete_file",
+                "clear_file",
+                delivery.delete_file(file).await,
+            ),
+            (Handle::GcsObject, ..) => (
+                "delete_object",
+                "clear_object",
+                delivery.delete_object(&gcs_object).await,
+            ),
+            (Handle::DrivePermission | Handle::DriveFile, ..) => continue,
         };
         if let Err(error) = made {
             // After a failed search the search's error is the one reported: it
@@ -195,9 +150,11 @@ pub async fn delete_recording(
         if failed.is_some() {
             continue;
         }
-        let accounts = Arc::clone(accounts);
-        let id = recording.id.clone();
-        if let Err(error) = blocking(move || clear_handle(&accounts, &id, handle)).await {
+        let cleared = on_row(accounts, &recording.id, move |accounts, id| {
+            clear_handle(accounts, id, handle)
+        })
+        .await;
+        if let Err(error) = cleared {
             // The handle is gone from the provider and the row still names it.
             // Reported rather than swallowed: the next pass repeats a call that
             // will `404`, which is harmless, and an operator reading
@@ -238,11 +195,12 @@ pub async fn delete_recording(
     }
 
     let tombstoned = {
-        let accounts = Arc::clone(accounts);
         let clock = Arc::clone(&recorder.clock);
-        let id = recording.id.clone();
         let deleted_by = deleted_by.to_string();
-        blocking(move || tombstone(&accounts, clock.as_ref(), &id, &deleted_by)).await
+        on_row(accounts, &recording.id, move |accounts, id| {
+            tombstone(accounts, clock.as_ref(), id, &deleted_by)
+        })
+        .await
     };
 
     match tombstoned {
@@ -296,14 +254,12 @@ async fn fail_cleanup(
     recording_id: &str,
     failure: Failure,
 ) -> bool {
-    let accounts = Arc::clone(accounts);
     let clock = Arc::clone(&recorder.clock);
-    let id = recording_id.to_string();
-    let moved = blocking(move || {
+    let moved = on_row(accounts, recording_id, move |accounts, id| {
         transition(
-            &accounts,
+            accounts,
             clock.as_ref(),
-            &id,
+            id,
             RecordingState::CleanupFailed,
             Some(failure.as_str()),
         )

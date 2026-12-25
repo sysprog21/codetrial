@@ -1876,36 +1876,10 @@ fn replacement_does_not_inherit_provider_activity_even_when_resumed() {
     }
 }
 
-fn completed_coding_idle_state(start: Instant) -> RuntimeState {
-    let mut state = RuntimeState {
-        started_at: start,
-        code_execution_disabled: true,
-        code: "def solve(): return 1".into(),
-        ..RuntimeState::default()
-    };
-    for phase in [
-        "repeat",
-        "example",
-        "algorithm",
-        "coding",
-        "test",
-        "optimizations",
-    ] {
-        crate::agent::record_framework_evidence(
-            &mut state,
-            &serde_json::json!({
-            "phase":phase,"source":"candidate_speech","kind":"observed",
-            "confidence":90,"summary":"Candidate completed this step."}),
-        )
-        .unwrap();
-    }
-    state
-}
-
 #[test]
 fn completed_coding_idle_backoff_keeps_first_then_doubles_to_an_eight_minute_cap() {
     let start = Instant::now();
-    let mut state = completed_coding_idle_state(start);
+    let mut state = crate::livekit::tests::completed_coding_idle_state(start);
     let mut activity = RuntimeActivity::new(start);
     activity.last_nudge = start - Duration::from_secs(30);
     assert!(
@@ -1954,7 +1928,7 @@ fn completed_coding_idle_backoff_keeps_first_then_doubles_to_an_eight_minute_cap
 #[test]
 fn completed_coding_idle_backoff_preserves_editor_reviews_and_unfinished_coding() {
     let start = Instant::now();
-    let mut state = completed_coding_idle_state(start);
+    let mut state = crate::livekit::tests::completed_coding_idle_state(start);
     let mut activity = RuntimeActivity::new(start);
     activity.completed_coding_nudges = 2;
     activity.last_successful_completed_nudge = Some(start);
@@ -1966,7 +1940,7 @@ fn completed_coding_idle_backoff_preserves_editor_reviews_and_unfinished_coding(
         .unwrap();
     assert!(review.allows_silence && !review.completed_coding_nudge);
     for missing in [false, true] {
-        let mut state = completed_coding_idle_state(start);
+        let mut state = crate::livekit::tests::completed_coding_idle_state(start);
         if missing {
             state.framework_evidence.pop();
         } else {
@@ -1984,7 +1958,7 @@ fn completed_coding_idle_backoff_preserves_editor_reviews_and_unfinished_coding(
 #[test]
 fn completed_coding_idle_backoff_resets_on_candidate_work_not_socket_or_bookkeeping() {
     let start = Instant::now();
-    let mut state = completed_coding_idle_state(start);
+    let mut state = crate::livekit::tests::completed_coding_idle_state(start);
     let mut activity = RuntimeActivity::new(start);
     activity.completed_coding_nudges = 2;
     activity.reset_context_observations(true);
@@ -2021,7 +1995,7 @@ fn completed_coding_idle_backoff_resets_on_candidate_work_not_socket_or_bookkeep
 #[test]
 fn completed_coding_idle_backoff_preserves_behavioral_and_hold_voice_gates() {
     let start = Instant::now();
-    let mut state = completed_coding_idle_state(start);
+    let mut state = crate::livekit::tests::completed_coding_idle_state(start);
     let mut activity = RuntimeActivity::new(start);
     activity.completed_coding_nudges = 2;
     // Declared just now, so the check-in is not what answers this tick.
@@ -2057,7 +2031,7 @@ fn completed_coding_idle_backoff_preserves_behavioral_and_hold_voice_gates() {
 #[test]
 fn completed_coding_idle_backoff_observes_real_reducer_edits_and_test_receipts() {
     let now = Instant::now();
-    let mut state = completed_coding_idle_state(now);
+    let mut state = crate::livekit::tests::completed_coding_idle_state(now);
     let mut activity = RuntimeActivity::new(now);
     let previous = state.code.clone();
     crate::agent::apply_data_event(
@@ -2163,7 +2137,7 @@ fn completed_coding_idle_backoff_tracks_language_only_revision_and_rejects_malfo
 #[tokio::test]
 async fn completed_coding_idle_later_failed_send_retries_after_thirty_without_spending_success() {
     let start = Instant::now() - Duration::from_secs(210);
-    let mut state = completed_coding_idle_state(start);
+    let mut state = crate::livekit::tests::completed_coding_idle_state(start);
     let mut activity = RuntimeActivity::new(start);
     let first = activity
         .watch_prompt(&mut state, start + Duration::from_secs(30))
@@ -2580,10 +2554,10 @@ fn a_reply_check_gets_its_own_first_output_deadline() {
 fn a_cold_socket_forgets_the_last_context_size() {
     for resumed in [false, true] {
         let start = Instant::now();
-        let mut activity = RuntimeActivity::new(start);
+        let activity = RuntimeActivity::new(start);
         let mut probes = TurnProbes::default();
         probes.latency.observe_usage(9000, 0);
-        session::reset_context_observations(&mut activity, &mut probes, resumed);
+        session::trace_new_socket(&activity, &mut probes, resumed);
         probes.latency.voice(start);
         let record = probes.latency.audio(start).unwrap();
         assert_eq!(
@@ -2995,6 +2969,17 @@ fn a_replacement_watch_is_taken_once() {
     );
 }
 
+/// A replacement begun at `started` whose socket was ready at `connected`,
+/// before the candidate says anything.
+fn rotated(started: Instant, connected: Instant, resumed: bool) -> RotationWatch {
+    RotationWatch {
+        started,
+        connected,
+        resumed,
+        candidate_spoke_at: None,
+    }
+}
+
 /// A replacement that itself gets replaced before it was heard is timed from
 /// the later one, so the reported gap is never the sum of two attempts.
 #[test]
@@ -3003,22 +2988,12 @@ fn a_second_replacement_before_any_audio_restarts_the_timing() {
     let mut activity = RuntimeActivity::new(start);
     activity.begin_rotation_watch(
         true,
-        RotationWatch {
-            started: start,
-            connected: start + Duration::from_millis(500),
-            resumed: true,
-            candidate_spoke_at: None,
-        },
+        rotated(start, start + Duration::from_millis(500), true),
     );
     let second = start + Duration::from_secs(3);
     activity.begin_rotation_watch(
         true,
-        RotationWatch {
-            started: second,
-            connected: second + Duration::from_millis(900),
-            resumed: false,
-            candidate_spoke_at: None,
-        },
+        rotated(second, second + Duration::from_millis(900), false),
     );
     let watch = activity.take_rotation_watch().expect("reported");
     assert!(!watch.resumed);
@@ -3033,12 +3008,7 @@ fn a_turn_that_ends_without_audio_disarms_the_replacement_watch() {
     let mut activity = RuntimeActivity::new(start);
     activity.begin_rotation_watch(
         true,
-        RotationWatch {
-            started: start,
-            connected: start + Duration::from_millis(600),
-            resumed: false,
-            candidate_spoke_at: None,
-        },
+        rotated(start, start + Duration::from_millis(600), false),
     );
     activity.settle_completed_turn(false);
     assert!(activity.take_rotation_watch().is_none());
@@ -3053,12 +3023,7 @@ fn candidate_speech_marks_the_replacement_watch_without_disarming_it() {
     let mut activity = RuntimeActivity::new(start);
     activity.begin_rotation_watch(
         true,
-        RotationWatch {
-            started: start,
-            connected: start + Duration::from_millis(600),
-            resumed: true,
-            candidate_spoke_at: None,
-        },
+        rotated(start, start + Duration::from_millis(600), true),
     );
     activity.note_candidate_voice_activity(false, start + Duration::from_secs(1));
     let quiet = activity
@@ -3068,12 +3033,7 @@ fn candidate_speech_marks_the_replacement_watch_without_disarming_it() {
 
     activity.begin_rotation_watch(
         true,
-        RotationWatch {
-            started: start,
-            connected: start + Duration::from_millis(600),
-            resumed: true,
-            candidate_spoke_at: None,
-        },
+        rotated(start, start + Duration::from_millis(600), true),
     );
     let first = start + Duration::from_secs(2);
     activity.note_candidate_voice_activity(true, first);
@@ -3093,12 +3053,7 @@ fn a_new_socket_drops_the_previous_replacement_watch() {
     let mut activity = RuntimeActivity::new(start);
     activity.begin_rotation_watch(
         true,
-        RotationWatch {
-            started: start,
-            connected: start + Duration::from_millis(600),
-            resumed: true,
-            candidate_spoke_at: None,
-        },
+        rotated(start, start + Duration::from_millis(600), true),
     );
     activity.reset_context_observations(true);
     assert!(activity.take_rotation_watch().is_none());
@@ -3134,12 +3089,7 @@ fn voiced_microphone_frames_mark_the_replacement_watch() {
     let mut activity = RuntimeActivity::new(start);
     activity.begin_rotation_watch(
         true,
-        RotationWatch {
-            started: start,
-            connected: start + Duration::from_millis(600),
-            resumed: true,
-            candidate_spoke_at: None,
-        },
+        rotated(start, start + Duration::from_millis(600), true),
     );
     let first = start + Duration::from_secs(2);
     activity.note_candidate_voice(first);

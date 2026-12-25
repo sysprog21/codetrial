@@ -716,6 +716,33 @@ cat > /dev/null; printf '{"structured_output":{}}'"#,
     );
 }
 
+/// A version check that panicked leaves its lock poisoned, and the cached
+/// answer is written whole, so the next call reads past the poison. Taking it
+/// for a check still under way refused every call until the server restarted,
+/// in a line that named the wrong cause.
+#[test]
+fn a_panicked_version_check_does_not_refuse_every_later_call() {
+    if !bwrap_works() {
+        return;
+    }
+    let stubs = Stubs::new();
+    stubs.script(
+        "claude",
+        r#"cat > /dev/null; printf '{"structured_output":{}}'"#,
+    );
+    let runner = runner(&stubs);
+    let poisoned = std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                let _held = runner.version_check.lock();
+                panic!("a check that panicked while holding the lock");
+            })
+            .join()
+    });
+    assert!(poisoned.is_err() && runner.version_check.is_poisoned());
+    assert_eq!(runner.ask_blocking("p", &json!({})), Ok(json!({})));
+}
+
 #[test]
 fn codex_checks_features_before_reading_a_document_in_its_ephemeral_profile() {
     if !bwrap_works() {
@@ -971,7 +998,7 @@ fn discovery_skips_nonexecutables_and_off_skips_login_lookup() {
     second.script("claude", "exit 0");
     let path = std::env::join_paths([stubs.dir(), second.dir()]).unwrap();
     assert_eq!(
-        super::executable_on("claude", &path),
+        crate::child::find_on("claude", &path),
         Some(second.dir().join("claude"))
     );
     let off = super::discover(&settings(&[]), Some(&path), &|_| {

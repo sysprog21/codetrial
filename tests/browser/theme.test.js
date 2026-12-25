@@ -10,19 +10,13 @@
 // others), or a rule reading a token nobody declares (a typo falls back
 // silently).
 
-import { after, before, test } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 
-import {
-  captures,
-  launchChromium,
-  read,
-  root,
-  startStaticServer,
-  stripCssComments,
-} from "./source.js";
+import { captures, read, root, stripCssComments } from "./source.js";
+import { base, browserSuite, it, openPage } from "./suite.js";
 
 const declared = (css) => new Set(captures(css, /(--[\w-]+)\s*:/g));
 const components = ["styles.css", "task.css", "peer.css"];
@@ -286,26 +280,11 @@ test("a component sheet neither redeclares a theme role nor reads an undeclared 
   }
 });
 
-let browser = null;
-let server = null;
-let base = "";
+browserSuite();
 
-before(async () => {
-  browser = await launchChromium();
-  if (!browser) return;
-  ({ server, base } = await startStaticServer());
-});
-
-after(async () => {
-  await browser?.close();
-  await new Promise((closed) => (server ? server.close(closed) : closed()));
-});
-
-test("task dialogs keep their backdrop in both system themes", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("task dialogs keep their backdrop in both system themes", async (t) => {
   for (const colorScheme of ["light", "dark"]) {
-    const page = await browser.newPage({ colorScheme });
-    t.after(() => page.close());
+    const page = await openPage(t, { colorScheme });
     await page.route(/\.js(\?|$)/, (route) => route.abort());
     await page.goto(`${base}/task.html`, { waitUntil: "domcontentloaded" });
     const dialog = page.locator("#confirm");
@@ -319,11 +298,9 @@ test("task dialogs keep their backdrop in both system themes", async (t) => {
   }
 });
 
-test("the task editor stays dark on a light system while the interview's follows it", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("the task editor stays dark on a light system while the interview's follows it", async (t) => {
   const editorBackground = async (path) => {
-    const page = await browser.newPage({ colorScheme: "light" });
-    t.after(() => page.close());
+    const page = await openPage(t, { colorScheme: "light" });
     // Read before any script runs: the stylesheet alone owns the default.
     await page.route(/\.js(\?|$)/, (route) => route.abort());
     await page.goto(`${base}/${path}`, { waitUntil: "domcontentloaded" });

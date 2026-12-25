@@ -29,9 +29,9 @@ pub(super) use super::streams::{
     CANDIDATE_AUDIO_QUEUE_FRAMES, CandidateInput, CandidateStreams, GEMINI_AUDIO_SAMPLE_RATE,
     Ingress,
 };
-use crate::gemini::GeminiLiveSession;
+use crate::gemini::{GeminiKeys, GeminiLiveSession};
 
-pub(super) const GEMINI_AUDIO_CHANNELS: i32 = 1;
+const GEMINI_AUDIO_CHANNELS: i32 = 1;
 
 pub(super) fn candidate_audio_stream(track: RtcAudioTrack) -> NativeAudioStream {
     NativeAudioStream::with_options(
@@ -52,19 +52,19 @@ pub(super) fn candidate_audio_stream(track: RtcAudioTrack) -> NativeAudioStream 
 /// from 50 to 100 per second; the audio is unchanged, and only the framing
 /// each message carries is added. A shorter frame still waits in the buffer
 /// for the rest of one.
-pub(super) const GEMINI_AUDIO_BUFFER_BYTES: usize = 320;
+const GEMINI_AUDIO_BUFFER_BYTES: usize = 320;
 
 /// One frame in five seconds. Each frame stays in the Live context and is
 /// billed again on every later turn, and a presence check needs no more.
-pub(super) const GEMINI_VIDEO_FRAME_INTERVAL: Duration = Duration::from_secs(5);
+const GEMINI_VIDEO_FRAME_INTERVAL: Duration = Duration::from_secs(5);
 
-pub(super) const GEMINI_VIDEO_JPEG_QUALITY: u8 = 75;
+const GEMINI_VIDEO_JPEG_QUALITY: u8 = 75;
 
 pub(super) const LIVEKIT_OUTPUT_CHANNELS: u32 = 1;
 
 pub(super) const LIVEKIT_OUTPUT_QUEUE_MS: u32 = 100;
 
-pub(super) const LIVEKIT_OUTPUT_FRAME_QUEUE: usize = 6_000;
+const LIVEKIT_OUTPUT_FRAME_QUEUE: usize = 6_000;
 
 /// Buffers one arriving audio frame, and flushes when there is enough to send.
 ///
@@ -239,12 +239,12 @@ impl CandidateMedia {
     }
 
     /// Adds a microphone frame to the uplink; whether a write is due.
-    pub(super) fn push_mic_frame(&mut self, frame: &AudioFrame<'_>) -> bool {
+    fn push_mic_frame(&mut self, frame: &AudioFrame<'_>) -> bool {
         self.uplink.push(frame)
     }
 
     /// Writes the uplink to `gemini`; see [`Uplink::flush`].
-    pub(super) async fn flush_audio_to<S: AudioSink>(
+    async fn flush_audio_to<S: AudioSink>(
         &mut self,
         gemini: &mut S,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -360,6 +360,38 @@ pub(super) async fn handle_media_event(
         } if is_interview_participant(Some(&participant.identity().0), candidate_identity) => {
             media.attach_audio(streams, track, participant);
         }
+
+        // Guarded like the subscribe arms: an unrelated participant leaving
+        // must not tear down the stream the candidate is still speaking into.
+        RoomEvent::TrackUnsubscribed {
+            track: RemoteTrack::Audio(_),
+            participant,
+            ..
+        } if is_interview_participant(Some(&participant.identity().0), candidate_identity) => {
+            end_mic_stream(&mut streams.audio, gemini, media).await?;
+        }
+        _ => {
+            return Ok(follow_camera(
+                streams,
+                candidate_identity,
+                forward_video_to_gemini,
+                event,
+            ));
+        }
+    }
+    Ok(true)
+}
+
+/// The candidate's camera arriving and going away, which writes nothing to
+/// Gemini and so is the same with a socket and while one is replaced. Reports
+/// whether the event was that.
+pub(super) fn follow_camera(
+    streams: &mut CandidateStreams,
+    candidate_identity: &str,
+    forward_video_to_gemini: bool,
+    event: &RoomEvent,
+) -> bool {
+    match event {
         RoomEvent::TrackSubscribed {
             track: RemoteTrack::Video(track),
             participant,
@@ -372,17 +404,6 @@ pub(super) async fn handle_media_event(
         {
             streams.video = Some(NativeVideoStream::new(track.rtc_track()));
         }
-
-        // Guarded like the subscribe arms: an unrelated participant leaving
-        // must not tear down the stream the candidate is still speaking into.
-        RoomEvent::TrackUnsubscribed {
-            track: RemoteTrack::Audio(_),
-            participant,
-            ..
-        } if is_interview_participant(Some(&participant.identity().0), candidate_identity) => {
-            flush_candidate_audio(gemini, media).await?;
-            streams.audio = None;
-        }
         RoomEvent::TrackUnsubscribed {
             track: RemoteTrack::Video(_),
             participant,
@@ -390,9 +411,21 @@ pub(super) async fn handle_media_event(
         } if is_interview_participant(Some(&participant.identity().0), candidate_identity) => {
             streams.video = None;
         }
-        _ => return Ok(false),
+        _ => return false,
     }
-    Ok(true)
+    true
+}
+
+/// Lets go of the microphone stream of an unpublished track, then sends what
+/// it left buffered. In that order: the write fails on a dead socket, and a
+/// stream kept past its track looks like a microphone that is still attached.
+async fn end_mic_stream<T, S: AudioSink>(
+    stream: &mut Option<T>,
+    gemini: &mut S,
+    media: &mut CandidateMedia,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    *stream = None;
+    flush_candidate_audio(gemini, media).await
 }
 
 fn candidate_video_frames_go_to_gemini(
@@ -436,7 +469,7 @@ pub(super) async fn flush_candidate_audio<S: AudioSink>(
     media.flush_audio_to(gemini).await
 }
 
-pub(super) async fn flush_audio<S: AudioSink>(
+async fn flush_audio<S: AudioSink>(
     gemini: &mut S,
     bytes: &mut Vec<u8>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -485,11 +518,7 @@ pub(super) async fn next_video_frame(
 
 pub(super) struct OutputAudio {
     pub(super) latency_marker: Option<(serde_json::Value, Instant)>,
-    /// The acknowledgement a tool round may play, once it has been generated.
-    pub(super) tool_ack: std::sync::Arc<std::sync::OnceLock<Vec<u8>>>,
-    /// The request generating it, cancelled with the session so an interview
-    /// that ends or fails to open first does not pay for a clip nobody hears.
-    pub(super) tool_ack_task: Option<AbortOnDrop>,
+    tool_ack: ToolAck,
     tool_ack_active: bool,
     pub(super) source: NativeAudioSource,
     pub(super) sample_rate: u32,
@@ -507,11 +536,50 @@ pub(super) struct OutputAudio {
 
 /// Aborts a spawned task when dropped, so the task lives no longer than its
 /// owner.
-pub(super) struct AbortOnDrop(pub(super) tokio::task::AbortHandle);
+struct AbortOnDrop(tokio::task::AbortHandle);
 
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {
         self.0.abort();
+    }
+}
+
+/// The acknowledgement a tool round may play, generated beside the session's
+/// setup and picked up whenever it lands: a tool round before it is ready
+/// simply plays nothing.
+#[derive(Default)]
+pub(super) struct ToolAck {
+    clip: std::sync::Arc<std::sync::OnceLock<Vec<u8>>>,
+    /// The request generating it, cancelled with the session so an interview
+    /// that ends or fails to open first does not pay for a clip nobody hears.
+    _task: Option<AbortOnDrop>,
+}
+
+impl ToolAck {
+    /// Starts generating the clip in the session's voice, trimmed of the
+    /// silence the speech model pads it with.
+    pub(super) fn generate(
+        keys: &std::sync::Arc<GeminiKeys>,
+        voice: &str,
+        accent: Option<&str>,
+        sample_rate: u32,
+    ) -> Self {
+        let clip = std::sync::Arc::new(std::sync::OnceLock::new());
+        let (keys, slot) = (std::sync::Arc::clone(keys), std::sync::Arc::clone(&clip));
+        let (voice, accent) = (voice.to_string(), accent.map(str::to_string));
+        let task = tokio::spawn(async move {
+            match crate::gemini::tool_ack_clip(&keys, &voice, accent.as_deref(), sample_rate).await
+            {
+                Ok(pcm) => {
+                    let _ = slot.set(trim_silence(&pcm, sample_rate));
+                }
+                Err(error) => eprintln!("tool acknowledgement not generated: {error}"),
+            }
+        });
+        Self {
+            clip,
+            _task: Some(AbortOnDrop(task.abort_handle())),
+        }
     }
 }
 
@@ -526,7 +594,7 @@ pub(super) struct QueuedOutputFrame {
 /// ms either side, or nothing when no sample is voiced, and ends it on a whole
 /// 10 ms frame, padded with silence: a tail shorter than a frame would wait in
 /// `pending_bytes` and be spliced onto the front of the reply.
-pub(super) fn trim_silence(pcm: &[u8], sample_rate: u32) -> Vec<u8> {
+fn trim_silence(pcm: &[u8], sample_rate: u32) -> Vec<u8> {
     const VOICED: u16 = 500;
     let samples = decode_pcm16(pcm);
     let voiced = |sample: &i16| sample.unsigned_abs() >= VOICED;
@@ -564,7 +632,10 @@ impl OutputAudio {
 
     /// Whether the tool acknowledgement has been generated and has sound in it.
     pub(super) fn tool_ack_ready(&self) -> bool {
-        self.tool_ack.get().is_some_and(|clip| !clip.is_empty())
+        self.tool_ack
+            .clip
+            .get()
+            .is_some_and(|clip| !clip.is_empty())
     }
 
     /// Queues the generated acknowledgement, if there is one, as filler the
@@ -572,22 +643,12 @@ impl OutputAudio {
     pub(super) async fn queue_tool_ack(
         &mut self,
     ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
-        let slot = std::sync::Arc::clone(&self.tool_ack);
+        let slot = std::sync::Arc::clone(&self.tool_ack.clip);
         let Some(clip) = slot.get().filter(|clip| !clip.is_empty()) else {
             return Ok(false);
         };
         let mime = format!("audio/pcm;rate={}", self.sample_rate);
         self.capture_tool_ack(clip, &mime).await
-    }
-
-    /// Takes the acknowledgement being generated and the request generating it.
-    pub(super) fn adopt_tool_ack(
-        &mut self,
-        slot: std::sync::Arc<std::sync::OnceLock<Vec<u8>>>,
-        task: Option<AbortOnDrop>,
-    ) {
-        self.tool_ack = slot;
-        self.tool_ack_task = task;
     }
 
     /// Frames sent to the worker and not yet taken by it.
@@ -600,13 +661,13 @@ impl OutputAudio {
         sample_rate: u32,
         frames: mpsc::Sender<QueuedOutputFrame>,
         room_name: String,
+        tool_ack: ToolAck,
     ) -> Self {
         Self {
             source,
             sample_rate,
             latency_marker: None,
-            tool_ack: Default::default(),
-            tool_ack_task: None,
+            tool_ack,
             tool_ack_active: false,
             pending_bytes: Vec::new(),
             playout_deadline: Instant::now(),
@@ -722,7 +783,7 @@ impl OutputAudio {
     }
 
     /// Queues the acknowledgement as filler that the reply's first chunk cuts.
-    pub(super) async fn capture_tool_ack(
+    async fn capture_tool_ack(
         &mut self,
         bytes: &[u8],
         mime_type: &str,
@@ -937,6 +998,7 @@ fn agent_voice_track_options() -> TrackPublishOptions {
 pub(super) async fn publish_output_audio(
     room: &Room,
     sample_rate: u32,
+    tool_ack: ToolAck,
 ) -> Result<OutputAudio, Box<dyn std::error::Error + Send + Sync>> {
     let source = NativeAudioSource::new(
         AudioSourceOptions::default(),
@@ -957,7 +1019,13 @@ pub(super) async fn publish_output_audio(
         sample_rate,
         queued_frames,
     ));
-    Ok(OutputAudio::new(source, sample_rate, frames, room.name()))
+    Ok(OutputAudio::new(
+        source,
+        sample_rate,
+        frames,
+        room.name(),
+        tool_ack,
+    ))
 }
 
 /// Root-mean-square level, in PCM16 units, above which a frame counts as the
@@ -983,7 +1051,7 @@ fn pcm16_has_voice(samples: &[i16]) -> bool {
     (energy / samples.len() as f64).sqrt() > VOICE_RMS
 }
 
-pub(super) fn append_pcm16_bytes(frame: &AudioFrame<'_>, bytes: &mut Vec<u8>) {
+fn append_pcm16_bytes(frame: &AudioFrame<'_>, bytes: &mut Vec<u8>) {
     frame
         .data
         .iter()
@@ -1001,7 +1069,7 @@ fn audio_sample_rate(mime_type: &str, default_pcm_rate: u32) -> Option<u32> {
         .or_else(|| (mime_type.trim() == "audio/pcm").then_some(default_pcm_rate))
 }
 
-pub(super) fn take_pcm16_frames(
+fn take_pcm16_frames(
     bytes: &[u8],
     sample_rate: u32,
     channels: u32,
@@ -1076,7 +1144,7 @@ fn jpeg_frame_geometry(width: u32, height: u32) -> Option<(u16, u16, usize)> {
 /// writes R, G, B, A into memory and `RGBA` writes A, B, G, R. Asking for
 /// `RGBA` pins the red channel to the alpha constant and transposes green and
 /// blue, which `channel_order_survives_the_libyuv_naming_trap` pins down.
-pub(super) fn frame_to_rgba(frame: &BoxVideoFrame) -> Result<(Vec<u8>, u16, u16), String> {
+fn frame_to_rgba(frame: &BoxVideoFrame) -> Result<(Vec<u8>, u16, u16), String> {
     let width = frame.buffer.as_ref().width();
     let height = frame.buffer.as_ref().height();
 
@@ -1101,7 +1169,7 @@ pub(super) fn frame_to_rgba(frame: &BoxVideoFrame) -> Result<(Vec<u8>, u16, u16)
 /// The compression on its own, so the caller can put it somewhere other than
 /// the executor. Owned pixels rather than the frame, because the frame does not
 /// cross a thread and this does.
-pub(super) fn encode_rgba_jpeg(
+fn encode_rgba_jpeg(
     rgba: &[u8],
     jpeg_width: u16,
     jpeg_height: u16,
@@ -1129,7 +1197,7 @@ pub(super) fn encode_rgba_jpeg(
 /// It shares an executor with Gemini's audio events, so at a frame a second
 /// that stall lands in the middle of a conversation and the candidate hears it
 /// as the reply arriving late.
-pub(super) async fn encode_video_frame_jpeg_off_thread(
+async fn encode_video_frame_jpeg_off_thread(
     frame: &BoxVideoFrame,
     quality: u8,
 ) -> Result<Vec<u8>, String> {

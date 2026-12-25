@@ -641,11 +641,16 @@ def run(command, cwd, timeout, env, gone=()):
             "the test gate needs Python 3.11+; set PYTHON to a supported interpreter",
         )
     node_file = command[-1] if command[:2] == ["node", "--test"] else None
+
     # Its own process group, so a timeout also ends what the runner started
     # (test binaries, node children, pool workers) before the tree goes. The
     # output goes to files, not pipes: a child that started a session of its
-    # own escapes the group kill, and would hold a pipe open past it.
-    with tempfile.TemporaryFile("w+") as out, tempfile.TemporaryFile("w+") as err:
+    # own escapes the group kill, and would hold a pipe open past it. A test may
+    # write any byte, and one that is not text must not cost the whole report.
+    def capture():
+        return tempfile.TemporaryFile("w+", errors="replace")
+
+    with capture() as out, capture() as err:
         try:
             proc = subprocess.Popen(
                 command,

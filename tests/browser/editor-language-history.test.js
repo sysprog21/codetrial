@@ -1,49 +1,26 @@
 /* global modifierKey */
-import { after, before, test as nodeTest } from "node:test";
 import assert from "node:assert/strict";
+import { closeSetupCheck } from "./source.js";
 import {
-  closeSetupCheck,
-  DEFAULT_RUNTIME_CONFIG,
-  launchChromium,
-  startStaticServer,
-} from "./source.js";
+  COMPILER_RUNTIME_CONFIG,
+  browserSuite,
+  it,
+  openPage,
+  gotoInterview,
+} from "./suite.js";
 
 // Bound each interaction independently of the runner's cumulative file limit.
-const test = (name, fn) => nodeTest(name, { timeout: 30_000 }, fn);
+const test = (name, fn) => it(name, { timeout: 30_000 }, fn);
 
 const LANGUAGES = ["python", "javascript", "c", "cpp", "java"];
 
-let browser;
-let server;
-let base;
-
-before(async () => {
-  browser = await launchChromium();
-  if (!browser) return;
-  ({ server, base } = await startStaticServer({
-    // Offer compiled languages without running code or contacting a compiler.
-    runtimeConfig: DEFAULT_RUNTIME_CONFIG.replace(
-      "COMPILER_EXPLORER_ENABLED = false",
-      "COMPILER_EXPLORER_ENABLED = true",
-    ).replace(
-      'COMPILER_EXPLORER_BASE_URL = ""',
-      'COMPILER_EXPLORER_BASE_URL = "https://compiler.invalid"',
-    ),
-  }));
-});
-
-after(async () => {
-  await browser?.close();
-  if (server) await new Promise((resolve) => server.close(resolve));
+browserSuite({
+  // Offer compiled languages without running code or contacting a compiler.
+  runtimeConfig: COMPILER_RUNTIME_CONFIG,
 });
 
 async function editorPage(t, platform) {
-  if (!browser) {
-    t.skip("playwright chromium unavailable");
-    return null;
-  }
-  const page = await browser.newPage();
-  t.after(() => page.close());
+  const page = await openPage(t);
   // Shortcut modifier the page's own platform sniff expects.
   await page.addInitScript(() => {
     window.modifierKey = () =>
@@ -57,9 +34,7 @@ async function editorPage(t, platform) {
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   t.after(() => assert.deepEqual(errors, []));
-  await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
-    waitUntil: "domcontentloaded",
-  });
+  await gotoInterview(page, "problem=chargeback-pair-match");
   await page.waitForFunction(
     () => document.querySelector("#candidate-case-input").placeholder !== "",
   );
@@ -115,7 +90,6 @@ async function editorPage(t, platform) {
 
 test("interleaved deletions undo and redo only in the current language", async (t) => {
   const ctx = await editorPage(t);
-  if (!ctx) return;
   const { select, append, deleteLast, undo, redo, value } = ctx;
   const pythonStarter = await value();
   await append("\nAAA\nBBB");
@@ -152,7 +126,6 @@ test("interleaved deletions undo and redo only in the current language", async (
 
 test("the original five-step deletion remains undoable after switching", async (t) => {
   const ctx = await editorPage(t);
-  if (!ctx) return;
   const { append, deleteLast, undo, redo, value, select } = ctx;
   await append("\nAAA\nBBB");
   const full = await value();
@@ -173,7 +146,6 @@ test("the original five-step deletion remains undoable after switching", async (
 for (const platform of ["Win32", "Linux x86_64", "MacIntel"]) {
   test(`${platform} history shortcuts preserve platform editing commands`, async (t) => {
     const ctx = await editorPage(t, platform);
-    if (!ctx) return;
     const mac = platform === "MacIntel";
     const modifier = mac ? { metaKey: true } : { ctrlKey: true };
     const key = (key, extra = {}) =>
@@ -244,7 +216,6 @@ for (const platform of ["Win32", "Linux x86_64", "MacIntel"]) {
 
 test("Mac history leaves Ctrl+Y and Cmd+Y available without consuming redo", async (t) => {
   const ctx = await editorPage(t, "MacIntel");
-  if (!ctx) return;
   const before = await ctx.value();
   await ctx.append("\nkeep redo");
   const after = await ctx.value();
@@ -275,7 +246,6 @@ for (const chord of ["Tab", "Shift+Tab", "Control+/"]) {
   for (const direction of ["forward", "backward"]) {
     test(`${chord} undoes and redoes with a ${direction} selection`, async (t) => {
       const ctx = await editorPage(t);
-      if (!ctx) return;
       const { page, editor, append, undo, redo, value, selection } = ctx;
       const start = (await value()).length;
       await append("\n    alpha\n    beta");
@@ -305,25 +275,34 @@ for (const chord of ["Tab", "Shift+Tab", "Control+/"]) {
   }
 }
 
+/// Grouping is a 750 ms idle window on Date.now(), and a slow runner can stall
+/// between two keystrokes of one word and split it. A frozen clock leaves a
+/// test asserting only the rule it names.
+const freezeClock = (page) =>
+  page.evaluate(() => {
+    const frozen = Date.now();
+    Date.now = () => frozen;
+  });
+
 test("typing groups until the caret moves", async (t) => {
   const ctx = await editorPage(t);
-  if (!ctx) return;
+  await freezeClock(ctx.page);
   await ctx.append("\n");
   const before = await ctx.value();
   await ctx.page.keyboard.type("abc");
-  await ctx.undo();
-  assert.equal(await ctx.value(), before);
-  await ctx.redo();
-  assert.equal(await ctx.value(), `${before}abc`);
   await ctx.page.keyboard.press("ArrowLeft");
   await ctx.page.keyboard.type("X");
   await ctx.undo();
   assert.equal(await ctx.value(), `${before}abc`);
+  await ctx.undo();
+  assert.equal(await ctx.value(), before);
+  await ctx.redo();
+  await ctx.redo();
+  assert.equal(await ctx.value(), `${before}abXc`);
 });
 
 test("paste and cut each undo and redo as one edit", async (t) => {
   const ctx = await editorPage(t);
-  if (!ctx) return;
   const { page, editor, append, value, undo, redo } = ctx;
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
   await append("\n");
@@ -349,7 +328,6 @@ test("paste and cut each undo and redo as one edit", async (t) => {
 
 test("a composition transaction records its committed text once", async (t) => {
   const ctx = await editorPage(t);
-  if (!ctx) return;
   await ctx.append("\n");
   const before = await ctx.value();
   // Synthetic composition events check transaction boundaries. A platform IME
@@ -396,7 +374,6 @@ test("a composition transaction records its committed text once", async (t) => {
 for (const inputType of ["historyUndo", "historyRedo"]) {
   test(`${inputType} during composition stays with the input method`, async (t) => {
     const ctx = await editorPage(t);
-    if (!ctx) return;
     await ctx.append("\n");
     const before = await ctx.value();
     const canceled = await ctx.editor.evaluate((node, inputType) => {
@@ -474,14 +451,7 @@ for (const inputType of ["historyUndo", "historyRedo"]) {
 for (const separator of [" ", "\n"]) {
   test(`typing across ${JSON.stringify(separator)} splits undo groups`, async (t) => {
     const ctx = await editorPage(t);
-    if (!ctx) return;
-    // Grouping is a 750 ms idle window on Date.now(); a slow runner can stall
-    // between two keystrokes of one word and split it. Freeze the clock so
-    // the test asserts the separator rule alone.
-    await ctx.page.evaluate(() => {
-      const frozen = Date.now();
-      Date.now = () => frozen;
-    });
+    await freezeClock(ctx.page);
     await ctx.append("\n");
     const before = await ctx.value();
     await ctx.page.keyboard.type(`alpha${separator}beta`);
@@ -498,7 +468,6 @@ for (const separator of [" ", "\n"]) {
 
 test("history input types are canceled and use the page history", async (t) => {
   const ctx = await editorPage(t);
-  if (!ctx) return;
   await ctx.append("\nAAA\nBBB");
   const full = await ctx.value();
   await ctx.deleteLast();
@@ -525,7 +494,6 @@ for (const inputType of ["historyUndo", "historyRedo"]) {
   for (const beforeInput of [false, true]) {
     test(`${inputType} boundary repair preserves a moved selection with ${beforeInput ? "non-cancelable beforeinput" : "input only"}`, async (t) => {
       const ctx = await editorPage(t);
-      if (!ctx) return;
       await ctx.append("\nPython edit");
       await ctx.select("javascript");
       const starter = await ctx.value();
@@ -576,7 +544,6 @@ for (const inputType of ["historyUndo", "historyRedo"]) {
 
 test("a drop input is recorded with its original selection", async (t) => {
   const ctx = await editorPage(t);
-  if (!ctx) return;
   await ctx.append("\n");
   const before = await ctx.value();
   // Exercise the drop input path without pretending dispatchEvent performs a
@@ -638,7 +605,6 @@ for (const { name, before, expected, source, target } of [
 ]) {
   test(`a native drag ${name} preserves empty lines and undoes and redoes as one action`, async (t) => {
     const ctx = await editorPage(t);
-    if (!ctx) return;
     const { page, editor, value, undo, redo } = ctx;
     await editor.fill(before);
     const points = await editor.evaluate(
@@ -709,7 +675,6 @@ for (const { name, before, expected, source, target } of [
 
 test("history shortcuts support non-Latin keys without stealing printable layout keys", async (t) => {
   const ctx = await editorPage(t);
-  if (!ctx) return;
   const before = await ctx.value();
   await ctx.append("\nkeyboard edit");
   const after = await ctx.value();
@@ -740,7 +705,6 @@ test("history shortcuts support non-Latin keys without stealing printable layout
 
 test("history shortcuts and menu events leave disabled and read-only buffers alone", async (t) => {
   const ctx = await editorPage(t);
-  if (!ctx) return;
   const before = await ctx.value();
   await ctx.append("\nkeep this");
   const after = await ctx.value();
@@ -782,7 +746,6 @@ test("history shortcuts and menu events leave disabled and read-only buffers alo
 
 test("undo and redo at a language's history boundaries never fall through", async (t) => {
   const ctx = await editorPage(t);
-  if (!ctx) return;
   await ctx.append("\nPython edit");
   await ctx.select("javascript");
   const starter = await ctx.value();
@@ -816,7 +779,6 @@ test("undo and redo at a language's history boundaries never fall through", asyn
 
 test("interleaved edits keep Python, JavaScript, C, C++ and Java histories independent", async (t) => {
   const ctx = await editorPage(t);
-  if (!ctx) return;
   const { page, editor, select, append, undo, redo, value, selection } = ctx;
   const buffers = new Map();
   for (const name of LANGUAGES) {
@@ -885,7 +847,6 @@ test("interleaved edits keep Python, JavaScript, C, C++ and Java histories indep
 for (const [index, name] of LANGUAGES.entries()) {
   test(`${name} indentation and comments remain undoable after a language switch`, async (t) => {
     const ctx = await editorPage(t);
-    if (!ctx) return;
     const { page, editor, select, undo, redo, value, selection } = ctx;
     await select(name);
     const before = `${await value()}\n    first\n    second`;
@@ -919,7 +880,6 @@ for (const [index, name] of LANGUAGES.entries()) {
 
 test("paired brackets and auto-indented Enter share the language history", async (t) => {
   const ctx = await editorPage(t);
-  if (!ctx) return;
   await ctx.append("\n");
   const initial = await ctx.value();
   await ctx.page.keyboard.type("(");

@@ -1,19 +1,9 @@
-use crate::accounts::{Accounts, GitHubLoginConfig};
-
 /// The cap on waiting invitations counts one account's pending sessions on
 /// every create, so the count has to be answered from an index and not by
 /// reading every session in the table.
 #[test]
 fn the_invitation_cap_count_is_answered_from_an_index() {
-    let accounts = Accounts::open(GitHubLoginConfig {
-        oauth: None,
-        session_secret: "peer-sessions-index".into(),
-        db_path: ":memory:".into(),
-        oauth_base_url: String::new(),
-        api_base_url: String::new(),
-    })
-    .unwrap();
-    accounts.initialize_schema().unwrap();
+    let accounts = crate::accounts::fixture::empty_accounts();
     let plan: String = accounts
         .with(|connection| {
             let mut statement = connection.prepare(

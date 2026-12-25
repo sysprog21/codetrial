@@ -1,37 +1,30 @@
 use super::*;
-use crate::accounts::peer::{Settings, create};
+use crate::accounts::fixture::{easy_settings, memory_accounts, pending_session};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn accounts() -> (Arc<Accounts>, String) {
-    let accounts = Accounts::open(crate::accounts::GitHubLoginConfig {
-        oauth: None,
-        session_secret: "sweep-test".into(),
-        db_path: ":memory:".into(),
-        oauth_base_url: String::new(),
-        api_base_url: String::new(),
-    })
-    .unwrap();
-    accounts.initialize_schema().unwrap();
-    accounts.with(|c|c.execute_batch("INSERT INTO users(id,github_id,login,created_at,updated_at)VALUES(1,1,'sweep',1,1)")).unwrap();
-    let state = create(
-        &accounts,
-        1,
-        Settings {
-            topic: String::new(),
-            difficulty: "easy".into(),
-            language: "python".into(),
-            round_minutes: 25,
-            interviewer_first: 0,
-            save_transcript: false,
-            save_audio: false,
-        },
-        &crate::config::PeerConfig::default(),
-        100,
-    )
-    .unwrap()
-    .unwrap();
-    let id = state["sessionId"].as_str().unwrap().to_owned();
+    let accounts = memory_accounts();
+    let id = pending_session(&accounts, easy_settings());
     (Arc::new(accounts), id)
+}
+
+/// Serves `app` as the LiveKit project a session's "primary" provider names.
+async fn serve_provider(
+    app: axum::Router,
+) -> (crate::config::ProviderPool, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let pool = crate::config::ProviderPool {
+        providers: vec![crate::config::Provider {
+            id: "primary".into(),
+            url,
+            api_key: "key".into(),
+            api_secret: "secret".into(),
+            google_api_keys: vec![],
+        }],
+    };
+    (pool, server)
 }
 
 async fn stub(
@@ -53,22 +46,8 @@ async fn stub(
             }
         }),
     );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://{}", listener.local_addr().unwrap());
-    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    (
-        crate::config::ProviderPool {
-            providers: vec![crate::config::Provider {
-                id: "primary".into(),
-                url,
-                api_key: "key".into(),
-                api_secret: "secret".into(),
-                google_api_keys: vec![],
-            }],
-        },
-        calls,
-        task,
-    )
+    let (pool, server) = serve_provider(app).await;
+    (pool, calls, server)
 }
 
 #[tokio::test]
@@ -207,18 +186,7 @@ async fn a_stalled_waiting_room_delete_cannot_delay_round_settlement() {
             }
         }),
     );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let pool = crate::config::ProviderPool {
-        providers: vec![crate::config::Provider {
-            id: "primary".into(),
-            url,
-            api_key: "key".into(),
-            api_secret: "secret".into(),
-            google_api_keys: vec![],
-        }],
-    };
+    let (pool, server) = serve_provider(app).await;
     accounts.with(|c|{
         let settings=serde_json::to_string(&peer::load(c,&id)?.unwrap().settings).unwrap();
         c.execute("INSERT INTO peer_availability(availability_id,user_id,status,settings_json,provider_id,room_name,participant_identity,created_at,expires_at) VALUES('stalled',1,'expired',?1,'primary','interview-stalled','waiting-identity',1,2)",[settings]).map(|_|())
@@ -350,18 +318,7 @@ async fn cleanup_limits_in_flight_deletes_to_four() {
             }
         }),
     );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let pool = crate::config::ProviderPool {
-        providers: vec![crate::config::Provider {
-            id: "primary".into(),
-            url,
-            api_key: "key".into(),
-            api_secret: "secret".into(),
-            google_api_keys: vec![],
-        }],
-    };
+    let (pool, server) = serve_provider(app).await;
     let db = Arc::clone(&accounts);
     let cleanup = tokio::spawn(async move { cleanup_once(db, &pool, 200).await });
     let mut releases = Vec::new();
@@ -418,18 +375,7 @@ async fn a_stalled_delete_times_out_and_keeps_a_durable_retry() {
             axum::Json(serde_json::json!({}))
         }),
     );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let pool = crate::config::ProviderPool {
-        providers: vec![crate::config::Provider {
-            id: "primary".into(),
-            url,
-            api_key: "key".into(),
-            api_secret: "secret".into(),
-            google_api_keys: vec![],
-        }],
-    };
+    let (pool, server) = serve_provider(app).await;
     tokio::time::timeout(
         std::time::Duration::from_secs(5),
         cleanup_once(Arc::clone(&accounts), &pool, 200),

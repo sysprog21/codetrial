@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import { STRICT_ASSIGNMENT_KEY } from "../../web/selection.js";
 import {
   DEFAULT_MODEL_ID,
   SUPPORTED_MODELS,
   getAvatarModel,
 } from "../../web/avatar/model.js";
+import { serveLiveKit } from "./suite.js";
 
 // Real MediaStream tracks with deterministic microphone samples exercise the
 // existing readiness gate without depending on headless audio scheduling.
@@ -125,10 +127,6 @@ export async function openInterview(
   context = browser,
   session = { signedIn: true, loginRequired: true },
 ) {
-  if (!browser) {
-    t.skip("playwright chromium unavailable");
-    return null;
-  }
   if (context === browser) {
     context = await browser.newContext();
     t.after(() => context.close());
@@ -139,12 +137,7 @@ export async function openInterview(
   page.on("pageerror", (error) => errors.push(error.message));
   t.after(() => assert.deepEqual(errors, []));
   page.on("dialog", (dialog) => dialog.accept());
-  await page.route("**/vendor/livekit-client.js", (route) =>
-    route.fulfill({
-      contentType: "text/javascript",
-      body: "",
-    }),
-  );
+  await serveLiveKit(page);
   await page.route("**/api/session", (route) =>
     route.fulfill({
       json: session,
@@ -196,3 +189,10 @@ export function grant(page, receipt, room = receipt) {
     durationMin: 30,
   };
 }
+
+/// A token route that always assigns the same problem under `receipt`.
+export const granting = (receipt) => (route) =>
+  route.fulfill({ json: grant("chargeback-pair-match", receipt) });
+
+export const storedReceipt = (page) =>
+  page.evaluate((key) => sessionStorage.getItem(key), STRICT_ASSIGNMENT_KEY);

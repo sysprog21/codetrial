@@ -1,36 +1,15 @@
 use super::*;
-use crate::accounts::peer::{self, Settings};
+use crate::accounts::fixture::{easy_settings, memory_accounts, pending_session};
+use crate::accounts::peer::Settings;
 use std::sync::atomic::{AtomicU64, Ordering};
 static SERIAL: AtomicU64 = AtomicU64::new(0);
 fn fixture() -> (Accounts, String, std::path::PathBuf) {
-    let accounts = Accounts::open(crate::accounts::GitHubLoginConfig {
-        oauth: None,
-        session_secret: "audio-test".into(),
-        db_path: ":memory:".into(),
-        oauth_base_url: String::new(),
-        api_base_url: String::new(),
-    })
-    .unwrap();
-    accounts.initialize_schema().unwrap();
-    accounts.with(|c|c.execute_batch("INSERT INTO users(id,github_id,login,created_at,updated_at) VALUES(1,1,'alice',1,1)")).unwrap();
-    let state = peer::create(
-        &accounts,
-        1,
-        Settings {
-            topic: String::new(),
-            difficulty: "easy".into(),
-            language: "python".into(),
-            round_minutes: 25,
-            interviewer_first: 0,
-            save_transcript: false,
-            save_audio: true,
-        },
-        &crate::config::PeerConfig::default(),
-        100,
-    )
-    .unwrap()
-    .unwrap();
-    let id = state["sessionId"].as_str().unwrap().to_owned();
+    let accounts = memory_accounts();
+    let settings = Settings {
+        save_audio: true,
+        ..easy_settings()
+    };
+    let id = pending_session(&accounts, settings);
     let dir = std::env::temp_dir().join(format!(
         "codetrial-audio-store-{}-{}",
         std::process::id(),
@@ -101,7 +80,12 @@ fn failed_capture_is_swept_without_retaining_a_partial_file() {
     drop(writer);
     mark_failed(&accounts, &id, 101).unwrap();
     sweep(&accounts, &dir, 101).unwrap();
-    assert_eq!(record(&accounts, &id).unwrap().unwrap().status, "deleted");
+    let swept = record(&accounts, &id).unwrap().unwrap();
+    assert_eq!(
+        swept.status, "failed",
+        "nobody deleted it: the page says that it could not be saved"
+    );
+    assert!(swept.purged_at.is_some());
     assert!(
         !audio_path(&dir, &id)
             .unwrap()
@@ -228,5 +212,40 @@ fn a_row_revived_after_the_sweep_read_it_is_not_purged() {
     let purged = record(&accounts, &id).unwrap().unwrap();
     assert_eq!(purged.status, "deleted");
     assert!(purged.purged_at.is_some());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A member can delete the audio of a failed capture while the sweep is
+/// removing its files, and a purged failure can be started again. The first
+/// stays deleted, and the second is swept when its own deadline passes.
+#[test]
+fn a_swept_failure_keeps_a_withdrawal_and_can_be_swept_again() {
+    let (accounts, id, dir) = fixture();
+    mark_started(&accounts, &id, 100, 60).unwrap();
+    mark_failed(&accounts, &id, 101).unwrap();
+
+    // The part file cannot be unlinked, so the row stays claimed.
+    let part = audio_path(&dir, &id).unwrap().with_extension("wav.part");
+    std::fs::create_dir(&part).unwrap();
+    sweep(&accounts, &dir, 102).unwrap();
+    assert!(record(&accounts, &id).unwrap().unwrap().purged_at.is_none());
+    std::fs::remove_dir(&part).unwrap();
+    sweep(&accounts, &dir, 103).unwrap();
+    assert_eq!(record(&accounts, &id).unwrap().unwrap().status, "failed");
+
+    mark_started(&accounts, &id, 110, 60).unwrap();
+    let revived = record(&accounts, &id).unwrap().unwrap();
+    assert_eq!(revived.status, "recording");
+    assert!(revived.purged_at.is_none(), "the sweep must see it again");
+
+    mark_failed(&accounts, &id, 120).unwrap();
+    std::fs::create_dir(&part).unwrap();
+    sweep(&accounts, &dir, 121).unwrap();
+    withdraw(&accounts, &id, 122).unwrap();
+    std::fs::remove_dir(&part).unwrap();
+    sweep(&accounts, &dir, 123).unwrap();
+    let withdrawn = record(&accounts, &id).unwrap().unwrap();
+    assert_eq!(withdrawn.status, "deleted");
+    assert!(withdrawn.purged_at.is_some());
     std::fs::remove_dir_all(dir).unwrap();
 }

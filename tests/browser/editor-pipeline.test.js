@@ -1,31 +1,17 @@
 // A browser-level pin for the editor pipeline in web/editor.js and
 // web/interview.js: bracket auto-close, and the overlay that paints its text.
-import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 
+import { closeSetupCheck, DEFAULT_RUNTIME_CONFIG } from "./source.js";
 import {
-  closeSetupCheck,
-  DEFAULT_RUNTIME_CONFIG,
-  launchChromium,
-  startStaticServer,
-} from "./source.js";
+  browserSuite,
+  it,
+  openPage,
+  gotoInterview,
+  waitForText,
+} from "./suite.js";
 
-let browser = null;
-let server = null;
-let base = "";
-
-before(async () => {
-  browser = await launchChromium();
-  if (!browser) return;
-  ({ server, base } = await startStaticServer({
-    runtimeConfig: DEFAULT_RUNTIME_CONFIG,
-  }));
-});
-
-after(async () => {
-  await browser?.close();
-  await new Promise((closed) => (server ? server.close(closed) : closed()));
-});
+browserSuite({ runtimeConfig: DEFAULT_RUNTIME_CONFIG });
 
 /// A page on the interview screen with an empty editor, no room joined. The
 /// round plan summary, empty in the HTML, is written by bindEvents after the
@@ -36,11 +22,7 @@ async function editorPage(
   t,
   { params = {}, beforeLoad, keepStarter = false } = {},
 ) {
-  if (!browser) {
-    t.skip("playwright chromium unavailable");
-    return null;
-  }
-  const page = await browser.newPage();
+  const page = await openPage(t);
   const errors = [];
   const parserRequests = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -53,9 +35,7 @@ async function editorPage(
     problem: "chargeback-pair-match",
     ...params,
   });
-  await page.goto(`${base}/interview.html?${query}`, {
-    waitUntil: "domcontentloaded",
-  });
+  await gotoInterview(page, query);
   await page.waitForFunction(
     () => document.querySelector("#round-plan-summary").textContent !== "",
   );
@@ -110,266 +90,202 @@ const setCode = (page, value, start = value.length, end = start) =>
     { value, start, end },
   );
 
-test("the interview restores an offered language from the URL", async (t) => {
-  const ctx = await editorPage(t, { params: { language: "javascript" } });
-  if (!ctx) return;
-  const { page, errors } = ctx;
-  try {
-    assert.equal(
-      await page.locator("#language-select").inputValue(),
-      "javascript",
-    );
-    assert.deepEqual(errors, []);
-  } finally {
-    await page.close();
-  }
+it("the interview restores an offered language from the URL", async (t) => {
+  const { page, errors } = await editorPage(t, {
+    params: { language: "javascript" },
+  });
+  assert.equal(
+    await page.locator("#language-select").inputValue(),
+    "javascript",
+  );
+  assert.deepEqual(errors, []);
 });
 
-test("the interview keeps Python for an unavailable saved language", async (t) => {
-  const ctx = await editorPage(t, { params: { language: "cpp" } });
-  if (!ctx) return;
-  const { page, errors } = ctx;
-  try {
-    assert.equal(await page.locator("#language-select").inputValue(), "python");
-    assert.deepEqual(errors, []);
-  } finally {
-    await page.close();
-  }
+it("the interview keeps Python for an unavailable saved language", async (t) => {
+  const { page, errors } = await editorPage(t, { params: { language: "cpp" } });
+  assert.equal(await page.locator("#language-select").inputValue(), "python");
+  assert.deepEqual(errors, []);
 });
 
-test("typing an opening bracket auto-closes it, in a real browser", async (t) => {
-  const ctx = await editorPage(t);
-  if (!ctx) return;
-  const { page, errors } = ctx;
-  try {
-    await page.keyboard.type("(");
-    assert.deepEqual(await caretState(page), { value: "()", start: 1, end: 1 });
-    assert.deepEqual(
-      errors,
-      [],
-      `typing "(" threw in the browser: ${errors[0]}`,
-    );
-  } finally {
-    await page.close();
-  }
+it("typing an opening bracket auto-closes it, in a real browser", async (t) => {
+  const { page, errors } = await editorPage(t);
+  await page.keyboard.type("(");
+  assert.deepEqual(await caretState(page), { value: "()", start: 1, end: 1 });
+  assert.deepEqual(errors, [], `typing "(" threw in the browser: ${errors[0]}`);
 });
 
-test("an opener typed before existing text is inserted alone, in a real browser", async (t) => {
-  const ctx = await editorPage(t);
-  if (!ctx) return;
-  const { page, errors } = ctx;
-  try {
-    await page.keyboard.type("a+b)");
-    await page.keyboard.press("Home");
-    await page.keyboard.type("(");
-    assert.deepEqual(await caretState(page), {
-      value: "(a+b)",
-      start: 1,
-      end: 1,
-    });
-    assert.deepEqual(
-      errors,
-      [],
-      `typing "(" before text threw in the browser: ${errors[0]}`,
-    );
-  } finally {
-    await page.close();
-  }
+it("an opener typed before existing text is inserted alone, in a real browser", async (t) => {
+  const { page, errors } = await editorPage(t);
+  await page.keyboard.type("a+b)");
+  await page.keyboard.press("Home");
+  await page.keyboard.type("(");
+  assert.deepEqual(await caretState(page), {
+    value: "(a+b)",
+    start: 1,
+    end: 1,
+  });
+  assert.deepEqual(
+    errors,
+    [],
+    `typing "(" before text threw in the browser: ${errors[0]}`,
+  );
 });
 
-test("closing a pair by hand types over the closer instead of doubling it, in a real browser", async (t) => {
-  const ctx = await editorPage(t);
-  if (!ctx) return;
-  const { page, errors } = ctx;
-  try {
-    await page.keyboard.type("(");
-    await page.keyboard.type("value");
-    await page.keyboard.type(")");
-    assert.deepEqual(await caretState(page), {
-      value: "(value)",
-      start: 7,
-      end: 7,
-    });
-    assert.deepEqual(
-      errors,
-      [],
-      `closing the pair threw in the browser: ${errors[0]}`,
-    );
-  } finally {
-    await page.close();
-  }
+it("closing a pair by hand types over the closer instead of doubling it, in a real browser", async (t) => {
+  const { page, errors } = await editorPage(t);
+  await page.keyboard.type("(");
+  await page.keyboard.type("value");
+  await page.keyboard.type(")");
+  assert.deepEqual(await caretState(page), {
+    value: "(value)",
+    start: 7,
+    end: 7,
+  });
+  assert.deepEqual(
+    errors,
+    [],
+    `closing the pair threw in the browser: ${errors[0]}`,
+  );
 });
 
-test("Backspace right after an auto-closed pair removes both characters, in a real browser", async (t) => {
-  const ctx = await editorPage(t);
-  if (!ctx) return;
-  const { page, errors } = ctx;
-  try {
-    // deleteEmptyPair uses the same programmatic edit path as pair insertion.
-    await page.keyboard.type("(");
-    await page.keyboard.press("Backspace");
-    assert.equal(await page.locator("#editor").inputValue(), "");
-    assert.deepEqual(
-      errors,
-      [],
-      `Backspace on an empty pair threw in the browser: ${errors[0]}`,
-    );
-  } finally {
-    await page.close();
-  }
+it("Backspace right after an auto-closed pair removes both characters, in a real browser", async (t) => {
+  const { page, errors } = await editorPage(t);
+  // deleteEmptyPair uses the same programmatic edit path as pair insertion.
+  await page.keyboard.type("(");
+  await page.keyboard.press("Backspace");
+  assert.equal(await page.locator("#editor").inputValue(), "");
+  assert.deepEqual(
+    errors,
+    [],
+    `Backspace on an empty pair threw in the browser: ${errors[0]}`,
+  );
 });
 
-test("the highlight overlay resolves the textarea's font metrics, in a real browser", async (t) => {
-  const ctx = await editorPage(t);
-  if (!ctx) return;
-  const { page } = ctx;
-  try {
-    // The overlay paints the glyphs the textarea positions. Any metric of the
-    // shared #editor, #editor-highlight rule that <code> resolves on its own
-    // moves the painted text away from the caret, a little more every line.
-    const [editor, overlay] = await page.evaluate(() =>
-      ["#editor", "#editor-highlight code"].map((selector) => {
-        const style = getComputedStyle(document.querySelector(selector));
-        return {
-          fontFamily: style.fontFamily,
-          fontSize: style.fontSize,
-          lineHeight: style.lineHeight,
-          fontWeight: style.fontWeight,
-          letterSpacing: style.letterSpacing,
-        };
-      }),
-    );
-    assert.deepEqual(overlay, editor);
-  } finally {
-    await page.close();
-  }
-});
-
-test("matching brackets follow the caret without editing or losing undo", async (t) => {
-  const ctx = await editorPage(t);
-  if (!ctx) return;
-  const { page, errors } = ctx;
-  const marks = page.locator("#editor-highlight .matching-bracket");
-  try {
-    await page.keyboard.type("(");
-    await marks.first().waitFor();
-    assert.deepEqual(await marks.allTextContents(), ["(", ")"]);
-    await page.keyboard.insertText("value");
-    await page.keyboard.press("Home");
-    await page.waitForFunction(
-      () => document.querySelectorAll(".matching-bracket").length === 2,
-    );
-    assert.deepEqual(await caretState(page), {
-      value: "(value)",
-      start: 0,
-      end: 0,
-    });
-    await page.keyboard.press("ArrowRight");
-    await page.keyboard.press("ArrowRight");
-    await page.waitForFunction(
-      () => document.querySelectorAll(".matching-bracket").length === 0,
-    );
-    assert.deepEqual(await caretState(page), {
-      value: "(value)",
-      start: 2,
-      end: 2,
-    });
-    await page.evaluate(() =>
-      document.querySelector("#editor").setSelectionRange(0, 7),
-    );
-    await page.waitForFunction(
-      () => document.querySelectorAll(".matching-bracket").length === 0,
-    );
-    await page.keyboard.press("ControlOrMeta+Z");
-    assert.equal((await caretState(page)).value, "()");
-    await page.evaluate(() =>
-      document.querySelector("#editor").setSelectionRange(0, 0),
-    );
-    await page.waitForFunction(
-      () => document.querySelectorAll(".matching-bracket").length === 2,
-    );
-    await page.evaluate(() => document.querySelector("#editor").blur());
-    await page.waitForFunction(
-      () => document.querySelectorAll(".matching-bracket").length === 0,
-    );
-    assert.deepEqual(errors, []);
-  } finally {
-    await page.close();
-  }
-});
-
-test("nested matching ignores quoted brackets and tracks programmatic selection", async (t) => {
-  const ctx = await editorPage(t);
-  if (!ctx) return;
-  const { page, errors } = ctx;
-  const code = '{ call("}", items[0]); /* ] */ }';
-  try {
-    await page.locator("#language-select").selectOption("javascript");
-    await page.evaluate(() => {
-      document.querySelector("#editor").focus();
-    });
-    await page.keyboard.press("ControlOrMeta+A");
-    await page.keyboard.press("Delete");
-    await page.keyboard.insertText(code);
-    await page.evaluate(() =>
-      document.querySelector("#editor").setSelectionRange(0, 0),
-    );
-    await page.waitForFunction(
-      () => document.querySelectorAll(".matching-bracket").length === 2,
-    );
-    assert.deepEqual(
-      await page.locator(".matching-bracket").allTextContents(),
-      ["{", "}"],
-    );
-    await page.evaluate(() => {
-      const editor = document.querySelector("#editor");
-      const position = editor.value.indexOf("[");
-      editor.setSelectionRange(position, position);
-    });
-    await page.waitForFunction(
-      () => document.querySelector(".matching-bracket")?.textContent === "[",
-    );
-    assert.deepEqual(
-      await page.locator(".matching-bracket").allTextContents(),
-      ["[", "]"],
-    );
-    await page.evaluate(() =>
-      document.querySelector("#editor").setSelectionRange(8, 8),
-    );
-    await page.waitForFunction(
-      () => document.querySelectorAll(".matching-bracket").length === 0,
-    );
-    assert.equal((await caretState(page)).value, code);
-    assert.deepEqual(errors, []);
-  } finally {
-    await page.close();
-  }
-});
-
-test("blur clears matching brackets before activeElement changes", async (t) => {
-  const ctx = await editorPage(t);
-  if (!ctx) return;
-  const { page, errors } = ctx;
-  try {
-    await page.keyboard.type("(");
-    await page.locator(".matching-bracket").first().waitFor();
-    const state = await page.evaluate(() => {
-      const editor = document.querySelector("#editor");
-      // Reproduce browsers that dispatch blur before updating activeElement.
-      editor.dispatchEvent(new FocusEvent("blur"));
+it("the highlight overlay resolves the textarea's font metrics, in a real browser", async (t) => {
+  const { page } = await editorPage(t);
+  // The overlay paints the glyphs the textarea positions. Any metric of the
+  // shared #editor, #editor-highlight rule that <code> resolves on its own
+  // moves the painted text away from the caret, a little more every line.
+  const [editor, overlay] = await page.evaluate(() =>
+    ["#editor", "#editor-highlight code"].map((selector) => {
+      const style = getComputedStyle(document.querySelector(selector));
       return {
-        stillActive: document.activeElement === editor,
-        marks: document.querySelectorAll(".matching-bracket").length,
+        fontFamily: style.fontFamily,
+        fontSize: style.fontSize,
+        lineHeight: style.lineHeight,
+        fontWeight: style.fontWeight,
+        letterSpacing: style.letterSpacing,
       };
-    });
-    assert.deepEqual(state, { stillActive: true, marks: 0 });
-    assert.deepEqual(errors, []);
-  } finally {
-    await page.close();
-  }
+    }),
+  );
+  assert.deepEqual(overlay, editor);
 });
 
-test("caret and focus changes reuse ranges until code or language changes", async (t) => {
+it("matching brackets follow the caret without editing or losing undo", async (t) => {
+  const { page, errors } = await editorPage(t);
+  const marks = page.locator("#editor-highlight .matching-bracket");
+  await page.keyboard.type("(");
+  await marks.first().waitFor();
+  assert.deepEqual(await marks.allTextContents(), ["(", ")"]);
+  await page.keyboard.insertText("value");
+  await page.keyboard.press("Home");
+  await page.waitForFunction(
+    () => document.querySelectorAll(".matching-bracket").length === 2,
+  );
+  assert.deepEqual(await caretState(page), {
+    value: "(value)",
+    start: 0,
+    end: 0,
+  });
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowRight");
+  await page.waitForFunction(
+    () => document.querySelectorAll(".matching-bracket").length === 0,
+  );
+  assert.deepEqual(await caretState(page), {
+    value: "(value)",
+    start: 2,
+    end: 2,
+  });
+  await page.evaluate(() =>
+    document.querySelector("#editor").setSelectionRange(0, 7),
+  );
+  await page.waitForFunction(
+    () => document.querySelectorAll(".matching-bracket").length === 0,
+  );
+  await page.keyboard.press("ControlOrMeta+Z");
+  assert.equal((await caretState(page)).value, "()");
+  await page.evaluate(() =>
+    document.querySelector("#editor").setSelectionRange(0, 0),
+  );
+  await page.waitForFunction(
+    () => document.querySelectorAll(".matching-bracket").length === 2,
+  );
+  await page.evaluate(() => document.querySelector("#editor").blur());
+  await page.waitForFunction(
+    () => document.querySelectorAll(".matching-bracket").length === 0,
+  );
+  assert.deepEqual(errors, []);
+});
+
+it("nested matching ignores quoted brackets and tracks programmatic selection", async (t) => {
+  const { page, errors } = await editorPage(t);
+  const code = '{ call("}", items[0]); /* ] */ }';
+  await page.locator("#language-select").selectOption("javascript");
+  await page.evaluate(() => {
+    document.querySelector("#editor").focus();
+  });
+  await page.keyboard.press("ControlOrMeta+A");
+  await page.keyboard.press("Delete");
+  await page.keyboard.insertText(code);
+  await page.evaluate(() =>
+    document.querySelector("#editor").setSelectionRange(0, 0),
+  );
+  await page.waitForFunction(
+    () => document.querySelectorAll(".matching-bracket").length === 2,
+  );
+  assert.deepEqual(await page.locator(".matching-bracket").allTextContents(), [
+    "{",
+    "}",
+  ]);
+  await page.evaluate(() => {
+    const editor = document.querySelector("#editor");
+    const position = editor.value.indexOf("[");
+    editor.setSelectionRange(position, position);
+  });
+  await waitForText(page, ".matching-bracket", "[");
+  assert.deepEqual(await page.locator(".matching-bracket").allTextContents(), [
+    "[",
+    "]",
+  ]);
+  await page.evaluate(() =>
+    document.querySelector("#editor").setSelectionRange(8, 8),
+  );
+  await page.waitForFunction(
+    () => document.querySelectorAll(".matching-bracket").length === 0,
+  );
+  assert.equal((await caretState(page)).value, code);
+  assert.deepEqual(errors, []);
+});
+
+it("blur clears matching brackets before activeElement changes", async (t) => {
+  const { page, errors } = await editorPage(t);
+  await page.keyboard.type("(");
+  await page.locator(".matching-bracket").first().waitFor();
+  const state = await page.evaluate(() => {
+    const editor = document.querySelector("#editor");
+    // Reproduce browsers that dispatch blur before updating activeElement.
+    editor.dispatchEvent(new FocusEvent("blur"));
+    return {
+      stillActive: document.activeElement === editor,
+      marks: document.querySelectorAll(".matching-bracket").length,
+    };
+  });
+  assert.deepEqual(state, { stillActive: true, marks: 0 });
+  assert.deepEqual(errors, []);
+});
+
+it("caret and focus changes reuse ranges until code or language changes", async (t) => {
   const ctx = await editorPage(t, {
     beforeLoad: async (page) => {
       await page.route("**/tokenizer.js", async (route) => {
@@ -389,108 +305,104 @@ test("caret and focus changes reuse ranges until code or language changes", asyn
       });
     },
   });
-  if (!ctx) return;
   const { page, errors } = ctx;
-  try {
-    await page.locator("#language-select").selectOption("javascript");
-    await page.evaluate(async () => {
-      await (await import("/syntax-parser.js")).prepareLanguage("javascript");
-      document.querySelector("#editor").focus();
+  t.after(() => page.close());
+  await page.locator("#language-select").selectOption("javascript");
+  await page.evaluate(async () => {
+    await (await import("/syntax-parser.js")).prepareLanguage("javascript");
+    document.querySelector("#editor").focus();
+  });
+  await page.keyboard.press("ControlOrMeta+A");
+  await page.keyboard.insertText("(value)");
+  await page.locator(".matching-bracket").first().waitFor();
+  await page.evaluate(() => {
+    window.overlayPaints = 0;
+    new MutationObserver((records) => {
+      window.overlayPaints += records.length;
+    }).observe(document.querySelector("#editor-highlight code"), {
+      childList: true,
     });
-    await page.keyboard.press("ControlOrMeta+A");
-    await page.keyboard.insertText("(value)");
-    await page.locator(".matching-bracket").first().waitFor();
-    await page.evaluate(() => {
-      window.overlayPaints = 0;
-      new MutationObserver((records) => {
-        window.overlayPaints += records.length;
-      }).observe(document.querySelector("#editor-highlight code"), {
-        childList: true,
-      });
-    });
-    await page.keyboard.press("Home");
-    await page.keyboard.press("End");
-    await page.evaluate(() => new Promise(requestAnimationFrame));
-    assert.equal(await page.evaluate(() => window.overlayPaints), 0);
-    await page.evaluate(() => {
-      const editor = document.querySelector("#editor");
-      editor.blur();
-      editor.focus();
-    });
-    await page.keyboard.press("ControlOrMeta+A");
-    // Selecting all clears the bracket marks in a queued paint. Count the
-    // replacement only after that paint, whatever frame the keypress reached.
-    await page
-      .locator(".matching-bracket")
-      .first()
-      .waitFor({ state: "detached" });
-    await page.evaluate(() => {
-      window.overlayPaints = 0;
-    });
-    await page.keyboard.insertText("(other)");
-    await page.locator(".matching-bracket").first().waitFor();
-    await page.evaluate(() => new Promise(requestAnimationFrame));
-    assert.equal(await page.evaluate(() => window.overlayPaints), 1);
-    await page.locator("#language-select").selectOption("python");
-    await page.evaluate(async () => {
-      await (await import("/syntax-parser.js")).prepareLanguage("python");
-      document.querySelector("#editor").focus();
-    });
-    await page.keyboard.press("ControlOrMeta+A");
-    await page.keyboard.insertText("(other)");
-    await page.locator(".matching-bracket").first().waitFor();
-    assert.deepEqual(
-      await page.evaluate(() =>
-        window.tokenizations.filter(({ code }) =>
-          ["(value)", "(other)"].includes(code),
-        ),
+  });
+  await page.keyboard.press("Home");
+  await page.keyboard.press("End");
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  assert.equal(await page.evaluate(() => window.overlayPaints), 0);
+  await page.evaluate(() => {
+    const editor = document.querySelector("#editor");
+    editor.blur();
+    editor.focus();
+  });
+  await page.keyboard.press("ControlOrMeta+A");
+  // Selecting all clears the bracket marks in a queued paint. Count the
+  // replacement only after that paint, whatever frame the keypress reached.
+  await page
+    .locator(".matching-bracket")
+    .first()
+    .waitFor({ state: "detached" });
+  await page.evaluate(() => {
+    window.overlayPaints = 0;
+  });
+  await page.keyboard.insertText("(other)");
+  await page.locator(".matching-bracket").first().waitFor();
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  assert.equal(await page.evaluate(() => window.overlayPaints), 1);
+  await page.locator("#language-select").selectOption("python");
+  await page.evaluate(async () => {
+    await (await import("/syntax-parser.js")).prepareLanguage("python");
+    document.querySelector("#editor").focus();
+  });
+  await page.keyboard.press("ControlOrMeta+A");
+  await page.keyboard.insertText("(other)");
+  await page.locator(".matching-bracket").first().waitFor();
+  assert.deepEqual(
+    await page.evaluate(() =>
+      window.tokenizations.filter(({ code }) =>
+        ["(value)", "(other)"].includes(code),
       ),
-      [
-        { code: "(value)", language: "javascript" },
-        { code: "(other)", language: "javascript" },
-        { code: "(other)", language: "python" },
-      ],
-    );
-    const burst = await page.evaluate(async () => {
-      const editor = document.querySelector("#editor");
-      window.tokenizations = [];
-      window.overlayPaints = 0;
-      for (const code of ["(first)", "(second)", "(latest)"]) {
-        editor.value = code;
-        editor.setSelectionRange(code.length - 1, code.length - 1);
-        editor.dispatchEvent(new Event("input", { bubbles: true }));
-        document.dispatchEvent(new Event("selectionchange"));
-      }
-      const synchronousParses = window.tokenizations.length;
-      await new Promise(requestAnimationFrame);
-      return {
-        synchronousParses,
-        tokenizations: window.tokenizations,
-        paints: window.overlayPaints,
-        text: document.querySelector("#editor-highlight code").textContent,
-        marks: [...document.querySelectorAll(".matching-bracket")].map(
-          (node) => node.textContent,
-        ),
-        value: editor.value,
-        caret: editor.selectionStart,
-      };
-    });
-    assert.deepEqual(burst, {
-      synchronousParses: 0,
-      tokenizations: [{ code: "(latest)", language: "python" }],
-      paints: 1,
-      text: "(latest)",
-      marks: ["(", ")"],
-      value: "(latest)",
-      caret: 7,
-    });
-    assert.deepEqual(errors, []);
-  } finally {
-    await page.close();
-  }
+    ),
+    [
+      { code: "(value)", language: "javascript" },
+      { code: "(other)", language: "javascript" },
+      { code: "(other)", language: "python" },
+    ],
+  );
+  const burst = await page.evaluate(async () => {
+    const editor = document.querySelector("#editor");
+    window.tokenizations = [];
+    window.overlayPaints = 0;
+    for (const code of ["(first)", "(second)", "(latest)"]) {
+      editor.value = code;
+      editor.setSelectionRange(code.length - 1, code.length - 1);
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
+      document.dispatchEvent(new Event("selectionchange"));
+    }
+    const synchronousParses = window.tokenizations.length;
+    await new Promise(requestAnimationFrame);
+    return {
+      synchronousParses,
+      tokenizations: window.tokenizations,
+      paints: window.overlayPaints,
+      text: document.querySelector("#editor-highlight code").textContent,
+      marks: [...document.querySelectorAll(".matching-bracket")].map(
+        (node) => node.textContent,
+      ),
+      value: editor.value,
+      caret: editor.selectionStart,
+    };
+  });
+  assert.deepEqual(burst, {
+    synchronousParses: 0,
+    tokenizations: [{ code: "(latest)", language: "python" }],
+    paints: 1,
+    text: "(latest)",
+    marks: ["(", ")"],
+    value: "(latest)",
+    caret: 7,
+  });
+  assert.deepEqual(errors, []);
 });
 
-test("a loaded grammar replaces cached fallback ranges without an edit", async (t) => {
+it("a loaded grammar replaces cached fallback ranges without an edit", async (t) => {
   let releaseGrammar;
   const grammarReady = new Promise((resolve) => {
     releaseGrammar = resolve;
@@ -503,7 +415,6 @@ test("a loaded grammar replaces cached fallback ranges without an edit", async (
       });
     },
   });
-  if (!ctx) return;
   const { page, errors } = ctx;
   const code = "class A {} /[()]/.test(value);";
   try {
@@ -532,7 +443,7 @@ test("a loaded grammar replaces cached fallback ranges without an edit", async (
   }
 });
 
-test("a parse cut off by its time budget is retried without an edit", async (t) => {
+it("a parse cut off by its time budget is retried without an edit", async (t) => {
   const ctx = await editorPage(t, {
     beforeLoad: async (page) => {
       await page.route("**/syntax-parser.js", async (route) => {
@@ -555,108 +466,97 @@ test("a parse cut off by its time budget is retried without an edit", async (t) 
       });
     },
   });
-  if (!ctx) return;
   const { page, errors } = ctx;
-  try {
-    await page.locator("#language-select").selectOption("javascript");
-    await page.evaluate(async () => {
-      await (await import("/syntax-parser.js")).prepareLanguage("javascript");
-      document.querySelector("#editor").focus();
-    });
-    // The scanner alone reads this regexp as division after a class body.
-    const code = "class A {} /[()]/.test(value);";
-    await page.evaluate(() => {
-      window.cutParses = 1;
-    });
-    await setCode(page, code, code.indexOf("[()") + 1);
-    await page.waitForFunction(
-      () =>
-        window.cutParses === 0 &&
-        document.querySelectorAll(".matching-bracket").length === 0,
-    );
-    assert.equal((await caretState(page)).value, code);
+  t.after(() => page.close());
+  await page.locator("#language-select").selectOption("javascript");
+  await page.evaluate(async () => {
+    await (await import("/syntax-parser.js")).prepareLanguage("javascript");
+    document.querySelector("#editor").focus();
+  });
+  // The scanner alone reads this regexp as division after a class body.
+  const code = "class A {} /[()]/.test(value);";
+  await page.evaluate(() => {
+    window.cutParses = 1;
+  });
+  await setCode(page, code, code.indexOf("[()") + 1);
+  await page.waitForFunction(
+    () =>
+      window.cutParses === 0 &&
+      document.querySelectorAll(".matching-bracket").length === 0,
+  );
+  assert.equal((await caretState(page)).value, code);
 
-    // An edit before the retry's frame abandons that retry, so cutting the
-    // same buffer off again later still earns it one.
-    const other = "class B {} /[()]/.test(other);";
-    await page.evaluate(async (other) => {
-      const editor = document.querySelector("#editor");
-      const type = (value) => {
-        editor.value = value;
-        editor.setSelectionRange(
-          other.indexOf("[()") + 1,
-          other.indexOf("[()") + 1,
-        );
-        editor.dispatchEvent(new Event("input", { bubbles: true }));
-      };
-      window.cutParses = 1;
-      type(other);
-      // The paint cuts this parse off and queues its retry for the next frame.
-      await new Promise(requestAnimationFrame);
-      type("x");
-      await new Promise(requestAnimationFrame);
-      window.cutParses = 1;
-      type(other);
-    }, other);
-    await page.waitForFunction(
-      (other) =>
-        window.cutParses === 0 &&
-        document.querySelector("#editor-highlight code").textContent ===
-          other &&
-        document.querySelectorAll(".matching-bracket").length === 0,
-      other,
-    );
-    assert.deepEqual(errors, []);
-  } finally {
-    await page.close();
-  }
+  // An edit before the retry's frame abandons that retry, so cutting the
+  // same buffer off again later still earns it one.
+  const other = "class B {} /[()]/.test(other);";
+  await page.evaluate(async (other) => {
+    const editor = document.querySelector("#editor");
+    const type = (value) => {
+      editor.value = value;
+      editor.setSelectionRange(
+        other.indexOf("[()") + 1,
+        other.indexOf("[()") + 1,
+      );
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    window.cutParses = 1;
+    type(other);
+    // The paint cuts this parse off and queues its retry for the next frame.
+    await new Promise(requestAnimationFrame);
+    type("x");
+    await new Promise(requestAnimationFrame);
+    window.cutParses = 1;
+    type(other);
+  }, other);
+  await page.waitForFunction(
+    (other) =>
+      window.cutParses === 0 &&
+      document.querySelector("#editor-highlight code").textContent === other &&
+      document.querySelectorAll(".matching-bracket").length === 0,
+    other,
+  );
+  assert.deepEqual(errors, []);
 });
 
-test("disabled auto indentation uses native Enter and retains manual indentation", async (t) => {
-  const ctx = await editorPage(t, { params: { editorAutoIndent: "0" } });
-  if (!ctx) return;
-  const { page, errors } = ctx;
-  try {
-    const code = "    if ready:";
-    await setCode(page, code);
-    await page.keyboard.press("Enter");
-    assert.deepEqual(await caretState(page), {
-      value: `${code}\n`,
-      start: code.length + 1,
-      end: code.length + 1,
-    });
-    await page.waitForFunction(
-      () => document.querySelector("#editor-lines").textContent === "1\n2",
-    );
-    assert.equal(await page.locator("#editor-lines").textContent(), "1\n2");
-    assert.ok(await page.locator("#editor-highlight .tok-keyword").count());
-    await page.keyboard.press("ControlOrMeta+Z");
-    assert.equal((await caretState(page)).value, code);
-    await page.keyboard.press("ControlOrMeta+Shift+Z");
-    assert.equal((await caretState(page)).value, `${code}\n`);
-    await page.keyboard.press("Tab");
-    assert.equal((await caretState(page)).value, `${code}\n    `);
-    await page.keyboard.press("Shift+Tab");
-    assert.equal((await caretState(page)).value, `${code}\n`);
-    await page.keyboard.press("Escape");
-    await page.keyboard.press("Tab");
-    assert.equal(
-      await page
-        .locator("#editor")
-        .evaluate((editor) => document.activeElement === editor),
-      false,
-    );
-    await setCode(page, "aREMOVEb", 1, 7);
-    await page.keyboard.press("Enter");
-    assert.deepEqual(await caretState(page), {
-      value: "a\nb",
-      start: 2,
-      end: 2,
-    });
-    assert.deepEqual(errors, []);
-  } finally {
-    await page.close();
-  }
+it("disabled auto indentation uses native Enter and retains manual indentation", async (t) => {
+  const { page, errors } = await editorPage(t, {
+    params: { editorAutoIndent: "0" },
+  });
+  const code = "    if ready:";
+  await setCode(page, code);
+  await page.keyboard.press("Enter");
+  assert.deepEqual(await caretState(page), {
+    value: `${code}\n`,
+    start: code.length + 1,
+    end: code.length + 1,
+  });
+  await waitForText(page, "#editor-lines", "1\n2");
+  assert.equal(await page.locator("#editor-lines").textContent(), "1\n2");
+  assert.ok(await page.locator("#editor-highlight .tok-keyword").count());
+  await page.keyboard.press("ControlOrMeta+Z");
+  assert.equal((await caretState(page)).value, code);
+  await page.keyboard.press("ControlOrMeta+Shift+Z");
+  assert.equal((await caretState(page)).value, `${code}\n`);
+  await page.keyboard.press("Tab");
+  assert.equal((await caretState(page)).value, `${code}\n    `);
+  await page.keyboard.press("Shift+Tab");
+  assert.equal((await caretState(page)).value, `${code}\n`);
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Tab");
+  assert.equal(
+    await page
+      .locator("#editor")
+      .evaluate((editor) => document.activeElement === editor),
+    false,
+  );
+  await setCode(page, "aREMOVEb", 1, 7);
+  await page.keyboard.press("Enter");
+  assert.deepEqual(await caretState(page), {
+    value: "a\nb",
+    start: 2,
+    end: 2,
+  });
+  assert.deepEqual(errors, []);
 });
 
 // The lobby hands the unit over in the URL; the editor-function tests in
@@ -667,32 +567,23 @@ for (const [editorIndent, indent] of [
   ["2", "  "],
   ["tab", "\t"],
 ]) {
-  test(`editorIndent=${editorIndent} is what Enter, Tab and Shift+Tab use in the interview`, async (t) => {
-    const ctx = await editorPage(t, {
+  it(`editorIndent=${editorIndent} is what Enter, Tab and Shift+Tab use in the interview`, async (t) => {
+    const { page, errors } = await editorPage(t, {
       params: {
         editorIndent,
         language: "javascript",
         problem: "portal-dice-race",
       },
     });
-    if (!ctx) return;
-    const { page, errors } = ctx;
-    try {
-      const code = "if (ready) {";
-      await setCode(page, code);
-      await page.keyboard.press("Enter");
-      assert.equal((await caretState(page)).value, `${code}\n${indent}`);
-      await page.keyboard.press("Tab");
-      assert.equal(
-        (await caretState(page)).value,
-        `${code}\n${indent}${indent}`,
-      );
-      await page.keyboard.press("Shift+Tab");
-      assert.equal((await caretState(page)).value, `${code}\n${indent}`);
-      assert.deepEqual(errors, []);
-    } finally {
-      await page.close();
-    }
+    const code = "if (ready) {";
+    await setCode(page, code);
+    await page.keyboard.press("Enter");
+    assert.equal((await caretState(page)).value, `${code}\n${indent}`);
+    await page.keyboard.press("Tab");
+    assert.equal((await caretState(page)).value, `${code}\n${indent}${indent}`);
+    await page.keyboard.press("Shift+Tab");
+    assert.equal((await caretState(page)).value, `${code}\n${indent}`);
+    assert.deepEqual(errors, []);
   });
 }
 
@@ -713,33 +604,27 @@ const caretAt = (page, marker, offset = 0) =>
 // nest the next line at six columns or with a tab, which Python rejects as an
 // IndentationError or a TabError against the starter's own lines.
 for (const editorIndent of ["2", "tab"]) {
-  test(`editorIndent=${editorIndent} nests a four-space Python starter by four`, async (t) => {
-    const ctx = await editorPage(t, {
+  it(`editorIndent=${editorIndent} nests a four-space Python starter by four`, async (t) => {
+    const { page, errors } = await editorPage(t, {
       params: { editorIndent, language: "python" },
       keepStarter: true,
     });
-    if (!ctx) return;
-    const { page, errors } = ctx;
-    try {
-      const signature = "-> list[int]:";
-      await caretAt(page, signature, signature.length);
-      await page.keyboard.press("Enter");
-      const { value, start } = await caretState(page);
-      const line = value.slice(value.lastIndexOf("\n", start - 1) + 1, start);
-      assert.equal(line, "        ");
-      await page.keyboard.press("Shift+Tab");
-      const after = await caretState(page);
-      assert.equal(
-        after.value.slice(
-          after.value.lastIndexOf("\n", after.start - 1) + 1,
-          after.start,
-        ),
-        "    ",
-      );
-      assert.deepEqual(errors, []);
-    } finally {
-      await page.close();
-    }
+    const signature = "-> list[int]:";
+    await caretAt(page, signature, signature.length);
+    await page.keyboard.press("Enter");
+    const { value, start } = await caretState(page);
+    const line = value.slice(value.lastIndexOf("\n", start - 1) + 1, start);
+    assert.equal(line, "        ");
+    await page.keyboard.press("Shift+Tab");
+    const after = await caretState(page);
+    assert.equal(
+      after.value.slice(
+        after.value.lastIndexOf("\n", after.start - 1) + 1,
+        after.start,
+      ),
+      "    ",
+    );
+    assert.deepEqual(errors, []);
   });
 }
 
@@ -747,143 +632,104 @@ for (const editorIndent of ["2", "tab"]) {
 // four columns deep; a width measured from the live buffer would then read
 // four and Shift+Tab would take the line to column 0. A trip to another
 // language and back must not change that either.
-test("Tab, a language switch and Shift+Tab return a starter line to two spaces", async (t) => {
-  const ctx = await editorPage(t, {
+it("Tab, a language switch and Shift+Tab return a starter line to two spaces", async (t) => {
+  const { page, errors } = await editorPage(t, {
     params: { language: "javascript", editorIndent: "2" },
     keepStarter: true,
   });
-  if (!ctx) return;
-  const { page, errors } = ctx;
-  try {
-    const line = "  // Think out loud as you go!";
-    assert.ok((await caretState(page)).value.includes(`\n${line}\n`));
-    await caretAt(page, line);
-    await page.keyboard.press("Tab");
-    assert.ok((await caretState(page)).value.includes(`\n  ${line}\n`));
-    await page.locator("#language-select").selectOption("python");
-    await page.locator("#language-select").selectOption("javascript");
-    await caretAt(page, `  ${line}`);
-    await page.keyboard.press("Shift+Tab");
-    assert.ok((await caretState(page)).value.includes(`\n${line}\n`));
-    assert.deepEqual(errors, []);
-  } finally {
-    await page.close();
-  }
+  const line = "  // Think out loud as you go!";
+  assert.ok((await caretState(page)).value.includes(`\n${line}\n`));
+  await caretAt(page, line);
+  await page.keyboard.press("Tab");
+  assert.ok((await caretState(page)).value.includes(`\n  ${line}\n`));
+  await page.locator("#language-select").selectOption("python");
+  await page.locator("#language-select").selectOption("javascript");
+  await caretAt(page, `  ${line}`);
+  await page.keyboard.press("Shift+Tab");
+  assert.ok((await caretState(page)).value.includes(`\n${line}\n`));
+  assert.deepEqual(errors, []);
 });
 
 // Code pasted into an emptied buffer keeps its own body width: Enter after
 // `def f():` over a four-space body must not nest by the chosen two.
-test("Enter over a pasted four-space body matches it under a two-space choice", async (t) => {
-  const ctx = await editorPage(t, {
+it("Enter over a pasted four-space body matches it under a two-space choice", async (t) => {
+  const { page, errors } = await editorPage(t, {
     params: { language: "python", editorIndent: "2" },
   });
-  if (!ctx) return;
-  const { page, errors } = ctx;
-  try {
-    await setCode(page, "def f():\n    pass\n", "def f():".length);
-    await page.keyboard.press("Enter");
-    assert.equal((await caretState(page)).value, "def f():\n    \n    pass\n");
-    assert.deepEqual(errors, []);
-  } finally {
-    await page.close();
-  }
+  await setCode(page, "def f():\n    pass\n", "def f():".length);
+  await page.keyboard.press("Enter");
+  assert.equal((await caretState(page)).value, "def f():\n    \n    pass\n");
+  assert.deepEqual(errors, []);
 });
 
 // The Python starter is four-space, so an unindented line inside its body
 // takes four too: the choice would give two and then the space width, or a
 // tab beside the starter's spaces, which Python rejects.
 for (const editorIndent of ["2", "tab"]) {
-  test(`editorIndent=${editorIndent} steps a blank line of a four-space Python starter by four`, async (t) => {
-    const ctx = await editorPage(t, {
+  it(`editorIndent=${editorIndent} steps a blank line of a four-space Python starter by four`, async (t) => {
+    const { page, errors } = await editorPage(t, {
       params: { editorIndent, language: "python" },
     });
-    if (!ctx) return;
-    const { page, errors } = ctx;
-    try {
-      const head = "class Solution:\n    def f(self):\n";
-      await setCode(page, `${head}\n        pass\n`, head.length);
-      await page.keyboard.press("Tab");
-      assert.equal(
-        (await caretState(page)).value,
-        `${head}    \n        pass\n`,
-      );
-      await page.keyboard.press("Tab");
-      assert.equal(
-        (await caretState(page)).value,
-        `${head}        \n        pass\n`,
-      );
-      assert.deepEqual(errors, []);
-    } finally {
-      await page.close();
-    }
+    const head = "class Solution:\n    def f(self):\n";
+    await setCode(page, `${head}\n        pass\n`, head.length);
+    await page.keyboard.press("Tab");
+    assert.equal((await caretState(page)).value, `${head}    \n        pass\n`);
+    await page.keyboard.press("Tab");
+    assert.equal(
+      (await caretState(page)).value,
+      `${head}        \n        pass\n`,
+    );
+    assert.deepEqual(errors, []);
   });
 }
 
 // A candidate who writes tabs in a four-space Python starter: Tab on the
 // blank line between two tab-indented lines must type a tab, or Python rejects
 // the statement typed there.
-test("Tab on a blank line inside a tab-indented block types a tab", async (t) => {
-  const ctx = await editorPage(t, {
+it("Tab on a blank line inside a tab-indented block types a tab", async (t) => {
+  const { page, errors } = await editorPage(t, {
     params: { editorIndent: "2", language: "python" },
   });
-  if (!ctx) return;
-  const { page, errors } = ctx;
-  try {
-    const head = "def f():\n\tif True:\n";
-    await setCode(page, `${head}\n\t\tpass\n`, head.length);
-    await page.keyboard.press("Tab");
-    assert.equal((await caretState(page)).value, `${head}\t\n\t\tpass\n`);
-    assert.deepEqual(errors, []);
-  } finally {
-    await page.close();
-  }
+  const head = "def f():\n\tif True:\n";
+  await setCode(page, `${head}\n\t\tpass\n`, head.length);
+  await page.keyboard.press("Tab");
+  assert.equal((await caretState(page)).value, `${head}\t\n\t\tpass\n`);
+  assert.deepEqual(errors, []);
 });
 
 // A comment can sit at any column; Enter after `def f():` matches the
 // four-space statement below it, not the two-space comment.
-test("Enter over a comment and a four-space body matches the body", async (t) => {
-  const ctx = await editorPage(t, {
+it("Enter over a comment and a four-space body matches the body", async (t) => {
+  const { page, errors } = await editorPage(t, {
     params: { editorIndent: "2", language: "python" },
   });
-  if (!ctx) return;
-  const { page, errors } = ctx;
-  try {
-    await setCode(
-      page,
-      "def f():\n  # explanation\n    pass\n",
-      "def f():".length,
-    );
-    await page.keyboard.press("Enter");
-    assert.equal(
-      (await caretState(page)).value,
-      "def f():\n    \n  # explanation\n    pass\n",
-    );
-    assert.deepEqual(errors, []);
-  } finally {
-    await page.close();
-  }
+  await setCode(
+    page,
+    "def f():\n  # explanation\n    pass\n",
+    "def f():".length,
+  );
+  await page.keyboard.press("Enter");
+  assert.equal(
+    (await caretState(page)).value,
+    "def f():\n    \n  # explanation\n    pass\n",
+  );
+  assert.deepEqual(errors, []);
 });
 
 // A block comment, like a line comment, may sit at any column; Enter after
 // `{` matches the four-space statement below it.
-test("Enter over a block comment and a four-space body matches the body", async (t) => {
-  const ctx = await editorPage(t, {
+it("Enter over a block comment and a four-space body matches the body", async (t) => {
+  const { page, errors } = await editorPage(t, {
     params: { editorIndent: "2", language: "javascript" },
   });
-  if (!ctx) return;
-  const { page, errors } = ctx;
-  try {
-    const code = "if (x) {\n  /* note */\n    work();\n}";
-    await setCode(page, code, "if (x) {".length);
-    await page.keyboard.press("Enter");
-    assert.equal(
-      (await caretState(page)).value,
-      "if (x) {\n    \n  /* note */\n    work();\n}",
-    );
-    assert.deepEqual(errors, []);
-  } finally {
-    await page.close();
-  }
+  const code = "if (x) {\n  /* note */\n    work();\n}";
+  await setCode(page, code, "if (x) {".length);
+  await page.keyboard.press("Enter");
+  assert.equal(
+    (await caretState(page)).value,
+    "if (x) {\n    \n  /* note */\n    work();\n}",
+  );
+  assert.deepEqual(errors, []);
 });
 
 // A deeper line below is a body this Enter opens only when the caret ends its
@@ -911,78 +757,60 @@ for (const [name, code, start, end, expected] of [
     "if (ready) {\n  \n}",
   ],
 ]) {
-  test(`Enter with ${name} ignores the deeper line below`, async (t) => {
-    const ctx = await editorPage(t, {
+  it(`Enter with ${name} ignores the deeper line below`, async (t) => {
+    const { page, errors } = await editorPage(t, {
       params: { language: "javascript", editorIndent: "2" },
     });
-    if (!ctx) return;
-    const { page, errors } = ctx;
-    try {
-      await setCode(page, code, start, end);
-      await page.keyboard.press("Enter");
-      assert.equal((await caretState(page)).value, expected);
-      assert.deepEqual(errors, []);
-    } finally {
-      await page.close();
-    }
+    await setCode(page, code, start, end);
+    await page.keyboard.press("Enter");
+    assert.equal((await caretState(page)).value, expected);
+    assert.deepEqual(errors, []);
   });
 }
 
-test("a click back into the editor after Escape lets Tab indent again", async (t) => {
-  const ctx = await editorPage(t);
-  if (!ctx) return;
-  const { page, errors } = ctx;
-  try {
-    await setCode(page, "x");
-    await page.keyboard.press("Escape");
-    await page.locator("#editor").click();
-    // The click leaves the caret wherever it landed; put it back at the end.
-    await setCode(page, "x");
-    await page.keyboard.press("Tab");
-    assert.deepEqual(await caretState(page), {
-      value: "x    ",
-      start: 5,
-      end: 5,
-    });
-    assert.equal(
-      await page
-        .locator("#editor")
-        .evaluate((editor) => document.activeElement === editor),
-      true,
-    );
-    assert.deepEqual(errors, []);
-  } finally {
-    await page.close();
-  }
+it("a click back into the editor after Escape lets Tab indent again", async (t) => {
+  const { page, errors } = await editorPage(t);
+  await setCode(page, "x");
+  await page.keyboard.press("Escape");
+  await page.locator("#editor").click();
+  // The click leaves the caret wherever it landed; put it back at the end.
+  await setCode(page, "x");
+  await page.keyboard.press("Tab");
+  assert.deepEqual(await caretState(page), {
+    value: "x    ",
+    start: 5,
+    end: 5,
+  });
+  assert.equal(
+    await page
+      .locator("#editor")
+      .evaluate((editor) => document.activeElement === editor),
+    true,
+  );
+  assert.deepEqual(errors, []);
 });
 
-test("leaving the editor after Escape disarms its Tab exit", async (t) => {
-  const ctx = await editorPage(t);
-  if (!ctx) return;
-  const { page, errors } = ctx;
-  try {
-    await setCode(page, "x");
-    await page.keyboard.press("Escape");
-    // Focus goes elsewhere without that Tab, as a click on another control
-    // sends it, and returns with no click in the editor, as Shift+Tab does.
-    await page.locator("#editor").evaluate((editor) => editor.blur());
-    await setCode(page, "x");
-    await page.keyboard.press("Tab");
-    assert.deepEqual(await caretState(page), {
-      value: "x    ",
-      start: 5,
-      end: 5,
-    });
-    assert.equal(
-      await page
-        .locator("#editor")
-        .evaluate((editor) => document.activeElement === editor),
-      true,
-    );
-    assert.deepEqual(errors, []);
-  } finally {
-    await page.close();
-  }
+it("leaving the editor after Escape disarms its Tab exit", async (t) => {
+  const { page, errors } = await editorPage(t);
+  await setCode(page, "x");
+  await page.keyboard.press("Escape");
+  // Focus goes elsewhere without that Tab, as a click on another control
+  // sends it, and returns with no click in the editor, as Shift+Tab does.
+  await page.locator("#editor").evaluate((editor) => editor.blur());
+  await setCode(page, "x");
+  await page.keyboard.press("Tab");
+  assert.deepEqual(await caretState(page), {
+    value: "x    ",
+    start: 5,
+    end: 5,
+  });
+  assert.equal(
+    await page
+      .locator("#editor")
+      .evaluate((editor) => document.activeElement === editor),
+    true,
+  );
+  assert.deepEqual(errors, []);
 });
 
 for (const direction of ["forward", "backward"]) {
@@ -1012,113 +840,93 @@ for (const direction of ["forward", "backward"]) {
       finish: 10,
     },
   ]) {
-    test(`${command} preserves a ${direction} selection${code === edited ? " without changing text" : ""}`, async (t) => {
-      const ctx = await editorPage(t);
-      if (!ctx) return;
-      const { page, errors } = ctx;
-      try {
-        await setCode(page, code, direction === "backward" ? end : 0);
-        for (let i = 0; i < end; i++)
-          await page.keyboard.press(
-            direction === "backward" ? "Shift+ArrowLeft" : "Shift+ArrowRight",
-          );
-        const selectionDirection = () =>
-          page
-            .locator("#editor")
-            .evaluate((editor) => editor.selectionDirection);
-        assert.equal(await selectionDirection(), direction);
-        await page.keyboard.press(command);
-        assert.deepEqual(await caretState(page), {
-          value: edited,
-          start,
-          end: finish,
-        });
-        assert.equal(await selectionDirection(), direction);
-        await page.keyboard.press("Shift+ArrowRight");
-        assert.deepEqual(await caretState(page), {
-          value: edited,
-          start: start + (direction === "backward" ? 1 : 0),
-          end: finish + (direction === "forward" ? 1 : 0),
-        });
-        if (code !== edited) {
-          await page.keyboard.press("ControlOrMeta+Z");
-          assert.equal((await caretState(page)).value, code);
-        }
-        assert.deepEqual(errors, []);
-      } finally {
-        await page.close();
+    it(`${command} preserves a ${direction} selection${code === edited ? " without changing text" : ""}`, async (t) => {
+      const { page, errors } = await editorPage(t);
+      await setCode(page, code, direction === "backward" ? end : 0);
+      for (let i = 0; i < end; i++)
+        await page.keyboard.press(
+          direction === "backward" ? "Shift+ArrowLeft" : "Shift+ArrowRight",
+        );
+      const selectionDirection = () =>
+        page.locator("#editor").evaluate((editor) => editor.selectionDirection);
+      assert.equal(await selectionDirection(), direction);
+      await page.keyboard.press(command);
+      assert.deepEqual(await caretState(page), {
+        value: edited,
+        start,
+        end: finish,
+      });
+      assert.equal(await selectionDirection(), direction);
+      await page.keyboard.press("Shift+ArrowRight");
+      assert.deepEqual(await caretState(page), {
+        value: edited,
+        start: start + (direction === "backward" ? 1 : 0),
+        end: finish + (direction === "forward" ? 1 : 0),
+      });
+      if (code !== edited) {
+        await page.keyboard.press("ControlOrMeta+Z");
+        assert.equal((await caretState(page)).value, code);
       }
+      assert.deepEqual(errors, []);
     });
   }
 }
 
-test("replacing a backward selection with Enter leaves a collapsed caret", async (t) => {
-  const ctx = await editorPage(t);
-  if (!ctx) return;
-  const { page, errors } = ctx;
-  try {
-    await setCode(page, "alpha\nbeta\ngamma", 10);
-    for (let i = 0; i < 10; i++) await page.keyboard.press("Shift+ArrowLeft");
-    await page.keyboard.press("Enter");
-    assert.deepEqual(await caretState(page), {
-      value: "\n\ngamma",
-      start: 1,
-      end: 1,
-    });
-    assert.notEqual(
-      await page
-        .locator("#editor")
-        .evaluate((editor) => editor.selectionDirection),
-      "backward",
-    );
-    assert.deepEqual(errors, []);
-  } finally {
-    await page.close();
-  }
+it("replacing a backward selection with Enter leaves a collapsed caret", async (t) => {
+  const { page, errors } = await editorPage(t);
+  await setCode(page, "alpha\nbeta\ngamma", 10);
+  for (let i = 0; i < 10; i++) await page.keyboard.press("Shift+ArrowLeft");
+  await page.keyboard.press("Enter");
+  assert.deepEqual(await caretState(page), {
+    value: "\n\ngamma",
+    start: 1,
+    end: 1,
+  });
+  assert.notEqual(
+    await page
+      .locator("#editor")
+      .evaluate((editor) => editor.selectionDirection),
+    "backward",
+  );
+  assert.deepEqual(errors, []);
 });
 
-test("disabled auto indentation retains parsed bracket highlighting", async (t) => {
-  const ctx = await editorPage(t, { params: { editorAutoIndent: "0" } });
-  if (!ctx) return;
-  const { page, errors } = ctx;
-  try {
-    await page.locator("#language-select").selectOption("javascript");
-    await page.waitForFunction(async () => {
-      const { parseSyntax } = await import("/syntax-parser.js");
-      const tree = parseSyntax("", "javascript");
-      tree?.delete();
-      return tree !== null;
-    });
-    // The scanner alone reads this regexp as division after a class body.
-    const code = "class A {} /[()]/.test(value);";
-    const caret = code.indexOf("[()") + 1;
-    await setCode(page, code, caret);
-    // A cold runtime can overrun the parse budget on its first real buffer,
-    // which paints the scanner's marks until the retry on the next frame.
-    await page.waitForFunction(
-      (code) =>
-        document.querySelector("#editor-highlight code").textContent === code &&
-        document.querySelectorAll(".matching-bracket").length === 0,
-      code,
-    );
-    assert.equal(await page.locator(".matching-bracket").count(), 0);
-    assert.deepEqual(await caretState(page), {
-      value: code,
-      start: caret,
-      end: caret,
-    });
-    assert.deepEqual(errors, []);
-  } finally {
-    await page.close();
-  }
+it("disabled auto indentation retains parsed bracket highlighting", async (t) => {
+  const { page, errors } = await editorPage(t, {
+    params: { editorAutoIndent: "0" },
+  });
+  await page.locator("#language-select").selectOption("javascript");
+  await page.waitForFunction(async () => {
+    const { parseSyntax } = await import("/syntax-parser.js");
+    const tree = parseSyntax("", "javascript");
+    tree?.delete();
+    return tree !== null;
+  });
+  // The scanner alone reads this regexp as division after a class body.
+  const code = "class A {} /[()]/.test(value);";
+  const caret = code.indexOf("[()") + 1;
+  await setCode(page, code, caret);
+  // A cold runtime can overrun the parse budget on its first real buffer,
+  // which paints the scanner's marks until the retry on the next frame.
+  await page.waitForFunction(
+    (code) =>
+      document.querySelector("#editor-highlight code").textContent === code &&
+      document.querySelectorAll(".matching-bracket").length === 0,
+    code,
+  );
+  assert.equal(await page.locator(".matching-bracket").count(), 0);
+  assert.deepEqual(await caretState(page), {
+    value: code,
+    start: caret,
+    end: caret,
+  });
+  assert.deepEqual(errors, []);
 });
 
-test("Jim captions survive editor navigation and language switches", async (t) => {
-  const ctx = await editorPage(t, {
+it("Jim captions survive editor navigation and language switches", async (t) => {
+  const { page, errors } = await editorPage(t, {
     beforeLoad: (page) => page.clock.install(),
   });
-  if (!ctx) return;
-  const { page, errors } = ctx;
   const editor = page.locator("#editor");
   const bar = page.locator("#captions-bar");
   const code = "const answer = 42;";
@@ -1136,130 +944,122 @@ test("Jim captions survive editor navigation and language switches", async (t) =
     );
   };
 
-  try {
-    await page.evaluate(() => import("/interview.js"));
-    await closeSetupCheck(page);
+  await page.evaluate(() => import("/interview.js"));
+  await closeSetupCheck(page);
 
-    await page.locator("#language-select").selectOption("javascript");
-    await editor.fill(code);
-    await page.locator("#problem-tab").click();
-    assert.equal(
-      await editor.evaluate((node) => document.activeElement === node),
-      false,
-      "setup must move focus away from the editor",
+  await page.locator("#language-select").selectOption("javascript");
+  await editor.fill(code);
+  await page.locator("#problem-tab").click();
+  assert.equal(
+    await editor.evaluate((node) => document.activeElement === node),
+    false,
+    "setup must move focus away from the editor",
+  );
+
+  await page.evaluate(async (captionText) => {
+    const captions = await import("/captions.js");
+    captions.updateCaptions(
+      "interviewer",
+      captionText,
+      "jim-editor-navigation",
+      { final: true },
     );
+  }, text);
+  await revealCaption(page, text);
+  // One jump past the 12s idle timeout fires it once.
+  await page.clock.fastForward(13000);
+  await assertJim("a completed Jim caption must outlive the idle timeout");
 
-    await page.evaluate(async (captionText) => {
-      const captions = await import("/captions.js");
-      captions.updateCaptions(
-        "interviewer",
-        captionText,
-        "jim-editor-navigation",
-        { final: true },
-      );
-    }, text);
-    await revealCaption(page, text);
-    // One jump past the 12s idle timeout fires it once.
-    await page.clock.fastForward(13000);
-    await assertJim("a completed Jim caption must outlive the idle timeout");
+  await page.evaluate(() => {
+    document
+      .querySelector("#editor")
+      .dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  assert.equal(await editor.inputValue(), code);
+  await assertJim("an input event without changed text must preserve Jim");
 
-    await page.evaluate(() => {
-      document
-        .querySelector("#editor")
-        .dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    assert.equal(await editor.inputValue(), code);
-    await assertJim("an input event without changed text must preserve Jim");
+  await editor.focus();
+  assert.equal(
+    await editor.evaluate((node) => document.activeElement === node),
+    true,
+  );
+  await assertJim("focusing the editor must preserve Jim");
 
-    await editor.focus();
-    assert.equal(
-      await editor.evaluate((node) => document.activeElement === node),
-      true,
-    );
-    await assertJim("focusing the editor must preserve Jim");
+  await editor.click({ position: { x: 8, y: 8 } });
+  await assertJim("clicking the editor must preserve Jim");
 
-    await editor.click({ position: { x: 8, y: 8 } });
-    await assertJim("clicking the editor must preserve Jim");
+  await page.evaluate(() => {
+    document.querySelector("#editor").setSelectionRange(0, 0);
+  });
+  await page.keyboard.press("ArrowRight");
+  assert.deepEqual(await caretState(page), {
+    value: code,
+    start: 1,
+    end: 1,
+  });
+  await assertJim("moving the caret must preserve Jim");
 
-    await page.evaluate(() => {
-      document.querySelector("#editor").setSelectionRange(0, 0);
-    });
-    await page.keyboard.press("ArrowRight");
-    assert.deepEqual(await caretState(page), {
-      value: code,
-      start: 1,
-      end: 1,
-    });
-    await assertJim("moving the caret must preserve Jim");
+  const languageSelect = page.locator("#language-select");
+  await languageSelect.selectOption("python");
+  assert.equal(
+    await languageSelect.inputValue(),
+    "python",
+    "the language switch must run",
+  );
+  assert.notEqual(
+    await editor.inputValue(),
+    code,
+    "the language switch must restore a different buffer",
+  );
+  await assertJim("switching languages must preserve Jim");
 
-    const languageSelect = page.locator("#language-select");
-    await languageSelect.selectOption("python");
-    assert.equal(
-      await languageSelect.inputValue(),
-      "python",
-      "the language switch must run",
-    );
-    assert.notEqual(
-      await editor.inputValue(),
-      code,
-      "the language switch must restore a different buffer",
-    );
-    await assertJim("switching languages must preserve Jim");
+  await page.locator("#language-select").selectOption("javascript");
+  assert.equal(await editor.inputValue(), code);
+  await assertJim("returning to the saved buffer must preserve Jim");
 
-    await page.locator("#language-select").selectOption("javascript");
-    assert.equal(await editor.inputValue(), code);
-    await assertJim("returning to the saved buffer must preserve Jim");
+  await editor.focus();
+  await assertJim("refocusing after a switch must preserve Jim");
 
-    await editor.focus();
-    await assertJim("refocusing after a switch must preserve Jim");
+  await editor.fill(`${code} `);
+  assert.equal(await editor.inputValue(), `${code} `);
+  assert.equal(
+    await bar.isVisible(),
+    false,
+    "changing the code text must dismiss Jim",
+  );
 
-    await editor.fill(`${code} `);
-    assert.equal(await editor.inputValue(), `${code} `);
-    assert.equal(
-      await bar.isVisible(),
-      false,
-      "changing the code text must dismiss Jim",
-    );
-
-    assert.deepEqual(errors, []);
-  } finally {
-    await page.close();
-  }
+  assert.deepEqual(errors, []);
 });
 
-test("disabled bracket auto-close leaves insertion and deletion to the browser", async (t) => {
-  const ctx = await editorPage(t, { params: { editorAutoClose: "0" } });
-  if (!ctx) return;
-  const { page, errors } = ctx;
-  try {
-    for (const [value, start, end, key, expected, caret] of [
-      ["", 0, 0, "(", "(", 1],
-      ["text", 0, 4, "[", "[", 1],
-      ["()", 1, 1, ")", "())", 2],
-      ["{}", 1, 1, "Backspace", "}", 0],
-    ]) {
-      await setCode(page, value, start, end);
-      await page.keyboard.press(key);
-      assert.deepEqual(
-        await caretState(page),
-        {
-          value: expected,
-          start: caret,
-          end: caret,
-        },
-        key,
-      );
-    }
-    await setCode(page, "if ready:");
-    await page.keyboard.press("Enter");
-    assert.equal((await caretState(page)).value, "if ready:\n    ");
-    assert.deepEqual(errors, []);
-  } finally {
-    await page.close();
+it("disabled bracket auto-close leaves insertion and deletion to the browser", async (t) => {
+  const { page, errors } = await editorPage(t, {
+    params: { editorAutoClose: "0" },
+  });
+  for (const [value, start, end, key, expected, caret] of [
+    ["", 0, 0, "(", "(", 1],
+    ["text", 0, 4, "[", "[", 1],
+    ["()", 1, 1, ")", "())", 2],
+    ["{}", 1, 1, "Backspace", "}", 0],
+  ]) {
+    await setCode(page, value, start, end);
+    await page.keyboard.press(key);
+    assert.deepEqual(
+      await caretState(page),
+      {
+        value: expected,
+        start: caret,
+        end: caret,
+      },
+      key,
+    );
   }
+  await setCode(page, "if ready:");
+  await page.keyboard.press("Enter");
+  assert.equal((await caretState(page)).value, "if ready:\n    ");
+  assert.deepEqual(errors, []);
 });
 
-test("disabled syntax-aware editor features invoke neither classifier nor parser", async (t) => {
+it("disabled syntax-aware editor features invoke neither classifier nor parser", async (t) => {
   const ctx = await editorPage(t, {
     params: {
       editorHighlight: "0",
@@ -1286,105 +1086,85 @@ test("disabled syntax-aware editor features invoke neither classifier nor parser
         );
     },
   });
-  if (!ctx) return;
   const { page, errors } = ctx;
-  try {
-    assert.equal(await page.locator("#editor-highlight").isVisible(), false);
-    const color = await page
-      .locator("#editor")
-      .evaluate((editor) => getComputedStyle(editor).color);
-    assert.notEqual(color, "rgba(0, 0, 0, 0)");
-    assert.equal(await page.locator("#editor-highlight code").innerHTML(), "");
-    await page.keyboard.type("(");
-    assert.equal((await caretState(page)).value, "(");
-    await setCode(page, "    if ready:");
-    await page.keyboard.press("Enter");
-    const python = (await caretState(page)).value;
-    assert.equal(python, "    if ready:\n");
-    await page.locator("#language-select").selectOption("javascript");
-    await setCode(page, "if (ready) {");
-    await page.keyboard.press("Enter");
-    assert.equal((await caretState(page)).value, "if (ready) {\n");
-    await page.locator("#language-select").selectOption("python");
-    assert.equal((await caretState(page)).value, python);
-    assert.equal(await page.locator("#editor-lines").textContent(), "1\n2");
-    assert.deepEqual(ctx.parserRequests, []);
-    assert.deepEqual(errors, []);
-  } finally {
-    await page.close();
-  }
+  t.after(() => page.close());
+  assert.equal(await page.locator("#editor-highlight").isVisible(), false);
+  const color = await page
+    .locator("#editor")
+    .evaluate((editor) => getComputedStyle(editor).color);
+  assert.notEqual(color, "rgba(0, 0, 0, 0)");
+  assert.equal(await page.locator("#editor-highlight code").innerHTML(), "");
+  await page.keyboard.type("(");
+  assert.equal((await caretState(page)).value, "(");
+  await setCode(page, "    if ready:");
+  await page.keyboard.press("Enter");
+  const python = (await caretState(page)).value;
+  assert.equal(python, "    if ready:\n");
+  await page.locator("#language-select").selectOption("javascript");
+  await setCode(page, "if (ready) {");
+  await page.keyboard.press("Enter");
+  assert.equal((await caretState(page)).value, "if (ready) {\n");
+  await page.locator("#language-select").selectOption("python");
+  assert.equal((await caretState(page)).value, python);
+  assert.equal(await page.locator("#editor-lines").textContent(), "1\n2");
+  assert.deepEqual(ctx.parserRequests, []);
+  assert.deepEqual(errors, []);
 });
 
-test("disabled highlighting retains syntax-aware Enter", async (t) => {
-  const ctx = await editorPage(t, { params: { editorHighlight: "0" } });
-  if (!ctx) return;
-  const { page, errors } = ctx;
-  try {
-    await setCode(page, "    if ready:");
-    await page.keyboard.press("Enter");
-    assert.equal((await caretState(page)).value, "    if ready:\n        ");
-    assert.equal(await page.locator("#editor-highlight").isVisible(), false);
-    assert.equal(await page.locator("#editor-highlight code").innerHTML(), "");
-    assert.deepEqual(errors, []);
-  } finally {
-    await page.close();
-  }
+it("disabled highlighting retains syntax-aware Enter", async (t) => {
+  const { page, errors } = await editorPage(t, {
+    params: { editorHighlight: "0" },
+  });
+  await setCode(page, "    if ready:");
+  await page.keyboard.press("Enter");
+  assert.equal((await caretState(page)).value, "    if ready:\n        ");
+  assert.equal(await page.locator("#editor-highlight").isVisible(), false);
+  assert.equal(await page.locator("#editor-highlight code").innerHTML(), "");
+  assert.deepEqual(errors, []);
 });
 
-test("plain editor text follows the highlight layer's color setting", async (t) => {
-  const ctx = await editorPage(t, {
+it("plain editor text follows the highlight layer's color setting", async (t) => {
+  const { page, errors } = await editorPage(t, {
     params: { editorHighlight: "0" },
     beforeLoad: (page) => page.emulateMedia({ colorScheme: "dark" }),
   });
-  if (!ctx) return;
-  const { page, errors } = ctx;
-  try {
-    const textColors = () =>
-      page.evaluate(() =>
-        ["#editor", "#editor-highlight"].map(
-          (selector) =>
-            getComputedStyle(document.querySelector(selector)).color,
-        ),
-      );
-    assert.deepEqual(await textColors(), [
-      "rgb(212, 212, 212)",
-      "rgb(212, 212, 212)",
-    ]);
-    await page.evaluate(() =>
-      document.querySelector("#editor-theme-toggle").click(),
-    );
-    assert.deepEqual(await textColors(), [
-      "rgb(31, 31, 31)",
-      "rgb(31, 31, 31)",
-    ]);
-    await page.evaluate(() =>
-      document.querySelector("#editor-theme-toggle").click(),
-    );
-    assert.deepEqual(await textColors(), [
-      "rgb(212, 212, 212)",
-      "rgb(212, 212, 212)",
-    ]);
-    const colors = await page.evaluate(() => {
-      document
-        .querySelector(".editor-stack")
-        .style.setProperty("--code-text", "#1f1f1f");
-      return ["#editor", "#editor-highlight"].map(
+  const textColors = () =>
+    page.evaluate(() =>
+      ["#editor", "#editor-highlight"].map(
         (selector) => getComputedStyle(document.querySelector(selector)).color,
-      );
-    });
-    assert.deepEqual(colors, ["rgb(31, 31, 31)", "rgb(31, 31, 31)"]);
-    assert.deepEqual(errors, []);
-  } finally {
-    await page.close();
-  }
+      ),
+    );
+  assert.deepEqual(await textColors(), [
+    "rgb(212, 212, 212)",
+    "rgb(212, 212, 212)",
+  ]);
+  await page.evaluate(() =>
+    document.querySelector("#editor-theme-toggle").click(),
+  );
+  assert.deepEqual(await textColors(), ["rgb(31, 31, 31)", "rgb(31, 31, 31)"]);
+  await page.evaluate(() =>
+    document.querySelector("#editor-theme-toggle").click(),
+  );
+  assert.deepEqual(await textColors(), [
+    "rgb(212, 212, 212)",
+    "rgb(212, 212, 212)",
+  ]);
+  const colors = await page.evaluate(() => {
+    document
+      .querySelector(".editor-stack")
+      .style.setProperty("--code-text", "#1f1f1f");
+    return ["#editor", "#editor-highlight"].map(
+      (selector) => getComputedStyle(document.querySelector(selector)).color,
+    );
+  });
+  assert.deepEqual(colors, ["rgb(31, 31, 31)", "rgb(31, 31, 31)"]);
+  assert.deepEqual(errors, []);
 });
 
-test("a new Jim turn follows its reveal wherever the last one was left", async (t) => {
-  const ctx = await editorPage(t, {
+it("a new Jim turn follows its reveal wherever the last one was left", async (t) => {
+  const { page, errors } = await editorPage(t, {
     beforeLoad: (page) => page.clock.install(),
   });
-  if (!ctx) return;
-  const { page, errors } = ctx;
   const bar = page.locator("#captions-bar");
   const captionText = page.locator("#captions-text");
   const firstText =
@@ -1422,89 +1202,81 @@ test("a new Jim turn follows its reveal wherever the last one was left", async (
     return position;
   };
 
-  try {
-    await page.evaluate(() => import("/interview.js"));
-    await closeSetupCheck(page);
-    // Advancing caption timers must not render minutes of the unrelated 3D
-    // avatar on a software GPU. Its rendering is covered by the avatar tests.
-    await page.evaluate(() => document.querySelector("#hide-avatar").click());
+  await page.evaluate(() => import("/interview.js"));
+  await closeSetupCheck(page);
+  // Advancing caption timers must not render minutes of the unrelated 3D
+  // avatar on a software GPU. Its rendering is covered by the avatar tests.
+  await page.evaluate(() => document.querySelector("#hide-avatar").click());
 
-    await showJim(firstText, "jim-scroll-1");
-    assert.equal(await bar.isVisible(), true);
-    assert.equal(await captionText.textContent(), `[Jim]: ${firstText}`);
+  await showJim(firstText, "jim-scroll-1");
+  assert.equal(await bar.isVisible(), true);
+  assert.equal(await captionText.textContent(), `[Jim]: ${firstText}`);
 
-    assert.equal(await atEnd(), true, "the reveal must follow to the end");
-    // Pinned to the end of a long turn, the bar must still show its head, which
-    // holds the Unclear button for the line being read.
-    const head = await bar.evaluate((node) => {
-      const outer = node.getBoundingClientRect();
-      const inner = node
-        .querySelector(".captions-head")
-        .getBoundingClientRect();
-      const unclear = node.querySelector("#caption-unclear");
-      return {
-        inView: inner.top >= outer.top - 1 && inner.bottom <= outer.bottom + 1,
-        unclear: !unclear.hidden,
-      };
+  assert.equal(await atEnd(), true, "the reveal must follow to the end");
+  // Pinned to the end of a long turn, the bar must still show its head, which
+  // holds the Unclear button for the line being read.
+  const head = await bar.evaluate((node) => {
+    const outer = node.getBoundingClientRect();
+    const inner = node.querySelector(".captions-head").getBoundingClientRect();
+    const unclear = node.querySelector("#caption-unclear");
+    return {
+      inView: inner.top >= outer.top - 1 && inner.bottom <= outer.bottom + 1,
+      unclear: !unclear.hidden,
+    };
+  });
+  assert.deepEqual(head, { inView: true, unclear: true });
+
+  const firstPosition = await scrollMidway();
+  await showJim(firstText, "jim-scroll-1");
+  assert.equal(
+    await bar.evaluate((node) => node.scrollTop),
+    firstPosition,
+    "an update to the same turn must preserve the reading position",
+  );
+
+  // The first turn was left midway, so only a per-turn follow reaches the end.
+  await showJim(secondText, "jim-scroll-2");
+  assert.equal(await captionText.textContent(), `[Jim]: ${secondText}`);
+  assert.equal(await atEnd(), true, "a new Jim turn must follow its reveal");
+
+  const secondPosition = await scrollMidway();
+  await showJim(firstText, "jim-scroll-1");
+  assert.equal(await captionText.textContent(), `[Jim]: ${secondText}`);
+  assert.equal(
+    await bar.evaluate((node) => node.scrollTop),
+    secondPosition,
+    "a retired turn must not move the current reading position",
+  );
+
+  // The candidate scrolls and Jim's next tick runs in the same task, so the
+  // browser has not dispatched the scroll event when the tick could follow.
+  const raced = await page.evaluate(async (text) => {
+    const captions = await import("/captions.js");
+    const node = document.querySelector("#captions-bar");
+    captions.updateCaptions("interviewer", text, "jim-scroll-3", {
+      final: true,
     });
-    assert.deepEqual(head, { inView: true, unclear: true });
+    for (let i = 0; i < 120; i++) captions.paceInterviewerCaption();
+    node.scrollTop = (node.scrollHeight - node.clientHeight) / 2;
+    const scrolled = node.scrollTop;
+    for (let i = 0; i < 60; i++) captions.paceInterviewerCaption();
+    return { scrolled, after: node.scrollTop };
+  }, firstText);
+  assert.ok(raced.scrolled > 0, "the third turn must overflow first");
+  assert.equal(
+    raced.after,
+    raced.scrolled,
+    "a tick must not write over a scroll whose event is still queued",
+  );
 
-    const firstPosition = await scrollMidway();
-    await showJim(firstText, "jim-scroll-1");
-    assert.equal(
-      await bar.evaluate((node) => node.scrollTop),
-      firstPosition,
-      "an update to the same turn must preserve the reading position",
-    );
-
-    // The first turn was left midway, so only a per-turn follow reaches the end.
-    await showJim(secondText, "jim-scroll-2");
-    assert.equal(await captionText.textContent(), `[Jim]: ${secondText}`);
-    assert.equal(await atEnd(), true, "a new Jim turn must follow its reveal");
-
-    const secondPosition = await scrollMidway();
-    await showJim(firstText, "jim-scroll-1");
-    assert.equal(await captionText.textContent(), `[Jim]: ${secondText}`);
-    assert.equal(
-      await bar.evaluate((node) => node.scrollTop),
-      secondPosition,
-      "a retired turn must not move the current reading position",
-    );
-
-    // The candidate scrolls and Jim's next tick runs in the same task, so the
-    // browser has not dispatched the scroll event when the tick could follow.
-    const raced = await page.evaluate(async (text) => {
-      const captions = await import("/captions.js");
-      const node = document.querySelector("#captions-bar");
-      captions.updateCaptions("interviewer", text, "jim-scroll-3", {
-        final: true,
-      });
-      for (let i = 0; i < 120; i++) captions.paceInterviewerCaption();
-      node.scrollTop = (node.scrollHeight - node.clientHeight) / 2;
-      const scrolled = node.scrollTop;
-      for (let i = 0; i < 60; i++) captions.paceInterviewerCaption();
-      return { scrolled, after: node.scrollTop };
-    }, firstText);
-    assert.ok(raced.scrolled > 0, "the third turn must overflow first");
-    assert.equal(
-      raced.after,
-      raced.scrolled,
-      "a tick must not write over a scroll whose event is still queued",
-    );
-
-    assert.deepEqual(errors, []);
-  } finally {
-    await page.close();
-  }
+  assert.deepEqual(errors, []);
 });
 
-test("a proportional font keeps the textarea and highlight metrics aligned", async (t) => {
+it("a proportional font keeps the textarea and highlight metrics aligned", async (t) => {
   for (const editorHighlight of ["0", "1"]) {
-    const ctx = await editorPage(t, {
+    const { page, errors } = await editorPage(t, {
       params: { editorMonospace: "0", editorHighlight },
     });
-    if (!ctx) return;
-    const { page, errors } = ctx;
     try {
       await page.evaluate(() =>
         document.querySelector("#editor-font-larger").click(),
@@ -1534,8 +1306,7 @@ test("a proportional font keeps the textarea and highlight metrics aligned", asy
   }
 });
 
-test("editor setup waits for delayed problem initialization before clearing the starter", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("editor setup waits for delayed problem initialization before clearing the starter", async (t) => {
   let releaseProblem;
   const problemReady = new Promise((resolve) => {
     releaseProblem = resolve;
@@ -1605,27 +1376,23 @@ const cppLiteralBracketCases = [
 
 for (const { name, before, start = before.length } of cppLiteralBracketCases) {
   for (const opener of ["(", "[", "{"]) {
-    test(`typing ${opener} inside a C++ ${name} inserts only the opener`, async (t) => {
+    it(`typing ${opener} inside a C++ ${name} inserts only the opener`, async (t) => {
       // Disabling execution keeps C++ available without Compiler Explorer.
-      const ctx = await editorPage(t, { params: { editorExecution: "0" } });
-      if (!ctx) return;
-      const { page, errors } = ctx;
-      try {
-        await page.locator("#language-select").selectOption("cpp");
-        await page.waitForFunction(
-          () => document.querySelector("#language-select").value === "cpp",
-        );
-        await setCode(page, before, start);
-        await page.keyboard.type(opener);
-        assert.deepEqual(await caretState(page), {
-          value: before.slice(0, start) + opener + before.slice(start),
-          start: start + 1,
-          end: start + 1,
-        });
-        assert.deepEqual(errors, []);
-      } finally {
-        await page.close();
-      }
+      const { page, errors } = await editorPage(t, {
+        params: { editorExecution: "0" },
+      });
+      await page.locator("#language-select").selectOption("cpp");
+      await page.waitForFunction(
+        () => document.querySelector("#language-select").value === "cpp",
+      );
+      await setCode(page, before, start);
+      await page.keyboard.type(opener);
+      assert.deepEqual(await caretState(page), {
+        value: before.slice(0, start) + opener + before.slice(start),
+        start: start + 1,
+        end: start + 1,
+      });
+      assert.deepEqual(errors, []);
     });
   }
 }
@@ -1648,7 +1415,7 @@ async function waitForParser(page, language) {
 }
 
 for (const parserReady of [false, true]) {
-  test(`context-aware pairing works with highlighting off and parser ${parserReady ? "ready" : "unavailable"}`, async (t) => {
+  it(`context-aware pairing works with highlighting off and parser ${parserReady ? "ready" : "unavailable"}`, async (t) => {
     const ctx = await editorPage(t, {
       params: {
         editorHighlight: "0",
@@ -1662,59 +1429,55 @@ for (const parserReady of [false, true]) {
           );
       },
     });
-    if (!ctx) return;
     const { page, errors } = ctx;
-    try {
-      // The same text is a comment in C++ and JS, but division in Python.
-      // Replacing the buffer after switching also catches stale token ranges.
-      for (const language of ["cpp", "python", "javascript"]) {
-        await page.locator("#language-select").selectOption(language);
-        await page.waitForFunction(
-          (language) =>
-            document.querySelector("#language-select").value === language,
-          language,
-        );
-        if (parserReady) await waitForParser(page, language);
-        const before = "// note ";
-        await setCode(page, before);
-        await page.keyboard.type("(");
-        const typed = before + (language === "python" ? "()" : "(");
-        assert.deepEqual(await caretState(page), {
-          value: typed,
-          start: before.length + 1,
-          end: before.length + 1,
-        });
-        await page.keyboard.press("ControlOrMeta+Z");
-        assert.equal((await caretState(page)).value, before);
-        await page.keyboard.press("ControlOrMeta+Shift+Z");
-        assert.equal((await caretState(page)).value, typed);
-      }
-      const before = 'const text = "left ";';
-      const start = before.indexOf("left") + 4;
-      await setCode(page, before, start);
-      await page.keyboard.type("[");
-      assert.deepEqual(await caretState(page), {
-        value: 'const text = "left[ ";',
-        start: start + 1,
-        end: start + 1,
-      });
-      await setCode(page, "// text", 3, 7);
+    t.after(() => page.close());
+    // The same text is a comment in C++ and JS, but division in Python.
+    // Replacing the buffer after switching also catches stale token ranges.
+    for (const language of ["cpp", "python", "javascript"]) {
+      await page.locator("#language-select").selectOption(language);
+      await page.waitForFunction(
+        (language) =>
+          document.querySelector("#language-select").value === language,
+        language,
+      );
+      if (parserReady) await waitForParser(page, language);
+      const before = "// note ";
+      await setCode(page, before);
       await page.keyboard.type("(");
+      const typed = before + (language === "python" ? "()" : "(");
       assert.deepEqual(await caretState(page), {
-        value: "// (text)",
-        start: 4,
-        end: 8,
+        value: typed,
+        start: before.length + 1,
+        end: before.length + 1,
       });
-      assert.equal(await page.locator("#editor-highlight").isVisible(), false);
-      assert.deepEqual(errors, []);
-    } finally {
-      await page.close();
+      await page.keyboard.press("ControlOrMeta+Z");
+      assert.equal((await caretState(page)).value, before);
+      await page.keyboard.press("ControlOrMeta+Shift+Z");
+      assert.equal((await caretState(page)).value, typed);
     }
+    const before = 'const text = "left ";';
+    const start = before.indexOf("left") + 4;
+    await setCode(page, before, start);
+    await page.keyboard.type("[");
+    assert.deepEqual(await caretState(page), {
+      value: 'const text = "left[ ";',
+      start: start + 1,
+      end: start + 1,
+    });
+    await setCode(page, "// text", 3, 7);
+    await page.keyboard.type("(");
+    assert.deepEqual(await caretState(page), {
+      value: "// (text)",
+      start: 4,
+      end: 8,
+    });
+    assert.equal(await page.locator("#editor-highlight").isVisible(), false);
+    assert.deepEqual(errors, []);
   });
 }
 
 for (const parserReady of [false, true]) {
-  test(`literal bracket edits preserve existing closers with parser ${parserReady ? "ready" : "unavailable"}`, async (t) => {
+  it(`literal bracket edits preserve existing closers with parser ${parserReady ? "ready" : "unavailable"}`, async (t) => {
     const ctx = await editorPage(t, {
       beforeLoad: async (page) => {
         if (!parserReady)
@@ -1723,98 +1486,86 @@ for (const parserReady of [false, true]) {
           );
       },
     });
-    if (!ctx) return;
     const { page, errors } = ctx;
-    try {
-      if (parserReady) await waitForParser(page, "python");
-      for (const [before, start] of [
-        ['"a)"', 2],
-        ["# a)", 3],
-      ]) {
-        await setCode(page, before, start);
-        await page.keyboard.type("(");
-        assert.deepEqual(await caretState(page), {
-          value: before.slice(0, start) + "(" + before.slice(start),
-          start: start + 1,
-          end: start + 1,
-        });
-        await page.keyboard.press("Backspace");
-        assert.deepEqual(await caretState(page), {
-          value: before,
-          start,
-          end: start,
-        });
-        await page.keyboard.press("ControlOrMeta+Z");
-        assert.equal(
-          (await caretState(page)).value,
-          before.slice(0, start) + "(" + before.slice(start),
-        );
-        await setCode(page, before, start);
-        await page.keyboard.type("(");
-        await page.keyboard.type(")");
-        assert.deepEqual(await caretState(page), {
-          value: before.slice(0, start) + "()" + before.slice(start),
-          start: start + 2,
-          end: start + 2,
-        });
-      }
-      const value = 'f"{value }"';
-      const start = value.indexOf(" ");
-      await setCode(page, value, start);
+    t.after(() => page.close());
+    if (parserReady) await waitForParser(page, "python");
+    for (const [before, start] of [
+      ['"a)"', 2],
+      ["# a)", 3],
+    ]) {
+      await setCode(page, before, start);
       await page.keyboard.type("(");
       assert.deepEqual(await caretState(page), {
-        value: 'f"{value() }"',
+        value: before.slice(0, start) + "(" + before.slice(start),
         start: start + 1,
         end: start + 1,
       });
       await page.keyboard.press("Backspace");
-      assert.equal((await caretState(page)).value, value);
+      assert.deepEqual(await caretState(page), {
+        value: before,
+        start,
+        end: start,
+      });
+      await page.keyboard.press("ControlOrMeta+Z");
+      assert.equal(
+        (await caretState(page)).value,
+        before.slice(0, start) + "(" + before.slice(start),
+      );
+      await setCode(page, before, start);
       await page.keyboard.type("(");
       await page.keyboard.type(")");
-      assert.equal((await caretState(page)).value, 'f"{value() }"');
-      assert.deepEqual(errors, []);
-    } finally {
-      await page.close();
+      assert.deepEqual(await caretState(page), {
+        value: before.slice(0, start) + "()" + before.slice(start),
+        start: start + 2,
+        end: start + 2,
+      });
     }
-  });
-}
-
-test("unfinished f-string expressions retain bracket editing with a loaded parser", async (t) => {
-  const ctx = await editorPage(t);
-  if (!ctx) return;
-  const { page, errors } = ctx;
-  try {
-    await waitForParser(page, "python");
-    const value = 'f"{value';
-    await setCode(page, value);
+    const value = 'f"{value }"';
+    const start = value.indexOf(" ");
+    await setCode(page, value, start);
     await page.keyboard.type("(");
     assert.deepEqual(await caretState(page), {
-      value: value + "()",
-      start: value.length + 1,
-      end: value.length + 1,
+      value: 'f"{value() }"',
+      start: start + 1,
+      end: start + 1,
     });
     await page.keyboard.press("Backspace");
     assert.equal((await caretState(page)).value, value);
     await page.keyboard.type("(");
     await page.keyboard.type(")");
-    assert.deepEqual(await caretState(page), {
-      value: value + "()",
-      start: value.length + 2,
-      end: value.length + 2,
-    });
+    assert.equal((await caretState(page)).value, 'f"{value() }"');
     assert.deepEqual(errors, []);
-  } finally {
-    await page.close();
-  }
+  });
+}
+
+it("unfinished f-string expressions retain bracket editing with a loaded parser", async (t) => {
+  const { page, errors } = await editorPage(t);
+  await waitForParser(page, "python");
+  const value = 'f"{value';
+  await setCode(page, value);
+  await page.keyboard.type("(");
+  assert.deepEqual(await caretState(page), {
+    value: value + "()",
+    start: value.length + 1,
+    end: value.length + 1,
+  });
+  await page.keyboard.press("Backspace");
+  assert.equal((await caretState(page)).value, value);
+  await page.keyboard.type("(");
+  await page.keyboard.type(")");
+  assert.deepEqual(await caretState(page), {
+    value: value + "()",
+    start: value.length + 2,
+    end: value.length + 2,
+  });
+  assert.deepEqual(errors, []);
 });
 
-test("example drawing is hidden unless the lobby enabled it", async (t) => {
+it("example drawing is hidden unless the lobby enabled it", async (t) => {
   for (const enabled of [false, true]) {
-    const fixture = await editorPage(t, {
+    const { page, errors } = await editorPage(t, {
       params: enabled ? { exampleDrawing: "1" } : {},
     });
-    if (!fixture) return;
-    const { page, errors } = fixture;
     try {
       await page.waitForFunction(
         (enabled) =>

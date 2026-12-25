@@ -45,11 +45,10 @@ const VENDOR_BASE = "/vendor/face-detection/";
 
 let detector = null;
 
-// A classic worker cannot import from `face-presence.js`, which is what forces
-// two copies: this base path, and `normalize` below, which is the twin of
-// `normalizeFaceResults` and has to be changed with it. The base is at least a
-// path and not a name table: the vendored files keep MediaPipe's own names, so
-// renaming a file is the only way to break this one.
+// A classic worker cannot import `FACE_VENDOR_BASE` from `face-presence.js`,
+// which forces this second copy of the path. It is a path and not a name table:
+// the vendored files keep MediaPipe's own names, so renaming a file is the only
+// way to break this one.
 function locateFile(file) {
   return `${VENDOR_BASE}${file}`;
 }

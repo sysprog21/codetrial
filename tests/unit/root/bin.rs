@@ -9,6 +9,8 @@
 //! declaration; it is repeated here because this is the file whose name
 //! looks like a mistake.
 
+use std::path::Path;
+
 fn values(pairs: &[(&str, &str)]) -> super::BTreeMap<String, String> {
     pairs
         .iter()
@@ -396,7 +398,7 @@ fn a_named_config_is_never_a_cold_start() {
 /// exiting was something a log could carry.
 #[test]
 fn exported_credentials_are_a_configured_launch() {
-    assert!(super::environment_supplies_credentials(&values(&[
+    assert!(super::has_livekit_credentials(&values(&[
         ("LIVEKIT_URL", "wss://example"),
         ("LIVEKIT_API_KEY", "key"),
         ("LIVEKIT_API_SECRET", "secret"),
@@ -404,21 +406,21 @@ fn exported_credentials_are_a_configured_launch() {
 
     // One short of the set the web side refuses to start without, which is
     // still a launch that has to be asked.
-    assert!(!super::environment_supplies_credentials(&values(&[
+    assert!(!super::has_livekit_credentials(&values(&[
         ("LIVEKIT_URL", "wss://example"),
         ("LIVEKIT_API_KEY", "key"),
     ])));
 
     // Present and blank is missing, the way `nonempty` reads it everywhere
     // else, and the way `read_config_file` would have written it back.
-    assert!(!super::environment_supplies_credentials(&values(&[
+    assert!(!super::has_livekit_credentials(&values(&[
         ("LIVEKIT_URL", "wss://example"),
         ("LIVEKIT_API_KEY", "key"),
         ("LIVEKIT_API_SECRET", "   "),
     ])));
 
     // The optional one is not part of the question.
-    assert!(super::environment_supplies_credentials(&values(&[
+    assert!(super::has_livekit_credentials(&values(&[
         ("LIVEKIT_URL", "wss://example"),
         ("LIVEKIT_API_KEY", "key"),
         ("LIVEKIT_API_SECRET", "secret"),
@@ -465,7 +467,22 @@ fn a_service_account_that_cannot_sign_stops_the_server() {
     // Not at the first delivery, which is an hour into somebody's interview,
     // and not as a warning that leaves the server running with no way to hand a
     // recording over.
-    let mut recording = codetrial::config::RecordingConfig {
+    let mut recording = recording_config();
+    let error = super::recording_can_deliver(Some(&recording)).unwrap_err();
+    assert!(
+        error.contains("CODETRIAL_RECORDING_SERVICE_ACCOUNT_JSON"),
+        "{error}"
+    );
+
+    // And a deployment that records nothing needs no credential at all.
+    assert!(super::recording_can_deliver(None).is_ok());
+    recording.service_account_json = String::new();
+    assert!(super::recording_can_deliver(Some(&recording)).is_err());
+}
+
+/// A recording config whose service account key is not a key.
+fn recording_config() -> codetrial::config::RecordingConfig {
+    codetrial::config::RecordingConfig {
         livekit: None,
         gcs_bucket: "codetrial-staging".to_string(),
         gcs_prefix: "codetrial".to_string(),
@@ -478,17 +495,7 @@ bm90IGEga2V5
         bitrate: 2000,
         kill_switch: false,
         template_base_url: "https://recording.example".to_string(),
-    };
-    let error = super::recording_can_deliver(Some(&recording)).unwrap_err();
-    assert!(
-        error.contains("CODETRIAL_RECORDING_SERVICE_ACCOUNT_JSON"),
-        "{error}"
-    );
-
-    // And a deployment that records nothing needs no credential at all.
-    assert!(super::recording_can_deliver(None).is_ok());
-    recording.service_account_json = String::new();
-    assert!(super::recording_can_deliver(Some(&recording)).is_err());
+    }
 }
 
 fn recording_values(pairs: &[(&str, &str)]) -> super::BTreeMap<String, String> {
@@ -590,17 +597,29 @@ fn recording_needs_both_oauth_credentials_or_it_refuses_to_start() {
     assert!(error.contains("GITHUB_CLIENT_SECRET"));
 }
 
+/// Each switch is read under its own name, and is off or on as written.
 #[test]
-fn guest_mode_setting_respects_environment_values() {
-    assert!(!super::guest_mode_enabled(&values(&[])));
-    assert!(super::guest_mode_enabled(&values(&[(
-        "CODETRIAL_GUEST_MODE_ENABLED",
-        "true"
-    ),])));
-    assert!(!super::guest_mode_enabled(&values(&[(
-        "CODETRIAL_GUEST_MODE_ENABLED",
-        "false"
-    ),])));
+fn guest_mode_and_compiler_explorer_follow_their_own_settings() {
+    for (key, other) in [
+        (GUEST_MODE, COMPILER_EXPLORER),
+        (COMPILER_EXPLORER, GUEST_MODE),
+    ] {
+        for (value, unlike) in [("true", "false"), ("false", "true")] {
+            let config = super::web_server_config(
+                &values(&[(key, value), (other, unlike)]),
+                codetrial::config::ProviderPool::default(),
+                false,
+                &super::CliOptions::default(),
+            )
+            .unwrap();
+            let read = |name| match name {
+                GUEST_MODE => config.guest_mode_enabled,
+                _ => config.compiler_explorer_enabled,
+            };
+            assert_eq!(read(key), value == "true", "{key}={value}");
+            assert_eq!(read(other), unlike == "true", "{other}={unlike}");
+        }
+    }
 }
 
 #[test]
@@ -610,6 +629,9 @@ fn guest_mode_recording_conflict_requires_both_settings() {
     assert!(!super::guest_mode_recording_conflict(true, false));
     assert!(super::guest_mode_recording_conflict(true, true));
 }
+
+const GUEST_MODE: &str = "CODETRIAL_GUEST_MODE_ENABLED";
+const COMPILER_EXPLORER: &str = "CODETRIAL_COMPILER_EXPLORER_ENABLED";
 
 /// Written by hand in a config file or by a launcher, so the spacing and a
 /// trailing comma are the writer's, and neither may become a host name that
@@ -897,47 +919,56 @@ fn task_mode_says_why_it_may_not_run_here() {
     assert_eq!(super::task_mode_refusal(None, true, true), Some(reasons[2]));
 }
 
+/// Asking is not enough on a server task mode may not run on, and a server it
+/// may run on is not enough without asking.
 #[test]
 fn task_mode_needs_the_flag_and_a_server_it_may_run_on() {
-    assert!(super::task_mode_enabled(true, None, false, false));
-
-    // Asking is not enough on a server it may not run on, and a server it may
-    // run on is not enough without asking.
-    assert!(!super::task_mode_enabled(false, None, false, false));
-    for (reachable, fixed_room, recording) in [
-        (Some(super::Reachable::Address), false, false),
-        (Some(super::Reachable::DeclaredProxy), false, false),
-        (None, true, false),
-        (None, false, true),
+    let (dir, mut options) = launch_fixture("task-mode");
+    let on = |options: &super::CliOptions,
+              address: &str,
+              setting: Option<(&str, &str)>,
+              records: bool| {
+        let mut values = livekit_values(&dir);
+        values.insert("SESSION_SECRET".into(), "a-real-secret".into());
+        values.extend(setting.map(|(key, value)| (key.to_string(), value.to_string())));
+        let mut config = super::prepare(&values, options).unwrap().config;
+        config.recording = records.then(recording_config);
+        let by = super::LaunchedBy::Parent(None);
+        let finished = super::finish(config, &values, options, addr(address), by);
+        finished.unwrap().0.tasks.is_some()
+    };
+    assert!(!on(&options, "127.0.0.1:3000", None, false));
+    options.task_mode = true;
+    assert!(on(&options, "127.0.0.1:3000", None, false));
+    assert!(!on(&options, "127.0.0.1:3000", None, true));
+    assert!(!on(&options, "203.0.113.9:3000", None, false));
+    for setting in [
+        ("CODETRIAL_TRUSTED_PROXY_HOPS", "1"),
+        ("INTERVIEW_ROOM_NAME", "shared"),
     ] {
-        assert!(!super::task_mode_enabled(
-            true, reachable, fixed_room, recording
-        ));
+        assert!(
+            !on(&options, "127.0.0.1:3000", Some(setting), false),
+            "{setting:?}"
+        );
     }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[test]
-fn task_mode_runs_only_on_a_private_server_that_neither_records_nor_shares_a_room() {
-    assert!(super::task_mode_allowed(None, false, false));
-    for (reachable, fixed_room, recording) in [
-        (Some(super::Reachable::Address), false, false),
-        (Some(super::Reachable::DeclaredProxy), false, false),
-        (None, true, false),
-        (None, false, true),
-    ] {
-        assert!(!super::task_mode_allowed(reachable, fixed_room, recording));
-    }
+/// The peer services of `settings`, on a server whose web root is not on disk.
+fn peer_services(
+    settings: &super::BTreeMap<String, String>,
+    oauth: bool,
+) -> Result<codetrial::launch::PeerServices, String> {
+    codetrial::launch::peer_services(settings, oauth, Path::new("no-such-web-root"))
 }
 
 #[test]
 fn peer_is_offered_once_oauth_and_observer_keys_exist() {
-    let oauth = |settings: &[(&str, &str)]| {
-        codetrial::launch::peer_services(&values(settings), true).unwrap()
-    };
+    let oauth = |settings: &[(&str, &str)]| peer_services(&values(settings), true).unwrap();
     assert!(oauth(&[]).is_none());
     assert!(oauth(&[("GOOGLE_API_KEY", "test-key")]).is_some());
     assert!(
-        codetrial::launch::peer_services(&values(&[("GOOGLE_API_KEY", "test-key")]), false)
+        peer_services(&values(&[("GOOGLE_API_KEY", "test-key")]), false)
             .unwrap()
             .is_none()
     );
@@ -977,6 +1008,101 @@ fn peer_is_offered_once_oauth_and_observer_keys_exist() {
     }
 }
 
+/// A server that does not offer reciprocal practice does not read its
+/// settings, so a typo in one cannot stop it from starting; one that offers it
+/// still refuses the typo rather than run on a default nobody chose.
+#[test]
+fn a_peer_setting_nothing_reads_cannot_stop_the_server() {
+    let typo = ("CODETRIAL_PEER_ROUND_MINUTES", "soon");
+    for (settings, oauth) in [
+        (&[typo][..], true),
+        (&[typo, ("GOOGLE_API_KEY", "test-key")][..], false),
+    ] {
+        assert_eq!(
+            peer_services(&values(settings), oauth).map(|peer| peer.is_none()),
+            Ok(true),
+            "oauth={oauth}"
+        );
+    }
+    assert!(
+        peer_services(&values(&[typo, ("GOOGLE_API_KEY", "test-key")]), true)
+            .unwrap_err()
+            .contains("CODETRIAL_PEER_ROUND_MINUTES")
+    );
+}
+
+/// A start refused over a peer setting leaves no audio directory behind.
+#[test]
+fn a_refused_peer_setting_creates_no_audio_directory() {
+    let dir = std::env::temp_dir().join(format!(
+        "codetrial-bin-peer-audio-{}-{}",
+        std::process::id(),
+        codetrial::current_epoch_millis()
+    ));
+    let path = dir.display().to_string();
+    let settings = [
+        ("GOOGLE_API_KEY", "test-key"),
+        ("CODETRIAL_PEER_AUDIO_DIR", path.as_str()),
+        ("CODETRIAL_PEER_ROUND_MINUTES", "soon"),
+    ];
+    let refused = peer_services(&values(&settings), true).unwrap_err();
+    assert!(
+        refused.contains("CODETRIAL_PEER_ROUND_MINUTES"),
+        "{refused}"
+    );
+    assert!(!dir.exists());
+    assert!(peer_services(&values(&settings[..2]), true).is_ok());
+    assert!(dir.is_dir());
+    std::fs::remove_dir(&dir).unwrap();
+}
+
+/// A start refused for any reason leaves no audio directory behind: not for a
+/// setting read after the peer ones, and not for a directory the web root would
+/// serve, which is refused before it is made.
+#[test]
+fn a_refused_start_creates_no_audio_directory() {
+    let base = std::env::temp_dir().join(format!(
+        "codetrial-bin-refused-audio-{}-{}",
+        std::process::id(),
+        codetrial::current_epoch_millis()
+    ));
+    let web = base.join("web");
+    std::fs::create_dir_all(&web).unwrap();
+    let start = |audio: &Path, hops: &str| {
+        super::web_server_config(
+            &values(&[
+                ("GOOGLE_API_KEY", "test-key"),
+                ("GITHUB_CLIENT_ID", "id"),
+                ("GITHUB_CLIENT_SECRET", "secret"),
+                ("CODETRIAL_WEB_DIR", &web.display().to_string()),
+                ("CODETRIAL_PEER_AUDIO_DIR", &audio.display().to_string()),
+                ("CODETRIAL_TRUSTED_PROXY_HOPS", hops),
+            ]),
+            codetrial::config::ProviderPool { providers: vec![] },
+            false,
+            &super::CliOptions::default(),
+        )
+        .map(|_| ())
+    };
+    let outside = base.join("private/audio");
+    let served = web.join("private/audio");
+
+    let refused = start(&outside, "abc").unwrap_err();
+    assert!(
+        refused.contains("CODETRIAL_TRUSTED_PROXY_HOPS"),
+        "{refused}"
+    );
+    assert!(!base.join("private").exists());
+
+    let refused = start(&served, "0").unwrap_err();
+    assert!(refused.contains("outside CODETRIAL_WEB_DIR"), "{refused}");
+    assert!(!web.join("private").exists());
+
+    start(&outside, "0").unwrap();
+    assert!(outside.is_dir());
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
 #[test]
 fn peer_observer_rejects_sessions_longer_than_its_two_hour_capture() {
     let long = values(&[
@@ -984,7 +1110,7 @@ fn peer_observer_rejects_sessions_longer_than_its_two_hour_capture() {
         ("CODETRIAL_PEER_HARD_MAX_MINUTES", "150"),
     ]);
     assert!(
-        codetrial::launch::peer_services(&long, true)
+        peer_services(&long, true)
             .unwrap_err()
             .contains("at most 120")
     );
@@ -992,7 +1118,7 @@ fn peer_observer_rejects_sessions_longer_than_its_two_hour_capture() {
         ("GOOGLE_API_KEY", "test-key"),
         ("CODETRIAL_PEER_HARD_MAX_MINUTES", "120"),
     ]);
-    assert!(codetrial::launch::peer_services(&limit, true).is_ok());
+    assert!(peer_services(&limit, true).is_ok());
 }
 
 /// A folder with an empty config file in it and values pointing the account

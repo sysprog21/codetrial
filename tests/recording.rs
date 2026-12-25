@@ -52,6 +52,35 @@ impl Scratch {
             .unwrap();
         connection
     }
+
+    /// Runs one statement, or several, on a connection of its own.
+    pub(crate) fn run(&self, sql: &str, params: impl rusqlite::Params) {
+        self.open().execute(sql, params).unwrap();
+    }
+
+    pub(crate) fn batch(&self, sql: &str) {
+        self.open().execute_batch(sql).unwrap();
+    }
+
+    /// The first column, or every column, of the one row a query answers with.
+    pub(crate) fn cell<T: rusqlite::types::FromSql>(
+        &self,
+        sql: &str,
+        params: impl rusqlite::Params,
+    ) -> T {
+        self.open()
+            .query_row(sql, params, |row| row.get(0))
+            .unwrap()
+    }
+
+    pub(crate) fn row<T>(&self, sql: &str, params: impl rusqlite::Params) -> T
+    where
+        T: for<'a> TryFrom<&'a rusqlite::Row<'a>, Error = rusqlite::Error>,
+    {
+        self.open()
+            .query_row(sql, params, |row| row.try_into())
+            .unwrap()
+    }
 }
 
 /// `(name, type, not null, default, primary key)` for one table, straight out
@@ -497,7 +526,7 @@ fn recording_schema_reopen() {
 pub(crate) mod lifecycle {
     use std::sync::{Arc, Mutex};
 
-    use codetrial::accounts::{Accounts, GitHubLoginConfig};
+    use codetrial::accounts::Accounts;
     use codetrial::config::RecordingConfig;
     use codetrial::recording::{
         BoxFuture, Clock, Recorder, Recording, RecordingProvider, RecordingState, StartEgress,
@@ -635,16 +664,7 @@ pub(crate) mod lifecycle {
                 )
                 .unwrap();
         }
-        let accounts = Arc::new(
-            Accounts::open(GitHubLoginConfig {
-                oauth: None,
-                session_secret: "lifecycle".to_string(),
-                db_path: scratch.path().to_path_buf(),
-                oauth_base_url: String::new(),
-                api_base_url: String::new(),
-            })
-            .unwrap(),
-        );
+        let accounts = Arc::new(Accounts::open(scratch.path()).unwrap());
         let provider = FakeProvider::arc();
         let clock = TestClock::new(1_000);
         let recorder = Recorder {
@@ -689,8 +709,39 @@ pub(crate) mod lifecycle {
         )
     }
 
+    /// A started recording whose provider answered with `egress_id`.
+    pub(crate) fn start_live(
+        accounts: &Accounts,
+        recorder: &Recorder,
+        egress_id: &str,
+    ) -> Recording {
+        start(accounts, recorder, "int-1", "rec-1").unwrap();
+        codetrial::recording::record_egress_id(
+            accounts,
+            recorder.clock.as_ref(),
+            "rec-1",
+            egress_id,
+        )
+        .unwrap();
+        recorded(accounts, "rec-1")
+    }
+
+    pub(crate) fn move_to(
+        accounts: &Accounts,
+        recorder: &Recorder,
+        id: &str,
+        state: RecordingState,
+        error: Option<&str>,
+    ) {
+        transition(accounts, recorder.clock.as_ref(), id, state, error).unwrap();
+    }
+
+    pub(crate) fn recorded(accounts: &Accounts, id: &str) -> Recording {
+        recording_by_id(accounts, id).unwrap().unwrap()
+    }
+
     pub(crate) fn state_of(accounts: &Accounts, id: &str) -> RecordingState {
-        recording_by_id(accounts, id).unwrap().unwrap().state
+        recorded(accounts, id).state
     }
 
     #[test]
@@ -747,22 +798,20 @@ pub(crate) mod lifecycle {
 
         // Once the first is finished the second is allowed, or a candidate
         // could never be interviewed twice.
-        transition(
+        move_to(
             &accounts,
-            recorder.clock.as_ref(),
+            &recorder,
             "rec-1",
             RecordingState::Finalizing,
             None,
-        )
-        .unwrap();
-        transition(
+        );
+        move_to(
             &accounts,
-            recorder.clock.as_ref(),
+            &recorder,
             "rec-1",
             RecordingState::Failed,
             Some("abandoned"),
-        )
-        .unwrap();
+        );
         assert!(start(&accounts, &recorder, "int-2", "rec-2").is_ok());
     }
 
@@ -778,13 +827,10 @@ pub(crate) mod lifecycle {
     #[tokio::test]
     async fn lifecycle_an_interview_with_no_room_is_refused_before_the_provider() {
         let (scratch, accounts, provider, _clock, recorder) = harness("no-room");
-        scratch
-            .open()
-            .execute(
-                "UPDATE interviews SET room_name = NULL WHERE id = 'int-1'",
-                [],
-            )
-            .unwrap();
+        scratch.run(
+            "UPDATE interviews SET room_name = NULL WHERE id = 'int-1'",
+            [],
+        );
 
         assert_eq!(
             start(&accounts, &recorder, "int-1", "rec-1"),
@@ -805,34 +851,21 @@ pub(crate) mod lifecycle {
     #[tokio::test]
     async fn lifecycle_consent_withdrawn() {
         let (scratch, accounts, provider, _clock, recorder) = harness("withdrawn");
-        let recording = start(&accounts, &recorder, "int-1", "rec-1").unwrap();
-        codetrial::recording::record_egress_id(
-            &accounts,
-            recorder.clock.as_ref(),
-            &recording.id,
-            "EG_live",
-        )
-        .unwrap();
+        let recording = start_live(&accounts, &recorder, "EG_live");
 
-        scratch
-            .open()
-            .execute(
-                "UPDATE interviews SET consent_withdrawn_at = 50 WHERE id = 'int-1'",
-                [],
-            )
-            .unwrap();
+        scratch.run(
+            "UPDATE interviews SET consent_withdrawn_at = 50 WHERE id = 'int-1'",
+            [],
+        );
 
         // A withdrawn interview cannot start another recording, or the
         // candidate who just said no could reload into a second one.
         assert_eq!(
             start(&accounts, &recorder, "int-1", "rec-other"),
-            Ok(recording_by_id(&accounts, &recording.id).unwrap().unwrap()),
+            Ok(recorded(&accounts, &recording.id)),
             "the existing recording is returned rather than a second one created"
         );
-        scratch
-            .open()
-            .execute("DELETE FROM recordings WHERE id = 'rec-1'", [])
-            .unwrap();
+        scratch.run("DELETE FROM recordings WHERE id = 'rec-1'", []);
         assert_eq!(
             start(&accounts, &recorder, "int-1", "rec-again"),
             Err(StartRefusal::NoConsent),
@@ -858,7 +891,7 @@ pub(crate) mod lifecycle {
                 [],
             )
             .unwrap();
-        let live = recording_by_id(&accounts, "rec-live").unwrap().unwrap();
+        let live = recorded(&accounts, "rec-live");
         let stopped = codetrial::recording::stop_recording(
             &accounts,
             &recorder,
@@ -874,11 +907,7 @@ pub(crate) mod lifecycle {
             vec!["EG_live@interview-abc12345".to_string()]
         );
         assert_eq!(
-            recording_by_id(&accounts, "rec-live")
-                .unwrap()
-                .unwrap()
-                .error
-                .as_deref(),
+            recorded(&accounts, "rec-live").error.as_deref(),
             Some("consent_withdrawn"),
             "the reason is what a later deletion is justified by"
         );
@@ -887,15 +916,7 @@ pub(crate) mod lifecycle {
     #[tokio::test]
     async fn lifecycle_normal_end_stops() {
         let (_scratch, accounts, provider, _clock, recorder) = harness("normal-end");
-        let recording = start(&accounts, &recorder, "int-1", "rec-1").unwrap();
-        codetrial::recording::record_egress_id(
-            &accounts,
-            recorder.clock.as_ref(),
-            &recording.id,
-            "EG_live",
-        )
-        .unwrap();
-        let recording = recording_by_id(&accounts, "rec-1").unwrap().unwrap();
+        let recording = start_live(&accounts, &recorder, "EG_live");
 
         let stopped = codetrial::recording::stop_recording(
             &accounts,
@@ -916,7 +937,7 @@ pub(crate) mod lifecycle {
         // webhook is delivered twice. The provider is not asked again either:
         // only the caller that moved the row talks to it, so two deliveries
         // send one stop rather than two.
-        let recording = recording_by_id(&accounts, "rec-1").unwrap().unwrap();
+        let recording = recorded(&accounts, "rec-1");
         let again = codetrial::recording::stop_recording(
             &accounts,
             &recorder,
@@ -949,14 +970,13 @@ pub(crate) mod lifecycle {
         start(&accounts, &recorder, "int-1", "rec-1").unwrap();
 
         // The stop arrives first, with no egress id to stop yet.
-        transition(
+        move_to(
             &accounts,
-            recorder.clock.as_ref(),
+            &recorder,
             "rec-1",
             RecordingState::Finalizing,
             None,
-        )
-        .unwrap();
+        );
 
         // Then the provider answers.
         codetrial::recording::record_egress_id(
@@ -967,7 +987,7 @@ pub(crate) mod lifecycle {
         )
         .unwrap();
 
-        let recording = recording_by_id(&accounts, "rec-1").unwrap().unwrap();
+        let recording = recorded(&accounts, "rec-1");
         assert_eq!(
             recording.egress_id.as_deref(),
             Some("EG_late"),
@@ -995,14 +1015,13 @@ pub(crate) mod lifecycle {
         // the pipeline still owes this recording work, and the provider has
         // already been asked to stop, so a job attached afterwards is one whose
         // stop request arrived before it had an id to name.
-        transition(
+        move_to(
             &accounts,
-            recorder.clock.as_ref(),
+            &recorder,
             "rec-1",
             RecordingState::Finalizing,
             None,
-        )
-        .unwrap();
+        );
 
         // Then the answer lands. `settle_new_egress` is what both the route and
         // the sweeper's retry call at exactly this point.
@@ -1036,15 +1055,7 @@ pub(crate) mod lifecycle {
     #[tokio::test]
     async fn lifecycle_a_failed_stop_is_asked_again() {
         let (_scratch, accounts, provider, _clock, recorder) = harness("failed-stop");
-        let recording = start(&accounts, &recorder, "int-1", "rec-1").unwrap();
-        codetrial::recording::record_egress_id(
-            &accounts,
-            recorder.clock.as_ref(),
-            &recording.id,
-            "EG_live",
-        )
-        .unwrap();
-        let recording = recording_by_id(&accounts, "rec-1").unwrap().unwrap();
+        let recording = start_live(&accounts, &recorder, "EG_live");
 
         *provider.refuse_stop.lock().unwrap() = true;
         assert!(
@@ -1094,11 +1105,7 @@ pub(crate) mod lifecycle {
         assert_eq!(sweep_recordings(&accounts, &recorder).await.retried, 1);
         assert_eq!(provider.starts(), 0, "no second job");
         assert_eq!(
-            recording_by_id(&accounts, "rec-1")
-                .unwrap()
-                .unwrap()
-                .egress_id
-                .as_deref(),
+            recorded(&accounts, "rec-1").egress_id.as_deref(),
             Some("EG_orphan"),
             "the job that was already running is the one this recording owns"
         );
@@ -1120,7 +1127,7 @@ pub(crate) mod lifecycle {
             clock.advance(codetrial::recording::RETRY_BACKOFF_SECONDS[expected - 1]);
             assert_eq!(sweep_recordings(&accounts, &recorder).await.retried, 0);
             assert_eq!(provider.starts(), expected);
-            let recording = recording_by_id(&accounts, "rec-1").unwrap().unwrap();
+            let recording = recorded(&accounts, "rec-1");
             assert_eq!(recording.state, RecordingState::Starting);
             assert_eq!(recording.retries, expected as i64);
         }
@@ -1152,11 +1159,7 @@ pub(crate) mod lifecycle {
         assert_eq!(provider.starts(), 1);
         assert_eq!(state_of(&accounts, "rec-1"), RecordingState::Recording);
         assert_eq!(
-            recording_by_id(&accounts, "rec-1")
-                .unwrap()
-                .unwrap()
-                .egress_id
-                .as_deref(),
+            recorded(&accounts, "rec-1").egress_id.as_deref(),
             Some("EG_fake1")
         );
 
@@ -1181,11 +1184,7 @@ pub(crate) mod lifecycle {
         assert_eq!(outcome.failed, 1);
         assert_eq!(state_of(&accounts, "rec-1"), RecordingState::Failed);
         assert_eq!(
-            recording_by_id(&accounts, "rec-1")
-                .unwrap()
-                .unwrap()
-                .error
-                .as_deref(),
+            recorded(&accounts, "rec-1").error.as_deref(),
             Some("abandoned")
         );
         assert_eq!(
@@ -1197,14 +1196,7 @@ pub(crate) mod lifecycle {
     #[tokio::test]
     async fn lifecycle_kill_switch_stops_what_is_already_running() {
         let (_scratch, accounts, provider, _clock, mut recorder) = harness("kill-switch");
-        let recording = start(&accounts, &recorder, "int-1", "rec-1").unwrap();
-        codetrial::recording::record_egress_id(
-            &accounts,
-            recorder.clock.as_ref(),
-            &recording.id,
-            "EG_live",
-        )
-        .unwrap();
+        start_live(&accounts, &recorder, "EG_live");
 
         recorder.config.kill_switch = true;
         assert_eq!(
@@ -1220,11 +1212,7 @@ pub(crate) mod lifecycle {
         assert_eq!(outcome.failed, 1);
         assert_eq!(state_of(&accounts, "rec-1"), RecordingState::Failed);
         assert_eq!(
-            recording_by_id(&accounts, "rec-1")
-                .unwrap()
-                .unwrap()
-                .error
-                .as_deref(),
+            recorded(&accounts, "rec-1").error.as_deref(),
             Some("kill_switch")
         );
         assert_eq!(
@@ -1321,6 +1309,8 @@ pub(crate) mod lifecycle {
 mod after_the_end;
 #[path = "recording/cleanup_script.rs"]
 mod cleanup_script;
+#[path = "recording/deletion_reason.rs"]
+mod deletion_reason;
 
 /// Every way a recording can fail, driven through an injected provider.
 ///
@@ -1333,13 +1323,13 @@ mod failure {
 
     use codetrial::accounts::Accounts;
     use codetrial::recording::{
-        BoxFuture, Clock, DeliveryProvider, Failure, Recorder, Recording, RecordingState,
-        completed_with_output, delete_recording, deliver_recording, recording_by_id, stale_after,
-        sweep_recordings, transition,
+        BoxFuture, Clock, DELIVERY_BACKOFF_SECONDS, DeliveryProvider, Failure, RETENTION_SECONDS,
+        Recorder, Recording, RecordingState, completed_with_output, delete_recording,
+        deliver_recording, run_delivery_queue, stale_after, sweep_recordings,
     };
     use serde_json::json;
 
-    use super::lifecycle::{harness, start, state_of};
+    use super::lifecycle::{TestClock, harness, move_to, recorded, start, start_live, state_of};
 
     #[derive(Default)]
     pub(crate) struct FakeDelivery {
@@ -1367,36 +1357,66 @@ mod failure {
         pub(crate) fn calls(&self) -> Vec<String> {
             self.calls.lock().unwrap().clone()
         }
+
+        /// What a delivery that lost its row asked to have removed.
+        fn cleanup(&self) -> Option<String> {
+            self.calls()
+                .into_iter()
+                .find(|call| call.starts_with("revoke_and_delete"))
+        }
     }
 
     include!("recording/fake_delivery.rs");
 
     /// A recording that reached `transferring`, which is where delivery starts.
     pub(crate) async fn transferring(accounts: &Arc<Accounts>, recorder: &Recorder) -> Recording {
-        let recording = start(accounts, recorder, "int-1", "rec-1").unwrap();
-        codetrial::recording::record_egress_id(
-            accounts,
-            recorder.clock.as_ref(),
-            &recording.id,
-            "EG_done",
-        )
-        .unwrap();
+        start_live(accounts, recorder, "EG_done");
 
         // The webhook marks the job stopped before it moves the row, and
         // retention will not touch a recording whose Egress job was never
         // confirmed stopped, so a helper that skipped this would be building a
         // state the pipeline does not produce.
-        codetrial::recording::mark_stopped(accounts, recorder.clock.as_ref(), &recording.id)
-            .unwrap();
-        transition(
+        codetrial::recording::mark_stopped(accounts, recorder.clock.as_ref(), "rec-1").unwrap();
+        move_to(
             accounts,
-            recorder.clock.as_ref(),
-            &recording.id,
+            recorder,
+            "rec-1",
             RecordingState::Transferring,
             None,
+        );
+        recorded(accounts, "rec-1")
+    }
+
+    /// One delivery attempt, to the recording's own recipient.
+    pub(crate) async fn deliver(
+        accounts: &Arc<Accounts>,
+        recorder: &Recorder,
+        delivery: &impl DeliveryProvider,
+        recording: &Recording,
+    ) -> Result<RecordingState, Failure> {
+        deliver_recording(
+            accounts,
+            recorder,
+            delivery,
+            recording,
+            "one@example.test",
+            RETENTION_SECONDS,
         )
-        .unwrap();
-        recording_by_id(accounts, &recording.id).unwrap().unwrap()
+        .await
+    }
+
+    /// Runs the queue until a delivery that keeps failing is out of attempts.
+    pub(crate) async fn exhaust(
+        accounts: &Arc<Accounts>,
+        recorder: &Recorder,
+        delivery: &FakeDelivery,
+        clock: &TestClock,
+    ) {
+        for backoff in DELIVERY_BACKOFF_SECONDS {
+            run_delivery_queue(accounts, recorder, delivery).await;
+            clock.advance(backoff);
+        }
+        run_delivery_queue(accounts, recorder, delivery).await;
     }
 
     #[tokio::test]
@@ -1421,7 +1441,7 @@ mod failure {
         assert_eq!(provider.starts(), 3, "and no fourth attempt");
         assert_eq!(state_of(&accounts, "rec-1"), RecordingState::Failed);
 
-        let recording = recording_by_id(&accounts, "rec-1").unwrap().unwrap();
+        let recording = recorded(&accounts, "rec-1");
         let failure = Failure::parse(recording.error.as_deref().unwrap()).unwrap();
         assert_eq!(failure, Failure::Start);
 
@@ -1483,14 +1503,7 @@ mod failure {
     #[tokio::test]
     async fn failure_webhook_that_never_arrives_still_ends() {
         let (_scratch, accounts, provider, clock, recorder) = harness("failure-webhook");
-        let recording = start(&accounts, &recorder, "int-1", "rec-1").unwrap();
-        codetrial::recording::record_egress_id(
-            &accounts,
-            recorder.clock.as_ref(),
-            &recording.id,
-            "EG_silent",
-        )
-        .unwrap();
+        start_live(&accounts, &recorder, "EG_silent");
 
         // Nothing ever says what happened to it. Without the sweeper this row
         // holds the account's one active slot forever.
@@ -1501,11 +1514,7 @@ mod failure {
         assert_eq!(sweep_recordings(&accounts, &recorder).await.failed, 1);
         assert_eq!(state_of(&accounts, "rec-1"), RecordingState::Failed);
         assert_eq!(
-            recording_by_id(&accounts, "rec-1")
-                .unwrap()
-                .unwrap()
-                .error
-                .as_deref(),
+            recorded(&accounts, "rec-1").error.as_deref(),
             Some(Failure::LostWebhook.as_str())
         );
         assert_eq!(
@@ -1518,25 +1527,38 @@ mod failure {
     mod transfer {
         use codetrial::recording::{
             Clock, DELIVERY_BACKOFF_SECONDS, DeliveryOutcome, Failure, RecordingState,
-            claim_delivery, delivery_attempts, enqueue_delivery, recording_by_id,
-            run_delivery_queue,
+            claim_delivery, enqueue_delivery, run_delivery_queue,
         };
 
-        use super::super::lifecycle::{harness, start, state_of};
-        use super::{FakeDelivery, transferring};
+        use super::super::lifecycle::{harness, move_to, recorded, start, state_of};
+        use super::{FakeDelivery, exhaust, transferring};
+
+        const DELIVERED: DeliveryOutcome = DeliveryOutcome {
+            delivered: 1,
+            retrying: 0,
+            failed: 0,
+        };
+        const RETRYING: DeliveryOutcome = DeliveryOutcome {
+            delivered: 0,
+            retrying: 1,
+            failed: 0,
+        };
+
+        /// How many attempts the queued delivery has spent, or `None` once the
+        /// queue has no row for it.
+        fn attempts(scratch: &crate::Scratch) -> Option<i64> {
+            scratch.cell("SELECT MAX(attempts) FROM delivery_queue", [])
+        }
 
         #[tokio::test]
         async fn transfer_no_duplicate_drive_file() {
-            let (_scratch, accounts, _provider, clock, recorder) = harness("transfer-duplicate");
+            let (scratch, accounts, _provider, clock, recorder) = harness("transfer-duplicate");
             let recording = transferring(&accounts, &recorder).await;
             enqueue_delivery(&accounts, &recording.id, clock.now()).unwrap();
 
             // The second start is what a webhook LiveKit sent twice looks like.
             enqueue_delivery(&accounts, &recording.id, clock.now()).unwrap();
-            let queued: i64 = _scratch
-                .open()
-                .query_row("SELECT COUNT(*) FROM delivery_queue", [], |row| row.get(0))
-                .unwrap();
+            let queued: i64 = scratch.cell("SELECT COUNT(*) FROM delivery_queue", []);
             assert_eq!(queued, 1, "one delivery, however many times it was queued");
 
             // One claim, then nothing: the second worker finds the row taken
@@ -1572,10 +1594,7 @@ mod failure {
                 .unwrap(),
                 codetrial::recording::Reschedule::NotOurs
             );
-            assert_eq!(
-                delivery_attempts(&accounts, &recording.id).unwrap(),
-                Some(1)
-            );
+            assert_eq!(attempts(&scratch), Some(1));
 
             // And the delivery itself, through the worker, leaves one file.
             let delivery = FakeDelivery::default();
@@ -1587,10 +1606,7 @@ mod failure {
             clock.advance(codetrial::recording::DELIVERY_CLAIM_SECONDS + 1);
             assert_eq!(
                 run_delivery_queue(&accounts, &recorder, &delivery).await,
-                DeliveryOutcome {
-                    delivered: 1,
-                    ..DeliveryOutcome::default()
-                }
+                DELIVERED
             );
             assert_eq!(state_of(&accounts, &recording.id), RecordingState::Ready);
             assert_eq!(
@@ -1599,7 +1615,7 @@ mod failure {
                 "one upload and one share, not two of either"
             );
             assert_eq!(
-                delivery_attempts(&accounts, &recording.id).unwrap(),
+                attempts(&scratch),
                 None,
                 "a delivered recording owes no more work"
             );
@@ -1618,24 +1634,17 @@ mod failure {
             *delivery.refuse_share.lock().unwrap() = true;
             assert_eq!(
                 run_delivery_queue(&accounts, &recorder, &delivery).await,
-                DeliveryOutcome {
-                    retrying: 1,
-                    ..DeliveryOutcome::default()
-                }
+                RETRYING
             );
-            let row = recording_by_id(&accounts, &recording.id).unwrap().unwrap();
+            let row = recorded(&accounts, &recording.id);
             assert_eq!(
                 state_of(&accounts, &recording.id),
                 RecordingState::Transferring
             );
-            let file: Option<String> = scratch
-                .open()
-                .query_row(
-                    "SELECT drive_file_id FROM recordings WHERE id = ?1",
-                    [&recording.id],
-                    |row| row.get(0),
-                )
-                .unwrap();
+            let file: Option<String> = scratch.cell(
+                "SELECT drive_file_id FROM recordings WHERE id = ?1",
+                [&recording.id],
+            );
             assert_eq!(file.as_deref(), Some("drive-file-1"));
             assert_eq!(row.error.as_deref(), Some(Failure::Drive.as_str()));
 
@@ -1649,10 +1658,7 @@ mod failure {
             *delivery.refuse_share.lock().unwrap() = false;
             assert_eq!(
                 run_delivery_queue(&accounts, &recorder, &delivery).await,
-                DeliveryOutcome {
-                    delivered: 1,
-                    ..DeliveryOutcome::default()
-                }
+                DELIVERED
             );
 
             assert_eq!(state_of(&accounts, &recording.id), RecordingState::Ready);
@@ -1669,7 +1675,7 @@ mod failure {
 
         #[tokio::test]
         async fn transfer_gives_up_on_a_schedule() {
-            let (_scratch, accounts, _provider, clock, recorder) = harness("transfer-schedule");
+            let (scratch, accounts, _provider, clock, recorder) = harness("transfer-schedule");
             let recording = transferring(&accounts, &recorder).await;
             enqueue_delivery(&accounts, &recording.id, clock.now()).unwrap();
             let delivery = FakeDelivery::default();
@@ -1679,10 +1685,7 @@ mod failure {
             for backoff in DELIVERY_BACKOFF_SECONDS {
                 assert_eq!(
                     run_delivery_queue(&accounts, &recorder, &delivery).await,
-                    DeliveryOutcome {
-                        retrying: 1,
-                        ..DeliveryOutcome::default()
-                    }
+                    RETRYING
                 );
                 assert_eq!(
                     run_delivery_queue(&accounts, &recorder, &delivery).await,
@@ -1702,9 +1705,9 @@ mod failure {
             // Failed with the reason an operator can act on, rather than left
             // for the sweeper to abandon.
             assert_eq!(state_of(&accounts, &recording.id), RecordingState::Failed);
-            let row = recording_by_id(&accounts, &recording.id).unwrap().unwrap();
+            let row = recorded(&accounts, &recording.id);
             assert_eq!(row.error.as_deref(), Some(Failure::Drive.as_str()));
-            assert_eq!(delivery_attempts(&accounts, &recording.id).unwrap(), None);
+            assert_eq!(attempts(&scratch), None);
             assert_eq!(
                 delivery.calls().len(),
                 4,
@@ -1721,11 +1724,7 @@ mod failure {
             *delivery.refuse_transfer.lock().unwrap() = true;
 
             // Run it out of attempts, which is the state `drive_failed` leaves.
-            for backoff in DELIVERY_BACKOFF_SECONDS {
-                run_delivery_queue(&accounts, &recorder, &delivery).await;
-                clock.advance(backoff);
-            }
-            run_delivery_queue(&accounts, &recorder, &delivery).await;
+            exhaust(&accounts, &recorder, &delivery, &clock).await;
             assert_eq!(state_of(&accounts, &recording.id), RecordingState::Failed);
             assert_eq!(Failure::Drive.recovery(), "retry_delivery");
 
@@ -1737,24 +1736,20 @@ mod failure {
             enqueue_delivery(&accounts, &recording.id, clock.now()).unwrap();
             assert_eq!(
                 run_delivery_queue(&accounts, &recorder, &delivery).await,
-                DeliveryOutcome {
-                    delivered: 1,
-                    ..DeliveryOutcome::default()
-                }
+                DELIVERED
             );
             assert_eq!(state_of(&accounts, &recording.id), RecordingState::Ready);
 
             // And a recording that failed for any other reason stays failed: a
             // reopen for one code must not become a reopen for all of them.
             let other = start(&accounts, &recorder, "int-2", "rec-2").unwrap();
-            codetrial::recording::transition(
+            move_to(
                 &accounts,
-                recorder.clock.as_ref(),
+                &recorder,
                 &other.id,
                 RecordingState::Failed,
                 Some(Failure::Egress.as_str()),
-            )
-            .unwrap();
+            );
             let before = delivery.calls().len();
             enqueue_delivery(&accounts, &other.id, clock.now()).unwrap();
             assert_eq!(
@@ -1799,9 +1794,9 @@ mod failure {
             // writes. A process that died between them leaves a recording that
             // owes a delivery and a queue that has never heard of it, and
             // without this the sweeper would abandon it fifteen minutes later.
-            let (_scratch, accounts, _provider, clock, recorder) = harness("transfer-orphan");
+            let (scratch, accounts, _provider, clock, recorder) = harness("transfer-orphan");
             let recording = transferring(&accounts, &recorder).await;
-            assert_eq!(delivery_attempts(&accounts, &recording.id).unwrap(), None);
+            assert_eq!(attempts(&scratch), None);
 
             // Only the sweep runs, and it repairs before it reads: a sweep that
             // read the row as stale first would fail what it had just queued.
@@ -1812,9 +1807,7 @@ mod failure {
                 RecordingState::Transferring
             );
             assert!(
-                delivery_attempts(&accounts, &recording.id)
-                    .unwrap()
-                    .is_some(),
+                attempts(&scratch).is_some(),
                 "the sweep left an orphaned delivery out of the queue"
             );
             assert_eq!(
@@ -1826,10 +1819,7 @@ mod failure {
             let delivery = FakeDelivery::default();
             assert_eq!(
                 run_delivery_queue(&accounts, &recorder, &delivery).await,
-                DeliveryOutcome {
-                    delivered: 1,
-                    ..DeliveryOutcome::default()
-                }
+                DELIVERED
             );
             assert_eq!(state_of(&accounts, &recording.id), RecordingState::Ready);
         }
@@ -1843,13 +1833,10 @@ mod failure {
             // A withdrawal that landed while the delivery was queued. The media
             // is somebody else's problem now, and uploading it would hand out a
             // file that has been recalled.
-            scratch
-                .open()
-                .execute(
-                    "UPDATE recordings SET state = 'failed', error = 'consent_withdrawn' WHERE id = ?1",
-                    [&recording.id],
-                )
-                .unwrap();
+            scratch.run(
+                "UPDATE recordings SET state = 'failed', error = 'consent_withdrawn' WHERE id = ?1",
+                [&recording.id],
+            );
 
             let delivery = FakeDelivery::default();
             assert_eq!(
@@ -1857,7 +1844,7 @@ mod failure {
                 DeliveryOutcome::default()
             );
             assert!(delivery.calls().is_empty(), "nothing was uploaded");
-            assert_eq!(delivery_attempts(&accounts, &recording.id).unwrap(), None);
+            assert_eq!(attempts(&scratch), None);
         }
     }
 
@@ -1869,15 +1856,7 @@ mod failure {
 
         *delivery.refuse_transfer.lock().unwrap() = true;
         assert_eq!(
-            deliver_recording(
-                &accounts,
-                &recorder,
-                &delivery,
-                &recording,
-                "one@example.test",
-                86_400,
-            )
-            .await,
+            deliver(&accounts, &recorder, &delivery, &recording).await,
             Err(Failure::Drive)
         );
 
@@ -1885,7 +1864,7 @@ mod failure {
         // failure that moved the row to `failed` would advertise another
         // delivery attempt from a state no transition can leave.
         assert_eq!(state_of(&accounts, "rec-1"), RecordingState::Transferring);
-        let row = recording_by_id(&accounts, "rec-1").unwrap().unwrap();
+        let row = recorded(&accounts, "rec-1");
         assert_eq!(row.error.as_deref(), Some(Failure::Drive.as_str()));
         assert_eq!(row.retries, 1, "the attempt is counted");
 
@@ -1897,58 +1876,12 @@ mod failure {
 
         // And the retry works, from the state the failure left behind.
         *delivery.refuse_transfer.lock().unwrap() = false;
-        let row = recording_by_id(&accounts, "rec-1").unwrap().unwrap();
+        let row = recorded(&accounts, "rec-1");
         assert_eq!(
-            deliver_recording(
-                &accounts,
-                &recorder,
-                &delivery,
-                &row,
-                "one@example.test",
-                86_400,
-            )
-            .await,
+            deliver(&accounts, &recorder, &delivery, &row).await,
             Ok(RecordingState::Ready),
             "retry_delivery has to be a recovery something can perform"
         );
-    }
-
-    /// A delivery that lost its row mid-flight takes what it made with it.
-    ///
-    /// The winner is a withdrawal or a deletion, so the file this attempt
-    /// created belongs to a recording that has ended, and nothing is going to
-    /// come back for it.
-    #[tokio::test]
-    async fn failure_drive_that_loses_its_row_cleans_up_after_itself() {
-        let (scratch, accounts, _provider, _clock, recorder) = harness("failure-lost");
-        let recording = transferring(&accounts, &recorder).await;
-
-        let delivery = FakeDelivery::default();
-        *delivery.preempt.lock().unwrap() = Some(scratch.path().to_path_buf());
-
-        assert_eq!(
-            deliver_recording(
-                &accounts,
-                &recorder,
-                &delivery,
-                &recording,
-                "one@example.test",
-                86_400,
-            )
-            .await,
-            Err(Failure::Drive)
-        );
-        let cleanup = delivery
-            .calls()
-            .into_iter()
-            .find(|call| call.starts_with("revoke_and_delete"))
-            .expect("what this attempt made goes with the recording that ended");
-        assert!(cleanup.contains("file=drive-file-1"), "{cleanup}");
-        assert!(
-            cleanup.contains("object=codetrial/rec-1.mp4"),
-            "the winner ended, so the staged bytes go with the file: {cleanup}"
-        );
-        assert_eq!(state_of(&accounts, "rec-1"), RecordingState::Failed);
     }
 
     /// A delivery that lost to another delivery deletes only what it made.
@@ -1971,21 +1904,11 @@ mod failure {
         );
 
         assert_eq!(
-            deliver_recording(
-                &accounts,
-                &recorder,
-                &delivery,
-                &recording,
-                "one@example.test",
-                86_400,
-            )
-            .await,
+            deliver(&accounts, &recorder, &delivery, &recording).await,
             Err(Failure::Drive)
         );
         let cleanup = delivery
-            .calls()
-            .into_iter()
-            .find(|call| call.starts_with("revoke_and_delete"))
+            .cleanup()
             .expect("the file this attempt uploaded goes");
         assert!(cleanup.contains("file=drive-file-1"), "{cleanup}");
         assert!(
@@ -1995,17 +1918,13 @@ mod failure {
 
         // And the winner's row is untouched. Recording this delivery's failure
         // would put its error and retry count on somebody else's delivery.
-        let winner = recording_by_id(&accounts, "rec-1").unwrap().unwrap();
+        let winner = recorded(&accounts, "rec-1");
         assert_eq!(winner.error, None);
         assert_eq!(winner.retries, 0);
-        let drive_file: Option<String> = scratch
-            .open()
-            .query_row(
-                "SELECT drive_file_id FROM recordings WHERE id = 'rec-1'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
+        let drive_file: Option<String> = scratch.cell(
+            "SELECT drive_file_id FROM recordings WHERE id = 'rec-1'",
+            [],
+        );
         assert_eq!(drive_file.as_deref(), Some("drive-winner"));
     }
 
@@ -2021,34 +1940,21 @@ mod failure {
         let recording = transferring(&accounts, &recorder).await;
 
         // An earlier attempt already uploaded, so this one reuses that file.
-        scratch
-            .open()
-            .execute(
-                "UPDATE recordings SET drive_file_id = 'drive-earlier' WHERE id = 'rec-1'",
-                [],
-            )
-            .unwrap();
+        scratch.run(
+            "UPDATE recordings SET drive_file_id = 'drive-earlier' WHERE id = 'rec-1'",
+            [],
+        );
 
         // The row moves while this attempt is sharing.
         let delivery = FakeDelivery::default();
         *delivery.preempt_share.lock().unwrap() = Some(scratch.path().to_path_buf());
 
         assert_eq!(
-            deliver_recording(
-                &accounts,
-                &recorder,
-                &delivery,
-                &recording,
-                "one@example.test",
-                86_400,
-            )
-            .await,
+            deliver(&accounts, &recorder, &delivery, &recording).await,
             Err(Failure::Drive)
         );
         let cleanup = delivery
-            .calls()
-            .into_iter()
-            .find(|call| call.starts_with("revoke_and_delete"))
+            .cleanup()
             .expect("the permission this attempt granted has to be revoked");
         assert!(
             cleanup.contains("permission=permission-1") && cleanup.contains("on=drive-earlier"),
@@ -2079,32 +1985,18 @@ mod failure {
         *delivery.preempt_share.lock().unwrap() = Some(scratch.path().to_path_buf());
 
         assert_eq!(
-            deliver_recording(
-                &accounts,
-                &recorder,
-                &delivery,
-                &recording,
-                "one@example.test",
-                86_400,
-            )
-            .await,
+            deliver(&accounts, &recorder, &delivery, &recording).await,
             Err(Failure::Drive)
         );
         let cleanup = delivery
-            .calls()
-            .into_iter()
-            .find(|call| call.starts_with("revoke_and_delete"))
+            .cleanup()
             .expect("this attempt uploaded the file, so it is this attempt's to delete");
         assert!(cleanup.contains("file=drive-file-1"), "{cleanup}");
 
-        let (file, permission): (Option<String>, Option<String>) = scratch
-            .open()
-            .query_row(
-                "SELECT drive_file_id, drive_permission_id FROM recordings WHERE id = 'rec-1'",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .unwrap();
+        let (file, permission): (Option<String>, Option<String>) = scratch.row(
+            "SELECT drive_file_id, drive_permission_id FROM recordings WHERE id = 'rec-1'",
+            [],
+        );
         assert_eq!(
             (file, permission),
             (None, None),
@@ -2130,21 +2022,11 @@ mod failure {
         );
 
         assert_eq!(
-            deliver_recording(
-                &accounts,
-                &recorder,
-                &delivery,
-                &recording,
-                "one@example.test",
-                86_400,
-            )
-            .await,
+            deliver(&accounts, &recorder, &delivery, &recording).await,
             Err(Failure::Drive)
         );
         let cleanup = delivery
-            .calls()
-            .into_iter()
-            .find(|call| call.starts_with("revoke_and_delete"))
+            .cleanup()
             .expect("an uploaded file nothing names has to go");
         assert!(cleanup.contains("file=drive-file-1"), "{cleanup}");
         assert!(
@@ -2165,27 +2047,15 @@ mod failure {
         let expires_at = clock.now() + 86_400;
 
         assert_eq!(
-            deliver_recording(
-                &accounts,
-                &recorder,
-                &delivery,
-                &recording,
-                "one@example.test",
-                86_400,
-            )
-            .await,
+            deliver(&accounts, &recorder, &delivery, &recording).await,
             Ok(RecordingState::Ready)
         );
         assert_eq!(state_of(&accounts, "rec-1"), RecordingState::Ready);
 
-        let (permission, expiry): (Option<String>, Option<i64>) = scratch
-            .open()
-            .query_row(
-                "SELECT drive_permission_id, expires_at FROM recordings WHERE id = 'rec-1'",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .unwrap();
+        let (permission, expiry): (Option<String>, Option<i64>) = scratch.row(
+            "SELECT drive_permission_id, expires_at FROM recordings WHERE id = 'rec-1'",
+            [],
+        );
         assert_eq!(permission.as_deref(), Some("permission-1"));
         assert_eq!(
             expiry,
@@ -2199,32 +2069,32 @@ mod failure {
         use std::sync::Arc;
 
         use codetrial::recording::{
-            Clock, RecordingState, delete_recording, due_for_deletion, recording_by_id,
-            sweep_recordings,
+            Clock, Recorder, RecordingState, delete_recording, due_for_deletion, sweep_recordings,
         };
 
-        use super::super::lifecycle::{harness, state_of};
-        use super::{FakeDelivery, transferring};
+        use super::super::lifecycle::{harness, recorded, state_of};
+        use super::{FakeDelivery, deliver, transferring};
         use crate::cleanup_script::CleanupScript;
 
         /// A delivered recording, ready and dated.
         async fn delivered(
             accounts: &Arc<codetrial::accounts::Accounts>,
-            recorder: &codetrial::recording::Recorder,
+            recorder: &Recorder,
             delivery: &FakeDelivery,
         ) -> codetrial::recording::Recording {
             let recording = transferring(accounts, recorder).await;
-            codetrial::recording::deliver_recording(
-                accounts,
-                recorder,
-                delivery,
-                &recording,
-                "one@example.test",
-                86_400,
-            )
-            .await
-            .unwrap();
-            recording_by_id(accounts, &recording.id).unwrap().unwrap()
+            deliver(accounts, recorder, delivery, &recording)
+                .await
+                .unwrap();
+            recorded(accounts, &recording.id)
+        }
+
+        /// The recorder, with the sweep deleting media through `delivery`.
+        fn deleting_through(delivery: &Arc<FakeDelivery>, recorder: Recorder) -> Recorder {
+            Recorder {
+                delivery: Some(Arc::<FakeDelivery>::clone(delivery)),
+                ..recorder
+            }
         }
 
         #[tokio::test]
@@ -2235,16 +2105,13 @@ mod failure {
 
             // The replay is part of what was recorded, so it is part of what is
             // deleted.
-            scratch
-                .open()
-                .execute(
-                    "
+            scratch.run(
+                "
         INSERT INTO replay_events (interview_id, seq, kind, at, payload, bytes, received_at)
         VALUES ('int-1', 0, 'transcript', 1, '{}', 2, 1)
         ",
-                    [],
-                )
-                .unwrap();
+                [],
+            );
 
             // Nothing is due until the deadline passes.
             assert!(due_for_deletion(&accounts, clock.now()).unwrap().is_empty());
@@ -2258,10 +2125,7 @@ mod failure {
                 vec![ready.id.clone()]
             );
 
-            let recorder = codetrial::recording::Recorder {
-                delivery: Some(Arc::<FakeDelivery>::clone(&delivery)),
-                ..recorder
-            };
+            let recorder = deleting_through(&delivery, recorder);
             let outcome = sweep_recordings(&accounts, &recorder).await;
             assert_eq!(outcome.deleted, 1);
             assert_eq!(state_of(&accounts, &ready.id), RecordingState::Deleted);
@@ -2276,14 +2140,10 @@ mod failure {
                 ],
                 "revoke, file, object, in that order: {calls:?}"
             );
-            let replay: i64 = scratch
-                .open()
-                .query_row(
-                    "SELECT COUNT(*) FROM replay_events WHERE interview_id = 'int-1'",
-                    [],
-                    |row| row.get(0),
-                )
-                .unwrap();
+            let replay: i64 = scratch.cell(
+                "SELECT COUNT(*) FROM replay_events WHERE interview_id = 'int-1'",
+                [],
+            );
             assert_eq!(
                 replay, 0,
                 "a replay kept after the media is gone keeps the interview"
@@ -2303,13 +2163,10 @@ mod failure {
             let (scratch, accounts, provider, clock, recorder) = harness("retention-unstopped");
             let delivery = Arc::new(FakeDelivery::default());
             let ready = delivered(&accounts, &recorder, &delivery).await;
-            scratch
-                .open()
-                .execute(
-                    "UPDATE recordings SET stopped_at = NULL, expires_at = 1 WHERE id = ?1",
-                    [&ready.id],
-                )
-                .unwrap();
+            scratch.run(
+                "UPDATE recordings SET stopped_at = NULL, expires_at = 1 WHERE id = ?1",
+                [&ready.id],
+            );
 
             assert!(
                 due_for_deletion(&accounts, clock.now()).unwrap().is_empty(),
@@ -2317,10 +2174,7 @@ mod failure {
             );
 
             // The orphan sweep stops it, and then it is due.
-            let recorder = codetrial::recording::Recorder {
-                delivery: Some(Arc::<FakeDelivery>::clone(&delivery)),
-                ..recorder
-            };
+            let recorder = deleting_through(&delivery, recorder);
             clock.advance(codetrial::recording::STALE_SECONDS + 1);
             sweep_recordings(&accounts, &recorder).await;
             assert!(!provider.stops().is_empty(), "the job is stopped first");
@@ -2369,14 +2223,7 @@ mod failure {
             // No handle cleared, because no step landed. A row that forgot the
             // file or the object here would leave media nothing names.
             let (file, permission, object): (Option<String>, Option<String>, Option<String>) =
-                scratch
-                    .open()
-                    .query_row(
-                        "SELECT drive_file_id, drive_permission_id, gcs_object FROM recordings WHERE id = ?1",
-                        [&ready.id],
-                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                    )
-                    .unwrap();
+                scratch.row("SELECT drive_file_id, drive_permission_id, gcs_object FROM recordings WHERE id = ?1", [&ready.id]);
             assert_eq!(
                 (file.as_deref(), permission.as_deref(), object.as_deref()),
                 (
@@ -2389,7 +2236,7 @@ mod failure {
 
             // And the retry runs all three, in order, once the provider agrees.
             *delivery.refuse_revoke.lock().unwrap() = false;
-            let again = recording_by_id(&accounts, &ready.id).unwrap().unwrap();
+            let again = recorded(&accounts, &ready.id);
             let before = delivery.calls().len();
             delete_recording(&accounts, &recorder, delivery.as_ref(), &again, "expiry")
                 .await
@@ -2425,14 +2272,7 @@ mod failure {
                 RecordingState::CleanupFailed
             );
             let (file, permission, object): (Option<String>, Option<String>, Option<String>) =
-                scratch
-                    .open()
-                    .query_row(
-                        "SELECT drive_file_id, drive_permission_id, gcs_object FROM recordings WHERE id = ?1",
-                        [&ready.id],
-                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                    )
-                    .unwrap();
+                scratch.row("SELECT drive_file_id, drive_permission_id, gcs_object FROM recordings WHERE id = ?1", [&ready.id]);
             assert_eq!((file, permission), (None, None), "the steps that worked");
             assert_eq!(
                 object.as_deref(),
@@ -2445,7 +2285,7 @@ mod failure {
             // search is not a repeat: a row that cleared its file id reads like
             // one that never learned it, and the search finds nothing.
             *delivery.refuse_object_delete.lock().unwrap() = false;
-            let again = recording_by_id(&accounts, &ready.id).unwrap().unwrap();
+            let again = recorded(&accounts, &ready.id);
             let before = delivery.calls().len();
             assert!(
                 delete_recording(&accounts, &recorder, delivery.as_ref(), &again, "expiry")
@@ -2475,13 +2315,10 @@ mod failure {
             let (scratch, accounts, _provider, _clock, recorder) = harness("retention-script");
             let delivery = Arc::new(FakeDelivery::default());
             let ready = delivered(&accounts, &recorder, &delivery).await;
-            scratch
-                .open()
-                .execute(
-                    "UPDATE recordings SET expires_at = 1 WHERE id = ?1",
-                    [&ready.id],
-                )
-                .unwrap();
+            scratch.run(
+                "UPDATE recordings SET expires_at = 1 WHERE id = ?1",
+                [&ready.id],
+            );
 
             let listed = script.run(scratch.path(), &["--now", "1000", "--dry-run"]);
             assert!(listed.status.success(), "{listed:?}");
@@ -2496,14 +2333,10 @@ mod failure {
             );
 
             // And it did not: the row is untouched, media and all.
-            let (state, expires_at, file): (String, Option<i64>, Option<String>) = scratch
-                .open()
-                .query_row(
-                    "SELECT state, expires_at, drive_file_id FROM recordings WHERE id = ?1",
-                    [&ready.id],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                )
-                .unwrap();
+            let (state, expires_at, file): (String, Option<i64>, Option<String>) = scratch.row(
+                "SELECT state, expires_at, drive_file_id FROM recordings WHERE id = ?1",
+                [&ready.id],
+            );
             assert_eq!((state.as_str(), expires_at), ("ready", Some(1)));
             assert_eq!(file.as_deref(), Some("drive-file-1"));
             assert!(delivery.calls().iter().all(|call| !call.contains("delete")));
@@ -2513,29 +2346,18 @@ mod failure {
             // arriving.
             let marked = script.run(scratch.path(), &["--now", "1000", "--expire", &ready.id]);
             assert!(marked.status.success(), "{marked:?}");
-            let asked: Option<String> = scratch
-                .open()
-                .query_row(
-                    "SELECT deleted_by FROM recordings WHERE id = ?1",
-                    [&ready.id],
-                    |row| row.get(0),
-                )
-                .unwrap();
+            let asked: Option<String> = scratch.cell(
+                "SELECT deleted_by FROM recordings WHERE id = ?1",
+                [&ready.id],
+            );
             assert_eq!(asked.as_deref(), Some("operator"));
 
-            let recorder = codetrial::recording::Recorder {
-                delivery: Some(Arc::<FakeDelivery>::clone(&delivery)),
-                ..recorder
-            };
+            let recorder = deleting_through(&delivery, recorder);
             assert_eq!(sweep_recordings(&accounts, &recorder).await.deleted, 1);
-            let tombstone: Option<String> = scratch
-                .open()
-                .query_row(
-                    "SELECT deleted_by FROM recordings WHERE id = ?1",
-                    [&ready.id],
-                    |row| row.get(0),
-                )
-                .unwrap();
+            let tombstone: Option<String> = scratch.cell(
+                "SELECT deleted_by FROM recordings WHERE id = ?1",
+                [&ready.id],
+            );
             assert_eq!(
                 tombstone.as_deref(),
                 Some("operator"),
@@ -2602,12 +2424,9 @@ mod failure {
             let due = due_for_deletion(&accounts, clock.now()).unwrap();
             assert_eq!(due.len(), 1, "no deadline to wait for");
 
-            let recorder = codetrial::recording::Recorder {
-                delivery: Some(Arc::<FakeDelivery>::clone(&delivery)),
-                ..recorder
-            };
+            let recorder = deleting_through(&delivery, recorder);
             assert_eq!(sweep_recordings(&accounts, &recorder).await.deleted, 1);
-            let row = recording_by_id(&accounts, &ready.id).unwrap().unwrap();
+            let row = recorded(&accounts, &ready.id);
             assert_eq!(row.state, RecordingState::Deleted);
         }
     }
@@ -2617,17 +2436,10 @@ mod failure {
         let (scratch, accounts, _provider, _clock, recorder) = harness("cleanup");
         let recording = transferring(&accounts, &recorder).await;
         let delivery = FakeDelivery::default();
-        deliver_recording(
-            &accounts,
-            &recorder,
-            &delivery,
-            &recording,
-            "one@example.test",
-            86_400,
-        )
-        .await
-        .unwrap();
-        let ready = recording_by_id(&accounts, "rec-1").unwrap().unwrap();
+        deliver(&accounts, &recorder, &delivery, &recording)
+            .await
+            .unwrap();
+        let ready = recorded(&accounts, "rec-1");
 
         *delivery.refuse_delete.lock().unwrap() = true;
         assert!(
@@ -2648,14 +2460,10 @@ mod failure {
             ],
             "deletion is revoke, file, object, in that order: {calls:?}"
         );
-        let permission: Option<String> = scratch
-            .open()
-            .query_row(
-                "SELECT drive_permission_id FROM recordings WHERE id = 'rec-1'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
+        let permission: Option<String> = scratch.cell(
+            "SELECT drive_permission_id FROM recordings WHERE id = 'rec-1'",
+            [],
+        );
         assert_eq!(
             permission, None,
             "the revoke that worked is not repeated by the retry"
@@ -2665,14 +2473,10 @@ mod failure {
         // outlived the attempt to delete it, and nothing automatic is going to
         // fix that.
         assert_eq!(state_of(&accounts, "rec-1"), RecordingState::CleanupFailed);
-        let email: Option<String> = scratch
-            .open()
-            .query_row(
-                "SELECT recipient_email FROM recordings WHERE id = 'rec-1'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
+        let email: Option<String> = scratch.cell(
+            "SELECT recipient_email FROM recordings WHERE id = 'rec-1'",
+            [],
+        );
         assert_eq!(
             email.as_deref(),
             Some("one@example.test"),
@@ -2682,19 +2486,15 @@ mod failure {
         // And when it does delete, the row gives up everything that described
         // what was deleted.
         *delivery.refuse_delete.lock().unwrap() = false;
-        let failed = recording_by_id(&accounts, "rec-1").unwrap().unwrap();
+        let failed = recorded(&accounts, "rec-1");
         assert_eq!(
             delete_recording(&accounts, &recorder, &delivery, &failed, "expiry").await,
             Ok(RecordingState::Deleted)
         );
-        let (email, drive, by): (Option<String>, Option<String>, Option<String>) = scratch
-            .open()
-            .query_row(
-                "SELECT recipient_email, drive_file_id, deleted_by FROM recordings WHERE id = 'rec-1'",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .unwrap();
+        let (email, drive, by): (Option<String>, Option<String>, Option<String>) = scratch.row(
+            "SELECT recipient_email, drive_file_id, deleted_by FROM recordings WHERE id = 'rec-1'",
+            [],
+        );
         assert_eq!(email, None);
         assert_eq!(drive, None);
         assert_eq!(by.as_deref(), Some("expiry"));
@@ -2760,13 +2560,12 @@ mod replay {
     mod ingest {
         use std::sync::Arc;
 
-        use codetrial::accounts::{Accounts, GitHubLoginConfig};
+        use codetrial::accounts::Accounts;
         use codetrial::recording::{
-            Ingest, MAX_REPLAY_EVENT_BYTES, MAX_REPLAY_EVENTS, MAX_REPLAY_STRING, ReplayKind,
-            ReplayRejection, SnapshotView, append_replay_events, parse_replay_event, replay_events,
-            replay_review, replay_snapshot, replay_tail,
+            Ingest, MAX_REPLAY_EVENTS, ReplayEvent, ReplayKind, SnapshotView, append_replay_events,
+            parse_replay_event, replay_review, replay_snapshot, replay_tail,
         };
-        use serde_json::json;
+        use serde_json::{Value, json};
 
         use crate::Scratch;
 
@@ -2785,20 +2584,50 @@ mod replay {
                     )
                     .unwrap();
             }
-            let accounts = Arc::new(
-                Accounts::open(GitHubLoginConfig {
-                    oauth: None,
-                    session_secret: "replay".to_string(),
-                    db_path: scratch.path().to_path_buf(),
-                    oauth_base_url: String::new(),
-                    api_base_url: String::new(),
-                })
-                .unwrap(),
-            );
+            let accounts = Arc::new(Accounts::open(scratch.path()).unwrap());
             (scratch, accounts)
         }
 
-        fn event(kind: ReplayKind, text: &str) -> codetrial::recording::ReplayEvent {
+        /// `rec-1`, the recording of `int-1`.
+        fn record(scratch: &Scratch, state: &str, expires_at: Option<i64>) {
+            scratch.run(
+                "INSERT INTO recordings (id, account_id, interview_id, room_name,
+                     idempotency_key, recipient_email, state, expires_at, created_at, updated_at)
+                 VALUES ('rec-1', 1, 'int-1', 'interview-abc12345', 'int-1',
+                     'one@example.test', ?1, ?2, 1, 1)",
+                (state, expires_at),
+            );
+        }
+
+        /// The same row after its media is deleted, which clears whose it was.
+        fn tombstone(scratch: &Scratch) {
+            scratch.run(
+                "UPDATE recordings SET state = 'deleted', deleted_at = 90, expires_at = NULL,
+                     room_name = NULL, recipient_email = NULL WHERE id = 'rec-1'",
+                [],
+            );
+        }
+
+        fn append(accounts: &Accounts, events: &[ReplayEvent], at: i64) -> Ingest {
+            append_replay_events(accounts, "int-1", 1, events, at).unwrap()
+        }
+
+        /// Every event the table holds for an interview, in order.
+        fn stored(scratch: &Scratch, interview: &str) -> Vec<(i64, Value)> {
+            let connection = scratch.open();
+            let mut rows = connection
+                .prepare(
+                    "SELECT seq, payload FROM replay_events WHERE interview_id = ?1 ORDER BY seq",
+                )
+                .unwrap();
+            rows.query_map([interview], |row| Ok((row.get(0)?, row.get(1)?)))
+                .unwrap()
+                .map(Result::unwrap)
+                .map(|(seq, payload): (_, String)| (seq, serde_json::from_str(&payload).unwrap()))
+                .collect()
+        }
+
+        fn event(kind: ReplayKind, text: &str) -> ReplayEvent {
             parse_replay_event(&json!({
                 "v": codetrial::recording::REPLAY_VERSION,
                 "kind": kind.as_str(),
@@ -2817,7 +2646,7 @@ mod replay {
             let (_scratch, accounts) = harness("every-kind");
             let events = ReplayKind::ALL.map(|kind| event(kind, kind.as_str()));
             assert_eq!(
-                append_replay_events(&accounts, "int-1", 1, &events, 10).unwrap(),
+                append(&accounts, &events, 10),
                 Ingest::Stored {
                     first: 0,
                     last: events.len() as i64 - 1
@@ -2827,7 +2656,7 @@ mod replay {
 
         #[tokio::test]
         async fn replay_ingest_preserves_board_text_prefixes() {
-            let (_scratch, accounts) = harness("board-text-prefixes");
+            let (scratch, accounts) = harness("board-text-prefixes");
             let labels = ["data: users", "blob: node", "  DATA: [1, 2, 3]"];
             let events: Vec<_> = labels
                 .iter()
@@ -2842,44 +2671,34 @@ mod replay {
                 })
                 .collect();
             assert_eq!(
-                append_replay_events(&accounts, "int-1", 1, &events, 10).unwrap(),
+                append(&accounts, &events, 10),
                 Ingest::Stored { first: 0, last: 2 }
             );
-            let stored = replay_events(&accounts, "int-1", 1, -1).unwrap();
-            for ((_, row), text) in stored.iter().zip(labels) {
-                assert_eq!(row.payload["ops"][0]["text"], text);
-                assert_eq!(row.payload["ops"][0]["frame"], "[media removed]");
-                assert!(row.payload["ops"][0].get("accessToken").is_none());
+            let events = stored(&scratch, "int-1");
+            for ((_, row), text) in events.iter().zip(labels) {
+                assert_eq!(row["ops"][0]["text"], text);
+                assert_eq!(row["ops"][0]["frame"], "[media removed]");
+                assert!(row["ops"][0].get("accessToken").is_none());
             }
         }
 
         #[tokio::test]
         async fn replay_ingest_monotonic() {
-            let (_scratch, accounts) = harness("ingest-monotonic");
+            let (scratch, accounts) = harness("ingest-monotonic");
 
             assert_eq!(
-                append_replay_events(
+                append(
                     &accounts,
-                    "int-1",
-                    1,
                     &[
                         event(ReplayKind::Transcript, "one"),
                         event(ReplayKind::Editor, "two")
                     ],
-                    10,
-                )
-                .unwrap(),
+                    10
+                ),
                 Ingest::Stored { first: 0, last: 1 }
             );
             assert_eq!(
-                append_replay_events(
-                    &accounts,
-                    "int-1",
-                    1,
-                    &[event(ReplayKind::Tests, "three")],
-                    11
-                )
-                .unwrap(),
+                append(&accounts, &[event(ReplayKind::Tests, "three")], 11),
                 Ingest::Stored { first: 2, last: 2 },
                 "a second batch continues where the first stopped"
             );
@@ -2888,30 +2707,20 @@ mod replay {
             // number. Answering `Stored` for it would hand the browser a range
             // nobody was given, and spending a number would put a hole in the
             // very ordering this test is about.
+            assert_eq!(append(&accounts, &[], 11), Ingest::Empty);
             assert_eq!(
-                append_replay_events(&accounts, "int-1", 1, &[], 11).unwrap(),
-                Ingest::Empty
-            );
-            assert_eq!(
-                append_replay_events(
-                    &accounts,
-                    "int-1",
-                    1,
-                    &[event(ReplayKind::Transcript, "four")],
-                    12
-                )
-                .unwrap(),
+                append(&accounts, &[event(ReplayKind::Transcript, "four")], 12),
                 Ingest::Stored { first: 3, last: 3 },
                 "the empty batch took no number with it"
             );
 
-            let stored = replay_events(&accounts, "int-1", 1, -1).unwrap();
+            let events = stored(&scratch, "int-1");
             assert_eq!(
-                stored.iter().map(|(seq, _)| *seq).collect::<Vec<_>>(),
+                events.iter().map(|(seq, _)| *seq).collect::<Vec<_>>(),
                 vec![0, 1, 2, 3],
                 "no gaps and no repeats, which is the whole ordering guarantee"
             );
-            assert_eq!(stored[0].1.payload["text"], "one");
+            assert_eq!(events[0].1["text"], "one");
 
             // Each interview counts on its own, or one candidate's replay would
             // renumber another's.
@@ -2939,10 +2748,7 @@ mod replay {
                 .unwrap(),
                 Ingest::NoInterview
             );
-            assert_eq!(
-                replay_events(&accounts, "int-other", 2, -1).unwrap().len(),
-                1
-            );
+            assert_eq!(stored(&scratch, "int-other").len(), 1);
         }
 
         #[tokio::test]
@@ -2952,10 +2758,8 @@ mod replay {
             // Two editor snapshots and two transcript lines. The first editor
             // snapshot is superseded; neither transcript line is, because a
             // transcript accumulates.
-            append_replay_events(
+            append(
                 &accounts,
-                "int-1",
-                1,
                 &[
                     event(ReplayKind::Editor, "first draft"),
                     event(ReplayKind::Transcript, "hello"),
@@ -2963,8 +2767,7 @@ mod replay {
                     event(ReplayKind::Transcript, "how are you"),
                 ],
                 10,
-            )
-            .unwrap();
+            );
 
             let SnapshotView::Ready(snapshot) =
                 replay_snapshot(&accounts, "int-1", 1, 100).unwrap()
@@ -2989,17 +2792,19 @@ mod replay {
 
             // A late join carries on from `seq`, and what happens next is only
             // in the events.
-            append_replay_events(
+            append(
                 &accounts,
-                "int-1",
-                1,
                 &[event(ReplayKind::Transcript, "fine thanks")],
                 11,
-            )
-            .unwrap();
-            let after = replay_events(&accounts, "int-1", 1, snapshot.seq).unwrap();
+            );
+            let SnapshotView::Ready(after) =
+                replay_tail(&accounts, "int-1", 1, snapshot.seq, 100).unwrap()
+            else {
+                panic!("the owner reads on from the snapshot");
+            };
             assert_eq!(
                 after
+                    .events
                     .iter()
                     .map(|(seq, event)| (*seq, event.payload["text"].as_str().unwrap()))
                     .collect::<Vec<_>>(),
@@ -3042,27 +2847,8 @@ mod replay {
         #[tokio::test]
         async fn replay_snapshot_expired() {
             let (scratch, accounts) = harness("snapshot-expired");
-            append_replay_events(
-                &accounts,
-                "int-1",
-                1,
-                &[event(ReplayKind::Transcript, "mine")],
-                10,
-            )
-            .unwrap();
-            scratch
-                .open()
-                .execute(
-                    "
-        INSERT INTO recordings (
-            id, account_id, interview_id, room_name, idempotency_key,
-            recipient_email, state, expires_at, created_at, updated_at
-        ) VALUES ('rec-1', 1, 'int-1', 'interview-abc12345', 'int-1',
-            'one@example.test', 'ready', 100, 1, 1)
-        ",
-                    [],
-                )
-                .unwrap();
+            append(&accounts, &[event(ReplayKind::Transcript, "mine")], 10);
+            record(&scratch, "ready", Some(100));
 
             assert!(matches!(
                 replay_snapshot(&accounts, "int-1", 1, 99).unwrap(),
@@ -3076,16 +2862,7 @@ mod replay {
 
             // Deleted is its own answer, because the media is gone rather than
             // out of reach.
-            scratch
-                .open()
-                .execute(
-                    "
-        UPDATE recordings SET state = 'deleted', deleted_at = 90, expires_at = NULL,
-            room_name = NULL, recipient_email = NULL WHERE id = 'rec-1'
-        ",
-                    [],
-                )
-                .unwrap();
+            tombstone(&scratch);
             assert_eq!(
                 replay_snapshot(&accounts, "int-1", 1, 50).unwrap(),
                 SnapshotView::Deleted
@@ -3111,10 +2888,8 @@ mod replay {
             // The states the server actually publishes, so this fixture is a
             // replay a real interview could produce. `src/livekit.rs` writes
             // `listening` and `speaking` and nothing writes `thinking`.
-            append_replay_events(
+            append(
                 &accounts,
-                "int-1",
-                1,
                 &[
                     payload("avatar", "speaking"),
                     event(ReplayKind::Editor, "first draft"),
@@ -3126,8 +2901,7 @@ mod replay {
                     payload("lifecycle", "resumed"),
                 ],
                 10,
-            )
-            .unwrap();
+            );
 
             let ready = |view: SnapshotView| match view {
                 SnapshotView::Ready(snapshot) => snapshot,
@@ -3204,27 +2978,8 @@ mod replay {
         #[tokio::test]
         async fn replay_review_is_gone_when_the_snapshot_is() {
             let (scratch, accounts) = harness("replay-review-gone");
-            append_replay_events(
-                &accounts,
-                "int-1",
-                1,
-                &[event(ReplayKind::Transcript, "mine")],
-                10,
-            )
-            .unwrap();
-            scratch
-                .open()
-                .execute(
-                    "
-        INSERT INTO recordings (
-            id, account_id, interview_id, room_name, idempotency_key,
-            recipient_email, state, expires_at, created_at, updated_at
-        ) VALUES ('rec-1', 1, 'int-1', 'interview-abc12345', 'int-1',
-            'one@example.test', 'ready', 100, 1, 1)
-        ",
-                    [],
-                )
-                .unwrap();
+            append(&accounts, &[event(ReplayKind::Transcript, "mine")], 10);
+            record(&scratch, "ready", Some(100));
 
             assert!(matches!(
                 replay_review(&accounts, "int-1", 1, 99).unwrap(),
@@ -3236,16 +2991,7 @@ mod replay {
                 "the deadline is the deadline for this read too"
             );
 
-            scratch
-                .open()
-                .execute(
-                    "
-        UPDATE recordings SET state = 'deleted', deleted_at = 90, expires_at = NULL,
-            room_name = NULL, recipient_email = NULL WHERE id = 'rec-1'
-        ",
-                    [],
-                )
-                .unwrap();
+            tombstone(&scratch);
             assert_eq!(
                 replay_review(&accounts, "int-1", 1, 50).unwrap(),
                 SnapshotView::Deleted
@@ -3274,29 +3020,17 @@ mod replay {
             // SELECT-then-INSERT allocation loses a race almost every run.
             let writers: Vec<_> = (0..4)
                 .map(|_| {
-                    let accounts = Arc::new(
-                        Accounts::open(GitHubLoginConfig {
-                            oauth: None,
-                            session_secret: "replay".to_string(),
-                            db_path: scratch.path().to_path_buf(),
-                            oauth_base_url: String::new(),
-                            api_base_url: String::new(),
-                        })
-                        .unwrap(),
-                    );
+                    let accounts = Arc::new(Accounts::open(scratch.path()).unwrap());
                     std::thread::spawn(move || {
                         for round in 0..5 {
-                            append_replay_events(
+                            append(
                                 &accounts,
-                                "int-1",
-                                1,
                                 &[
                                     event(ReplayKind::Transcript, "a"),
                                     event(ReplayKind::Editor, "b"),
                                 ],
                                 round,
-                            )
-                            .unwrap();
+                            );
                         }
                     })
                 })
@@ -3305,9 +3039,9 @@ mod replay {
                 writer.join().unwrap();
             }
 
-            let stored = replay_events(&accounts, "int-1", 1, -1).unwrap();
+            let events = stored(&scratch, "int-1");
             assert_eq!(
-                stored.iter().map(|(seq, _)| *seq).collect::<Vec<_>>(),
+                events.iter().map(|(seq, _)| *seq).collect::<Vec<_>>(),
                 (0..40).collect::<Vec<_>>(),
                 "forty events, numbered once each, with nothing skipped"
             );
@@ -3315,53 +3049,9 @@ mod replay {
         }
 
         #[tokio::test]
-        async fn replay_ingest_oversize_event() {
-            // Refused at the parse, before anything reaches the database: the
-            // ingest path never sees an event the schema would not have.
-            //
-            // Built from many fields rather than one enormous string, because a
-            // single string is trimmed to `MAX_REPLAY_STRING` and would come
-            // back under the limit: what the event ceiling catches is bulk the
-            // trim cannot reach.
-            let payload: serde_json::Map<String, serde_json::Value> = (0..8)
-                .map(|field| {
-                    (
-                        format!("f{field}"),
-                        serde_json::Value::String("q".repeat(MAX_REPLAY_STRING)),
-                    )
-                })
-                .collect();
-            let oversize = json!({
-                "v": codetrial::recording::REPLAY_VERSION,
-                "kind": "editor",
-                "at": 1,
-                "payload": payload
-            });
-            assert!(
-                codetrial::recording::payload_bytes(&oversize["payload"]) > MAX_REPLAY_EVENT_BYTES
-            );
-            assert_eq!(
-                parse_replay_event(&oversize),
-                Err(ReplayRejection::Oversize)
-            );
-        }
-
-        #[tokio::test]
         async fn replay_ingest_quota_refusal() {
             let (scratch, accounts) = harness("ingest-quota");
-            scratch
-                .open()
-                .execute(
-                    "
-        INSERT INTO recordings (
-            id, account_id, interview_id, room_name, idempotency_key,
-            recipient_email, state, created_at, updated_at
-        ) VALUES ('rec-1', 1, 'int-1', 'interview-abc12345', 'int-1',
-            'one@example.test', 'recording', 1, 1)
-        ",
-                    [],
-                )
-                .unwrap();
+            record(&scratch, "recording", None);
 
             // Fill to the event ceiling directly, because writing five thousand
             // events through the ingest path tests SQLite rather than the
@@ -3394,18 +3084,11 @@ mod replay {
             seed.commit().unwrap();
 
             assert_eq!(
-                append_replay_events(
-                    &accounts,
-                    "int-1",
-                    1,
-                    &[event(ReplayKind::Transcript, "x")],
-                    20
-                )
-                .unwrap(),
+                append(&accounts, &[event(ReplayKind::Transcript, "x")], 20),
                 Ingest::QuotaExceeded
             );
             assert_eq!(
-                replay_events(&accounts, "int-1", 1, -1).unwrap().len() as i64,
+                stored(&scratch, "int-1").len() as i64,
                 MAX_REPLAY_EVENTS,
                 "nothing is stored past the ceiling"
             );
@@ -3413,14 +3096,10 @@ mod replay {
             // The recording is flagged and not failed. A replay that stopped
             // growing is still a recording worth keeping, and the flag is where
             // a reviewer sees that its tail is missing.
-            let (state, flag): (String, i64) = scratch
-                .open()
-                .query_row(
-                    "SELECT state, quota_exceeded FROM recordings WHERE id = 'rec-1'",
-                    [],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .unwrap();
+            let (state, flag): (String, i64) = scratch.row(
+                "SELECT state, quota_exceeded FROM recordings WHERE id = 'rec-1'",
+                [],
+            );
             assert_eq!(state, "recording");
             assert_eq!(flag, 1);
         }

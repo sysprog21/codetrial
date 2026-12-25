@@ -439,26 +439,8 @@ class PermitService:
         self.joined = False
         self._server = None
         self._thread = None
-        self._replay()
 
     # -- ledger -----------------------------------------------------------
-
-    def _replay(self):
-        """Counts survive a launcher restart because the ledger is the truth."""
-        if not os.path.exists(self.ledger_path):
-            return
-        with open(self.ledger_path) as handle:
-            for line in handle:
-                try:
-                    event = json.loads(line)
-                except ValueError:
-                    continue
-                if event.get("event") == "grant":
-                    self.granted[event["action_id"]] = event["seq"]
-                elif event.get("event") == "fault":
-                    self.fault = event.get("reason")
-                    self.phase = "draining"
-                    self.phase_reason = self.fault
 
     def _record(self, event):
         line = json.dumps(event, sort_keys=True) + "\n"

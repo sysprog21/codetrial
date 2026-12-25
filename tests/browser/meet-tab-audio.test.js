@@ -288,7 +288,7 @@ test("meet presentation releases the camera without accusing the candidate", () 
   );
   assert.match(
     read("../src/agent/integrity.rs"),
-    /"CAMERA_RELEASED_TO_PRESENTER" => "CAMERA_RELEASED_TO_PRESENTER"/,
+    /const EVENT_TYPES: &\[&str\] = &\[[^\]]*"CAMERA_RELEASED_TO_PRESENTER",/,
     "the server must accept the event type, or the evidence is dropped",
   );
 });

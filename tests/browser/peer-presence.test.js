@@ -1,23 +1,16 @@
-import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { launchChromium, startStaticServer } from "./source.js";
+import {
+  base,
+  browserSuite,
+  it,
+  openPage,
+  waitForWords,
+  serveLiveKit,
+} from "./suite.js";
 import { until } from "./wait.js";
-let browser, server, base;
-before(async () => {
-  browser = await launchChromium();
-  if (browser) ({ server, base } = await startStaticServer());
-});
-after(async () => {
-  await browser?.close();
-  await new Promise((resolve) => (server ? server.close(resolve) : resolve()));
-});
+browserSuite();
 async function fixture(t) {
-  if (!browser) {
-    t.skip("playwright chromium unavailable");
-    return;
-  }
-  const page = await browser.newPage();
-  t.after(() => page.close());
+  const page = await openPage(t);
   await page.route("**/api/peer/profile", (route) =>
     route.fulfill({ json: { nickname: "Lucky7" } }),
   );
@@ -34,17 +27,14 @@ async function fixture(t) {
   await page.route("**/api/peer/sessions", (route) =>
     route.fulfill({ json: { sessions: [] } }),
   );
-  await page.route("**/vendor/livekit-client.js", (route) =>
-    route.fulfill({
-      contentType: "text/javascript",
-      body: `window.waitingConnects=0;window.waitingDisconnects=0;window.LivekitClient={Room:class{async connect(){window.waitingConnects++}async disconnect(){window.waitingDisconnects++}}};`,
-    }),
+  await serveLiveKit(
+    page,
+    `window.waitingConnects=0;window.waitingDisconnects=0;window.LivekitClient={Room:class{async connect(){window.waitingConnects++}async disconnect(){window.waitingDisconnects++}}};`,
   );
   return page;
 }
-test("availability requires opt-in and opting out leaves the waiting room", async (t) => {
+it("availability requires opt-in and opting out leaves the waiting room", async (t) => {
   const page = await fixture(t);
-  if (!page) return;
   let published = 0,
     removed = 0;
   let active = false;
@@ -81,20 +71,15 @@ test("availability requires opt-in and opting out leaves the waiting room", asyn
   await page.locator("#peer-opt-in").check();
   await page.locator("#peer-available").click();
   await page.waitForFunction(() => window.waitingConnects === 1);
-  await page.waitForFunction(() =>
-    document
-      .getElementById("peer-presence-status")
-      .textContent.includes("You are visible"),
-  );
+  await waitForWords(page, "#peer-presence-status", "You are visible");
   assert.equal(removed, 0);
   assert.equal(published, 1);
   await page.locator("#peer-opt-in").uncheck();
   await page.waitForFunction(() => window.waitingDisconnects === 1);
   assert.equal(removed, 1);
 });
-test("opting out while availability is being created withdraws it", async (t) => {
+it("opting out while availability is being created withdraws it", async (t) => {
   const page = await fixture(t);
-  if (!page) return;
   let removed = 0;
   let release;
   const gate = new Promise((resolve) => (release = resolve));
@@ -124,9 +109,8 @@ test("opting out while availability is being created withdraws it", async (t) =>
   assert.equal(removed, 1);
   assert.equal(await page.evaluate(() => window.waitingConnects ?? 0), 0);
 });
-test("a lobby poll during availability creation does not undo the opt-out", async (t) => {
+it("a lobby poll during availability creation does not undo the opt-out", async (t) => {
   const page = await fixture(t);
-  if (!page) return;
   await page.addInitScript(() => {
     window.peerTicks = [];
     const original = window.setInterval;
@@ -180,9 +164,8 @@ test("a lobby poll during availability creation does not undo the opt-out", asyn
   assert.equal(removed >= 1, true);
   assert.equal(await page.evaluate(() => window.waitingConnects ?? 0), 0);
 });
-test("roster join request needs both confirmations and explicit observer consent", async (t) => {
+it("roster join request needs both confirmations and explicit observer consent", async (t) => {
   const page = await fixture(t);
-  if (!page) return;
   let requested = 0,
     confirmed = 0;
   const request = {
@@ -264,16 +247,15 @@ test("roster join request needs both confirmations and explicit observer consent
     path: "/tmp/codetrial-reciprocal-lobby-mobile.png",
     fullPage: true,
   });
-  await page.waitForFunction(() =>
-    document
-      .getElementById("peer-requests")
-      .textContent.includes("Waiting for partner confirmation"),
+  await waitForWords(
+    page,
+    "#peer-requests",
+    "Waiting for partner confirmation",
   );
 });
 
-test("nickname is required before roster and rejects non-alphanumeric or digit-only names", async (t) => {
+it("nickname is required before roster and rejects non-alphanumeric or digit-only names", async (t) => {
   const page = await fixture(t);
-  if (!page) return;
   let rosterReads = 0,
     saves = 0;
   await page.route("**/api/peer/profile", (route) => {
@@ -309,17 +291,12 @@ test("nickname is required before roster and rejects non-alphanumeric or digit-o
   await page.locator("#peer-nickname").fill("Lucky7");
   await page.locator("#peer-profile-save").click();
   await page.locator("#peer-content").waitFor({ state: "visible" });
-  await page.waitForFunction(() =>
-    document
-      .getElementById("peer-available-list")
-      .textContent.includes("No partners"),
-  );
+  await waitForWords(page, "#peer-available-list", "No partners");
   assert.ok(rosterReads > 0);
 });
 
-test("historical paired requests do not reopen completed sessions", async (t) => {
+it("historical paired requests do not reopen completed sessions", async (t) => {
   const page = await fixture(t);
-  if (!page) return;
   let staleReads = 0;
   await page.route("**/api/peer/lobby", (route) =>
     route.fulfill({
@@ -346,25 +323,18 @@ test("historical paired requests do not reopen completed sessions", async (t) =>
     return route.fulfill({ status: 404, json: {} });
   });
   await page.goto(`${base}/peer-lobby.html`);
-  await page.waitForFunction(() =>
-    document
-      .getElementById("peer-requests")
-      .textContent.includes("Both participants confirmed"),
-  );
+  await waitForWords(page, "#peer-requests", "Both participants confirmed");
   assert.equal(staleReads, 0);
   assert.equal(await page.locator("#peer-session").isHidden(), true);
 });
 
-test("waiting room reconnect obtains a fresh token with immutable settings", async (t) => {
+it("waiting room reconnect obtains a fresh token with immutable settings", async (t) => {
   const page = await fixture(t);
-  if (!page) return;
   const proposals = [];
   let active = false;
-  await page.route("**/vendor/livekit-client.js", (route) =>
-    route.fulfill({
-      contentType: "text/javascript",
-      body: `window.waitingRooms=[];window.LivekitClient={RoomEvent:{Disconnected:'disconnected'},Room:class{handlers=new Map();constructor(){window.waitingRooms.push(this)}on(k,f){this.handlers.set(k,f)}async connect(url,token){this.token=token}async disconnect(){this.closed=true;this.handlers.get('disconnected')?.()}}};`,
-    }),
+  await serveLiveKit(
+    page,
+    `window.waitingRooms=[];window.LivekitClient={RoomEvent:{Disconnected:'disconnected'},Room:class{handlers=new Map();constructor(){window.waitingRooms.push(this)}on(k,f){this.handlers.set(k,f)}async connect(url,token){this.token=token}async disconnect(){this.closed=true;this.handlers.get('disconnected')?.()}}};`,
   );
   await page.route("**/api/peer/lobby", (route) =>
     route.fulfill({
@@ -404,9 +374,8 @@ test("waiting room reconnect obtains a fresh token with immutable settings", asy
   assert.equal(await page.evaluate(() => window.waitingRooms[0].closed), true);
 });
 
-test("a match whose session fails to load is retried on the next poll", async (t) => {
+it("a match whose session fails to load is retried on the next poll", async (t) => {
   const page = await fixture(t);
-  if (!page) return;
   let loads = 0;
   const session = {
     sessionId: "s1",

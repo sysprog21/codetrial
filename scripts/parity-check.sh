@@ -9,25 +9,6 @@ cleanup()
 }
 trap cleanup EXIT INT TERM
 
-if [ "${PARITY_CHECK_VALIDATE_FIXTURES_ONLY:-}" ]; then
-    PY_CAPTURE="$ROOT/tests/golden/browser-python.json" node << 'NODE'
-const fs = require("fs");
-const capture = JSON.parse(fs.readFileSync(process.env.PY_CAPTURE, "utf8"));
-function assert(condition, message) {
-  if (!condition) {
-    console.error(message);
-    process.exit(1);
-  }
-}
-assert(capture.problemTitle === "Two Sum", "browser reference problem mismatch");
-// A recording of what the Python implementation did, so it keeps whatever
-// speaker label that run produced. Do not update it to match the current agent.
-assert(capture.firstTranscriptSpeaker === "alex", "browser reference speaker mismatch");
-assert(Number.isInteger(capture.transcriptSegmentCount) && capture.transcriptSegmentCount > 0, "browser reference missing transcript");
-NODE
-    exit 0
-fi
-
 BROWSER_CHECK_AGENT=rust BROWSER_CHECK_CAPTURE="$TMP/rust.json" "$ROOT/scripts/browser-check.sh"
 
 PY_CAPTURE="$ROOT/tests/golden/browser-python.json" RUST_CAPTURE="$TMP/rust.json" WEB_ROOT="$ROOT/web" node << 'NODE'

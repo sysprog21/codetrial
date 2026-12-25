@@ -39,11 +39,9 @@ fn token_without_a_length_gets_the_configured_default() {
         for body in bodies {
             let response = token_response(
                 &TokenConfig {
-                    api_key: "devkey",
-                    api_secret: "devsecret",
-                    server_url: "wss://example.livekit.cloud",
                     recording_max_min,
                     default_duration_min,
+                    ..TOKEN_CONFIG
                 },
                 body,
                 "interview-fixed",

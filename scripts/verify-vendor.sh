@@ -42,7 +42,8 @@ status=0
 # Every vendored file needs a line in the SHA256SUMS beside it. `basename` is
 # what the sums files record, matching the `cd && sha256sum -c` convention.
 # README and LICENSE are provenance, not bytes the browser runs, so they are the
-# only things allowed to be unpinned.
+# only things allowed to be unpinned. A link is served like the file it names,
+# so it needs its own line too.
 #
 # Collected rather than piped into the loop, for two reasons. A pipeline reports
 # the status of its last command, so `find | while` skips a subtree it cannot
@@ -53,7 +54,8 @@ status=0
 # The `||` has to stay out here rather than move into a helper the two walks
 # share: `exit` inside `$(...)` leaves the substitution, not the script, and the
 # silent pass is back.
-files=$(find "$VENDOR" -type f ! -name SHA256SUMS ! -name FETCH ! -name 'README*' ! -name 'LICENSE*') \
+files=$(find "$VENDOR" -type f ! -name SHA256SUMS ! -name FETCH ! -name 'README*' ! -name 'LICENSE*' \
+    -o ! -type f ! -type d) \
     || {
         echo "verify-vendor: cannot scan ${VENDOR#"$ROOT"/}" >&2
         exit 1
@@ -62,7 +64,8 @@ files=$(find "$VENDOR" -type f ! -name SHA256SUMS ! -name FETCH ! -name 'README*
 while read -r file; do
     [ -n "$file" ] || continue
     sums=$(dirname "$file")/SHA256SUMS
-    if [ ! -f "$sums" ] || ! grep -qF "  $(basename "$file")" "$sums"; then
+    # The whole name, or the pin of a.js.map would cover an unpinned a.js.
+    if [ ! -f "$sums" ] || ! sed 's/^[^ ]* [ *]//' "$sums" | grep -qxF -e "${file##*/}"; then
         echo "unpinned vendored file: ${file#"$ROOT"/}" >&2
         status=1
     fi

@@ -262,3 +262,73 @@ test("a restored page that lost its Start asks for the PIN again", () => {
   assert.equal(log.at(-1)[1].code, "unlock_required");
   assert.equal(st.attempt, "preparing");
 });
+
+test("an unsubscribed audio track takes its element with it", async () => {
+  const handlers = {};
+  const page = [];
+  spyHost([], {
+    api: () => async () => ({
+      agentIdentity: "agent",
+      serverUrl: "wss://example",
+      token: "token",
+      roomName: "r",
+    }),
+    Room: () =>
+      class {
+        localParticipant = {
+          publishTrack: async () => {},
+          publishData: async () => {
+            st.state ??= { phase: "setup" };
+          },
+        };
+        on(event, handler) {
+          handlers[event] = handler;
+        }
+        async connect() {}
+      },
+    RoomEvent: () => ({
+      TrackSubscribed: "track",
+      TrackUnsubscribed: "untrack",
+      DataReceived: "data",
+      Disconnected: "disconnected",
+      ParticipantDisconnected: "participantDisconnected",
+    }),
+    Track: () => ({ Source: { Microphone: "microphone" } }),
+  });
+  document.fullscreenEnabled = true;
+  document.body = { append: (element) => page.push(element) };
+  Object.assign(st, {
+    taskId: "t",
+    task: { taskId: "t", setupTimeoutSeconds: 5 },
+    media: { getAudioTracks: () => [{}] },
+  });
+  // The SDK detaches a track before it announces the unsubscription, so by
+  // then the track names no elements.
+  const track = (name) => ({
+    kind: "audio",
+    attach: () => ({
+      name,
+      dataset: {},
+      remove() {
+        page.splice(page.indexOf(this), 1);
+      },
+    }),
+    detach: () => [],
+  });
+  const names = () => page.map((element) => element.name);
+  try {
+    await connect();
+    const [first, other, again] = ["first", "other", "again"].map(track);
+    handlers.track(first);
+    handlers.track(other);
+    handlers.untrack(first);
+    assert.deepEqual(names(), ["other"], "only the track that left goes");
+    handlers.track(again);
+    assert.deepEqual(names(), ["other", "again"]);
+    handlers.untrack({ kind: "video" });
+    assert.deepEqual(names(), ["other", "again"]);
+  } finally {
+    Object.assign(st, { room: undefined, state: undefined, media: null });
+    delete document.body;
+  }
+});

@@ -13,6 +13,7 @@ use crate::livekit::turn::speakers::close_turn;
 // The room half's test module owns the audio fixture, because the room half
 // owns the track it is a stand-in for.
 use crate::livekit::GEMINI_OUTPUT_AUDIO_SAMPLE_RATE;
+use crate::livekit::tests::startup::room_context;
 use crate::livekit::tests::{accept_timed, observed_source, receive_test_run, test_output_audio};
 
 #[test]
@@ -126,6 +127,7 @@ fn continuity_reminders_leave_opening_default_and_inactive_inputs_alone() {
 
 include!("session_parts/tool_execution.rs");
 include!("session_parts/timing_and_latency.rs");
+include!("session_parts/floor_log.rs");
 
 #[test]
 fn timing_transcripts_follow_the_existing_late_fragment_guard() {
@@ -2077,8 +2079,7 @@ fn compact_prefaces_keep_distinct_reasoning_and_fall_back_for_large_unique_notes
         editor_read_text(&state, None),
         crate::agent::read_editor_text(
             &state.language,
-            &state.code,
-            1,
+            &crate::agent::numbered(&state.code),
             None,
             0,
             crate::agent::minutes_left(&state)
@@ -3637,6 +3638,23 @@ fn provider_interruption_preserves_tool_only_debt_on_both_playout_paths() {
     }
 }
 
+/// The provider cuts the generation answering a finished candidate turn.
+fn interrupt_answer(activity: &mut RuntimeActivity, audio: &mut OutputAudio, cut: Instant) {
+    let (accepted, debt) =
+        accept_event_with_reply_debt(&GeminiEvent::Interrupted, activity, false, cut);
+    assert!(accepted);
+    settle_interruption_debt(
+        &mut RuntimeState {
+            transcript: vec!["Candidate: question".to_string()],
+            ..RuntimeState::default()
+        },
+        Interruptible::Yes,
+        activity,
+        audio,
+        debt,
+    );
+}
+
 #[test]
 fn provider_interruption_gives_an_unheard_tool_reply_a_fresh_deadline() {
     let start = Instant::now();
@@ -3646,19 +3664,7 @@ fn provider_interruption_gives_an_unheard_tool_reply_a_fresh_deadline() {
     activity.note_output(start + Duration::from_secs(1));
     activity.note_tool_response(start + Duration::from_secs(6));
     let cut = start + Duration::from_secs(11);
-    let (accepted, debt) =
-        accept_event_with_reply_debt(&GeminiEvent::Interrupted, &mut activity, false, cut);
-    assert!(accepted);
-    settle_interruption_debt(
-        &mut RuntimeState {
-            transcript: (["Candidate: question".to_string()]).to_vec(),
-            ..RuntimeState::default()
-        },
-        Interruptible::Yes,
-        &mut activity,
-        &mut audio,
-        debt,
-    );
+    interrupt_answer(&mut activity, &mut audio, cut);
     assert!(activity.reply_in_flight());
     assert!(!activity.reply_timed_out(cut, false));
     assert!(activity.reply_timed_out(cut + crate::livekit::turn::FIRST_OUTPUT_DEADLINE, false));
@@ -3710,19 +3716,7 @@ fn finished_speech_is_not_a_barge_in_that_cancels_a_queued_prompt() {
         false,
     );
     let cut = start + Duration::from_millis(1600);
-    let (accepted, debt) =
-        accept_event_with_reply_debt(&GeminiEvent::Interrupted, &mut activity, false, cut);
-    assert!(accepted);
-    settle_interruption_debt(
-        &mut RuntimeState {
-            transcript: (["Candidate: question".to_string()]).to_vec(),
-            ..RuntimeState::default()
-        },
-        Interruptible::Yes,
-        &mut activity,
-        &mut audio,
-        debt,
-    );
+    interrupt_answer(&mut activity, &mut audio, cut);
     assert!(activity.owes_prompt());
 }
 
@@ -3734,19 +3728,7 @@ fn an_interruption_rebases_a_prompt_queued_behind_a_running_generation() {
     activity.note_output(start);
     activity.mark_prompted(start + Duration::from_secs(1), Some("test result"), false);
     let cut = start + Duration::from_secs(12);
-    let (accepted, debt) =
-        accept_event_with_reply_debt(&GeminiEvent::Interrupted, &mut activity, false, cut);
-    assert!(accepted);
-    settle_interruption_debt(
-        &mut RuntimeState {
-            transcript: (["Candidate: question".to_string()]).to_vec(),
-            ..RuntimeState::default()
-        },
-        Interruptible::Yes,
-        &mut activity,
-        &mut audio,
-        debt,
-    );
+    interrupt_answer(&mut activity, &mut audio, cut);
     assert!(!activity.reply_timed_out(cut, false));
     assert!(activity.reply_timed_out(cut + crate::livekit::turn::FIRST_OUTPUT_DEADLINE, false));
 }
@@ -3763,19 +3745,7 @@ fn an_interruption_rebases_an_unheard_generation_without_reviving_audible_reply_
             activity.note_reply_audible();
         }
         let cut = start + Duration::from_secs(13);
-        let (accepted, debt) =
-            accept_event_with_reply_debt(&GeminiEvent::Interrupted, &mut activity, false, cut);
-        assert!(accepted);
-        settle_interruption_debt(
-            &mut RuntimeState {
-                transcript: (["Candidate: question".to_string()]).to_vec(),
-                ..RuntimeState::default()
-            },
-            Interruptible::Yes,
-            &mut activity,
-            &mut audio,
-            debt,
-        );
+        interrupt_answer(&mut activity, &mut audio, cut);
         assert_eq!(activity.owes_reply(), !audible);
         assert!(!activity.reply_timed_out(cut, false));
         assert_eq!(
@@ -3832,19 +3802,7 @@ fn untranscribed_noise_does_not_cancel_an_unheard_candidate_reply() {
     activity.note_candidate_voice_activity(true, speaking);
     activity.note_candidate_voice(speaking);
     let cut = speaking + Duration::from_millis(100);
-    let (accepted, debt) =
-        accept_event_with_reply_debt(&GeminiEvent::Interrupted, &mut activity, false, cut);
-    assert!(accepted);
-    settle_interruption_debt(
-        &mut RuntimeState {
-            transcript: (["Candidate: question".to_string()]).to_vec(),
-            ..RuntimeState::default()
-        },
-        Interruptible::Yes,
-        &mut activity,
-        &mut audio,
-        debt,
-    );
+    interrupt_answer(&mut activity, &mut audio, cut);
     let ended = start + Duration::from_secs(3);
     activity.note_candidate_voice_activity(false, ended);
     assert!(activity.reply_in_flight());
@@ -3925,19 +3883,7 @@ fn local_pcm_barge_in_preserves_the_wait_without_recovering_mid_speech() {
     activity.note_output(start + Duration::from_secs(1));
     activity.note_candidate_voice(start + Duration::from_secs(2));
     let cut = start + Duration::from_millis(2100);
-    let (accepted, debt) =
-        accept_event_with_reply_debt(&GeminiEvent::Interrupted, &mut activity, false, cut);
-    assert!(accepted);
-    settle_interruption_debt(
-        &mut RuntimeState {
-            transcript: (["Candidate: question".to_string()]).to_vec(),
-            ..RuntimeState::default()
-        },
-        Interruptible::Yes,
-        &mut activity,
-        &mut audio,
-        debt,
-    );
+    interrupt_answer(&mut activity, &mut audio, cut);
     let latest = start + Duration::from_secs(20);
     activity.note_candidate_voice(latest);
     assert!(activity.incoming_speech_active(latest));
@@ -4560,16 +4506,10 @@ fn closing_turns_without_a_cut_prints_no_cut_line() {
 #[tokio::test]
 async fn an_interruption_waits_for_the_words_that_caused_it() {
     let mut harness = Harness::new().await;
-    harness
-        .event(GeminiEvent::InputTranscript(
-            "the input is two linked lists".into(),
-        ))
-        .await;
+    harness.hears("the input is two linked lists").await;
     harness.event(reply_audio()).await;
     harness.event(GeminiEvent::Interrupted).await;
-    harness
-        .event(GeminiEvent::InputTranscript("wait, one more thing".into()))
-        .await;
+    harness.hears("wait, one more thing").await;
 
     let line = harness
         .turn
@@ -4587,21 +4527,13 @@ async fn an_interruption_waits_for_the_words_that_caused_it() {
 #[tokio::test]
 async fn the_late_end_of_a_cut_reply_does_not_settle_the_cut() {
     let mut harness = Harness::new().await;
-    harness
-        .event(GeminiEvent::InputTranscript(
-            "the input is two linked lists".into(),
-        ))
-        .await;
+    harness.hears("the input is two linked lists").await;
     harness.event(reply_audio()).await;
     harness.event(GeminiEvent::Interrupted).await;
     harness.turn.activity.candidate_voice_active = true;
-    harness
-        .event(GeminiEvent::OutputTranscript("Could you".into()))
-        .await;
+    harness.says("Could you").await;
     harness.event(GeminiEvent::TurnComplete).await;
-    harness
-        .event(GeminiEvent::InputTranscript("wait, one more thing".into()))
-        .await;
+    harness.hears("wait, one more thing").await;
     harness.turn.activity.candidate_voice_active = false;
 
     let line = harness
@@ -4623,21 +4555,13 @@ async fn the_late_end_of_a_cut_reply_does_not_settle_the_cut() {
 #[tokio::test]
 async fn the_words_said_before_a_mid_speech_close_lead_the_quote() {
     let mut harness = Harness::new().await;
-    harness
-        .event(GeminiEvent::InputTranscript(
-            "the input is two linked lists".into(),
-        ))
-        .await;
+    harness.hears("the input is two linked lists").await;
     harness.event(reply_audio()).await;
     harness.event(GeminiEvent::Interrupted).await;
     harness.turn.activity.candidate_voice_active = true;
-    harness
-        .event(GeminiEvent::InputTranscript("wait,".into()))
-        .await;
+    harness.hears("wait,").await;
     harness.close();
-    harness
-        .event(GeminiEvent::InputTranscript("one more thing".into()))
-        .await;
+    harness.hears("one more thing").await;
     harness.turn.activity.candidate_voice_active = false;
 
     let line = harness
@@ -4683,26 +4607,26 @@ impl Harness {
     }
 
     async fn event(&mut self, event: GeminiEvent) {
-        let mut context = self.turn.context(
-            &mut self.output,
-            &mut self.gemini,
-            &mut self.board,
-            &mut self.media,
-        );
+        let mut context = room_context!(self);
         handle_gemini_event(&self.room, &mut context, event, Interruptible::Yes)
             .await
             .unwrap();
     }
 
+    /// A fragment of what Jim said.
+    async fn says(&mut self, text: &str) {
+        self.event(GeminiEvent::OutputTranscript(text.into())).await;
+    }
+
+    /// A fragment of what the candidate said.
+    async fn hears(&mut self, text: &str) {
+        self.event(GeminiEvent::InputTranscript(text.into())).await;
+    }
+
     /// A close the loop makes outside any Gemini event, as a pause, a hold
     /// cut-off or a socket replacement does.
     fn close(&mut self) {
-        let mut context = self.turn.context(
-            &mut self.output,
-            &mut self.gemini,
-            &mut self.board,
-            &mut self.media,
-        );
+        let mut context = room_context!(self);
         close_turns(&self.room, &mut context);
     }
 
@@ -4735,14 +4659,10 @@ fn reply_audio() -> GeminiEvent {
 #[tokio::test]
 async fn an_interruption_marks_cancelled_words_in_model_views() {
     let mut harness = Harness::new().await;
-    harness
-        .event(GeminiEvent::InputTranscript("I will use a map.".into()))
-        .await;
+    harness.hears("I will use a map.").await;
     harness.event(GeminiEvent::TurnComplete).await;
     for fragment in ["Could you explain", " the space complexity?"] {
-        harness
-            .event(GeminiEvent::OutputTranscript(fragment.into()))
-            .await;
+        harness.says(fragment).await;
     }
     harness.event(reply_audio()).await;
     assert_eq!(harness.output.queued_frames(), 1);
@@ -4809,16 +4729,12 @@ impl Harness {
 #[tokio::test]
 async fn the_per_step_check_leaves_a_reply_that_published_its_own_states_alone() {
     let mut harness = Harness::new().await;
-    harness
-        .event(GeminiEvent::InputTranscript("I will use a map.".into()))
-        .await;
+    harness.hears("I will use a map.").await;
     harness.event(GeminiEvent::TurnComplete).await;
     let before = harness.turn.agent_state.current();
     assert_eq!(harness.correct(), before);
 
-    harness
-        .event(GeminiEvent::OutputTranscript("Go ahead.".into()))
-        .await;
+    harness.says("Go ahead.").await;
     harness.event(reply_audio()).await;
     harness.output.playout_deadline = Instant::now() + Duration::from_secs(60);
     assert_eq!(harness.correct(), AGENT_STATE_SPEAKING);
@@ -4963,28 +4879,20 @@ async fn the_room_link_carries_what_the_handlers_send() {
 async fn delivery_uncertainty_survives_late_fragments_but_not_the_next_boundary() {
     for late_fragment in [false, true] {
         let mut h = Harness::new().await;
-        h.event(GeminiEvent::InputTranscript("I will use a map.".into()))
-            .await;
+        h.hears("I will use a map.").await;
         h.event(GeminiEvent::TurnComplete).await;
-        h.event(GeminiEvent::OutputTranscript("Use a hash table.".into()))
-            .await;
+        h.says("Use a hash table.").await;
         h.event(reply_audio()).await;
         h.event(GeminiEvent::Interrupted).await;
         assert!(h.turn.state.interviewer_delivery.uncertain.contains(&1));
         if late_fragment {
-            h.event(GeminiEvent::OutputTranscript(
-                "Then compare the keys.".into(),
-            ))
-            .await;
+            h.says("Then compare the keys.").await;
             assert!(!h.turn.activity.socket.interrupted_turn_pending);
             assert!(h.turn.state.interviewer_delivery.uncertain.contains(&2));
         }
         h.event(GeminiEvent::TurnComplete).await;
         assert!(!h.turn.activity.socket.interrupted_turn_pending);
-        h.event(GeminiEvent::OutputTranscript(
-            "What is your next step?".into(),
-        ))
-        .await;
+        h.says("What is your next step?").await;
         let last = h.turn.state.transcript.len() - 1;
         assert!(!h.turn.state.interviewer_delivery.uncertain.contains(&last));
         assert_eq!(h.turn.state.transcript[0], "Candidate: I will use a map.");
@@ -4996,15 +4904,14 @@ async fn delivery_uncertainty_survives_late_fragments_but_not_the_next_boundary(
 async fn delivery_uncertainty_on_completed_playout_reaches_every_model_reader() {
     let mut h = Harness::new().await;
     let speech = "Could you explain the space complexity?";
-    h.event(GeminiEvent::OutputTranscript(speech.into())).await;
+    h.says(speech).await;
 
     // Seed a deterministic native backlog before the handler accepts audio; the
     // production attribution must capture that chunk's deadline.
     h.output.playout_deadline = Instant::now() + Duration::from_secs(60);
     h.event(reply_audio()).await;
     h.event(GeminiEvent::TurnComplete).await;
-    h.event(GeminiEvent::InputTranscript("I need a moment.".into()))
-        .await;
+    h.hears("I need a moment.").await;
     assert!(
         h.queued
             .try_recv()
@@ -5036,8 +4943,7 @@ async fn delivery_uncertainty_on_completed_playout_reaches_every_model_reader() 
         assert!(!input.contains(speech), "{input}");
         assert!(input.contains("I need a moment."), "{input}");
     }
-    h.event(GeminiEvent::OutputTranscript("Take your time.".into()))
-        .await;
+    h.says("Take your time.").await;
     assert!(!h.turn.state.interviewer_delivery.uncertain.contains(&2));
 }
 
@@ -5045,10 +4951,7 @@ async fn delivery_uncertainty_on_completed_playout_reaches_every_model_reader() 
 async fn delivery_uncertainty_does_not_mark_protected_or_completed_output() {
     for protected in [false, true] {
         let mut h = Harness::new().await;
-        h.event(GeminiEvent::OutputTranscript(
-            "Welcome to the interview.".into(),
-        ))
-        .await;
+        h.says("Welcome to the interview.").await;
         h.event(reply_audio()).await;
         if protected {
             h.event(GeminiEvent::Interrupted).await;
@@ -5080,13 +4983,10 @@ fn delivery_uncertainty_preserves_archive_byte_cursors_and_page_budgets() {
 #[tokio::test]
 async fn delivery_uncertainty_omits_the_whole_turn_after_partial_native_capture() {
     let mut h = Harness::new().await;
-    h.event(GeminiEvent::InputTranscript("Please continue.".into()))
-        .await;
+    h.hears("Please continue.").await;
     h.event(GeminiEvent::TurnComplete).await;
-    h.event(GeminiEvent::OutputTranscript(
-        "This prefix was captured; this tail was queued.".into(),
-    ))
-    .await;
+    h.says("This prefix was captured; this tail was queued.")
+        .await;
     h.event(reply_audio()).await;
     let first = h.queued.try_recv().unwrap();
     let frame = ::livekit::webrtc::audio_frame::AudioFrame {
@@ -5119,15 +5019,11 @@ async fn delivery_uncertainty_omits_the_whole_turn_after_partial_native_capture(
 async fn delivery_uncertainty_ends_at_cold_and_resumed_socket_replacement() {
     for resumed in [false, true] {
         let mut h = Harness::new().await;
-        h.event(GeminiEvent::InputTranscript("I use a map.".into()))
-            .await;
+        h.hears("I use a map.").await;
         h.event(GeminiEvent::TurnComplete).await;
-        h.event(GeminiEvent::OutputTranscript(
-            "An unfinished question.".into(),
-        ))
-        .await;
+        h.says("An unfinished question.").await;
         h.event(reply_audio()).await;
-        let (owed, _, prompt) = crate::livekit::hand_over(
+        crate::livekit::hand_over(
             &mut h.turn.state,
             &mut h.turn.activity,
             &mut TurnProbes::default(),
@@ -5142,25 +5038,16 @@ async fn delivery_uncertainty_ends_at_cold_and_resumed_socket_replacement() {
         let (replacement, server) =
             crate::livekit::tests::fake_socket(resumed.then_some("resumed")).await;
         h.gemini = replacement;
-        let kind = if resumed {
-            crate::livekit::Replacement::Resumed { owed }
-        } else {
-            crate::livekit::Replacement::Cold { owed }
-        };
-        crate::livekit::brief_replacement(
+        crate::livekit::tests::brief_socket(
             &mut h.gemini,
             &mut h.turn.state,
             &mut h.turn.activity,
-            &mut TurnProbes::default(),
-            kind,
-            prompt.as_deref(),
+            resumed,
+            None,
         )
         .await;
         server.await.unwrap();
-        h.event(GeminiEvent::OutputTranscript(
-            "The replacement reply plays normally.".into(),
-        ))
-        .await;
+        h.says("The replacement reply plays normally.").await;
         h.event(reply_audio()).await;
         h.event(GeminiEvent::TurnComplete).await;
         assert!(
@@ -5177,22 +5064,15 @@ async fn delivery_uncertainty_ends_at_cold_and_resumed_socket_replacement() {
 #[tokio::test]
 async fn delivery_uncertainty_at_the_playout_backstop_seals_the_ambiguous_line() {
     let mut h = Harness::new().await;
-    h.event(GeminiEvent::OutputTranscript("The previous reply.".into()))
-        .await;
+    h.says("The previous reply.").await;
     h.output.playout_deadline = Instant::now() + Duration::from_secs(60);
     h.event(reply_audio()).await;
     h.event(GeminiEvent::TurnComplete).await;
-    h.event(GeminiEvent::OutputTranscript(
-        "Words before the old audio drains.".into(),
-    ))
-    .await;
+    h.says("Words before the old audio drains.").await;
     h.event(reply_audio()).await;
     assert!(h.turn.state.interviewer_delivery.uncertain.contains(&0));
     assert!(h.turn.state.interviewer_delivery.uncertain.contains(&1));
-    h.event(GeminiEvent::OutputTranscript(
-        "This is still the new reply.".into(),
-    ))
-    .await;
+    h.says("This is still the new reply.").await;
     h.event(GeminiEvent::TurnComplete).await;
     assert_eq!(
         h.turn.state.transcript,
@@ -5216,8 +5096,7 @@ async fn delivery_uncertainty_at_the_playout_backstop_seals_the_ambiguous_line()
 #[tokio::test]
 async fn a_padded_tail_leaves_the_next_reply_its_first_audio_record() {
     let mut h = Harness::new().await;
-    h.event(GeminiEvent::InputTranscript("What is the target?".into()))
-        .await;
+    h.hears("What is the target?").await;
     h.event(GeminiEvent::Audio {
         bytes: vec![0; GEMINI_OUTPUT_AUDIO_SAMPLE_RATE as usize / 100 * 2 + 2],
         mime_type: format!("audio/pcm;rate={GEMINI_OUTPUT_AUDIO_SAMPLE_RATE}"),
@@ -5231,8 +5110,7 @@ async fn a_padded_tail_leaves_the_next_reply_its_first_audio_record() {
     );
     while h.queued.try_recv().is_ok() {}
 
-    h.event(GeminiEvent::InputTranscript("It is twelve.".into()))
-        .await;
+    h.hears("It is twelve.").await;
     h.event(reply_audio()).await;
     let first = h.queued.try_recv().expect("the reply's first frame");
     assert!(
@@ -5246,8 +5124,7 @@ async fn a_padded_tail_leaves_the_next_reply_its_first_audio_record() {
 #[tokio::test]
 async fn a_reply_that_is_only_a_tail_keeps_its_first_audio_record() {
     let mut h = Harness::new().await;
-    h.event(GeminiEvent::InputTranscript("What is the target?".into()))
-        .await;
+    h.hears("What is the target?").await;
     h.event(GeminiEvent::Audio {
         bytes: vec![0; 2],
         mime_type: format!("audio/pcm;rate={GEMINI_OUTPUT_AUDIO_SAMPLE_RATE}"),
@@ -5301,10 +5178,7 @@ async fn a_kept_turn_tail_leaves_the_voice_that_cut_in_its_first_audio_record() 
 #[tokio::test]
 async fn delivery_uncertainty_keeps_tail_padding_with_the_completed_generation() {
     let mut h = Harness::new().await;
-    h.event(GeminiEvent::OutputTranscript(
-        "A reply with a partial frame.".into(),
-    ))
-    .await;
+    h.says("A reply with a partial frame.").await;
     h.output.playout_deadline = Instant::now() + Duration::from_secs(60);
     h.event(GeminiEvent::Audio {
         bytes: vec![0; GEMINI_OUTPUT_AUDIO_SAMPLE_RATE as usize / 100 * 2 + 2],
@@ -5315,10 +5189,7 @@ async fn delivery_uncertainty_keeps_tail_padding_with_the_completed_generation()
     h.event(GeminiEvent::TurnComplete).await;
     assert!(h.output.pending_bytes.is_empty());
     h.event(reply_audio()).await;
-    h.event(GeminiEvent::OutputTranscript(
-        "A fully delivered incoming question.".into(),
-    ))
-    .await;
+    h.says("A fully delivered incoming question.").await;
     h.event(GeminiEvent::TurnComplete).await;
     assert!(h.turn.state.interviewer_delivery.uncertain.contains(&0));
     assert!(!h.turn.state.interviewer_delivery.uncertain.contains(&1));
@@ -5327,20 +5198,7 @@ async fn delivery_uncertainty_keeps_tail_padding_with_the_completed_generation()
 
 #[tokio::test]
 async fn delivery_uncertainty_marks_trailing_transcription_at_a_candidate_playout_cut() {
-    let mut h = Harness::new().await;
-    h.event(GeminiEvent::OutputTranscript(
-        "A generated question.".into(),
-    ))
-    .await;
-    h.output.playout_deadline = Instant::now() + Duration::from_secs(60);
-    h.event(reply_audio()).await;
-    h.event(GeminiEvent::TurnComplete).await;
-    h.event(GeminiEvent::OutputTranscript(
-        "An unreceived trailing clause.".into(),
-    ))
-    .await;
-    h.event(GeminiEvent::InputTranscript("Please stop.".into()))
-        .await;
+    let mut h = cut_after_a_trailing_fragment().await;
     assert!(h.turn.state.interviewer_delivery.uncertain.contains(&0));
     assert!(h.turn.state.interviewer_delivery.uncertain.contains(&1));
     assert!(
@@ -5352,18 +5210,12 @@ async fn delivery_uncertainty_marks_trailing_transcription_at_a_candidate_playou
     );
     // A completion with no audio leaves the cut tail possible: still marked.
     h.event(GeminiEvent::TurnComplete).await;
-    h.event(GeminiEvent::OutputTranscript(
-        "Words after an audio-less completion.".into(),
-    ))
-    .await;
+    h.says("Words after an audio-less completion.").await;
     assert!(h.turn.state.interviewer_delivery.uncertain.contains(&3));
     h.event(GeminiEvent::TurnComplete).await;
     h.output.playout_deadline = Instant::now();
     h.event(reply_audio()).await;
-    h.event(GeminiEvent::OutputTranscript(
-        "A fresh turn after the boundary.".into(),
-    ))
-    .await;
+    h.says("A fresh turn after the boundary.").await;
     let last = h.turn.state.transcript.len() - 1;
     assert_eq!(
         h.turn.state.transcript[last],
@@ -5376,23 +5228,14 @@ async fn delivery_uncertainty_marks_trailing_transcription_at_a_candidate_playou
 #[tokio::test]
 async fn delivery_uncertainty_covers_interruption_before_the_first_output() {
     let mut h = Harness::new().await;
-    h.event(GeminiEvent::InputTranscript(
-        "My question is about memory.".into(),
-    ))
-    .await;
+    h.hears("My question is about memory.").await;
     h.event(GeminiEvent::TurnComplete).await;
     assert!(!h.turn.activity.generating);
     h.event(GeminiEvent::Interrupted).await;
-    h.event(GeminiEvent::OutputTranscript(
-        "A late fragment with no earlier output.".into(),
-    ))
-    .await;
+    h.says("A late fragment with no earlier output.").await;
     assert!(h.turn.state.interviewer_delivery.uncertain.contains(&1));
     h.event(GeminiEvent::TurnComplete).await;
-    h.event(GeminiEvent::OutputTranscript(
-        "The next ordinary reply.".into(),
-    ))
-    .await;
+    h.says("The next ordinary reply.").await;
     assert!(!h.turn.state.interviewer_delivery.uncertain.contains(&2));
 }
 
@@ -5401,19 +5244,12 @@ async fn delivery_uncertainty_covers_interruption_before_the_first_output() {
 /// reply.
 async fn cut_after_a_trailing_fragment() -> Harness {
     let mut h = Harness::new().await;
-    h.event(GeminiEvent::OutputTranscript(
-        "A generated question.".into(),
-    ))
-    .await;
+    h.says("A generated question.").await;
     h.output.playout_deadline = Instant::now() + Duration::from_secs(60);
     h.event(reply_audio()).await;
     h.event(GeminiEvent::TurnComplete).await;
-    h.event(GeminiEvent::OutputTranscript(
-        "An unreceived trailing clause.".into(),
-    ))
-    .await;
-    h.event(GeminiEvent::InputTranscript("Please stop.".into()))
-        .await;
+    h.says("An unreceived trailing clause.").await;
+    h.hears("Please stop.").await;
     assert!(h.turn.state.interviewer_delivery.uncertain.contains(&1));
     h
 }
@@ -5424,8 +5260,7 @@ async fn delivery_uncertainty_keeps_the_reply_after_a_candidate_cut_on_its_own_l
     h.output.playout_deadline = Instant::now();
     h.event(reply_audio()).await;
     for fragment in ["Sure, what would", " you like to change?"] {
-        h.event(GeminiEvent::OutputTranscript(fragment.into()))
-            .await;
+        h.says(fragment).await;
     }
     h.event(GeminiEvent::TurnComplete).await;
     let state = &h.turn.state;
@@ -5453,12 +5288,9 @@ async fn delivery_uncertainty_keeps_the_reply_after_a_candidate_cut_on_its_own_l
 async fn delivery_uncertainty_bounds_over_marking_to_words_before_the_next_audio() {
     let mut h = cut_after_a_trailing_fragment().await;
     h.output.playout_deadline = Instant::now();
-    h.event(GeminiEvent::OutputTranscript("Sure,".into())).await;
+    h.says("Sure,").await;
     h.event(reply_audio()).await;
-    h.event(GeminiEvent::OutputTranscript(
-        "what would you like to change?".into(),
-    ))
-    .await;
+    h.says("what would you like to change?").await;
     h.event(GeminiEvent::TurnComplete).await;
     let state = &h.turn.state;
     assert_eq!(state.transcript[3], "Interviewer: Sure,");
@@ -5474,20 +5306,13 @@ async fn delivery_uncertainty_bounds_over_marking_to_words_before_the_next_audio
 #[tokio::test]
 async fn delivery_uncertainty_marks_a_fragment_arriving_after_a_candidate_cut() {
     let mut h = Harness::new().await;
-    h.event(GeminiEvent::OutputTranscript(
-        "A generated question.".into(),
-    ))
-    .await;
+    h.says("A generated question.").await;
     h.output.playout_deadline = Instant::now() + Duration::from_secs(60);
     h.event(reply_audio()).await;
     h.event(GeminiEvent::TurnComplete).await;
-    h.event(GeminiEvent::InputTranscript("Please stop.".into()))
-        .await;
+    h.hears("Please stop.").await;
     assert!(!h.turn.activity.generating);
-    h.event(GeminiEvent::OutputTranscript(
-        "An unreceived trailing clause.".into(),
-    ))
-    .await;
+    h.says("An unreceived trailing clause.").await;
     assert_eq!(
         h.turn.state.transcript[2],
         "Interviewer: An unreceived trailing clause."
@@ -5495,10 +5320,7 @@ async fn delivery_uncertainty_marks_a_fragment_arriving_after_a_candidate_cut() 
     assert!(h.turn.state.interviewer_delivery.uncertain.contains(&2));
     h.output.playout_deadline = Instant::now();
     h.event(reply_audio()).await;
-    h.event(GeminiEvent::OutputTranscript(
-        "What would you like to change?".into(),
-    ))
-    .await;
+    h.says("What would you like to change?").await;
     h.event(GeminiEvent::TurnComplete).await;
     assert_eq!(
         h.turn.state.transcript[3],
@@ -5529,251 +5351,4 @@ fn delivery_uncertainty_flags_a_page_continuation_into_a_marked_turn() {
         &serde_json::json!({}),
     );
     assert!(candidate.get("nextDelivery").is_none());
-}
-
-#[test]
-fn floor_resets_flush_once_before_socket_identity_changes() {
-    use crate::livekit::floor::Event;
-    for outcome in [
-        TimingOutcome::Held,
-        TimingOutcome::Replaced,
-        TimingOutcome::Ended,
-    ] {
-        let mut activity = RuntimeActivity::for_interview(Instant::now(), 0, 42);
-        activity.live_socket = 3;
-        let mut output = Vec::new();
-        write_floor(
-            "room-a",
-            &mut activity,
-            &TurnProbes::default(),
-            || "0:01.000".into(),
-            Event::Start {
-                generating: true,
-                ahead: Duration::ZERO,
-            },
-            &mut output,
-        );
-        assert!(output.is_empty());
-        finish_turn_timing(
-            "room-a",
-            &mut activity,
-            &mut TurnProbes::default(),
-            "0:02.000",
-            outcome,
-            &mut output,
-        );
-        activity.live_socket = 4;
-        finish_turn_timing(
-            "room-a",
-            &mut activity,
-            &mut TurnProbes::default(),
-            "0:03.000",
-            TimingOutcome::Ended,
-            &mut output,
-        );
-        let log = String::from_utf8(output).unwrap();
-        assert_eq!(log.lines().count(), 1);
-        assert!(log.contains("room=room-a session=42 socket=3 seq=1"));
-        assert!(log.contains("kind=overlap outcome=unresolved at=0:02.000"));
-        assert!(log.contains("overlap_ms=unknown"));
-    }
-}
-
-#[tokio::test]
-async fn floor_ignores_tool_output_during_discard_or_hold() {
-    use crate::livekit::floor::Event;
-    for (discarding, held) in [(true, false), (false, true)] {
-        let mut harness = Harness::new().await;
-        harness.turn.activity.socket.discarding_output = discarding;
-        if held {
-            harness.turn.state.thinking_hold = ThinkingHold::Held {
-                since: Instant::now(),
-            };
-        }
-        let start = Instant::now();
-        let mut records = Vec::new();
-        harness
-            .turn
-            .activity
-            .floor_tracker
-            .observe(Event::End, start, &mut |r| records.push(r));
-        harness.event(GeminiEvent::ToolCall(Vec::new())).await;
-        harness.turn.activity.floor_tracker.observe(
-            Event::Output { audio: true },
-            start + Duration::from_millis(100),
-            &mut |r| records.push(r),
-        );
-        harness.turn.activity.floor_tracker.observe(
-            Event::Start {
-                generating: false,
-                ahead: Duration::ZERO,
-            },
-            start + Duration::from_millis(200),
-            &mut |r| records.push(r),
-        );
-        assert_eq!(records[0].outcome, "respond");
-        assert_eq!(records[0].gap_ms, Some(100));
-    }
-}
-
-#[tokio::test]
-async fn actual_stale_playout_drop_settles_the_open_floor_overlap() {
-    use crate::livekit::floor::Event;
-    let mut harness = Harness::new().await;
-    harness.turn.activity.floor = Floor::AwaitingPlayout;
-    harness.output.playout_deadline = Instant::now() + Duration::from_secs(10);
-    let start = Instant::now();
-    harness.turn.activity.floor_tracker.observe(
-        Event::Start {
-            generating: false,
-            ahead: Duration::from_secs(10),
-        },
-        start,
-        &mut |_| {},
-    );
-    let mut context = harness.turn.context(
-        &mut harness.output,
-        &mut harness.gemini,
-        &mut harness.board,
-        &mut harness.media,
-    );
-    drop_stale_playout(&harness.room, &mut context, Interruptible::Yes);
-
-    // A drain after the drop must not turn the settled overlap into a
-    // continuation; END then emits it with the outcome the drop chose.
-    let mut records = Vec::new();
-    let tracker = &mut harness.turn.activity.floor_tracker;
-    tracker.observe(Event::Drained, start, &mut |r| records.push(r));
-    tracker.observe(Event::End, start, &mut |r| records.push(r));
-    let overlaps: Vec<_> = records.iter().filter(|r| r.kind == "overlap").collect();
-    assert_eq!(overlaps.len(), 1, "drop must settle the open overlap");
-    assert_eq!(overlaps[0].outcome, "interrupted");
-}
-
-#[tokio::test]
-async fn stale_playout_drop_after_activity_end_emits_the_overlap() {
-    use crate::livekit::floor::Event;
-    let mut harness = Harness::new().await;
-    harness.turn.activity.floor = Floor::AwaitingPlayout;
-    harness.output.playout_deadline = Instant::now() + Duration::from_secs(10);
-    let start = Instant::now();
-    let tracker = &mut harness.turn.activity.floor_tracker;
-    tracker.observe(
-        Event::Start {
-            generating: false,
-            ahead: Duration::from_secs(10),
-        },
-        start,
-        &mut |_| {},
-    );
-    tracker.observe(Event::End, start, &mut |_| {});
-    let mut context = harness.turn.context(
-        &mut harness.output,
-        &mut harness.gemini,
-        &mut harness.board,
-        &mut harness.media,
-    );
-    drop_stale_playout(&harness.room, &mut context, Interruptible::Yes);
-    let mut records = Vec::new();
-    harness
-        .turn
-        .activity
-        .floor_tracker
-        .observe(Event::Reset, Instant::now(), &mut |r| records.push(r));
-    assert!(
-        records.iter().all(|r| r.kind != "overlap"),
-        "an ended overlap is emitted by the drop itself"
-    );
-}
-
-#[test]
-fn loop_floor_reconciliation_waits_for_generation_and_playout() {
-    use crate::livekit::floor::Event;
-    for (generating, playing) in [(true, false), (false, true), (true, true)] {
-        let mut activity = RuntimeActivity::new(Instant::now());
-        activity.candidate_voice_active = true;
-        activity.generating = generating;
-        let mut output = Vec::new();
-        write_floor(
-            "room-a",
-            &mut activity,
-            &TurnProbes::default(),
-            || "0:01.000".into(),
-            Event::Start {
-                generating: true,
-                ahead: Duration::ZERO,
-            },
-            &mut output,
-        );
-        write_floor(
-            "room-a",
-            &mut activity,
-            &TurnProbes::default(),
-            || "0:02.000".into(),
-            Event::End,
-            &mut output,
-        );
-        reconcile_floor(
-            "room-a",
-            &mut activity,
-            &TurnProbes::default(),
-            || "0:03.000".into(),
-            playing,
-            &mut output,
-        );
-        let log = String::from_utf8(output).unwrap();
-        assert!(
-            !log.contains("kind=overlap"),
-            "generating={generating} playing={playing}: {log}"
-        );
-    }
-}
-
-#[test]
-fn loop_floor_reconciliation_observes_loss_and_natural_drain() {
-    use crate::livekit::floor::Event;
-    for lost in [false, true] {
-        let mut activity = RuntimeActivity::new(Instant::now());
-        activity.candidate_voice_active = !lost;
-        let mut output = Vec::new();
-        write_floor(
-            "room-a",
-            &mut activity,
-            &TurnProbes::default(),
-            || "0:01.000".into(),
-            Event::Start {
-                generating: false,
-                ahead: Duration::from_secs(1),
-            },
-            &mut output,
-        );
-        reconcile_floor(
-            "room-a",
-            &mut activity,
-            &TurnProbes::default(),
-            || "0:02.000".into(),
-            false,
-            &mut output,
-        );
-        if !lost {
-            assert!(output.is_empty(), "drain still waits for activity END");
-            write_floor(
-                "room-a",
-                &mut activity,
-                &TurnProbes::default(),
-                || "0:03.000".into(),
-                Event::End,
-                &mut output,
-            );
-        }
-        let log = String::from_utf8(output).unwrap();
-        assert!(log.contains(if lost {
-            "outcome=unresolved"
-        } else {
-            "outcome=continued"
-        }));
-        if lost {
-            assert!(log.contains("overlap_ms=unknown"));
-        }
-    }
 }

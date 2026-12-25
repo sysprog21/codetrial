@@ -3,7 +3,6 @@
 
 import gzip
 import hashlib
-import importlib.util
 import json
 from pathlib import Path
 import sqlite3
@@ -11,11 +10,9 @@ import subprocess
 import sys
 from types import SimpleNamespace
 
-SPEC = importlib.util.spec_from_file_location(
-    "experience_fixtures", Path(__file__).with_name("test_review_memory.py")
-)
-fixtures = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(fixtures)
+import support
+
+fixtures = support.load(Path(__file__).with_name("test_review_memory.py"))
 
 
 class ExperienceTests(fixtures.MemoryCase):
@@ -923,11 +920,7 @@ class ExperienceTests(fixtures.MemoryCase):
         self.run_memory("sweep")
         private = "experience_private_checkpoint_exclusion_sentinel"
         self.record(self.report(claim=private))
-        spec = importlib.util.spec_from_file_location(
-            "experience_publisher", fixtures.MEMORY.with_name("publish-memory.py")
-        )
-        publisher = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(publisher)
+        publisher = support.load(fixtures.MEMORY.with_name("publish-memory.py"))
         self.addCleanup(publisher.memory.METER.stop)
         fixtures.support.quiet_meter(publisher.memory)
         checkpoint = self.dir / "checkpoint"

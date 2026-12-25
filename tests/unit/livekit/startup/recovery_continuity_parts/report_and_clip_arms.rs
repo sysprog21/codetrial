@@ -1154,13 +1154,7 @@ fn recording_peer(
 ) -> tokio::task::JoinHandle<()> {
     use base64::{Engine, engine::general_purpose::STANDARD};
     tokio::spawn(async move {
-        let (socket, _) = listener.accept().await.unwrap();
-        let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
-        socket.next().await.unwrap().unwrap();
-        socket
-            .send(Message::Text(r#"{"setupComplete":{}}"#.into()))
-            .await
-            .unwrap();
+        let mut socket = crate::livekit::tests::accept_live(&listener).await;
         while let Some(Ok(frame)) = socket.next().await {
             if frame.is_close() {
                 break;
@@ -1180,8 +1174,7 @@ fn recording_peer(
 }
 
 use super::super::{Rig, isolated, listener, numbered_frame};
-use futures_util::{SinkExt, StreamExt};
-use tokio_tungstenite::tungstenite::Message;
+use futures_util::StreamExt;
 
 /// Declared before running, per row of the arm table in frames (captured in
 /// one burst: the SDK's rule does not depend on pacing). The consumer is held
@@ -1255,9 +1248,7 @@ async fn the_recording_peer_sees_nothing_while_held_and_the_retained_frames_afte
                     &mut rig.turn.streams.audio,
                     &mut rig.turn.streams.recovery_audio,
                 ), if rig.turn.streams.audio.is_some() => {
-                    let mut context = rig.turn.context(
-                        &mut rig.output, &mut rig.gemini, &mut rig.board, &mut rig.media,
-                    );
+                    let mut context = room_context!(rig);
                     crate::livekit::on_candidate_input(&mut context, input, 1500).await;
                 }
                 _ = ticker.tick() => {

@@ -27,11 +27,7 @@ pub(in crate::livekit) fn preserve_startup_speech(
     let held = context.state.interviewer_silenced();
     for event in context.gemini.take_buffered_startup_speech() {
         match turn_boundary(&event, &mut socket, held) {
-            TurnBoundary::Stale => continue,
-            TurnBoundary::InterruptedTail => {
-                socket.discarding_output = false;
-                continue;
-            }
+            TurnBoundary::Stale | TurnBoundary::InterruptedTail => continue,
             TurnBoundary::Current => {}
         }
         if let GeminiEvent::InputTranscript(text) = &event {

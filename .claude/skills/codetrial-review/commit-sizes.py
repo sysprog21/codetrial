@@ -190,17 +190,7 @@ def main():
                 base = git("merge-base", args.diff[:-7], head).decode().strip()
                 raw = diff(base, head, numstat=args.numstat)
             else:
-                base = (
-                    git(
-                        "rev-parse",
-                        "--verify",
-                        "--end-of-options",
-                        args.diff + "^{commit}",
-                    )
-                    .decode()
-                    .strip()
-                )
-                raw = diff(base, numstat=args.numstat)
+                raw = diff(resolve(args.diff), numstat=args.numstat)
 
             sys.stdout.buffer.write(raw)
             return 0

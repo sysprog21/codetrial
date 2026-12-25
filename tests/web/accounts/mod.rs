@@ -133,12 +133,8 @@ async fn account_routes_record_interviewee_github_login() {
                 "peerEnabled": false, "peerMaxRoundMinutes": null, "peerObserverAvailable": false, "peerAudioAvailable": false, "candidateVideo": null})
     );
 
-    let signed_in = client
-        .get(format!("{base}/api/session"))
-        .header("cookie", session_cookie)
-        .send()
+    let signed_in = get(&client, &format!("{base}/api/session"), &session_cookie)
         .await
-        .unwrap()
         .json::<Value>()
         .await
         .unwrap();
@@ -266,12 +262,8 @@ async fn a_claimed_handle_does_not_reach_an_earlier_candidates_reports() {
     let second = record_login(&client, &base, "octocat").await;
     assert_ne!(first, second, "each recorded login is its own account");
 
-    let reports = client
-        .get(format!("{base}/api/reports"))
-        .header("cookie", &second)
-        .send()
+    let reports = get(&client, &format!("{base}/api/reports"), &second)
         .await
-        .unwrap()
         .json::<Value>()
         .await
         .unwrap();
@@ -281,12 +273,8 @@ async fn a_claimed_handle_does_not_reach_an_earlier_candidates_reports() {
         "claiming a handle must not inherit the reports filed under it"
     );
 
-    let mine = client
-        .get(format!("{base}/api/reports"))
-        .header("cookie", &first)
-        .send()
+    let mine = get(&client, &format!("{base}/api/reports"), &first)
         .await
-        .unwrap()
         .json::<Value>()
         .await
         .unwrap();
@@ -318,14 +306,7 @@ async fn an_unmigratable_account_database_refuses_rather_than_disabling_login() 
     let (base, server) = spawn_web_server(config).await;
     let client = http_client();
 
-    let session = client
-        .get(format!("{base}/api/session"))
-        .send()
-        .await
-        .unwrap()
-        .json::<Value>()
-        .await
-        .unwrap();
+    let session = anonymous_session(&client, &base).await;
     assert_eq!(
         session,
         json!({"signedIn": false, "loginRequired": true,
@@ -360,14 +341,7 @@ async fn an_unopenable_account_database_refuses_rather_than_disabling_login() {
     let (base, server) = spawn_web_server(config).await;
     let client = http_client();
 
-    let session = client
-        .get(format!("{base}/api/session"))
-        .send()
-        .await
-        .unwrap()
-        .json::<Value>()
-        .await
-        .unwrap();
+    let session = anonymous_session(&client, &base).await;
     assert_eq!(
         session,
         json!({"signedIn": false, "loginRequired": true,
@@ -414,14 +388,7 @@ async fn an_unopenable_account_database_refuses_rather_than_disabling_login() {
     let token_body = token.json::<Value>().await.unwrap();
     assert!(token_body.get("token").and_then(Value::as_str).is_some());
 
-    let session = client
-        .get(format!("{base}/api/session"))
-        .send()
-        .await
-        .unwrap()
-        .json::<Value>()
-        .await
-        .unwrap();
+    let session = anonymous_session(&client, &base).await;
     assert_eq!(
         session,
         json!({
@@ -463,6 +430,11 @@ async fn login_endpoint_rate_limits_a_noisy_client() {
         .unwrap();
     assert_eq!(blocked.status(), 429);
     assert_eq!(blocked.headers().get("retry-after").unwrap(), "60");
+    assert_eq!(
+        blocked.headers()["cache-control"],
+        "no-store",
+        "a refusal is a JSON answer like any other and stays out of shared caches"
+    );
 
     server.shutdown().await;
     remove_database(path).await;
@@ -539,25 +511,15 @@ async fn a_forged_session_cookie_is_not_a_session() {
         ),
     ] {
         let forged = format!("codetrial_session={value}");
-        let session = client
-            .get(format!("{base}/api/session"))
-            .header("cookie", &forged)
-            .send()
+        let session = get(&client, &format!("{base}/api/session"), &forged)
             .await
-            .unwrap()
             .json::<Value>()
             .await
             .unwrap();
         assert_eq!(session["signedIn"], false, "{why}");
         assert!(session.get("user").is_none(), "{why} named an account");
 
-        let token = client
-            .post(format!("{base}/api/token"))
-            .header("cookie", &forged)
-            .json(&json!({}))
-            .send()
-            .await
-            .unwrap();
+        let token = post_token(&client, &base, &forged, &json!({})).await;
         assert_eq!(
             token.status(),
             200,
@@ -570,12 +532,8 @@ async fn a_forged_session_cookie_is_not_a_session() {
 
     // And the cookie the server signed still works, so the four refusals are a
     // check rather than a server that refuses every cookie.
-    let signed_in = client
-        .get(format!("{base}/api/session"))
-        .header("cookie", &cookie)
-        .send()
+    let signed_in = get(&client, &format!("{base}/api/session"), &cookie)
         .await
-        .unwrap()
         .json::<Value>()
         .await
         .unwrap();
@@ -590,31 +548,9 @@ async fn a_forged_session_cookie_is_not_a_session() {
 /// so anonymous traffic cannot consume a signed-in candidate's budget.
 #[tokio::test]
 async fn anonymous_requests_do_not_consume_the_signed_in_ip_budget() {
-    let path = std::env::temp_dir().join(format!(
-        "codetrial-token-budget-{}-{}.db",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    initialize_account_database(&path).unwrap();
-    {
-        let connection = rusqlite::Connection::open(&path).unwrap();
-        connection
-            .execute(
-                "INSERT INTO users (id, github_id, login, created_at, updated_at) VALUES (1, 101, 'one', 1, 1)",
-                [],
-            )
-            .unwrap();
-        insert_session(&connection, "session-one", 1);
-    }
-
-    let mut config = web_config();
+    let (mut config, cookie, path) = signed_in_web_config("token-budget");
     config.github_client_id = Some("client".to_string());
     config.github_client_secret = Some("secret".to_string());
-    config.session_secret = Some("session-secret".to_string());
-    config.db_path = Some(path.clone());
     let (base, server) = spawn_web_server_with_guest_dispatcher(config).await;
     let url = format!("{base}/api/token");
     let client = http_client();
@@ -633,13 +569,7 @@ async fn anonymous_requests_do_not_consume_the_signed_in_ip_budget() {
 
     let signed_in = client
         .post(&url)
-        .header(
-            "cookie",
-            format!(
-                "codetrial_session={}",
-                signed_cookie("codetrial_session", "session-one", "session-secret")
-            ),
-        )
+        .header("cookie", cookie)
         .json(&json!({}))
         .send()
         .await
@@ -676,14 +606,7 @@ fn github_oauth_config_is_optional_for_recorded_login() {
 
 #[tokio::test]
 async fn account_reports_are_scoped_to_the_signed_in_user() {
-    let path = std::env::temp_dir().join(format!(
-        "codetrial-route-accounts-{}-{}.db",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let path = account_db_path("route-accounts");
     initialize_account_database(&path).unwrap();
     {
         let connection = rusqlite::Connection::open(&path).unwrap();
@@ -714,33 +637,19 @@ async fn account_reports_are_scoped_to_the_signed_in_user() {
     config.db_path = Some(path.clone());
     let (base, server) = spawn_web_server_with_guest_dispatcher(config).await;
     let client = http_client();
-    let user_one_cookie = format!(
-        "codetrial_session={}",
-        signed_cookie("codetrial_session", "session-one", "session-secret")
-    );
-    let user_two_cookie = format!(
-        "codetrial_session={}",
-        signed_cookie("codetrial_session", "session-two", "session-secret")
-    );
+    let user_one_cookie = session_cookie("session-one");
+    let user_two_cookie = session_cookie("session-two");
 
-    let session = client
-        .get(format!("{base}/api/session"))
-        .header("cookie", &user_one_cookie)
-        .send()
+    let session = get(&client, &format!("{base}/api/session"), &user_one_cookie)
         .await
-        .unwrap()
         .json::<Value>()
         .await
         .unwrap();
     assert_eq!(session["signedIn"], true);
     assert_eq!(session["user"]["login"], "one");
 
-    let reports = client
-        .get(format!("{base}/api/reports"))
-        .header("cookie", &user_one_cookie)
-        .send()
+    let reports = get(&client, &format!("{base}/api/reports"), &user_one_cookie)
         .await
-        .unwrap()
         .json::<Value>()
         .await
         .unwrap();
@@ -814,23 +723,15 @@ async fn account_reports_are_scoped_to_the_signed_in_user() {
         json!({ "deleted": 2 })
     );
 
-    let user_one_reports = client
-        .get(format!("{base}/api/reports"))
-        .header("cookie", &user_one_cookie)
-        .send()
+    let user_one_reports = get(&client, &format!("{base}/api/reports"), &user_one_cookie)
         .await
-        .unwrap()
         .json::<Value>()
         .await
         .unwrap();
     assert!(user_one_reports["reports"].as_array().unwrap().is_empty());
 
-    let user_two_reports = client
-        .get(format!("{base}/api/reports"))
-        .header("cookie", &user_two_cookie)
-        .send()
+    let user_two_reports = get(&client, &format!("{base}/api/reports"), &user_two_cookie)
         .await
-        .unwrap()
         .json::<Value>()
         .await
         .unwrap();
@@ -849,12 +750,10 @@ async fn account_reports_are_scoped_to_the_signed_in_user() {
         .await
         .unwrap();
     assert_eq!(logout.status(), 200);
-    let signed_out = client
-        .get(format!("{base}/api/session"))
-        .header("cookie", &user_one_cookie)
-        .send()
+    assert_eq!(logout.headers()["content-type"], "application/json");
+    assert_eq!(logout.headers()["cache-control"], "no-store");
+    let signed_out = get(&client, &format!("{base}/api/session"), &user_one_cookie)
         .await
-        .unwrap()
         .json::<Value>()
         .await
         .unwrap();
@@ -935,54 +834,22 @@ async fn self_declared_handle_cannot_authorize_delivery() {
 async fn github_callback_stores_only_the_primary_verified_email() {
     let (github_base, github_server) = spawn_mock_github().await;
     let path = account_db_path("verified-email");
-    initialize_account_database(&path).unwrap();
-    let mut config = web_config();
-    config.github_client_id = Some("client".to_string());
-    config.github_client_secret = Some("secret".to_string());
-    config.session_secret = Some("session-secret".to_string());
-    config.db_path = Some(path.clone());
+    let mut config = oauth_test_config(&path);
     config.github_oauth_base_url = Some(github_base.clone());
     config.github_api_base_url = Some(github_base);
     config.recording = Some(recording_config());
     let (base, server) = spawn_web_server(config).await;
 
-    let client = http_client_builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap();
-    let response = client
-        .get(format!("{base}/api/callback?code=ok&state=state-token"))
-        .header(
-            "cookie",
-            format!(
-                "codetrial_oauth_state={}",
-                state_cookie("state-token", "session-secret")
-            ),
-        )
-        .send()
-        .await
-        .unwrap();
+    let client = no_redirect_client();
+    let response = callback_with_state(&client, &base, "ok").await;
     assert_eq!(response.status(), 302);
-    let session_cookie = response
-        .headers()
-        .get_all("set-cookie")
-        .iter()
-        .map(|value| value.to_str().unwrap())
-        .find(|cookie| cookie.starts_with("codetrial_session="))
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_string();
+    let session_cookie = cookie_pair(response.headers(), "codetrial_session");
 
-    let (email, verified): (Option<String>, i64) = rusqlite::Connection::open(&path)
-        .unwrap()
-        .query_row(
-            "SELECT email, email_verified FROM users WHERE github_id = 303",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .unwrap();
+    let (email, verified): (Option<String>, i64) = row(
+        &path,
+        "SELECT email, email_verified FROM users WHERE github_id = 303",
+        [],
+    );
     assert_eq!(
         email.as_deref(),
         Some("octocat@example.test"),
@@ -993,13 +860,7 @@ async fn github_callback_stores_only_the_primary_verified_email() {
     // And that account can now start a recorded interview.
     let client = http_client();
     let interview = start_interview(&client, &base, &session_cookie).await;
-    let allowed = client
-        .post(format!("{base}/api/token"))
-        .header("cookie", session_cookie)
-        .json(&json!({ "interviewId": interview }))
-        .send()
-        .await
-        .unwrap();
+    let allowed = post_interview_token(&client, &base, &session_cookie, &interview).await;
     assert_eq!(allowed.status(), 200);
 
     server.shutdown().await;
@@ -1013,21 +874,13 @@ async fn github_callback_stores_only_the_primary_verified_email() {
 #[tokio::test]
 async fn login_requests_the_email_scope_it_later_reads() {
     let db_path = account_db_path("email-scope");
-    initialize_account_database(&db_path).unwrap();
-    let mut config = web_config();
-    config.github_client_id = Some("client".to_string());
-    config.github_client_secret = Some("secret".to_string());
-    config.session_secret = Some("session-secret".to_string());
-    config.db_path = Some(db_path.clone());
+    let mut config = oauth_test_config(&db_path);
     let without_recording = config.clone();
     config.recording = Some(recording_config());
     let (base, server) = spawn_web_server(config).await;
 
     let authorize_url = |base: String| async move {
-        let response = http_client_builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .unwrap()
+        let response = no_redirect_client()
             .get(format!("{base}/api/login"))
             .send()
             .await
@@ -1111,26 +964,10 @@ async fn a_failed_email_lookup_does_not_unverify_an_account() {
     config.github_api_base_url = Some(good_github);
     config.recording = Some(recording_config());
     let (base, server) = spawn_web_server(config.clone()).await;
-    let client = http_client_builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap();
+    let client = no_redirect_client();
     let callback = |base: String| {
         let client = client.clone();
-        async move {
-            client
-                .get(format!("{base}/api/callback?code=ok&state=state-token"))
-                .header(
-                    "cookie",
-                    format!(
-                        "codetrial_oauth_state={}",
-                        state_cookie("state-token", "session-secret")
-                    ),
-                )
-                .send()
-                .await
-                .unwrap()
-        }
+        async move { callback_with_state(&client, &base, "ok").await }
     };
     assert_eq!(callback(base.clone()).await.status(), 302);
     server.shutdown().await;
@@ -1158,14 +995,11 @@ async fn a_failed_email_lookup_does_not_unverify_an_account() {
     );
     assert!(body.contains("href=\"/api/login\""));
 
-    let (email, verified): (Option<String>, i64) = rusqlite::Connection::open(&path)
-        .unwrap()
-        .query_row(
-            "SELECT email, email_verified FROM users WHERE github_id = 303",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .unwrap();
+    let (email, verified): (Option<String>, i64) = row(
+        &path,
+        "SELECT email, email_verified FROM users WHERE github_id = 303",
+        [],
+    );
     assert_eq!(email.as_deref(), Some("octocat@example.test"));
     assert_eq!(verified, 1, "the address survives the outage");
 
@@ -1229,48 +1063,18 @@ fn web_server_config_debug_redacts_its_own_secrets() {
 async fn typed_handle_does_not_inherit_oauth_identity() {
     let (github_base, github_server) = spawn_rate_limited_github().await;
     let path = account_db_path("self-declared-identity");
-    initialize_account_database(&path).unwrap();
-
-    let mut config = web_config();
-    config.github_client_id = Some("client".to_string());
-    config.github_client_secret = Some("secret".to_string());
-    config.session_secret = Some("session-secret".to_string());
-    config.db_path = Some(path.clone());
+    let mut config = oauth_test_config(&path);
     config.github_oauth_base_url = Some(github_base.clone());
     config.github_api_base_url = Some(github_base);
     config.recording = None;
 
     let (base, server) = spawn_web_server(config).await;
-    let client = http_client_builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap();
+    let client = no_redirect_client();
 
-    let response = client
-        .get(format!("{base}/api/callback?code=ok&state=state-token"))
-        .header(
-            "cookie",
-            format!(
-                "codetrial_oauth_state={}",
-                state_cookie("state-token", "session-secret")
-            ),
-        )
-        .send()
-        .await
-        .unwrap();
+    let response = callback_with_state(&client, &base, "ok").await;
     assert_eq!(response.status(), 302);
 
-    let oauth_cookie = response
-        .headers()
-        .get_all("set-cookie")
-        .iter()
-        .map(|value| value.to_str().unwrap())
-        .find(|value| value.starts_with("codetrial_session="))
-        .expect("OAuth sign-in should create a session")
-        .split(';')
-        .next()
-        .unwrap()
-        .to_string();
+    let oauth_cookie = cookie_pair(response.headers(), "codetrial_session");
 
     // A typed handle must not adopt an existing OAuth account with the same
     // login, or change the identity attached to its existing session.
@@ -1280,12 +1084,7 @@ async fn typed_handle_does_not_inherit_oauth_identity() {
         ("OAuth", oauth_cookie, true),
         ("typed", typed_cookie, false),
     ] {
-        let response = client
-            .get(format!("{base}/api/session"))
-            .header("cookie", cookie)
-            .send()
-            .await
-            .unwrap();
+        let response = get(&client, &format!("{base}/api/session"), &cookie).await;
         assert_eq!(response.status(), 200, "{label} session should be readable");
 
         let session = response.json::<Value>().await.unwrap();
@@ -1309,13 +1108,7 @@ async fn typed_handle_does_not_inherit_oauth_identity() {
 async fn oauth_session_is_identity_verified_without_email() {
     let (github_base, github_server) = spawn_rate_limited_github().await;
     let path = account_db_path("oauth-identity-without-email");
-    initialize_account_database(&path).unwrap();
-
-    let mut config = web_config();
-    config.github_client_id = Some("client".to_string());
-    config.github_client_secret = Some("secret".to_string());
-    config.session_secret = Some("session-secret".to_string());
-    config.db_path = Some(path.clone());
+    let mut config = oauth_test_config(&path);
     config.github_oauth_base_url = Some(github_base.clone());
     config.github_api_base_url = Some(github_base);
 
@@ -1324,52 +1117,18 @@ async fn oauth_session_is_identity_verified_without_email() {
     config.recording = None;
 
     let (base, server) = spawn_web_server(config).await;
-    let client = http_client_builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap();
+    let client = no_redirect_client();
 
-    let response = client
-        .get(format!("{base}/api/callback?code=ok&state=state-token"))
-        .header(
-            "cookie",
-            format!(
-                "codetrial_oauth_state={}",
-                state_cookie("state-token", "session-secret")
-            ),
-        )
-        .send()
-        .await
-        .unwrap();
+    let response = callback_with_state(&client, &base, "ok").await;
     assert_eq!(response.status(), 302);
 
-    let cookie = response
-        .headers()
-        .get_all("set-cookie")
-        .iter()
-        .map(|value| value.to_str().unwrap())
-        .find(|value| value.starts_with("codetrial_session="))
-        .expect("OAuth sign-in should create a session")
-        .split(';')
-        .next()
-        .unwrap()
-        .to_string();
+    let cookie = cookie_pair(response.headers(), "codetrial_session");
 
-    let response = client
-        .get(format!("{base}/api/session"))
-        .header("cookie", cookie)
-        .send()
-        .await
-        .unwrap();
+    let response = get(&client, &format!("{base}/api/session"), &cookie).await;
     assert_eq!(response.status(), 200);
     let session = response.json::<Value>().await.unwrap();
 
-    let email: Option<String> = rusqlite::Connection::open(&path)
-        .unwrap()
-        .query_row("SELECT email FROM users WHERE github_id = 303", [], |row| {
-            row.get(0)
-        })
-        .unwrap();
+    let email: Option<String> = cell(&path, "SELECT email FROM users WHERE github_id = 303", []);
 
     server.shutdown().await;
     github_server.shutdown().await;
@@ -1397,12 +1156,7 @@ async fn zero_github_id_is_not_identity_verified() {
         assert_eq!(updated, 1);
     }
 
-    let response = client
-        .get(format!("{base}/api/session"))
-        .header("cookie", cookie)
-        .send()
-        .await
-        .unwrap();
+    let response = get(&client, &format!("{base}/api/session"), &cookie).await;
     assert_eq!(response.status(), 200);
 
     let session = response.json::<Value>().await.unwrap();

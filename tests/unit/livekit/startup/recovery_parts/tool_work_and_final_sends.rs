@@ -39,12 +39,8 @@ async fn tool_cancel_matrix(stage: ToolStage) {
                 } else {
                     Duration::from_secs(5)
                 };
-            let deadline = rig.loops.deadline_at;
-            let (probe, mut observed) = mpsc::unbounded_channel();
-            rig.loops.recovery_terminal = Some(probe);
-            let (unused, _) = mpsc::unbounded_channel();
-            let mut room = Some(std::mem::replace(&mut rig._room_sender, unused));
-            let presence_now = std::sync::Arc::new(std::sync::Mutex::new(Instant::now()));
+            let mut stops = rig.stops(stop);
+            let deadline = stops.deadline;
             let (entered, pending) = oneshot::channel();
             let server = tokio::spawn(async move {
                 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -70,7 +66,6 @@ async fn tool_cancel_matrix(stage: ToolStage) {
                 }
                 listener
             });
-            let tx = rig.tx.clone();
             let recorder = std::sync::Arc::clone(&rig.recorder);
             let stimulus = async {
                 pending.await.unwrap();
@@ -88,8 +83,7 @@ async fn tool_cancel_matrix(stage: ToolStage) {
                     .unwrap();
                     assert!(deadline < until, "{label}: the stop must beat the backoff");
                 }
-                stop_pending_open(stop, deadline, &tx, &mut room, &mut observed, &presence_now)
-                    .await;
+                stops.stop(stop).await;
             };
             let (flow, ()) = tokio::join!(rig.run(), stimulus);
             assert!(flow.is_break(), "{label}");
@@ -117,7 +111,7 @@ async fn tool_cancel_matrix(stage: ToolStage) {
                     .is_err(),
                 "{label}: nothing is installed after the stop"
             );
-            assert!(observed.try_recv().is_err(), "{label}: one terminal");
+            assert!(stops.observed.try_recv().is_err(), "{label}: one terminal");
             assert!(
                 !rig.recorder.take().iter().any(|record| matches!(record,
                     room_link::Sent::Data { topic, .. } if topic.as_deref() == Some(crate::runtime::TOPIC_REPORT))),
@@ -218,14 +212,7 @@ async fn a_tool_call_arriving_during_the_speech_prefix_is_discarded_not_executed
     assert!(rig.old.take().unwrap().await.unwrap().is_empty());
     let (old_listener, old_endpoint) = listener().await;
     let old = tokio::spawn(async move {
-        use tokio_tungstenite::tungstenite::{Error as WsError, error::ProtocolError};
-        let (socket, _) = old_listener.accept().await.unwrap();
-        let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
-        socket.next().await.unwrap().unwrap();
-        socket
-            .send(Message::Text(r#"{"setupComplete":{}}"#.into()))
-            .await
-            .unwrap();
+        let mut socket = crate::livekit::tests::accept_live(&old_listener).await;
         let mut frames = Vec::new();
         let end = socket.next().await.unwrap().unwrap();
         frames.push(serde_json::from_str::<serde_json::Value>(end.to_text().unwrap()).unwrap());
@@ -245,22 +232,7 @@ async fn a_tool_call_arriving_during_the_speech_prefix_is_discarded_not_executed
             .send(Message::Text(speech.to_string().into()))
             .await
             .unwrap();
-        while let Some(frame) = socket.next().await {
-            match frame {
-                Ok(frame) if frame.is_close() => break,
-                Ok(frame) => frames.push(serde_json::from_str(frame.to_text().unwrap()).unwrap()),
-                Err(WsError::Protocol(ProtocolError::ResetWithoutClosingHandshake)) => break,
-                Err(WsError::Io(error))
-                    if matches!(
-                        error.kind(),
-                        std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::UnexpectedEof
-                    ) =>
-                {
-                    break;
-                }
-                Err(error) => panic!("unexpected retired peer error: {error}"),
-            }
-        }
+        drain_peer(&mut socket, &mut frames).await;
         frames
     });
     let boot = crate::runtime::bootstrap(&rig.config, "recovery-test", Some("two-sum"), 45);
@@ -347,10 +319,7 @@ async fn a_failed_replacement_hands_room_work_back_through_replace() {
         "a_failed_replacement_hands_room_work_back_through_replace",
         |output| {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            let ingress = stderr
-                .lines()
-                .filter(|line| line.starts_with("recovery ingress: "))
-                .collect::<Vec<_>>();
+            let ingress = log_lines(&stderr, "recovery ingress: ");
             assert_eq!(ingress.len(), 1, "{stderr}");
             for field in [
                 "omitted_evictions=2",
@@ -386,7 +355,7 @@ async fn a_failed_replacement_hands_room_work_back_through_replace() {
     ));
     let flow = rig.run().await;
     assert!(flow.is_break());
-    assert_eq!(rig.turn.activity.live_exit, LiveOutcome::Billing);
+    assert_eq!(rig.loops.exit, LiveOutcome::Billing);
     assert!(old.is_finished());
     assert_eq!(old.pending_usage_count(), 0);
     assert_eq!(
@@ -415,13 +384,7 @@ async fn closable_fresh_peer(
     usage: u64,
     close: oneshot::Receiver<usize>,
 ) -> Vec<serde_json::Value> {
-    let (socket, _) = listener.accept().await.unwrap();
-    let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
-    socket.next().await.unwrap().unwrap();
-    socket
-        .send(Message::Text(r#"{"setupComplete":{}}"#.into()))
-        .await
-        .unwrap();
+    let mut socket = crate::livekit::tests::accept_live(&listener).await;
     socket
         .send(Message::Text(
             serde_json::json!({"usageMetadata": {"promptTokenCount": usage}})
@@ -547,12 +510,7 @@ async fn gated_final_send(
 }
 
 fn session_usage(rig: &mut Rig) {
-    let mut context = rig.turn.context(
-        &mut rig.output,
-        &mut rig.gemini,
-        &mut rig.board,
-        &mut rig.media,
-    );
+    let mut context = room_context!(rig);
     session::drain_live_usage(&rig.room, &mut context);
 }
 
@@ -893,24 +851,7 @@ async fn input_during_a_final_send_settles_only_what_that_send_carried() {
                 .unwrap();
         }
         if row.release_in_context {
-            let (entered, open) = (
-                std::sync::Arc::new(tokio::sync::Notify::new()),
-                std::sync::Arc::new(tokio::sync::Notify::new()),
-            );
-            rig.loops.recovery_writes.push_back(WriteBarrier {
-                phase: "held_context",
-                entered: std::sync::Arc::clone(&entered),
-                release: std::sync::Arc::clone(&open),
-            });
-            let tx = rig.tx.clone();
-            tokio::spawn(async move {
-                entered.notified().await;
-                control(
-                    &tx,
-                    serde_json::json!({"type":"thinking", "thinking":false}),
-                );
-                open.notify_one();
-            });
+            rig.think_at_write("held_context", false);
         }
         let run = gated_final_send(&mut rig, listener, row.phase, None, row.during).await;
         assert!(run.flow.is_continue(), "{}", row.name);
@@ -1033,24 +974,7 @@ async fn held_action_scenario(fail: bool, buffered: bool) -> (Rig, GatedRun) {
     rig.tx
         .send(test_result_packet(0, "def solve(): return 7"))
         .unwrap();
-    let (entered, open) = (
-        std::sync::Arc::new(tokio::sync::Notify::new()),
-        std::sync::Arc::new(tokio::sync::Notify::new()),
-    );
-    rig.loops.recovery_writes.push_back(WriteBarrier {
-        phase: "held_context",
-        entered: std::sync::Arc::clone(&entered),
-        release: std::sync::Arc::clone(&open),
-    });
-    let tx = rig.tx.clone();
-    tokio::spawn(async move {
-        entered.notified().await;
-        control(
-            &tx,
-            serde_json::json!({"type":"thinking", "thinking":false}),
-        );
-        open.notify_one();
-    });
+    rig.think_at_write("held_context", false);
     let run = gated_final_send(&mut rig, listener, "held_action", fail.then_some(2), |tx| {
         tx.send(code_packet(LATE_EDIT)).unwrap();
     })
@@ -1144,24 +1068,7 @@ async fn a_failed_held_write_keeps_newer_input_and_unsettled_debt() {
             .send(test_result_packet(0, "def solve(): return 7"))
             .unwrap();
         if action {
-            let (entered, open) = (
-                std::sync::Arc::new(tokio::sync::Notify::new()),
-                std::sync::Arc::new(tokio::sync::Notify::new()),
-            );
-            rig.loops.recovery_writes.push_back(WriteBarrier {
-                phase: "held_context",
-                entered: std::sync::Arc::clone(&entered),
-                release: std::sync::Arc::clone(&open),
-            });
-            let tx = rig.tx.clone();
-            tokio::spawn(async move {
-                entered.notified().await;
-                control(
-                    &tx,
-                    serde_json::json!({"type":"thinking", "thinking":false}),
-                );
-                open.notify_one();
-            });
+            rig.think_at_write("held_context", false);
         }
         let prior = if action { 2 } else { 1 };
         let run = gated_final_send(&mut rig, listener, phase, Some(prior), |tx| {
@@ -1244,25 +1151,7 @@ async fn omitted_held_contexts_are_counted_once_and_reach_the_wire_once() {
     };
     let old = rig.gemini.retire();
     let (mut fresh, server) = fake_recording_socket(None, 2).await;
-    let boot = crate::runtime::bootstrap(&rig.config, "recovery-test", Some("two-sum"), 45);
-    let interview = InterviewContext {
-        config: &rig.config,
-        keys: &rig.keys,
-        boot: &boot,
-        live_endpoint: Some(&rig.endpoint),
-        started_at: Instant::now(),
-        candidate_identity: "candidate",
-        events: &rig.events,
-        slot: None,
-    };
-    {
-        let mut context = rig.turn.context(
-            &mut rig.output,
-            &mut rig.gemini,
-            &mut rig.board,
-            &mut rig.media,
-        );
-        let mut driver = Driver::new(&rig.room, &mut context, &mut rig.loops, interview);
+    rig.drive(async |driver| {
         let feed = |driver: &mut Driver<'_, '_, '_>, count: u32| {
             for n in 0..count {
                 driver.context.activity.last_test_reaction =
@@ -1271,7 +1160,7 @@ async fn omitted_held_contexts_are_counted_once_and_reach_the_wire_once() {
                 driver.packet(packet.topic.as_deref(), Some("candidate"), &packet.payload);
             }
         };
-        feed(&mut driver, 40);
+        feed(driver, 40);
         assert_eq!(driver.held_contexts.len(), 32);
         assert_eq!((driver.held_omitted, driver.held_omitted_total), (8, 8));
         assert!(driver.pending());
@@ -1279,13 +1168,14 @@ async fn omitted_held_contexts_are_counted_once_and_reach_the_wire_once() {
         assert!(driver.held_contexts.is_empty());
         assert_eq!((driver.held_omitted, driver.held_omitted_total), (0, 8));
         assert!(!driver.pending());
-        feed(&mut driver, 33);
+        feed(driver, 33);
         assert_eq!((driver.held_omitted, driver.held_omitted_total), (1, 9));
         assert!(!driver.drain(&mut fresh).await.unwrap());
         assert_eq!((driver.held_omitted, driver.held_omitted_total), (0, 9));
         assert!(!driver.pending());
         assert!(driver.context.state.interviewer_silenced());
-    }
+    })
+    .await;
     let messages = server.await.unwrap();
     assert_eq!(messages.len(), 2);
     let text = |index: usize| {

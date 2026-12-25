@@ -46,10 +46,11 @@ USAGE
 db=${CODETRIAL_DB_PATH:-}
 now=$(date +%s)
 expire=
+dry_run=
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --dry-run) ;;
+        --dry-run) dry_run=1 ;;
         --expire)
             shift
             [ $# -ge 1 ] || usage
@@ -82,6 +83,13 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
+
+# Marking a recording deletes its media, so "change nothing" beside it is
+# refused rather than ignored.
+[ -z "$dry_run" ] || [ -z "$expire" ] || {
+    echo "--dry-run changes nothing and --expire marks recordings: pass one" >&2
+    exit 2
+}
 
 case "$now" in
     '' | *[!0-9]*)

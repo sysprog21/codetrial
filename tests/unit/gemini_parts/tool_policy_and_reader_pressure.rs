@@ -45,13 +45,18 @@ async fn the_phase_judge_requests_json_under_its_own_instruction() {
             }
         }),
     );
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (url, server) = serve(app).await;
     assert_eq!(
-        generate_phase_judgment_at(&keys, &url, "prompt", "test-room")
-            .await
-            .unwrap(),
+        judgment_at(
+            &keys,
+            &url,
+            &crate::agent::phase_judge_system_instruction(),
+            "phase",
+            "prompt",
+            "test-room"
+        )
+        .await
+        .unwrap(),
         "{\"steps\": []}"
     );
     server.abort();
@@ -77,15 +82,13 @@ async fn a_rate_limited_phase_judge_does_not_cool_the_report_key() {
         let second = format!("side-quota-{judge}-second");
         let config = live_config(&[("GOOGLE_API_KEYS", &format!("{first},{second}"))]);
         let keys = GeminiKeys::from_config(&config);
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}/", listener.local_addr().unwrap());
         let app = axum::Router::new().route(
             "/",
             axum::routing::post(|| async { axum::http::StatusCode::TOO_MANY_REQUESTS }),
         );
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (url, server) = serve(app).await;
         let result = if judge {
-            generate_phase_judgment_at(&keys, &url, "prompt", "test-room").await
+            judgment_at(&keys, &url, "system", "phase", "prompt", "test-room").await
         } else {
             generate_interim_review_at(&keys, &url, "prompt", "test-room").await
         };
@@ -512,22 +515,16 @@ fn reconnect_setup_preserves_resolved_voice_and_accent() {
 
 #[tokio::test]
 async fn queued_transcripts_keep_the_provider_receipt_time() {
-    let config = live_config(&[]);
-    let boot = bootstrap(&config, "interview-fixed", Some("two-sum"), 45);
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move {
-        let (socket, _) = listener.accept().await.unwrap();
-        let mut socket = accept_async(socket).await.unwrap();
-        socket.next().await.unwrap().unwrap();
-        for frame in [
-            r#"{"setupComplete":{}}"#,
-            r#"{"serverContent":{"inputTranscription":{"text":"finished"},"turnComplete":true}}"#,
-        ] {
-            socket.send(Message::Text(frame.into())).await.unwrap();
+    let boot = fixture_boot();
+    let (url, server) = live_server(move |mut socket| async move {
+        for frame in
+            [r#"{"serverContent":{"inputTranscription":{"text":"finished"},"turnComplete":true}}"#]
+        {
+            send_frame(&mut socket, frame).await;
         }
         std::future::pending::<()>().await;
-    });
+    })
+    .await;
     let mut session = open_fixture_at(&url, &boot, None).await.unwrap();
     tokio::time::timeout(Duration::from_secs(2), async {
         while session.events.len() < 2 {
@@ -642,9 +639,7 @@ async fn a_tool_acknowledgement_is_one_speech_request_in_the_sessions_voice() {
             },
         ),
     );
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (url, server) = serve(app).await;
     let clip = tool_ack_clip_at(&keys, &url, "Charon", None, 24_000)
         .await
         .unwrap();
@@ -681,36 +676,25 @@ async fn a_tool_acknowledgement_is_one_speech_request_in_the_sessions_voice() {
 // * the summary is handed out once.
 
 /// A peer that completes setup, sends `frames` audio events and goes quiet.
-async fn flooding_server(frames: usize) -> std::net::SocketAddr {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        let (socket, _) = listener.accept().await.unwrap();
-        let mut socket = accept_async(socket).await.unwrap();
-        let _ = socket.next().await;
-        socket
-            .send(Message::Text(r#"{"setupComplete":{}}"#.into()))
-            .await
-            .unwrap();
+async fn flooding_server(frames: usize) -> String {
+    let (url, _) = live_server(move |mut socket| async move {
         let audio = r#"{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm","data":"AAAA"}}]}}}"#;
         for _ in 0..frames {
-            socket.send(Message::Text(audio.into())).await.unwrap();
+            send_frame(&mut socket, audio).await;
         }
         std::future::pending::<()>().await;
-    });
-    address
+    })
+    .await;
+    url
 }
 
 /// Opens a session against [`flooding_server`] and waits, in real time, until
 /// the reader has decoded `frames` events. The clock is still running here, so
 /// the caller pauses it only once the reader is parked.
 async fn flooded_session(frames: usize) -> GeminiLiveSession {
-    let config = live_config(&[]);
-    let boot = bootstrap(&config, "interview-fixed", Some("two-sum"), 45);
-    let address = flooding_server(frames).await;
-    let session = open_fixture_at(&format!("ws://{address}"), &boot, None)
-        .await
-        .unwrap();
+    let boot = fixture_boot();
+    let url = flooding_server(frames).await;
+    let session = open_fixture_at(&url, &boot, None).await.unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         while session.pressure_for_test().received < frames as u64 {
             tokio::time::sleep(Duration::from_millis(2)).await;
@@ -835,12 +819,9 @@ async fn dropping_a_session_mid_wait_closes_the_wait_where_it_stopped() {
 
 #[tokio::test]
 async fn a_silent_peer_ends_as_read_idle_without_blocked_time() {
-    let config = live_config(&[]);
-    let boot = bootstrap(&config, "interview-fixed", Some("two-sum"), 45);
-    let (address, _frames) = stalled_live_server(false).await;
-    let mut session = open_fixture_at(&format!("ws://{address}"), &boot, None)
-        .await
-        .unwrap();
+    let boot = fixture_boot();
+    let (url, _frames) = stalled_live_server(false).await;
+    let mut session = open_fixture_at(&url, &boot, None).await.unwrap();
     tokio::time::pause();
     tokio::time::advance(READ_IDLE_LIMIT).await;
     assert!(session.next_event().await.is_none());
@@ -924,32 +905,21 @@ fn mixed_frames() -> Vec<String> {
 }
 
 /// A peer that completes setup, plays `frames` and goes quiet.
-async fn scripted_frames_server(frames: Vec<String>) -> std::net::SocketAddr {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        let (socket, _) = listener.accept().await.unwrap();
-        let mut socket = accept_async(socket).await.unwrap();
-        let _ = socket.next().await;
-        socket
-            .send(Message::Text(r#"{"setupComplete":{}}"#.into()))
-            .await
-            .unwrap();
+async fn scripted_frames_server(frames: Vec<String>) -> String {
+    let (url, _) = live_server(move |mut socket| async move {
         for frame in frames {
-            socket.send(Message::Text(frame.into())).await.unwrap();
+            send_frame(&mut socket, frame).await;
         }
         std::future::pending::<()>().await;
-    });
-    address
+    })
+    .await;
+    url
 }
 
 async fn mixed_session() -> GeminiLiveSession {
-    let config = live_config(&[]);
-    let boot = bootstrap(&config, "interview-fixed", Some("two-sum"), 45);
-    let address = scripted_frames_server(mixed_frames()).await;
-    let session = open_fixture_at(&format!("ws://{address}"), &boot, None)
-        .await
-        .unwrap();
+    let boot = fixture_boot();
+    let url = scripted_frames_server(mixed_frames()).await;
+    let session = open_fixture_at(&url, &boot, None).await.unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         while session.pressure_for_test().received < 8 {
             tokio::time::sleep(Duration::from_millis(2)).await;
@@ -1065,20 +1035,11 @@ async fn every_cut_point_accounts_each_usage_observation_exactly_once() {
 // the real provider does with an unanswered ping, which was not observed.
 #[tokio::test]
 async fn a_reader_parked_on_the_channel_leaves_a_provider_ping_unanswered() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
     let (seen, mut peer_received) = tokio::sync::mpsc::unbounded_channel();
-    tokio::spawn(async move {
-        let (socket, _) = listener.accept().await.unwrap();
-        let mut socket = accept_async(socket).await.unwrap();
-        let _ = socket.next().await;
-        socket
-            .send(Message::Text(r#"{"setupComplete":{}}"#.into()))
-            .await
-            .unwrap();
+    let (url, _) = live_server(move |mut socket| async move {
         let audio = r#"{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm","data":"AAAA"}}]}}}"#;
         for _ in 0..=GEMINI_EVENT_QUEUE {
-            socket.send(Message::Text(audio.into())).await.unwrap();
+            send_frame(&mut socket, audio).await;
         }
         socket
             .send(Message::Ping(Default::default()))
@@ -1088,12 +1049,9 @@ async fn a_reader_parked_on_the_channel_leaves_a_provider_ping_unanswered() {
         while let Some(Ok(frame)) = socket.next().await {
             let _ = seen.send(frame);
         }
-    });
-    let config = live_config(&[]);
-    let boot = bootstrap(&config, "interview-fixed", Some("two-sum"), 45);
-    let mut session = open_fixture_at(&format!("ws://{address}"), &boot, None)
-        .await
-        .unwrap();
+    }).await;
+    let boot = fixture_boot();
+    let mut session = open_fixture_at(&url, &boot, None).await.unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         while session.pressure_for_test().blocked_sends == 0 {
             tokio::time::sleep(Duration::from_millis(2)).await;
@@ -1230,12 +1188,9 @@ fn saturation_expected_events() -> Vec<GeminiEvent> {
 }
 
 async fn saturated_session() -> GeminiLiveSession {
-    let config = live_config(&[]);
-    let boot = bootstrap(&config, "interview-fixed", Some("two-sum"), 45);
-    let address = scripted_frames_server(saturation_frames()).await;
-    let session = open_fixture_at(&format!("ws://{address}"), &boot, None)
-        .await
-        .unwrap();
+    let boot = fixture_boot();
+    let url = scripted_frames_server(saturation_frames()).await;
+    let session = open_fixture_at(&url, &boot, None).await.unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         while session.pressure_for_test().blocked_sends == 0 {
             tokio::time::sleep(Duration::from_millis(2)).await;
@@ -1367,7 +1322,8 @@ async fn stopping_a_reader_parked_on_a_full_channel_accounts_usage_exactly() {
 /// Only a message that says setup is complete ends the wait, whether it
 /// arrives as text or as a binary frame, and a frame that says anything else
 /// is read past: stopping at the first one would open a session the provider
-/// has not accepted.
+/// has not accepted. A binary frame that is not UTF-8 fails the wait instead:
+/// it is not a message the provider can mean, so the open is retried.
 #[tokio::test]
 async fn only_a_setup_complete_message_ends_the_setup_wait() {
     use futures_util::stream;
@@ -1389,6 +1345,13 @@ async fn only_a_setup_complete_message_ends_the_setup_wait() {
             "the wait read past the frame that was not setupComplete"
         );
     }
+    let mut stream = stream::iter([Ok(Message::Binary(vec![0xff, 0xfe].into())), text(complete)]);
+    assert!(
+        super::setup::wait_for_setup_complete(&mut stream, &[])
+            .await
+            .is_err(),
+        "a binary frame that is not UTF-8 must fail the setup"
+    );
 }
 
 /// Joins a fake provider's task, failing the test when the client never gave
@@ -1432,11 +1395,7 @@ async fn an_oversized_answer_is_refused_while_it_is_read() {
                 }
             }),
         );
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
+    let (url, server) = serve(app).await;
     let error = post_generate_content(
         "oversized-test-key",
         &url,

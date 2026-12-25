@@ -491,7 +491,8 @@ test("the page hands the diagnostic Jim's track and his published state", () => 
     {
       audioTiming,
       state: { phase: "live" },
-      jimAudio: {},
+      // Removed when Jim's track goes, as a page element is.
+      jimAudio: { remove() {} },
       jimTrack: null,
       isCurrentAgent: () => current,
       roomInterviewer: () => agent,

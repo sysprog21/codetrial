@@ -218,13 +218,7 @@ fn the_deadline_scenario_bootstrap_has_a_twelve_minute_hard_deadline() {
     std::fs::write(&candidate, "x").unwrap();
     let manifest = SCENARIOS[1].manifest(&candidate, &"c".repeat(64));
     let duration = duration_min_from_manifest(&manifest, None).unwrap();
-    let config = crate::config::load_from_pairs([
-        ("LIVEKIT_URL", "wss://example.livekit.cloud"),
-        ("LIVEKIT_API_KEY", "devkey"),
-        ("LIVEKIT_API_SECRET", "devsecret"),
-        ("GOOGLE_API_KEY", "google"),
-    ])
-    .unwrap();
+    let config = crate::livekit::tests::live_config("GOOGLE_API_KEY", "google");
     let boot = crate::runtime::bootstrap(&config, "live-recovery", Some("two-sum"), duration);
     assert_eq!(boot.duration_min, 10);
     assert_eq!(
@@ -890,13 +884,7 @@ async fn ending_the_first_reader_drives_the_close_path_to_the_recovery_gate() {
 #[tokio::test]
 async fn the_live_effects_sign_a_candidate_token_locally() {
     use base64::Engine as _;
-    let config = crate::config::load_from_pairs([
-        ("LIVEKIT_URL", "wss://example.livekit.cloud"),
-        ("LIVEKIT_API_KEY", "devkey"),
-        ("LIVEKIT_API_SECRET", "devsecret"),
-        ("GOOGLE_API_KEY", "google"),
-    ])
-    .unwrap();
+    let config = crate::livekit::tests::live_config("GOOGLE_API_KEY", "google");
     let (gate, _barrier) = private_gate();
     let effects = LiveEffects::new(&SCENARIOS[1], config, None, 10, &gate, None).unwrap();
     assert!(effects.room_name.starts_with("ct-live-b-"));

@@ -6,13 +6,23 @@ use serde_json::{Value, json};
 use super::tests::{Repo, config, student_repo};
 use super::*;
 
+/// Opens `item` as the panel does.
+async fn open_item(slot: &Slot, item: &str) {
+    use crate::web::defense::{BeginRequest, begin, with_attempt};
+
+    let input: BeginRequest = serde_json::from_value(json!({"item": item})).unwrap();
+    let opened = with_attempt(slot.clone(), move |attempt, slot| {
+        begin(input, attempt, slot)
+    })
+    .await;
+    assert_eq!(opened.status().as_u16(), 200);
+}
+
 /// A package that allows hints lets Jim reserve them on opened items until the
 /// budget is spent, and each caps its item's suggested marks at 2; one that
 /// allows none refuses them, as a strict exam.
 #[tokio::test(flavor = "multi_thread")]
 async fn hints_are_reserved_within_the_budget_and_cap_their_item() {
-    use crate::web::defense::{BeginRequest, begin, with_attempt};
-
     let repo = student_repo("hints");
     let mut package = config();
     package["hints"] = json!(2);
@@ -20,12 +30,7 @@ async fn hints_are_reserved_within_the_budget_and_cap_their_item() {
     slot.set_open(true);
     slot.set_items_open(true);
     let item = slot.items()[0].clone();
-    let input: BeginRequest = serde_json::from_value(json!({"item": item})).unwrap();
-    let opened = with_attempt(slot.clone(), move |attempt, slot| {
-        begin(input, attempt, slot)
-    })
-    .await;
-    assert_eq!(opened.status().as_u16(), 200);
+    open_item(&slot, &item).await;
     // The slot counts within the budget: on the item, and in all.
     assert_eq!(slot.give_hint(&item), Ok((1, 1)));
     assert_eq!(slot.give_hint(&item), Ok((2, 2)));
@@ -114,40 +119,15 @@ const GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 /// A defense session on the real clock, its package allowing three hints,
 /// with the slot and its items open and no item begun yet.
 fn hint_session(label: &str) -> (Repo, Slot, crate::tasks::session::TaskSession, u64) {
-    use crate::tasks::access::{Admission, Preparation, TaskService};
-    use crate::tasks::test_support::{SITE, assignment, preparation};
+    use crate::tasks::test_support::{admit_defense, assignment, defense_service};
 
     let repo = student_repo(label);
     let mut package = config();
     package["hints"] = json!(3);
-    let plaintext = json!({"packageVersion": 1, "setId": "mycpu", "setVersion": 1,
-        "rules": {"durationMin": 60, "maxHintRungs": 0, "closesAt": null,
-            "lookAwaySeconds": 8, "rulesNote": null},
-        "defense": package});
-    let set = crate::tasks::package::decode("mycpu", 1, &serde_json::to_vec(&plaintext).unwrap())
-        .unwrap();
-    let service = TaskService::new();
-    service.insert_unlocked(1, SITE, std::sync::Arc::new(set));
-    let assignment = assignment("mycpu", 1);
-    let defense_config = service.defense_config(1, &assignment).unwrap();
+    let service = defense_service(1, &package);
+    let defense_config = service.defense_config(1, &assignment("mycpu", 1)).unwrap();
     let slot = prepare((*defense_config).clone(), repo.path()).unwrap();
-    let Admission::New(task) = service
-        .begin_admission(
-            1,
-            ("learner", 42),
-            &assignment,
-            TASK_ID,
-            "hint-key",
-            Preparation {
-                defense: Some(slot.clone()),
-                ..preparation()
-            },
-            100,
-        )
-        .unwrap()
-    else {
-        panic!("a first admission is new")
-    };
+    let task = admit_defense(&service, 1, ("learner", 42), "hint-key", &slot);
     // Begin stamps the real clock, so the session runs on it too.
     let now = crate::current_epoch_seconds();
     let mut session = crate::tasks::session::TaskSession::new(task, now);
@@ -162,8 +142,6 @@ fn hint_session(label: &str) -> (Repo, Slot, crate::tasks::session::TaskSession,
 /// is recorded against the item and not as a task's hint rung.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_hint_needs_an_answer_since_the_item_opened_and_the_last_hint() {
-    use crate::web::defense::{BeginRequest, begin, with_attempt};
-
     let (_repo, slot, mut session, now) = hint_session("hint-session");
     let item = slot.items()[0].clone();
 
@@ -174,12 +152,7 @@ async fn a_hint_needs_an_answer_since_the_item_opened_and_the_last_hint() {
     );
     assert_eq!(session.defense_hint("q9", Some(now)), Err("item_not_begun"));
     session.observe_turn("turn-1", "I'm ready.", now);
-    let input: BeginRequest = serde_json::from_value(json!({"item": item})).unwrap();
-    let opened = with_attempt(slot.clone(), move |attempt, slot| {
-        begin(input, attempt, slot)
-    })
-    .await;
-    assert_eq!(opened.status().as_u16(), 200);
+    open_item(&slot, &item).await;
     let opened_at = slot.begun_at(&item).unwrap();
     assert!(
         session.defense_hint(&item, None).is_err(),
@@ -274,16 +247,19 @@ async fn a_hint_needs_an_answer_since_the_item_opened_and_the_last_hint() {
             "reason": "Nothing to rate.", "evidence": []})
         })
         .collect();
-    let review = |rating: Value, support: &str, turn: &str| {
-        let unrated = json!({"rating": null, "reason": "Too little was said.",
-            "insufficientReason": "missing_turns", "support": "none", "evidence": []});
-        json!({"dimensions": {
-                "reasoningParticipation": {"rating": rating, "reason": "The learner improved the answer.",
-                    "insufficientReason": null, "support": support,
-                    "evidence": [{"kind": "turn", "id": turn}]},
+    let unrated = json!({"rating": null, "reason": "Too little was said.",
+        "insufficientReason": "missing_turns", "support": "none", "evidence": []});
+    let whole = |reasoning: &Value, rows: &[Value]| {
+        json!({"dimensions": {"reasoningParticipation": reasoning,
                 "implementationOwnership": unrated, "testingAndDiagnosis": unrated,
                 "revisionAndImprovement": unrated},
             "gaps": [], "nextActions": [], "explanations": rows})
+    };
+    let review = |rating: Value, support: &str, turn: &str| {
+        let reasoning = json!({"rating": rating, "reason": "The learner improved the answer.",
+            "insufficientReason": null, "support": support,
+            "evidence": [{"kind": "turn", "id": turn}]});
+        whole(&reasoning, &rows)
     };
     let validate = |value: Value| crate::tasks::report::validate(&session, &value, "");
     assert!(session.after_defense_hint("turn-3"));
@@ -295,15 +271,10 @@ async fn a_hint_needs_an_answer_since_the_item_opened_and_the_last_hint() {
 
     // A row that marks the line must give its evidence, and cites a turn only
     // through a turn reference.
-    let unrated = json!({"rating": null, "reason": "Too little was said.",
-        "insufficientReason": "missing_turns", "support": "none", "evidence": []});
     let with_row = |row: Value| {
         let mut rows = rows.clone();
         rows[0] = row;
-        json!({"dimensions": {"reasoningParticipation": unrated,
-                "implementationOwnership": unrated, "testingAndDiagnosis": unrated,
-                "revisionAndImprovement": unrated},
-            "gaps": [], "nextActions": [], "explanations": rows})
+        whole(&unrated, &rows)
     };
     let row = |account: Value, evidence: Value| {
         json!({"item": item, "rating": 2, "account": account,
@@ -336,17 +307,10 @@ async fn a_hint_needs_an_answer_since_the_item_opened_and_the_last_hint() {
 /// Without one, the learner's next answer follows the hint.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_hint_granted_on_a_retired_socket_follows_the_answer_it_replied_to() {
-    use crate::web::defense::{BeginRequest, begin, with_attempt};
-
     for buffered in ["", "  ", "It says the core is out of reset."] {
         let (_repo, slot, mut session, _) = hint_session("retired-hint");
         let item = slot.items()[0].clone();
-        let input: BeginRequest = serde_json::from_value(json!({"item": item})).unwrap();
-        let opened = with_attempt(slot.clone(), move |attempt, slot| {
-            begin(input, attempt, slot)
-        })
-        .await;
-        assert_eq!(opened.status().as_u16(), 200);
+        open_item(&slot, &item).await;
         let opened_at = slot.begun_at(&item).unwrap();
         session.observe_turn("turn-1", "It waits for reset.", opened_at + 1);
         let granted = session.defense_hint(&item, None).unwrap();
@@ -384,16 +348,9 @@ async fn a_hint_granted_on_a_retired_socket_follows_the_answer_it_replied_to() {
 /// second hint; the learner's next answer can.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_hint_follows_an_answer_transcribed_after_its_reply() {
-    use crate::web::defense::{BeginRequest, begin, with_attempt};
-
     let (_repo, slot, mut session, _) = hint_session("late-hint");
     let item = slot.items()[0].clone();
-    let input: BeginRequest = serde_json::from_value(json!({"item": item})).unwrap();
-    let opened = with_attempt(slot.clone(), move |attempt, slot| {
-        begin(input, attempt, slot)
-    })
-    .await;
-    assert_eq!(opened.status().as_u16(), 200);
+    open_item(&slot, &item).await;
     let opened_at = slot.begun_at(&item).unwrap();
     session.observe_turn("turn-1", "It waits for reset.", opened_at + 1);
     session.reply_completed(opened_at + 1, GRACE);

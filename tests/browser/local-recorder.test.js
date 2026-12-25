@@ -1,33 +1,25 @@
-import { after, before, test } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
 import { durationHeader } from "../../web/local-recorder.js";
 import { grant } from "./interview-fixture.js";
+import { functionBody, read } from "./source.js";
 import {
-  functionBody,
-  FAKE_SPEECH_CAPTURE,
-  launchChromium,
-  read,
-  startStaticServer,
-} from "./source.js";
+  AUTOPLAY,
+  FAKE_MEDIA,
+  base,
+  browser,
+  browserSuite,
+  it,
+  openPage,
+  waitForWords,
+  waitForText,
+  gotoInterview,
+  waitForEnabled,
+  serveLiveKit,
+} from "./suite.js";
 import { withBackstop } from "./wait.js";
 
-let browser, server, base;
-before(async () => {
-  browser = await launchChromium({
-    args: [
-      "--autoplay-policy=no-user-gesture-required",
-      "--use-fake-device-for-media-stream",
-      "--use-fake-ui-for-media-stream",
-      FAKE_SPEECH_CAPTURE,
-    ],
-  });
-  if (browser) ({ server, base } = await startStaticServer());
-});
-after(async () => {
-  await browser?.close();
-  server?.closeAllConnections();
-  await new Promise((resolve) => (server ? server.close(resolve) : resolve()));
-});
+browserSuite({ args: [...FAKE_MEDIA, AUTOPLAY] });
 
 function captureHandleFixture(options = {}) {
   const configure = navigator.mediaDevices.setCaptureHandleConfig?.bind(
@@ -64,10 +56,6 @@ function captureHandleFixture(options = {}) {
 }
 
 async function setup(t, options = {}) {
-  if (!browser) {
-    t.skip("playwright chromium unavailable");
-    return;
-  }
   const page = await browser.newPage();
   t.after(async () => {
     await page.evaluate(async () => {
@@ -281,11 +269,7 @@ const headerRead = (page) => page.waitForFunction(() => window.headerReads > 0);
 
 async function record(page) {
   await page.locator(start).click();
-  await page.waitForFunction(() =>
-    document
-      .querySelector("[data-local-status]")
-      .textContent.includes("Recording locally"),
-  );
+  await waitForWords(page, "[data-local-status]", "Recording locally");
   await chunkRecorded(page);
 }
 async function ready(page) {
@@ -362,9 +346,8 @@ async function playedDuration(page) {
   );
 }
 
-test("local recording exposes a distinct handle only to its own origin", async (t) => {
+it("local recording exposes a distinct handle only to its own origin", async (t) => {
   const page = await setup(t);
-  if (!page) return;
   const other = await setup(t);
   const config = await page.evaluate(() => window.captureHandleConfig);
   assert.ok(config.handle);
@@ -383,9 +366,8 @@ for (const [name, options] of [
   ["another tab", { handle: "another-CodeTrial-document" }],
   ["a tab without a handle", { handle: "missing" }],
 ]) {
-  test(`choosing ${name} releases capture and allows this tab to be retried`, async (t) => {
+  it(`choosing ${name} releases capture and allows this tab to be retried`, async (t) => {
     const page = await setup(t, options);
-    if (!page) return;
     await page.evaluate(() => {
       window.startResult = window.local.start();
     });
@@ -421,9 +403,8 @@ for (const [name, options] of [
   ["unavailable", { noCaptureHandle: true }],
   ["refused", { captureHandleFailure: true }],
 ]) {
-  test(`a ${name} capture handle leaves setup usable and reports the limitation`, async (t) => {
+  it(`a ${name} capture handle leaves setup usable and reports the limitation`, async (t) => {
     const page = await setup(t, options);
-    if (!page) return;
     await page.evaluate(() => {
       window.startResult = window.local.start();
     });
@@ -448,9 +429,8 @@ for (const [name, options] of [
   });
 }
 
-test("a capture changed during audio startup is rejected before recording", async (t) => {
+it("a capture changed during audio startup is rejected before recording", async (t) => {
   const page = await setup(t, { pendingResume: true });
-  if (!page) return;
   await page.evaluate(() => {
     window.startResult = window.local.start();
   });
@@ -471,9 +451,8 @@ test("a capture changed during audio startup is rejected before recording", asyn
   assert.match(await page.locator(status).textContent(), /this CodeTrial tab/);
 });
 
-test("a capture handle change cancels audio startup without waiting for resume", async (t) => {
+it("a capture handle change cancels audio startup without waiting for resume", async (t) => {
   const page = await setup(t, { pendingResume: true });
-  if (!page) return;
   await page.evaluate(() => {
     window.startResult = window.local.start();
   });
@@ -500,9 +479,8 @@ test("a capture handle change cancels audio startup without waiting for resume",
   await page.evaluate(() => window.resumeCapture());
 });
 
-test("switching away from this tab stops once and preserves the partial recording", async (t) => {
+it("switching away from this tab stops once and preserves the partial recording", async (t) => {
   const page = await setup(t);
-  if (!page) return;
   await record(page);
   await page.evaluate(() => {
     window.captureHandle = "another-CodeTrial-document";
@@ -523,9 +501,8 @@ test("switching away from this tab stops once and preserves the partial recordin
   );
 });
 
-test("keyboard recording controls hand focus to the next available action", async (t) => {
+it("keyboard recording controls hand focus to the next available action", async (t) => {
   const page = await setup(t, { pending: true });
-  if (!page) return;
   await page.locator(start).focus();
   await page.locator(start).press("Enter");
   await page.waitForFunction(() => window.allowCapture);
@@ -545,9 +522,8 @@ test("keyboard recording controls hand focus to the next available action", asyn
   assert.equal(await page.locator(stop).isHidden(), true);
 });
 
-test("recording ticks and browser Stop sharing preserve editor focus", async (t) => {
+it("recording ticks and browser Stop sharing preserve editor focus", async (t) => {
   const page = await setup(t);
-  if (!page) return;
   await record(page);
   const elapsed = await page.evaluate((selector) => {
     const editor = document.createElement("textarea");
@@ -587,9 +563,8 @@ test("recording ticks and browser Stop sharing preserve editor focus", async (t)
   );
 });
 
-test("local recording status is accessible before its first instruction and error", async (t) => {
+it("local recording status is accessible before its first instruction and error", async (t) => {
   const page = await setup(t, { pending: true });
-  if (!page) return;
   assert.equal(await page.getByRole("status").count(), 1);
   assert.equal(await page.locator(status).textContent(), "");
   await page.locator(start).click();
@@ -605,17 +580,12 @@ test("local recording status is accessible before its first instruction and erro
     });
     window.allowCapture();
   });
-  await page.waitForFunction(() =>
-    document
-      .querySelector("[data-local-status]")
-      .textContent.includes("No tab audio"),
-  );
+  await waitForWords(page, "[data-local-status]", "No tab audio");
   assert.match(await page.getByRole("status").textContent(), /No tab audio/);
 });
 
-test("Stop sharing during audio startup cancels capture and allows another recording", async (t) => {
+it("Stop sharing during audio startup cancels capture and allows another recording", async (t) => {
   const page = await setup(t, { pendingResume: true });
-  if (!page) return;
   await page.evaluate(() => {
     window.startResult = window.local.start();
   });
@@ -685,9 +655,8 @@ test("Stop sharing during audio startup cancels capture and allows another recor
   assert.equal(await page.evaluate(() => window.recorderCalls), 1);
 });
 
-test("explicit Start mixes tab audio and the existing mic into a downloadable WebM", async (t) => {
+it("explicit Start mixes tab audio and the existing mic into a downloadable WebM", async (t) => {
   const page = await setup(t);
-  if (!page) return;
   assert.equal(
     await page.evaluate(() => typeof window.local.stop().then),
     "function",
@@ -723,9 +692,7 @@ test("explicit Start mixes tab audio and the existing mic into a downloadable We
     ]),
     [1, 1, 1],
   );
-  await page.waitForFunction(() =>
-    /00:01/.test(document.querySelector("[data-local-stop]").textContent),
-  );
+  await waitForText(page, "[data-local-stop]", /00:01/);
   assert.match(await page.locator(stop).textContent(), /End recording 00:01/);
   assert.equal(await page.locator(start).isHidden(), true);
   const saved = page.waitForEvent("download");
@@ -784,11 +751,7 @@ test("explicit Start mixes tab audio and the existing mic into a downloadable We
   const old = await page.locator(download).getAttribute("href");
   await page.evaluate(() => (window.rejectCapture = true));
   await page.locator(start).click();
-  await page.waitForFunction(() =>
-    document
-      .querySelector("[data-local-status]")
-      .textContent.includes("permission was denied"),
-  );
+  await waitForWords(page, "[data-local-status]", "permission was denied");
   assert.equal(await page.locator(download).getAttribute("href"), old);
   assert.deepEqual(await page.evaluate(() => window.revoked), []);
   await page.evaluate(() => (window.rejectCapture = false));
@@ -824,12 +787,11 @@ test("explicit Start mixes tab audio and the existing mic into a downloadable We
 
 for (const boundary of ["capture selection", "audio startup"]) {
   for (const replaced of [false, true]) {
-    test(`${boundary} ${replaced ? "records the replacement microphone" : "reports a lost microphone"}`, async (t) => {
+    it(`${boundary} ${replaced ? "records the replacement microphone" : "reports a lost microphone"}`, async (t) => {
       const page = await setup(t, {
         pending: boundary === "capture selection",
         pendingResume: boundary === "audio startup",
       });
-      if (!page) return;
       await page.evaluate(() => {
         window.startResult = window.local.start();
       });
@@ -908,9 +870,8 @@ for (const [name, options, message] of [
   ["unsupported capture", { unsupported: true }, /Chrome or Chromium/],
   ["recorder failure", { fail: true }, /Recorder unavailable/],
 ]) {
-  test(`${name} leaves Start usable and the interview microphone live`, async (t) => {
+  it(`${name} leaves Start usable and the interview microphone live`, async (t) => {
     const page = await setup(t, options);
-    if (!page) return;
     await page.locator(start).click();
     await page.waitForFunction(
       (pattern) =>
@@ -951,9 +912,8 @@ for (const [name, options, message] of [
   });
 }
 
-test("ending while permission is pending releases a late grant without recording", async (t) => {
+it("ending while permission is pending releases a late grant without recording", async (t) => {
   const page = await setup(t, { pending: true });
-  if (!page) return;
   await page.locator(start).click();
   await page.evaluate(() => {
     window.local.finish(document.body);
@@ -967,9 +927,8 @@ test("ending while permission is pending releases a late grant without recording
   assert.equal(await page.locator(download).isHidden(), true);
 });
 
-test("discarding a setup take creates no download and allows a fresh recording", async (t) => {
+it("discarding a setup take creates no download and allows a fresh recording", async (t) => {
   const page = await setup(t);
-  if (!page) return;
   await record(page);
   await page.evaluate(() => {
     window.stopped = window.local.stop({ discard: true });
@@ -1004,9 +963,8 @@ test("discarding a setup take creates no download and allows a fresh recording",
   );
 });
 
-test("a recording reports unsaved media until it is downloaded", async (t) => {
+it("a recording reports unsaved media until it is downloaded", async (t) => {
   const page = await setup(t);
-  if (!page) return;
   assert.equal(await page.evaluate(() => window.local.unsaved), false);
   await record(page);
   assert.equal(await page.evaluate(() => window.local.unsaved), true);
@@ -1019,9 +977,8 @@ test("a recording reports unsaved media until it is downloaded", async (t) => {
   assert.equal(await page.evaluate(() => window.local.unsaved), false);
 });
 
-test("the browser Stop sharing action finalizes once", async (t) => {
+it("the browser Stop sharing action finalizes once", async (t) => {
   const page = await setup(t);
-  if (!page) return;
   await record(page);
   await page.evaluate(() =>
     window.capture.getVideoTracks()[0].dispatchEvent(new Event("ended")),
@@ -1205,7 +1162,7 @@ for (const [stopBy, options, stopTake] of [
     },
   ],
 ])
-  test(`a take stopped by ${stopBy} downloads with its duration`, async (t) => {
+  it(`a take stopped by ${stopBy} downloads with its duration`, async (t) => {
     const page = await setup(t, options);
     if (!page) return;
     await record(page);
@@ -1250,7 +1207,7 @@ for (const [header, options, warnings] of [
     [],
   ],
 ])
-  test(`a recording ${header} downloads the recorder's bytes`, async (t) => {
+  it(`a recording ${header} downloads the recorder's bytes`, async (t) => {
     const page = await setup(t, options);
     if (!page) return;
     await record(page);
@@ -1261,7 +1218,7 @@ for (const [header, options, warnings] of [
     assert.deepEqual(await page.evaluate(() => window.warnings), warnings);
   });
 
-test("a header read that settles after its recording stopped does not reach the next", async (t) => {
+it("a header read that settles after its recording stopped does not reach the next", async (t) => {
   const page = await setup(t, { headerRead: "rejected" });
   if (!page) return;
   // The first recording's read is held until the second recording's own read
@@ -1286,7 +1243,7 @@ test("a header read that settles after its recording stopped does not reach the 
   await assertSavedAsRecorded(page);
 });
 
-test("a Duration that fails to be written still downloads the recorder's bytes", async (t) => {
+it("a Duration that fails to be written still downloads the recorder's bytes", async (t) => {
   const page = await setup(t);
   if (!page) return;
   await record(page);
@@ -1305,9 +1262,8 @@ test("a Duration that fails to be written still downloads the recorder's bytes",
   ]);
 });
 
-test("server recording retains its existing controls", async (t) => {
+it("server recording retains its existing controls", async (t) => {
   const page = await setup(t, { serverRecording: true });
-  if (!page) return;
   assert.equal(await page.locator("#local-recording").isHidden(), true);
   assert.equal(await page.evaluate(() => window.captureCalls), 0);
 });
@@ -1372,9 +1328,8 @@ test("interview shutdown finalizes local recording before releasing media and pr
   );
 });
 
-test("a recorder error finalizes available chunks without releasing the interview mic", async (t) => {
+it("a recorder error finalizes available chunks without releasing the interview mic", async (t) => {
   const page = await setup(t);
-  if (!page) return;
   await record(page);
   await page.evaluate(() => {
     window.nativeRecorder.onerror();
@@ -1395,9 +1350,8 @@ test("a recorder error finalizes available chunks without releasing the intervie
   assert.equal(await page.evaluate(() => window.created.length), 1);
 });
 
-test("a recording that cannot finish still points to its partial take", async (t) => {
+it("a recording that cannot finish still points to its partial take", async (t) => {
   const page = await setup(t);
-  if (!page) return;
   await record(page);
   await page.evaluate(() => {
     window.nativeRecorder.stop = () => {
@@ -1417,9 +1371,8 @@ test("a recording that cannot finish still points to its partial take", async (t
   assert.deepEqual(await page.evaluate(() => window.warnings), []);
 });
 
-test("an error stop saves the partial take before leaving the page releases it", async (t) => {
+it("an error stop saves the partial take before leaving the page releases it", async (t) => {
   const page = await setup(t);
-  if (!page) return;
   await record(page);
   await page.evaluate(() => {
     const mic = window.mic.getAudioTracks()[0];
@@ -1435,9 +1388,8 @@ test("an error stop saves the partial take before leaving the page releases it",
   assert.deepEqual(await page.evaluate(() => window.revoked), [partial]);
 });
 
-test("a downloaded partial is released when another recording starts", async (t) => {
+it("a downloaded partial is released when another recording starts", async (t) => {
   const page = await setup(t);
-  if (!page) return;
   await record(page);
   await page.evaluate(() => {
     window.nativeRecorder.onerror();
@@ -1456,9 +1408,8 @@ test("a downloaded partial is released when another recording starts", async (t)
   assert.equal(await page.evaluate(() => window.downloadClicks), 2);
 });
 
-test("microphone loss saves a partial take and ignores a replaced input", async (t) => {
+it("microphone loss saves a partial take and ignores a replaced input", async (t) => {
   const page = await setup(t);
-  if (!page) return;
   await record(page);
   await page.evaluate(() => {
     const previous = window.mic.getAudioTracks()[0];
@@ -1497,9 +1448,8 @@ test("microphone loss saves a partial take and ignores a replaced input", async 
   );
 });
 
-test("leaving waits for the recording to finish before navigating", async (t) => {
+it("leaving waits for the recording to finish before navigating", async (t) => {
   const page = await setup(t, { pendingStop: true });
-  if (!page) return;
   await record(page);
   await page.evaluate(
     (source) => {
@@ -1540,9 +1490,8 @@ test("leaving waits for the recording to finish before navigating", async (t) =>
   assert.ok(await page.evaluate(() => window.result.size > 0));
 });
 
-test("a stranded microphone switch stops once and preserves the partial recording", async (t) => {
+it("a stranded microphone switch stops once and preserves the partial recording", async (t) => {
   const page = await setup(t);
-  if (!page) return;
   await record(page);
   assert.equal(
     await page.evaluate(() => {
@@ -1597,14 +1546,12 @@ for (const outcome of [
   "disconnect during microphone switch keeps recording muted",
   "readiness loss restarts with the replacement microphone",
 ]) {
-  test(`preflight recording ${outcome}`, async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
+  it(`preflight recording ${outcome}`, async (t) => {
     const strict = outcome.startsWith("strict ");
     const leavesPendingPicker =
       outcome === "strict leaves while the tab picker is pending";
     const publishFailure = outcome.includes("publish failure");
-    const page = await browser.newPage();
-    t.after(() => page.close());
+    const page = await openPage(t);
     await page.addInitScript(captureHandleFixture);
     await page.addInitScript((outcome) => {
       const joinedRoom =
@@ -1910,10 +1857,7 @@ for (const outcome of [
     }, outcome);
     const joinedRoom =
       outcome.includes("disconnect") || outcome.includes("switched microphone");
-    if (publishFailure || joinedRoom)
-      await page.route("**/vendor/livekit-client.js", (route) =>
-        route.fulfill({ contentType: "application/javascript", body: "" }),
-      );
+    if (publishFailure || joinedRoom) await serveLiveKit(page);
     let releaseConnection;
     const connectionHeld = new Promise(
       (resolve) => (releaseConnection = resolve),
@@ -1948,9 +1892,9 @@ for (const outcome of [
             : { error: "Disposable test" },
       });
     });
-    await page.goto(
-      `${base}/interview.html?${strict ? "selection=strict" : "problem=permission-flag-counter"}`,
-      { waitUntil: "domcontentloaded" },
+    await gotoInterview(
+      page,
+      `${strict ? "selection=strict" : "problem=permission-flag-counter"}`,
     );
     if (outcome === "dock recording survives disconnect")
       await page.evaluate(() => {
@@ -1959,9 +1903,7 @@ for (const outcome of [
     await page.locator("#camera-skip").click();
     await page.locator("#audio-heard").click();
     await page.locator("#local-recording-join").waitFor({ state: "visible" });
-    await page.waitForFunction(
-      () => !document.querySelector("#local-recording-join").disabled,
-    );
+    await waitForEnabled(page, "#local-recording-join");
     if (
       outcome === "starts before joining" ||
       outcome === "publish failure keeps local recording available" ||
@@ -2036,11 +1978,7 @@ for (const outcome of [
             await page.evaluate(() => window.finishedRecordingBytes[0] > 0),
           );
         } else {
-          await page.waitForFunction(() =>
-            document
-              .querySelector("#mic-input-note")
-              .textContent.includes("moved to the default"),
-          );
+          await waitForWords(page, "#mic-input-note", "moved to the default");
           assert.equal(
             await page.evaluate(() => window.recordingRecorder.state),
             "recording",
@@ -2285,11 +2223,7 @@ for (const outcome of [
       window.allowCapture();
     }, outcome);
     if (outcome.startsWith("denial")) {
-      await page.waitForFunction(() =>
-        document
-          .querySelector("[data-local-status]")
-          .textContent.includes("permission was denied"),
-      );
+      await waitForWords(page, "[data-local-status]", "permission was denied");
       assert.equal(await page.locator("#audio-check").isVisible(), true);
       assert.equal(
         await page.locator("#local-recording-join").isEnabled(),
@@ -2328,10 +2262,10 @@ for (const outcome of [
       return;
     }
     if (outcome === "lost mic stays in setup") {
-      await page.waitForFunction(() =>
-        document
-          .querySelector("[data-local-status]")
-          .textContent.includes("needs the interview microphone"),
+      await waitForWords(
+        page,
+        "[data-local-status]",
+        "needs the interview microphone",
       );
       assert.equal(await page.locator("#audio-check").isVisible(), true);
       assert.equal(
@@ -2361,9 +2295,7 @@ for (const outcome of [
         window.deferPreflightStop = false;
         window.finishPreflightStop();
       });
-      await page.waitForFunction(
-        () => !document.querySelector("#local-recording-join").disabled,
-      );
+      await waitForEnabled(page, "#local-recording-join");
       assert.equal(await page.evaluate(() => window.recordedStops), 1);
       assert.equal(await page.locator(stop).isHidden(), true);
       assert.equal(
@@ -2483,11 +2415,7 @@ for (const outcome of [
             ? ["capture", "record", "capture", "record", "join"]
             : ["capture", "record", "join"],
     );
-    await page.waitForFunction(() =>
-      document
-        .querySelector("#transcript-panel")
-        .textContent.includes("Offline mode is ready"),
-    );
+    await waitForWords(page, "#transcript-panel", "Offline mode is ready");
     if (outcome === "denial uses plain join") {
       await page.waitForFunction(
         () => window.preflightMic.readyState === "ended",
@@ -2583,10 +2511,10 @@ for (const outcome of [
             name,
           );
           await restart();
-          await page.waitForFunction(() =>
-            document
-              .querySelector("[data-local-status]")
-              .textContent.includes("microphone could not be reopened"),
+          await waitForWords(
+            page,
+            "[data-local-status]",
+            "microphone could not be reopened",
           );
           assert.deepEqual(
             await page.evaluate(

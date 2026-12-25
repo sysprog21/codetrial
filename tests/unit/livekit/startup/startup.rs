@@ -39,6 +39,51 @@ pub(crate) async fn publish_startup_readiness(
     .await
 }
 
+/// The room loop's borrows of a test rig whose fields carry the names
+/// `run_room`
+/// gives them. A macro so the rig's other fields stay free to borrow.
+macro_rules! room_context {
+    ($rig:ident) => {
+        $rig.turn.context(
+            &mut $rig.output,
+            &mut $rig.gemini,
+            &mut $rig.board,
+            &mut $rig.media,
+        )
+    };
+}
+pub(crate) use room_context;
+
+/// What the opening probe reads and leaves behind, for the candidate's room.
+pub(crate) struct StartupRoom {
+    pub(crate) media: CandidateMedia,
+    pub(crate) streams: CandidateStreams,
+    pub(crate) deferred: Vec<TimedRoomEvent>,
+    pub(crate) closed: bool,
+}
+
+impl StartupRoom {
+    pub(crate) fn new() -> Self {
+        Self {
+            media: CandidateMedia::new(),
+            streams: CandidateStreams::default(),
+            deferred: Vec::new(),
+            closed: false,
+        }
+    }
+
+    pub(crate) fn context(&mut self) -> StartupContext<'_> {
+        StartupContext {
+            media: &mut self.media,
+            streams: &mut self.streams,
+            candidate_identity: "candidate",
+            candidate_video: false,
+            deferred_events: &mut self.deferred,
+            room_closed: &mut self.closed,
+        }
+    }
+}
+
 async fn probe_live_output(
     gemini: &mut GeminiLiveSession,
     state: &mut RuntimeState,
@@ -51,14 +96,7 @@ async fn probe_live_output(
         state,
         greeting,
         limit,
-        &mut StartupContext {
-            media: &mut CandidateMedia::new(),
-            streams: &mut CandidateStreams::default(),
-            candidate_identity: "candidate",
-            candidate_video: false,
-            deferred_events: &mut Vec::new(),
-            room_closed: &mut false,
-        },
+        &mut StartupRoom::new().context(),
         &mut input,
     )
     .await
@@ -81,6 +119,8 @@ pub(crate) fn room_loop(restarts: usize) -> RoomLoop {
         recovery_reader: None,
         recovery_writes: Default::default(),
         recovery_after: Default::default(),
+        exit: LiveOutcome::Ok,
+        startup_sync_pending: false,
         restarts,
         deferred_restart: DeferredRestart::default(),
         resume_recovery: ResumeRecovery::default(),
@@ -92,7 +132,20 @@ pub(crate) fn room_loop(restarts: usize) -> RoomLoop {
 
 // A failed protocol assertion must cancel its peer rather than detach a task
 // parked on a WebSocket read. Keep JoinHandle's usual await result.
-pub(crate) struct StartupPeer<T>(tokio::task::JoinHandle<T>);
+//
+// Awaiting it is bounded in wall time: a client that never closes would leave
+// the peer reading forever, and a test that hangs reports nothing. A thread
+// wakes the wait at the bound rather than a spin, so a paused Tokio clock still
+// advances on its own while the peer runs.
+pub(crate) struct StartupPeer<T>(tokio::task::JoinHandle<T>, Option<std::time::Instant>);
+
+impl<T> StartupPeer<T> {
+    const LIMIT: Duration = Duration::from_secs(30);
+
+    pub(crate) fn new(peer: tokio::task::JoinHandle<T>) -> Self {
+        Self(peer, None)
+    }
+}
 
 impl<T> Future for StartupPeer<T> {
     type Output = Result<T, tokio::task::JoinError>;
@@ -101,7 +154,27 @@ impl<T> Future for StartupPeer<T> {
         mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Self::Output> {
-        std::pin::Pin::new(&mut self.0).poll(cx)
+        // The deadline is fixed before the thread starts, and the thread wakes
+        // no sooner than it, so the poll it causes always sees it passed.
+        let deadline = *self.1.get_or_insert_with(|| {
+            let deadline = std::time::Instant::now() + Self::LIMIT;
+            let waker = cx.waker().clone();
+            std::thread::spawn(move || {
+                let mut now = std::time::Instant::now();
+                while now < deadline {
+                    std::thread::sleep(deadline - now);
+                    now = std::time::Instant::now();
+                }
+                waker.wake();
+            });
+            deadline
+        });
+        let polled = std::pin::Pin::new(&mut self.0).poll(cx);
+        assert!(
+            polled.is_ready() || std::time::Instant::now() < deadline,
+            "the startup peer was left waiting for the client to close"
+        );
+        polled
     }
 }
 
@@ -132,6 +205,64 @@ struct StartupWire {
     pings: usize,
 }
 
+type PeerSocket = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
+
+impl StartupWire {
+    /// Everything the client sends from here until it closes, in whole
+    /// microphone frames, with pings answered.
+    async fn read_until_closed(socket: &mut PeerSocket) -> Self {
+        use base64::Engine;
+        let mut wire = Self {
+            audio: Vec::new(),
+            generations: 0,
+            pings: 0,
+        };
+        while let Some(Ok(message)) = socket.next().await {
+            match message {
+                Message::Close(_) => break,
+                Message::Ping(bytes) => {
+                    wire.pings += 1;
+                    socket.send(Message::Pong(bytes)).await.unwrap();
+                }
+                Message::Text(text) => {
+                    let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+                    if value["clientContent"]["turnComplete"] == true
+                        || value["realtimeInput"]["text"].is_string()
+                        || value["toolResponse"].is_object()
+                    {
+                        wire.generations += 1;
+                    }
+                    if let Some(data) = value["realtimeInput"]["audio"]["data"].as_str() {
+                        let bytes = base64::engine::general_purpose::STANDARD
+                            .decode(data)
+                            .unwrap();
+                        assert!(bytes.len().is_multiple_of(320));
+                        wire.audio.extend(bytes);
+                    }
+                }
+                _ => {}
+            }
+        }
+        wire
+    }
+}
+
+/// Reads up to and including the request that asks for the opening.
+async fn read_opening_request(socket: &mut PeerSocket) {
+    loop {
+        let message = startup_fixture_io("peer opening request", socket.next())
+            .await
+            .unwrap()
+            .unwrap();
+        if let Message::Text(text) = message {
+            let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+            if value["clientContent"]["turnComplete"] == true {
+                return;
+            }
+        }
+    }
+}
+
 async fn startup_socket(
     answer_after_bytes: Option<usize>,
 ) -> (
@@ -142,19 +273,12 @@ async fn startup_socket(
     let config = startup_config("60");
     let keys = GeminiKeys::from_config(&config);
     let boot = crate::runtime::bootstrap(&config, "interview-fixed", Some("two-sum"), 45);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://{}/", listener.local_addr().unwrap());
+    let (listener, url) = crate::livekit::tests::live_listener().await;
     let received = Arc::new(AtomicUsize::new(0));
     let observed = std::sync::Arc::clone(&received);
     let server = tokio::spawn(async move {
         use base64::Engine;
-        let (socket, _) = listener.accept().await.unwrap();
-        let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
-        socket.next().await.unwrap().unwrap();
-        socket
-            .send(Message::Text(r#"{"setupComplete":{}}"#.into()))
-            .await
-            .unwrap();
+        let mut socket = crate::livekit::tests::accept_live(&listener).await;
         let mut wire = StartupWire {
             audio: Vec::new(),
             generations: 0,
@@ -197,7 +321,7 @@ async fn startup_socket(
     let gemini = crate::gemini::live_session_with_keys_at(&url, &keys, &boot, None)
         .await
         .unwrap();
-    (gemini, StartupPeer(server), received)
+    (gemini, StartupPeer::new(server), received)
 }
 
 fn startup_config(first_output: &str) -> AgentConfig {
@@ -229,8 +353,7 @@ async fn reconnect_socket(
 ) {
     let config = startup_config("60");
     let keys = GeminiKeys::from_config(&config);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://{}/", listener.local_addr().unwrap());
+    let (listener, url) = crate::livekit::tests::live_listener().await;
     let (asked, requested) = tokio::sync::oneshot::channel();
     let (release, output) = tokio::sync::oneshot::channel();
     let candidate_led = boot.candidate_led_enabled;
@@ -285,7 +408,7 @@ async fn reconnect_socket(
     let gemini = crate::gemini::live_session_with_keys_at(&url, &keys, boot, None)
         .await
         .unwrap();
-    (gemini, requested, release, StartupPeer(server))
+    (gemini, requested, release, StartupPeer::new(server))
 }
 
 #[tokio::test]
@@ -362,16 +485,8 @@ async fn startup_reconnect_synchronizes_the_paid_opening_without_regeneration() 
         assert_eq!(sent.take_data_destinations(), vec![Vec::<String>::new()]);
         let (_tx, events) = mpsc::unbounded_channel();
         let events = tokio::sync::Mutex::new(RoomEventReader::from(events));
-        let interview = InterviewContext {
-            config: &config,
-            keys: &keys,
-            boot: &boot,
-            live_endpoint: None,
-            started_at,
-            candidate_identity: "candidate",
-            events: &events,
-            slot: None,
-        };
+        let interview =
+            crate::livekit::tests::fixture_interview(&config, &keys, &boot, &events, started_at);
         let (mut audio, _frames) = test_output_audio();
         let mut board = Board::new();
         let mut media = CandidateMedia::new();
@@ -555,16 +670,8 @@ async fn startup_reconnect_does_not_revive_failed_ended_or_expired_interviews() 
         });
         let (_tx, events) = mpsc::unbounded_channel();
         let events = tokio::sync::Mutex::new(RoomEventReader::from(events));
-        let interview = InterviewContext {
-            config: &config,
-            keys: &keys,
-            boot: &boot,
-            live_endpoint: None,
-            started_at: start,
-            candidate_identity: "candidate",
-            events: &events,
-            slot: None,
-        };
+        let interview =
+            crate::livekit::tests::fixture_interview(&config, &keys, &boot, &events, start);
         let (mut audio, _frames) = test_output_audio();
         let mut board = Board::new();
         let mut media = CandidateMedia::new();
@@ -787,23 +894,13 @@ async fn startup_deadline_settlement_preserves_the_room_error() {
     let (mut gemini, server, requested) = startup_socket(None).await;
     let config = startup_config("60");
     let mut state = startup_state_for(&config);
-    let mut media = CandidateMedia::new();
-    let mut streams = CandidateStreams::default();
-    let mut deferred = Vec::new();
-    let mut room_closed = false;
+    let mut room = StartupRoom::new();
     let (tx, mut input) = mpsc::unbounded_channel();
     tokio::time::pause();
     let limit = Duration::from_secs(1);
     let deadline = tokio::time::Instant::now() + limit;
     let error = {
-        let mut context = StartupContext {
-            media: &mut media,
-            streams: &mut streams,
-            candidate_identity: "candidate",
-            candidate_video: false,
-            deferred_events: &mut deferred,
-            room_closed: &mut room_closed,
-        };
+        let mut context = room.context();
         let probe = crate::livekit::readiness::probe_live_output(
             &mut gemini,
             &mut state,
@@ -829,7 +926,7 @@ async fn startup_deadline_settlement_preserves_the_room_error() {
         probe.await.unwrap_err()
     };
     tokio::time::resume();
-    assert!(room_closed);
+    assert!(room.closed);
     assert_eq!(
         error.downcast_ref::<std::io::Error>().unwrap().kind(),
         std::io::ErrorKind::Interrupted
@@ -925,16 +1022,13 @@ async fn startup_sync_routing_leaves_thinking_and_end_to_the_runtime() {
     let (room, sent) = RoomLink::recording(boot.room_name);
     let (_events, events) = mpsc::unbounded_channel();
     let events = tokio::sync::Mutex::new(RoomEventReader::from(events));
-    let interview = InterviewContext {
-        config: &config,
-        keys: &keys,
-        boot: &boot,
-        live_endpoint: None,
-        started_at: turn.state.started_at,
-        candidate_identity: "candidate",
-        events: &events,
-        slot: None,
-    };
+    let interview = crate::livekit::tests::fixture_interview(
+        &config,
+        &keys,
+        &boot,
+        &events,
+        turn.state.started_at,
+    );
     let (mut audio, _frames) = test_output_audio();
     let mut board = Board::new();
     let mut media = CandidateMedia::new();

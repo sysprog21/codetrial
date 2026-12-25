@@ -1,13 +1,12 @@
-import { after, before, describe, test } from "node:test";
+import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  launchChromium,
-  startStaticServer,
   runCompiled,
   compiledSkip,
   pythonSkip,
   runPythonDriver,
 } from "./source.js";
+import { base, browserSuite, it, openPage } from "./suite.js";
 
 const message =
   "Returned graph must not contain distinct nodes with the same ID.";
@@ -155,22 +154,13 @@ function title(language, scenario) {
   return `${language} graph clone ${what}`;
 }
 
-let browser, server, base;
-before(async () => {
-  browser = await launchChromium();
-  if (!browser) return;
-  ({ server, base } = await startStaticServer({
-    handle: (_request, response, url) => {
-      if (url.pathname !== "/judges/graph-clone-identity.json") return false;
-      response.setHeader("content-type", "application/json");
-      response.end(JSON.stringify(spec));
-      return true;
-    },
-  }));
-});
-after(async () => {
-  await browser?.close();
-  if (server) await new Promise((resolve) => server.close(resolve));
+browserSuite({
+  handle: (_request, response, url) => {
+    if (url.pathname !== "/judges/graph-clone-identity.json") return false;
+    response.setHeader("content-type", "application/json");
+    response.end(JSON.stringify(spec));
+    return true;
+  },
 });
 
 for (const language of ["javascript", "python"]) {
@@ -187,51 +177,41 @@ for (const language of ["javascript", "python"]) {
     { nullList: true },
   ]) {
     const { duplicate, root = "a", nullNeighbor, mixed, nullList } = scenario;
-    test(title(language, scenario), async (t) => {
-      if (!browser) return t.skip("playwright chromium unavailable");
-      const page = await browser.newPage();
-      try {
-        await page.goto(`${base}/observer.html`);
-        const summary = await page.evaluate(
-          async ({ language, code }) => {
-            const { runBrowserTests } = await import("/runners.js");
-            return runBrowserTests("graph-clone-identity", code, language);
-          },
-          {
-            language,
-            code: candidate(language, scenario),
-          },
-        );
-        assert.equal(summary.setupError, undefined);
-        assert.equal(summary.total, 1);
-        assert.equal(summary.cases.length, 1);
+    it(title(language, scenario), async (t) => {
+      const page = await openPage(t);
+      await page.goto(`${base}/observer.html`);
+      const summary = await page.evaluate(
+        async ({ language, code }) => {
+          const { runBrowserTests } = await import("/runners.js");
+          return runBrowserTests("graph-clone-identity", code, language);
+        },
+        {
+          language,
+          code: candidate(language, scenario),
+        },
+      );
+      assert.equal(summary.setupError, undefined);
+      assert.equal(summary.total, 1);
+      assert.equal(summary.cases.length, 1);
+      assert.equal(
+        summary.passed,
+        duplicate || root !== "a" || nullNeighbor || mixed || nullList ? 0 : 1,
+      );
+      if (root !== "a")
         assert.equal(
-          summary.passed,
-          duplicate || root !== "a" || nullNeighbor || mixed || nullList
-            ? 0
-            : 1,
+          summary.cases[0].error,
+          "Returned graph must start at node 1.",
         );
-        if (root !== "a")
-          assert.equal(
-            summary.cases[0].error,
-            "Returned graph must start at node 1.",
-          );
-        if (duplicate)
-          assert.match(
-            summary.cases[0].error,
-            /distinct nodes with the same ID/,
-          );
-        if (nullNeighbor || mixed)
-          assert.match(
-            summary.cases[0].error,
-            /Returned graph has a NULL neighbor\./,
-          );
-        if (nullList) {
-          assert.equal(summary.cases[0].error, undefined);
-          assert.equal(summary.cases[0].got, "[[2,3],[],[1,2]]");
-        }
-      } finally {
-        await page.close();
+      if (duplicate)
+        assert.match(summary.cases[0].error, /distinct nodes with the same ID/);
+      if (nullNeighbor || mixed)
+        assert.match(
+          summary.cases[0].error,
+          /Returned graph has a NULL neighbor\./,
+        );
+      if (nullList) {
+        assert.equal(summary.cases[0].error, undefined);
+        assert.equal(summary.cases[0].got, "[[2,3],[],[1,2]]");
       }
     });
   }

@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """The publisher's checkpoint and opaque privilege-boundary contracts."""
 
-import importlib.util
 import io
 import gzip
 import json
@@ -14,21 +13,15 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import support
+
 ROOT = Path(__file__).resolve().parents[1]
-SPEC = importlib.util.spec_from_file_location(
-    "review_memory_publish", ROOT / ".claude/skills/codetrial-review/publish-memory.py"
-)
-SUPPORT = importlib.util.spec_from_file_location(
-    "support", Path(__file__).with_name("support.py")
-)
-support = importlib.util.module_from_spec(SUPPORT)
-SUPPORT.loader.exec_module(support)
+SCRIPT = ROOT / ".claude/skills/codetrial-review/publish-memory.py"
 
 
 class PublisherTests(unittest.TestCase):
     def setUp(self):
-        self.publisher = importlib.util.module_from_spec(SPEC)
-        SPEC.loader.exec_module(self.publisher)
+        self.publisher = support.load(SCRIPT)
         self.memory = self.publisher.memory
         support.quiet_meter(self.memory)
         # A ::warning:: printed here would also surface as a real annotation.
@@ -88,7 +81,7 @@ class PublisherTests(unittest.TestCase):
         blob.write_bytes(gzip.compress(path.read_bytes(), mtime=0))
         data.update(
             index_version=8,
-            sha256=self.publisher.digest(blob),
+            sha256=self.publisher.memory.file_digest(blob),
             compressed_bytes=blob.stat().st_size,
         )
         (directory / "checkpoint.json").write_text(json.dumps(data))
@@ -456,7 +449,7 @@ class PublisherTests(unittest.TestCase):
             "authority_source": "push-list",
             "compressed_bytes": (directory / "memory.db.gz").stat().st_size,
             "database_bytes": 4096,
-            "sha256": self.publisher.digest(directory / "memory.db.gz"),
+            "sha256": self.publisher.memory.file_digest(directory / "memory.db.gz"),
         }
         (directory / "manifest.json").write_text(json.dumps(data))
         (directory / "SHA256SUMS").write_text(data["sha256"] + "  memory.db.gz\n")
@@ -485,7 +478,8 @@ class PublisherTests(unittest.TestCase):
                     {
                         "name": name,
                         "size": (directory / name).stat().st_size,
-                        "digest": "sha256:" + self.publisher.digest(directory / name),
+                        "digest": "sha256:"
+                        + self.publisher.memory.file_digest(directory / name),
                     }
                     for name in ("manifest.json", "memory.db.gz", "SHA256SUMS")
                 ]

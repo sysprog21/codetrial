@@ -30,6 +30,25 @@ pub(crate) async fn candidate_room(
     tokio::sync::oneshot::Sender<()>,
     StartupPeer<()>,
 ) {
+    let (_, camera) = mpsc::unbounded_channel();
+    room_with_camera(identity, metadata, existing, camera).await
+}
+
+/// [`candidate_room`], whose candidate turns a camera on for each `true` sent
+/// on `camera` and off for each `false`. The server's half of a subscription
+/// is an offer naming the track, so the SDK hands over the real track events
+/// before any video flows.
+async fn room_with_camera(
+    identity: &str,
+    metadata: &str,
+    existing: bool,
+    mut camera: mpsc::UnboundedReceiver<bool>,
+) -> (
+    Room,
+    mpsc::UnboundedReceiver<RoomEvent>,
+    tokio::sync::oneshot::Sender<()>,
+    StartupPeer<()>,
+) {
     // Native peer startup shares libwebrtc's network threads. Serialize only
     // this fixture's handshakes, not the interview or discovery under test.
     static CONNECTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -99,6 +118,7 @@ pub(crate) async fn candidate_room(
     let url = format!("ws://{}", listener.local_addr().unwrap());
     let (arrive, mut arrival) = tokio::sync::oneshot::channel();
     let server = tokio::spawn(async move {
+        use ::livekit::webrtc::peer_connection_factory::native::PeerConnectionFactoryExt;
         use ::livekit::webrtc::prelude::*;
         let factory = PeerConnectionFactory::default();
         let peer = factory.create_peer_connection(Default::default()).unwrap();
@@ -116,8 +136,35 @@ pub(crate) async fn candidate_room(
         let mut arrived = existing;
         let mut remote_ready = false;
         let mut pending_ice = Vec::new();
+
+        // Held while its track is up; the SDK's answer to it is not needed.
+        let mut subscription = None;
         loop {
             tokio::select! {
+                Some(on) = camera.recv() => {
+                    let mut info = candidate.clone();
+                    if on {
+                        let track = [field(1, b"TR_camera"), vec![2 << 3, 1]].concat();
+                        info.extend(field(4, &track));
+                    }
+                    let update = field(5, &field(1, &info));
+                    socket.send(Message::Binary(update.into())).await.unwrap();
+                    if on {
+                        let peer = factory.create_peer_connection(Default::default()).unwrap();
+                        let track = factory.create_video_track("camera", Default::default());
+                        peer.add_track(track.into(), &["PA_candidate|TR_camera"]).unwrap();
+                        let offer = peer.create_offer(Default::default()).await.unwrap();
+                        let offer = [
+                            field(1, b"offer"),
+                            field(2, offer.to_string().as_bytes()),
+                        ]
+                        .concat();
+                        socket.send(Message::Binary(field(3, &offer).into())).await.unwrap();
+                        subscription = Some(peer);
+                    } else if let Some(peer) = subscription.take() {
+                        peer.close();
+                    }
+                }
                 Ok(()) = &mut arrival, if !arrived => {
                     let update = field(5, &field(1, &candidate));
                     socket.send(Message::Binary(update.into())).await.unwrap();
@@ -140,6 +187,10 @@ pub(crate) async fn candidate_room(
                         let answer = [field(1, b"answer"), field(2, sdp.as_bytes())].concat();
                         socket.send(Message::Binary(field(2, &answer).into())).await.unwrap();
                     } else if let Some(trickle) = value(&bytes, 3) {
+                        // The camera's connection is never completed, so its
+                        // candidates, the only ones that name a target, have
+                        // nowhere to go.
+                        if trickle.ends_with(&[2 << 3, 1]) { continue; }
                         let ice: serde_json::Value = serde_json::from_slice(value(trickle, 1).unwrap()).unwrap();
                         let candidate = IceCandidate::parse(
                             ice["sdpMid"].as_str().unwrap(),
@@ -163,7 +214,7 @@ pub(crate) async fn candidate_room(
         }
         peer.close();
     });
-    let server = StartupPeer(server);
+    let server = StartupPeer::new(server);
     let mut options = RoomOptions::default();
     options.single_peer_connection = false;
     options.join_retries = 0;
@@ -179,6 +230,62 @@ pub(crate) async fn candidate_room(
     .unwrap()
     .unwrap();
     (room, events, arrive, server)
+}
+
+/// The candidate's camera is followed on and off, and only then is the event
+/// reported as taken. One reported as somebody else's is replayed by the room
+/// loop after startup, which would open the same camera a second time; one
+/// taken from another participant would show the interviewer the wrong person.
+#[tokio::test]
+async fn only_the_candidates_camera_is_followed_and_reported_as_taken() {
+    let (camera, switched) = mpsc::unbounded_channel();
+    let (room, mut events, _arrive, server) =
+        room_with_camera("candidate", "{}", true, switched).await;
+    let mut streams = CandidateStreams::default();
+
+    camera.send(true).unwrap();
+    let on = startup_fixture_io("camera on", async {
+        loop {
+            let event = events.recv().await.expect("room stays open");
+            if matches!(event, RoomEvent::TrackSubscribed { .. }) {
+                break event;
+            }
+        }
+    })
+    .await;
+    for (identity, forwarded) in [("another", true), ("candidate", false)] {
+        assert!(!media::follow_camera(
+            &mut streams,
+            identity,
+            forwarded,
+            &on
+        ));
+        assert!(streams.video.is_none(), "{identity}, {forwarded}");
+    }
+    assert!(media::follow_camera(&mut streams, "candidate", true, &on));
+    assert!(streams.video.is_some());
+
+    camera.send(false).unwrap();
+    let off = startup_fixture_io("camera off", async {
+        loop {
+            let event = events.recv().await.expect("room stays open");
+            if matches!(event, RoomEvent::TrackUnsubscribed { .. }) {
+                break event;
+            }
+        }
+    })
+    .await;
+    assert!(!media::follow_camera(&mut streams, "another", true, &off));
+    assert!(streams.video.is_some(), "another participant's camera went");
+    assert!(media::follow_camera(&mut streams, "candidate", true, &off));
+    assert!(streams.video.is_none());
+
+    startup_fixture_io("camera room close", room.close())
+        .await
+        .unwrap();
+    startup_fixture_io("camera peer close", server)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -239,7 +346,6 @@ async fn startup_candidate_discovery_preserves_identity_metadata_and_deferred_ev
             let observed_at = deferred[0].0;
             let events = tokio::sync::Mutex::new(RoomEventReader {
                 events: discovery_events,
-                startup_sync_pending: false,
                 deferred: deferred.into(),
             });
             let (at, event) = next_timed_room_event(&events).await.unwrap();
@@ -343,16 +449,8 @@ async fn startup_publication_hands_deferred_end_and_skip_to_report_handler() {
     tx.send(RoomEvent::Reconnecting).unwrap();
     let end = next_timed_room_event(&events).await.unwrap();
     assert_eq!(end.0, end_at);
-    let interview = InterviewContext {
-        config: &config,
-        keys: &keys,
-        boot: &boot,
-        live_endpoint: None,
-        started_at: ready_at,
-        candidate_identity: "candidate",
-        events: &events,
-        slot: None,
-    };
+    let interview =
+        crate::livekit::tests::fixture_interview(&config, &keys, &boot, &events, ready_at);
     let ids = RoomIdentities {
         room_name: boot.room_name,
         agent: "agent",
@@ -518,16 +616,8 @@ async fn publication_presence(watch_first: bool) {
         let timely = returned_after.is_some_and(|after| after < CANDIDATE_ABSENCE_LIMIT);
         events.lock().await.deferred = deferred;
         let mut loops = room_loop(0);
-        let interview = InterviewContext {
-            config: &config,
-            keys: &keys,
-            boot: &boot,
-            live_endpoint: None,
-            started_at: ready_at,
-            candidate_identity: "candidate",
-            events: &events,
-            slot: None,
-        };
+        let interview =
+            crate::livekit::tests::fixture_interview(&config, &keys, &boot, &events, ready_at);
         let ids = RoomIdentities {
             room_name: boot.room_name,
             agent: "agent",

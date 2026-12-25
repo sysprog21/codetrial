@@ -55,16 +55,49 @@ impl RoomDispatcher for TaskDispatcher {
 /// The web server with an interviewer to dispatch, as a configured
 /// CodeTrial has.
 async fn spawn_task_server(config: WebServerConfig) -> (String, TestServer) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let server = spawn_test_server(
-        listener,
-        codetrial::web::web_service_with_dispatcher(
-            config,
-            Some(Arc::new(TaskDispatcher::default())),
-        ),
-    );
-    (url, server)
+    spawn_web_server_with_dispatcher(config, Arc::<TaskDispatcher>::default()).await
+}
+
+async fn stop(server: TestServer, db: std::path::PathBuf) {
+    server.shutdown().await;
+    remove_database(db).await;
+}
+
+/// The fixture set's one task, the way to open its set, and a start of it.
+const TASK: &str = "/api/task-sets/classroom/tasks/delimiter-closer?site=https%3A%2F%2Fteacher.github.io%2Fcourse&version=7";
+const UNLOCK: &str = "/api/task-sets/classroom/unlock";
+const START: &str = "/api/task-sets/classroom/tasks/delimiter-closer/attempts";
+/// The cookie of a request nobody signed in made: none.
+const GUEST: &str = "";
+
+fn from(request: reqwest::RequestBuilder, cookie: &str) -> reqwest::RequestBuilder {
+    if cookie == GUEST {
+        request
+    } else {
+        request.header("Cookie", cookie)
+    }
+}
+
+async fn get(url: &str, path: &str, cookie: &str) -> reqwest::Response {
+    let request = http_client().get(format!("{url}{path}"));
+    from(request, cookie).send().await.unwrap()
+}
+
+/// A post as the task page makes it, with the header that proves it did.
+async fn post(url: &str, path: &str, cookie: &str, body: &Value) -> reqwest::Response {
+    let request = http_client()
+        .post(format!("{url}{path}"))
+        .header("x-codetrial-task-request", "1")
+        .json(body);
+    from(request, cookie).send().await.unwrap()
+}
+
+async fn session_of(url: &str, cookie: &str) -> Value {
+    get(url, "/api/session", cookie).await.json().await.unwrap()
+}
+
+fn unlocking(site: &str, pin: &str) -> Value {
+    json!({"site": site, "version": 7, "pin": pin})
 }
 
 async fn code(response: reqwest::Response) -> (u16, String) {
@@ -84,10 +117,7 @@ pub(super) fn second_session_account(db: &std::path::Path) -> String {
         )
         .unwrap();
     insert_session(&connection, "session-two", 2);
-    format!(
-        "codetrial_session={}",
-        signed_cookie("codetrial_session", "session-two", "session-secret")
-    )
+    session_cookie("session-two")
 }
 
 fn admission() -> Value {
@@ -101,27 +131,11 @@ fn admission() -> Value {
 async fn task_routes_say_to_pass_task_mode_when_it_is_off() {
     let (config, cookie, db) = signed_in_web_config("task-off");
     let (url, server) = spawn_web_server(config).await;
-    let client = http_client();
-    let unlock = client
-        .post(format!("{url}/api/task-sets/classroom/unlock"))
-        .header("Cookie", &cookie)
-        .header("x-codetrial-task-request", "1")
-        .json(&json!({"site":"https://teacher.github.io/course","version":7,"pin":PIN}))
-        .send()
-        .await
-        .unwrap();
+    let unlock = post(&url, UNLOCK, &cookie, &unlocking(SITE, PIN)).await;
     assert_eq!(code(unlock).await, (403, "task_mode_off".to_owned()));
-    let load = client
-        .get(format!(
-            "{url}/api/task-sets/classroom/tasks/delimiter-closer?site=https%3A%2F%2Fteacher.github.io%2Fcourse&version=7"
-        ))
-        .header("Cookie", &cookie)
-        .send()
-        .await
-        .unwrap();
+    let load = get(&url, TASK, &cookie).await;
     assert_eq!(code(load).await, (403, "task_mode_off".to_owned()));
-    server.shutdown().await;
-    remove_database(db).await;
+    stop(server, db).await;
 }
 
 /// Asked for, but not a server task mode may run on (the caller leaves
@@ -132,17 +146,9 @@ async fn task_routes_say_the_server_is_unsuitable_when_task_mode_was_asked_for()
     let (mut config, cookie, db) = signed_in_web_config("task-requested");
     config.task_mode_requested = true;
     let (url, server) = spawn_web_server(config).await;
-    let unlock = http_client()
-        .post(format!("{url}/api/task-sets/classroom/unlock"))
-        .header("Cookie", &cookie)
-        .header("x-codetrial-task-request", "1")
-        .json(&json!({"site":"https://teacher.github.io/course","version":7,"pin":PIN}))
-        .send()
-        .await
-        .unwrap();
+    let unlock = post(&url, UNLOCK, &cookie, &unlocking(SITE, PIN)).await;
     assert_eq!(code(unlock).await, (403, "loopback_required".to_owned()));
-    server.shutdown().await;
-    remove_database(db).await;
+    stop(server, db).await;
 }
 
 #[tokio::test]
@@ -152,11 +158,7 @@ async fn task_routes_answer_only_a_page_naming_this_machine() {
     let (url, server) = spawn_task_server(config).await;
     let client = http_client();
     let load = |host: &'static str| {
-        client
-            .get(format!(
-                "{url}/api/task-sets/classroom/tasks/delimiter-closer?site=https%3A%2F%2Fteacher.github.io%2Fcourse&version=7"
-            ))
-            .header("Cookie", &cookie)
+        from(client.get(format!("{url}{TASK}")), &cookie)
             .header("Host", host)
             .send()
     };
@@ -171,8 +173,7 @@ async fn task_routes_answer_only_a_page_naming_this_machine() {
     for host in ["localhost:3000", "127.0.0.1", "[::1]:3000"] {
         assert_eq!(load(host).await.unwrap().status(), 200, "{host}");
     }
-    server.shutdown().await;
-    remove_database(db).await;
+    stop(server, db).await;
 }
 
 #[tokio::test]
@@ -180,17 +181,10 @@ async fn a_signed_out_page_is_told_to_sign_in_for_an_instructors_task_only() {
     let (mut config, _, db) = signed_in_web_config("task-signed-out");
     config.tasks = Some(TaskService::new());
     let (url, server) = spawn_web_server(config).await;
-    let client = http_client();
 
     // An instructor's task needs a GitHub sign-in, said in the task error shape
     // the page recovers from.
-    let response = client
-        .get(format!(
-            "{url}/api/task-sets/classroom/tasks/delimiter-closer?site=https%3A%2F%2Fteacher.github.io%2Fcourse&version=7"
-        ))
-        .send()
-        .await
-        .unwrap();
+    let response = get(&url, TASK, GUEST).await;
     assert_eq!(
         code(response).await,
         (401, "authentication_required".to_owned())
@@ -198,14 +192,9 @@ async fn a_signed_out_page_is_told_to_sign_in_for_an_instructors_task_only() {
 
     // A guest holds results by an id of their own, so a room nobody started is
     // just no result.
-    let response = client
-        .get(format!("{url}/api/task-reviews/room-1"))
-        .send()
-        .await
-        .unwrap();
+    let response = get(&url, "/api/task-reviews/room-1", GUEST).await;
     assert_eq!(code(response).await, (404, "result_unavailable".to_owned()));
-    server.shutdown().await;
-    remove_database(db).await;
+    stop(server, db).await;
 }
 
 #[tokio::test]
@@ -213,58 +202,35 @@ async fn task_unlock_requires_a_session_the_page_header_and_an_https_site() {
     let (mut config, cookie, db) = signed_in_web_config("task-unlock");
     config.tasks = Some(TaskService::new());
     let (url, server) = spawn_web_server(config).await;
-    let client = http_client();
-    let endpoint = format!("{url}/api/task-sets/classroom/unlock");
-    let body = |site: &str, pin: &str| json!({"site": site, "version": 7, "pin": pin});
-    let https = "https://teacher.github.io/course";
     // Nobody signed in has nothing to unlock: the default task needs no PIN.
     assert_eq!(
-        client
-            .post(&endpoint)
-            .header("x-codetrial-task-request", "1")
-            .json(&body(https, PIN))
-            .send()
+        post(&url, UNLOCK, GUEST, &unlocking(SITE, PIN))
             .await
-            .unwrap()
             .status(),
         401
     );
-    let no_header = client
-        .post(&endpoint)
-        .header("Cookie", &cookie)
-        .json(&body(https, PIN))
+    let no_header = from(http_client().post(format!("{url}{UNLOCK}")), &cookie)
+        .json(&unlocking(SITE, PIN))
         .send()
         .await
         .unwrap();
     assert_eq!(code(no_header).await, (403, "csrf_rejected".to_owned()));
-    let send = |value: Value| {
-        client
-            .post(&endpoint)
-            .header("Cookie", &cookie)
-            .header("x-codetrial-task-request", "1")
-            .json(&value)
-            .send()
-    };
     // Refused before anything is fetched: no network is reached by this test.
-    assert_eq!(
-        code(
-            send(body("http://teacher.github.io/course", PIN))
-                .await
-                .unwrap()
-        )
-        .await,
-        (400, "site_invalid".to_owned())
-    );
-    assert_eq!(
-        code(send(body(https, "12345")).await.unwrap()).await,
-        (403, "invalid_pin".to_owned())
-    );
-    assert_eq!(
-        code(send(json!({"pin": PIN})).await.unwrap()).await,
-        (400, "site_invalid".to_owned())
-    );
-    server.shutdown().await;
-    remove_database(db).await;
+    for (body, status, expected) in [
+        (
+            unlocking("http://teacher.github.io/course", PIN),
+            400,
+            "site_invalid",
+        ),
+        (unlocking(SITE, "12345"), 403, "invalid_pin"),
+        (json!({"pin": PIN}), 400, "site_invalid"),
+    ] {
+        assert_eq!(
+            code(post(&url, UNLOCK, &cookie, &body).await).await,
+            (status, expected.to_owned())
+        );
+    }
+    stop(server, db).await;
 }
 
 /// Where task mode is on, the home address is the default task, which opens
@@ -275,54 +241,24 @@ async fn task_mode_opens_the_default_task_at_the_home_address_for_a_guest() {
     let (mut config, _, db) = signed_in_web_config("task-default");
     config.tasks = Some(TaskService::new());
     let dispatcher = Arc::new(TaskDispatcher::default());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let server = spawn_test_server(
-        listener,
-        codetrial::web::web_service_with_dispatcher(
-            config,
-            Some(Arc::<tasks::TaskDispatcher>::clone(&dispatcher)),
-        ),
-    );
-    let client = http_client_builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap();
+    let (url, server) = spawn_web_server_with_dispatcher(config, Arc::clone(&dispatcher)).await;
+    let client = no_redirect_client();
     // Home is the default task; `/index.html` is still the lobby.
-    let home = client.get(format!("{url}/")).send().await.unwrap();
+    let open = |address: String| client.get(address).send();
+    let home = open(format!("{url}/")).await.unwrap();
     assert_eq!(home.status(), 307);
     let target = home.headers()["location"].to_str().unwrap().to_owned();
     assert_eq!(
         target,
         "/t/default/rubik?site=https%3A%2F%2Fbuilt-in.invalid%2F&version=1"
     );
+    assert_eq!(open(format!("{url}{target}")).await.unwrap().status(), 200);
     assert_eq!(
-        client
-            .get(format!("{url}{target}"))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        200
-    );
-    assert_eq!(
-        client
-            .get(format!("{url}/index.html"))
-            .send()
-            .await
-            .unwrap()
-            .status(),
+        open(format!("{url}/index.html")).await.unwrap().status(),
         200
     );
     // The page learns which assignment is the default from the session.
-    let session = client
-        .get(format!("{url}/api/session"))
-        .send()
-        .await
-        .unwrap()
-        .json::<Value>()
-        .await
-        .unwrap();
+    let session = session_of(&url, GUEST).await;
     assert_eq!(session["signedIn"], false);
     assert_eq!(
         session["builtInTask"],
@@ -332,26 +268,29 @@ async fn task_mode_opens_the_default_task_at_the_home_address_for_a_guest() {
 
     // A guest loads it, with the explainer its sidecar names, and starts an
     // attempt at it; the result names the guest.
-    let load = client
-        .get(format!("{url}/api/task-sets/default/tasks/rubik?site=https%3A%2F%2Fbuilt-in.invalid%2F&version=1"))
-        .send()
-        .await
-        .unwrap();
+    let load = get(
+        &url,
+        "/api/task-sets/default/tasks/rubik?site=https%3A%2F%2Fbuilt-in.invalid%2F&version=1",
+        GUEST,
+    )
+    .await;
     assert_eq!(load.status(), 200);
     let task = load.json::<Value>().await.unwrap();
     assert_eq!(task["taskId"], "rubik");
     assert_eq!(task["explainers"], json!(["cube"]));
     assert_eq!(task["languages"], json!(["c"]));
-    let start = client
-        .post(format!("{url}/api/task-sets/default/tasks/rubik/attempts"))
-        .header("x-codetrial-task-request", "1")
-        .json(&json!({"site":"https://built-in.invalid/","version":1,"requestKey":"guest-1",
-            "language":"c","supportedPlatform":true,
-            "rulesAcknowledgedAt":"2026-10-07T00:00:00Z",
-            "calibration":{"ok":true,"metric":"keypoints","baseline":0.5,"keyboard":0.7,"limit":0.75}}))
-        .send()
-        .await
-        .unwrap();
+    let mut guest = admission();
+    guest["site"] = json!("https://built-in.invalid/");
+    guest["version"] = json!(1);
+    guest["requestKey"] = json!("guest-1");
+    guest["language"] = json!("c");
+    let start = post(
+        &url,
+        "/api/task-sets/default/tasks/rubik/attempts",
+        GUEST,
+        &guest,
+    )
+    .await;
     assert_eq!(start.status(), 200);
     {
         let tasks = dispatcher.tasks.lock().unwrap();
@@ -364,22 +303,12 @@ async fn task_mode_opens_the_default_task_at_the_home_address_for_a_guest() {
 
     // Nothing else is open to a guest: not an instructor's set, and not a PIN
     // to unlock one with.
-    let other = client
-        .get(format!("{url}/api/task-sets/default/tasks/rubik?site=https%3A%2F%2Fteacher.github.io%2Fcourse&version=1"))
-        .send()
-        .await
-        .unwrap();
+    let other = get(&url, "/api/task-sets/default/tasks/rubik?site=https%3A%2F%2Fteacher.github.io%2Fcourse&version=1", GUEST).await;
     assert_eq!(
         code(other).await,
         (401, "authentication_required".to_owned())
     );
-    let unlock = client
-        .post(format!("{url}/api/task-sets/classroom/unlock"))
-        .header("x-codetrial-task-request", "1")
-        .json(&json!({"site":"https://teacher.github.io/course","version":7,"pin":PIN}))
-        .send()
-        .await
-        .unwrap();
+    let unlock = post(&url, UNLOCK, GUEST, &unlocking(SITE, PIN)).await;
     assert_eq!(
         code(unlock).await,
         (401, "authentication_required".to_owned())
@@ -392,22 +321,11 @@ async fn task_mode_opens_the_default_task_at_the_home_address_for_a_guest() {
     // names no default task.
     let (config, _, db) = signed_in_web_config("task-default-off");
     let (url, server) = spawn_web_server(config).await;
-    assert_eq!(
-        client.get(format!("{url}/")).send().await.unwrap().status(),
-        200
-    );
-    let session = client
-        .get(format!("{url}/api/session"))
-        .send()
-        .await
-        .unwrap()
-        .json::<Value>()
-        .await
-        .unwrap();
+    assert_eq!(open(format!("{url}/")).await.unwrap().status(), 200);
+    let session = session_of(&url, GUEST).await;
     // Absent, not null: the session is what it was where task mode is off.
     assert!(session.get("builtInTask").is_none(), "{session}");
-    server.shutdown().await;
-    remove_database(db).await;
+    stop(server, db).await;
 }
 
 #[tokio::test]
@@ -416,17 +334,14 @@ async fn task_requests_from_a_cross_site_page_are_refused() {
     config.tasks = Some(TaskService::new());
     let (url, server) = spawn_web_server(config).await;
     let client = http_client();
-    let endpoint = format!("{url}/api/task-sets/classroom/unlock");
     let unlock = |site: &'static str| {
-        client
-            .post(&endpoint)
-            .header("Cookie", &cookie)
+        from(client.post(format!("{url}{UNLOCK}")), &cookie)
             .header("x-codetrial-task-request", "1")
             .header("Origin", "https://class.example")
             .header("Sec-Fetch-Site", site)
             // A plain-HTTP site: past the CSRF check the request stops at
             // `site_invalid` without any download.
-            .json(&json!({"site":"http://teacher.example","version":7,"pin":PIN}))
+            .json(&unlocking("http://teacher.example", PIN))
             .send()
     };
     for site in ["cross-site", "same-site"] {
@@ -439,8 +354,7 @@ async fn task_requests_from_a_cross_site_page_are_refused() {
         code(unlock("same-origin").await.unwrap()).await,
         (400, "site_invalid".to_owned())
     );
-    server.shutdown().await;
-    remove_database(db).await;
+    stop(server, db).await;
 }
 
 #[tokio::test]
@@ -448,24 +362,8 @@ async fn task_admission_needs_the_rules_and_calibration_replays_one_room_and_tak
     let (mut config, cookie, db) = signed_in_web_config("task-admission");
     config.tasks = Some(unlocked_for(1).await);
     let dispatcher = Arc::new(TaskDispatcher::default());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let server = spawn_test_server(
-        listener,
-        codetrial::web::web_service_with_dispatcher(
-            config,
-            Some(Arc::<tasks::TaskDispatcher>::clone(&dispatcher)),
-        ),
-    );
-    let client = http_client();
-    let public = client
-        .get(format!(
-            "{url}/api/task-sets/classroom/tasks/delimiter-closer?site=https%3A%2F%2Fteacher.github.io%2Fcourse&version=7"
-        ))
-        .header("Cookie", &cookie)
-        .send()
-        .await
-        .unwrap();
+    let (url, server) = spawn_web_server_with_dispatcher(config, Arc::clone(&dispatcher)).await;
+    let public = get(&url, TASK, &cookie).await;
     assert_eq!(public.headers()["cache-control"], "no-store");
     let public = public.json::<Value>().await.unwrap();
     assert_eq!(public["rules"]["lookAwaySeconds"], 8);
@@ -479,16 +377,7 @@ async fn task_admission_needs_the_rules_and_calibration_replays_one_room_and_tak
     ] {
         assert!(public.get(private).is_none());
     }
-    let admit = |value: Value| {
-        client
-            .post(format!(
-                "{url}/api/task-sets/classroom/tasks/delimiter-closer/attempts"
-            ))
-            .header("Cookie", &cookie)
-            .header("x-codetrial-task-request", "1")
-            .json(&value)
-            .send()
-    };
+    let admit = async |body: &Value| post(&url, START, &cookie, body).await;
     for key in [
         "durationMin",
         "maxHintRungs",
@@ -503,7 +392,7 @@ async fn task_admission_needs_the_rules_and_calibration_replays_one_room_and_tak
         let mut bad = admission();
         bad[key] = json!(999);
         assert_eq!(
-            code(admit(bad).await.unwrap()).await,
+            code(admit(&bad).await).await,
             (400, "client_override".to_owned()),
             "{key}"
         );
@@ -530,18 +419,13 @@ async fn task_admission_needs_the_rules_and_calibration_replays_one_room_and_tak
     ] {
         let mut bad = admission();
         bad[field] = value;
-        assert_eq!(code(admit(bad).await.unwrap()).await.1, expected, "{field}");
+        assert_eq!(code(admit(&bad).await).await.1, expected, "{field}");
     }
     assert!(dispatcher.tasks.lock().unwrap().is_empty());
-    let first = admit(admission()).await.unwrap();
+    let first = admit(&admission()).await;
     assert_eq!(first.status(), 200);
     let first = first.json::<Value>().await.unwrap();
-    let second = admit(admission())
-        .await
-        .unwrap()
-        .json::<Value>()
-        .await
-        .unwrap();
+    let second = admit(&admission()).await.json::<Value>().await.unwrap();
     assert_eq!(first, second);
     {
         let tasks = dispatcher.tasks.lock().unwrap();
@@ -565,10 +449,7 @@ async fn task_admission_needs_the_rules_and_calibration_replays_one_room_and_tak
     assert!(metadata.get("durationMin").is_none());
     let mut other = admission();
     other["requestKey"] = json!("new-key");
-    assert_eq!(
-        code(admit(other).await.unwrap()).await.1,
-        "active_task_session"
-    );
+    assert_eq!(code(admit(&other).await).await.1, "active_task_session");
     server.shutdown().await;
     drop(dispatcher);
     remove_database(db).await;
@@ -580,26 +461,13 @@ async fn a_start_without_interviewer_credentials_is_refused_before_any_claim() {
     config.tasks = Some(unlocked_for(1).await);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
-    let server = spawn_test_server(
-        listener,
-        codetrial::web::web_service_with_dispatcher(config, None),
-    );
-    let response = http_client()
-        .post(format!(
-            "{url}/api/task-sets/classroom/tasks/delimiter-closer/attempts"
-        ))
-        .header("Cookie", &cookie)
-        .header("x-codetrial-task-request", "1")
-        .json(&admission())
-        .send()
-        .await
-        .unwrap();
+    let server = spawn_test_server(listener, codetrial::web::web_service(config, None, None));
+    let response = post(&url, START, &cookie, &admission()).await;
     assert_eq!(
         code(response).await,
         (412, "credentials_missing".to_owned())
     );
-    server.shutdown().await;
-    remove_database(db).await;
+    stop(server, db).await;
 }
 
 #[tokio::test]
@@ -608,12 +476,7 @@ async fn an_unlocked_set_is_account_bound_in_memory_and_gone_after_a_restart() {
     let other = second_session_account(&db);
     config.tasks = Some(unlocked_for(1).await);
     let (url, server) = spawn_task_server(config.clone()).await;
-    let client = http_client();
-    let task_url = format!(
-        "{url}/api/task-sets/classroom/tasks/delimiter-closer?site=https%3A%2F%2Fteacher.github.io%2Fcourse&version=7"
-    );
-    let load = |cookie: String| client.get(&task_url).header("Cookie", cookie).send();
-    let opened = load(cookie.clone()).await.unwrap();
+    let opened = get(&url, TASK, &cookie).await;
     assert_eq!(opened.status(), 200);
     assert_eq!(
         opened.json::<Value>().await.unwrap()["taskId"],
@@ -621,7 +484,7 @@ async fn an_unlocked_set_is_account_bound_in_memory_and_gone_after_a_restart() {
     );
     // Account one's unlock opens nothing for account two.
     assert_eq!(
-        code(load(other.clone()).await.unwrap()).await,
+        code(get(&url, TASK, &other).await).await,
         (403, "unlock_required".to_owned())
     );
     server.shutdown().await;
@@ -630,17 +493,9 @@ async fn an_unlocked_set_is_account_bound_in_memory_and_gone_after_a_restart() {
     // has to enter the PIN again.
     config.tasks = Some(TaskService::new());
     let (url, server) = spawn_task_server(config).await;
-    let response = client
-        .get(format!(
-            "{url}/api/task-sets/classroom/tasks/delimiter-closer?site=https%3A%2F%2Fteacher.github.io%2Fcourse&version=7"
-        ))
-        .header("Cookie", &cookie)
-        .send()
-        .await
-        .unwrap();
+    let response = get(&url, TASK, &cookie).await;
     assert_eq!(code(response).await, (403, "unlock_required".to_owned()));
-    server.shutdown().await;
-    remove_database(db).await;
+    stop(server, db).await;
 }
 
 #[tokio::test]
@@ -656,14 +511,7 @@ async fn device_sign_in_is_offered_only_where_task_mode_is_on() {
         config.tasks = task_mode.then(TaskService::new);
         let (url, server) = spawn_web_server(config).await;
         let client = http_client();
-        let session = client
-            .get(format!("{url}/api/session"))
-            .send()
-            .await
-            .unwrap()
-            .json::<Value>()
-            .await
-            .unwrap();
+        let session = session_of(&url, GUEST).await;
         // A blank id is no app to sign in with (test builds carry none).
         assert_eq!(session["deviceLogin"], task_mode && client_id != " ");
         if !task_mode {
@@ -684,8 +532,7 @@ async fn device_sign_in_is_offered_only_where_task_mode_is_on() {
             .await
             .unwrap();
         assert_eq!(code(rebound).await, (403, "loopback_required".to_owned()));
-        server.shutdown().await;
-        remove_database(db).await;
+        stop(server, db).await;
     }
 }
 
@@ -694,20 +541,12 @@ async fn a_task_is_refused_at_load_when_no_interviewer_can_join() {
     let (mut config, cookie, db) = signed_in_web_config("task-no-key-load");
     config.tasks = Some(unlocked_for(1).await);
     let (url, server) = spawn_web_server(config).await;
-    let response = http_client()
-        .get(format!(
-            "{url}/api/task-sets/classroom/tasks/delimiter-closer?site=https%3A%2F%2Fteacher.github.io%2Fcourse&version=7"
-        ))
-        .header("Cookie", &cookie)
-        .send()
-        .await
-        .unwrap();
+    let response = get(&url, TASK, &cookie).await;
     assert_eq!(
         code(response).await,
         (412, "credentials_missing".to_owned())
     );
-    server.shutdown().await;
-    remove_database(db).await;
+    stop(server, db).await;
 }
 
 #[tokio::test]
@@ -720,50 +559,38 @@ async fn a_malformed_assignment_query_is_refused_in_the_task_error_shape() {
         "?site=https%3A%2F%2Fteacher.github.io%2Fcourse",
         "?version=7&site=x&version=x",
     ] {
-        let response = http_client()
-            .get(format!(
-                "{url}/api/task-sets/classroom/tasks/delimiter-closer{query}"
-            ))
-            .header("Cookie", &cookie)
-            .send()
-            .await
-            .unwrap();
+        let response = get(
+            &url,
+            &format!("/api/task-sets/classroom/tasks/delimiter-closer{query}"),
+            &cookie,
+        )
+        .await;
         assert_eq!(
             code(response).await,
             (400, "site_invalid".to_owned()),
             "{query}"
         );
     }
-    server.shutdown().await;
-    remove_database(db).await;
+    stop(server, db).await;
 }
 
 #[tokio::test]
 async fn only_the_canonical_assignment_path_is_a_task_page() {
     let (config, _, db) = signed_in_web_config("task-page-path");
     let (url, server) = spawn_web_server(config).await;
-    let client = http_client();
-    let page = client
-        .get(format!("{url}/t/classroom/delimiter-closer"))
-        .send()
-        .await
-        .unwrap();
+    let page = get(&url, "/t/classroom/delimiter-closer", GUEST).await;
     assert_eq!(page.status(), 200);
     assert!(page.text().await.unwrap().contains("task.js"));
 
     // The page reads its set and task from the path as sent, so a doubled slash
     // it would misread is not served as the task page.
-    let doubled = client
-        .get(format!("{url}/t//classroom/delimiter-closer"))
-        .send()
+    let doubled = get(&url, "/t//classroom/delimiter-closer", GUEST)
         .await
-        .unwrap()
         .text()
         .await
         .unwrap();
     assert!(!doubled.contains("task.js"), "{doubled}");
-    server.shutdown().await;
-    remove_database(db).await;
+    stop(server, db).await;
 }
 
 /// GitHub's half of the device flow: a new device code for each start, and
@@ -830,6 +657,19 @@ async fn spawn_device_github(answers: Vec<(&'static str, Value)>) -> (String, Te
     (format!("http://{addr}"), server)
 }
 
+fn offer_device_sign_in(config: &mut WebServerConfig, github: String) {
+    config.github_client_id = Some("public-client-id".to_owned());
+    config.github_oauth_base_url = Some(github.clone());
+    config.github_api_base_url = Some(github);
+    config.tasks = Some(TaskService::new());
+}
+
+/// The cookie `response` sets, without its attributes.
+fn first_cookie(response: &reqwest::Response) -> String {
+    let set = response.headers()["set-cookie"].to_str().unwrap();
+    set.split(';').next().unwrap().to_owned()
+}
+
 #[tokio::test]
 async fn a_device_sign_in_waits_while_pending_and_signs_in_once_approved() {
     let (github, github_server) = spawn_device_github(vec![
@@ -840,10 +680,7 @@ async fn a_device_sign_in_waits_while_pending_and_signs_in_once_approved() {
     ])
     .await;
     let (mut config, _, db) = signed_in_web_config("task-device-poll");
-    config.github_client_id = Some("public-client-id".to_owned());
-    config.github_oauth_base_url = Some(github.clone());
-    config.github_api_base_url = Some(github);
-    config.tasks = Some(TaskService::new());
+    offer_device_sign_in(&mut config, github);
     let (url, server) = spawn_web_server(config).await;
     let client = http_client();
     let post = |path: &str, cookie: Option<&str>| {
@@ -864,13 +701,7 @@ async fn a_device_sign_in_waits_while_pending_and_signs_in_once_approved() {
     let start = || async {
         let start = post("/api/github/device", None).send().await.unwrap();
         assert_eq!(start.status(), 200);
-        let device = start.headers()["set-cookie"]
-            .to_str()
-            .unwrap()
-            .split(';')
-            .next()
-            .unwrap()
-            .to_owned();
+        let device = first_cookie(&start);
         let shown = start.json::<Value>().await.unwrap();
         assert_eq!(shown["userCode"], "ABCD-1234");
         device
@@ -913,15 +744,7 @@ async fn a_device_sign_in_waits_while_pending_and_signs_in_once_approved() {
         .next()
         .unwrap()
         .to_owned();
-    let signed_in = client
-        .get(format!("{url}/api/session"))
-        .header("Cookie", &session)
-        .send()
-        .await
-        .unwrap()
-        .json::<Value>()
-        .await
-        .unwrap();
+    let signed_in = session_of(&url, &session).await;
     assert_eq!(signed_in["user"]["login"], "learner");
 
     server.shutdown().await;
@@ -935,10 +758,7 @@ async fn a_device_sign_in_reports_a_failed_profile_request() {
         spawn_device_github(vec![("device-1", json!({"access_token": "invalid-token"}))]).await;
 
     let (mut config, _, db) = signed_in_web_config("task-device-profile-failure");
-    config.github_client_id = Some("public-client-id".to_owned());
-    config.github_oauth_base_url = Some(github.clone());
-    config.github_api_base_url = Some(github);
-    config.tasks = Some(TaskService::new());
+    offer_device_sign_in(&mut config, github);
 
     let (url, server) = spawn_web_server(config).await;
     let client = http_client();
@@ -951,13 +771,7 @@ async fn a_device_sign_in_reports_a_failed_profile_request() {
         .unwrap();
     assert_eq!(start.status(), 200);
 
-    let device = start.headers()["set-cookie"]
-        .to_str()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_owned();
+    let device = first_cookie(&start);
 
     let response = client
         .post(format!("{url}/api/github/device/poll"))
@@ -988,21 +802,13 @@ async fn only_a_missing_session_is_answered_as_a_sign_in() {
         .unwrap()
         .execute_batch("DROP TABLE sessions")
         .unwrap();
-    let response = http_client()
-        .get(format!(
-            "{url}/api/task-sets/classroom/tasks/delimiter-closer?site=https%3A%2F%2Fteacher.github.io%2Fcourse&version=7"
-        ))
-        .header("Cookie", &cookie)
-        .send()
-        .await
-        .unwrap();
+    let response = get(&url, TASK, &cookie).await;
     assert_eq!(response.status(), 500);
     assert_ne!(
         response.json::<Value>().await.unwrap()["code"],
         "authentication_required"
     );
-    server.shutdown().await;
-    remove_database(db).await;
+    stop(server, db).await;
 }
 
 #[tokio::test]
@@ -1015,16 +821,7 @@ async fn a_self_declared_login_is_told_to_sign_in_with_github_for_a_result() {
         .execute_batch("UPDATE users SET github_id = -1")
         .unwrap();
     let (url, server) = spawn_web_server(config).await;
-    let client = http_client();
-    let session = client
-        .get(format!("{url}/api/session"))
-        .header("Cookie", &cookie)
-        .send()
-        .await
-        .unwrap()
-        .json::<Value>()
-        .await
-        .unwrap();
+    let session = session_of(&url, &cookie).await;
     assert_eq!(
         (&session["signedIn"], &session["githubSignedIn"]),
         (&json!(true), &json!(false))
@@ -1033,27 +830,14 @@ async fn a_self_declared_login_is_told_to_sign_in_with_github_for_a_result() {
     // Signed in under a name of its own choosing, it may open the default task
     // as a guest does, and has no result by GitHub's name: asked for, a room it
     // never started is no result, and an instructor's task is told to sign in.
-    let response = client
-        .get(format!("{url}/api/task-reviews/room-1"))
-        .header("Cookie", &cookie)
-        .send()
-        .await
-        .unwrap();
+    let response = get(&url, "/api/task-reviews/room-1", &cookie).await;
     assert_eq!(code(response).await, (404, "result_unavailable".to_owned()));
-    let response = client
-        .get(format!(
-            "{url}/api/task-sets/classroom/tasks/delimiter-closer?site=https%3A%2F%2Fteacher.github.io%2Fcourse&version=7"
-        ))
-        .header("Cookie", &cookie)
-        .send()
-        .await
-        .unwrap();
+    let response = get(&url, TASK, &cookie).await;
     assert_eq!(
         code(response).await,
         (401, "authentication_required".to_owned())
     );
-    server.shutdown().await;
-    remove_database(db).await;
+    stop(server, db).await;
 }
 
 #[tokio::test]
@@ -1061,15 +845,9 @@ async fn a_signed_in_learner_with_no_attempt_in_a_room_has_no_result_there() {
     let (mut config, cookie, db) = signed_in_web_config("task-no-result");
     config.tasks = Some(TaskService::new());
     let (url, server) = spawn_web_server(config).await;
-    let response = http_client()
-        .get(format!("{url}/api/task-reviews/room-1"))
-        .header("Cookie", &cookie)
-        .send()
-        .await
-        .unwrap();
+    let response = get(&url, "/api/task-reviews/room-1", &cookie).await;
     assert_eq!(code(response).await, (404, "result_unavailable".to_owned()));
-    server.shutdown().await;
-    remove_database(db).await;
+    stop(server, db).await;
 }
 
 /// The defense panel's routes are task mode's, bound to the learner's active
@@ -1078,69 +856,38 @@ async fn a_signed_in_learner_with_no_attempt_in_a_room_has_no_result_there() {
 async fn defense_routes_need_task_mode_an_active_defense_and_the_csrf_header() {
     let (config, cookie, db) = signed_in_web_config("defense-off");
     let (url, server) = spawn_web_server(config).await;
-    let client = http_client();
-    let view = client
-        .get(format!("{url}/api/defense"))
-        .header("Cookie", &cookie)
-        .send()
-        .await
-        .unwrap();
+    let view = get(&url, "/api/defense", &cookie).await;
     assert_eq!(code(view).await, (403, "task_mode_off".to_owned()));
-    server.shutdown().await;
-    remove_database(db).await;
+    stop(server, db).await;
 
     let (mut config, cookie, db) = signed_in_web_config("defense-none");
     config.tasks = Some(TaskService::new());
     let (url, server) = spawn_task_server(config).await;
-    let view = client
-        .get(format!("{url}/api/defense"))
-        .header("Cookie", &cookie)
-        .send()
-        .await
-        .unwrap();
+    let view = get(&url, "/api/defense", &cookie).await;
     assert_eq!(code(view).await, (404, "defense_none".to_owned()));
-    let predict = |csrf: bool| {
-        let mut request = client
-            .post(format!("{url}/api/defense/predict"))
-            .header("Cookie", &cookie)
-            .json(&json!({"item": "q1", "fails": [], "how": "nothing fails"}));
-        if csrf {
-            request = request.header("x-codetrial-task-request", "1");
-        }
-        request.send()
-    };
-    assert_eq!(
-        code(predict(false).await.unwrap()).await,
-        (403, "csrf_rejected".to_owned())
-    );
-    assert_eq!(
-        code(predict(true).await.unwrap()).await,
-        (404, "defense_none".to_owned())
-    );
 
     // Every change the panel makes is held to the same two checks.
-    for route in ["begin", "run", "models", "simulate", "claim"] {
-        let send = |csrf: bool| {
-            let mut request = client
-                .post(format!("{url}/api/defense/{route}"))
-                .header("Cookie", &cookie)
-                .json(&json!({}));
-            if csrf {
-                request = request.header("x-codetrial-task-request", "1");
-            }
-            request.send()
-        };
+    let prediction = json!({"item": "q1", "fails": [], "how": "nothing fails"});
+    for (route, body) in [
+        ("predict", prediction),
+        ("begin", json!({})),
+        ("run", json!({})),
+        ("models", json!({})),
+        ("simulate", json!({})),
+        ("claim", json!({})),
+    ] {
+        let path = format!("/api/defense/{route}");
+        let bare = from(http_client().post(format!("{url}{path}")), &cookie).json(&body);
         assert_eq!(
-            code(send(false).await.unwrap()).await,
+            code(bare.send().await.unwrap()).await,
             (403, "csrf_rejected".to_owned()),
             "{route}"
         );
         assert_eq!(
-            code(send(true).await.unwrap()).await,
+            code(post(&url, &path, &cookie, &body).await).await,
             (404, "defense_none".to_owned()),
             "{route}"
         );
     }
-    server.shutdown().await;
-    remove_database(db).await;
+    stop(server, db).await;
 }

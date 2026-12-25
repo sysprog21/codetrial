@@ -17,7 +17,7 @@ async fn startup_speech_is_frozen_when_end_wins_before_replay() {
     use crate::livekit::{packets, room_link::RoomLink, tests, *};
     use futures_util::{FutureExt, SinkExt, StreamExt};
     use std::sync::Arc;
-    use tokio_tungstenite::{accept_async, tungstenite::Message};
+    use tokio_tungstenite::tungstenite::Message;
 
     const FIRST: &str = "I would track the cobalt invoice in a hash map.";
     const SECOND: &str = "The violet receipt is the matching entry we check next.";
@@ -47,16 +47,9 @@ async fn startup_speech_is_frozen_when_end_wins_before_replay() {
         let config = report_test_config();
         let keys = Arc::new(GeminiKeys::from_config(&config));
         let boot = bootstrap(&config, "startup-end-evidence", Some("two-sum"), 45);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("ws://{}/", listener.local_addr().unwrap());
+        let (listener, url) = crate::livekit::tests::live_listener().await;
         let server = tokio::spawn(async move {
-            let (socket, _) = listener.accept().await.unwrap();
-            let mut socket = accept_async(socket).await.unwrap();
-            socket.next().await.unwrap().unwrap();
-            socket
-                .send(Message::Text(r#"{"setupComplete":{}}"#.into()))
-                .await
-                .unwrap();
+            let mut socket = crate::livekit::tests::accept_live(&listener).await;
             let mut generations = 0;
             while let Some(Ok(message)) = socket.next().await {
                 if message.is_close() {
@@ -161,16 +154,8 @@ async fn startup_speech_is_frozen_when_end_wins_before_replay() {
 
         let (_events, events) = tokio::sync::mpsc::unbounded_channel();
         let events = tokio::sync::Mutex::new(RoomEventReader::from(events));
-        let interview = InterviewContext {
-            config: &config,
-            keys: &keys,
-            boot: &boot,
-            live_endpoint: None,
-            started_at,
-            candidate_identity: "candidate",
-            events: &events,
-            slot: None,
-        };
+        let interview =
+            crate::livekit::tests::fixture_interview(&config, &keys, &boot, &events, started_at);
         let (mut audio, _frames) = tests::test_output_audio();
         let mut board = Board::new();
         let mut loops = RoomLoop {
@@ -265,7 +250,13 @@ async fn startup_speech_is_frozen_when_end_wins_before_replay() {
         assert_eq!(loops.restarts, restarts_before_end);
         assert_eq!(turn.activity.live_socket, 1);
         gemini.shutdown().await.unwrap();
-        assert_eq!(server.await.unwrap(), 1, "the opening is generated once");
+        assert_eq!(
+            crate::livekit::tests::startup::StartupPeer::new(server)
+                .await
+                .unwrap(),
+            1,
+            "the opening is generated once"
+        );
 
         // Farewell/live mutations cannot change the already frozen eligibility.
         turn.state
@@ -401,7 +392,6 @@ async fn deferred_report_reader_keeps_skip_authorization_and_recovery_order() {
     let at = std::time::Instant::now();
     let mut events = RoomEventReader {
         events: rx,
-        startup_sync_pending: false,
         deferred: [
             (at, packet("skip_report", "control", None)),
             (
@@ -456,7 +446,6 @@ async fn deferred_report_receipt_precedes_new_events_even_after_departure() {
         let at = std::time::Instant::now();
         let mut events = RoomEventReader {
             events: rx,
-            startup_sync_pending: false,
             deferred: [(at, receipt("peer")), (at, receipt("candidate"))].into(),
         };
         tx.send(receipt("newer-event")).unwrap();

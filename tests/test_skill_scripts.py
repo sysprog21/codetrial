@@ -10,7 +10,6 @@ a case names exactly what resolves and what does not.
 import contextlib
 import fnmatch
 import hashlib
-import importlib.util
 import io
 import json
 import os
@@ -27,12 +26,8 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import support
 
-SPEC = importlib.util.spec_from_file_location(
-    "support", Path(__file__).with_name("support.py")
-)
-support = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(support)
 
 ROOT = support.ROOT
 SKILLS = ROOT / ".claude" / "skills"
@@ -1450,13 +1445,13 @@ class RelatedTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as scratch:
             scratch = Path(scratch)
             repo = scratch / "repo"
-            git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t"]
-            subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+            repo.mkdir()
+            support.git(repo, "init", "-q", "-b", "main")
             (repo / "web").mkdir()
             (repo / "web" / "runners.js").write_text("a\n")
-            subprocess.run([*git, "add", "."], check=True)
-            subprocess.run([*git, "commit", "-qm", "base"], check=True)
-            subprocess.run([*git, "switch", "-qc", "topic"], check=True)
+            support.git(repo, "add", ".")
+            support.git(repo, "commit", "-qm", "base")
+            support.git(repo, "switch", "-qc", "topic")
             (repo / "web" / "runners.js").write_text("b\n")
             # A qualified close counts, another repository's does not, and a
             # reference to an issue the branch also closes is a close.
@@ -1464,10 +1459,8 @@ class RelatedTests(unittest.TestCase):
                 "Fix it\n\nCloses #5\nFixes sysprog21/codetrial#12\n"
                 "Fixes other/repo#9\nRefs #5\nRefs #8"
             )
-            subprocess.run([*git, "commit", "-qam", message], check=True)
-            head = subprocess.run(
-                [*git, "rev-parse", "HEAD"], capture_output=True, text=True, check=True
-            ).stdout.strip()
+            support.git(repo, "commit", "-qam", message)
+            head = support.git(repo, "rev-parse", "HEAD")
             prs = [
                 open_pr(7, "other", "x", ["web/runners.js"], closes=[5]),
                 open_pr(8, "other", "y", ["web/styles.css"]),
@@ -2995,12 +2988,7 @@ class ScanChunksTests(unittest.TestCase):
 
 class TestWithoutFixTests(unittest.TestCase):
     def module(self):
-        spec = importlib.util.spec_from_file_location(
-            "test_without_fix", REVIEW / "test-without-fix.py"
-        )
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        return module
+        return support.load(REVIEW / "test-without-fix.py")
 
     def base_tree(self):
         """A base with the gate's test runner and a lib.txt the fix changes
@@ -3078,6 +3066,10 @@ class TestWithoutFixTests(unittest.TestCase):
         return self.without_fix(
             self.base_tree(), {"lib.txt": "new", "tests/test_left.py": test}
         )
+
+    def test_output_that_is_not_utf8_does_not_lose_the_report(self):
+        report = self.left_behind(["os.write(2, b'\\xff\\n')"])
+        self.assertEqual(self.outcomes(report), [("fails-without-fix", "passes")])
 
     def test_a_tree_the_tests_left_read_only_still_reports(self):
         # A test that leaves a read-only directory with a file in it makes
@@ -4861,11 +4853,7 @@ class ReviewBundleTests(unittest.TestCase):
     def test_every_routine_hygiene_text_is_one_hygiene_sh_posts(self):
         # clean-rebase.py keeps its own copy of the requests; one hygiene.sh
         # reworded would turn the routine post into new discussion.
-        spec = importlib.util.spec_from_file_location(
-            "clean_rebase", SKILLS / "codetrial-triage" / "clean-rebase.py"
-        )
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        module = support.load(SKILLS / "codetrial-triage" / "clean-rebase.py")
         posted = (
             (SKILLS / "codetrial-triage" / "hygiene.sh")
             .read_text()
@@ -5928,18 +5916,7 @@ class ReviewBundleTests(unittest.TestCase):
         later edit of the kept file, which hides that the merge kept it.
         """
 
-        def git(repo, *args):
-            return (
-                subprocess.run(
-                    ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
-                    cwd=repo,
-                    check=True,
-                    capture_output=True,
-                )
-                .stdout.decode()
-                .strip()
-            )
-
+        git = support.git
         kept = "a conflict without markers was resolved to the old head's side"
         unseen = (
             "the base's side of a conflict without markers was already in the replay"
@@ -6521,16 +6498,7 @@ class ReviewBundleTests(unittest.TestCase):
             (skill / "rules/paths").write_text(
                 "both.c agent.md\nsymbol:TOPIC_* agent.md\nsymbol:xCAFE_BABE agent.md\n"
             )
-            git = [
-                "git",
-                "-C",
-                str(repo),
-                "-c",
-                "user.name=test",
-                "-c",
-                "user.email=t@t",
-            ]
-            subprocess.run([*git, "init", "-q"], check=True)
+            support.git(repo, "init", "-q")
             for name in ("both.c", "added\t\u00e9.c", "context.c"):
                 (repo / name).write_text(
                     "void TOPIC_FUNC() {\n" + "  // filler\n" * 8 + "}\n"
@@ -6540,8 +6508,8 @@ class ReviewBundleTests(unittest.TestCase):
             context.write_text(
                 context.read_text().replace("}\n", "  TOPIC_CONTEXT();\n}\n")
             )
-            subprocess.run([*git, "add", "."], check=True)
-            subprocess.run([*git, "commit", "-qm", "base"], check=True)
+            support.git(repo, "add", ".")
+            support.git(repo, "commit", "-qm", "base")
             (repo / "removed.c").unlink()
             for name in ("both.c", "added\t\u00e9.c", "context.c"):
                 path = repo / name
@@ -7690,11 +7658,7 @@ class SkillRefsTests(unittest.TestCase):
         )
 
 
-ROUTING_SPEC = importlib.util.spec_from_file_location(
-    "check_skill_routing", ROOT / "scripts" / "check-skill-routing.py"
-)
-routing = importlib.util.module_from_spec(ROUTING_SPEC)
-ROUTING_SPEC.loader.exec_module(routing)
+routing = support.load(ROOT / "scripts" / "check-skill-routing.py")
 
 
 class SkillRoutingTests(unittest.TestCase):

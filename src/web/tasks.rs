@@ -5,13 +5,14 @@ use axum::extract::{ConnectInfo, Path, Query, State};
 use axum::http::{HeaderMap, Request, StatusCode, header};
 use axum::response::Response;
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::net::SocketAddr;
 
 use crate::tasks::access::{AccessError, Admission, Preparation, ResultLookup, TaskService};
 use crate::tasks::package::Assignment;
 
-use super::limits::read_body_with;
+use super::limits::{BODY_TIMED_OUT, read_body_with};
 use super::owner::Owner;
 use super::{AppState, MAX_BODY_BYTES, json_response};
 
@@ -432,10 +433,7 @@ pub(crate) fn task_csrf(headers: &HeaderMap) -> bool {
     {
         return false;
     }
-    headers
-        .get("sec-fetch-site")
-        .and_then(|v| v.to_str().ok())
-        .is_none_or(|site| matches!(site, "same-origin" | "none"))
+    super::owner::fetched_from_this_site(headers).unwrap_or(true)
 }
 
 #[derive(Deserialize)]
@@ -444,6 +442,23 @@ struct UnlockRequest {
     site: String,
     version: u32,
     pin: String,
+}
+
+/// The JSON body of a task request, or the refusal `invalid` when it is not a
+/// `T`.
+#[expect(
+    clippy::result_large_err,
+    reason = "the error is the response sent to the client"
+)]
+pub(super) async fn task_body<T: DeserializeOwned>(
+    request: Request<Body>,
+    invalid: &'static str,
+) -> Result<T, Response> {
+    let bytes = read_body_with(request.into_body(), MAX_BODY_BYTES, BODY_TIMED_OUT, || {
+        refuse("request_too_large")
+    })
+    .await?;
+    serde_json::from_slice(&bytes).map_err(|_| refuse(invalid))
 }
 
 pub(crate) async fn task_unlock_handler(
@@ -462,16 +477,9 @@ pub(crate) async fn task_unlock_handler(
     if learner.github_id.is_none() {
         return refuse("authentication_required");
     }
-    let bytes = match read_body_with(request.into_body(), MAX_BODY_BYTES, || {
-        refuse("request_too_large")
-    })
-    .await
-    {
-        Ok(bytes) => bytes,
+    let body: UnlockRequest = match task_body(request, "site_invalid").await {
+        Ok(body) => body,
         Err(refusal) => return refusal,
-    };
-    let Ok(body) = serde_json::from_slice::<UnlockRequest>(&bytes) else {
-        return refuse("site_invalid");
     };
     let assignment = match Assignment::new(&body.site, &set_id, body.version) {
         Ok(assignment) => assignment,
@@ -594,16 +602,9 @@ pub(crate) async fn task_start_handler(
             retry_after: Some(60),
         });
     }
-    let bytes = match read_body_with(request.into_body(), MAX_BODY_BYTES, || {
-        refuse("request_too_large")
-    })
-    .await
-    {
-        Ok(bytes) => bytes,
+    let body: AdmissionRequest = match task_body(request, "client_override").await {
+        Ok(body) => body,
         Err(refusal) => return refusal,
-    };
-    let Ok(body) = serde_json::from_slice::<AdmissionRequest>(&bytes) else {
-        return refuse("client_override");
     };
 
     // Whether the task allows it, and whether this server can run it, is the

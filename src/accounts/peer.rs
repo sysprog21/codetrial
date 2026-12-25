@@ -11,6 +11,7 @@ pub(crate) mod observer;
 pub(crate) mod retention;
 mod rounds;
 mod workspace;
+pub(crate) use rounds::action;
 pub(crate) use workspace::{
     feedback, read_feedback, read_snapshot, resume_writer, snapshot, writer,
 };
@@ -111,8 +112,9 @@ pub(crate) struct Session {
     pub rounds: Vec<Round>,
 }
 
-/// A round index as the narrow integer the tables store it in.
-pub(crate) fn round_idx(index: usize) -> rusqlite::Result<u8> {
+/// A round index or a member slot as the narrow integer the tables store it
+/// in.
+fn stored_index(index: usize) -> rusqlite::Result<u8> {
     u8::try_from(index).map_err(crate::accounts::unwritable)
 }
 
@@ -124,7 +126,7 @@ impl Round {
     }
 }
 
-pub(crate) fn entropy() -> rusqlite::Result<String> {
+fn entropy() -> rusqlite::Result<String> {
     random_token(32).map_err(crate::accounts::unwritable)
 }
 
@@ -165,10 +167,10 @@ pub(crate) fn save(connection: &Connection, session: &Session) -> rusqlite::Resu
     ]);
     connection.execute("INSERT INTO peer_sessions (id,creator_id,status,version,settings_json,state_json,created_at,expires_at,provider_id,room_name,room_generation,hard_deadline,outcome,room_deleted_at,delete_attempts,next_delete_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16) ON CONFLICT(id) DO UPDATE SET status=excluded.status,version=excluded.version,state_json=excluded.state_json,provider_id=excluded.provider_id,room_name=excluded.room_name,room_generation=excluded.room_generation,hard_deadline=excluded.hard_deadline,outcome=excluded.outcome,room_deleted_at=excluded.room_deleted_at,delete_attempts=excluded.delete_attempts,next_delete_at=excluded.next_delete_at", params![session.id,session.creator_id,session.status,i64::try_from(session.version).map_err(crate::accounts::unwritable)?,session.settings_json(),state.to_string(),session.created_at,session.expires_at,session.provider_id,session.room_name,i64::try_from(session.room_generation).map_err(crate::accounts::unwritable)?,session.hard_deadline,session.outcome,session.room_deleted_at,session.delete_attempts,session.next_delete_at])?;
     for member in &session.members {
-        connection.execute("INSERT INTO peer_members (session_id,slot,user_id,participant_identity,entered_at,last_seen_at) VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(session_id,slot) DO UPDATE SET participant_identity=excluded.participant_identity,entered_at=excluded.entered_at,last_seen_at=excluded.last_seen_at",params![session.id,u8::try_from(member.slot).map_err(crate::accounts::unwritable)?,member.user_id,member.identity,member.entered_at,member.last_seen_at])?;
+        connection.execute("INSERT INTO peer_members (session_id,slot,user_id,participant_identity,entered_at,last_seen_at) VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(session_id,slot) DO UPDATE SET participant_identity=excluded.participant_identity,entered_at=excluded.entered_at,last_seen_at=excluded.last_seen_at",params![session.id,stored_index(member.slot)?,member.user_id,member.identity,member.entered_at,member.last_seen_at])?;
     }
     for round in &session.rounds {
-        connection.execute("INSERT INTO peer_rounds (session_id,idx,interviewer_slot,candidate_slot,problem_id,status,version,started_at,deadline,sealed_at,writer_lease,writer_lease_until,final_capture_incomplete,state_json) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14) ON CONFLICT(session_id,idx) DO UPDATE SET status=excluded.status,version=excluded.version,started_at=excluded.started_at,deadline=excluded.deadline,sealed_at=excluded.sealed_at,writer_lease=excluded.writer_lease,writer_lease_until=excluded.writer_lease_until,final_capture_incomplete=excluded.final_capture_incomplete,state_json=excluded.state_json", params![session.id,u8::try_from(round.index).map_err(crate::accounts::unwritable)?,u8::try_from(round.interviewer_slot).map_err(crate::accounts::unwritable)?,u8::try_from(round.candidate_slot).map_err(crate::accounts::unwritable)?,round.problem_id,round.status,i64::try_from(round.version).map_err(crate::accounts::unwritable)?,round.started_at,round.deadline,round.sealed_at,round.writer_lease,round.writer_lease_until,round.final_capture_incomplete,serde_json::to_string(round).map_err(crate::accounts::unwritable)?])?;
+        connection.execute("INSERT INTO peer_rounds (session_id,idx,interviewer_slot,candidate_slot,problem_id,status,version,started_at,deadline,sealed_at,writer_lease,writer_lease_until,final_capture_incomplete,state_json) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14) ON CONFLICT(session_id,idx) DO UPDATE SET status=excluded.status,version=excluded.version,started_at=excluded.started_at,deadline=excluded.deadline,sealed_at=excluded.sealed_at,writer_lease=excluded.writer_lease,writer_lease_until=excluded.writer_lease_until,final_capture_incomplete=excluded.final_capture_incomplete,state_json=excluded.state_json", params![session.id,stored_index(round.index)?,stored_index(round.interviewer_slot)?,stored_index(round.candidate_slot)?,round.problem_id,round.status,i64::try_from(round.version).map_err(crate::accounts::unwritable)?,round.started_at,round.deadline,round.sealed_at,round.writer_lease,round.writer_lease_until,round.final_capture_incomplete,serde_json::to_string(round).map_err(crate::accounts::unwritable)?])?;
     }
     Ok(())
 }
@@ -317,7 +319,7 @@ pub(crate) fn create(
 
 /// Creates a pending session without the invitation cap, which `create` applies
 /// to an invitation only: a pairing must not be refused for a full list.
-pub(super) fn create_on(
+fn create_on(
     connection: &Connection,
     user: i64,
     settings: Settings,
@@ -327,10 +329,6 @@ pub(super) fn create_on(
     if !valid_settings(&settings, config) {
         return Ok(Err("invalid_settings"));
     }
-    let c = connection;
-    let login: String = c.query_row("SELECT login FROM users WHERE id=?1", [user], |row| {
-        row.get(0)
-    })?;
     let s = Session {
         id: entropy()?,
         creator_id: user,
@@ -354,23 +352,31 @@ pub(super) fn create_on(
         room_deleted_at: None,
         delete_attempts: 0,
         next_delete_at: 0,
-        members: vec![Member {
-            slot: 0,
-            user_id: user,
-            login,
-            nickname: discovery::nickname(c, user)?,
-            identity: entropy()?,
-            entered_at: None,
-            last_seen_at: None,
-            ready: false,
-        }],
+        members: vec![new_member(connection, 0, user)?],
         rounds: vec![],
     };
-    save(c, &s)?;
-    let token = invite(c, &s, now)?;
+    save(connection, &s)?;
+    let token = invite(connection, &s, now)?;
     let mut view = s.view(user, now);
     view["inviteToken"] = json!(token);
     Ok(Ok(view))
+}
+
+/// A member joining `slot`, under a participant identity of its own, before it
+/// has entered the room.
+fn new_member(connection: &Connection, slot: usize, user: i64) -> rusqlite::Result<Member> {
+    Ok(Member {
+        slot,
+        user_id: user,
+        login: connection.query_row("SELECT login FROM users WHERE id=?1", [user], |row| {
+            row.get(0)
+        })?,
+        nickname: discovery::nickname(connection, user)?,
+        identity: entropy()?,
+        entered_at: None,
+        last_seen_at: None,
+        ready: false,
+    })
 }
 
 pub(crate) fn invite(c: &Connection, s: &Session, now: i64) -> rusqlite::Result<String> {
@@ -392,7 +398,7 @@ pub(crate) fn accept(
     accounts.transaction(|connection| accept_on(connection, user, token, now))
 }
 
-pub(super) fn accept_on(
+fn accept_on(
     connection: &Connection,
     user: i64,
     token: &str,
@@ -413,19 +419,7 @@ pub(super) fn accept_on(
         save(connection, &session)?;
         return Ok(Err("invite_unavailable"));
     }
-    let login = connection.query_row("SELECT login FROM users WHERE id=?1", [user], |row| {
-        row.get(0)
-    })?;
-    session.members.push(Member {
-        slot: 1,
-        user_id: user,
-        login,
-        nickname: discovery::nickname(connection, user)?,
-        identity: entropy()?,
-        entered_at: None,
-        last_seen_at: None,
-        ready: false,
-    });
+    session.members.push(new_member(connection, 1, user)?);
     session.version += 1;
     connection.execute(
         "UPDATE peer_invites SET consumed_by=?2,consumed_at=?3 WHERE token_hash=?1",
@@ -454,17 +448,6 @@ pub(crate) fn list(accounts: &Accounts, user: i64, now: i64) -> rusqlite::Result
     })
 }
 
-pub(crate) fn action(
-    c: &Connection,
-    s: &mut Session,
-    slot: usize,
-    action: &str,
-    body: &Value,
-    now: i64,
-) -> rusqlite::Result<PeerResult<()>> {
-    rounds::action(c, s, slot, action, body, now)
-}
-
 #[cfg(test)]
 #[path = "../../tests/unit/accounts/peer.rs"]
 mod tests;
@@ -473,9 +456,11 @@ mod tests;
 #[path = "../../tests/unit/accounts/peer_settlement.rs"]
 mod settlement_tests;
 
-pub(super) fn valid_settings(settings: &Settings, config: &crate::config::PeerConfig) -> bool {
+fn valid_settings(settings: &Settings, config: &crate::config::PeerConfig) -> bool {
     !(settings.interviewer_first > 1
-        || !["easy", "medium", "hard"].contains(&settings.difficulty.to_ascii_lowercase().as_str())
+        || !["easy", "medium", "hard"]
+            .iter()
+            .any(|level| settings.difficulty.eq_ignore_ascii_case(level))
         || !["python", "javascript", "cpp", "c", "java"].contains(&settings.language.as_str())
         || settings.round_minutes == 0
         || settings.round_minutes.saturating_mul(2) > config.hard_max_minutes

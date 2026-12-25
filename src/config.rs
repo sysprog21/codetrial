@@ -4,7 +4,9 @@ use std::num::IntErrorKind;
 use std::path::Path;
 
 mod peer_observer;
-pub(crate) use peer_observer::ensure_private_directory;
+pub(crate) use peer_observer::{
+    AUDIO_DIR_SERVED, ensure_private_directory, planned_audio_storage_is_served,
+};
 pub use peer_observer::{MAX_CAPTURE_SECONDS, peer_audio_storage_is_private};
 
 mod peer;
@@ -94,15 +96,15 @@ pub const DEFAULT_WEB_ADDR: &str = "127.0.0.1:3000";
 pub const DEFAULT_COMPILER_EXPLORER_ENABLED: bool = true;
 pub const DEFAULT_GEMINI_CANDIDATE_VIDEO_ENABLED: bool = false;
 /// Guest interviews require explicit operator opt-in.
-pub const DEFAULT_GUEST_MODE_ENABLED: bool = false;
+const DEFAULT_GUEST_MODE_ENABLED: bool = false;
 /// The update notice asks GitHub about the `latest` release while a lobby is
 /// open, with nobody signing in and no account on the request, where GitHub
 /// sign-in reaches GitHub only for a candidate who signs in. So it waits to be
 /// asked for.
-pub const DEFAULT_UPDATE_CHECK: bool = false;
+const DEFAULT_UPDATE_CHECK: bool = false;
 /// Off until measured in real interviews: a short spoken acknowledgement
 /// played while a tool round holds the reply back. See `gemini::tool_ack_clip`.
-pub const DEFAULT_GEMINI_TOOL_ACK: bool = false;
+const DEFAULT_GEMINI_TOOL_ACK: bool = false;
 
 /// How many interviews one `codetrial web` process will host agents for at
 /// once. Each is a LiveKit room plus a metered Gemini Live session, so an
@@ -227,7 +229,7 @@ pub const MAX_TURN_MONITOR_CALLS: u32 = 12;
 
 /// The longest quiet a review may be set to wait for: past it the review would
 /// all but never go out between two of the candidate's sentences.
-pub const MAX_REVIEW_SPEECH_SETTLE_S: u32 = 30;
+const MAX_REVIEW_SPEECH_SETTLE_S: u32 = 30;
 /// The default wait, `SPEECH_SETTLE_S` in whole seconds.
 pub const DEFAULT_REVIEW_SPEECH_SETTLE_S: u32 = 4;
 
@@ -422,16 +424,10 @@ pub(crate) fn livekit_host_is_csp_safe(authority: &str) -> bool {
 /// and a LiveKit URL can carry a query string.
 pub fn validate_livekit_url(url: &str, production: bool) -> Result<(), String> {
     let trimmed = url.trim();
-    let Some((scheme, encrypted, _)) = livekit_scheme(trimmed) else {
+    let Some((_, encrypted, _)) = livekit_scheme(trimmed) else {
         return Err("LIVEKIT_URL must start with wss://, https://, ws:// or http://".to_string());
     };
-    let host = trimmed[scheme.len()..]
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or_default()
-        .rsplit('@')
-        .next()
-        .unwrap_or_default();
+    let host = livekit_authority(trimmed);
     if host.is_empty() {
         return Err("LIVEKIT_URL has a scheme but no host".to_string());
     }
@@ -621,6 +617,14 @@ pub fn load_from_pairs(
     })
 }
 
+/// What to say when `values` sets both Gemini key names, of which
+/// [`google_api_keys`] reads only the list. Said by whoever loaded `values`,
+/// once: the keys are read again by every part of the server that calls Gemini.
+pub fn google_api_keys_overlap(values: &BTreeMap<String, String>) -> Option<&'static str> {
+    (present(values, "GOOGLE_API_KEYS").is_some() && present(values, "GOOGLE_API_KEY").is_some())
+        .then_some("GOOGLE_API_KEYS takes precedence over GOOGLE_API_KEY")
+}
+
 /// The Gemini keys in the order to try them: the comma-separated
 /// `GOOGLE_API_KEYS`, or else `GOOGLE_API_KEY` alone. A blank value is absence.
 /// Resolved here so nothing downstream chooses between the two names.
@@ -637,9 +641,6 @@ pub fn google_api_keys(values: &BTreeMap<String, String>) -> Result<Vec<String>,
             return Err("GOOGLE_API_KEYS must contain non-empty, distinct keys".to_string());
         }
         keys.push(key.to_string());
-    }
-    if present(values, "GOOGLE_API_KEY").is_some() {
-        eprintln!("GOOGLE_API_KEYS takes precedence over GOOGLE_API_KEY");
     }
     Ok(keys)
 }
@@ -664,7 +665,15 @@ pub(crate) fn present<'a>(values: &'a BTreeMap<String, String>, key: &str) -> Op
         .filter(|value| !value.is_empty())
 }
 
-fn optional(values: &BTreeMap<String, String>, key: &str, default: &str) -> String {
+/// Whether all three LiveKit keys are set, which is what the web side refuses
+/// to start without.
+pub fn has_livekit_credentials(values: &BTreeMap<String, String>) -> bool {
+    ["LIVEKIT_URL", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET"]
+        .iter()
+        .all(|key| present(values, key).is_some())
+}
+
+pub(crate) fn optional(values: &BTreeMap<String, String>, key: &str, default: &str) -> String {
     present(values, key).map_or_else(|| default.to_string(), str::to_string)
 }
 
@@ -722,11 +731,7 @@ pub fn max_concurrent_interviews(
     warnings: &mut Vec<String>,
 ) -> usize {
     const KEY: &str = "CODETRIAL_MAX_CONCURRENT_INTERVIEWS";
-    let Some(configured) = values
-        .get(KEY)
-        .map(|value| value.trim())
-        .filter(|value| !value.is_empty())
-    else {
+    let Some(configured) = present(values, KEY) else {
         return DEFAULT_MAX_CONCURRENT_INTERVIEWS;
     };
 
@@ -806,12 +811,19 @@ fn optional_u32(values: &BTreeMap<String, String>, key: &str, default: u32) -> u
 }
 
 fn parse_bool(value: Option<&str>, default: bool) -> bool {
-    match value.map(|value| value.trim().to_ascii_lowercase()) {
-        Some(value) if value.is_empty() => default,
-        Some(value) if matches!(value.as_str(), "1" | "true" | "yes" | "on") => true,
-        Some(value) if matches!(value.as_str(), "0" | "false" | "no" | "off") => false,
-        Some(_) => false,
-        None => default,
+    match value.map(str::trim) {
+        None | Some("") => default,
+        Some(value) => boolean(value).unwrap_or(false),
+    }
+}
+
+/// The words a boolean setting is written in, in any case, or `None` for any
+/// other.
+fn boolean(value: &str) -> Option<bool> {
+    match value.to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Some(true),
+        "0" | "false" | "no" | "off" => Some(false),
+        _ => None,
     }
 }
 
@@ -955,8 +967,8 @@ const _: () = assert!(
     DEFAULT_DURATION_MIN <= DEFAULT_RECORDING_MAX_MINUTES,
     "the default recording cap is below the default interview length"
 );
-/// Kilobits per second. The contract's ceiling, written down in one place:
-/// `recording::OUTPUT_VIDEO_BITRATE` is this value.
+/// Kilobits per second: the video bitrate the output contract agreed to, which
+/// a deployment may set otherwise.
 pub const DEFAULT_RECORDING_BITRATE: u32 = 2000;
 /// Bounds, not preferences. Below the floor the 720p output is unwatchable and
 /// the recording is worthless; above the ceiling an operator has quietly
@@ -1193,11 +1205,7 @@ fn recording_number(
     default: u32,
     invalid_entries: &mut Vec<String>,
 ) -> u32 {
-    let Some(value) = values
-        .get(key)
-        .map(|value| value.trim())
-        .filter(|value| !value.is_empty())
-    else {
+    let Some(value) = present(values, key) else {
         return default;
     };
     match value.parse() {
@@ -1219,21 +1227,13 @@ fn recording_flag(
     key: &'static str,
     invalid_entries: &mut Vec<String>,
 ) -> bool {
-    let Some(value) = values
-        .get(key)
-        .map(|value| value.trim())
-        .filter(|value| !value.is_empty())
-    else {
+    let Some(value) = present(values, key) else {
         return false;
     };
-    match value.to_ascii_lowercase().as_str() {
-        "1" | "true" | "yes" | "on" => true,
-        "0" | "false" | "no" | "off" => false,
-        _ => {
-            invalid_entries.push(format!("{key} must be true or false"));
-            false
-        }
-    }
+    boolean(value).unwrap_or_else(|| {
+        invalid_entries.push(format!("{key} must be true or false"));
+        false
+    })
 }
 
 /// LiveKit Cloud Egress fetches the RoomComposite template over the public
@@ -1373,14 +1373,12 @@ pub(crate) fn is_unreachable_host(host: &str) -> bool {
 /// recognized as the same place rather than reported as a misconfiguration.
 pub fn same_livekit_project(left: &str, right: &str) -> bool {
     fn authority(url: &str) -> Option<String> {
-        let (scheme, rest) = url.split_once("://")?;
-        let authority = rest.split(['/', '?', '#']).next()?;
+        let (scheme, _) = url.split_once("://")?;
 
         // Userinfo is dropped rather than compared. It is a credential, not
         // part of the endpoint's identity, and two URLs for one project may
         // legitimately carry different ones.
-        let authority = authority.rsplit('@').next()?;
-        let (host, port) = split_authority(authority)?;
+        let (host, port) = split_authority(livekit_authority(url))?;
         let host = host.to_ascii_lowercase();
         if host.is_empty() {
             return None;

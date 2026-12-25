@@ -467,6 +467,20 @@ impl GoogleDelivery {
             .ok_or_else(|| "the upload session carried no Location".to_string())
     }
 
+    /// Deletes what `url` names, which may be gone already.
+    async fn delete(&self, url: String, what: &str) -> Result<(), String> {
+        let token = self.access_token().await?;
+        let response = self
+            .http
+            .delete(url)
+            .bearer_auth(&token)
+            .send()
+            .await
+            .map_err(|error| format!("{what} failed: {error}"))?;
+        self.note_status(&response).await;
+        gone_or_ok(response.status().as_u16(), what)
+    }
+
     /// Where a session got to after a chunk failed.
     ///
     /// `308` with a `Range` of `bytes=0-n` means the server holds `n + 1`
@@ -739,60 +753,45 @@ impl DeliveryProvider for GoogleDelivery {
         permission_id: &'a str,
     ) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
-            let token = self.access_token().await?;
-            let response = self
-                .http
-                .delete(format!(
+            self.delete(
+                format!(
                     "{}/drive/v3/files/{}/permissions/{}?supportsAllDrives=true",
                     self.google_api,
                     percent_encode_component(drive_file_id),
                     percent_encode_component(permission_id),
-                ))
-                .bearer_auth(&token)
-                .send()
-                .await
-                .map_err(|error| format!("the revoke failed: {error}"))?;
-            self.note_status(&response).await;
-            gone_or_ok(response.status().as_u16(), "the revoke")
+                ),
+                "the revoke",
+            )
+            .await
         })
     }
 
     fn delete_file<'a>(&'a self, drive_file_id: &'a str) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
-            let token = self.access_token().await?;
-            let response = self
-                .http
-                .delete(format!(
+            self.delete(
+                format!(
                     "{}/drive/v3/files/{}?supportsAllDrives=true",
                     self.google_api,
                     percent_encode_component(drive_file_id),
-                ))
-                .bearer_auth(&token)
-                .send()
-                .await
-                .map_err(|error| format!("the file deletion failed: {error}"))?;
-            self.note_status(&response).await;
-            gone_or_ok(response.status().as_u16(), "the file deletion")
+                ),
+                "the file deletion",
+            )
+            .await
         })
     }
 
     fn delete_object<'a>(&'a self, gcs_object: &'a str) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
-            let token = self.access_token().await?;
-            let response = self
-                .http
-                .delete(format!(
+            self.delete(
+                format!(
                     "{}/b/{}/o/{}",
                     self.storage_api,
                     self.bucket,
                     percent_encode_component(gcs_object)
-                ))
-                .bearer_auth(&token)
-                .send()
-                .await
-                .map_err(|error| format!("the staged object deletion failed: {error}"))?;
-            self.note_status(&response).await;
-            gone_or_ok(response.status().as_u16(), "the staged object deletion")
+                ),
+                "the staged object deletion",
+            )
+            .await
         })
     }
 }

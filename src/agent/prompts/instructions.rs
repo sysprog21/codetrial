@@ -388,9 +388,7 @@ pub fn build_instructions_for_plan(
         example_drawing_enabled,
         candidate_led_enabled,
     } = options;
-    let metadata = problem.question_metadata();
-    let [_, optimal_point, pitfalls_point] = metadata.expected_discussion_points;
-    let competencies = metadata.competencies.join(", ");
+    let competencies = problem.topics().join(", ");
     let variant = problem.variant();
     let clarifications = variant
         .clarifications
@@ -738,7 +736,7 @@ TOOLS
 {end_tool}
 
 Be warm but rigorous: want the candidate to succeed, never do the work for them."#,
-        metadata.difficulty, optimal_point, pitfalls_point,
+        problem.difficulty, problem.optimal, problem.pitfalls,
     );
     if let Some(direction) = accent.and_then(crate::agent::interviewer_accent_instruction) {
         instructions.push_str(&direction);

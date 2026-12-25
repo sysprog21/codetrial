@@ -1,5 +1,6 @@
 //! Peer routes never enter the AI token dispatcher. SQLite owns admission and
 //! rounds; LiveKit carries only the two fixed members' audio and previews.
+use super::limits::{BODY_TIMED_OUT, read_body_with};
 use super::{AppState, BackgroundTasks, json_response};
 use crate::accounts::{
     Accounts, blocking,
@@ -15,7 +16,7 @@ use axum::{
 };
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
-use std::sync::{Arc, atomic::Ordering};
+use std::sync::Arc;
 mod audio;
 mod auth;
 pub(crate) mod observer;
@@ -86,14 +87,15 @@ async fn handle(
     } else {
         super::MAX_BODY_BYTES
     };
-    let bytes = match axum::body::to_bytes(request.into_body(), limit).await {
-        Ok(b) => b,
-        Err(_) => {
-            return json_response(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                json!({"code":"body_too_large"}),
-            );
-        }
+    let too_large = || {
+        json_response(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            json!({"code":"body_too_large"}),
+        )
+    };
+    let bytes = match read_body_with(request.into_body(), limit, BODY_TIMED_OUT, too_large).await {
+        Ok(bytes) => bytes,
+        Err(refusal) => return refusal,
     };
     let body = if bytes.is_empty() {
         json!({})
@@ -373,18 +375,6 @@ async fn token(
 
 /// The next pool provider, in rotation, whose quota still admits a room.
 pub(super) async fn pick_available_provider(state: &AppState) -> Option<(String, String)> {
-    for _ in 0..state.config.pool.providers.len() {
-        let counter = state.provider_counter.fetch_add(1, Ordering::Relaxed);
-        let (room, provider) = super::pool::room_and_provider(&state.config, counter);
-        if let Some(provider) = provider
-            && state
-                .provider_quota
-                .verdict_for(provider)
-                .await
-                .is_available()
-        {
-            return Some((room, provider.id.clone()));
-        }
-    }
-    None
+    let (room, provider) = super::pool::rotate_to_available(state).await.ok()?;
+    Some((room, provider.id.clone()))
 }

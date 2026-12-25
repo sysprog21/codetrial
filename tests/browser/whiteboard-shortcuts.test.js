@@ -1,24 +1,16 @@
-import { after, before, test } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   exerciseTextDraft,
   exerciseTextBaseline,
 } from "./board-text-fixture.js";
-import {
-  DEFAULT_RUNTIME_CONFIG,
-  launchChromium,
-  read,
-  startStaticServer,
-} from "./source.js";
+import { DEFAULT_RUNTIME_CONFIG, read } from "./source.js";
+import { base, browserSuite, it, openPage } from "./suite.js";
 import { MAX_STROKES, MAX_STROKES_MESSAGE } from "../../web/whiteboard.js";
 import {
   exerciseLimitAnnouncement,
   waitForLimitAnnouncement,
 } from "./board-limit-fixture.js";
-
-let browser;
-let server;
-let base;
 
 // Only the served copy exposes state setup. Pointer, key, paint, debounce,
 // stream and replay handlers remain the production ones; no live room is used.
@@ -81,33 +73,24 @@ globalThis.boardTest = {
 };
 `;
 
-before(async () => {
-  browser = await launchChromium();
-  if (!browser) return;
-  ({ server, base } = await startStaticServer({
-    runtimeConfig: DEFAULT_RUNTIME_CONFIG.replace(
-      "CODETRIAL_RECORDING_ENABLED = false",
-      "CODETRIAL_RECORDING_ENABLED = true",
-    ),
-    handle(request, response, url) {
-      if (url.pathname === "/interview.js") {
-        response.setHeader("content-type", "text/javascript");
-        response.end(read("web/interview.js") + setup);
-        return true;
-      }
-      if (url.pathname === "/api/session") {
-        response.setHeader("content-type", "application/json");
-        response.end('{"signedIn":false}');
-        return true;
-      }
-      return false;
-    },
-  }));
-});
-
-after(async () => {
-  await browser?.close();
-  await new Promise((resolve) => (server ? server.close(resolve) : resolve()));
+browserSuite({
+  runtimeConfig: DEFAULT_RUNTIME_CONFIG.replace(
+    "CODETRIAL_RECORDING_ENABLED = false",
+    "CODETRIAL_RECORDING_ENABLED = true",
+  ),
+  handle(request, response, url) {
+    if (url.pathname === "/interview.js") {
+      response.setHeader("content-type", "text/javascript");
+      response.end(read("web/interview.js") + setup);
+      return true;
+    }
+    if (url.pathname === "/api/session") {
+      response.setHeader("content-type", "application/json");
+      response.end('{"signedIn":false}');
+      return true;
+    }
+    return false;
+  },
 });
 
 async function boardPage(
@@ -116,15 +99,10 @@ async function boardPage(
   deviceScaleFactor = 1,
   viewport = { width: 1440, height: 1000 },
 ) {
-  if (!browser) {
-    t.skip("playwright chromium unavailable");
-    return null;
-  }
-  const page = await browser.newPage({
+  const page = await openPage(t, {
     viewport,
     deviceScaleFactor,
   });
-  t.after(() => page.close());
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   t.after(() => assert.deepEqual(errors, []));
@@ -159,19 +137,16 @@ async function boardPage(
 }
 
 const inspect = (page) => page.evaluate(() => globalThis.boardTest.inspect());
-test("whiteboard confirmation preserves draft glyph positions", async (t) => {
+it("whiteboard confirmation preserves draft glyph positions", async (t) => {
   const session = await boardPage(t);
-  if (!session) return;
   await exerciseTextBaseline(
     session.page,
     session.page.locator("#board"),
     session.page.locator("#board-text"),
   );
 });
-test("text placement and serialized rendering survive a high-DPI viewport", async (t) => {
-  const session = await boardPage(t, false, 2);
-  if (!session) return;
-  const { page } = session;
+it("text placement and serialized rendering survive a high-DPI viewport", async (t) => {
+  const { page } = await boardPage(t, false, 2);
   await exerciseTextDraft(
     page,
     page.locator("#board"),
@@ -194,10 +169,8 @@ test("text placement and serialized rendering survive a high-DPI viewport", asyn
   }, live.strokes);
   assert.equal(replay, live.image);
 });
-test("whiteboard text drafts preserve history, share images and record multiline labels", async (t) => {
-  const session = await boardPage(t);
-  if (!session) return;
-  const { page, events } = session;
+it("whiteboard text drafts preserve history, share images and record multiline labels", async (t) => {
+  const { page, events } = await boardPage(t);
   const blank = await exerciseTextDraft(
     page,
     page.locator("#board"),
@@ -290,10 +263,8 @@ for (const mac of [false, true]) {
   for (const redo of mac
     ? ["Meta+Shift+z"]
     : ["Control+y", "Control+Shift+z"]) {
-    test(`${mac ? "Cmd" : "Ctrl"} shortcuts undo and redo through paint, sync and replay (${redo})`, async (t) => {
-      const ctx = await boardPage(t, mac);
-      if (!ctx) return;
-      const { page, events } = ctx;
+    it(`${mac ? "Cmd" : "Ctrl"} shortcuts undo and redo through paint, sync and replay (${redo})`, async (t) => {
+      const { page, events } = await boardPage(t, mac);
       await draw(page);
       await draw(page, 80, true);
       const drawn = await inspect(page);
@@ -360,10 +331,8 @@ for (const mac of [false, true]) {
       }
     });
   }
-  test(`${mac ? "Cmd" : "Ctrl"} shortcuts preserve Latin keys and fall back for non-Latin layouts`, async (t) => {
-    const ctx = await boardPage(t, mac);
-    if (!ctx) return;
-    const { page, events } = ctx;
+  it(`${mac ? "Cmd" : "Ctrl"} shortcuts preserve Latin keys and fall back for non-Latin layouts`, async (t) => {
+    const { page, events } = await boardPage(t, mac);
     await draw(page);
     await draw(page, 80);
     const drawn = (await inspect(page)).strokes;
@@ -459,10 +428,8 @@ for (const mac of [false, true]) {
     );
   });
 
-  test(`${mac ? "Cmd" : "Ctrl"} shortcuts ignore ASCII punctuation and named keys`, async (t) => {
-    const ctx = await boardPage(t, mac);
-    if (!ctx) return;
-    const { page, events } = ctx;
+  it(`${mac ? "Cmd" : "Ctrl"} shortcuts ignore ASCII punctuation and named keys`, async (t) => {
+    const { page, events } = await boardPage(t, mac);
     await draw(page);
     await draw(page, 80);
     await page.keyboard.press(mac ? "Meta+z" : "Control+z");
@@ -530,10 +497,8 @@ for (const mac of [false, true]) {
   });
 }
 
-test("an accepted drawing start focuses the canvas without scrolling", async (t) => {
-  const ctx = await boardPage(t);
-  if (!ctx) return;
-  const { page } = ctx;
+it("an accepted drawing start focuses the canvas without scrolling", async (t) => {
+  const { page } = await boardPage(t);
   // Keep the canvas partially visible, with its center outside the surface,
   // so ordinary focus would scroll it even though the pointer can reach it.
   await page.addStyleTag({
@@ -565,10 +530,8 @@ test("an accepted drawing start focuses the canvas without scrolling", async (t)
 });
 
 for (const mac of [false, true]) {
-  test(`${mac ? "Cmd" : "Ctrl"} toolbar edits retain focus until their button is disabled`, async (t) => {
-    const ctx = await boardPage(t, mac);
-    if (!ctx) return;
-    const { page } = ctx;
+  it(`${mac ? "Cmd" : "Ctrl"} toolbar edits retain focus until their button is disabled`, async (t) => {
+    const { page } = await boardPage(t, mac);
     for (const offset of [0, 40, 80]) await draw(page, offset, true);
 
     for (const action of ["undo", "redo"]) {
@@ -607,10 +570,8 @@ for (const mac of [false, true]) {
   });
 }
 
-test("Tab skips the canvas; programmatic focus keeps keyboard and button edits usable", async (t) => {
-  const ctx = await boardPage(t);
-  if (!ctx) return;
-  const { page } = ctx;
+it("Tab skips the canvas; programmatic focus keeps keyboard and button edits usable", async (t) => {
+  const { page } = await boardPage(t);
   await draw(page);
   assert.equal((await inspect(page)).focus, "board");
   await page.locator("#board-clear").focus();
@@ -646,10 +607,8 @@ test("Tab skips the canvas; programmatic focus keeps keyboard and button edits u
   assert.equal((await inspect(page)).strokes.length, 1);
 });
 
-test("eraser gestures, undoable clear and new strokes preserve history semantics", async (t) => {
-  const ctx = await boardPage(t);
-  if (!ctx) return;
-  const { page } = ctx;
+it("eraser gestures, undoable clear and new strokes preserve history semantics", async (t) => {
+  const { page } = await boardPage(t);
   await draw(page);
   await page.locator("#board-eraser").click();
   await draw(page);
@@ -680,10 +639,8 @@ for (const mac of [false, true]) {
     ? ["Meta+z", "Meta+Shift+z"]
     : ["Control+z", "Control+y", "Control+Shift+z"];
 
-  test(`${mac ? "Cmd" : "Ctrl"} locked boards and unfinished strokes refuse shortcuts`, async (t) => {
-    const ctx = await boardPage(t, mac);
-    if (!ctx) return;
-    const { page } = ctx;
+  it(`${mac ? "Cmd" : "Ctrl"} locked boards and unfinished strokes refuse shortcuts`, async (t) => {
+    const { page } = await boardPage(t, mac);
     await draw(page);
     await draw(page, 80);
     await page.keyboard.press(chords[0]);
@@ -718,10 +675,8 @@ for (const mac of [false, true]) {
     assert.equal((await inspect(page)).strokes.length, 2, "no queued edit");
   });
 
-  test(`${mac ? "Cmd" : "Ctrl"} empty history and guarded chords add no operation`, async (t) => {
-    const ctx = await boardPage(t, mac);
-    if (!ctx) return;
-    const { page, events } = ctx;
+  it(`${mac ? "Cmd" : "Ctrl"} empty history and guarded chords add no operation`, async (t) => {
+    const { page, events } = await boardPage(t, mac);
     await page.locator("#board").focus();
     for (const chord of chords) {
       await page.keyboard.press(chord);
@@ -808,10 +763,8 @@ for (const mac of [false, true]) {
   });
 }
 
-test("a full board says why the pen and the eraser draw nothing", async (t) => {
-  const ctx = await boardPage(t);
-  if (!ctx) return;
-  const { page } = ctx;
+it("a full board says why the pen and the eraser draw nothing", async (t) => {
+  const { page } = await boardPage(t);
   const status = page
     .getByRole("status")
     .filter({ hasText: MAX_STROKES_MESSAGE });
@@ -923,10 +876,8 @@ test("a full board says why the pen and the eraser draw nothing", async (t) => {
   assert.equal(await status.count(), 0, "Clear board clears the message");
 });
 
-test("text targets and focus outside the drawing toolbar keep their own undo and redo", async (t) => {
-  const ctx = await boardPage(t);
-  if (!ctx) return;
-  const { page } = ctx;
+it("text targets and focus outside the drawing toolbar keep their own undo and redo", async (t) => {
+  const { page } = await boardPage(t);
   await draw(page);
   await draw(page, 80);
   await page.keyboard.press("Control+z");
@@ -979,10 +930,8 @@ test("text targets and focus outside the drawing toolbar keep their own undo and
   }
 });
 
-test("P, E, and T shortcuts respect text, lock, and drawing states", async (t) => {
-  const ctx = await boardPage(t);
-  if (!ctx) return;
-  const { page } = ctx;
+it("P, E, and T shortcuts respect text, lock, and drawing states", async (t) => {
+  const { page } = await boardPage(t);
   const board = page.locator("#board");
   const pressed = (name) =>
     page
@@ -1166,10 +1115,8 @@ test("P, E, and T shortcuts respect text, lock, and drawing states", async (t) =
   );
 });
 
-test("P shortcut uses event.code for a non-Latin event.key", async (t) => {
-  const ctx = await boardPage(t);
-  if (!ctx) return;
-  const { page } = ctx;
+it("P shortcut uses event.code for a non-Latin event.key", async (t) => {
+  const { page } = await boardPage(t);
   await page.locator("#board").focus();
 
   const handled = await page.evaluate(() => {
@@ -1192,10 +1139,8 @@ test("P shortcut uses event.code for a non-Latin event.key", async (t) => {
   );
 });
 
-test("a refused stroke on a full whiteboard is announced every time", async (t) => {
-  const ctx = await boardPage(t);
-  if (!ctx) return;
-  const { page } = ctx;
+it("a refused stroke on a full whiteboard is announced every time", async (t) => {
+  const { page } = await boardPage(t);
   await page.evaluate((max) => {
     let locked = false;
     const button = (selector) => {
@@ -1258,9 +1203,7 @@ async function checkRefusalInView(
     stageSide,
   } = {},
 ) {
-  const ctx = await boardPage(t, false, 1, viewport);
-  if (!ctx) return;
-  const { page } = ctx;
+  const { page } = await boardPage(t, false, 1, viewport);
   const board = page.locator("#board");
   const status = page.locator("#board-status");
   const stage = page.locator(".jim-stage:visible");

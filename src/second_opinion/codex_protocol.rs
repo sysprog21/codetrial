@@ -1,16 +1,16 @@
 //! One ephemeral app-server turn over newline-delimited JSON on stdio.
 
-use super::{Failure, MAX_OUTPUT, holds_required, json_object};
+use super::{Failure, holds_required, json_object, output_read_limit, spawn_piped};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::Instant;
 
 /// Runs the already bounded app server and accepts one terminal, structured
 /// answer.
 pub(super) fn judgment(
-    mut command: Command,
+    command: Command,
     model: &str,
     prompt: &str,
     schema: &Value,
@@ -19,15 +19,7 @@ pub(super) fn judgment(
     if Instant::now() >= deadline {
         return Err(Failure::Timeout);
     }
-    command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    let mut child = command
-        .spawn()
-        .map_err(|_| Failure::Unavailable("could not start"))?;
+    let mut child = spawn_piped(command)?;
     match Peer::open(&mut child, deadline).and_then(|peer| peer.turn(model, prompt, schema)) {
         Ok(answer) => match crate::child::wait_until(&mut child, deadline) {
             Ok(Some(status)) if status.success() => Ok(answer),
@@ -36,8 +28,7 @@ pub(super) fn judgment(
             Err(_) => Err(Failure::Exited(None)),
         },
         Err(failure) => {
-            crate::child::kill_group(&mut child);
-            let _reaped = child.wait();
+            crate::child::kill_and_reap(&mut child);
             Err(failure)
         }
     }
@@ -71,10 +62,7 @@ impl Peer {
         // The byte ceiling applies even to a peer writing continuously without
         // a newline.
         std::thread::spawn(move || {
-            let limit = u64::try_from(MAX_OUTPUT)
-                .unwrap_or(u64::MAX)
-                .saturating_add(1);
-            let mut reader = BufReader::new(stdout.take(limit));
+            let mut reader = BufReader::new(stdout.take(output_read_limit()));
             let terminal = loop {
                 let mut line = Vec::new();
                 match reader.read_until(b'\n', &mut line) {
@@ -326,7 +314,7 @@ fn receive(
     deadline: Instant,
 ) -> Result<Option<Value>, Failure> {
     before(output, deadline)??
-        .map(|line| serde_json::from_slice(&line).map_err(|_| Failure::Malformed))
+        .map(|line| crate::strict_json::value(&line).map_err(|_| Failure::Malformed))
         .transpose()
 }
 

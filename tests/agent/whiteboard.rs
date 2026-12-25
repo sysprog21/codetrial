@@ -44,7 +44,7 @@ fn each_mode_is_told_about_its_own_surface_and_no_other() {
     assert!(!editor.contains("`read_board`"));
     assert!(!editor.contains("Do not grade drawings"));
     assert!(
-        !codetrial::agent::report_system_instruction(InterviewMode::Coding)
+        !codetrial::agent::report_system_instruction(InterviewMode::Coding, false)
             .contains("CODING EXAMPLE DRAWINGS:")
     );
     let enabled = build_instructions_for_plan(
@@ -57,8 +57,7 @@ fn each_mode_is_told_about_its_own_surface_and_no_other() {
     );
     assert!(enabled.contains("`read_board`"));
     assert!(enabled.contains("Do not grade drawings"));
-    let report_rules =
-        codetrial::agent::report_system_instruction_for_examples(InterviewMode::Coding, true);
+    let report_rules = codetrial::agent::report_system_instruction(InterviewMode::Coding, true);
     assert!(report_rules.contains("Example drawings are outside assessment entirely"));
     assert!(report_rules.contains("Keep the original rubric"));
     assert!(!report_rules.contains("the code and example drawings"));
@@ -128,12 +127,12 @@ fn test_at_a_whiteboard_needs_no_run() {
             board_drawn: true,
             ..RuntimeState::default()
         };
-        let recorded = record_framework_evidence(
+        let recorded = note_observed(
             &mut state,
-            &json!({
-                "phase": "test", "source": source, "kind": "observed",
-                "confidence": 80, "summary": "Named the empty input and a single element.",
-            }),
+            "test",
+            source,
+            80,
+            "Named the empty input and a single element.",
         );
         assert!(recorded.is_ok(), "{source} was refused: {recorded:?}");
     }
@@ -154,13 +153,7 @@ fn evidence_from_the_other_surface_is_refused() {
     };
     for source in ["editor_snapshot", "test_event"] {
         assert_eq!(
-            record_framework_evidence(
-                &mut board,
-                &json!({
-                    "phase": "coding", "source": source, "kind": "observed",
-                    "confidence": 80, "summary": "Wrote the loop.",
-                })
-            ),
+            note_observed(&mut board, "coding", source, 80, "Wrote the loop."),
             Err(
                 "this interview has no editor and no test runner; record what you saw on the board as board_snapshot"
             ),
@@ -173,12 +166,12 @@ fn evidence_from_the_other_surface_is_refused() {
         editor.board_snapshots = snapshots;
         editor.board_strokes = 1;
         assert_eq!(
-            record_framework_evidence(
+            note_observed(
                 &mut editor,
-                &json!({
-                    "phase": "coding", "source": "board_snapshot", "kind": "observed",
-                    "confidence": 80, "summary": "Drew the buckets.",
-                })
+                "coding",
+                "board_snapshot",
+                80,
+                "Drew the buckets."
             ),
             Err("example drawings are explanation aids, not coding assessment evidence")
         );
@@ -238,24 +231,13 @@ fn the_report_cites_the_surface_the_interview_was_held_on() {
     let problem = get_problem(Some("two-sum"));
     let brief = |interview_mode, board_attached, final_code| {
         report_prompt(ReportPromptInput {
-            problem,
             interview_mode,
             board_attached,
             transcript: "Candidate: here is the map I am keeping.",
-            rolling_assessment: "",
             final_code,
-            language: "python",
-            hints_used: 0,
-            hint_rung: 0,
-            volunteered_hints: 0,
-            duration_min: 45,
             elapsed_min: 20.0,
-            test_summary: "",
-            practice_level: None,
-            evidence: "",
             behavioral_round: BehavioralRound::NotConfigured,
-            follow_up_release: codetrial::agent::FollowUpRelease::Withheld,
-            communication_evidence: CommunicationEvidence::Sufficient,
+            ..report_input(problem)
         })
     };
 

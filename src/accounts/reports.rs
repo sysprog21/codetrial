@@ -24,11 +24,12 @@ pub const MAX_REPORTS_PER_USER: i64 = 200;
 /// report entry the page can save fits the server's ceiling" builds that entry
 /// and reads this constant.
 ///
-/// It bounds both the body read and the copy stored. What is stored is the
-/// server's own serialization of the parsed body, which can be several times
-/// longer than what was sent (`1e15` is written back as `1000000000000000.0`),
-/// so the stored form is measured again. With `MAX_REPORTS_PER_USER` (200) per
-/// user, an account holds at most 75 MiB of reports.
+/// It bounds both the body read and the row stored, ids past `ID_ALLOWANCE`
+/// included. What is stored is the server's own serialization of the parsed
+/// body, which can be several times longer than what was sent (`1e15` is
+/// written back as `1000000000000000.0`), so the stored form is measured again.
+/// With `MAX_REPORTS_PER_USER` (200) per user, an account holds at most 75 MiB
+/// of reports.
 ///
 /// The parsed body is larger again, up to tens of MiB for a body of this size
 /// made of small numbers, so the route bounds that too: one account may save
@@ -49,7 +50,7 @@ pub enum ReportSave {
     Saved,
     NotOwner,
     AtCapacity,
-    /// The stored form would be longer than `MAX_REPORT_BYTES`.
+    /// The stored row would be longer than `MAX_REPORT_BYTES`.
     TooLarge,
 }
 
@@ -110,9 +111,9 @@ pub fn list_reports(accounts: &Accounts, user_id: i64) -> rusqlite::Result<Vec<u
             id: &id,
             payload: ListedPayload {
                 stored: &payload,
-                page: &page,
+                page,
             },
-            problem_id: &page,
+            problem_id: page,
             updated_at,
         };
         serde_json::to_writer(&mut body, &listed)
@@ -178,10 +179,8 @@ impl Serialize for ListedPayload<'_> {
 /// it
 /// by a browser that had no page names; an id matches no lobby card. A name the
 /// bank does not know is returned as it is.
-fn page_named(problem_id: &str) -> String {
-    crate::agent::find_problem(problem_id)
-        .map_or(problem_id, |problem| problem.variant().page)
-        .to_string()
+fn page_named(problem_id: &str) -> &str {
+    crate::agent::find_problem(problem_id).map_or(problem_id, |problem| problem.variant().page)
 }
 
 /// The published id a report is stored under, whatever name it arrived with.
@@ -190,10 +189,8 @@ fn page_named(problem_id: &str) -> String {
 /// title, which can be edited. Stored as the id, which never changes, a report
 /// is read back under whatever the page is called then; stored as the page
 /// name, a renamed scenario would leave it naming nothing.
-fn stored_id(problem_id: &str) -> String {
-    crate::agent::find_problem(problem_id)
-        .map_or(problem_id, |problem| problem.id)
-        .to_string()
+fn stored_id(problem_id: &str) -> &str {
+    crate::agent::find_problem(problem_id).map_or(problem_id, |problem| problem.id)
 }
 
 /// Deletes every saved report owned by one account and returns the row count.
@@ -229,13 +226,21 @@ pub fn save_report(
 ) -> rusqlite::Result<ReportSave> {
     let problem_id = stored_id(problem_id);
     if payload.get("problemId").is_some() {
-        payload["problemId"] = problem_id.as_str().into();
+        payload["problemId"] = problem_id.into();
     }
     let mut stored = Capped(Vec::new());
 
     // A value's only serialization error is its writer's, and this writer
     // refuses only the write that would pass the ceiling.
     if serde_json::to_writer(&mut stored, &payload).is_err() {
+        return Ok(ReportSave::TooLarge);
+    }
+
+    // Both ids are the client's text, and a row keeps them beside the payload
+    // that names them already: a body that is mostly an id would store as much
+    // again outside the ceiling.
+    let ids = (id.len() + problem_id.len()).saturating_sub(ID_ALLOWANCE);
+    if stored.0.len() + ids > MAX_REPORT_BYTES {
         return Ok(ReportSave::TooLarge);
     }
     let payload = String::from_utf8(stored.0).expect("serde_json writes UTF-8");
@@ -275,7 +280,7 @@ pub fn save_report(
             updated_at = excluded.updated_at
         WHERE reports.user_id = excluded.user_id
         ",
-            (id, user_id, problem_id.as_str(), payload.as_str(), now),
+            (id, user_id, problem_id, payload.as_str(), now),
         )?;
         Ok(if changed > 0 {
             ReportSave::Saved
@@ -284,6 +289,11 @@ pub fn save_report(
         })
     })
 }
+
+/// What a row's two id columns may hold without counting against
+/// `MAX_REPORT_BYTES`. The ids the page sends fit, so a payload of exactly the
+/// ceiling is still saved.
+const ID_ALLOWANCE: usize = 128;
 
 /// The stored form of a report, as it is written, up to `MAX_REPORT_BYTES`.
 ///

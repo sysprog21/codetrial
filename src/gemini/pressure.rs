@@ -7,10 +7,12 @@
 //! frame, a handle or a credential, and the reader updates them once per
 //! event, so there is nothing per frame to log.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use tokio::time::Instant;
+
+use super::locked;
 
 /// Why the reader task stopped, as far as it could say. A reader stopped from
 /// outside (a replacement, a terminal exit, a failed write) never records one.
@@ -64,16 +66,16 @@ pub(crate) struct SocketPressure {
     pub(crate) end: ReaderEnd,
 }
 
+impl SocketPressure {
+    fn waited(&mut self, waited: Duration) {
+        self.blocked_total += waited;
+        self.blocked_max = self.blocked_max.max(waited);
+    }
+}
+
 struct State {
-    capacity: usize,
-    high_water: usize,
-    blocked_sends: u64,
-    blocked_total: Duration,
-    blocked_max: Duration,
+    counts: SocketPressure,
     blocked_since: Option<Instant>,
-    received: u64,
-    consumed: u64,
-    end: ReaderEnd,
     reported: bool,
 }
 
@@ -85,15 +87,17 @@ pub(crate) struct Pressure(Arc<Mutex<State>>);
 impl Pressure {
     pub(crate) fn new(capacity: usize) -> Self {
         Self(Arc::new(Mutex::new(State {
-            capacity,
-            high_water: 0,
-            blocked_sends: 0,
-            blocked_total: Duration::ZERO,
-            blocked_max: Duration::ZERO,
+            counts: SocketPressure {
+                capacity,
+                high_water: 0,
+                blocked_sends: 0,
+                blocked_total: Duration::ZERO,
+                blocked_max: Duration::ZERO,
+                received: 0,
+                consumed: 0,
+                end: ReaderEnd::Stopped,
+            },
             blocked_since: None,
-            received: 0,
-            consumed: 0,
-            end: ReaderEnd::Stopped,
             reported: false,
         })))
     }
@@ -106,38 +110,37 @@ impl Pressure {
         pressure
     }
 
-    // A poisoned lock is recovered: these are counters behind a log line, and
     // `Blocked::drop` takes the lock, possibly while a task unwinds, where a
-    // panic would abort the process.
-    fn state(&self) -> std::sync::MutexGuard<'_, State> {
-        self.0.lock().unwrap_or_else(|error| error.into_inner())
+    // panic on a poisoned one would abort the process.
+    fn state(&self) -> MutexGuard<'_, State> {
+        locked(&self.0)
     }
 
     pub(crate) fn received(&self) {
-        self.state().received += 1;
+        self.state().counts.received += 1;
     }
 
     pub(crate) fn consumed(&self) {
-        self.state().consumed += 1;
+        self.state().counts.consumed += 1;
     }
 
     /// An event now sits in the channel, which holds `held` events.
     pub(crate) fn queued(&self, held: usize) {
         let mut state = self.state();
-        state.high_water = state.high_water.max(held);
+        state.counts.high_water = state.counts.high_water.max(held);
     }
 
     /// The send found the channel full. The wait ends when the guard drops,
     /// including when the reader is cancelled in the middle of it.
     pub(crate) fn block(&self) -> Blocked {
         let mut state = self.state();
-        state.blocked_sends += 1;
+        state.counts.blocked_sends += 1;
         state.blocked_since = Some(Instant::now());
         Blocked(self.clone())
     }
 
     pub(crate) fn end(&self, end: ReaderEnd) {
-        self.state().end = end;
+        self.state().counts.end = end;
     }
 
     /// The summary, once: the first caller gets it and every later one `None`,
@@ -156,17 +159,11 @@ impl Pressure {
     }
 
     fn snapshot(state: &State) -> SocketPressure {
-        let waiting = state.blocked_since.map(|since| since.elapsed());
-        SocketPressure {
-            capacity: state.capacity,
-            high_water: state.high_water,
-            blocked_sends: state.blocked_sends,
-            blocked_total: state.blocked_total + waiting.unwrap_or_default(),
-            blocked_max: state.blocked_max.max(waiting.unwrap_or_default()),
-            received: state.received,
-            consumed: state.consumed,
-            end: state.end,
+        let mut counts = state.counts;
+        if let Some(since) = state.blocked_since {
+            counts.waited(since.elapsed());
         }
+        counts
     }
 }
 
@@ -177,9 +174,7 @@ impl Drop for Blocked {
     fn drop(&mut self) {
         let mut state = self.0.state();
         if let Some(since) = state.blocked_since.take() {
-            let waited = since.elapsed();
-            state.blocked_total += waited;
-            state.blocked_max = state.blocked_max.max(waited);
+            state.counts.waited(since.elapsed());
         }
     }
 }

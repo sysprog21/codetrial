@@ -27,14 +27,10 @@ async fn queued(label: &str) -> (Scratch, Arc<Accounts>, Arc<TestClock>, Recorde
 
 /// The file the row names, and the send time of the create it waits on.
 fn create_handles(scratch: &Scratch) -> (Option<String>, Option<i64>) {
-    scratch
-        .open()
-        .query_row(
-            "SELECT drive_file_id, drive_create_sent_at FROM recordings WHERE id = 'rec-1'",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .unwrap()
+    scratch.row(
+        "SELECT drive_file_id, drive_create_sent_at FROM recordings WHERE id = 'rec-1'",
+        [],
+    )
 }
 
 /// The last attempt's create can land after the queue gave up and dropped the
@@ -195,10 +191,7 @@ async fn a_create_is_sent_after_its_send_time_is_written() {
 async fn a_found_file_leaves_the_send_time_it_did_not_write() {
     let (scratch, accounts, clock, recorder) = queued("create-found").await;
     let sent_at = clock.now() - DELIVERY_CLAIM_SECONDS;
-    scratch
-        .open()
-        .execute("UPDATE recordings SET drive_create_sent_at = ?1", [sent_at])
-        .unwrap();
+    scratch.run("UPDATE recordings SET drive_create_sent_at = ?1", [sent_at]);
     let found = FakeDelivery::default();
     *found.drive_holds.lock().unwrap() = Some(Ok("drive-file-1".to_string()));
     assert_eq!(
@@ -219,14 +212,11 @@ async fn a_found_file_leaves_the_send_time_it_did_not_write() {
 #[tokio::test]
 async fn a_named_file_is_retried_while_a_create_is_out() {
     let (scratch, accounts, clock, recorder) = queued("create-named").await;
-    scratch
-        .open()
-        .execute(
-            "UPDATE recordings SET drive_file_id = 'drive-file-1', drive_upload_pending = 1,
+    scratch.run(
+        "UPDATE recordings SET drive_file_id = 'drive-file-1', drive_upload_pending = 1,
              drive_create_sent_at = ?1",
-            [clock.now()],
-        )
-        .unwrap();
+        [clock.now()],
+    );
     let delivery = FakeDelivery::default();
     let pass = run_delivery_queue(&accounts, &recorder, &delivery).await;
     assert_eq!(pass.delivered, 1);
@@ -268,15 +258,12 @@ async fn a_retry_waits_for_a_create_until_its_bound() {
 async fn a_deletion_waits_for_a_create_until_its_bound() {
     let (scratch, accounts, _provider, clock, mut recorder) = harness("create-bound-withdrawn");
     transferring(&accounts, &recorder).await;
-    scratch
-        .open()
-        .execute_batch(&format!(
-            "{WITHDRAWAL}; UPDATE recordings SET state = 'failed', error = 'consent_withdrawn',
+    scratch.batch(&format!(
+        "{WITHDRAWAL}; UPDATE recordings SET state = 'failed', error = 'consent_withdrawn',
              gcs_object = 'codetrial/rec-1.mp4', drive_create_sent_at = {}
              WHERE id = 'rec-1'",
-            clock.now()
-        ))
-        .unwrap();
+        clock.now()
+    ));
     recorder.delivery = Some(Arc::new(FakeDelivery::default()));
     clock.advance(DELIVERY_CLAIM_SECONDS - 1);
     assert_eq!(sweep_recordings(&accounts, &recorder).await.deleted, 0);
@@ -291,25 +278,18 @@ async fn a_deletion_waits_for_a_create_until_its_bound() {
 async fn a_deletion_that_can_only_wait_is_not_claimed_each_pass() {
     let (scratch, accounts, _provider, clock, mut recorder) = harness("create-waiting");
     transferring(&accounts, &recorder).await;
-    scratch
-        .open()
-        .execute(
-            "UPDATE recordings SET state = 'failed', error = 'consent_withdrawn',
+    scratch.run(
+        "UPDATE recordings SET state = 'failed', error = 'consent_withdrawn',
              drive_create_sent_at = ?1 WHERE id = 'rec-1'",
-            [clock.now()],
-        )
-        .unwrap();
+        [clock.now()],
+    );
     let delivery = Arc::new(FakeDelivery::default());
     recorder.delivery = Some(Arc::<FakeDelivery>::clone(&delivery));
     let claim_fields = || {
-        scratch
-            .open()
-            .query_row(
-                "SELECT expires_at, updated_at FROM recordings WHERE id = 'rec-1'",
-                [],
-                |row| Ok((row.get::<_, Option<i64>>(0)?, row.get::<_, i64>(1)?)),
-            )
-            .unwrap()
+        scratch.row::<(Option<i64>, i64)>(
+            "SELECT expires_at, updated_at FROM recordings WHERE id = 'rec-1'",
+            [],
+        )
     };
     let before = claim_fields();
     for _ in 0..2 {
@@ -336,18 +316,15 @@ async fn a_deletion_that_can_only_wait_is_not_claimed_each_pass() {
 #[tokio::test]
 async fn a_withdrawal_before_any_create_deletes_at_once() {
     let (scratch, accounts, _clock, mut recorder) = queued("no-create-sent").await;
-    scratch
-        .open()
-        .execute_batch(&format!(
-            "CREATE TRIGGER withdraw_on_stage AFTER UPDATE OF gcs_object ON recordings
+    scratch.batch(&format!(
+        "CREATE TRIGGER withdraw_on_stage AFTER UPDATE OF gcs_object ON recordings
              WHEN NEW.gcs_object IS NOT NULL
              BEGIN
                  {WITHDRAWAL};
                  UPDATE recordings SET state = 'failed', error = 'consent_withdrawn'
                  WHERE id = NEW.id;
              END;"
-        ))
-        .unwrap();
+    ));
     let delivery = Arc::new(FakeDelivery::default());
     run_delivery_queue(&accounts, &recorder, delivery.as_ref()).await;
     assert_eq!(
@@ -372,13 +349,10 @@ async fn a_withdrawal_before_any_create_deletes_at_once() {
 #[tokio::test]
 async fn a_retry_with_no_create_sent_waits_only_the_backoff() {
     let (scratch, accounts, clock, recorder) = queued("retry-no-create").await;
-    scratch
-        .open()
-        .execute_batch(
-            "CREATE TRIGGER refuse_stage BEFORE UPDATE OF gcs_object ON recordings
+    scratch.batch(
+        "CREATE TRIGGER refuse_stage BEFORE UPDATE OF gcs_object ON recordings
              BEGIN SELECT RAISE(ABORT, 'refused'); END;",
-        )
-        .unwrap();
+    );
     let delivery = FakeDelivery::default();
     assert_eq!(
         run_delivery_queue(&accounts, &recorder, &delivery)
@@ -387,10 +361,7 @@ async fn a_retry_with_no_create_sent_waits_only_the_backoff() {
         1
     );
 
-    scratch
-        .open()
-        .execute_batch("DROP TRIGGER refuse_stage;")
-        .unwrap();
+    scratch.batch("DROP TRIGGER refuse_stage;");
     clock.advance(DELIVERY_BACKOFF_SECONDS[0]);
     assert_eq!(
         run_delivery_queue(&accounts, &recorder, &delivery)
@@ -445,9 +416,7 @@ async fn a_withdrawal_during_the_create_deletes_at_once_after_its_cleanup() {
         ("drive_create_sent_at = NEW.drive_create_sent_at + 1,", 0),
     ] {
         let (scratch, accounts, _clock, mut recorder) = queued("create-withdrawn").await;
-        scratch
-            .open()
-            .execute_batch(&format!(
+        scratch.batch(&format!(
                 "CREATE TRIGGER withdraw_on_create AFTER UPDATE OF drive_create_sent_at ON recordings
                  WHEN NEW.drive_create_sent_at IS NOT NULL
                  BEGIN
@@ -455,8 +424,7 @@ async fn a_withdrawal_during_the_create_deletes_at_once_after_its_cleanup() {
                      UPDATE recordings SET {other_send} state = 'failed', error = 'consent_withdrawn'
                      WHERE id = NEW.id;
                  END;"
-            ))
-            .unwrap();
+            ));
         let delivery = Arc::new(FakeDelivery::default());
         run_delivery_queue(&accounts, &recorder, delivery.as_ref()).await;
         assert_eq!(
@@ -486,18 +454,15 @@ async fn a_withdrawal_during_the_create_deletes_at_once_after_its_cleanup() {
 #[tokio::test]
 async fn a_withdrawal_whose_worker_stopped_mid_create_is_still_deleted() {
     let (scratch, accounts, clock, mut recorder) = queued("create-orphaned").await;
-    scratch
-        .open()
-        .execute_batch(&format!(
-            "{WITHDRAWAL};
+    scratch.batch(&format!(
+        "{WITHDRAWAL};
              UPDATE recordings SET gcs_object = 'codetrial/rec-1.mp4', drive_create_sent_at = {now}
              WHERE id = 'rec-1';
              UPDATE delivery_queue SET claimed_at = {now}, claim = 'stopped', attempts = 1;
              INSERT INTO replay_events (interview_id, seq, kind, at, payload, bytes, received_at)
              VALUES ('int-1', 0, 'transcript', 1, '{{}}', 2, 1);",
-            now = clock.now()
-        ))
-        .unwrap();
+        now = clock.now()
+    ));
     let delivery = Arc::new(FakeDelivery::default());
     recorder.delivery = Some(Arc::<FakeDelivery>::clone(&delivery));
 
@@ -515,10 +480,7 @@ async fn a_withdrawal_whose_worker_stopped_mid_create_is_still_deleted() {
         "{:?}",
         delivery.calls()
     );
-    let replay: i64 = scratch
-        .open()
-        .query_row("SELECT COUNT(*) FROM replay_events", [], |row| row.get(0))
-        .unwrap();
+    let replay: i64 = scratch.cell("SELECT COUNT(*) FROM replay_events", []);
     assert_eq!(replay, 0, "the replay goes with the media");
 }
 
@@ -568,15 +530,12 @@ async fn the_cleanup_script_waits_for_an_unsettled_create() {
     };
     let (scratch, _accounts, clock, _recorder) = queued("script-create-wait").await;
     let sent_at = clock.now();
-    scratch
-        .open()
-        .execute(
-            "UPDATE recordings SET state = 'failed', error = 'consent_withdrawn',
+    scratch.run(
+        "UPDATE recordings SET state = 'failed', error = 'consent_withdrawn',
                  gcs_object = NULL, drive_file_id = NULL, drive_create_sent_at = ?1
              WHERE id = 'rec-1'",
-            [sent_at],
-        )
-        .unwrap();
+        [sent_at],
+    );
     let listed = |now: i64| {
         let out = script.run(scratch.path(), &["--now", &now.to_string()]);
         assert!(out.status.success(), "{out:?}");

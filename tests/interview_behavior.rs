@@ -18,10 +18,10 @@ use codetrial::agent::turn_monitor::{
     vague_bound, volunteers_limit,
 };
 use codetrial::agent::{
-    InterviewGrounding, InterviewLoop, InterviewMode, InterviewProfile, Problem, RuntimeState,
-    SpeakerTurn, apply_phase_judgment, build_instructions_for_plan, find_problem,
-    framework_progress, get_problem, greeting, log_hint_text, names_published_problem,
-    phase_judge_system_instruction, take_phase_judge_window,
+    InterviewLoop, InterviewMode, Problem, RuntimeState, SpeakerTurn, apply_phase_judgment,
+    build_instructions_for_plan, find_problem, framework_progress, get_problem, greeting,
+    log_hint_text, names_published_problem, phase_judge_system_instruction,
+    take_phase_judge_window,
 };
 use codetrial::gemini::{GeminiFunctionCall, live_tool_declarations};
 use codetrial::livekit::execute_tool_call;
@@ -433,18 +433,7 @@ fn a_played_candidate_is_read_by_what_it_asks() {
     let instructions = build_instructions_for_plan(
         three_sum,
         45,
-        &codetrial::runtime::RuntimeOptions {
-            voice: None,
-            accent: None,
-            example_drawing_enabled: false,
-            candidate_led_enabled: false,
-            profile: InterviewProfile::default(),
-            grounding: InterviewGrounding::default(),
-            interview_loop: InterviewLoop::CodingBehavioral,
-            examples_hidden: false,
-            interview_mode: InterviewMode::Coding,
-            code_execution_disabled: false,
-        },
+        &codetrial::runtime::RuntimeOptions::default(),
     );
     let answered = "Each distinct set of three values is reported once. If the same values occur at different positions, they do \
                     not count as separate groups. The list can contain between 3 and 3000 adjustments, each between -10^5 and 10^5.";
@@ -503,16 +492,8 @@ async fn uncertain_speech_is_clarified_without_crediting_or_correcting_it() {
                     problem,
                     45,
                     &codetrial::runtime::RuntimeOptions {
-                        voice: None,
-                        accent: None,
-                        example_drawing_enabled: false,
-                        candidate_led_enabled: false,
-                        profile: InterviewProfile::default(),
-                        grounding: InterviewGrounding::default(),
                         interview_loop,
-                        examples_hidden: false,
-                        interview_mode: InterviewMode::Coding,
-                        code_execution_disabled: false,
+                        ..Default::default()
                     },
                 ),
                 contents: vec![
@@ -611,16 +592,9 @@ async fn live_interviewer_poses_the_variant_and_serves_hints_in_order() {
                     problem,
                     45,
                     &codetrial::runtime::RuntimeOptions {
-                        voice: None,
-                        accent: None,
-                        example_drawing_enabled: false,
                         candidate_led_enabled: led,
-                        profile: InterviewProfile::default(),
-                        grounding: InterviewGrounding::default(),
-                        interview_loop: InterviewLoop::CodingBehavioral,
-                        examples_hidden: false,
                         interview_mode: mode,
-                        code_execution_disabled: false,
+                        ..Default::default()
                     },
                 ),
                 contents: Vec::new(),
@@ -1255,16 +1229,8 @@ async fn conversational_reacto_answers_are_recorded_in_the_same_reply() {
             problem,
             45,
             &codetrial::runtime::RuntimeOptions {
-                voice: None,
-                accent: None,
-                example_drawing_enabled: false,
-                candidate_led_enabled: false,
-                profile: InterviewProfile::default(),
-                grounding: InterviewGrounding::default(),
                 interview_loop: InterviewLoop::CodingOnly,
-                examples_hidden: false,
-                interview_mode: InterviewMode::Coding,
-                code_execution_disabled: false,
+                ..Default::default()
             },
         ),
         contents: vec![

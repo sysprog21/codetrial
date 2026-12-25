@@ -13,7 +13,7 @@ const fs = require("node:fs");
 const sched = require("./long-interview-schedule.cjs");
 const { qualify } = require("./long-interview-qualify.cjs");
 const { EXIT } = require("./long-interview-timing.cjs");
-const { whole: isCount } = require("./replay-clock.cjs");
+const isCount = (value) => Number.isSafeInteger(value) && value >= 0;
 
 const { generateSchedule, judgeCheckpoint } = sched;
 
@@ -755,7 +755,6 @@ function main(argv, { out = console.log, err = console.error } = {}) {
 if (require.main === module) process.exit(main(process.argv.slice(2)));
 
 module.exports = {
-  MAX_CLOCK_UNCERTAINTY_MS,
   assessCheckpoint,
   earliestSpokenFactS,
   fixtureProblems,

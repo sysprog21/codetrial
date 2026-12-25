@@ -1,6 +1,6 @@
 """Exercise CI lane selection without executing the expensive gate commands."""
 
-import importlib.util
+import hashlib
 import json
 import os
 import re
@@ -13,11 +13,8 @@ import unittest
 from collections import Counter
 from pathlib import Path
 
-SPEC = importlib.util.spec_from_file_location(
-    "support", Path(__file__).with_name("support.py")
-)
-support = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(support)
+import support
+
 
 ROOT = support.ROOT
 SCRIPT = ROOT / "scripts/test.sh"
@@ -1734,6 +1731,42 @@ class GateHelperTests(unittest.TestCase):
         )
         script = f"ROOT={shlex.quote(str(root))}; {function_source('mutants_exclusions')}\nmutants_exclusions"
         self.assertEqual(self.sh(script, root).returncode, 1)
+
+
+class VerifyVendorTests(unittest.TestCase):
+    """scripts/verify-vendor.sh on a vendor tree of its own."""
+
+    def verify(self, pinned, unpinned=(), links=()):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            vendor = root / "web/vendor/pack"
+            vendor.mkdir(parents=True)
+            (root / "scripts").mkdir()
+            shutil.copy(ROOT / "scripts/verify-vendor.sh", root / "scripts")
+            for name in (*pinned, *unpinned):
+                (vendor / name).write_text(name)
+            for name in links:
+                (vendor / name).symlink_to(pinned[0])
+            sums = "".join(
+                f"{hashlib.sha256(name.encode()).hexdigest()}  {name}\n"
+                for name in pinned
+            )
+            (vendor / "SHA256SUMS").write_text(sums)
+            return support.sh("sh scripts/verify-vendor.sh", root)
+
+    def test_a_tree_pinned_in_full_passes(self):
+        done = self.verify(["a.js", "a.js.map"])
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_a_pin_covers_only_the_file_it_names(self):
+        done = self.verify(["a.js.map"], unpinned=["a.js"])
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("unpinned vendored file: web/vendor/pack/a.js\n", done.stderr)
+
+    def test_an_unpinned_link_is_refused(self):
+        done = self.verify(["a.js"], links=["b.js"])
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("unpinned vendored file: web/vendor/pack/b.js\n", done.stderr)
 
 
 class BuildHooksTests(unittest.TestCase):

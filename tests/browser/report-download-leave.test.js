@@ -1,37 +1,24 @@
-import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 
+import { closeSetupCheck, DEFAULT_RUNTIME_CONFIG } from "./source.js";
 import {
-  closeSetupCheck,
-  DEFAULT_RUNTIME_CONFIG,
-  launchChromium,
-  startStaticServer,
-} from "./source.js";
+  base,
+  browser,
+  browserSuite,
+  it,
+  gotoInterview,
+  waitForText,
+  waitForEnabled,
+} from "./suite.js";
 
-let browser = null;
-let server = null;
-let base = "";
-
-before(async () => {
-  browser = await launchChromium();
-  if (!browser) return;
-  ({ server, base } = await startStaticServer({
-    runtimeConfig: DEFAULT_RUNTIME_CONFIG,
-  }));
-});
-
-after(async () => {
-  await browser?.close();
-  await new Promise((closed) => (server ? server.close(closed) : closed()));
-});
+browserSuite({ runtimeConfig: DEFAULT_RUNTIME_CONFIG });
 
 for (const saveOrder of [
   "before download",
   "during download",
   "after download",
 ]) {
-  test(`Done waits for export when saving finishes ${saveOrder}`, async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
+  it(`Done waits for export when saving finishes ${saveOrder}`, async () => {
     const page = await browser.newPage({ acceptDownloads: true });
     const saved = Promise.withResolvers();
     const mapped = Promise.withResolvers();
@@ -51,9 +38,7 @@ for (const saveOrder of [
     });
     try {
       if (saveOrder === "before download") saved.resolve();
-      await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
-        waitUntil: "domcontentloaded",
-      });
+      await gotoInterview(page, "problem=chargeback-pair-match");
       await page.waitForFunction(
         () =>
           document.querySelector("#candidate-case-input").placeholder !== "",
@@ -69,11 +54,7 @@ for (const saveOrder of [
       const downloadButton = page.locator("#report-modal #download-report");
       await done.waitFor();
       const waitForSave = () =>
-        page.waitForFunction(
-          () =>
-            document.querySelector("#report-save-status").textContent ===
-            "Saved to your account",
-        );
+        waitForText(page, "#report-save-status", "Saved to your account");
       if (saveOrder === "before download") {
         await waitForSave();
         assert.equal(await done.isEnabled(), true);
@@ -104,9 +85,7 @@ for (const saveOrder of [
       );
       assert.equal(await download.failure(), null);
       assert.equal(downloads.length, 1);
-      await page.waitForFunction(
-        () => !document.querySelector("#download-report").disabled,
-      );
+      await waitForEnabled(page, "#download-report");
       if (saveOrder === "after download") {
         assert.equal(await done.isDisabled(), true);
         saved.resolve();

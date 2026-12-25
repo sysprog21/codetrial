@@ -1,31 +1,12 @@
 // A browser-level pin for leaving the media preflight: the way back to the
 // lobby, and the devices it has to give back on the way.
 
-import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 
-import {
-  DEFAULT_RUNTIME_CONFIG,
-  launchChromium,
-  startStaticServer,
-} from "./source.js";
+import { DEFAULT_RUNTIME_CONFIG } from "./source.js";
+import { base, browserSuite, it, openPage, gotoInterview } from "./suite.js";
 
-let browser = null;
-let server = null;
-let base = "";
-
-before(async () => {
-  browser = await launchChromium();
-  if (!browser) return;
-  ({ server, base } = await startStaticServer({
-    runtimeConfig: DEFAULT_RUNTIME_CONFIG,
-  }));
-});
-
-after(async () => {
-  await browser?.close();
-  await new Promise((closed) => (server ? server.close(closed) : closed()));
-});
+browserSuite({ runtimeConfig: DEFAULT_RUNTIME_CONFIG });
 
 /// Stands in for the camera and microphone, and writes every grant and every
 /// explicit `stop()` to sessionStorage. The page unloading releases a real
@@ -87,12 +68,8 @@ const readLog = (page) =>
     stopped: JSON.parse(sessionStorage.getItem("stopped") || "[]"),
   }));
 
-test("the preflight's way back returns to the lobby and stops every device it holds", async (t) => {
-  if (!browser) {
-    t.skip("playwright chromium unavailable");
-    return;
-  }
-  const page = await browser.newPage();
+it("the preflight's way back returns to the lobby and stops every device it holds", async (t) => {
+  const page = await openPage(t);
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   // The lobby is held back so the preflight is still the page when the late
@@ -103,54 +80,48 @@ test("the preflight's way back returns to the lobby and stops every device it ho
     await lobbyHeld;
     await route.continue();
   });
-  try {
-    await page.addInitScript(fakeMedia);
-    await page.goto(`${base}/interview.html?problem=chargeback-pair-match`, {
-      waitUntil: "domcontentloaded",
-    });
-    await page.waitForFunction(
-      () =>
-        typeof window.releaseCamera === "function" &&
-        JSON.parse(sessionStorage.getItem("granted") || "[]").some((grant) =>
-          grant.startsWith("audio:"),
-        ),
-    );
+  await page.addInitScript(fakeMedia);
+  await gotoInterview(page, "problem=chargeback-pair-match");
+  await page.waitForFunction(
+    () =>
+      typeof window.releaseCamera === "function" &&
+      JSON.parse(sessionStorage.getItem("granted") || "[]").some((grant) =>
+        grant.startsWith("audio:"),
+      ),
+  );
 
-    // Leaving is not gated on the checks it abandons.
-    assert.equal(await page.locator("#audio-check-join").isDisabled(), true);
-    assert.equal(await page.locator("#audio-check-leave").isEnabled(), true);
+  // Leaving is not gated on the checks it abandons.
+  assert.equal(await page.locator("#audio-check-join").isDisabled(), true);
+  assert.equal(await page.locator("#audio-check-leave").isEnabled(), true);
 
-    const held = await readLog(page);
-    const live = held.granted
-      .map((grant) => grant.slice(grant.indexOf(":") + 1))
-      .filter((id) => !held.stopped.includes(id));
-    assert.ok(
-      live.length > 0,
-      `nothing held to release: ${JSON.stringify(held)}`,
-    );
+  const held = await readLog(page);
+  const live = held.granted
+    .map((grant) => grant.slice(grant.indexOf(":") + 1))
+    .filter((id) => !held.stopped.includes(id));
+  assert.ok(
+    live.length > 0,
+    `nothing held to release: ${JSON.stringify(held)}`,
+  );
 
-    // One evaluate for both, in this order. Playwright will not evaluate in a
-    // page whose navigation has started, so the grant cannot follow the click
-    // as a second call.
-    const late = await page.evaluate(() => {
-      document.querySelector("#audio-check-leave").click();
-      return window.releaseCamera();
-    });
-    letLobbyLoad();
-    await page.waitForURL(`${base}/`);
+  // One evaluate for both, in this order. Playwright will not evaluate in a
+  // page whose navigation has started, so the grant cannot follow the click
+  // as a second call.
+  const late = await page.evaluate(() => {
+    document.querySelector("#audio-check-leave").click();
+    return window.releaseCamera();
+  });
+  letLobbyLoad();
+  await page.waitForURL(`${base}/`);
 
-    const { stopped } = await readLog(page);
-    assert.deepEqual(
-      live.filter((id) => !stopped.includes(id)),
-      [],
-      "every track the preflight held was stopped before the page left",
-    );
-    assert.ok(
-      stopped.includes(late),
-      "a camera granted after leaving was kept rather than stopped",
-    );
-    assert.deepEqual(errors, [], `leaving threw in the browser: ${errors[0]}`);
-  } finally {
-    await page.close();
-  }
+  const { stopped } = await readLog(page);
+  assert.deepEqual(
+    live.filter((id) => !stopped.includes(id)),
+    [],
+    "every track the preflight held was stopped before the page left",
+  );
+  assert.ok(
+    stopped.includes(late),
+    "a camera granted after leaving was kept rather than stopped",
+  );
+  assert.deepEqual(errors, [], `leaving threw in the browser: ${errors[0]}`);
 });

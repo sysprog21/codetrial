@@ -1,6 +1,6 @@
 use crate::accounts::{Accounts, blocking, peer};
 use crate::peer_audio;
-use crate::web::{AppState, BackgroundTasks, json_response};
+use crate::web::{AppState, BackgroundTasks, coded_error, json_response};
 use axum::body::Body;
 use axum::http::{Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -52,9 +52,10 @@ pub(super) async fn route(
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
         if !state.peer_observers.withdraw_audio(&id).await {
-            return json_response(
+            return coded_error(
                 StatusCode::SERVICE_UNAVAILABLE,
-                json!({"code":"audio_withdraw_failed","error":"Audio reads are blocked; stopping capture will be retried."}),
+                "audio_withdraw_failed",
+                "Audio reads are blocked; stopping capture will be retried.",
             );
         }
         let result = blocking(move || {
@@ -66,9 +67,10 @@ pub(super) async fn route(
             Ok(Some(record)) if record.purged_at.is_some() => {
                 json_response(StatusCode::OK, json!({"status":"deleted"}))
             }
-            Ok(_) => json_response(
+            Ok(_) => coded_error(
                 StatusCode::SERVICE_UNAVAILABLE,
-                json!({"code":"audio_delete_pending","error":"Audio capture stopped; file deletion will be retried."}),
+                "audio_delete_pending",
+                "Audio capture stopped; file deletion will be retried.",
             ),
             Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
         };
@@ -81,7 +83,9 @@ pub(super) async fn route(
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };
     if status_only {
-        let status = if record.expires_at <= now {
+        // A failed capture expires at once so the sweep takes its files, and it
+        // is still a failure and not a deletion.
+        let status = if record.expires_at <= now && record.status != "failed" {
             "deleted"
         } else {
             &record.status

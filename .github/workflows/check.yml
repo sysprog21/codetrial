@@ -692,7 +692,7 @@ jobs:
   # one runner testing eight. `--list` parses the tree without building it, one
   # second here, so the count is cheap to ask for and the width can follow it.
   #
-  # One shard per 15 mutants, under the ceiling the step explains. The ceiling
+  # One shard per 10 mutants, under the ceiling the step explains. The ceiling
   # is not about arithmetic: past it the setup cost of another runner stops
   # paying for itself against the mutants it would take.
   #
@@ -763,15 +763,17 @@ jobs:
               --in-diff "$RUNNER_TEMP/pr.diff" >"$RUNNER_TEMP/list.txt"
             count=$(wc -l <"$RUNNER_TEMP/list.txt" | tr -d ' ')
           fi
-          width=$(( (count + 14) / 15 ))
+          width=$(( (count + 9) / 10 ))
           [ "$width" -lt 1 ] && width=1
 
           # On the recovery diff, 25 mutants took over 35 minutes on the
-          # slower runners. Fifteen leaves room for incremental builds and
-          # failing tests within the same budget. The ceiling permits that
-          # load up to 1440 mutants; shards beyond the account's concurrency
+          # slower runners, and on a later one 15 still did: its baseline
+          # took over two minutes and a mutant up to four. Ten leaves room
+          # for incremental builds and failing tests within the same budget.
+          # The ceiling permits that load up to 1920 mutants, under the 256
+          # jobs a matrix may hold; shards beyond the account's concurrency
           # limit queue rather than fail.
-          [ "$width" -gt 96 ] && width=96
+          [ "$width" -gt 192 ] && width=192
           {
             echo "count=$count"
             echo "width=$width"

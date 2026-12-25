@@ -210,7 +210,7 @@ function loadFixture(filename, transport) {
   };
 }
 
-module.exports = { loadFixture, validateManifest, inspectAudio };
+module.exports = { loadFixture, validateManifest };
 
 if (require.main === module) {
   try {

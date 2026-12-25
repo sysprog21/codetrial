@@ -426,7 +426,8 @@ pub enum Ingest {
     /// failed: a replay that stopped growing is still a recording worth
     /// keeping.
     QuotaExceeded,
-    /// No such interview, or not this account's.
+    /// No such interview, wrong account, withdrawn consent or deleted
+    /// recording.
     NoInterview,
 }
 
@@ -486,6 +487,13 @@ pub fn append_replay_events(
         return Ok(Ingest::NoInterview);
     }
 
+    // Serialized once and before the write lock: the quota counts these bytes
+    // and the insert stores them.
+    let payloads: Vec<String> = events
+        .iter()
+        .map(|event| event.payload.to_string())
+        .collect();
+
     // One IMMEDIATE transaction around the whole batch, so a batch is all of
     // its events or none of them, and so the sequence it allocates is
     // contiguous. It takes the write lock before the quota read rather than
@@ -496,6 +504,18 @@ pub fn append_replay_events(
             return Ok(Ingest::NoInterview);
         }
 
+        // The tombstone and its replay deletion share this write lock. A batch
+        // must precede that deletion or be refused after it.
+        let deleted: bool = transaction.query_row(
+            "SELECT EXISTS (SELECT 1 FROM recordings
+                            WHERE interview_id = ?1 AND deleted_at IS NOT NULL)",
+            [interview_id],
+            |row| row.get(0),
+        )?;
+        if deleted {
+            return Ok(Ingest::NoInterview);
+        }
+
         let (count, bytes): (i64, i64) = transaction.query_row(
             "
         SELECT COUNT(*), COALESCE(SUM(bytes), 0) FROM replay_events WHERE interview_id = ?1
@@ -503,9 +523,9 @@ pub fn append_replay_events(
             [interview_id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
-        let incoming: i64 = events
+        let incoming: i64 = payloads
             .iter()
-            .map(|event| i64::try_from(payload_bytes(&event.payload)).unwrap_or(i64::MAX))
+            .map(|payload| i64::try_from(payload.len()).unwrap_or(i64::MAX))
             .sum();
         if count + events.len() as i64 > MAX_REPLAY_EVENTS || bytes + incoming > MAX_REPLAY_BYTES {
             // The flag is on the recording, because that is what a reviewer
@@ -525,8 +545,7 @@ pub fn append_replay_events(
 
         let mut first = None;
         let mut last = 0;
-        for event in events {
-            let payload = event.payload.to_string();
+        for (event, payload) in events.iter().zip(&payloads) {
             let bytes = payload.len() as i64;
 
             // Allocated inside the insert and read back out of it. A
@@ -545,7 +564,7 @@ pub fn append_replay_events(
                     interview_id,
                     event.kind.as_str(),
                     event.at,
-                    &payload,
+                    payload,
                     bytes,
                     now,
                 ),
@@ -779,36 +798,5 @@ fn replay_view(
             events,
             quota_exceeded,
         }))
-    })
-}
-
-/// Every event of an interview, in the order they were allocated.
-///
-/// Public and called only by tests: the three reads a route takes are
-/// `replay_snapshot`, `replay_review` and `replay_tail`, and this one predates
-/// them. Kept because the tests that assert on ingest want the rows as stored,
-/// with nothing collapsed and no retention guard in the way, which none of the
-/// three will give them.
-pub fn replay_events(
-    accounts: &Accounts,
-    interview_id: &str,
-    account_id: i64,
-    after: i64,
-) -> rusqlite::Result<Vec<(i64, ReplayEvent)>> {
-    accounts.with(|connection| {
-        // Scoped in the query rather than by the caller, because a caller that
-        // has only an id from a URL cannot scope it itself.
-        let mut statement = connection.prepare(
-            "
-        SELECT seq, kind, at, payload FROM replay_events
-        WHERE interview_id = ?1 AND seq > ?2
-          AND interview_id IN (SELECT id FROM interviews WHERE account_id = ?3)
-        ORDER BY seq
-        ",
-        )?;
-        let rows = statement
-            .query_map((interview_id, after, account_id), row_to_replay_event)?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows)
     })
 }

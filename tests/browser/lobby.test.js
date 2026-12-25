@@ -13,23 +13,23 @@
 // Skipped, not failed, when Playwright's Chromium is not installed, the same
 // contract tests/browser/face-detector.test.js works under. CI installs it
 // before scripts/test.sh, so a skip there means the install did nothing.
-import { test, before, beforeEach, after } from "node:test";
+import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
+import { functionBody, launchChromium, reaches, read } from "./source.js";
 import {
-  functionBody,
-  launchChromium,
-  reaches,
-  read,
-  startStaticServer,
-} from "./source.js";
+  base,
+  browser,
+  browserSuite,
+  it,
+  restorePage,
+  waitForEnabled,
+  waitForWords,
+  waitForText,
+} from "./suite.js";
 import { ACTIVE_CONTRACT, frameworkPhases } from "../../web/lib.js";
 import { PRACTICE_LIST_KEY } from "../../web/practice-list.js";
-
-let browser = null;
-let server = null;
-let base = "";
 
 /// What the stub answers with. Set per test before the page loads, because the
 /// whole point of most of these is what the lobby does once these arrive.
@@ -54,71 +54,64 @@ let deleteRequests = 0;
 /// Ids `DELETE /api/reports/{id}` was asked for, in order.
 let deletedIds = [];
 
-before(async () => {
-  browser = await launchChromium();
-  if (!browser) return;
+browserSuite({
+  // Answered at once. A blanket delay here was about five of this file's
+  // eleven seconds, paid twice per page load, and the two tests that need to
+  // act while a request is in flight hold that request open instead, which is
+  // a state rather than a race they hope to win.
+  handle: async (request, response, url) => {
+    const json = (body) => {
+      response.setHeader("content-type", "application/json");
+      response.end(JSON.stringify(body));
+      return true;
+    };
 
-  ({ server, base } = await startStaticServer({
-    // Answered at once. A blanket delay here was about five of this file's
-    // eleven seconds, paid twice per page load, and the two tests that need to
-    // act while a request is in flight hold that request open instead, which is
-    // a state rather than a race they hope to win.
-    handle: async (request, response, url) => {
-      const json = (body) => {
-        response.setHeader("content-type", "application/json");
-        response.end(JSON.stringify(body));
-        return true;
-      };
+    if (request.method === "DELETE" && url.pathname === "/api/reports") {
+      deleteRequests += 1;
+    }
 
-      if (request.method === "DELETE" && url.pathname === "/api/reports") {
-        deleteRequests += 1;
+    if (failing.has(url.pathname)) {
+      response.statusCode = 500;
+      response.end("nope");
+      return true;
+    }
+    if (url.pathname === "/api/session") {
+      if (holdSession) await holdSession;
+      return json(session);
+    }
+    if (
+      request.method === "DELETE" &&
+      url.pathname.startsWith("/api/reports/")
+    ) {
+      const id = decodeURIComponent(url.pathname.slice("/api/reports/".length));
+      deletedIds.push(id);
+      const before = reports.length;
+      reports = reports.filter((report) => report.id !== id);
+      return json({ deleted: before - reports.length });
+    }
+    if (url.pathname === "/api/reports") {
+      if (request.method === "DELETE") {
+        const deleted = reports.length;
+        reports = [];
+        return json({ deleted });
       }
-
-      if (failing.has(url.pathname)) {
-        response.statusCode = 500;
-        response.end("nope");
-        return true;
-      }
-      if (url.pathname === "/api/session") {
-        if (holdSession) await holdSession;
-        return json(session);
-      }
-      if (
-        request.method === "DELETE" &&
-        url.pathname.startsWith("/api/reports/")
-      ) {
-        const id = decodeURIComponent(
-          url.pathname.slice("/api/reports/".length),
-        );
-        deletedIds.push(id);
-        const before = reports.length;
-        reports = reports.filter((report) => report.id !== id);
-        return json({ deleted: before - reports.length });
-      }
-      if (url.pathname === "/api/reports") {
-        if (request.method === "DELETE") {
-          const deleted = reports.length;
-          reports = [];
-          return json({ deleted });
-        }
-        if (holdReports) await holdReports;
-        return json({ reports });
-      }
-      if (url.pathname === "/api/login") {
-        session = { signedIn: true, user: { login: "candidate" } };
-        if (holdLogin) await holdLogin;
-        return json({ ok: true });
-      }
-      // Only somewhere for the start button to land, so the query string it
-      // built can be read back off the URL.
-      if (url.pathname === "/interview") {
-        response.setHeader("content-type", "text/html");
-        response.end("<h1>interview</h1>");
-        return true;
-      }
-      return false;
-    },
-  }));
+      if (holdReports) await holdReports;
+      return json({ reports });
+    }
+    if (url.pathname === "/api/login") {
+      session = { signedIn: true, user: { login: "candidate" } };
+      if (holdLogin) await holdLogin;
+      return json({ ok: true });
+    }
+    // Only somewhere for the start button to land, so the query string it
+    // built can be read back off the URL.
+    if (url.pathname === "/interview") {
+      response.setHeader("content-type", "text/html");
+      response.end("<h1>interview</h1>");
+      return true;
+    }
+    return false;
+  },
 });
 
 /// Reset here rather than at the top of each test. The per-test assignments
@@ -143,11 +136,6 @@ function holdHistory() {
   holdReports = new Promise((resolve) => (release = resolve));
   return release;
 }
-
-after(async () => {
-  await browser?.close();
-  await new Promise((closed) => (server ? server.close(closed) : closed()));
-});
 
 /// Everything a candidate can see about what pressing start would do.
 const snapshot = (page) =>
@@ -317,13 +305,83 @@ const LONG_TITLE = pageOf(
   "find-first-and-last-position-of-element-in-sorted-array",
 );
 
+/// Runs in the page: each history request waits in `pendingHistory` until the
+/// test calls it with the reports to answer.
+function queueHistory() {
+  const fetch = window.fetch.bind(window);
+  window.pendingHistory = [];
+  window.fetch = (url, ...args) =>
+    url === "/api/reports"
+      ? new Promise((resolve) =>
+          window.pendingHistory.push((reports) =>
+            resolve(new Response(JSON.stringify({ reports }))),
+          ),
+        )
+      : fetch(url, ...args);
+}
+
+/// Opens the grounding panel and ticks the one requirement of a job
+/// description, up to the consent.
+async function tickRustRequirement(page) {
+  await page.locator(".advanced-settings > summary").click();
+  await page.click("details.interview-context summary");
+  await page.fill("#grounding-jd", "Must know Rust");
+  await page
+    .locator('#grounding-choices input[data-group="requirements"]')
+    .first()
+    .check();
+}
+
+/// The coding round alone, on the whiteboard, is what the lobby shows chosen.
+async function assertWhiteboardCoding(page) {
+  for (const button of [
+    '[data-loop="coding_only"]',
+    '[data-mode="whiteboard"]',
+  ])
+    assert.equal(
+      await page.locator(button).getAttribute("aria-pressed"),
+      "true",
+      button,
+    );
+}
+
+/// A saved report titled by its id, in `language`, from that day of January.
+const namedAttempt = (id, language, day) => ({
+  id,
+  problemId: EASY[0],
+  payload: {
+    id,
+    problemId: EASY[0],
+    problemTitle: `Attempt ${id}`,
+    language,
+    date: `2026-01-0${day}T00:00:00Z`,
+    report: { decision: "HIRE" },
+  },
+});
+
+/// Confirms the deletion of every saved report and waits for its outcome.
+async function deleteReports(page) {
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.click("#delete-reports");
+  await reaches(
+    page,
+    () => document.querySelector("#report-delete-status").textContent !== "",
+  );
+}
+
+/// Holds the sign-in answer until the returned function is called.
+function heldLogin() {
+  let done;
+  holdLogin = new Promise((resolve) => (done = resolve));
+  return done;
+}
+
 /// A test with a page of its own, closed even when an assertion throws. The
 /// bare `await page.close()` each of these used to end on was skipped by any
 /// failure, leaving a Chromium page and its 150-card DOM alive for the rest of
 /// the run.
 function lobbyTest(name, body, options) {
-  test(name, async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
+  it(name, async (t) => {
     const context = await browser.newContext(options);
     const page = await context.newPage();
     try {
@@ -532,11 +590,7 @@ for (const change of ["manual edit", "pageshow"]) {
       assert.equal(await page.locator("#attempt-history > li").count(), 0);
 
       failing.delete("/api/reports");
-      await page.evaluate(() =>
-        window.dispatchEvent(
-          new PageTransitionEvent("pageshow", { persisted: true }),
-        ),
-      );
+      await restorePage(page);
       await page.waitForFunction(() =>
         document
           .querySelector("#progress-summary")
@@ -1315,13 +1369,7 @@ lobbyTest(
   async (page) => {
     await blockSessionStorage(page);
     await lobby(page);
-    await page.locator(".advanced-settings > summary").click();
-    await page.click("details.interview-context summary");
-    await page.fill("#grounding-jd", "Must know Rust");
-    await page
-      .locator('#grounding-choices input[data-group="requirements"]')
-      .first()
-      .check();
+    await tickRustRequirement(page);
     await page.check("#grounding-consent");
     await page.locator(".advanced-settings > summary").click();
     await page.click("#start");
@@ -1359,13 +1407,7 @@ lobbyTest(
     });
     await lobby(page);
     await page.fill("#github-login", "candidate");
-    await page.locator(".advanced-settings > summary").click();
-    await page.click("details.interview-context summary");
-    await page.fill("#grounding-jd", "Must know Rust");
-    await page
-      .locator('#grounding-choices input[data-group="requirements"]')
-      .first()
-      .check();
+    await tickRustRequirement(page);
     await page.click("#start");
     assert.match(
       await page.locator("#grounding-error").textContent(),
@@ -1901,12 +1943,7 @@ async function heldLobby(page) {
 const awaitReady = (page) =>
   reaches(page, () => !document.querySelector("#start").disabled);
 
-const restore = (page) =>
-  page.evaluate(() =>
-    window.dispatchEvent(
-      new PageTransitionEvent("pageshow", { persisted: true }),
-    ),
-  );
+const restore = (page) => restorePage(page);
 
 async function checkPendingSessionRestore(page, check) {
   let release;
@@ -1938,9 +1975,7 @@ async function toggleProblemPicker(page) {
 
 async function openTopicFilter(page) {
   await toggleProblemPicker(page);
-  await page.waitForFunction(
-    () => !document.querySelector("#problem-topic").disabled,
-  );
+  await waitForEnabled(page, "#problem-topic");
 }
 
 const practiceInput = (page, id) =>
@@ -2029,17 +2064,13 @@ lobbyTest(
     await practiceInput(page, MEDIUM[0]).check();
     await practiceInput(page, MEDIUM[1]).check();
     await page.reload({ waitUntil: "domcontentloaded" });
-    await page.waitForFunction(
-      () => !document.querySelector("#random-problem").disabled,
-    );
+    await waitForEnabled(page, "#random-problem");
     assert.equal(await practiceInput(page, MEDIUM[0]).isChecked(), true);
     assert.equal(await practiceInput(page, MEDIUM[1]).isChecked(), true);
     await openTopicFilter(page);
     await practiceInput(page, MEDIUM[0]).uncheck();
     await page.reload({ waitUntil: "domcontentloaded" });
-    await page.waitForFunction(
-      () => !document.querySelector("#random-problem").disabled,
-    );
+    await waitForEnabled(page, "#random-problem");
     assert.equal(await practiceInput(page, MEDIUM[0]).isChecked(), false);
     assert.equal(await practiceInput(page, MEDIUM[1]).isChecked(), true);
     assert.deepEqual(
@@ -2433,9 +2464,7 @@ lobbyTest(
     assert.equal(await practiceInput(page, EASY[1]).isVisible(), false);
     assert.equal(await practiceInput(page, HARD[0]).isVisible(), true);
     await restore(page);
-    await page.waitForFunction(
-      () => !document.querySelector("#practice-list-pick").disabled,
-    );
+    await waitForEnabled(page, "#practice-list-pick");
     assert.equal((await snapshot(page)).card, HARD[0]);
     assert.equal(await practiceInput(page, HARD[0]).isVisible(), true);
     await page.click(`[data-problem="${MEDIUM[0]}"]`);
@@ -2493,9 +2522,7 @@ lobbyTest(
         true,
       );
       release();
-      await page.waitForFunction(
-        () => !document.querySelector("#practice-list-pick").disabled,
-      );
+      await waitForEnabled(page, "#practice-list-pick");
       release = holdHistory();
       await restore(page);
       assert.equal(
@@ -2503,9 +2530,7 @@ lobbyTest(
         true,
       );
       release();
-      await page.waitForFunction(
-        () => !document.querySelector("#practice-list-pick").disabled,
-      );
+      await waitForEnabled(page, "#practice-list-pick");
     } finally {
       release();
     }
@@ -3092,10 +3117,10 @@ lobbyTest(
     await page
       .locator('[name="problem-search-mode"][value="leetcode"]')
       .check();
-    await page.waitForFunction(() =>
-      document
-        .querySelector("#problem-filter-summary")
-        .textContent.includes("matching LeetCode number or title"),
+    await waitForWords(
+      page,
+      "#problem-filter-summary",
+      "matching LeetCode number or title",
     );
     assert.equal(
       await page.locator(`[data-problem="${chosen}"]`).isVisible(),
@@ -3105,10 +3130,10 @@ lobbyTest(
     assert.equal((await snapshot(page)).card, originalRecommendation);
 
     await page.fill("#problem-search", "20");
-    await page.waitForFunction(() =>
-      document
-        .querySelector("#problem-filter-summary")
-        .textContent.includes("matching LeetCode number or title"),
+    await waitForWords(
+      page,
+      "#problem-filter-summary",
+      "matching LeetCode number or title",
     );
     assert.equal(
       await page.locator(`[data-problem="${EASY[1]}"]`).isVisible(),
@@ -3303,10 +3328,10 @@ lobbyTest(
       await page
         .locator('[name="problem-search-mode"][value="leetcode"]')
         .check();
-      await page.waitForFunction(
-        () =>
-          document.querySelector("#problem-filter-summary").textContent ===
-          "Loading LeetCode titles and numbers...",
+      await waitForText(
+        page,
+        "#problem-filter-summary",
+        "Loading LeetCode titles and numbers...",
       );
 
       // The grid is hidden, and its card.hidden flags have not been refreshed.
@@ -3319,10 +3344,10 @@ lobbyTest(
       );
 
       releaseMap();
-      await page.waitForFunction(() =>
-        document
-          .querySelector("#problem-filter-summary")
-          .textContent.includes("matching LeetCode number or title"),
+      await waitForWords(
+        page,
+        "#problem-filter-summary",
+        "matching LeetCode number or title",
       );
       const state = await snapshot(page);
       assert.notEqual(state.card, easyArray);
@@ -3363,10 +3388,10 @@ lobbyTest(
       await page
         .locator('[name="problem-search-mode"][value="leetcode"]')
         .check();
-      await page.waitForFunction(
-        () =>
-          document.querySelector("#problem-filter-summary").textContent ===
-          "Loading LeetCode titles and numbers...",
+      await waitForText(
+        page,
+        "#problem-filter-summary",
+        "Loading LeetCode titles and numbers...",
       );
       assert.equal(
         await page.locator(".problem-card:visible").count(),
@@ -3376,10 +3401,10 @@ lobbyTest(
       assert.equal((await snapshot(page)).card, originalRecommendation);
 
       releaseMap();
-      await page.waitForFunction(() =>
-        document
-          .querySelector("#problem-filter-summary")
-          .textContent.includes("matching LeetCode number or title"),
+      await waitForWords(
+        page,
+        "#problem-filter-summary",
+        "matching LeetCode number or title",
       );
       assert.equal(
         await page.locator(".problem-grid").evaluate((grid) => !grid.hidden),
@@ -3414,11 +3439,7 @@ lobbyTest(
     await page
       .locator('[name="problem-search-mode"][value="leetcode"]')
       .check();
-    await page.waitForFunction(() =>
-      document
-        .querySelector("#problem-filter-summary")
-        .textContent.includes("could not be loaded"),
-    );
+    await waitForWords(page, "#problem-filter-summary", "could not be loaded");
     assert.equal(
       await page.locator(".problem-card:visible").count(),
       0,
@@ -3462,10 +3483,10 @@ lobbyTest(
         '[name="problem-search-mode"][value="scenario"]',
       );
       await leetcode.check();
-      await page.waitForFunction(
-        () =>
-          document.querySelector("#problem-filter-summary").textContent ===
-          "Loading LeetCode titles and numbers...",
+      await waitForText(
+        page,
+        "#problem-filter-summary",
+        "Loading LeetCode titles and numbers...",
       );
       assert.equal(await page.locator(".problem-card:visible").count(), 0);
 
@@ -3483,10 +3504,10 @@ lobbyTest(
         "a pending title lookup must hide the entire problem grid",
       );
       releaseMap();
-      await page.waitForFunction(() =>
-        document
-          .querySelector("#problem-filter-summary")
-          .textContent.includes("matching LeetCode number or title"),
+      await waitForWords(
+        page,
+        "#problem-filter-summary",
+        "matching LeetCode number or title",
       );
     } finally {
       releaseMap();
@@ -3541,11 +3562,7 @@ lobbyTest(
     await lobby(page);
 
     await toggleProblemPicker(page);
-    await page.waitForFunction(() =>
-      document
-        .querySelector("#problem-filter-summary")
-        .textContent.includes("could not be loaded"),
-    );
+    await waitForWords(page, "#problem-filter-summary", "could not be loaded");
     assert.equal(await page.locator("#problem-topic").isDisabled(), true);
 
     await toggleProblemPicker(page);
@@ -4470,10 +4487,10 @@ lobbyTest(
       /Topic filters load when the specific-problem picker opens\.$/,
     );
     await toggleProblemPicker(page);
-    await page.waitForFunction(
-      () =>
-        document.querySelector("#problem-filter-summary").textContent ===
-        "Topic filters could not be loaded.",
+    await waitForText(
+      page,
+      "#problem-filter-summary",
+      "Topic filters could not be loaded.",
     );
     assert.match(
       await weakTopics.textContent(),
@@ -4620,11 +4637,7 @@ lobbyTest(
     assert.equal((await snapshot(page)).duration, "30");
 
     session.maxDurationMin = 60;
-    await page.evaluate(() =>
-      window.dispatchEvent(
-        new PageTransitionEvent("pageshow", { persisted: true }),
-      ),
-    );
+    await restorePage(page);
     await page.waitForFunction(
       () =>
         document.querySelector("[data-duration].selected")?.dataset.duration ===
@@ -4641,16 +4654,10 @@ lobbyTest(
     await page.click('[data-duration="30"]');
 
     session.maxDurationMin = 90;
-    await page.evaluate(() =>
-      window.dispatchEvent(
-        new PageTransitionEvent("pageshow", { persisted: true }),
-      ),
-    );
+    await restorePage(page);
     // The 60 button comes back only once the restored lobby has read the new
     // ceiling, so the length below is checked after the session answered.
-    await page.waitForFunction(
-      () => !document.querySelector('[data-duration="60"]').disabled,
-    );
+    await waitForEnabled(page, '[data-duration="60"]');
     assert.equal((await snapshot(page)).duration, "30");
   },
 );
@@ -4844,9 +4851,11 @@ lobbyTest(
   },
 );
 
-lobbyTest(
-  "a start after the session failed sends the length on screen",
-  async (page) => {
+for (const [sent, clicked, duration] of [
+  ["the length on screen", null, "45"],
+  ["a length the candidate clicked", '[data-duration="60"]', "60"],
+]) {
+  lobbyTest(`a start after the session failed sends ${sent}`, async (page) => {
     session = null;
     failing = new Set(["/api/session"]);
     await page.goto(`${base}/`, { waitUntil: "domcontentloaded" });
@@ -4856,32 +4865,13 @@ lobbyTest(
         .querySelector('[data-problem][data-difficulty="Medium"]')
         .click(),
     );
+    if (clicked) await page.click(clicked);
     await page.click("#start");
 
     await page.waitForURL(/\/interview/);
-    assert.equal(new URL(page.url()).searchParams.get("duration"), "45");
-  },
-);
-
-lobbyTest(
-  "a start after the session failed sends a length the candidate clicked",
-  async (page) => {
-    session = null;
-    failing = new Set(["/api/session"]);
-    await page.goto(`${base}/`, { waitUntil: "domcontentloaded" });
-    await awaitReady(page);
-    await page.evaluate(() =>
-      document
-        .querySelector('[data-problem][data-difficulty="Medium"]')
-        .click(),
-    );
-    await page.click('[data-duration="60"]');
-    await page.click("#start");
-
-    await page.waitForURL(/\/interview/);
-    assert.equal(new URL(page.url()).searchParams.get("duration"), "60");
-  },
-);
+    assert.equal(new URL(page.url()).searchParams.get("duration"), duration);
+  });
+}
 
 lobbyTest(
   "the recommendation does not move once it is on screen",
@@ -6473,18 +6463,7 @@ for (const first of [0, 1]) {
   lobbyTest(
     `overlapping history loads ignore the old response when load ${first} finishes first`,
     async (page) => {
-      await page.addInitScript(() => {
-        const fetch = window.fetch.bind(window);
-        window.pendingHistory = [];
-        window.fetch = (url, ...args) =>
-          url === "/api/reports"
-            ? new Promise((resolve) =>
-                window.pendingHistory.push((reports) =>
-                  resolve(new Response(JSON.stringify({ reports }))),
-                ),
-              )
-            : fetch(url, ...args);
-      });
+      await page.addInitScript(queueHistory);
       await page.goto(`${base}/`);
       await page.waitForFunction(() => window.pendingHistory.length === 1);
       await restore(page);
@@ -6943,9 +6922,7 @@ const recordDownloadNames = (page) =>
     };
   });
 const takeDownloadNames = async (page, count = 0) => {
-  await page.waitForFunction(
-    () => !document.querySelector("#attempt-download-selected")?.disabled,
-  );
+  await waitForEnabled(page, "#attempt-download-selected");
   // Report exports may still be waiting for the optional problem map.
   if (count)
     await page.waitForFunction(
@@ -7090,22 +7067,10 @@ for (const storage of ["account", "device"]) {
 lobbyTest(
   "a filtered attempt list keeps its ticks and downloads only what it shows",
   async (page) => {
-    const attempt = (id, language, day) => ({
-      id,
-      problemId: EASY[0],
-      payload: {
-        id,
-        problemId: EASY[0],
-        problemTitle: `Attempt ${id}`,
-        language,
-        date: `2026-01-0${day}T00:00:00Z`,
-        report: { decision: "HIRE" },
-      },
-    });
     reports = [
-      attempt("a", "python", 1),
-      attempt("b", "cpp", 2),
-      attempt("c", "python", 3),
+      namedAttempt("a", "python", 1),
+      namedAttempt("b", "cpp", 2),
+      namedAttempt("c", "python", 3),
     ];
     await recordDownloadNames(page);
     await lobby(page);
@@ -7155,26 +7120,14 @@ lobbyTest(
 lobbyTest(
   "more than five shown and ticked reports ask before downloading",
   async (page) => {
-    const attempt = (id, language, day) => ({
-      id,
-      problemId: EASY[0],
-      payload: {
-        id,
-        problemId: EASY[0],
-        problemTitle: `Attempt ${id}`,
-        language,
-        date: `2026-01-0${day}T00:00:00Z`,
-        report: { decision: "HIRE" },
-      },
-    });
     reports = [
-      attempt("a", "python", 1),
-      attempt("b", "python", 2),
-      attempt("c", "python", 3),
-      attempt("d", "python", 4),
-      attempt("e", "python", 5),
-      attempt("f", "python", 6),
-      attempt("g", "cpp", 7),
+      namedAttempt("a", "python", 1),
+      namedAttempt("b", "python", 2),
+      namedAttempt("c", "python", 3),
+      namedAttempt("d", "python", 4),
+      namedAttempt("e", "python", 5),
+      namedAttempt("f", "python", 6),
+      namedAttempt("g", "cpp", 7),
     ];
     await recordDownloadNames(page);
     const asked = [];
@@ -7405,11 +7358,7 @@ for (const storage of ["device", "account"]) {
             });
           });
           await copy.click();
-          await page.waitForFunction(
-            () =>
-              document.querySelector("[data-copy-code-status]")?.textContent ===
-              "Copied!",
-          );
+          await waitForText(page, "[data-copy-code-status]", "Copied!");
           assert.equal(await page.evaluate(() => window.copiedCode), code);
         } else {
           assert.equal(await copy.count(), 0);
@@ -8436,11 +8385,7 @@ lobbyTest(
     await lobby(page);
     const pressed = (await snapshot(page)).duration;
 
-    const finishLogin = (() => {
-      let done;
-      holdLogin = new Promise((resolve) => (done = resolve));
-      return done;
-    })();
+    const finishLogin = heldLogin();
     await page.fill("#github-login", "candidate");
     await page.click("#start");
     await page.click('[data-duration="60"]');
@@ -8460,20 +8405,10 @@ lobbyTest(
   async (page) => {
     session = { signedIn: false, loginRequired: true };
     await lobby(page);
-    await page.locator(".advanced-settings > summary").click();
-    await page.click("details.interview-context summary");
-    await page.fill("#grounding-jd", "Must know Rust");
-    await page
-      .locator('#grounding-choices input[data-group="requirements"]')
-      .first()
-      .check();
+    await tickRustRequirement(page);
     await page.check("#grounding-consent");
 
-    const finishLogin = (() => {
-      let done;
-      holdLogin = new Promise((resolve) => (done = resolve));
-      return done;
-    })();
+    const finishLogin = heldLogin();
     await page.fill("#github-login", "candidate");
     await page.click("#start");
     await page.click("#grounding-clear");
@@ -8503,20 +8438,10 @@ lobbyTest(
   async (page) => {
     session = { signedIn: false, loginRequired: true };
     await lobby(page);
-    await page.locator(".advanced-settings > summary").click();
-    await page.click("details.interview-context summary");
-    await page.fill("#grounding-jd", "Must know Rust");
-    await page
-      .locator('#grounding-choices input[data-group="requirements"]')
-      .first()
-      .check();
+    await tickRustRequirement(page);
     await page.check("#grounding-consent");
 
-    const finishLogin = (() => {
-      let done;
-      holdLogin = new Promise((resolve) => (done = resolve));
-      return done;
-    })();
+    const finishLogin = heldLogin();
     await page.fill("#github-login", "candidate");
     await page.click("#start");
     await page.uncheck("#grounding-consent");
@@ -8535,13 +8460,7 @@ lobbyTest(
   async (page) => {
     session = { signedIn: false, loginRequired: true };
     await lobby(page);
-    await page.locator(".advanced-settings > summary").click();
-    await page.click("details.interview-context summary");
-    await page.fill("#grounding-jd", "Must know Rust");
-    await page
-      .locator('#grounding-choices input[data-group="requirements"]')
-      .first()
-      .check();
+    await tickRustRequirement(page);
 
     await page.fill("#github-login", "candidate");
     await page.click("#start");
@@ -8576,11 +8495,7 @@ lobbyTest(
     // Held rather than slowed: everything below lands while /api/login is in
     // flight because the stub is waiting on this, not because 400ms was long
     // enough to win a race.
-    const finishLogin = (() => {
-      let done;
-      holdLogin = new Promise((resolve) => (done = resolve));
-      return done;
-    })();
+    const finishLogin = heldLogin();
     await page.click("#start");
 
     // A normal pageshow may finish after Start was pressed. Its selection
@@ -9395,22 +9310,10 @@ for (const account of [true, false]) {
 lobbyTest(
   "a filtered attempt list deletes the report the row shows",
   async (page) => {
-    const attempt = (id, language, day) => ({
-      id,
-      problemId: EASY[0],
-      payload: {
-        id,
-        problemId: EASY[0],
-        problemTitle: `Attempt ${id}`,
-        language,
-        date: `2026-01-0${day}T00:00:00Z`,
-        report: { decision: "HIRE" },
-      },
-    });
     reports = [
-      attempt("a", "python", 1),
-      attempt("b", "cpp", 2),
-      attempt("c", "python", 3),
+      namedAttempt("a", "python", 1),
+      namedAttempt("b", "cpp", 2),
+      namedAttempt("c", "python", 3),
     ];
     await lobby(page);
     await page.selectOption("#progress-language", "python");
@@ -9729,13 +9632,7 @@ lobbyTest(
     reports = [savedAttempt(EASY[0])];
     await lobby(page);
     failing.add("/api/reports");
-    page.once("dialog", (dialog) => dialog.accept());
-
-    await page.click("#delete-reports");
-    await reaches(
-      page,
-      () => document.querySelector("#report-delete-status").textContent !== "",
-    );
+    await deleteReports(page);
 
     assert.equal(deleteRequests, 1);
     assert.equal(await page.locator("#history").isHidden(), false);
@@ -9770,13 +9667,7 @@ lobbyTest(
     await lobby(page);
     assert.equal(await page.locator("#history").isHidden(), true);
     assert.equal(await page.locator("#delete-reports").isVisible(), true);
-    page.once("dialog", (dialog) => dialog.accept());
-
-    await page.click("#delete-reports");
-    await reaches(
-      page,
-      () => document.querySelector("#report-delete-status").textContent !== "",
-    );
+    await deleteReports(page);
 
     assert.equal(
       await page.evaluate(() => localStorage.getItem("codetrial_history")),
@@ -9801,13 +9692,7 @@ lobbyTest(
     );
     failing.add("/api/session");
     await lobby(page);
-    page.once("dialog", (dialog) => dialog.accept());
-
-    await page.click("#delete-reports");
-    await reaches(
-      page,
-      () => document.querySelector("#report-delete-status").textContent !== "",
-    );
+    await deleteReports(page);
 
     assert.notEqual(
       await page.evaluate(() => localStorage.getItem("codetrial_history")),
@@ -9837,13 +9722,7 @@ lobbyTest(
       };
     });
     await lobby(page);
-    page.once("dialog", (dialog) => dialog.accept());
-
-    await page.click("#delete-reports");
-    await reaches(
-      page,
-      () => document.querySelector("#report-delete-status").textContent !== "",
-    );
+    await deleteReports(page);
 
     assert.equal(await page.locator("#history").isHidden(), true);
     assert.equal(await page.locator("#report-delete-status").isVisible(), true);
@@ -9867,13 +9746,7 @@ lobbyTest(
       });
     });
     await lobby(page);
-    page.once("dialog", (dialog) => dialog.accept());
-
-    await page.click("#delete-reports");
-    await reaches(
-      page,
-      () => document.querySelector("#report-delete-status").textContent !== "",
-    );
+    await deleteReports(page);
 
     assert.equal(deleteRequests, 1);
     assert.deepEqual(reports, []);
@@ -9908,13 +9781,7 @@ lobbyTest(
       },
     );
     await lobby(page);
-    page.once("dialog", (dialog) => dialog.accept());
-
-    await page.click("#delete-reports");
-    await reaches(
-      page,
-      () => document.querySelector("#report-delete-status").textContent !== "",
-    );
+    await deleteReports(page);
 
     assert.equal(deleteRequests, 1);
     assert.deepEqual(reports, []);
@@ -9972,95 +9839,53 @@ lobbyTest(
     );
     await page.press("#github-login", "Enter");
     assert.deepEqual((await login).postDataJSON(), { login: "candidate" });
-    await page.waitForFunction(
-      () =>
-        document.querySelector("#account-status").textContent ===
-        "Signed in as candidate",
-    );
+    await waitForText(page, "#account-status", "Signed in as candidate");
   },
 );
 
-lobbyTest(
-  "composition Enter does not submit a GitHub username",
-  async (page) => {
-    session = { signedIn: false, loginRequired: true };
-    let release;
-    holdLogin = new Promise((resolve) => (release = resolve));
-    try {
-      await lobby(page);
-      await page.fill("#github-login", "composing");
-      const login = page.waitForRequest((request) =>
-        request.url().endsWith("/api/login"),
-      );
-      await page.evaluate(() =>
-        document.querySelector("#github-login").dispatchEvent(
-          new KeyboardEvent("keydown", {
-            key: "Enter",
-            isComposing: true,
-            bubbles: true,
-          }),
-        ),
-      );
-      // Hold the response so an early submit fails on its payload rather than
-      // hiding the field while the test is still entering the committed name.
-      await page.fill("#github-login", "candidate");
-      await page.press("#github-login", "Enter");
-      assert.deepEqual((await login).postDataJSON(), { login: "candidate" });
-      release();
-      await page.waitForFunction(
-        () =>
-          document.querySelector("#account-status").textContent ===
-          "Signed in as candidate",
-      );
-    } finally {
-      release();
-    }
-  },
-);
-
-lobbyTest(
-  "composition-end Enter does not submit a GitHub username",
-  async (page) => {
-    session = { signedIn: false, loginRequired: true };
-    let release;
-    holdLogin = new Promise((resolve) => (release = resolve));
-    try {
-      await lobby(page);
-      await page.fill("#github-login", "composing");
-      const login = page.waitForRequest((request) =>
-        request.url().endsWith("/api/login"),
-      );
-      await page.evaluate(() => {
-        const input = document.querySelector("#github-login");
-        input.dispatchEvent(
-          new CompositionEvent("compositionend", {
-            data: "composing",
-            bubbles: true,
-          }),
+for (const [label, events] of [
+  ["composition", [["keydown", { key: "Enter", isComposing: true }]]],
+  [
+    "composition-end",
+    [
+      ["compositionend", { data: "composing" }],
+      ["keydown", { key: "Enter", keyCode: 229, isComposing: false }],
+    ],
+  ],
+]) {
+  lobbyTest(
+    `${label} Enter does not submit a GitHub username`,
+    async (page) => {
+      session = { signedIn: false, loginRequired: true };
+      let release;
+      holdLogin = new Promise((resolve) => (release = resolve));
+      try {
+        await lobby(page);
+        await page.fill("#github-login", "composing");
+        const login = page.waitForRequest((request) =>
+          request.url().endsWith("/api/login"),
         );
-        input.dispatchEvent(
-          new KeyboardEvent("keydown", {
-            key: "Enter",
-            keyCode: 229,
-            isComposing: false,
-            bubbles: true,
-          }),
-        );
-      });
-      await page.fill("#github-login", "candidate");
-      await page.press("#github-login", "Enter");
-      assert.deepEqual((await login).postDataJSON(), { login: "candidate" });
-      release();
-      await page.waitForFunction(
-        () =>
-          document.querySelector("#account-status").textContent ===
-          "Signed in as candidate",
-      );
-    } finally {
-      release();
-    }
-  },
-);
+        await page.evaluate((events) => {
+          for (const [type, init] of events) {
+            const Kind = type === "keydown" ? KeyboardEvent : CompositionEvent;
+            document
+              .querySelector("#github-login")
+              .dispatchEvent(new Kind(type, { ...init, bubbles: true }));
+          }
+        }, events);
+        // Hold the response so an early submit fails on its payload rather than
+        // hiding the field while the test is still entering the committed name.
+        await page.fill("#github-login", "candidate");
+        await page.press("#github-login", "Enter");
+        assert.deepEqual((await login).postDataJSON(), { login: "candidate" });
+        release();
+        await waitForText(page, "#account-status", "Signed in as candidate");
+      } finally {
+        release();
+      }
+    },
+  );
+}
 
 lobbyTest(
   "Enter does not submit again while the GitHub choice is pending",
@@ -10084,11 +9909,7 @@ lobbyTest(
       await page.press("#github-login", "Enter");
       await page.press("#github-login", "Enter");
       release();
-      await page.waitForFunction(
-        () =>
-          document.querySelector("#account-status").textContent ===
-          "Signed in as candidate",
-      );
+      await waitForText(page, "#account-status", "Signed in as candidate");
       assert.equal(submitted.length, 1);
     } finally {
       release();
@@ -10186,11 +10007,7 @@ lobbyTest(
         "Start sent another login while the header login was pending",
       );
       release();
-      await page.waitForFunction(
-        () =>
-          document.querySelector("#account-status").textContent ===
-          "Signed in as candidate",
-      );
+      await waitForText(page, "#account-status", "Signed in as candidate");
       assert.equal(
         submitted.length,
         1,
@@ -10330,11 +10147,7 @@ lobbyTest("a failed GitHub login can be retried with Enter", async (page) => {
   );
   await page.press("#github-login", "Enter");
   assert.deepEqual((await retry).postDataJSON(), { login: "candidate" });
-  await page.waitForFunction(
-    () =>
-      document.querySelector("#account-status").textContent ===
-      "Signed in as candidate",
-  );
+  await waitForText(page, "#account-status", "Signed in as candidate");
 });
 
 for (const trigger of ["Enter", "button"]) {
@@ -10680,18 +10493,7 @@ lobbyTest(
   async (page) => {
     session = { signedIn: false, loginRequired: true };
     await lobby(page);
-    await page.evaluate(() => {
-      const fetch = window.fetch.bind(window);
-      window.pendingHistory = [];
-      window.fetch = (url, ...args) =>
-        url === "/api/reports"
-          ? new Promise((resolve) =>
-              window.pendingHistory.push((reports) =>
-                resolve(new Response(JSON.stringify({ reports }))),
-              ),
-            )
-          : fetch(url, ...args);
-    });
+    await page.evaluate(queueHistory);
     try {
       await page.fill("#github-login", "candidate");
       await page.press("#github-login", "Enter");
@@ -10983,10 +10785,10 @@ for (const failure of ["timeout", 502, 503, 504, "connection loss"]) {
           assert.equal(await peer.evaluate((link) => link.inert), true);
           await expireStalledRequest(page);
         }
-        await page.waitForFunction(() =>
-          document
-            .querySelector("#account-status")
-            .textContent.includes("Could not confirm sign-out"),
+        await waitForWords(
+          page,
+          "#account-status",
+          "Could not confirm sign-out",
         );
         assert.equal(await page.locator("#logout").isEnabled(), true);
         assert.equal(await page.locator("#start").isDisabled(), true);
@@ -11235,9 +11037,7 @@ lobbyTest(
       reports.release();
     }
     await retry.waitFor();
-    await page.waitForFunction(
-      () => !document.querySelector("#login-link").disabled,
-    );
+    await waitForEnabled(page, "#login-link");
     assert.equal(sessionReads, 3);
     assert.equal(await isFocused(retry), true);
   },
@@ -11260,9 +11060,7 @@ lobbyTest(
     } finally {
       read.release();
     }
-    await page.waitForFunction(
-      () => !document.querySelector("#login-link").disabled,
-    );
+    await waitForEnabled(page, "#login-link");
     assert.equal(await page.locator("#logout").isVisible(), true);
     assert.equal(await isFocused(retry), true);
   },
@@ -12262,18 +12060,7 @@ lobbyTest(
     assert.equal(await page.locator("#problem-topic").inputValue(), "Array");
     assert.equal(afterSwitch.duration, "30");
     assert.equal(await page.inputValue("#profile-role"), "Platform engineer");
-    assert.equal(
-      await page
-        .locator('[data-loop="coding_only"]')
-        .getAttribute("aria-pressed"),
-      "true",
-    );
-    assert.equal(
-      await page
-        .locator('[data-mode="whiteboard"]')
-        .getAttribute("aria-pressed"),
-      "true",
-    );
+    await assertWhiteboardCoding(page);
     assert.equal(await page.isChecked("#enable-example-drawing"), true);
     assert.equal(await page.isChecked("#enable-candidate-led"), true);
     assert.equal(
@@ -12296,18 +12083,7 @@ lobbyTest(
 
     await page.reload({ waitUntil: "domcontentloaded" });
     await awaitReady(page);
-    assert.equal(
-      await page
-        .locator('[data-loop="coding_only"]')
-        .getAttribute("aria-pressed"),
-      "true",
-    );
-    assert.equal(
-      await page
-        .locator('[data-mode="whiteboard"]')
-        .getAttribute("aria-pressed"),
-      "true",
-    );
+    await assertWhiteboardCoding(page);
     assert.equal(await page.inputValue("#editor-indent"), "2");
     assert.equal(
       await page.isChecked('[name="editor-option"][value="highlight"]'),
@@ -12561,11 +12337,7 @@ lobbyTest(
       return form.hidden && name.value === "" && status.textContent === "";
     });
     await page.evaluate(() => globalThis.releasePresetLock());
-    await page.waitForFunction(
-      () =>
-        document.querySelector("#session-preset-status").textContent ===
-        "Saved One save.",
-    );
+    await waitForText(page, "#session-preset-status", "Saved One save.");
     assert.equal(await submit.isDisabled(), false);
     await page.click("#open-session-presets");
     assert.equal(
@@ -13341,35 +13113,13 @@ lobbyTest(
     await page.click('[data-mode="whiteboard"]');
     await lobby(page);
     assert.equal((await snapshot(page)).duration, "60");
-    assert.equal(
-      await page
-        .locator('[data-loop="coding_only"]')
-        .getAttribute("aria-pressed"),
-      "true",
-    );
-    assert.equal(
-      await page
-        .locator('[data-mode="whiteboard"]')
-        .getAttribute("aria-pressed"),
-      "true",
-    );
+    await assertWhiteboardCoding(page);
     session.maxDurationMin = 45;
     await lobby(page);
     const state = await snapshot(page);
     assert.equal(state.duration, "45");
     assert.match(state.durationNote, /at most 45 minutes/);
-    assert.equal(
-      await page
-        .locator('[data-loop="coding_only"]')
-        .getAttribute("aria-pressed"),
-      "true",
-    );
-    assert.equal(
-      await page
-        .locator('[data-mode="whiteboard"]')
-        .getAttribute("aria-pressed"),
-      "true",
-    );
+    await assertWhiteboardCoding(page);
   },
 );
 
@@ -13646,210 +13396,102 @@ lobbyTest(
   },
 );
 
-lobbyTest(
-  "example drawing is opt-in and stays off in Whiteboard",
-  async (page) => {
-    for (const enabled of [false, true]) {
-      await lobby(page);
-      await page.locator(".advanced-settings > summary").click();
-      const toggle = page.getByRole("checkbox", {
-        name: "Enable Example drawing",
-        exact: true,
-      });
-      assert.equal(await toggle.isChecked(), false);
-      if (enabled) await toggle.check();
-      await page.click("#start");
-      await page.waitForURL(/\/interview/);
-      assert.equal(
-        new URL(page.url()).searchParams.get("exampleDrawing"),
-        enabled ? "1" : null,
-      );
-    }
-    await lobby(page);
+for (const { setting, label, name, inWhiteboard } of [
+  {
+    setting: "exampleDrawing",
+    label: "example drawing",
+    name: "Enable Example drawing",
+    inWhiteboard: false,
+  },
+  {
+    setting: "candidateLed",
+    label: "candidate led",
+    name: "Candidate-led coding",
+    inWhiteboard: true,
+  },
+]) {
+  const openSetting = async (page) => {
     await page.locator(".advanced-settings > summary").click();
-    const toggle = page.getByRole("checkbox", {
-      name: "Enable Example drawing",
-      exact: true,
-    });
-    await toggle.check();
-    await page.click('[data-mode="whiteboard"]');
-    assert.equal(await toggle.isDisabled(), true);
+    return page.getByRole("checkbox", { name, exact: true });
+  };
+  const reload = async (page) => {
+    await page.reload();
+    await awaitReady(page);
+    return openSetting(page);
+  };
+  const startedWith = async (page) => {
     await page.click("#start");
     await page.waitForURL(/\/interview/);
-    assert.equal(new URL(page.url()).searchParams.get("exampleDrawing"), null);
-  },
-);
+    return new URL(page.url()).searchParams.get(setting);
+  };
 
-lobbyTest(
-  "example drawing choice survives reload and can be turned off",
-  async (page) => {
-    await lobby(page);
-    await page.locator(".advanced-settings > summary").click();
-    const toggle = page.getByRole("checkbox", {
-      name: "Enable Example drawing",
-      exact: true,
-    });
-    assert.equal(await toggle.isChecked(), false);
-    await toggle.check();
-    assert.equal(
-      await page.evaluate(
-        () =>
-          JSON.parse(localStorage.getItem("codetrial.interviewSettings"))
-            ?.exampleDrawing,
-      ),
-      true,
-    );
-    await page.reload();
-    await awaitReady(page);
-    await page.locator(".advanced-settings > summary").click();
-    assert.equal(await toggle.isChecked(), true);
-    await page.click('[data-mode="whiteboard"]');
-    await page.reload();
-    await awaitReady(page);
-    await page.locator(".advanced-settings > summary").click();
-    assert.equal(await toggle.isDisabled(), true);
-    assert.equal(await toggle.isChecked(), true);
-    await page.click('[data-mode="coding"]');
-    await toggle.uncheck();
-    await page.reload();
-    await awaitReady(page);
-    await page.locator(".advanced-settings > summary").click();
-    assert.equal(await toggle.isChecked(), false);
-    assert.equal(await toggle.isDisabled(), false);
-  },
-);
-
-for (const settings of [
-  {},
-  { exampleDrawing: "true" },
-  { exampleDrawing: false },
-]) {
   lobbyTest(
-    `example drawing stays off without a stored true choice: ${JSON.stringify(settings)}`,
+    `${label} is opt-in and stays ${inWhiteboard ? "on" : "off"} in Whiteboard`,
     async (page) => {
-      await page.addInitScript(
-        (value) =>
-          localStorage.setItem(
-            "codetrial.interviewSettings",
-            JSON.stringify(value),
-          ),
-        settings,
-      );
+      for (const enabled of [false, true]) {
+        await lobby(page);
+        const toggle = await openSetting(page);
+        assert.equal(await toggle.isChecked(), false);
+        if (enabled) await toggle.check();
+        assert.equal(await startedWith(page), enabled ? "1" : null);
+      }
       await lobby(page);
-      await page.locator(".advanced-settings > summary").click();
-      assert.equal(
-        await page
-          .getByRole("checkbox", {
-            name: "Enable Example drawing",
-            exact: true,
-          })
-          .isChecked(),
-        false,
-      );
+      const toggle = await openSetting(page);
+      await toggle.check();
+      await page.click('[data-mode="whiteboard"]');
+      assert.equal(await toggle.isDisabled(), !inWhiteboard);
+      assert.equal(await startedWith(page), inWhiteboard ? "1" : null);
     },
   );
-}
 
-lobbyTest(
-  "candidate led coding is opt-in and stays on in Whiteboard",
-  async (page) => {
-    for (const enabled of [false, true]) {
+  lobbyTest(
+    `${label} choice survives reload and can be turned off`,
+    async (page) => {
       await lobby(page);
-      await page.locator(".advanced-settings > summary").click();
-      const toggle = page.getByRole("checkbox", {
-        name: "Candidate-led coding",
-        exact: true,
-      });
+      let toggle = await openSetting(page);
       assert.equal(await toggle.isChecked(), false);
-      if (enabled) await toggle.check();
-      await page.click("#start");
-      await page.waitForURL(/\/interview/);
+      await toggle.check();
       assert.equal(
-        new URL(page.url()).searchParams.get("candidateLed"),
-        enabled ? "1" : null,
+        await page.evaluate(
+          (setting) =>
+            JSON.parse(localStorage.getItem("codetrial.interviewSettings"))?.[
+              setting
+            ],
+          setting,
+        ),
+        true,
       );
-    }
-    await lobby(page);
-    await page.locator(".advanced-settings > summary").click();
-    const toggle = page.getByRole("checkbox", {
-      name: "Candidate-led coding",
-      exact: true,
-    });
-    await toggle.check();
-    await page.click('[data-mode="whiteboard"]');
-    assert.equal(await toggle.isDisabled(), false);
-    await page.click("#start");
-    await page.waitForURL(/\/interview/);
-    assert.equal(new URL(page.url()).searchParams.get("candidateLed"), "1");
-  },
-);
-
-lobbyTest(
-  "candidate led choice survives reload and can be turned off",
-  async (page) => {
-    await lobby(page);
-    await page.locator(".advanced-settings > summary").click();
-    const toggle = page.getByRole("checkbox", {
-      name: "Candidate-led coding",
-      exact: true,
-    });
-    assert.equal(await toggle.isChecked(), false);
-    await toggle.check();
-    assert.equal(
-      await page.evaluate(
-        () =>
-          JSON.parse(localStorage.getItem("codetrial.interviewSettings"))
-            ?.candidateLed,
-      ),
-      true,
-    );
-    await page.reload();
-    await awaitReady(page);
-    await page.locator(".advanced-settings > summary").click();
-    assert.equal(await toggle.isChecked(), true);
-    await page.click('[data-mode="whiteboard"]');
-    await page.reload();
-    await awaitReady(page);
-    await page.locator(".advanced-settings > summary").click();
-    assert.equal(await toggle.isDisabled(), false);
-    assert.equal(await toggle.isChecked(), true);
-    await toggle.uncheck();
-    await page.reload();
-    await awaitReady(page);
-    await page.locator(".advanced-settings > summary").click();
-    assert.equal(await toggle.isChecked(), false);
-  },
-);
-
-for (const settings of [
-  {},
-  { candidateLed: "true" },
-  { candidateLed: false },
-]) {
-  lobbyTest(
-    `candidate led stays off without a stored true choice: ${JSON.stringify(settings)}`,
-    async (page) => {
-      await page.addInitScript(
-        (value) =>
-          localStorage.setItem(
-            "codetrial.interviewSettings",
-            JSON.stringify(value),
-          ),
-        settings,
-      );
-      await lobby(page);
-      await page.locator(".advanced-settings > summary").click();
-      assert.equal(
-        await page
-          .getByRole("checkbox", {
-            name: "Candidate-led coding",
-            exact: true,
-          })
-          .isChecked(),
-        false,
-      );
+      toggle = await reload(page);
+      assert.equal(await toggle.isChecked(), true);
+      await page.click('[data-mode="whiteboard"]');
+      toggle = await reload(page);
+      assert.equal(await toggle.isDisabled(), !inWhiteboard);
+      assert.equal(await toggle.isChecked(), true);
+      if (!inWhiteboard) await page.click('[data-mode="coding"]');
+      await toggle.uncheck();
+      toggle = await reload(page);
+      assert.equal(await toggle.isChecked(), false);
+      assert.equal(await toggle.isDisabled(), false);
     },
   );
+
+  for (const settings of [{}, { [setting]: "true" }, { [setting]: false }]) {
+    lobbyTest(
+      `${label} stays off without a stored true choice: ${JSON.stringify(settings)}`,
+      async (page) => {
+        await page.addInitScript(
+          (value) =>
+            localStorage.setItem(
+              "codetrial.interviewSettings",
+              JSON.stringify(value),
+            ),
+          settings,
+        );
+        await lobby(page);
+        assert.equal(await (await openSetting(page)).isChecked(), false);
+      },
+    );
+  }
 }
 
 for (const storage of ["account", "device"]) {
@@ -14297,8 +13939,7 @@ lobbyTest("session choices contain enlarged text", async (page) => {
   }
 });
 
-test("the picker keeps the page's classic scrollbar", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("the picker keeps the page's classic scrollbar", async (t) => {
   const visibleScrollbars = await launchChromium({
     ignoreDefaultArgs: ["--hide-scrollbars"],
   });
@@ -14658,11 +14299,7 @@ lobbyTest("picker remains usable after a late topic error", async (page) => {
     await page.locator('[data-mode="whiteboard"]').click();
     await toggleProblemPicker(page);
     releaseTopics();
-    await page.waitForFunction(() =>
-      document
-        .querySelector("#problem-filter-summary")
-        .textContent.includes("could not be loaded"),
-    );
+    await waitForWords(page, "#problem-filter-summary", "could not be loaded");
     assert.equal(
       await page.locator("#problem-filter-summary").isVisible(),
       true,
@@ -14920,11 +14557,7 @@ lobbyTest(
     assert.equal(await summary(EASY[0]).getAttribute("hidden"), null);
     failing.add("/api/reports");
     await restore(page);
-    await page.waitForFunction(() =>
-      document
-        .querySelector("#progress-summary")
-        .textContent.includes("Could not load"),
-    );
+    await waitForWords(page, "#progress-summary", "Could not load");
     assert.equal(
       await page.locator(".problem-attempt-summary:not([hidden])").count(),
       0,
@@ -15278,10 +14911,10 @@ lobbyTest(
 
       releaseCategories();
       await page.waitForFunction(() => window.downloadNames.length === 2);
-      await page.waitForFunction(() =>
-        document
-          .querySelector("#attempt-download-note")
-          .textContent.includes("allow multiple downloads"),
+      await waitForWords(
+        page,
+        "#attempt-download-note",
+        "allow multiple downloads",
       );
       assert.equal(await downloadSelected.isDisabled(), true);
     } finally {
@@ -15468,10 +15101,7 @@ lobbyTest(
     );
     await restore(page);
     await answered;
-    await page.waitForFunction(
-      () =>
-        document.querySelector("#account-status").textContent === "Signed out",
-    );
+    await waitForText(page, "#account-status", "Signed out");
     assert.equal(await page.locator("#cost-note").isVisible(), false);
   },
 );
@@ -15738,18 +15368,7 @@ lobbyTest(
 lobbyTest(
   "the sequel offer is disabled while an account refresh is pending",
   async (page) => {
-    await page.addInitScript(() => {
-      const fetch = window.fetch.bind(window);
-      window.pendingHistory = [];
-      window.fetch = (url, ...args) =>
-        url === "/api/reports"
-          ? new Promise((resolve) =>
-              window.pendingHistory.push((reports) =>
-                resolve(new Response(JSON.stringify({ reports }))),
-              ),
-            )
-          : fetch(url, ...args);
-    });
+    await page.addInitScript(queueHistory);
     const passed = [hired(pageOf("two-sum"), { createdAt: 50 })];
     const answer = (index) =>
       page.evaluate(
@@ -15778,18 +15397,7 @@ lobbyTest(
 lobbyTest(
   "the sibling offer is disabled while an account refresh is pending",
   async (page) => {
-    await page.addInitScript(() => {
-      const fetch = window.fetch.bind(window);
-      window.pendingHistory = [];
-      window.fetch = (url, ...args) =>
-        url === "/api/reports"
-          ? new Promise((resolve) =>
-              window.pendingHistory.push((reports) =>
-                resolve(new Response(JSON.stringify({ reports }))),
-              ),
-            )
-          : fetch(url, ...args);
-    });
+    await page.addInitScript(queueHistory);
     const focused = [focusedAttempt(pageOf("two-sum"))];
     const answer = (index) =>
       page.evaluate(
@@ -16191,11 +15799,7 @@ lobbyTest(
     const firstPageCount = await page.locator("#attempt-history > li").count();
     assert.ok(firstPageCount < reports.length);
     await controls.next.click();
-    await page.waitForFunction(() =>
-      document
-        .querySelector("#attempt-page-status")
-        .textContent.includes("Page 2"),
-    );
+    await waitForWords(page, "#attempt-page-status", "Page 2");
     await link.click();
     await page.waitForURL(`${base}/replay.html`);
     await page.getByText("No recordings yet.", { exact: true }).waitFor();
@@ -16492,10 +16096,10 @@ for (const outcome of ["success", "failure"]) {
           await link.waitFor();
           assert.equal(await link.getAttribute("inert"), "");
           releaseLogout();
-          await page.waitForFunction(() =>
-            document
-              .querySelector("#account-status")
-              .textContent.includes("Could not confirm sign-out"),
+          await waitForWords(
+            page,
+            "#account-status",
+            "Could not confirm sign-out",
           );
         }
       } finally {
@@ -16680,10 +16284,10 @@ lobbyTest(
       .locator('[name="problem-search-mode"][value="leetcode"]')
       .check();
     await page.locator("#problem-search").fill("Jump Game");
-    await page.waitForFunction(
-      () =>
-        document.querySelector("#problem-filter-summary").textContent ===
-        '1 Medium problem in your list and matching LeetCode number or title "Jump Game" shown.',
+    await waitForText(
+      page,
+      "#problem-filter-summary",
+      '1 Medium problem in your list and matching LeetCode number or title "Jump Game" shown.',
     );
     assert.deepEqual(await visible(), [MEDIUM[0]]);
     const excludedTopic = Object.values(TOPICS_BY_PAGE)
@@ -16767,11 +16371,7 @@ lobbyTest(
       (key) => localStorage.removeItem(key),
       PRACTICE_LIST_KEY,
     );
-    await page.waitForFunction(() =>
-      document
-        .querySelector("#problem-filter-summary")
-        .textContent.includes("Your list is empty"),
-    );
+    await waitForWords(page, "#problem-filter-summary", "Your list is empty");
   },
 );
 
@@ -16874,11 +16474,7 @@ lobbyTest(
     await toggleProblemPicker(page);
     await page.fill("#github-login", "candidate");
     await page.click("#login-link");
-    await page.waitForFunction(
-      () =>
-        document.querySelector("#account-status").textContent ===
-        "Signed in as candidate",
-    );
+    await waitForText(page, "#account-status", "Signed in as candidate");
     await awaitReady(page);
     await openTopicFilter(page);
     assert.equal((await snapshot(page)).card, MEDIUM[0]);
@@ -16998,11 +16594,7 @@ for (const storage of ["account", "device"]) {
         .click();
       page.once("dialog", (dialog) => dialog.accept());
       await rows.locator("[data-delete-report]").click();
-      await page.waitForFunction(
-        () =>
-          document.querySelector("#attempt-page-status").textContent ===
-          "Page 1 of 1",
-      );
+      await waitForText(page, "#attempt-page-status", "Page 1 of 1");
       assert.equal(await rows.count(), 20);
       assert.equal(await previous.isDisabled(), true);
       assert.equal(await next.isDisabled(), true);
@@ -17253,21 +16845,13 @@ lobbyTest(
       await control.focus();
       reports = accountRows.slice(0, 6);
       await restore(page);
-      await page.waitForFunction(
-        () =>
-          document.querySelector("#attempt-page-status").textContent ===
-          "Page 1 of 1",
-      );
+      await waitForText(page, "#attempt-page-status", "Page 1 of 1");
       assert.equal(await controls.isVisible(), true);
       assert.equal(await isFocused(size), true);
 
       reports = accountRows;
       await restore(page);
-      await page.waitForFunction(
-        () =>
-          document.querySelector("#attempt-page-status").textContent ===
-          "Page 1 of 3",
-      );
+      await waitForText(page, "#attempt-page-status", "Page 1 of 3");
     }
     await next.focus();
     reports = accountRows.slice(0, 5);
@@ -17279,11 +16863,7 @@ lobbyTest(
     assert.equal(await isFocused(heading), true);
     reports = accountRows;
     await restore(page);
-    await page.waitForFunction(
-      () =>
-        document.querySelector("#attempt-page-status").textContent ===
-        "Page 1 of 3",
-    );
+    await waitForText(page, "#attempt-page-status", "Page 1 of 3");
     await next.focus();
     reports = [];
     await restore(page);
@@ -17293,11 +16873,7 @@ lobbyTest(
     assert.equal(await isFocused(pageTitle), true);
     reports = accountRows;
     await restore(page);
-    await page.waitForFunction(
-      () =>
-        document.querySelector("#attempt-page-status").textContent ===
-        "Page 1 of 3",
-    );
+    await waitForText(page, "#attempt-page-status", "Page 1 of 3");
     await next.click();
     await page
       .locator("#attempt-history [data-attempt-select]")
@@ -17313,11 +16889,7 @@ lobbyTest(
     );
     session = { signedIn: false };
     await restore(page);
-    await page.waitForFunction(() =>
-      document
-        .querySelector("#progress-summary")
-        .textContent.includes("saved on this device"),
-    );
+    await waitForWords(page, "#progress-summary", "saved on this device");
     assert.equal(await status.textContent(), "Page 1 of 3");
     assert.equal(
       await page.locator("#attempt-download-selected").textContent(),
@@ -17336,11 +16908,7 @@ lobbyTest(
     await next.focus();
     failing.add("/api/reports");
     await restore(page);
-    await page.waitForFunction(() =>
-      document
-        .querySelector("#progress-summary")
-        .textContent.includes("Could not load"),
-    );
+    await waitForWords(page, "#progress-summary", "Could not load");
     assert.equal(await page.locator("#attempt-pagination").isVisible(), false);
     assert.equal(await status.textContent(), "");
     assert.equal(await isFocused(heading), true);
@@ -17364,10 +16932,10 @@ lobbyTest(
     session = { signedIn: true, user: { login: "another-candidate" } };
     failing.add("/api/reports");
     await restore(page);
-    await page.waitForFunction(() =>
-      document
-        .querySelector("#progress-summary")
-        .textContent.includes("Could not load saved account progress"),
+    await waitForWords(
+      page,
+      "#progress-summary",
+      "Could not load saved account progress",
     );
     failing.delete("/api/reports");
     await restore(page);
@@ -17525,9 +17093,7 @@ for (const outcome of ["success", "failure"]) {
       } finally {
         releaseDelete();
       }
-      await page.waitForFunction(
-        () => !document.querySelector("#attempt-page-size").disabled,
-      );
+      await waitForEnabled(page, "#attempt-page-size");
       for (const control of [previous, next, size])
         assert.equal(await control.isDisabled(), false);
       assert.equal(await recordings.getAttribute("inert"), null);

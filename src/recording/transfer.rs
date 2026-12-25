@@ -7,10 +7,11 @@ use std::time::Duration;
 
 use rusqlite::OptionalExtension;
 
-use crate::accounts::{Accounts, blocking};
+use crate::accounts::Accounts;
 
 use super::store::{
     CONSENT_PRESENT, DELIVERY_CLAIM_SECONDS, DeliveryHandles, FORGET_DRIVE_FILE, delivery_handles,
+    on_row,
 };
 use super::{
     Clock, CreateFailure, DeliveryProvider, Failure, Recorder, Recording, RecordingState, audit,
@@ -139,16 +140,13 @@ impl Transfer<'_> {
         );
     }
 
-    /// Runs `task` against this delivery's row in the blocking pool, which
-    /// takes only what it can own.
+    /// [`on_row`] for this delivery's row.
     async fn on_row<T, F>(&self, task: F) -> rusqlite::Result<T>
     where
         F: FnOnce(&Accounts, &str) -> rusqlite::Result<T> + Send + 'static,
         T: Send + 'static,
     {
-        let accounts = Arc::clone(self.accounts);
-        let id = self.recording.id.clone();
-        blocking(move || task(&accounts, &id)).await
+        on_row(self.accounts, &self.recording.id, task).await
     }
 
     /// Writes the staged object down before anything remote happens.
@@ -556,65 +554,55 @@ struct CleanupScope {
     keep_permission: Option<String>,
 }
 
-async fn cleanup_scope(accounts: &Arc<Accounts>, recording_id: &str) -> CleanupScope {
-    let accounts = Arc::clone(accounts);
-    let recording_id = recording_id.to_string();
-    let row = blocking(move || {
+/// Nothing where the row is gone, and an error where it could not be read:
+/// neither is permission to delete, and only the second leaves files behind
+/// that nobody was told about.
+async fn cleanup_scope(
+    accounts: &Arc<Accounts>,
+    recording_id: &str,
+) -> rusqlite::Result<CleanupScope> {
+    let row = on_row(accounts, recording_id, |accounts, id| {
         accounts.with(|connection| {
             connection
                 .query_row(
                     "SELECT state, error, drive_file_id, drive_permission_id
                      FROM recordings WHERE id = ?1",
-                    [recording_id],
-                    |row| {
-                        let state: String = row.get(0)?;
-                        let error: Option<String> = row.get(1)?;
-                        let file: Option<String> = row.get(2)?;
-                        let permission: Option<String> = row.get(3)?;
-                        Ok((RecordingState::parse(&state), error, file, permission))
-                    },
+                    [id],
+                    |row| <(String, Option<String>, Option<String>, Option<String>)>::try_from(row),
                 )
                 .optional()
         })
     })
-    .await;
-    let Ok(Some((Some(state), error, keep_file, keep_permission))) = row else {
-        return CleanupScope::default();
+    .await?;
+    let Some((state, error, keep_file, keep_permission)) = row else {
+        return Ok(CleanupScope::default());
     };
-    if error.as_deref().and_then(Failure::parse) == Some(Failure::Drive) {
-        // A delivery the queue will come back to. Its staged object stays; the
-        // file this invocation uploaded and never recorded does not belong to
-        // that retry and would be orphaned by keeping it.
-        return CleanupScope {
+    let retried = error.as_deref().and_then(Failure::parse) == Some(Failure::Drive);
+    Ok(match RecordingState::parse(&state) {
+        // A delivery another worker is still making, or one the queue will come
+        // back to. Its staged object stays; the file this invocation uploaded
+        // and never recorded does not belong to that retry and would be
+        // orphaned by keeping it.
+        Some(state) if retried || state == RecordingState::Transferring => CleanupScope {
             mine: true,
-            object: false,
             keep_file,
-            keep_permission: None,
-        };
-    }
-    match state {
-        RecordingState::Transferring => CleanupScope {
-            mine: true,
-            object: false,
-            keep_file,
-            keep_permission: None,
+            ..CleanupScope::default()
         },
-        RecordingState::Ready => CleanupScope {
+        Some(RecordingState::Ready) => CleanupScope {
             mine: true,
             object: false,
             keep_file,
             keep_permission,
         },
-        RecordingState::Failed | RecordingState::CleanupFailed | RecordingState::Deleted => {
+        Some(RecordingState::Failed | RecordingState::CleanupFailed | RecordingState::Deleted) => {
             CleanupScope {
                 mine: true,
                 object: true,
-                keep_file: None,
-                keep_permission: None,
+                ..CleanupScope::default()
             }
         }
-        _ => CleanupScope::default(),
-    }
+        Some(_) | None => CleanupScope::default(),
+    })
 }
 
 /// The cleanup one lost delivery is allowed to perform.
@@ -633,7 +621,13 @@ async fn clean_up_after_losing(
     create_sent_at: Option<i64>,
     gcs_object: &str,
 ) {
-    let scope = cleanup_scope(accounts, recording_id).await;
+    let scope = match cleanup_scope(accounts, recording_id).await {
+        Ok(scope) => scope,
+        Err(error) => {
+            let unread = format!("nothing was deleted, the recording could not be read: {error}");
+            return report_cleanup(recording_id, step, Err(unread));
+        }
+    };
     let (drive_file_id, permission) = if scope.mine { mine } else { (None, None) };
     let drive_file_id = drive_file_id.filter(|file| Some(*file) != scope.keep_file.as_deref());
     let permission = permission.filter(|&(file, permission)| {
@@ -661,14 +655,11 @@ async fn clean_up_after_losing(
     // that can find nothing.
     if deleted && let Some(drive_file_id) = drive_file_id {
         let settled = {
-            let accounts = Arc::clone(accounts);
-            let recording_id = recording_id.to_string();
             let drive_file_id = drive_file_id.to_string();
-            blocking(move || {
-                let forgotten = forget_drive_file(&accounts, &recording_id, &drive_file_id);
-                let ended = create_sent_at.map_or(Ok(()), |sent_at| {
-                    end_create_wait(&accounts, &recording_id, sent_at)
-                });
+            on_row(accounts, recording_id, move |accounts, id| {
+                let forgotten = forget_drive_file(accounts, id, &drive_file_id);
+                let ended =
+                    create_sent_at.map_or(Ok(()), |sent_at| end_create_wait(accounts, id, sent_at));
                 forgotten.and(ended)
             })
             .await
@@ -698,16 +689,15 @@ async fn clean_up_after_losing(
 /// carrying any other time is left as it is, since that create may still
 /// land and a deletion has to search for its file.
 fn end_create_wait(accounts: &Accounts, recording_id: &str, sent_at: i64) -> rusqlite::Result<()> {
-    accounts.with(|connection| {
-        connection.execute(
+    accounts
+        .wrote(
             "
         UPDATE recordings SET drive_create_sent_at = NULL
         WHERE id = ?1 AND drive_create_sent_at = ?2
         ",
             (recording_id, sent_at),
-        )?;
-        Ok(())
-    })
+        )
+        .map(drop)
 }
 
 /// Give up a Drive handle whose file is gone.
@@ -716,8 +706,8 @@ fn forget_drive_file(
     recording_id: &str,
     drive_file_id: &str,
 ) -> rusqlite::Result<()> {
-    accounts.with(|connection| {
-        connection.execute(
+    accounts
+        .wrote(
             &format!(
                 "
         UPDATE recordings
@@ -726,9 +716,8 @@ fn forget_drive_file(
         "
             ),
             (recording_id, drive_file_id),
-        )?;
-        Ok(())
-    })
+        )
+        .map(drop)
 }
 
 /// A cleanup that itself failed, said out loud.
@@ -763,42 +752,34 @@ async fn record_delivery_failure(
     recorder: &Recorder,
     recording_id: &str,
 ) {
-    let accounts = Arc::clone(accounts);
-    let clock = Arc::clone(&recorder.clock);
-    let recording_id = recording_id.to_string();
-    let _ = blocking(move || {
-        accounts.with(|connection| {
-            connection.execute(
-                &format!(
-                    "
+    let now = recorder.clock.now();
+    let _ = on_row(accounts, recording_id, move |accounts, id| {
+        accounts.wrote(
+            &format!(
+                "
         UPDATE recordings
         SET error = ?2, retries = retries + 1, updated_at = ?3
         WHERE id = ?1 AND state = 'transferring' AND {CONSENT_PRESENT}
         "
-                ),
-                (&recording_id, Failure::Drive.as_str(), clock.now()),
-            )?;
-            Ok(())
-        })
+            ),
+            (id, Failure::Drive.as_str(), now),
+        )
     })
     .await;
 }
 
 /// Writes down that a Drive create is about to be sent.
 fn mark_create_sent(accounts: &Accounts, recording_id: &str, now: i64) -> rusqlite::Result<bool> {
-    accounts.with(|connection| {
-        let changed = connection.execute(
-            &format!(
-                "
+    accounts.wrote(
+        &format!(
+            "
         UPDATE recordings SET drive_create_sent_at = ?2
         WHERE id = ?1 AND state = 'transferring' AND drive_file_id IS NULL
           AND {CONSENT_PRESENT}
         "
-            ),
-            (recording_id, now),
-        )?;
-        Ok(changed > 0)
-    })
+        ),
+        (recording_id, now),
+    )
 }
 
 /// A concurrent reservation keeps its ID as the only upload target. The id
@@ -818,10 +799,9 @@ fn reserve_drive_file(
     drive_file_id: &str,
     sent_at: Option<i64>,
 ) -> rusqlite::Result<bool> {
-    accounts.with(|connection| {
-        let changed = connection.execute(
-            &format!(
-                "
+    accounts.wrote(
+        &format!(
+            "
         UPDATE recordings
         SET drive_file_id = ?2, drive_upload_pending = 1,
             drive_create_sent_at = IIF(?3 IS NULL, drive_create_sent_at, NULL)
@@ -829,11 +809,9 @@ fn reserve_drive_file(
           AND (?3 IS NULL OR drive_create_sent_at = ?3)
           AND {CONSENT_PRESENT}
         "
-            ),
-            (recording_id, drive_file_id, sent_at),
-        )?;
-        Ok(changed > 0)
-    })
+        ),
+        (recording_id, drive_file_id, sent_at),
+    )
 }
 
 fn mark_file_uploaded(
@@ -841,20 +819,17 @@ fn mark_file_uploaded(
     recording_id: &str,
     drive_file_id: &str,
 ) -> rusqlite::Result<bool> {
-    accounts.with(|connection| {
-        let changed = connection.execute(
-            &format!(
-                "
+    accounts.wrote(
+        &format!(
+            "
         UPDATE recordings SET drive_upload_pending = 0
         WHERE id = ?1 AND state = 'transferring' AND drive_file_id = ?2
           AND drive_upload_pending = 1
           AND {CONSENT_PRESENT}
         "
-            ),
-            (recording_id, drive_file_id),
-        )?;
-        Ok(changed > 0)
-    })
+        ),
+        (recording_id, drive_file_id),
+    )
 }
 
 fn set_drive_permission(
@@ -862,19 +837,16 @@ fn set_drive_permission(
     recording_id: &str,
     permission_id: &str,
 ) -> rusqlite::Result<bool> {
-    accounts.with(|connection| {
-        let changed = connection.execute(
-            &format!(
-                "
+    accounts.wrote(
+        &format!(
+            "
         UPDATE recordings SET drive_permission_id = ?2
         WHERE id = ?1 AND state = 'transferring' AND drive_permission_id IS NULL
           AND {CONSENT_PRESENT}
         "
-            ),
-            (recording_id, permission_id),
-        )?;
-        Ok(changed > 0)
-    })
+        ),
+        (recording_id, permission_id),
+    )
 }
 
 /// A delivery whose recording ended or lost consent must stop before any
@@ -884,16 +856,13 @@ fn set_gcs_object(
     recording_id: &str,
     gcs_object: &str,
 ) -> rusqlite::Result<bool> {
-    accounts.with(|connection| {
-        let changed = connection.execute(
-            &format!(
-                "UPDATE recordings SET gcs_object = ?2
+    accounts.wrote(
+        &format!(
+            "UPDATE recordings SET gcs_object = ?2
                  WHERE id = ?1 AND state = 'transferring' AND {CONSENT_PRESENT}"
-            ),
-            (recording_id, gcs_object),
-        )?;
-        Ok(changed > 0)
-    })
+        ),
+        (recording_id, gcs_object),
+    )
 }
 
 /// Consent can be withdrawn between recording the permission and marking the
@@ -905,10 +874,9 @@ fn finish_delivery(
     expires_at: i64,
 ) -> rusqlite::Result<bool> {
     let now = clock.now();
-    accounts.with(|connection| {
-        let changed = connection.execute(
-            &format!(
-                "
+    accounts.wrote(
+        &format!(
+            "
         UPDATE recordings
         SET expires_at = ?2,
             state = 'ready',
@@ -920,9 +888,11 @@ fn finish_delivery(
             updated_at = ?3
         WHERE id = ?1 AND state = 'transferring' AND {CONSENT_PRESENT}
         "
-            ),
-            (recording_id, expires_at, now),
-        )?;
-        Ok(changed > 0)
-    })
+        ),
+        (recording_id, expires_at, now),
+    )
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/recording/transfer.rs"]
+mod tests;

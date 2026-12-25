@@ -294,6 +294,26 @@ fn a_track_that_ends_is_let_go_of() {
     );
 }
 
+/// An unpublished microphone is gone whether or not its last samples could be
+/// written. The write fails exactly when the socket has died, and a stream kept
+/// then stays attached to nothing until the candidate publishes again.
+#[tokio::test]
+async fn an_unpublished_microphone_is_released_when_its_last_write_fails() {
+    for fail in [false, true] {
+        let mut sink = RecordingSink {
+            fail,
+            ..Default::default()
+        };
+        let mut media = CandidateMedia::new();
+        media.uplink.push(&frame_of(160));
+        let mut stream = Some("microphone");
+        let ended = end_mic_stream(&mut stream, &mut sink, &mut media).await;
+        assert_eq!(ended.is_err(), fail, "a failed write is still reported");
+        assert_eq!(sink.sent.len(), usize::from(!fail));
+        assert_eq!(stream, None, "write failed: {fail}");
+    }
+}
+
 #[test]
 fn jpeg_frame_geometry_rejects_overflowing_and_empty_frames() {
     assert_eq!(
@@ -337,13 +357,7 @@ fn jpeg_frame_geometry_rejects_overflowing_and_empty_frames() {
 
 #[test]
 fn candidate_video_frames_are_opt_in_for_gemini() {
-    let default_config = load_from_pairs([
-        ("LIVEKIT_URL", "wss://example.livekit.cloud"),
-        ("LIVEKIT_API_KEY", "devkey"),
-        ("LIVEKIT_API_SECRET", "devsecret"),
-        ("GOOGLE_API_KEY", "google-key"),
-    ])
-    .unwrap();
+    let default_config = crate::livekit::tests::live_config("GOOGLE_API_KEY", "google-key");
     let enabled_config = load_from_pairs([
         ("LIVEKIT_URL", "wss://example.livekit.cloud"),
         ("LIVEKIT_API_KEY", "devkey"),
@@ -1355,7 +1369,10 @@ async fn a_tool_acknowledgement_is_queued_only_once_it_has_sound() {
     assert!(!output.queue_tool_ack().await.unwrap());
 
     let slot = std::sync::Arc::new(std::sync::OnceLock::new());
-    output.adopt_tool_ack(std::sync::Arc::clone(&slot), None);
+    output.tool_ack = ToolAck {
+        clip: std::sync::Arc::clone(&slot),
+        _task: None,
+    };
     assert!(!output.tool_ack_ready(), "still being generated");
     slot.set(Vec::new()).unwrap();
     assert!(!output.tool_ack_ready(), "generated with no sound");
@@ -1364,7 +1381,10 @@ async fn a_tool_acknowledgement_is_queued_only_once_it_has_sound() {
     let size = output.sample_rate as usize / 100 * 2;
     let slot = std::sync::Arc::new(std::sync::OnceLock::new());
     slot.set(vec![1; size * 2]).unwrap();
-    output.adopt_tool_ack(slot, None);
+    output.tool_ack = ToolAck {
+        clip: slot,
+        _task: None,
+    };
     assert!(output.tool_ack_ready());
     assert!(output.queue_tool_ack().await.unwrap());
     assert!(frames.try_recv().is_ok(), "the clip's frames were queued");
@@ -1383,4 +1403,26 @@ fn an_unconfirmed_write_is_quarantined_and_counted_once() {
     assert_eq!(media.take_quarantined(), 3);
     assert_eq!(media.quarantined_bytes(), 0);
     assert_eq!(media.take_quarantined(), 0);
+}
+
+/// Generating the tool acknowledgement starts the request that makes it, and
+/// the acknowledgement owns it, so dropping it cancels the request. Dropped
+/// here before the runtime first polls the task, so no request goes out.
+#[tokio::test]
+async fn a_generated_acknowledgement_owns_the_request_making_it() {
+    let config = crate::livekit::tests::live_config("GOOGLE_API_KEY", "ack-test-key");
+    let keys = std::sync::Arc::new(crate::gemini::GeminiKeys::from_config(&config));
+    let ack = ToolAck::generate(&keys, "Puck", None, GEMINI_OUTPUT_AUDIO_SAMPLE_RATE);
+    let request = ack
+        ._task
+        .as_ref()
+        .map(|task| task.0.clone())
+        .expect("generating starts a request");
+    assert!(!request.is_finished());
+    drop(ack);
+    tokio::task::yield_now().await;
+    assert!(
+        request.is_finished(),
+        "dropping the acknowledgement cancels it"
+    );
 }

@@ -6,8 +6,18 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { failFetchWith, stallFetch } from "./source.js";
 
 const replayFeed = await import("../../web/replay-feed.js");
+
+const startFeed = (feed) =>
+  feed.initReplay({
+    state: { interviewId: "i1" },
+    nodes: {},
+    recordingEnabled: true,
+    consentVersion: "v1",
+    replayVersion: 1,
+  });
 
 test("every stage restatement carries the committed avatar selection", async (t) => {
   const feed = await import("../../web/replay-feed.js?avatar-selection");
@@ -141,13 +151,7 @@ test("replay-feed keeps a batch alive past the page unless it is over the keepal
     return { status: 204, headers: { get: () => null } };
   };
   try {
-    feed.initReplay({
-      state: { interviewId: "i1" },
-      nodes: {},
-      recordingEnabled: true,
-      consentVersion: "v1",
-      replayVersion: 1,
-    });
+    startFeed(feed);
     feed.recordReplay("lifecycle", { state: "ended", reason: "time_up" });
     await feed.flushReplay();
     feed.recordReplay("code", { text: "é".repeat(40_000) });
@@ -174,13 +178,7 @@ test("replay-feed compacts superseded restates so the interview's end fits one k
     return { status: 204, headers: { get: () => null } };
   };
   try {
-    feed.initReplay({
-      state: { interviewId: "i1" },
-      nodes: {},
-      recordingEnabled: true,
-      consentVersion: "v1",
-      replayVersion: 1,
-    });
+    startFeed(feed);
     // The queue an interview ends on: three editor snapshots of a large buffer,
     // two stage restatements, and the evidence between them.
     feed.recordReplay("editor", { text: "a".repeat(30_000) });
@@ -249,13 +247,7 @@ test("replay-feed splits an oversized queue rather than compacting past the rest
     return { status: 204, headers: { get: () => null } };
   };
   try {
-    feed.initReplay({
-      state: { interviewId: "i1" },
-      nodes: {},
-      recordingEnabled: true,
-      consentVersion: "v1",
-      replayVersion: 1,
-    });
+    startFeed(feed);
     // Four transcript lines of twenty kilobytes each: nothing here is
     // superseded by anything, so the only answer is more posts.
     for (let line = 0; line < 4; line += 1) {
@@ -303,13 +295,7 @@ test("replay-feed sends an event larger than the budget on its own rather than s
     return { status: 204, headers: { get: () => null } };
   };
   try {
-    feed.initReplay({
-      state: { interviewId: "i1" },
-      nodes: {},
-      recordingEnabled: true,
-      consentVersion: "v1",
-      replayVersion: 1,
-    });
+    startFeed(feed);
     // Eighty kilobytes in one event: over the keepalive budget on its own, and
     // under the server's own body limit, so it is the batch or there is none.
     feed.recordReplay("editor", { text: "é".repeat(40_000) });
@@ -347,13 +333,7 @@ test("replay-feed keeps a batch of exactly the keepalive budget in one post", as
     return { status: 204, headers: { get: () => null } };
   };
   try {
-    feed.initReplay({
-      state: { interviewId: "i1" },
-      nodes: {},
-      recordingEnabled: true,
-      consentVersion: "v1",
-      replayVersion: 1,
-    });
+    startFeed(feed);
     const encoded = (value) =>
       new TextEncoder().encode(JSON.stringify(value)).length;
     // The envelope and the event, as the queue writes them: the fake clock
@@ -384,4 +364,30 @@ test("replay-feed keeps a batch of exactly the keepalive budget in one post", as
     clock.restore();
     delete globalThis.fetch;
   }
+});
+
+test("a batch the server never answers does not stop the feed", async (t) => {
+  // Flushes are chained, so every later batch waits behind this one.
+  const feed = await import("../../web/replay-feed.js?stalled");
+  const stall = stallFetch(t);
+  const posts = [];
+  const restore = failFetchWith((_url, init) => {
+    posts.push(JSON.parse(init.body).events.map(({ payload }) => payload.text));
+    return posts.length === 1
+      ? stall.untilAborted(init.signal)
+      : Promise.resolve({ status: 204, headers: { get: () => null } });
+  });
+  t.after(() => {
+    feed.closeReplay();
+    restore();
+  });
+  startFeed(feed);
+  feed.recordReplay("transcript", { text: "stalled" });
+  void feed.flushReplay();
+  await new Promise(setImmediate);
+  feed.recordReplay("transcript", { text: "next" });
+  const second = feed.flushReplay();
+  stall.expire();
+  await second;
+  assert.deepEqual(posts, [["stalled"], ["next"]], "dropped, not sent twice");
 });

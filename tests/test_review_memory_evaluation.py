@@ -3,7 +3,6 @@
 
 import contextlib
 import hashlib
-import importlib.util
 import io
 import json
 from pathlib import Path
@@ -11,20 +10,16 @@ import subprocess
 from types import SimpleNamespace
 from unittest.mock import patch
 
-SPEC = importlib.util.spec_from_file_location(
-    "evaluation_fixtures", Path(__file__).with_name("test_review_memory.py")
-)
-fixtures = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(fixtures)
+import support
+
+fixtures = support.load(Path(__file__).with_name("test_review_memory.py"))
 TOOL = fixtures.MEMORY.with_name("evaluate-memory.py")
 
 
 class EvaluationTests(fixtures.MemoryCase):
     def setUp(self):
         super().setUp()
-        spec = importlib.util.spec_from_file_location("evaluation", TOOL)
-        self.tool = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(self.tool)
+        self.tool = support.load(TOOL)
         history = json.loads(json.dumps(fixtures.HISTORY))
         history[fixtures.REPO + "/collaborators"] = [{"login": "maint"}]
         self.answer(history)

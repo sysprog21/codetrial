@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Contract tests for scripts/ready-label.py against a stub `gh`."""
 
-import importlib.util
 import json
 import os
 import subprocess
@@ -10,11 +9,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-SUPPORT = importlib.util.spec_from_file_location(
-    "support", Path(__file__).with_name("support.py")
-)
-support = importlib.util.module_from_spec(SUPPORT)
-SUPPORT.loader.exec_module(support)
+import support
+
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "ready-label.py"
@@ -203,7 +199,7 @@ def sweep(
             "RUNS": runs,
             "WRITE_FAIL": str(write_fail),
             "HEAD_FAIL": str(head_fail),
-            "READY_LABEL_PAUSE": "0",
+            "GH_READ_PAUSE": "0",
         }
         result = subprocess.run(
             [sys.executable, str(SCRIPT), *args, "o/r"],

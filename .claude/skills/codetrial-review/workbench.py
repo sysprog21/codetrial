@@ -480,14 +480,18 @@ class Workbench:
             "commit_coverage_complete": commit_coverage,
         }
 
-    def page_snapshot(self):
+    def page_snapshot(self, snapshot=None):
         """The snapshot with what is drawn for the contributor alone.
 
         The agent CLI and the managed worker read snapshot(), which never holds
         the intent record, the debt lens or the drawn note: the record is private
         by construction, and the worker does not compute what it would discard.
+        The diff is not in it: the page fetches that once, from /api/diff.
+        A caller holding the snapshot a write just returned passes it in rather
+        than have it built a second time.
         """
-        snapshot = self.snapshot()
+        snapshot = dict(snapshot or self.snapshot())
+        del snapshot["diff"]
         return {
             **snapshot,
             "reference_view": self.reference_view(snapshot["feedback"]),
@@ -957,11 +961,7 @@ def server(workbench, port, *, reviewer="manual", token=None):
                             "raw": workbench.diff if reading["problems"] else None,
                         },
                     )
-                # The diff is fetched once from /api/diff, not on every poll.
-                self.reply(
-                    200,
-                    {k: v for k, v in workbench.page_snapshot().items() if k != "diff"},
-                )
+                self.reply(200, workbench.page_snapshot())
             except (ValueError, OSError, subprocess.SubprocessError) as error:
                 self.reply(409, {"error": str(error)})
 
@@ -1002,6 +1002,10 @@ def server(workbench, port, *, reviewer="manual", token=None):
                     if self.path == "/api/reflection"
                     else workbench.request_review(payload)
                 )
+                # The page puts this reply in place of its session, so it is the
+                # one a poll would get.
+                if self.path in ("/api/answers", "/api/review", "/api/reflection"):
+                    result = workbench.page_snapshot(result)
                 self.reply(200, result)
                 if self.path == "/api/finish":
                     # From another thread: shutdown() waits for the serving
@@ -1040,12 +1044,7 @@ def server(workbench, port, *, reviewer="manual", token=None):
         gate = load_gate()
         gate.record_workbench(workbench.bundle)
         if reviewer == "codex":
-            spec = importlib.util.spec_from_file_location(
-                "review_worker", Path(__file__).with_name("review-worker.py")
-            )
-            module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(module)
-            worker = module.Reviewer(workbench)
+            worker = load_sibling("review-worker").Reviewer(workbench)
         print(f"http://127.0.0.1:{httpd.server_port}/#token={token}", flush=True)
         httpd.serve_forever()
     except KeyboardInterrupt:

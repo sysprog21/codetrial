@@ -31,17 +31,6 @@ fn oauth_login_pair(headers: &reqwest::header::HeaderMap) -> (String, String) {
     (state, request_cookies(headers))
 }
 
-fn oauth_test_config(path: &std::path::Path) -> WebServerConfig {
-    initialize_account_database(path).unwrap();
-
-    let mut config = web_config();
-    config.github_client_id = Some("client".to_string());
-    config.github_client_secret = Some("secret".to_string());
-    config.session_secret = Some("session-secret".to_string());
-    config.db_path = Some(path.to_path_buf());
-    config
-}
-
 #[tokio::test]
 async fn github_callback_cancelled_shows_retry_page() {
     let path = account_db_path("oauth-cancel");
@@ -74,10 +63,7 @@ async fn github_callback_cancelled_from_peer_lobby_has_retry_link() {
 
     let (base, server) = spawn_web_server(config).await;
 
-    let client = http_client_builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap();
+    let client = no_redirect_client();
 
     // Start GitHub sign-in from the Peer Lobby.
     let login = client
@@ -115,12 +101,12 @@ async fn github_callback_cancelled_from_peer_lobby_has_retry_link() {
         .to_owned();
 
     // The user cancels GitHub authorization.
-    let callback = client
-        .get(format!("{base}/api/callback?error=access_denied"))
-        .header("cookie", cookies)
-        .send()
-        .await
-        .unwrap();
+    let callback = get(
+        &client,
+        &format!("{base}/api/callback?error=access_denied"),
+        &cookies,
+    )
+    .await;
 
     // The failed callback clears OAuth state but preserves the return cookie.
     assert!(clears_state_cookie(callback.headers()));
@@ -137,12 +123,12 @@ async fn github_callback_cancelled_from_peer_lobby_has_retry_link() {
 
     // Reload the failed callback after the browser has cleared the state
     // cookie.
-    let reloaded = client
-        .get(format!("{base}/api/callback?error=access_denied"))
-        .header("cookie", retained_return_cookie)
-        .send()
-        .await
-        .unwrap();
+    let reloaded = get(
+        &client,
+        &format!("{base}/api/callback?error=access_denied"),
+        &retained_return_cookie,
+    )
+    .await;
 
     let reloaded_body = failure_page(reloaded, 400).await;
     assert!(
@@ -181,12 +167,12 @@ async fn github_callback_cancelled_from_peer_lobby_has_retry_link() {
             "/api/login",
         ),
     ] {
-        let response = client
-            .get(format!("{base}/api/callback?error=access_denied"))
-            .header("cookie", format!("codetrial_oauth_return={return_cookie}"))
-            .send()
-            .await
-            .unwrap();
+        let response = get(
+            &client,
+            &format!("{base}/api/callback?error=access_denied"),
+            &format!("codetrial_oauth_return={return_cookie}"),
+        )
+        .await;
 
         let body = failure_page(response, 400).await;
         assert!(
@@ -240,10 +226,7 @@ async fn github_callback_sets_session_and_clears_oauth_state() {
 
     let (base, server) = spawn_web_server(config).await;
 
-    let client = http_client_builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap();
+    let client = no_redirect_client();
 
     let assignment =
         "/t/classroom/delimiter-closer?site=https%3A%2F%2Fteacher.github.io%2Fcourse&version=7";
@@ -286,18 +269,7 @@ async fn github_callback_sets_session_and_clears_oauth_state() {
         assert_eq!(callback.headers()["location"], expected);
     }
 
-    let response = client
-        .get(format!("{base}/api/callback?code=ok&state=state-token"))
-        .header(
-            "cookie",
-            format!(
-                "codetrial_oauth_state={}",
-                state_cookie("state-token", "session-secret")
-            ),
-        )
-        .send()
-        .await
-        .unwrap();
+    let response = callback_with_state(&client, &base, "ok").await;
 
     assert_eq!(response.status(), 302);
     let headers = response.headers();
@@ -419,12 +391,12 @@ async fn github_callback_rate_limit_uses_html_error_page() {
         "session-secret",
     );
 
-    let blocked = client
-        .get(&callback)
-        .header("cookie", format!("codetrial_oauth_return={return_cookie}"))
-        .send()
-        .await
-        .unwrap();
+    let blocked = get(
+        &client,
+        &callback,
+        &format!("codetrial_oauth_return={return_cookie}"),
+    )
+    .await;
 
     assert_eq!(blocked.headers()["retry-after"], "60");
     assert!(!clears_state_cookie(blocked.headers()));
@@ -453,10 +425,7 @@ async fn github_callback_upstream_failures_show_html_retry_pages() {
     let client = http_client();
 
     // Start one upstream-failure case from a real Peer Lobby login.
-    let login = http_client_builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap()
+    let login = no_redirect_client()
         .get(format!("{base}/api/login?next=peer-join"))
         .send()
         .await
@@ -568,10 +537,7 @@ async fn github_login_return_cookie_fits_chromium_limit() {
     let mut config = oauth_test_config(&path);
     config.production = true;
     let (base, server) = spawn_web_server(config).await;
-    let client = http_client_builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap();
+    let client = no_redirect_client();
 
     let prefix = "/t/classroom/3sum?site=https%3A%2F%2Fteacher.github.io%2F";
     let suffix = "&version=7";
@@ -627,10 +593,7 @@ async fn github_callback_cancelled_from_task_preserves_retry_destination() {
 
     let (base, server) = spawn_web_server(config).await;
 
-    let client = http_client_builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap();
+    let client = no_redirect_client();
 
     let task_path = "/t/classroom/3sum";
 
@@ -647,12 +610,12 @@ async fn github_callback_cancelled_from_task_preserves_retry_destination() {
     let cookies = request_cookies(login.headers());
 
     // The user cancels GitHub authorization.
-    let cancelled = client
-        .get(format!("{base}/api/callback?error=access_denied"))
-        .header("cookie", cookies)
-        .send()
-        .await
-        .unwrap();
+    let cancelled = get(
+        &client,
+        &format!("{base}/api/callback?error=access_denied"),
+        &cookies,
+    )
+    .await;
 
     let body = failure_page(cancelled, 400).await;
 
@@ -706,12 +669,12 @@ async fn github_callback_cancelled_from_task_preserves_retry_destination() {
 
         let cookies = request_cookies(login.headers());
 
-        let cancelled = client
-            .get(format!("{base}/api/callback?error=access_denied"))
-            .header("cookie", cookies)
-            .send()
-            .await
-            .unwrap();
+        let cancelled = get(
+            &client,
+            &format!("{base}/api/callback?error=access_denied"),
+            &cookies,
+        )
+        .await;
 
         let body = failure_page(cancelled, 400).await;
         assert!(

@@ -75,9 +75,6 @@ function render(next) {
   const mine = next.members.find((member) => member.slot === next.you.slot);
   byId("peer-enter").disabled = Boolean(mine?.entered);
   byId("peer-leave").disabled = !mine?.entered;
-  byId("peer-ready").hidden = true;
-  byId("peer-start").hidden = true;
-  byId("peer-start").disabled = true;
   byId("peer-open-interview").hidden = next.members.length !== 2;
   byId("peer-open-interview").href =
     `/peer-interview?session=${encodeURIComponent(next.sessionId)}`;
@@ -107,8 +104,12 @@ function showInvite(token) {
 async function refresh() {
   if (!state || polling || busy) return;
   polling = true;
+  const asked = state;
   try {
-    render(await peerApi(base()));
+    const next = await peerApi(base());
+    // A match or an action that finished meanwhile already drew a newer
+    // answer, perhaps of another session; this one would undo it.
+    if (state === asked) render(next);
   } catch (error) {
     status.textContent = error.message;
   } finally {
@@ -132,7 +133,6 @@ for (const action of ["enter", "leave", "cancel"]) {
     act(async () => {
       const answer = await peerApi(`${base()}/${action}`, {
         expectedVersion: state.version,
-        ...(action === "ready" ? { ready: true } : {}),
       });
       render(answer.sessionId ? answer : await peerApi(base()));
     }),

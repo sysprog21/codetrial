@@ -1,41 +1,15 @@
 use super::*;
-use crate::accounts::peer::{Settings, create};
+use crate::accounts::fixture::{easy_settings, memory_accounts, pending_session};
+use crate::accounts::peer::Settings;
 
 fn fixture() -> (Accounts, String) {
-    let a = Accounts::open(crate::accounts::GitHubLoginConfig {
-        oauth: None,
-        session_secret: "observer-test".into(),
-        db_path: ":memory:".into(),
-        oauth_base_url: String::new(),
-        api_base_url: String::new(),
-    })
-    .unwrap();
-    a.initialize_schema().unwrap();
-    a.with(|c| {
-        c.execute_batch(
-            "INSERT INTO users(id,github_id,login,created_at,updated_at) VALUES(1,1,'alice',1,1)",
-        )
-    })
-    .unwrap();
-    let made = create(
-        &a,
-        1,
-        Settings {
-            topic: String::new(),
-            difficulty: "easy".into(),
-            language: "python".into(),
-            round_minutes: 25,
-            interviewer_first: 0,
-            save_transcript: true,
-            save_audio: false,
-        },
-        &crate::config::PeerConfig::default(),
-        100,
-    )
-    .unwrap()
-    .unwrap();
-    let id = made["sessionId"].as_str().unwrap().to_owned();
-    (a, id)
+    let accounts = memory_accounts();
+    let settings = Settings {
+        save_transcript: true,
+        ..easy_settings()
+    };
+    let id = pending_session(&accounts, settings);
+    (accounts, id)
 }
 
 fn segment(text: String) -> Segment {
@@ -94,4 +68,30 @@ fn a_status_change_is_recorded_with_its_error() {
     let viewed = view_at(&a, &id, 1, false, 1_001).unwrap().unwrap();
     assert_eq!(viewed["status"], "processing");
     assert_eq!(viewed["error"], "slow");
+}
+
+/// Nobody observes between a withdrawal made in the lobby and the start, so the
+/// recovery pass marks the row interrupted. The observer that then begins is
+/// live, and the page stops asking once it reads `unavailable`.
+#[test]
+fn an_observer_that_begins_after_an_early_withdrawal_is_observing() {
+    let (a, id) = fixture();
+    withdraw(&a, &id, 1, 1_000).unwrap().unwrap();
+    recover(&a, 1_200).unwrap();
+    begin(&a, &id, 1_300).unwrap();
+    let viewed = view_at(&a, &id, 1, false, 1_301).unwrap().unwrap();
+    assert_eq!(viewed["status"], "observing");
+    assert_eq!(viewed["error"], serde_json::Value::Null);
+
+    // It heartbeats like any other, and the refusal still holds.
+    heartbeat(&a, &id, 1_400).unwrap();
+    recover(&a, 1_450).unwrap();
+    let viewed = view_at(&a, &id, 1, false, 1_451).unwrap().unwrap();
+    assert_eq!(viewed["status"], "observing");
+    append(&a, &id, 0, &segment("refused".into())).unwrap();
+    assert_eq!(
+        view_at(&a, &id, 1, true, 1_452).unwrap(),
+        Err("not_found"),
+        "the transcript stays withdrawn"
+    );
 }

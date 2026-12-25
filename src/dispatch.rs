@@ -230,10 +230,9 @@ impl LocalDispatcher {
                 );
                 return Err(DispatchRefusal::AtCapacity);
             }
-            Reservation::GuestRoomInUse => {
+            Reservation::RoomInUse => {
                 eprintln!(
-                    "codetrial dispatch_refused room={room_name} \
-                     reason=guest_room_in_use guest=true"
+                    "codetrial dispatch_refused room={room_name} reason=room_in_use guest={guest}"
                 );
                 return Err(DispatchRefusal::AtCapacity);
             }
@@ -330,15 +329,8 @@ async fn settle_interview(
     if outcome.as_ref().is_ok_and(no_show_release_required) {
         release_no_show(no_show, &slot.room_name).await;
     }
-    match outcome {
-        Ok(crate::livekit::RoomRunOutcome::NoCandidate) => {}
-        Ok(crate::livekit::RoomRunOutcome::FailedBeforeCandidate(error)) => {
-            eprintln!("codetrial agent_failed room={}: {error}", slot.room_name);
-        }
-        Ok(crate::livekit::RoomRunOutcome::Completed) => {}
-        Err(error) => {
-            eprintln!("codetrial agent_failed room={}: {error}", slot.room_name);
-        }
+    if let Ok(crate::livekit::RoomRunOutcome::FailedBeforeCandidate(error)) | Err(error) = outcome {
+        eprintln!("codetrial agent_failed room={}: {error}", slot.room_name);
     }
 }
 
@@ -381,17 +373,13 @@ enum Reservation {
     },
     /// The account already holds as many unjoined starts as it may.
     TooManyWaiting,
-    GuestRoomInUse,
+    /// Live, and held by someone else: a guest, or another account.
+    RoomInUse,
     Finalizing,
     Closed,
 }
 
 impl LocalDispatcher {
-    #[cfg(test)]
-    fn reserve_with_kind(&self, room_name: &str, guest: bool) -> Reservation {
-        self.reserve_for(room_name, guest, None, None)
-    }
-
     /// `Existing` records nothing about `candidate`: the start already running
     /// in that room belongs to whoever began it, and a second token for the
     /// same room must not be able to end it.
@@ -417,8 +405,19 @@ impl LocalDispatcher {
             {
                 return Reservation::Finalizing;
             }
-            if guest || state.guest_live.contains(room_name) {
-                return Reservation::GuestRoomInUse;
+
+            // Only the start's own account may have it again. A second account
+            // would be handed a seat in someone else's interview, and its grant
+            // would let it observe the rest; a pinned room gives every account
+            // the same name.
+            if guest
+                || state.guest_live.contains(room_name)
+                || state
+                    .starts
+                    .get(room_name)
+                    .is_some_and(|start| start.owner != owner)
+            {
+                return Reservation::RoomInUse;
             }
 
             return if *assessing {

@@ -1,31 +1,14 @@
-import { after, before, test } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
-import {
-  launchChromium,
-  startStaticServer,
-  DEFAULT_RUNTIME_CONFIG,
-} from "./source.js";
+import { DEFAULT_RUNTIME_CONFIG } from "./source.js";
+import { base, browserSuite, it, openPage } from "./suite.js";
 
 import { compilerArguments } from "../../web/runners.js";
 
-let browser, server, base;
-before(async () => {
-  browser = await launchChromium();
-  ({ server, base } = await startStaticServer({
-    runtimeConfig: DEFAULT_RUNTIME_CONFIG,
-  }));
-});
-after(async () => {
-  await browser?.close();
-  await new Promise((resolve) => server.close(resolve));
-});
+browserSuite({ runtimeConfig: DEFAULT_RUNTIME_CONFIG });
 
-test("a custom task executes Python practice cases without loading a catalog judge", async (t) => {
-  if (!browser) {
-    t.skip("playwright chromium unavailable");
-    return;
-  }
-  const page = await browser.newPage();
+it("a custom task executes Python practice cases without loading a catalog judge", async (t) => {
+  const page = await openPage(t);
   const catalogRequests = [];
   page.on("request", (request) => {
     if (
@@ -40,33 +23,29 @@ test("a custom task executes Python practice cases without loading a catalog jud
       body: "<!doctype html><title>Task runner test</title>",
     }),
   );
-  try {
-    await page.goto(`${base}/task-runner-test`);
-    const result = await page.evaluate(async () => {
-      const { runBrowserTests } = await import("/runners.js");
-      return runBrowserTests(
-        "custom-unit-conversion",
-        "def convert_units(value):\n    return value * 2\n",
-        "python",
-        {
-          taskJudge: {
-            kind: "function",
-            entry: "convert_units",
-            checker: "exact",
-            cases: [
-              { label: "zero", input: [0], expected: 0 },
-              { label: "positive", input: [3], expected: 6 },
-            ],
-          },
+  await page.goto(`${base}/task-runner-test`);
+  const result = await page.evaluate(async () => {
+    const { runBrowserTests } = await import("/runners.js");
+    return runBrowserTests(
+      "custom-unit-conversion",
+      "def convert_units(value):\n    return value * 2\n",
+      "python",
+      {
+        taskJudge: {
+          kind: "function",
+          entry: "convert_units",
+          checker: "exact",
+          cases: [
+            { label: "zero", input: [0], expected: 0 },
+            { label: "positive", input: [3], expected: 6 },
+          ],
         },
-      );
-    });
-    assert.equal(result.total, 2, JSON.stringify(result));
-    assert.equal(result.passed, 2, JSON.stringify(result));
-    assert.deepEqual(catalogRequests, []);
-  } finally {
-    await page.close();
-  }
+      },
+    );
+  });
+  assert.equal(result.total, 2, JSON.stringify(result));
+  assert.equal(result.passed, 2, JSON.stringify(result));
+  assert.deepEqual(catalogRequests, []);
 });
 
 test("a task lowers the compiler optimization and can never raise it", () => {

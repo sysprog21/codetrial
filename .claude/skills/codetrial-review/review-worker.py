@@ -386,7 +386,16 @@ class Reviewer:
             "files_counts_only": counted,
             "answers": snapshot["answers"],
             "questions": snapshot["questions"],
-            "previous_feedback": snapshot["feedback"],
+            # A new request clears the current note, so the last one this answer
+            # replies to is read from the history.
+            "previous_feedback": next(
+                (
+                    event["value"]
+                    for event in reversed(snapshot.get("history", []))
+                    if event["kind"] == "previous_reference"
+                ),
+                None,
+            ),
             "answer_checks": (snapshot.get("submission") or {}).get("checks"),
             "citable_lines": self.numbered(snapshot),
         }

@@ -1256,8 +1256,7 @@ function randomListLiteral(value, language) {
   return nativeLiteral(rows, "integer[][]", language);
 }
 
-function helperCall(name, value, type, language, nullable = false) {
-  if (nullable && value === null) return "null";
+function helperCall(name, value, type, language) {
   return `${name}(${nativeLiteral(value || [], type, language)})`;
 }
 

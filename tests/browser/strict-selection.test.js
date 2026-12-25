@@ -1,6 +1,6 @@
 import { LANGUAGE_KEY } from "../../web/lib.js";
 import { PRACTICE_LIST_KEY } from "../../web/practice-list.js";
-import { after, before, test } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   STRICT_ASSIGNMENT_KEY,
@@ -8,15 +8,30 @@ import {
   rememberAssignment,
   resetAssignments,
 } from "../../web/selection.js";
-import { grant, openInterview, strictFailure } from "./interview-fixture.js";
+import {
+  grant,
+  openInterview,
+  strictFailure,
+  granting,
+  storedReceipt,
+} from "./interview-fixture.js";
 import {
   DEFAULT_RUNTIME_CONFIG,
-  launchChromium,
   memoryStorage,
   pauseClock,
   read,
-  startStaticServer,
 } from "./source.js";
+import {
+  base,
+  browser,
+  browserSuite,
+  it,
+  openPage,
+  waitForEnabled,
+  waitForWords,
+  waitForText,
+  restorePage,
+} from "./suite.js";
 
 test("selection receipts stay tab-local and storage failure is not a new sequence", () => {
   const first = memoryStorage();
@@ -54,20 +69,7 @@ test("selection receipts stay tab-local and storage failure is not a new sequenc
   );
 });
 
-let browser;
-let server;
-let base;
-before(async () => {
-  browser = await launchChromium();
-  if (browser)
-    ({ server, base } = await startStaticServer({
-      runtimeConfig: DEFAULT_RUNTIME_CONFIG,
-    }));
-});
-after(async () => {
-  await browser?.close();
-  await new Promise((resolve) => (server ? server.close(resolve) : resolve()));
-});
+browserSuite({ runtimeConfig: DEFAULT_RUNTIME_CONFIG });
 
 /// Voice-only throughout: no test here is about the avatar, and two tabs
 /// loading it in software WebGL held a Start click past its bound on a loaded
@@ -131,15 +133,10 @@ for (const [requested, expected] of [
   ["javascript", "javascript"],
   ["unsupported", "python"],
 ]) {
-  test(`Strict restores ${requested ?? "the default"} language for its server-assigned problem`, async (t) => {
+  it(`Strict restores ${requested ?? "the default"} language for its server-assigned problem`, async (t) => {
     const query = new URLSearchParams({ selection: "strict" });
     if (requested) query.set("language", requested);
-    const page = await interview(t, query, (route) =>
-      route.fulfill({
-        json: grant("chargeback-pair-match", "language-assignment"),
-      }),
-    );
-    if (!page) return;
+    const page = await interview(t, query, granting("language-assignment"));
     await preflight(page);
     await page.locator("#editor:not([disabled])").waitFor();
     assert.equal(await page.locator("#language-select").inputValue(), expected);
@@ -155,16 +152,12 @@ for (const [requested, expected] of [
 // Strict locks the editor until readiness and opens it once the interview
 // starts. Format JS follows the editor, so it has to be read after the editor
 // opens, not before.
-test("Strict opens Format JS with the editor once the interview starts", async (t) => {
+it("Strict opens Format JS with the editor once the interview starts", async (t) => {
   const page = await interview(
     t,
     new URLSearchParams({ selection: "strict", language: "javascript" }),
-    (route) =>
-      route.fulfill({
-        json: grant("chargeback-pair-match", "format-after-readiness"),
-      }),
+    granting("format-after-readiness"),
   );
-  if (!page) return;
   assert.equal(await page.locator("#editor-format").isDisabled(), true);
   // Read the button in the same task that opens the editor, before anything
   // later in the start could set it again.
@@ -213,16 +206,12 @@ async function heldJudgeContext(t) {
   return { context, release };
 }
 
-test("Strict keeps the token's language when the assigned judge lands late", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("Strict keeps the token's language when the assigned judge lands late", async (t) => {
   const { context, release } = await heldJudgeContext(t);
   const page = await interview(
     t,
     "selection=strict&language=c",
-    (route) =>
-      route.fulfill({
-        json: grant("chargeback-pair-match", "delayed-language-assignment"),
-      }),
+    granting("delayed-language-assignment"),
     context,
   );
   await preflight(page);
@@ -232,10 +221,7 @@ test("Strict keeps the token's language when the assigned judge lands late", asy
   // The token named Python, so a judge enabling C afterwards does not switch
   // to it even though the candidate only waited.
   release();
-  await page.waitForFunction(
-    () =>
-      !document.querySelector('#language-select option[value="c"]').disabled,
-  );
+  await waitForEnabled(page, '#language-select option[value="c"]');
   assert.equal(await page.locator("#language-select").inputValue(), "python");
   assert.equal(await page.locator("#editor").inputValue(), code);
 });
@@ -244,17 +230,13 @@ test("Strict keeps the token's language when the assigned judge lands late", asy
 // asking for a token, with the workspace already open. A judge landing in
 // that turn switches to C only if the candidate has not committed to a tab.
 for (const action of ["wait", "edit", "choose", "run", "end"]) {
-  test(`Practice judge landing during the C wait respects ${action}`, async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
+  it(`Practice judge landing during the C wait respects ${action}`, async (t) => {
     const { context, release } = await heldJudgeContext(t);
     await context.clock.install();
     const page = await interview(
       t,
       "problem=chargeback-pair-match&language=c",
-      (route) =>
-        route.fulfill({
-          json: grant("chargeback-pair-match", "practice-c-wait"),
-        }),
+      granting("practice-c-wait"),
       context,
     );
     let tokens = 0;
@@ -288,10 +270,7 @@ for (const action of ["wait", "edit", "choose", "run", "end"]) {
     assert.equal(tokens, 0, "still inside the C wait");
     const token = action === "end" ? null : page.waitForRequest("**/api/token");
     release();
-    await page.waitForFunction(
-      () =>
-        !document.querySelector('#language-select option[value="c"]').disabled,
-    );
+    await waitForEnabled(page, '#language-select option[value="c"]');
     await page.waitForFunction(
       (language) =>
         document.querySelector("#language-select").value === language,
@@ -331,8 +310,7 @@ for (const action of ["wait", "edit", "choose", "run", "end"]) {
 // until it has started, so its interview ends through a report that arrives
 // during the join, after which the track publish fails.
 for (const selection of ["practice", "strict"]) {
-  test(`${selection === "strict" ? "Strict" : "Practice"} offers no fallback when its start fails after the interview ended`, async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
+  it(`${selection === "strict" ? "Strict" : "Practice"} offers no fallback when its start fails after the interview ended`, async (t) => {
     let respond;
     const responded = new Promise((resolve) => {
       respond = resolve;
@@ -410,8 +388,7 @@ for (const stage of ["token", "join"]) {
         : exit === "kept"
           ? `A page the back-forward cache keeps while its start awaits the ${stage} keeps the start`
           : `A page left while its start awaits the ${stage} ${stage === "join" ? "releases the start" : "has no start to release yet"}`;
-    test(name, async (t) => {
-      if (!browser) return t.skip("playwright chromium unavailable");
+    it(name, async (t) => {
       let respond;
       const responded = new Promise((resolve) => {
         respond = resolve;
@@ -517,13 +494,12 @@ for (const stage of ["token", "join"]) {
 // within a moment, so a slow join finds the page in `report` rather than
 // `ending`. That summary is no report from this room, and the join still
 // gives the room up.
-test("a join that outlasts the offline summary still leaves its room and releases devices", async (t) => {
-  const page = await interview(t, "problem=chargeback-pair-match", (route) =>
-    route.fulfill({
-      json: grant("chargeback-pair-match", "join-after-summary"),
-    }),
+it("a join that outlasts the offline summary still leaves its room and releases devices", async (t) => {
+  const page = await interview(
+    t,
+    "problem=chargeback-pair-match",
+    granting("join-after-summary"),
   );
-  if (!page) return;
   await page.evaluate(() => {
     window.roomJoinHeld = new Promise((resolve) => {
       window.releaseJoin = resolve;
@@ -553,11 +529,12 @@ test("a join that outlasts the offline summary still leaves its room and release
 
 // The microphone is the candidate's from preflight, so a mute pressed while
 // the room is still joining holds; the join must not paint it back as on.
-test("a mute pressed while the room joins is still shown once joined", async (t) => {
-  const page = await interview(t, "problem=chargeback-pair-match", (route) =>
-    route.fulfill({ json: grant("chargeback-pair-match", "mute-during-join") }),
+it("a mute pressed while the room joins is still shown once joined", async (t) => {
+  const page = await interview(
+    t,
+    "problem=chargeback-pair-match",
+    granting("mute-during-join"),
   );
-  if (!page) return;
   await page.evaluate(() => {
     window.roomJoinHeld = new Promise((resolve) => {
       window.releaseJoin = resolve;
@@ -623,10 +600,6 @@ async function holdTrackPublishes(page) {
 // is over, and the join starts nothing for it: the tracks end, and no
 // integrity event, which goes out only from a claimed stream, is published.
 async function reportDuringJoin(t, report) {
-  if (!browser) {
-    t.skip("playwright chromium unavailable");
-    return null;
-  }
   // Paused, so neither the receipt's bound nor the recovery's timers move
   // the page on while it is checked.
   const context = await browser.newContext();
@@ -635,10 +608,7 @@ async function reportDuringJoin(t, report) {
   const page = await interview(
     t,
     "problem=chargeback-pair-match",
-    (route) =>
-      route.fulfill({
-        json: grant("chargeback-pair-match", "report-during-join"),
-      }),
+    granting("report-during-join"),
     context,
   );
   await holdTrackPublishes(page);
@@ -668,11 +638,10 @@ async function reportDuringJoin(t, report) {
 // A complete report is still being received until its receipt has gone out,
 // and leaving the room then could drop that receipt. The delivered report
 // leaves the room itself afterwards.
-test("a report still being received when the join finishes keeps the room for its receipt", async (t) => {
+it("a report still being received when the join finishes keeps the room for its receipt", async (t) => {
   const page = await reportDuringJoin(t, {
     summary: "Delivered while the join was finishing.",
   });
-  if (!page) return;
   await page.evaluate(() => window.releasePublishes());
   // Past the receipt's 250 ms to leave.
   await page.clock.runFor(1_000);
@@ -685,8 +654,7 @@ test("a report still being received when the join finishes keeps the room for it
 // Once it is out, `receiveReport` has left this room, while the report stays
 // claimed until its history save settles. A join finishing then must not put
 // the left room back, or leaving the report would disconnect it again.
-test("a join finishing after a report's receipt went out does not take the room back", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("a join finishing after a report's receipt went out does not take the room back", async (t) => {
   const context = await browser.newContext();
   t.after(() => context.close());
   await context.clock.install();
@@ -706,10 +674,7 @@ test("a join finishing after a report's receipt went out does not take the room 
   const page = await interview(
     t,
     "problem=chargeback-pair-match",
-    (route) =>
-      route.fulfill({
-        json: grant("chargeback-pair-match", "receipt-before-join"),
-      }),
+    granting("receipt-before-join"),
     context,
   );
   await holdTrackPublishes(page);
@@ -750,8 +715,7 @@ test("a join finishing after a report's receipt went out does not take the room 
 
 // Publication alone does not start the interview. End during an integrity
 // write cancels startup without asking for evaluation or publishing more.
-test("Practice End during startup integrity publication leaves without a report", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("Practice End during startup integrity publication leaves without a report", async (t) => {
   // Paused, so no ending timer can move the page on while the start settles.
   const context = await browser.newContext();
   t.after(() => context.close());
@@ -759,10 +723,7 @@ test("Practice End during startup integrity publication leaves without a report"
   const page = await interview(
     t,
     "problem=chargeback-pair-match",
-    (route) =>
-      route.fulfill({
-        json: grant("chargeback-pair-match", "ended-in-integrity"),
-      }),
+    granting("ended-in-integrity"),
     context,
   );
   await page.evaluate(() => {
@@ -797,8 +758,7 @@ test("Practice End during startup integrity publication leaves without a report"
 // A report can land while the join is still publishing those events. It has
 // stopped the monitors by then, and recovery keeps the room for its retry,
 // so a heartbeat restarted behind it would go on publishing to that room.
-test("a report arriving while the join publishes integrity events starts no monitor behind it", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("a report arriving while the join publishes integrity events starts no monitor behind it", async (t) => {
   // Paused, so the heartbeat only beats when the clock is moved below.
   const context = await browser.newContext();
   t.after(() => context.close());
@@ -806,10 +766,7 @@ test("a report arriving while the join publishes integrity events starts no moni
   const page = await interview(
     t,
     "problem=chargeback-pair-match",
-    (route) =>
-      route.fulfill({
-        json: grant("chargeback-pair-match", "report-in-integrity"),
-      }),
+    granting("report-in-integrity"),
     context,
   );
   await page.evaluate(() => {
@@ -854,13 +811,12 @@ test("a report arriving while the join publishes integrity events starts no moni
 // The interviewer can end the session itself, so a report may arrive while
 // the join is still publishing tracks. One that offers recovery needs this
 // room for its retry.
-test("a report arriving while the join publishes tracks keeps the room for recovery", async (t) => {
+it("a report arriving while the join publishes tracks keeps the room for recovery", async (t) => {
   const page = await reportDuringJoin(t, {
     incomplete: true,
     summary: "503",
     reportRecovery: { expiresInSeconds: 300, retryAfterSeconds: 30 },
   });
-  if (!page) return;
   assert.equal(
     await page.locator("#ending-title").textContent(),
     "Evaluation temporarily unavailable",
@@ -884,8 +840,7 @@ test("a report arriving while the join publishes tracks keeps the room for recov
 
 // Startup End requests no evaluation. A late report cannot undo that exit;
 // reports already being received or recovered have their own cases above.
-test("Practice startup End ignores a late recovering report during the join", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("Practice startup End ignores a late recovering report during the join", async (t) => {
   // Paused, so the summary's 300 ms runs only when the clock is moved below.
   const context = await browser.newContext();
   t.after(() => context.close());
@@ -893,10 +848,7 @@ test("Practice startup End ignores a late recovering report during the join", as
   const page = await interview(
     t,
     "problem=chargeback-pair-match",
-    (route) =>
-      route.fulfill({
-        json: grant("chargeback-pair-match", "recovery-over-summary"),
-      }),
+    granting("recovery-over-summary"),
     context,
   );
   await holdTrackPublishes(page);
@@ -928,13 +880,12 @@ test("Practice startup End ignores a late recovering report during the join", as
 // On a running clock the offline summary can be on screen before a slow join
 // finishes, and a report the interviewer sends then is ignored. It holds
 // nothing up: the join still leaves its room and starts nothing.
-test("a report arriving after the offline summary does not keep a slow join's room", async (t) => {
-  const page = await interview(t, "problem=chargeback-pair-match", (route) =>
-    route.fulfill({
-      json: grant("chargeback-pair-match", "report-after-summary"),
-    }),
+it("a report arriving after the offline summary does not keep a slow join's room", async (t) => {
+  const page = await interview(
+    t,
+    "problem=chargeback-pair-match",
+    granting("report-after-summary"),
   );
-  if (!page) return;
   await holdTrackPublishes(page);
   await preflight(page);
   await page.waitForFunction(() => window.roomJoins.length === 1);
@@ -975,8 +926,7 @@ for (const [remembered, picked, expected] of [
   [null, "javascript", "javascript"],
   ["c", null, "python"],
 ]) {
-  test(`Strict starts the assigned problem in ${expected} when ${remembered ?? "nothing"} is remembered and ${picked ?? "nothing"} is picked`, async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
+  it(`Strict starts the assigned problem in ${expected} when ${remembered ?? "nothing"} is remembered and ${picked ?? "nothing"} is picked`, async (t) => {
     // Compiled runs on, so C is withheld for want of a judge rather than by
     // the server.
     const context = await rememberingContext(
@@ -1027,7 +977,7 @@ for (const [remembered, picked, expected] of [
 }
 
 for (const loginRequired of [false, true]) {
-  test(`Strict redirects guests to sign in when loginRequired is ${loginRequired}`, async (t) => {
+  it(`Strict redirects guests to sign in when loginRequired is ${loginRequired}`, async (t) => {
     let requests = 0;
     const page = await interview(
       t,
@@ -1039,13 +989,12 @@ for (const loginRequired of [false, true]) {
       browser,
       { signedIn: false, loginRequired, guestModeAvailable: true },
     );
-    if (!page) return;
     await page.waitForURL(`${base}/`);
     assert.equal(requests, 0);
   });
 }
 
-test("Practice guests still join their specified problem after preflight", async (t) => {
+it("Practice guests still join their specified problem after preflight", async (t) => {
   const requests = [];
   const page = await interview(
     t,
@@ -1065,7 +1014,6 @@ test("Practice guests still join their specified problem after preflight", async
     browser,
     { signedIn: false, loginRequired: true, guestModeAvailable: true },
   );
-  if (!page) return;
   await preflight(page);
   await page.waitForFunction(() => window.roomJoins.length === 1);
   assert.equal(requests.length, 1);
@@ -1074,7 +1022,7 @@ test("Practice guests still join their specified problem after preflight", async
   assert.equal(requests[0].previousAssignment, undefined);
 });
 
-test("Strict refresh keeps difficulty, ignores URL problem and joins a fresh assignment", async (t) => {
+it("Strict refresh keeps difficulty, ignores URL problem and joins a fresh assignment", async (t) => {
   const calls = [];
   const pages = ["chargeback-pair-match", "kiosk-panel-mirror-audit"];
   const page = await interview(
@@ -1087,7 +1035,6 @@ test("Strict refresh keeps difficulty, ignores URL problem and joins a fresh ass
       });
     },
   );
-  if (!page) return;
   let warnings = 0;
   page.on("dialog", () => warnings++);
   assert.equal(calls.length, 0);
@@ -1112,13 +1059,7 @@ test("Strict refresh keeps difficulty, ignores URL problem and joins a fresh ass
   assert.equal(calls[0].codeExecution, undefined);
   assert.equal(calls[0].problemId, undefined);
   assert.equal(calls[0].previousAssignment, undefined);
-  assert.equal(
-    await page.evaluate(
-      (key) => sessionStorage.getItem(key),
-      STRICT_ASSIGNMENT_KEY,
-    ),
-    "receipt-1",
-  );
+  assert.equal(await storedReceipt(page), "receipt-1");
   // A transport reconnect reuses this attempt and does not reallocate.
   await page.evaluate(() => {
     for (const event of ["Reconnecting", "Reconnected"])
@@ -1162,21 +1103,16 @@ test("Strict refresh keeps difficulty, ignores URL problem and joins a fresh ass
   );
 });
 
-test("Practice reopens its URL problem and keeps the existing offline fallback", async (t) => {
+it("Practice reopens its URL problem and keeps the existing offline fallback", async (t) => {
   const calls = [];
   const page = await interview(t, "problem=chargeback-pair-match", (route) => {
     calls.push(route.request().postDataJSON());
     return route.fulfill({ status: 503, json: { error: "No provider" } });
   });
-  if (!page) return;
   for (let attempt = 0; attempt < 2; attempt++) {
     if (attempt) await page.reload();
     await preflight(page);
-    await page.waitForFunction(() =>
-      document
-        .querySelector("#transcript-panel")
-        .textContent.includes("Offline mode is ready"),
-    );
+    await waitForWords(page, "#transcript-panel", "Offline mode is ready");
     assert.equal(calls[attempt].problemId, "chargeback-pair-match");
     assert.equal(calls[attempt].selectionMode, undefined);
     assert.equal(calls[attempt].difficulties, undefined);
@@ -1185,8 +1121,7 @@ test("Practice reopens its URL problem and keeps the existing offline fallback",
   }
 });
 
-test("a refused Strict assignment returns to the lobby without retrying or spending its receipt", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("a refused Strict assignment returns to the lobby without retrying or spending its receipt", async (t) => {
   const { context, consents } = await consentContext(t);
   const calls = [];
   const message = "Selection unavailable. Retry media preflight.";
@@ -1225,21 +1160,14 @@ test("a refused Strict assignment returns to the lobby without retrying or spend
   assert.equal(page.url(), `${base}/interview.html?${query}`);
   assert.equal(calls.length, 1);
   assert.equal(consents.length, 1);
-  assert.equal(
-    await page.evaluate(
-      (key) => sessionStorage.getItem(key),
-      STRICT_ASSIGNMENT_KEY,
-    ),
-    "previous",
-  );
+  assert.equal(await storedReceipt(page), "previous");
   await page.locator("#audio-check-leave").click();
   await page.waitForURL(`${base}/`);
   assert.equal(calls.length, 1);
   assert.equal(consents.length, 1);
 });
 
-test("an invalid Strict receipt is cleared only by explicitly starting a new selection sequence", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("an invalid Strict receipt is cleared only by explicitly starting a new selection sequence", async (t) => {
   const { context, consents } = await consentContext(t);
   const calls = [];
   const query = "selection=strict&difficulty=Easy&difficulty=Hard";
@@ -1271,13 +1199,7 @@ test("an invalid Strict receipt is cleared only by explicitly starting a new sel
     "Start a new selection sequence",
   );
   assert.equal(await page.locator("#audio-check-join").isEnabled(), true);
-  assert.equal(
-    await page.evaluate(
-      (key) => sessionStorage.getItem(key),
-      STRICT_ASSIGNMENT_KEY,
-    ),
-    "invalid-receipt",
-  );
+  assert.equal(await storedReceipt(page), "invalid-receipt");
   assert.equal(calls.length, 1);
   assert.equal(consents.length, 1);
 
@@ -1286,13 +1208,7 @@ test("an invalid Strict receipt is cleared only by explicitly starting a new sel
   await reloaded;
   await page.locator("#audio-check").waitFor();
   assert.equal(page.url(), `${base}/interview.html?${query}`);
-  assert.equal(
-    await page.evaluate(
-      (key) => sessionStorage.getItem(key),
-      STRICT_ASSIGNMENT_KEY,
-    ),
-    null,
-  );
+  assert.equal(await storedReceipt(page), null);
   assert.equal(calls.length, 1);
   assert.equal(consents.length, 1);
   assert.equal(await page.locator("#audio-check-join").isDisabled(), true);
@@ -1307,8 +1223,7 @@ test("an invalid Strict receipt is cleared only by explicitly starting a new sel
 });
 
 for (const failure of ["throws", "silently retains"]) {
-  test(`an invalid Strict receipt cannot restart when storage ${failure} the receipt removal`, async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
+  it(`an invalid Strict receipt cannot restart when storage ${failure} the receipt removal`, async (t) => {
     const { context, consents } = await consentContext(t);
     let calls = 0;
     const message = "Selection unavailable.";
@@ -1348,18 +1263,11 @@ for (const failure of ["throws", "silently retains"]) {
     assert.equal(calls, 1);
     assert.equal(consents.length, 1);
     assert.equal(await page.locator("#audio-check-join").isEnabled(), true);
-    assert.equal(
-      await page.evaluate(
-        (key) => sessionStorage.getItem(key),
-        STRICT_ASSIGNMENT_KEY,
-      ),
-      "invalid-receipt",
-    );
+    assert.equal(await storedReceipt(page), "invalid-receipt");
   });
 }
 
-test("a temporary Strict refusal retains its receipt and retries only after another media preflight", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("a temporary Strict refusal retains its receipt and retries only after another media preflight", async (t) => {
   const { context, consents } = await consentContext(t);
   const calls = [];
   const message = "strict_no_alternative";
@@ -1399,13 +1307,7 @@ test("a temporary Strict refusal retains its receipt and retries only after anot
   await page.locator("#audio-check").waitFor();
   assert.equal(calls.length, 1);
   assert.equal(consents.length, 1);
-  assert.equal(
-    await page.evaluate(
-      (key) => sessionStorage.getItem(key),
-      STRICT_ASSIGNMENT_KEY,
-    ),
-    "previous",
-  );
+  assert.equal(await storedReceipt(page), "previous");
   await preflight(page);
   await page.waitForFunction(() => window.roomJoins.length === 1);
   assert.equal(calls.length, 2);
@@ -1415,8 +1317,7 @@ test("a temporary Strict refusal retains its receipt and retries only after anot
 
 for (const failure of ["headers", "body", 408, 504]) {
   for (const strict of [true, false]) {
-    test(`${strict ? "Strict" : "Practice"} handles token timeout at ${failure} without changing mode`, async (t) => {
-      if (!browser) return t.skip("playwright chromium unavailable");
+    it(`${strict ? "Strict" : "Practice"} handles token timeout at ${failure} without changing mode`, async (t) => {
       const { context, consents } = await consentContext(t);
       const requests = [];
       if (typeof failure === "string") {
@@ -1475,19 +1376,9 @@ for (const failure of ["headers", "body", 408, 504]) {
           await page.locator("#presence-banner").textContent(),
           /Offline (?:mode|practice)/,
         );
-        assert.equal(
-          await page.evaluate(
-            (key) => sessionStorage.getItem(key),
-            STRICT_ASSIGNMENT_KEY,
-          ),
-          "previous",
-        );
+        assert.equal(await storedReceipt(page), "previous");
       } else {
-        await page.waitForFunction(() =>
-          document
-            .querySelector("#transcript-panel")
-            .textContent.includes("Offline mode is ready"),
-        );
+        await waitForWords(page, "#transcript-panel", "Offline mode is ready");
         assert.equal(await page.locator("#editor").isEnabled(), true);
         assert.equal(await page.locator("#audio-check").isHidden(), true);
         assert.equal(await page.evaluate(() => window.roomJoins.length), 0);
@@ -1508,8 +1399,7 @@ for (const failure of ["headers", "body", 408, 504]) {
 }
 
 for (const strict of [true, false]) {
-  test(`${strict ? "Strict" : "Practice"} handles the token deadline signal without an automatic retry`, async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
+  it(`${strict ? "Strict" : "Practice"} handles the token deadline signal without an automatic retry`, async (t) => {
     const { context, consents } = await consentContext(t);
     await context.addInitScript(() => {
       const nativeFetch = window.fetch;
@@ -1575,11 +1465,7 @@ for (const strict of [true, false]) {
       );
       assert.equal(await page.locator("#audio-check-join").isEnabled(), true);
     } else {
-      await page.waitForFunction(() =>
-        document
-          .querySelector("#transcript-panel")
-          .textContent.includes("Offline mode is ready"),
-      );
+      await waitForWords(page, "#transcript-panel", "Offline mode is ready");
       assert.equal(await page.locator("#agent-state").textContent(), "Offline");
       assert.equal(
         await page.locator("#presence-banner").textContent(),
@@ -1592,18 +1478,11 @@ for (const strict of [true, false]) {
     assert.equal(consents.length, 1);
     assert.equal(requests, 0);
     assert.equal(await page.evaluate(() => window.tokenFetches), 1);
-    assert.equal(
-      await page.evaluate(
-        (key) => sessionStorage.getItem(key),
-        STRICT_ASSIGNMENT_KEY,
-      ),
-      "previous",
-    );
+    assert.equal(await storedReceipt(page), "previous");
   });
 }
 
-test("a Strict HTTP 504 with a non-JSON body retains its timeout status", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("a Strict HTTP 504 with a non-JSON body retains its timeout status", async (t) => {
   const { context, consents } = await consentContext(t);
   let calls = 0;
   const page = await interview(
@@ -1638,24 +1517,13 @@ test("a Strict HTTP 504 with a non-JSON body retains its timeout status", async 
   assert.equal(consents.length, 1);
 });
 
-test("a missing Strict problem retains its receipt without loading the fallback into an interview", async (t) => {
+it("a missing Strict problem retains its receipt without loading the fallback into an interview", async (t) => {
   const page = await interview(t, "selection=strict", (route) =>
     route.fulfill({ json: grant("missing-problem", "new-receipt") }),
   );
-  if (!page) return;
   await preflight(page);
-  await page.waitForFunction(
-    () =>
-      document.querySelector("#audio-check-join").textContent ===
-      "Retry media preflight",
-  );
-  assert.equal(
-    await page.evaluate(
-      (key) => sessionStorage.getItem(key),
-      STRICT_ASSIGNMENT_KEY,
-    ),
-    "new-receipt",
-  );
+  await waitForText(page, "#audio-check-join", "Retry media preflight");
+  assert.equal(await storedReceipt(page), "new-receipt");
   assert.equal(await page.evaluate(() => window.roomJoins.length), 0);
   assert.equal(
     await page.locator("#problem-title").textContent(),
@@ -1663,24 +1531,19 @@ test("a missing Strict problem retains its receipt without loading the fallback 
   );
 });
 
-test("blocked storage refuses Strict before requesting an attempt", async (t) => {
+it("blocked storage refuses Strict before requesting an attempt", async (t) => {
   let calls = 0;
   const page = await interview(t, "selection=strict", (route) => {
     calls++;
     return route.fulfill({ json: grant("chargeback-pair-match", "receipt") });
   });
-  if (!page) return;
   await page.evaluate(() => {
     Storage.prototype.setItem = () => {
       throw new Error("blocked");
     };
   });
   await preflight(page);
-  await page.waitForFunction(
-    () =>
-      document.querySelector("#audio-check-join").textContent ===
-      "Retry media preflight",
-  );
+  await waitForText(page, "#audio-check-join", "Retry media preflight");
   assert.equal(calls, 0);
   assert.match(
     await page.locator("#audio-check-status").textContent(),
@@ -1688,13 +1551,12 @@ test("blocked storage refuses Strict before requesting an attempt", async (t) =>
   );
 });
 
-test("two Strict tabs keep separate previous assignments in the same browser context", async (t) => {
+it("two Strict tabs keep separate previous assignments in the same browser context", async (t) => {
   const firstCalls = [];
   const first = await interview(t, "selection=strict", (route) => {
     firstCalls.push(route.request().postDataJSON());
     return route.fulfill({ json: grant("chargeback-pair-match", "first-tab") });
   });
-  if (!first) return;
   await preflight(first);
   await first.waitForFunction(() => window.roomJoins.length === 1);
   const secondCalls = [];
@@ -1713,23 +1575,11 @@ test("two Strict tabs keep separate previous assignments in the same browser con
   await second.waitForFunction(() => window.roomJoins.length === 1);
   assert.equal(firstCalls[0].previousAssignment, undefined);
   assert.equal(secondCalls[0].previousAssignment, undefined);
-  assert.equal(
-    await first.evaluate(
-      (key) => sessionStorage.getItem(key),
-      STRICT_ASSIGNMENT_KEY,
-    ),
-    "first-tab",
-  );
-  assert.equal(
-    await second.evaluate(
-      (key) => sessionStorage.getItem(key),
-      STRICT_ASSIGNMENT_KEY,
-    ),
-    "second-tab",
-  );
+  assert.equal(await storedReceipt(first), "first-tab");
+  assert.equal(await storedReceipt(second), "second-tab");
 });
 
-test("a receipt write failing after allocation cannot reveal or join the assigned problem", async (t) => {
+it("a receipt write failing after allocation cannot reveal or join the assigned problem", async (t) => {
   let calls = 0;
   const page = await interview(t, "selection=strict", async (route) => {
     calls++;
@@ -1740,13 +1590,8 @@ test("a receipt write failing after allocation cannot reveal or join the assigne
     });
     await route.fulfill({ json: grant("chargeback-pair-match", "new") });
   });
-  if (!page) return;
   await preflight(page);
-  await page.waitForFunction(
-    () =>
-      document.querySelector("#audio-check-join").textContent ===
-      "Retry media preflight",
-  );
+  await waitForText(page, "#audio-check-join", "Retry media preflight");
   assert.equal(calls, 1);
   assert.equal(
     await page.locator("#problem-title").textContent(),
@@ -1755,13 +1600,12 @@ test("a receipt write failing after allocation cannot reveal or join the assigne
   assert.equal(await page.evaluate(() => window.roomJoins.length), 0);
 });
 
-test("a failed preflight starts no Strict attempt", async (t) => {
+it("a failed preflight starts no Strict attempt", async (t) => {
   let calls = 0;
   const page = await interview(t, "selection=strict", (route) => {
     calls++;
     return route.fulfill({ status: 500 });
   });
-  if (!page) return;
   // The output confirmation is deliberately absent, even after microphone
   // sampling has succeeded and the optional camera has been skipped.
   await page.locator("#camera-skip").click();
@@ -1769,7 +1613,7 @@ test("a failed preflight starts no Strict attempt", async (t) => {
   assert.equal(calls, 0);
 });
 
-test("Strict can undo Camera Skip without allocating an attempt", async (t) => {
+it("Strict can undo Camera Skip without allocating an attempt", async (t) => {
   const calls = [];
   const page = await interview(t, "selection=strict", (route) => {
     calls.push(route.request().postDataJSON());
@@ -1777,7 +1621,6 @@ test("Strict can undo Camera Skip without allocating an attempt", async (t) => {
       json: grant("chargeback-pair-match", "camera-receipt"),
     });
   });
-  if (!page) return;
   await page.locator("#audio-heard").click();
   await page.locator("#camera-skip").click();
   await page.locator("#audio-check-join:not([disabled])").waitFor();
@@ -1801,13 +1644,8 @@ test("Strict can undo Camera Skip without allocating an attempt", async (t) => {
   assert.equal(calls[0].problemId, undefined);
 });
 
-test("the lobby defaults to Practice and starts Strict without a selected problem URL", async (t) => {
-  if (!browser) {
-    t.skip("playwright chromium unavailable");
-    return;
-  }
-  const page = await browser.newPage();
-  t.after(() => page.close());
+it("the lobby defaults to Practice and starts Strict without a selected problem URL", async (t) => {
+  const page = await openPage(t);
   await page.route("**/api/session", (route) =>
     route.fulfill({
       json: { signedIn: true, user: { login: "candidate" } },
@@ -1922,16 +1760,10 @@ test("the lobby defaults to Practice and starts Strict without a selected proble
     "editorMonospace",
   ])
     assert.equal(url.searchParams.get(parameter), "0", parameter);
-  assert.equal(
-    await page.evaluate(
-      (key) => sessionStorage.getItem(key),
-      STRICT_ASSIGNMENT_KEY,
-    ),
-    null,
-  );
+  assert.equal(await storedReceipt(page), null);
 });
 
-test("restoring a Strict preflight page from history repeats preflight without allocating an attempt", async (t) => {
+it("restoring a Strict preflight page from history repeats preflight without allocating an attempt", async (t) => {
   let calls = 0;
   const page = await interview(t, "selection=strict", (route) => {
     calls++;
@@ -1939,7 +1771,6 @@ test("restoring a Strict preflight page from history repeats preflight without a
       json: grant("chargeback-pair-match", "history-receipt"),
     });
   });
-  if (!page) return;
   await page.locator("#audio-check").waitFor({ state: "visible" });
   await page.evaluate(
     (key) => sessionStorage.setItem(key, "history-receipt"),
@@ -1948,11 +1779,7 @@ test("restoring a Strict preflight page from history repeats preflight without a
   const reloaded = page.waitForEvent("domcontentloaded");
   // Chromium's automation disables BFCache. Exercise its persisted-pageshow
   // signal, as the lobby restore tests do, without weakening the unload path.
-  await page.evaluate(() =>
-    window.dispatchEvent(
-      new PageTransitionEvent("pageshow", { persisted: true }),
-    ),
-  );
+  await restorePage(page);
   await reloaded;
   await page.locator("#audio-check").waitFor({ state: "visible" });
   assert.equal(
@@ -1961,17 +1788,11 @@ test("restoring a Strict preflight page from history repeats preflight without a
   );
   assert.equal(await page.locator("#editor").inputValue(), "");
   assert.equal(calls, 0);
-  assert.equal(
-    await page.evaluate(
-      (key) => sessionStorage.getItem(key),
-      STRICT_ASSIGNMENT_KEY,
-    ),
-    "history-receipt",
-  );
+  assert.equal(await storedReceipt(page), "history-receipt");
 });
 
 for (const selection of ["strict", "practice"]) {
-  test(`a cached ${selection} interview preserves its active attempt and unload warning`, async (t) => {
+  it(`a cached ${selection} interview preserves its active attempt and unload warning`, async (t) => {
     let calls = 0;
     const query = new URLSearchParams({
       selection,
@@ -1983,7 +1804,6 @@ for (const selection of ["strict", "practice"]) {
         json: grant("chargeback-pair-match", "active-history-receipt"),
       });
     });
-    if (!page) return;
     await preflight(page);
     await page.locator("#editor:not([disabled])").waitFor();
     await page.waitForFunction(() => window.roomJoins.length >= 1);
@@ -2014,18 +1834,12 @@ for (const selection of ["strict", "practice"]) {
     assert.equal(calls, 1);
     assert.equal(await page.evaluate(() => window.roomJoins.length), 1);
     if (selection === "strict")
-      assert.equal(
-        await page.evaluate(
-          (key) => sessionStorage.getItem(key),
-          STRICT_ASSIGNMENT_KEY,
-        ),
-        "active-history-receipt",
-      );
+      assert.equal(await storedReceipt(page), "active-history-receipt");
   });
 }
 
 for (const saved of [false, true]) {
-  test(
+  it(
     saved
       ? "a cached Strict page returns to preflight after its report is saved"
       : "a cached Strict page keeps a report that failed both history saves",
@@ -2038,7 +1852,6 @@ for (const saved of [false, true]) {
           json: grant("chargeback-pair-match", "report-history-receipt"),
         });
       });
-      if (!page) return;
       await page.route("**/api/reports", (route) => {
         assert.equal(route.request().method(), "POST");
         reportSaves++;
@@ -2084,11 +1897,7 @@ for (const saved of [false, true]) {
       );
       if (saved) {
         const reloaded = page.waitForEvent("domcontentloaded");
-        await page.evaluate(() =>
-          window.dispatchEvent(
-            new PageTransitionEvent("pageshow", { persisted: true }),
-          ),
-        );
+        await restorePage(page);
         await reloaded;
         await page.locator("#audio-check").waitFor({ state: "visible" });
         assert.equal(await page.locator("#report-modal").isVisible(), false);
@@ -2111,18 +1920,12 @@ for (const saved of [false, true]) {
       }
       assert.equal(calls, 1);
       assert.equal(reportSaves, 1);
-      assert.equal(
-        await page.evaluate(
-          (key) => sessionStorage.getItem(key),
-          STRICT_ASSIGNMENT_KEY,
-        ),
-        "report-history-receipt",
-      );
+      assert.equal(await storedReceipt(page), "report-history-receipt");
     },
   );
 }
 
-test("Strict assignment, reconnect and refresh retain disabled editor assistance and execution", async (t) => {
+it("Strict assignment, reconnect and refresh retain disabled editor assistance and execution", async (t) => {
   const calls = [];
   const pages = ["chargeback-pair-match", "kiosk-panel-mirror-audit"];
   const query = new URLSearchParams({
@@ -2140,7 +1943,6 @@ test("Strict assignment, reconnect and refresh retain disabled editor assistance
       json: grant(pages[calls.length - 1], `options-${calls.length}`),
     });
   });
-  if (!page) return;
   const parsers = [];
   page.on("request", (request) => {
     if (new URL(request.url()).pathname.startsWith("/vendor/tree-sitter"))
@@ -2209,7 +2011,7 @@ for (const [levels, assigned] of [
   [["Hard"], "terrain-runoff-pooling"],
   [["Easy", "Hard"], "terrain-runoff-pooling"],
 ]) {
-  test(`Strict forwards ${levels.join("/")} to the server and loads its assignment`, async (t) => {
+  it(`Strict forwards ${levels.join("/")} to the server and loads its assignment`, async (t) => {
     const calls = [];
     const query = new URLSearchParams({
       selection: "strict",
@@ -2220,7 +2022,6 @@ for (const [levels, assigned] of [
       calls.push(route.request().postDataJSON());
       return route.fulfill({ json: grant(assigned, "difficulty-receipt") });
     });
-    if (!page) return;
     await preflight(page);
     await page.waitForFunction(() => window.roomJoins.length === 1);
     assert.equal(calls.length, 1);
@@ -2238,8 +2039,7 @@ for (const [levels, assigned] of [
   });
 }
 
-test("an invalid Strict URL difficulty returns to the lobby without broadening or retrying selection", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("an invalid Strict URL difficulty returns to the lobby without broadening or retrying selection", async (t) => {
   const { context, consents } = await consentContext(t);
   const calls = [];
   const message = "Choose different options. Retry media preflight.";
@@ -2274,13 +2074,8 @@ test("an invalid Strict URL difficulty returns to the lobby without broadening o
   assert.equal(consents.length, 1);
 });
 
-test("Practice still filters by difficulty and opens a specifically chosen problem after switching modes", async (t) => {
-  if (!browser) {
-    t.skip("playwright chromium unavailable");
-    return;
-  }
-  const page = await browser.newPage();
-  t.after(() => page.close());
+it("Practice still filters by difficulty and opens a specifically chosen problem after switching modes", async (t) => {
+  const page = await openPage(t);
   await page.route("**/api/session", (route) =>
     route.fulfill({
       json: { signedIn: true, user: { login: "candidate" } },
@@ -2320,8 +2115,7 @@ test("Practice still filters by difficulty and opens a specifically chosen probl
   );
 });
 
-test("Restore Starter is harmless while Strict waits for its assigned problem", async (t) => {
-  if (!browser) return t.skip("playwright chromium unavailable");
+it("Restore Starter is harmless while Strict waits for its assigned problem", async (t) => {
   let release;
   let requested;
   const pending = new Promise((resolve) => {
@@ -2353,8 +2147,7 @@ test("Restore Starter is harmless while Strict waits for its assigned problem", 
 });
 
 for (const outcome of ["success", "failure"]) {
-  test(`Strict keeps Run disabled through a slow connection and ${outcome}`, async (t) => {
-    if (!browser) return t.skip("playwright chromium unavailable");
+  it(`Strict keeps Run disabled through a slow connection and ${outcome}`, async (t) => {
     let releaseJudge;
     const judge = new Promise((resolve) => {
       releaseJudge = resolve;
@@ -2477,7 +2270,7 @@ for (const outcome of ["success", "failure"]) {
   });
 }
 
-test("Strict Run follows reconnect, terminal disconnect and ending states", async (t) => {
+it("Strict Run follows reconnect, terminal disconnect and ending states", async (t) => {
   const calls = [];
   const page = await interview(t, "selection=strict", (route) => {
     calls.push(route.request().postDataJSON());
@@ -2485,7 +2278,6 @@ test("Strict Run follows reconnect, terminal disconnect and ending states", asyn
       json: grant("chargeback-pair-match", "run-lifecycle"),
     });
   });
-  if (!page) return;
   await preflight(page);
   await page.locator("#end:not([disabled])").waitFor();
   await page.locator("#run-tests:not([disabled])").waitFor();

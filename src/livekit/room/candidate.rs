@@ -81,7 +81,9 @@ pub fn candidate_identity_matches(identity: &str, metadata: &str) -> bool {
                 .as_str()
                 .map(str::to_owned)
         })
-        .is_some_and(|minted| minted == identity && minted.starts_with("candidate-"))
+        .is_some_and(|minted| {
+            minted == identity && minted.starts_with(crate::token::CANDIDATE_IDENTITY_PREFIX)
+        })
 }
 
 /// Only the candidate this interview bootstrapped from may drive the runtime.

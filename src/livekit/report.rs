@@ -15,8 +15,8 @@ use std::time::Duration;
 
 use crate::agent::{
     ModelInputKind, ReportPromptInput, RuntimeState, final_report, format_test_run,
-    framework_evidence_json, interview_contract_json, report_prompt,
-    report_system_instruction_for_examples, rolling_assessment, transcript_for_report,
+    framework_evidence_json, interview_contract_json, report_prompt, report_system_instruction,
+    rolling_assessment, transcript_for_report,
 };
 use crate::gemini::{GeminiKeys, ReportMaterial, generate_report_with_keys};
 use crate::runtime::{RuntimeBootstrap, TOPIC_REPORT};
@@ -50,10 +50,7 @@ fn freeze_report_prompt(
         ModelInputKind::FinalReport,
         &format!(
             "{}\n\n{prompt}",
-            report_system_instruction_for_examples(
-                boot.interview_mode,
-                boot.example_drawing_enabled
-            )
+            report_system_instruction(boot.interview_mode, boot.example_drawing_enabled)
         ),
     );
     prompt
@@ -190,14 +187,13 @@ pub(super) fn candidate_ack(topic: Option<&str>, payload: &[u8]) -> Option<DataP
     serde_json::from_slice::<serde_json::Value>(payload)
         .ok()
         .filter(serde_json::Value::is_object)?;
-    super::browser_packet(
+    Some(super::browser_packet(
         crate::runtime::TOPIC_CONTROL,
         &serde_json::json!({
             "type": "report_received",
             "deliveryId": crate::sha256_hex(&[payload]),
         }),
-    )
-    .ok()
+    ))
 }
 
 /// Whether a report payload is the final report, not the provisional one that
@@ -420,28 +416,18 @@ fn report_readiness(keys: &GeminiKeys) -> Readiness {
     }
 }
 
-fn recovery_request(
+/// Whether a packet is the candidate's own control message of this kind. Only
+/// the original candidate may ask for a report again or drop it, so a bystander
+/// in the room cannot cancel somebody else's.
+fn candidate_asks(
+    kind: &str,
     topic: Option<&str>,
     sender: Option<&str>,
     candidate: &str,
     payload: &[u8],
 ) -> bool {
     super::interview_packet(topic, sender, candidate, payload).is_some_and(|(topic, payload)| {
-        topic == crate::runtime::TOPIC_CONTROL && payload["type"] == "retry_report"
-    })
-}
-
-/// Whether a packet is the candidate asking to drop the report. Same sender
-/// rule as `recovery_request`: only the original candidate may say it, so a
-/// bystander in the room cannot cancel somebody else's report.
-fn skip_request(
-    topic: Option<&str>,
-    sender: Option<&str>,
-    candidate: &str,
-    payload: &[u8],
-) -> bool {
-    super::interview_packet(topic, sender, candidate, payload).is_some_and(|(topic, payload)| {
-        topic == crate::runtime::TOPIC_CONTROL && payload["type"] == "skip_report"
+        topic == crate::runtime::TOPIC_CONTROL && payload["type"] == kind
     })
 }
 
@@ -471,7 +457,13 @@ pub(super) async fn wait_for_skip(events: &mut super::RoomEventReader, candidate
         } = event
         {
             let sender = participant.as_ref().map(|p| p.identity().0);
-            if skip_request(topic.as_deref(), sender.as_deref(), candidate, &payload) {
+            if candidate_asks(
+                "skip_report",
+                topic.as_deref(),
+                sender.as_deref(),
+                candidate,
+                &payload,
+            ) {
                 return;
             }
         }
@@ -570,7 +562,13 @@ fn recovery_event(event: Option<::livekit::RoomEvent>, candidate: &str) -> Recov
             ..
         }) => {
             let sender = participant.as_ref().map(|p| p.identity().0);
-            if recovery_request(topic.as_deref(), sender.as_deref(), candidate, &payload) {
+            if candidate_asks(
+                "retry_report",
+                topic.as_deref(),
+                sender.as_deref(),
+                candidate,
+                &payload,
+            ) {
                 RecoveryEvent::Retry
             } else {
                 RecoveryEvent::Ignore
@@ -607,17 +605,8 @@ impl RecoveryRoom for LiveRecoveryRoom<'_> {
         // A notice that cannot be sent leaves the page on its own fallback
         // timers, which is no worse than before notices existed, so it is
         // published once and never waits for a receipt.
-        let sent: Result<(), Box<dyn std::error::Error + Send + Sync>> =
-            match browser_packet(crate::runtime::TOPIC_CONTROL, &recovery_notice(notice)) {
-                Ok(packet) => self
-                    .room
-                    .local_participant()
-                    .publish_data(packet)
-                    .await
-                    .map_err(Into::into),
-                Err(error) => Err(error.into()),
-            };
-        if let Err(error) = sent {
+        let packet = browser_packet(crate::runtime::TOPIC_CONTROL, &recovery_notice(notice));
+        if let Err(error) = self.room.local_participant().publish_data(packet).await {
             eprintln!("codetrial report_recovery_notice_failed notice={notice:?} error={error}");
         }
     }
@@ -678,6 +667,14 @@ fn track_presence(
     std::ops::ControlFlow::Continue(())
 }
 
+/// Starts the rejoin grace if the roster no longer has the candidate, for a
+/// departure no event has said yet. A grace already running keeps its start.
+fn roster_presence(events: &impl RecoveryRoom, presence: &mut super::CandidatePresence) {
+    if !events.candidate_present() {
+        presence.left(tokio::time::Instant::now().into_std());
+    }
+}
+
 /// `unconfirmed` is the provisional report when no receipt came back for it.
 /// The candidate may have dropped before it arrived, so a rejoin republishes
 /// it; without that the rejoined page never learns a retry is on offer.
@@ -694,9 +691,7 @@ async fn recover_report(
     // replayed, so absence starts the rejoin grace here instead of the wait
     // holding the slot for a retry from nobody.
     let mut presence = super::CandidatePresence::default();
-    if !events.candidate_present() {
-        presence.left(tokio::time::Instant::now().into_std());
-    }
+    roster_presence(events, &mut presence);
     loop {
         let event = tokio::select! {
             biased;
@@ -722,9 +717,7 @@ async fn recover_report(
                 }
             }
             // The delivery read the events a departure would have arrived on.
-            if !events.candidate_present() {
-                presence.left(tokio::time::Instant::now().into_std());
-            }
+            roster_presence(events, &mut presence);
             continue;
         }
         let RecoveryEvent::Retry = event else {
@@ -757,6 +750,12 @@ async fn recover_report(
     tokio::pin!(generation);
     let mut generated = None;
     loop {
+        // The roster drops a candidate before their departure is read here, so
+        // it is asked before the report is let go: one published to an empty
+        // room is not sent again.
+        if generated.is_some() {
+            roster_presence(events, &mut presence);
+        }
         if presence.deadline(REJOIN_GRACE).is_none()
             && let Some(result) = generated.take()
         {
@@ -881,7 +880,7 @@ async fn run_recovery(
     else {
         let (published, ()) = tokio::join!(
             async {
-                room.publish(report_packet(boot, state, reason, keys, generated)?)
+                room.publish(report_packet(boot, state, reason, keys, generated))
                     .await
             },
             close_live
@@ -891,7 +890,7 @@ async fn run_recovery(
     let cause = if refused { "schema" } else { "unavailable" };
     let mut provisional = report_value(boot, state, reason, keys, generated);
     provisional["reportRecovery"] = recovery_metadata(cooldown, cause);
-    let provisional = report_data_packet(provisional)?;
+    let provisional = report_data_packet(provisional);
     let started = clock();
     let (acknowledged, ()) = tokio::join!(room.publish(provisional.clone()), close_live);
     let unconfirmed = (!acknowledged?).then_some(provisional);
@@ -906,7 +905,7 @@ async fn run_recovery(
     )
     .await
     {
-        room.publish(report_packet(boot, state, reason, keys, generated)?)
+        room.publish(report_packet(boot, state, reason, keys, generated))
             .await?;
     }
     Ok(())
@@ -928,10 +927,8 @@ fn report_packet(
     reason: &str,
     keys: &GeminiKeys,
     generated: GeneratedReport,
-) -> Result<DataPacket, Box<dyn std::error::Error + Send + Sync>> {
-    Ok(report_data_packet(report_value(
-        boot, state, reason, keys, generated,
-    ))?)
+) -> DataPacket {
+    report_data_packet(report_value(boot, state, reason, keys, generated))
 }
 
 fn report_value(
@@ -945,40 +942,26 @@ fn report_value(
     // report against that same evidence, independently of whether the lobby
     // offered the optional coding exercise drawing control.
     let drawing_received = state.board_snapshots > 0;
-    let mut report = match generated {
-        Ok(Ok(raw)) => final_report(
-            Some(&raw),
-            state.hints_used,
+    let (raw, note) = match generated {
+        Ok(Ok(raw)) => (Some(raw), None),
+        Ok(Err(error)) => (
             None,
-            boot.problem,
-            crate::agent::ReportRounds::of(state),
-            boot.interview_mode,
-            drawing_received,
-        ),
-        Ok(Err(error)) => final_report(
-            None,
-            state.hints_used,
-            Some(&report_error_note(
+            Some(report_error_note(
                 boot,
                 state,
                 reason,
                 error.as_ref(),
                 api_key,
             )),
-            boot.problem,
-            crate::agent::ReportRounds::of(state),
-            boot.interview_mode,
-            drawing_received,
         ),
 
         // `Elapsed` Displays as "deadline has elapsed", which does not say
         // whose deadline. Not "Gemini did not answer" either: the deadline
         // covers the repairs and the retry waits too, so it also runs out on a
         // Gemini that answered every time with something unusable.
-        Err(_) => final_report(
+        Err(_) => (
             None,
-            state.hints_used,
-            Some(&report_error_note(
+            Some(report_error_note(
                 boot,
                 state,
                 reason,
@@ -991,12 +974,17 @@ fn report_value(
                 ),
                 api_key,
             )),
-            boot.problem,
-            crate::agent::ReportRounds::of(state),
-            boot.interview_mode,
-            drawing_received,
         ),
     };
+    let mut report = final_report(
+        raw.as_ref(),
+        state.hints_used,
+        note.as_deref(),
+        boot.problem,
+        crate::agent::ReportRounds::of(state),
+        boot.interview_mode,
+        drawing_received,
+    );
     stamp_report_debrief(&mut report, boot, state);
     stamp_report_contract(&mut report, boot);
     report_with_integrity_events(report, state, reason)
@@ -1237,14 +1225,10 @@ fn report_prompt_text(
 
     // Passed apart from the rolling assessment, which the report prompt wraps
     // as untrusted material; the prompt owns the ledger's heading and its
-    // place.
-    let evidence = if state.evidence_ledger.entries.is_empty() && !state.code_execution_disabled {
-        String::new()
-    } else {
-        state
-            .prompt_evidence(crate::agent::ViewFor::Report)
-            .join("\n")
-    };
+    // place. An interview nothing was observed in gives no line.
+    let evidence = state
+        .prompt_evidence(crate::agent::ViewFor::Report)
+        .join("\n");
     let lines = crate::agent::report_transcript_lines(state);
     let transcript = transcript_for_report(&lines);
     let test_summary = if state.code_execution_disabled {
@@ -1305,7 +1289,7 @@ fn report_error_note(
     detail
 }
 
-fn report_data_packet(report: serde_json::Value) -> Result<DataPacket, serde_json::Error> {
+fn report_data_packet(report: serde_json::Value) -> DataPacket {
     browser_packet(TOPIC_REPORT, &report)
 }
 

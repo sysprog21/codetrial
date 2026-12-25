@@ -23,29 +23,6 @@ const JUDGED_PHASES: [FrameworkPhase; 5] = [
     FrameworkPhase::Optimizations,
 ];
 
-/// The behavioral round's steps, which the judge records once the round has
-/// opened, from what the candidate said inside it.
-const JUDGED_STAR: [FrameworkPhase; 4] = [
-    FrameworkPhase::Situation,
-    FrameworkPhase::Task,
-    FrameworkPhase::Action,
-    FrameworkPhase::Result,
-];
-
-/// Every step a judgment may name, for reading one back.
-const JUDGEABLE: [FrameworkPhase; 10] = [
-    FrameworkPhase::Repeat,
-    FrameworkPhase::Example,
-    FrameworkPhase::Algorithm,
-    FrameworkPhase::Coding,
-    FrameworkPhase::Test,
-    FrameworkPhase::Optimizations,
-    FrameworkPhase::Situation,
-    FrameworkPhase::Task,
-    FrameworkPhase::Action,
-    FrameworkPhase::Result,
-];
-
 /// Transcript the judge reads, the latest stretch within the bound. A tail
 /// rather than only what is new, so a step an earlier call missed can still be
 /// quoted while it is in reach.
@@ -91,7 +68,7 @@ const MAX_REPEAT_PARTS: usize = PHASE_JUDGE_CODE_BYTES.div_ceil(MAX_PHASE_JUDGE_
 pub fn phase_judge_open(state: &RuntimeState) -> Vec<&'static str> {
     let tool = evidence_tool_declared(state.interview_mode);
     if state.behavioral_round_started {
-        return JUDGED_STAR
+        return FrameworkPhase::STAR
             .into_iter()
             .filter(|phase| !tool && !phases_evidenced(state, &[*phase]))
             .map(phase_id)
@@ -272,18 +249,17 @@ pub fn take_phase_judge_window(state: &mut RuntimeState, problem: &Problem) -> S
 /// Lowercase words, punctuation dropped: a quote is checked for the words the
 /// candidate said, not for how the recognizer punctuated them.
 fn quote_words(text: &str) -> String {
-    text.chars()
-        .map(|c| {
-            if c.is_alphanumeric() {
-                c.to_lowercase().next().unwrap_or(c)
-            } else {
-                ' '
-            }
-        })
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+    let mut words = String::with_capacity(text.len());
+    for word in text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+    {
+        if !words.is_empty() {
+            words.push(' ');
+        }
+        words.extend(word.chars().filter_map(|c| c.to_lowercase().next()));
+    }
+    words
 }
 
 /// The fewest of a starter comment line's words a candidate's comment line must
@@ -621,16 +597,10 @@ pub fn apply_phase_judgment(state: &mut RuntimeState, text: &str) -> Vec<Framewo
     // Read before the steps, since a refusal comes with none. Kept once seen: a
     // story told after declining is still recorded, and the probe the candidate
     // turned down stays unassessed rather than skipped.
-    if state.behavioral_round_started
-        && answer.get("declined").and_then(serde_json::Value::as_bool) == Some(true)
-    {
+    if state.behavioral_round_started && answer["declined"].as_bool() == Some(true) {
         state.star_declined = true;
     }
-    let Some(steps) = answer
-        .get("steps")
-        .and_then(serde_json::Value::as_array)
-        .filter(|steps| !steps.is_empty())
-    else {
+    let Some(steps) = answer["steps"].as_array().filter(|steps| !steps.is_empty()) else {
         return Vec::new();
     };
 
@@ -654,15 +624,13 @@ pub fn apply_phase_judgment(state: &mut RuntimeState, text: &str) -> Vec<Framewo
     // Another step recorded from the same answer then moves the candidate on
     // whatever order the judge listed the steps in, after the answer's comment
     // entries when its restatement is a comment.
-    let repeat = |step: &&serde_json::Value| {
-        step.get("step").and_then(serde_json::Value::as_str) == Some("repeat")
-    };
+    let repeat = |step: &&serde_json::Value| step["step"].as_str() == Some("repeat");
 
     // Read up to one entry for each other step, and for Repeat every part of
     // the longest comment the judge is shown, quoted in parts.
     let (mut repeats, mut others): (Vec<_>, Vec<_>) = steps.iter().partition(repeat);
     repeats.truncate(MAX_REPEAT_PARTS);
-    others.truncate(JUDGEABLE.len());
+    others.truncate(FrameworkPhase::ALL.len());
     let mut queue =
         std::collections::VecDeque::from(if phases_evidenced(state, &[FrameworkPhase::Repeat]) {
             [others, repeats].concat()
@@ -670,13 +638,10 @@ pub fn apply_phase_judgment(state: &mut RuntimeState, text: &str) -> Vec<Framewo
             [repeats, others].concat()
         });
     while let Some(step) = queue.pop_front() {
-        let (Some(id), Some(quote)) = (
-            step.get("step").and_then(serde_json::Value::as_str),
-            step.get("quote").and_then(serde_json::Value::as_str),
-        ) else {
+        let (Some(id), Some(quote)) = (step["step"].as_str(), step["quote"].as_str()) else {
             continue;
         };
-        let Some(phase) = JUDGEABLE.into_iter().find(|phase| phase_id(*phase) == id) else {
+        let Some(phase) = framework::phase_named(id) else {
             continue;
         };
 
@@ -718,9 +683,8 @@ pub fn apply_phase_judgment(state: &mut RuntimeState, text: &str) -> Vec<Framewo
         {
             continue;
         }
-        let summary = step
-            .get("summary")
-            .and_then(serde_json::Value::as_str)
+        let summary = step["summary"]
+            .as_str()
             .map(str::trim)
             .filter(|summary| !summary.is_empty());
 

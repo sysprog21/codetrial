@@ -21,14 +21,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import support
+
 ROOT = Path(__file__).resolve().parents[1]
 TOOL = ROOT / "scripts" / "check-recovery-matrix.py"
 
-SUPPORT_SPEC = importlib.util.spec_from_file_location(
-    "support", Path(__file__).with_name("support.py")
-)
-support = importlib.util.module_from_spec(SUPPORT_SPEC)
-SUPPORT_SPEC.loader.exec_module(support)
 
 SPEC = importlib.util.spec_from_file_location("check_recovery_matrix", TOOL)
 crm = importlib.util.module_from_spec(SPEC)
