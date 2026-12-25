@@ -11,7 +11,9 @@
       "input": [
         [
           "OrderedCursor",
+          "hasNext",
           "next",
+          "hasNext",
           "next",
           "hasNext",
           "next",
@@ -41,12 +43,16 @@
           [],
           [],
           [],
+          [],
+          [],
           []
         ]
       ],
       "expected": [
         null,
+        true,
         3,
+        true,
         7,
         true,
         9,
@@ -89,8 +95,11 @@
       "input": [
         [
           "OrderedCursor",
+          "hasNext",
           "next",
+          "hasNext",
           "next",
+          "hasNext",
           "next",
           "hasNext"
         ],
@@ -106,31 +115,98 @@
           [],
           [],
           [],
+          [],
+          [],
+          [],
           []
         ]
       ],
       "expected": [
         null,
+        true,
         1,
+        true,
         2,
+        true,
         3,
         false
       ]
     },
     {
-      "label": "empty tree",
+      "label": "zigzag bst",
       "input": [
         [
-          "OrderedCursor"
+          "OrderedCursor",
+          "hasNext",
+          "hasNext",
+          "next",
+          "hasNext",
+          "next",
+          "hasNext",
+          "next",
+          "hasNext",
+          "next",
+          "hasNext",
+          "next",
+          "hasNext",
+          "next",
+          "hasNext",
+          "next",
+          "hasNext"
         ],
         [
           [
-            []
-          ]
+            [
+              4,
+              0,
+              14,
+              null,
+              2,
+              12,
+              null,
+              null,
+              null,
+              10,
+              null,
+              8
+            ]
+          ],
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          []
         ]
       ],
       "expected": [
-        null
+        null,
+        true,
+        true,
+        0,
+        true,
+        2,
+        true,
+        4,
+        true,
+        8,
+        true,
+        10,
+        true,
+        12,
+        true,
+        14,
+        false
       ]
     },
     {
@@ -138,7 +214,9 @@
       "input": [
         [
           "OrderedCursor",
+          "hasNext",
           "next",
+          "hasNext",
           "next",
           "hasNext"
         ],
@@ -152,19 +230,23 @@
           ],
           [],
           [],
+          [],
+          [],
           []
         ]
       ],
       "expected": [
         null,
+        true,
         1,
+        true,
         2,
         false
       ]
     }
   ],
   "methodReturnTypes": {
-    "next": "value",
-    "hasNext": "value"
+    "hasNext": "value",
+    "next": "value"
   }
 }

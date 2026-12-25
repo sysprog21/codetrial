@@ -1,6 +1,7 @@
 import importlib.util
 import io
 import json
+import re
 import tempfile
 import unittest
 from contextlib import contextmanager
@@ -18,6 +19,7 @@ SPEC.loader.exec_module(GEN)
 
 from problem_bank.bank import validated_problem_data  # noqa: E402
 from problem_bank.references import case_arguments  # noqa: E402
+from problem_bank.rules import has_boundary_case  # noqa: E402
 
 CARDS_SPEC = importlib.util.spec_from_file_location(
     "gen_problem_cards", ROOT / "scripts/gen-problem-cards.py"
@@ -531,6 +533,25 @@ class VariantValidationTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "boundary case"):
             GEN.check_judge_case_coverage("coin-change", without_boundary)
 
+    def test_every_tree_and_list_type_can_carry_the_boundary_case(self):
+        for kind, small, large in (
+            ("binaryTree", [1], [1, 2, 3]),
+            ("nextTree", [1], [1, 2, 3]),
+            ("TreeNode", [], [1, 2, 3]),
+            ("linkedList", [1], [1, 2, 3]),
+            ("ListNode", [], [1, 2, 3]),
+            ("randomList", [[7, None]], [[7, None], [8, 0], [9, 1]]),
+            ("Node", [[]], [[2], [1, 3], [2]]),
+        ):
+            for value, reaches in ((small, True), (large, False)):
+                with self.subTest(kind=kind, value=value):
+                    judge = {
+                        "kind": "function",
+                        "paramTypes": [kind],
+                        "cases": [{"input": [value]}],
+                    }
+                    self.assertIs(has_boundary_case(judge), reaches)
+
     def test_c_starter_returning_through_return_size_needs_the_malloc_note(self):
         starter = {
             "starterCode": {
@@ -580,6 +601,292 @@ class VariantValidationTests(unittest.TestCase):
             ):
                 with self.assertRaisesRegex(RuntimeError, "now passes"):
                     GEN.check_judge_case_gaps({"coin-change": accepted})
+
+    def check_bound(self, constraint, fields, arguments):
+        """Check one case against one constraint.
+
+        `arguments` are a function's, or a class's constructor's.
+        """
+        judge = {"kind": "function", **fields}
+        given = arguments
+        if judge["kind"] == "class":
+            given = [["Judged", "next"], [arguments, []]]
+        judge["cases"] = [{"label": "given", "input": given}]
+        GEN.check_judge_case_bounds({"id": "p", "constraints": [constraint]}, judge)
+
+    def test_a_case_below_a_stated_lower_bound_is_refused(self):
+        number = {"paramNames": ["x"], "paramTypes": ["integer"]}
+        text = {"paramNames": ["s"], "paramTypes": ["string"]}
+        texts = {"paramNames": ["s", "t"], "paramTypes": ["string", "string"]}
+        tree = {"paramNames": ["root"], "paramTypes": ["TreeNode"]}
+        trees = {"paramNames": ["p", "q"], "paramTypes": ["TreeNode", "TreeNode"]}
+        mixed = {
+            "paramNames": ["nums", "root"],
+            "paramTypes": ["integer[]", "TreeNode"],
+        }
+        node_list = {"paramNames": ["head"], "paramTypes": ["ListNode"]}
+        lists = {"paramNames": ["a", "b"], "argTypes": ["linkedList", "linkedList"]}
+        random_list = {"paramTypes": ["Node"], "argTypes": ["randomList"]}
+        graph = {"paramTypes": ["Node"], "argTypes": ["graphNode"]}
+        iterator = {"kind": "class", "constructorArgTypes": ["binaryTree"]}
+        # (constraint, judge fields, accepted arguments, refused arguments)
+        for constraint, fields, accepted, refused in (
+            # A Python task package may leave a defaulted argument out; a null
+            # count is below any bound.
+            ("1 <= x <= 8", number, [[1], []], [[0], [None]]),
+            ("1 <= x", number, [[1]], [[0]]),
+            # A judge may name a parameter without typing it.
+            ("1 <= x", {"paramNames": ["x"]}, [[1]], [[0]]),
+            ("-200 <= x <= 200", number, [[-200]], [[-201]]),
+            ("-10^9 <= x <= 10^9", number, [[-(10**9)]], [[-(10**9) - 1]]),
+            ("-2^31 <= x", number, [[-(2**31)]], [[-(2**31) - 1]]),
+            ("-3 * 10^4 <= x <= 3 * 10^4", number, [[-30000]], [[-30001]]),
+            ("0 <= x <= 2^31 - 1", number, [[0]], [[-1]]),
+            # A long chain that does not match is given up on at once.
+            ("1 <= " + " <= ".join(["x, y"] * 40) + " !", number, [[0]], []),
+            # Text past the bounds may allow a value below the minimum.
+            ("1 <= x <= 8 or x == 0", number, [[0]], []),
+            ("1 <= s.length <= 9", text, [["a"]], [[""], [None]]),
+            # Every name in a chain is at least the minimum, not only the first.
+            (
+                "1 <= x <= s.length <= 9",
+                {"paramNames": ["x", "s"], "paramTypes": ["integer", "string"]},
+                [[1, "a"]],
+                [[1, ""], [0, "a"]],
+            ),
+            # Each `<` in it puts the names after it one higher; `<=` does not.
+            (
+                "1 <= x < s.length <= 9",
+                {"paramNames": ["x", "s"], "paramTypes": ["integer", "string"]},
+                [[1, "ab"]],
+                [[1, "a"], [0, "ab"]],
+            ),
+            (
+                "0 <= x < y <= z < n",
+                {"paramNames": ["x", "y", "z", "n"], "paramTypes": ["integer"] * 4},
+                [[0, 1, 1, 2]],
+                [[0, 0, 1, 2], [0, 1, 0, 2], [0, 1, 1, 1]],
+            ),
+            # Only a name known to be whole is one higher: reals may be less
+            # than one apart, and a package may type them freely or not at all.
+            (
+                "0 <= x < y",
+                {"paramNames": ["x", "y"], "paramTypes": ["float", "float"]},
+                [[0, 0.5]],
+                [[0, -0.5]],
+            ),
+            ("0 <= x < y", {"paramNames": ["x", "y"]}, [[0.25, 0.5]], [[0, -0.5]]),
+            # A real beside the chain, or within it, leaves the whole names.
+            (
+                "1 <= k < nums.length",
+                {
+                    "paramNames": ["k", "nums", "rate"],
+                    "paramTypes": ["integer", "integer[]", "double"],
+                },
+                [[1, [7, 8], 0.5]],
+                [[1, [7], 0.5]],
+            ),
+            (
+                "0 <= x < n, y <= m",
+                {
+                    "paramNames": ["x", "n", "y", "m"],
+                    "paramTypes": ["double", "integer", "double", "integer"],
+                },
+                [[0, 1, 0.5, 1]],
+                [[0, 0, 0.5, 1], [0, 1, 0.5, 0]],
+            ),
+            (
+                "1 <= x <= number of nodes <= 9",
+                {"paramNames": ["root", "x"], "paramTypes": ["TreeNode", "integer"]},
+                [[[1], 1]],
+                [[[], 1], [[1], 0]],
+            ),
+            (
+                "1 <= s.length, t.length <= 9",
+                texts,
+                [["a", "b"]],
+                [["", "b"], ["a", ""]],
+            ),
+            ("1 <= s1.length", {"paramNames": ["s1"]}, [["a"]], [[""]]),
+            (
+                "1 <= word1.length, word2.length, x <= 9",
+                {
+                    "paramNames": ["word1", "word2", "x"],
+                    "paramTypes": ["string", "string", "integer"],
+                },
+                [["a", "b", 1]],
+                [["", "b", 1], ["a", "", 1], ["a", "b", 0]],
+            ),
+            # An element is not read, and an empty array has none to raise what
+            # follows; the name beside it is held to the bound.
+            (
+                "-10 <= nums[i], nums[j], x <= 10",
+                {"paramNames": ["nums", "x"], "paramTypes": ["integer[]", "integer"]},
+                [[[-11], -10], [[], -10]],
+                [[[], -11]],
+            ),
+            (
+                "0 <= x, rows[i][0], rows[i][1] <= 9",
+                {"paramNames": ["rows", "x"], "paramTypes": ["integer[][]", "integer"]},
+                [[[[-1, -1]], 0]],
+                [[[], -1]],
+            ),
+            (
+                "0 <= x < nums[i].length, y <= z",
+                {
+                    "paramNames": ["nums", "x", "y", "z"],
+                    "paramTypes": ["string[]", "integer", "double", "integer"],
+                },
+                [[[], 0, 0.5, 0]],
+                [[[], 0, 0.5, -1]],
+            ),
+            (
+                "0 <= nums[i] < n",
+                {"paramNames": ["nums", "n"], "paramTypes": ["integer[]", "integer"]},
+                [[[], 0]],
+                [],
+            ),
+            (
+                "1 <= x < number of nodes",
+                {"paramNames": ["root", "x"], "paramTypes": ["TreeNode", "integer"]},
+                [[[1, 2], 1]],
+                [[[1], 1]],
+            ),
+            (
+                "1 <= x < list length",
+                {"paramNames": ["head", "x"], "paramTypes": ["ListNode", "integer"]},
+                [[[1, 2], 1]],
+                [[[1], 1]],
+            ),
+            # Only what the runners build counts: nothing under a null parent.
+            ("1 <= number of nodes <= 9", tree, [[[1]]], [[[]], [[None]], [[None, 1]]]),
+            (
+                "2 <= number of nodes",
+                mixed,
+                [[[], [1, None, 2]]],
+                [[[1, 2], [1, None, None, 2]]],
+            ),
+            # A null array or tree is empty, which a minimum of zero allows.
+            ("0 <= number of nodes", tree, [[None]], []),
+            ("0 <= s.length", text, [[None]], []),
+            # 2 has no children, so 4 and 5 are both under 3: five nodes.
+            ("5 <= number of nodes", tree, [[[1, 2, 3, None, None, 4, 5]]], []),
+            ("6 <= number of nodes", tree, [], [[[1, 2, 3, None, None, 4, 5]]]),
+            # Over two trees the count could be either one's, or their sum.
+            ("1 <= number of nodes", trees, [[[1], []]], []),
+            # `paramTypes` may be absent, and a codec wins over it.
+            ("1 <= number of nodes", {"argTypes": ["binaryTree"]}, [[[1]]], [[[]]]),
+            (
+                "2 <= number of nodes",
+                {
+                    **mixed,
+                    "argTypes": [None, "nextTree"],
+                    "paramTypes": ["integer[]", "integer[]"],
+                },
+                [[[], [1, 2]]],
+                [[[], [1, None, None, 2]]],
+            ),
+            ("1 <= number of nodes", node_list, [[[1]]], [[[]]]),
+            ("1 <= number of nodes", random_list, [[[[7, None]]]], [[[]]]),
+            ("1 <= number of nodes", graph, [[[[]]]], [[[]], [None]]),
+            ("1 <= list length <= 9", lists, [[[1], [2]]], [[[], [2]], [[1], []]]),
+            # A tree or a graph is no list.
+            ("1 <= list length <= 9", tree, [[[]]], []),
+            ("1 <= list length <= 9", graph, [[[]]], []),
+            # A class's values are its constructor's; `paramNames` and
+            # `paramTypes` describe a method.
+            (
+                "1 <= number of nodes",
+                {**iterator, "paramTypes": ["integer"]},
+                [[[1]]],
+                [[[]]],
+            ),
+            (
+                "1 <= number of nodes",
+                {"kind": "class", "paramTypes": ["TreeNode"]},
+                [[[]]],
+                [],
+            ),
+            ("10 <= key <= 100", {"kind": "class", "paramNames": ["key"]}, [[1]], []),
+        ):
+            for arguments in accepted:
+                with self.subTest(constraint, accepted=arguments, fields=fields):
+                    self.check_bound(constraint, fields, arguments)
+            for arguments in refused:
+                with (
+                    self.subTest(constraint, refused=arguments, fields=fields),
+                    self.assertRaisesRegex(
+                        RuntimeError,
+                        re.escape(f"p: case 'given' is below {constraint!r}"),
+                    ),
+                ):
+                    self.check_bound(constraint, fields, arguments)
+        # A value of the wrong shape is refused by name, not by a bare
+        # TypeError, and not measured by a length that means something else.
+        nums = {"paramNames": ["nums"], "paramTypes": ["integer[]"]}
+        for constraint, fields, arguments in (
+            ("1 <= x <= 8", number, ["3"]),
+            ("1 <= x <= 8", number, [True]),
+            ("0 <= nums.length", {"paramNames": ["nums"]}, [0]),
+            ("1 <= nums.length", {"paramNames": ["nums"]}, [{"a": 1}]),
+            ("1 <= nums.length", nums, ["123"]),
+            (
+                "1 <= words.length",
+                {"paramNames": ["words"], "paramTypes": ["list<string>"]},
+                ["abc"],
+            ),
+            ("1 <= s.length", text, [["a"]]),
+            ("0 <= number of nodes", tree, [{}]),
+            ("1 <= number of nodes", tree, ["abc"]),
+            ("1 <= number of nodes", node_list, [{"val": 1, "next": None}]),
+        ):
+            with (
+                self.subTest(constraint, refused=arguments),
+                self.assertRaisesRegex(
+                    RuntimeError,
+                    re.escape(f"p: case 'given' cannot be held to {constraint!r}: "),
+                ),
+            ):
+                self.check_bound(constraint, fields, arguments)
+
+    def test_every_case_is_held_to_the_bound_not_only_the_last(self):
+        problem = {"id": "p", "constraints": ["1 <= x"]}
+        cases = [{"label": str(x), "input": [x]} for x in (1, 2, 3)]
+        judge = {"kind": "function", "paramNames": ["x"], "cases": cases}
+        GEN.check_judge_case_bounds(problem, judge)
+        for index in range(3):
+            below = [*cases]
+            below[index] = {"label": "below", "input": [0]}
+            with self.subTest(index), self.assertRaisesRegex(RuntimeError, "'below'"):
+                GEN.check_judge_case_bounds(problem, {**judge, "cases": below})
+
+    def test_the_bank_check_refuses_a_case_below_a_bound(self):
+        # `--check` refuses such a case, while the variant check alone, which
+        # also opens a built set, does not.
+        bounded = {
+            **self.problem,
+            "constraints": ["1 <= coins.length <= 12", "1 <= amount <= 10^4"],
+        }
+        zero_amount = {"label": "zero amount", "input": [[1], 0], "expected": 0}
+        below = {**self.judge, "cases": [*self.judge["cases"], zero_amount]}
+        GEN.validated_variant(bounded, below, self.variant)
+        with tempfile.TemporaryDirectory() as temporary:
+            gaps = Path(temporary) / "judge-case-gaps.txt"
+            gaps.write_text("# GAPS: 1\ncoin-change\n")
+            with patch.dict(
+                GEN.check_judge_case_gaps.__globals__, {"JUDGE_CASE_GAPS_SOURCE": gaps}
+            ):
+                GEN.validated_variants(
+                    [bounded],
+                    {"coin-change": self.judge},
+                    {"coin-change": self.variant},
+                )
+                with self.assertRaisesRegex(
+                    RuntimeError, "case 'zero amount' is below '1 <= amount"
+                ):
+                    GEN.validated_variants(
+                        [bounded], {"coin-change": below}, {"coin-change": self.variant}
+                    )
 
     def test_the_source_title_and_site_stay_out_of_what_the_candidate_reads(self):
         self.rejects("names the source title", title="Coin Change Kiosk")

@@ -206,6 +206,14 @@ source file to fix; do not edit generated output to silence them.
   `examples show published case`, and the source-title messages mean the
   candidate-facing scenario, starter, or selected judge case leaks an invalid
   name or does not match the executable contract.
+- `case ... is below` means a judge case breaks a lower bound the constraints
+  state, which the interviewer repeats when asked: change the case, or the
+  constraint and its clarification. `case ... cannot be held to` means the
+  case's value has the wrong shape for that bound. Write a bound as
+  `1 <= n <= 8`, on a parameter, its `.length`, `number of nodes` or `list
+  length`: other forms, and a constraint with more text after the bound, are
+  not checked. Nor is a bound on a class problem's constructor parameter,
+  which the judge does not name.
 - `variant titles must be unique, and unique as page names` and `page names
   must not equal a problem id` protect links and saved history.
 - `plan diverges from problem-bank` means an imported id and the study plan
