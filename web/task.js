@@ -1326,11 +1326,15 @@ $("run").onclick = async () => {
       st.taskId,
       captured.code,
       st.language,
-      (text) => {
-        $("results").textContent = text;
+      {
+        onStatus(text) {
+          $("results").textContent = text;
+        },
+        taskJudge: {
+          ...st.task.publicCases,
+          optimization: st.task.optimization,
+        },
       },
-      [],
-      { ...st.task.publicCases, optimization: st.task.optimization },
     );
     $("results").textContent = results.runnerUnavailable
       ? `Practice runner unavailable: ${results.setupError}. No cases executed; this is a telemetry gap.`

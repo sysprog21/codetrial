@@ -48,16 +48,16 @@ test("a custom task executes Python practice cases without loading a catalog jud
         "custom-unit-conversion",
         "def convert_units(value):\n    return value * 2\n",
         "python",
-        null,
-        [],
         {
-          kind: "function",
-          entry: "convert_units",
-          checker: "exact",
-          cases: [
-            { label: "zero", input: [0], expected: 0 },
-            { label: "positive", input: [3], expected: 6 },
-          ],
+          taskJudge: {
+            kind: "function",
+            entry: "convert_units",
+            checker: "exact",
+            cases: [
+              { label: "zero", input: [0], expected: 0 },
+              { label: "positive", input: [3], expected: 6 },
+            ],
+          },
         },
       );
     });

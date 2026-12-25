@@ -404,6 +404,7 @@ let problem = strict
           "This interview could not load its problem. Reload the page.";
       throw error;
     });
+let appliedJudge = null;
 let judgePromise = problem ? loadJudge(problem.page).catch(() => null) : null;
 const candidateCaseStorageKey = problem
   ? `codetrial.candidateCases.${problem.page}`
@@ -1525,6 +1526,8 @@ function bindEvents() {
     const location = event.target.closest("[data-diagnostic-line]");
     if (location) navigateToDiagnostic(location);
   });
+  for (const menu of [nodes.languageSelect, nodes.preflightLanguage])
+    menu.addEventListener("focus", retryJudge);
   nodes.languageSelect.addEventListener("change", () =>
     chooseLanguage(nodes.languageSelect.value),
   );
@@ -2306,7 +2309,7 @@ async function connect(preflight, presenting, liveKitSdkReady) {
     if (!whiteboard && preferredLanguage === "c" && !languageChoiceCommitted) {
       let timer;
       await Promise.race([
-        judgePromise,
+        retryJudge(),
         new Promise((resolve) => {
           timer = setTimeout(resolve, JUDGE_LANGUAGE_WAIT_MS);
         }),
@@ -3598,18 +3601,41 @@ function initializeLanguages(language) {
   // Resolved only now: before `applyLanguages` no language is available, so a
   // default argument would always have been Python.
   setLanguage(language ?? startingLanguage());
-  // Setup and event binding finish synchronously before this callback runs.
-  // A late judge may enable the preferred language, but cannot replace a
-  // language or buffer the candidate has already committed to.
-  void judgePromise.then((spec) => {
-    applyLanguages(spec);
-    if (
-      state.phase === "live" &&
-      !languageChoiceCommitted &&
-      state.language !== startingLanguage()
-    )
-      setLanguage(startingLanguage());
-  });
+  void judgePromise.then(applyJudgeLanguages);
+}
+
+// A late judge may enable the preferred language, but cannot replace a
+// language or buffer the candidate has already committed to.
+function applyJudgeLanguages(spec) {
+  applyLanguages(spec);
+  if (codingClosed() || languageChoiceCommitted) return;
+  const language = startingLanguage();
+  if (state.language !== language) setLanguage(language);
+}
+
+// With execution disabled there is no Run or case form to retry the judge.
+function retryJudge() {
+  if (!problem || appliedJudge || codingClosed()) return;
+  return loadCurrentJudge().catch(() => null);
+}
+
+async function loadCurrentJudge() {
+  const forProblem = problem;
+  const spec = await loadJudge(forProblem.page);
+  judgeRecovered(spec, forProblem);
+  return spec;
+}
+
+function judgeRecovered(spec, forProblem) {
+  if (
+    !spec ||
+    spec === appliedJudge ||
+    problem !== forProblem ||
+    codingClosed()
+  )
+    return;
+  applyJudgeLanguages(spec);
+  updateCandidateCaseHint(spec);
 }
 
 /// Unavailable labels and the active selector's title come from `harnessGap`,
@@ -3617,6 +3643,7 @@ function initializeLanguages(language) {
 /// already-active buffer stays visible: hiding it would replace the candidate's
 /// final submission with a starter buffer when the judge response arrives late.
 function applyLanguages(spec) {
+  appliedJudge = spec;
   languages = languagesFor(spec, editorOptions.execution);
   for (const option of [
     ...nodes.languageSelect.options,
@@ -4341,13 +4368,17 @@ async function runTests() {
   const languageSnapshot = state.language;
   const startedAt = new Date();
   const maxRunCount = 10;
+  const runProblem = problem;
 
   const summary = await runBrowserTests(
-    problem.page,
+    runProblem.page,
     codeSnapshot,
     languageSnapshot,
-    setTestStatus,
-    state.candidateCases,
+    {
+      onStatus: setTestStatus,
+      candidateCases: state.candidateCases,
+      onJudgeLoaded: (spec) => judgeRecovered(spec, runProblem),
+    },
   );
 
   state.latestSummary = summary;
@@ -4452,7 +4483,12 @@ async function initializeCandidateCases() {
   if (state.candidateCases.length) return;
   // A placeholder rather than a value: `runTests` adds whatever the input
   // holds, so a prefilled value became a case the candidate never wrote.
-  const spec = await judgePromise;
+  const pendingJudge = judgePromise;
+  const spec = await pendingJudge;
+  if (judgePromise === pendingJudge) updateCandidateCaseHint(spec);
+}
+
+function updateCandidateCaseHint(spec) {
   if (spec?.cases?.[0]?.input)
     state.candidateCaseHint = JSON.stringify(spec.cases[0].input);
   renderCandidateCasePlaceholder();
@@ -4555,7 +4591,7 @@ async function addCandidateCaseNow() {
     return "full";
   }
   try {
-    const spec = await loadJudge(problem.page);
+    const spec = await loadCurrentJudge();
     if (state.phase !== "live") {
       nodes.candidateCaseStatus.textContent = "The interview has ended.";
       return "refused";
@@ -4607,7 +4643,7 @@ async function saveCandidateCaseEdit() {
   let retryLoad = false;
 
   try {
-    const spec = await loadJudge(problem.page);
+    const spec = await loadCurrentJudge();
     judgeLoaded = true;
 
     if (state.candidateCaseEdit !== edit) return;

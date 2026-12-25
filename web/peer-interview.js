@@ -110,10 +110,12 @@ const workspace = mountWorkspace({
       problem.page,
       nodes.editor.value,
       language,
-      (status) => {
-        if (!currentRun()) return;
-        testStatus = status;
-        renderWorkspaceStatus(nodes, status);
+      {
+        onStatus(status) {
+          if (!currentRun()) return;
+          testStatus = status;
+          renderWorkspaceStatus(nodes, status);
+        },
       },
     );
     if (!currentRun()) return;
