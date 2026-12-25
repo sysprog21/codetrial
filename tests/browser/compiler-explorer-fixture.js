@@ -9,6 +9,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { checkAnswer } from "../../web/lib.js";
+import { runJsWorker } from "./source.js";
 
 // The per-problem files the browser fetches, not the bank they are generated
 // from: the generator puts each variant's entry-point name in place of the
@@ -27,6 +28,11 @@ export const judges = Object.fromEntries(
     JSON.parse(readFileSync(webFile(`judges/${page}.json`), "utf8")),
   ]),
 );
+
+/// Runs `source` in the JavaScript worker on one input of `problem`'s judge
+/// and returns that run's `{ actual, error }`.
+export const runJsWorkerCase = (problem, source, input) =>
+  runJsWorker(source, { ...judges[problem], cases: [{ input }] })[0];
 
 /// The built-in case `label` of `problem`, which a test pinning a wrong
 /// solution to it must still find, so dropping the case fails by its name.

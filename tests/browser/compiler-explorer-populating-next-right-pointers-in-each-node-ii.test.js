@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { judges, rejectingLabels } from "./compiler-explorer-fixture.js";
-import { runJsWorker } from "./source.js";
+import {
+  rejectingLabels,
+  runJsWorkerCase,
+} from "./compiler-explorer-fixture.js";
 
 const problem = "populating-next-right-pointers-in-each-node-ii";
 
@@ -12,9 +14,10 @@ const problem = "populating-next-right-pointers-in-each-node-ii";
 // not that a case rejects it.
 const mismatch = "next pointers do not match the tree level order.";
 const inWorker = (code) => (tree) => {
-  const [{ actual, error }] = runJsWorker(
+  const { actual, error } = runJsWorkerCase(
+    problem,
     `${code}\nself.__codetrialEntry = linkRowNeighbors;`,
-    { ...judges[problem], cases: [{ input: [tree] }] },
+    [tree],
   );
   assert.ok(error === undefined || error === mismatch, error);
   return error ?? actual;
