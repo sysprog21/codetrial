@@ -106,8 +106,13 @@ pub fn web_server_config(
         production,
         trusted_proxy_hops,
         allowed_hosts,
-        compiler_explorer_enabled: compiler_explorer_enabled(values),
-        guest_mode_enabled: guest_mode_enabled(values),
+        compiler_explorer_enabled: crate::config::compiler_explorer_enabled(
+            crate::config::present(values, "CODETRIAL_COMPILER_EXPLORER_ENABLED"),
+        ),
+        guest_mode_enabled: crate::config::guest_mode_enabled(crate::config::present(
+            values,
+            "CODETRIAL_GUEST_MODE_ENABLED",
+        )),
         default_duration_min,
         recording,
         peer_observer,
@@ -670,10 +675,6 @@ pub fn reachable_from_elsewhere(
     }
 }
 
-pub fn task_mode_allowed(reachable: Option<Reachable>, fixed_room: bool, recording: bool) -> bool {
-    task_mode_refusal(reachable, fixed_room, recording).is_none()
-}
-
 /// Why task mode may not run on this server, in the words of what to change, or
 /// `None` where it may.
 pub fn task_mode_refusal(
@@ -694,17 +695,6 @@ pub fn task_mode_refusal(
         }
         (None, false, false) => None,
     }
-}
-
-/// Task mode is on when `--task-mode` asked for it and the server is one it may
-/// run on; either alone is not enough.
-pub fn task_mode_enabled(
-    requested: bool,
-    reachable: Option<Reachable>,
-    fixed_room: bool,
-    recording: bool,
-) -> bool {
-    requested && task_mode_allowed(reachable, fixed_room, recording)
 }
 
 /// Why the built-in `SESSION_SECRET` may not sign cookies on `bound`, or `None`
@@ -743,28 +733,12 @@ pub fn published_secret_refusal(
     ))
 }
 
-fn compiler_explorer_enabled(values: &BTreeMap<String, String>) -> bool {
-    crate::config::compiler_explorer_enabled(
-        values
-            .get("CODETRIAL_COMPILER_EXPLORER_ENABLED")
-            .map(String::as_str),
-    )
-}
-
 pub fn guest_mode_recording_conflict(guest_mode_enabled: bool, recording_enabled: bool) -> bool {
     guest_mode_enabled && recording_enabled
 }
 
-pub fn guest_mode_enabled(values: &BTreeMap<String, String>) -> bool {
-    crate::config::guest_mode_enabled(
-        values
-            .get("CODETRIAL_GUEST_MODE_ENABLED")
-            .map(String::as_str),
-    )
-}
-
-/// `config::present`, owned, for the binary, which cannot reach it.
-pub fn nonempty(values: &BTreeMap<String, String>, key: &str) -> Option<String> {
+/// `config::present`, owned.
+fn nonempty(values: &BTreeMap<String, String>, key: &str) -> Option<String> {
     crate::config::present(values, key).map(str::to_string)
 }
 
@@ -919,16 +893,17 @@ pub fn finish(
     // say why they are off. A declared proxy makes a loopback bind as public as
     // any other.
     let reachable = reachable_from_elsewhere(values, bound);
-    let (fixed_room, recording) = (config.fixed_room_name.is_some(), config.recording.is_some());
+    let refusal = task_mode_refusal(
+        reachable,
+        config.fixed_room_name.is_some(),
+        config.recording.is_some(),
+    );
 
     // A local CLI reads documents only where task mode may run: on the
     // learner's own machine, for that learner alone.
-    config.document_models = crate::web::DocumentModels::new(
-        values,
-        config_path,
-        task_mode_allowed(reachable, fixed_room, recording),
-    );
-    config.tasks = task_mode_enabled(config.task_mode_requested, reachable, fixed_room, recording)
+    config.document_models =
+        crate::web::DocumentModels::new(values, config_path, refusal.is_none());
+    config.tasks = (config.task_mode_requested && refusal.is_none())
         .then(|| crate::tasks::access::TaskService::with_workspace(options.workspace.clone()));
 
     // Said at startup, because the address printed above is the interview lobby
@@ -939,7 +914,7 @@ pub fn finish(
             "codetrial: task mode is on; open http://{bound} for the default task, or the assignment link your instructor sent"
         );
     } else if config.task_mode_requested
-        && let Some(reason) = task_mode_refusal(reachable, fixed_room, recording)
+        && let Some(reason) = refusal
     {
         eprintln!("codetrial: --task-mode is off: {reason}");
     }

@@ -13,9 +13,8 @@ use serde_json::json;
 
 use crate::tasks::defense::{Attempt, Model, Outcome, Slot};
 
-use super::limits::{BODY_TIMED_OUT, read_body_with};
-use super::tasks::{TaskOwner, refuse, service, task_csrf, unavailable};
-use super::{AppState, MAX_BODY_BYTES, json_response};
+use super::tasks::{TaskOwner, refuse, service, task_body, task_csrf, unavailable};
+use super::{AppState, json_response};
 
 #[expect(
     clippy::result_large_err,
@@ -38,18 +37,6 @@ fn slot(
     service
         .active_defense(owner.id())
         .ok_or_else(|| refuse("defense_none"))
-}
-
-#[expect(
-    clippy::result_large_err,
-    reason = "the error is the response sent to the client"
-)]
-async fn body<T: DeserializeOwned>(request: Request<Body>) -> Result<T, Response> {
-    let bytes = read_body_with(request.into_body(), MAX_BODY_BYTES, BODY_TIMED_OUT, || {
-        refuse("request_too_large")
-    })
-    .await?;
-    serde_json::from_slice(&bytes).map_err(|_| refuse("client_override"))
 }
 
 /// Runs `work` on the attempt off the async runtime, refused as busy while
@@ -97,7 +84,7 @@ where
         Ok(slot) => slot,
         Err(response) => return response,
     };
-    let input: T = match body(request).await {
+    let input: T = match task_body(request, "client_override").await {
         Ok(input) => input,
         Err(response) => return response,
     };

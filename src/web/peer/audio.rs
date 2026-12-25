@@ -83,7 +83,9 @@ pub(super) async fn route(
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };
     if status_only {
-        let status = if record.expires_at <= now {
+        // A failed capture expires at once so the sweep takes its files, and it
+        // is still a failure and not a deletion.
+        let status = if record.expires_at <= now && record.status != "failed" {
             "deleted"
         } else {
             &record.status

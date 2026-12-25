@@ -203,18 +203,11 @@ fn resolve_interviewer_choice(
 
 pub fn token_response(
     config: &TokenConfig<'_>,
-    body: &[u8],
+    request: &Value,
     room_name: &str,
     default_identity: &str,
     now_seconds: u64,
 ) -> Result<TokenResponse, Box<dyn std::error::Error + Send + Sync>> {
-    // No body means "give me the defaults". A body that is present but broken
-    // is a client bug, and silently handing back a Two Sum interview hides it.
-    let request = if body.is_empty() {
-        json!({})
-    } else {
-        serde_json::from_slice::<Value>(body)?
-    };
     let problem_id = request
         .get("problemId")
         .and_then(Value::as_str)
@@ -372,12 +365,6 @@ pub(crate) async fn reserved_room(
     }
 }
 
-/// The caller admitted to request an interview token.
-enum AdmittedCaller {
-    Guest,
-    Owner(Owner),
-}
-
 /// Every gate that can refuse a request before any external work happens.
 ///
 /// One function rather than four checks spread down the handler, because the
@@ -387,7 +374,7 @@ enum AdmittedCaller {
 ///
 /// Guests and authenticated callers use separate IP-based token limits,
 /// so anonymous traffic cannot spend a signed-in candidate's allowance.
-/// Guests are admitted only when recording is disabled.
+/// A guest, admitted only when recording is disabled, is `None`.
 #[expect(
     clippy::result_large_err,
     reason = "the error is the response sent to the client"
@@ -396,7 +383,7 @@ async fn admit_caller(
     state: &AppState,
     headers: &axum::http::HeaderMap,
     peer: SocketAddr,
-) -> Result<AdmittedCaller, Response> {
+) -> Result<Option<Owner>, Response> {
     let user = signed_in(state, headers).await?;
 
     let client = client_ip(headers, peer, state.config.trusted_proxy_hops);
@@ -435,7 +422,7 @@ async fn admit_caller(
             ));
         }
 
-        return Ok(AdmittedCaller::Guest);
+        return Ok(None);
     };
 
     let Some(accounts) = state.accounts.clone() else {
@@ -456,7 +443,7 @@ async fn admit_caller(
         ));
     }
 
-    Ok(AdmittedCaller::Owner(Owner { accounts, user }))
+    Ok(Some(Owner { accounts, user }))
 }
 /// Release recorded interview consent when dispatch refuses a room.
 /// Guests have no persisted consent to release.
@@ -657,43 +644,13 @@ async fn provision_room(provider: &crate::config::Provider, room_name: &str) {
     }
 }
 
-fn minted_token(
-    state: &AppState,
-    provider: &crate::config::Provider,
-    body: &[u8],
-    room_name: &str,
-    identity: &str,
-) -> Result<TokenResponse, String> {
-    token_response(
-        &TokenConfig {
-            api_key: &provider.api_key,
-            api_secret: &provider.api_secret,
-            server_url: &provider.url,
-            recording_max_min: state.config.recording.as_ref().map(|it| it.max_minutes),
-            default_duration_min: state.config.default_duration_min,
-        },
-        body,
-        room_name,
-        identity,
-        current_epoch_seconds(),
-    )
-    // No arm for a parse failure. `token_response` parses only a body that is
-    // not empty, and `token_handler` has already refused a non-empty body that
-    // will not parse, with the same call and the same 400. An arm here could
-    // only answer a request that cannot reach it, which is why both of its
-    // mutants survived the gate: nothing distinguishes a guard that is never
-    // true from one that is never false.
-    .map_err(|error| error.to_string())
-}
-
 pub(crate) async fn token_handler(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     request: Request<Body>,
 ) -> Response {
     let owner = match admit_caller(&state, request.headers(), peer).await {
-        Ok(AdmittedCaller::Guest) => None,
-        Ok(AdmittedCaller::Owner(owner)) => Some(owner),
+        Ok(owner) => owner,
         Err(response) => return response,
     };
 
@@ -712,6 +669,10 @@ pub(crate) async fn token_handler(
     // interview. A malformed body is a client error whether or not this server
     // records, and turning it into "you did not consent" sends the candidate
     // looking for a checkbox they already ticked.
+    //
+    // No body at all means "give me the defaults". One that is present but
+    // broken is a client bug, and a Two Sum interview handed back would hide
+    // it.
     let mut request = if body.is_empty() {
         json!({})
     } else if let Ok(request) = serde_json::from_slice::<Value>(&body) {
@@ -764,16 +725,21 @@ pub(crate) async fn token_handler(
         Ok(reserved) => reserved,
         Err(response) => return response,
     };
-    let body = if let Some(assignment) = &assignment {
+    if let Some(assignment) = &assignment {
         request["problemId"] = json!(assignment.page);
-        serde_json::to_vec(&request).expect("JSON value is serializable")
-    } else {
-        body.to_vec()
-    };
+    }
     let identity = generated_candidate_identity();
-    let response = match minted_token(&state, provider, body.as_ref(), &room_name, &identity) {
+    let config = TokenConfig {
+        api_key: &provider.api_key,
+        api_secret: &provider.api_secret,
+        server_url: &provider.url,
+        recording_max_min: state.config.recording.as_ref().map(|it| it.max_minutes),
+        default_duration_min: state.config.default_duration_min,
+    };
+    let now = current_epoch_seconds();
+    let response = match token_response(&config, &request, &room_name, &identity, now) {
         Ok(response) => response,
-        Err(error) => return server_error(&error),
+        Err(error) => return server_error(&error.to_string()),
     };
 
     // Before the dispatcher, so two requests racing on one interview cannot

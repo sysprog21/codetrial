@@ -398,7 +398,7 @@ fn a_named_config_is_never_a_cold_start() {
 /// exiting was something a log could carry.
 #[test]
 fn exported_credentials_are_a_configured_launch() {
-    assert!(super::environment_supplies_credentials(&values(&[
+    assert!(super::has_livekit_credentials(&values(&[
         ("LIVEKIT_URL", "wss://example"),
         ("LIVEKIT_API_KEY", "key"),
         ("LIVEKIT_API_SECRET", "secret"),
@@ -406,21 +406,21 @@ fn exported_credentials_are_a_configured_launch() {
 
     // One short of the set the web side refuses to start without, which is
     // still a launch that has to be asked.
-    assert!(!super::environment_supplies_credentials(&values(&[
+    assert!(!super::has_livekit_credentials(&values(&[
         ("LIVEKIT_URL", "wss://example"),
         ("LIVEKIT_API_KEY", "key"),
     ])));
 
     // Present and blank is missing, the way `nonempty` reads it everywhere
     // else, and the way `read_config_file` would have written it back.
-    assert!(!super::environment_supplies_credentials(&values(&[
+    assert!(!super::has_livekit_credentials(&values(&[
         ("LIVEKIT_URL", "wss://example"),
         ("LIVEKIT_API_KEY", "key"),
         ("LIVEKIT_API_SECRET", "   "),
     ])));
 
     // The optional one is not part of the question.
-    assert!(super::environment_supplies_credentials(&values(&[
+    assert!(super::has_livekit_credentials(&values(&[
         ("LIVEKIT_URL", "wss://example"),
         ("LIVEKIT_API_KEY", "key"),
         ("LIVEKIT_API_SECRET", "secret"),
@@ -467,7 +467,22 @@ fn a_service_account_that_cannot_sign_stops_the_server() {
     // Not at the first delivery, which is an hour into somebody's interview,
     // and not as a warning that leaves the server running with no way to hand a
     // recording over.
-    let mut recording = codetrial::config::RecordingConfig {
+    let mut recording = recording_config();
+    let error = super::recording_can_deliver(Some(&recording)).unwrap_err();
+    assert!(
+        error.contains("CODETRIAL_RECORDING_SERVICE_ACCOUNT_JSON"),
+        "{error}"
+    );
+
+    // And a deployment that records nothing needs no credential at all.
+    assert!(super::recording_can_deliver(None).is_ok());
+    recording.service_account_json = String::new();
+    assert!(super::recording_can_deliver(Some(&recording)).is_err());
+}
+
+/// A recording config whose service account key is not a key.
+fn recording_config() -> codetrial::config::RecordingConfig {
+    codetrial::config::RecordingConfig {
         livekit: None,
         gcs_bucket: "codetrial-staging".to_string(),
         gcs_prefix: "codetrial".to_string(),
@@ -480,17 +495,7 @@ bm90IGEga2V5
         bitrate: 2000,
         kill_switch: false,
         template_base_url: "https://recording.example".to_string(),
-    };
-    let error = super::recording_can_deliver(Some(&recording)).unwrap_err();
-    assert!(
-        error.contains("CODETRIAL_RECORDING_SERVICE_ACCOUNT_JSON"),
-        "{error}"
-    );
-
-    // And a deployment that records nothing needs no credential at all.
-    assert!(super::recording_can_deliver(None).is_ok());
-    recording.service_account_json = String::new();
-    assert!(super::recording_can_deliver(Some(&recording)).is_err());
+    }
 }
 
 fn recording_values(pairs: &[(&str, &str)]) -> super::BTreeMap<String, String> {
@@ -592,17 +597,29 @@ fn recording_needs_both_oauth_credentials_or_it_refuses_to_start() {
     assert!(error.contains("GITHUB_CLIENT_SECRET"));
 }
 
+/// Each switch is read under its own name, and is off or on as written.
 #[test]
-fn guest_mode_setting_respects_environment_values() {
-    assert!(!super::guest_mode_enabled(&values(&[])));
-    assert!(super::guest_mode_enabled(&values(&[(
-        "CODETRIAL_GUEST_MODE_ENABLED",
-        "true"
-    ),])));
-    assert!(!super::guest_mode_enabled(&values(&[(
-        "CODETRIAL_GUEST_MODE_ENABLED",
-        "false"
-    ),])));
+fn guest_mode_and_compiler_explorer_follow_their_own_settings() {
+    for (key, other) in [
+        (GUEST_MODE, COMPILER_EXPLORER),
+        (COMPILER_EXPLORER, GUEST_MODE),
+    ] {
+        for (value, unlike) in [("true", "false"), ("false", "true")] {
+            let config = super::web_server_config(
+                &values(&[(key, value), (other, unlike)]),
+                codetrial::config::ProviderPool::default(),
+                false,
+                &super::CliOptions::default(),
+            )
+            .unwrap();
+            let read = |name| match name {
+                GUEST_MODE => config.guest_mode_enabled,
+                _ => config.compiler_explorer_enabled,
+            };
+            assert_eq!(read(key), value == "true", "{key}={value}");
+            assert_eq!(read(other), unlike == "true", "{other}={unlike}");
+        }
+    }
 }
 
 #[test]
@@ -612,6 +629,9 @@ fn guest_mode_recording_conflict_requires_both_settings() {
     assert!(!super::guest_mode_recording_conflict(true, false));
     assert!(super::guest_mode_recording_conflict(true, true));
 }
+
+const GUEST_MODE: &str = "CODETRIAL_GUEST_MODE_ENABLED";
+const COMPILER_EXPLORER: &str = "CODETRIAL_COMPILER_EXPLORER_ENABLED";
 
 /// Written by hand in a config file or by a launcher, so the spacing and a
 /// trailing comma are the writer's, and neither may become a host name that
@@ -899,36 +919,39 @@ fn task_mode_says_why_it_may_not_run_here() {
     assert_eq!(super::task_mode_refusal(None, true, true), Some(reasons[2]));
 }
 
+/// Asking is not enough on a server task mode may not run on, and a server it
+/// may run on is not enough without asking.
 #[test]
 fn task_mode_needs_the_flag_and_a_server_it_may_run_on() {
-    assert!(super::task_mode_enabled(true, None, false, false));
-
-    // Asking is not enough on a server it may not run on, and a server it may
-    // run on is not enough without asking.
-    assert!(!super::task_mode_enabled(false, None, false, false));
-    for (reachable, fixed_room, recording) in [
-        (Some(super::Reachable::Address), false, false),
-        (Some(super::Reachable::DeclaredProxy), false, false),
-        (None, true, false),
-        (None, false, true),
+    let (dir, mut options) = launch_fixture("task-mode");
+    let on = |options: &super::CliOptions,
+              address: &str,
+              setting: Option<(&str, &str)>,
+              records: bool| {
+        let mut values = livekit_values(&dir);
+        values.insert("SESSION_SECRET".into(), "a-real-secret".into());
+        values.extend(setting.map(|(key, value)| (key.to_string(), value.to_string())));
+        let mut config = super::prepare(&values, options).unwrap().config;
+        config.recording = records.then(recording_config);
+        let by = super::LaunchedBy::Parent(None);
+        let finished = super::finish(config, &values, options, addr(address), by);
+        finished.unwrap().0.tasks.is_some()
+    };
+    assert!(!on(&options, "127.0.0.1:3000", None, false));
+    options.task_mode = true;
+    assert!(on(&options, "127.0.0.1:3000", None, false));
+    assert!(!on(&options, "127.0.0.1:3000", None, true));
+    assert!(!on(&options, "203.0.113.9:3000", None, false));
+    for setting in [
+        ("CODETRIAL_TRUSTED_PROXY_HOPS", "1"),
+        ("INTERVIEW_ROOM_NAME", "shared"),
     ] {
-        assert!(!super::task_mode_enabled(
-            true, reachable, fixed_room, recording
-        ));
+        assert!(
+            !on(&options, "127.0.0.1:3000", Some(setting), false),
+            "{setting:?}"
+        );
     }
-}
-
-#[test]
-fn task_mode_runs_only_on_a_private_server_that_neither_records_nor_shares_a_room() {
-    assert!(super::task_mode_allowed(None, false, false));
-    for (reachable, fixed_room, recording) in [
-        (Some(super::Reachable::Address), false, false),
-        (Some(super::Reachable::DeclaredProxy), false, false),
-        (None, true, false),
-        (None, false, true),
-    ] {
-        assert!(!super::task_mode_allowed(reachable, fixed_room, recording));
-    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The peer services of `settings`, on a server whose web root is not on disk.

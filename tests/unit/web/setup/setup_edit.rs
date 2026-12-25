@@ -535,6 +535,135 @@ async fn an_edit_saved_while_the_keys_are_checked_is_kept() {
     assert_eq!(std::fs::read_dir(&*server.scratch).unwrap().count(), 1);
 }
 
+/// A runtime with one blocking thread, so a test that holds that thread can
+/// see which work needs it.
+fn one_blocking_thread() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap()
+}
+
+/// Holds the blocking thread until the sender is used or dropped.
+fn hold_blocking_thread() -> std::sync::mpsc::Sender<()> {
+    let (release, held) = std::sync::mpsc::channel();
+    drop(tokio::task::spawn_blocking(move || held.recv()));
+    release
+}
+
+/// A LiveKit project whose first probe holds the blocking thread, and where
+/// the sender that releases it is left.
+async fn livekit_holding_the_blocking_thread() -> (
+    String,
+    tokio::task::JoinHandle<()>,
+    Arc<std::sync::OnceLock<std::sync::mpsc::Sender<()>>>,
+) {
+    let release = Arc::new(std::sync::OnceLock::new());
+    let held = Arc::clone(&release);
+    let (url, task) = livekit_calling(move || {
+        held.get_or_init(hold_blocking_thread);
+    })
+    .await;
+    (url, task, release)
+}
+
+const STILL_WAITING: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// A slow disk holds a blocking thread, not the worker that serves everyone
+/// else, for the reads and for the write.
+#[test]
+fn the_config_file_is_read_and_written_on_the_blocking_pool() {
+    one_blocking_thread().block_on(async {
+        let (livekit, _livekit, held) = livekit_holding_the_blocking_thread().await;
+        let server = Server::start(&livekit, Some(Arc::new(Idle))).await;
+
+        let release = hold_blocking_thread();
+        let mut summary = std::pin::pin!(server.summary());
+        assert!(
+            tokio::time::timeout(STILL_WAITING, &mut summary)
+                .await
+                .is_err(),
+            "the summary read the file on the async worker"
+        );
+        release.send(()).unwrap();
+        assert_eq!(summary.await["restartPending"], false);
+
+        let mut save = std::pin::pin!(server.save(json!({
+            "code": server.code,
+            "livekitApiKey": NEW_KEY,
+            "livekitApiSecret": NEW_SECRET,
+        })));
+        assert!(
+            tokio::time::timeout(STILL_WAITING, &mut save)
+                .await
+                .is_err(),
+            "the save wrote the file on the async worker"
+        );
+        server.unchanged();
+        held.get().unwrap().send(()).unwrap();
+        assert_eq!(save.await.0, StatusCode::OK);
+        assert!(
+            std::fs::read_to_string(&server.path)
+                .unwrap()
+                .contains(NEW_KEY)
+        );
+    });
+}
+
+/// A client that hangs up drops its request, not the write already handed to
+/// the blocking pool, so the next save waits for that write.
+#[test]
+fn an_abandoned_save_keeps_its_turn_until_the_file_is_written() {
+    one_blocking_thread().block_on(async {
+        let (livekit, _livekit, held) = livekit_holding_the_blocking_thread().await;
+        let scratch = Scratch::dir("setup-edit");
+        let contents = format!("LIVEKIT_URL={livekit}\n");
+        let path = config_file(&scratch, &contents);
+        let values = crate::config::parse_config(&contents)
+            .unwrap()
+            .into_iter()
+            .collect();
+        let context = SetupContext::new(
+            path.clone(),
+            values,
+            "127.0.0.1:3000".parse().unwrap(),
+            Some("code".to_string()),
+            0,
+        )
+        .unwrap();
+        let submission = json!({
+            "code": "code",
+            "livekitApiKey": NEW_KEY,
+            "livekitApiSecret": NEW_SECRET,
+        });
+
+        // The comparison after the probe is let through and the thread held
+        // again behind it, so the save is abandoned at its write.
+        let mut save = Box::pin(context.save(&submission, None));
+        assert!(
+            tokio::time::timeout(STILL_WAITING, &mut save)
+                .await
+                .is_err()
+        );
+        let release = hold_blocking_thread();
+        held.get().unwrap().send(()).unwrap();
+        assert!(
+            tokio::time::timeout(STILL_WAITING, &mut save)
+                .await
+                .is_err()
+        );
+        drop(save);
+        assert!(context.saving.try_lock().is_err(), "the write is pending");
+
+        release.send(()).unwrap();
+        let _turn = tokio::time::timeout(std::time::Duration::from_secs(10), context.saving.lock())
+            .await
+            .unwrap();
+        assert!(std::fs::read_to_string(&path).unwrap().contains(NEW_KEY));
+    });
+}
+
 #[cfg(windows)]
 #[test]
 fn windows_replacement_is_owner_only_in_a_folder_everyone_can_read() {

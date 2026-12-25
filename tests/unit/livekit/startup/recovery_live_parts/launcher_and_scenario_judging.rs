@@ -17,7 +17,7 @@ impl<'a> LiveEffects<'a> {
         let stamp = crate::current_epoch_millis();
         let room_name = format!("ct-live-{letter}-{stamp}");
         let candidate_identity = format!("candidate-live{letter}");
-        let body = json!({"problemId": "two-sum", "durationMin": duration}).to_string();
+        let body = json!({"problemId": "two-sum", "durationMin": duration});
         let minted = crate::web::token_response(
             &crate::web::TokenConfig {
                 api_key: &config.livekit_api_key,
@@ -26,7 +26,7 @@ impl<'a> LiveEffects<'a> {
                 recording_max_min: recording_cap,
                 default_duration_min: crate::config::DEFAULT_DURATION_MIN,
             },
-            body.as_bytes(),
+            &body,
             &room_name,
             &candidate_identity,
             crate::current_epoch_seconds(),

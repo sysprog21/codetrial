@@ -124,25 +124,27 @@ fn a_session_inside_the_period_or_still_open_is_kept() {
 
 #[test]
 fn audio_whose_file_may_remain_keeps_its_session() {
-    let a = memory_accounts();
-    let now = 100 * DAY;
-    let id = session(&a, 1, now - RETENTION_SECONDS - 1, "complete");
-    a.with(|c| c.execute("INSERT INTO peer_audio_records(session_id,status,created_at,expires_at) VALUES(?1,'deleted',1,2)", [&id]))
-        .unwrap();
+    for status in ["recording", "ready", "deleted", "failed"] {
+        let a = memory_accounts();
+        let now = 100 * DAY;
+        let id = session(&a, 1, now - RETENTION_SECONDS - 1, "complete");
+        a.with(|c| c.execute("INSERT INTO peer_audio_records(session_id,status,created_at,expires_at) VALUES(?1,?2,1,2)", [id.as_str(), status]))
+            .unwrap();
 
-    assert_eq!(
-        prune(&a, now).unwrap(),
-        0,
-        "a failed unlink is retried first"
-    );
-    a.with(|c| {
-        c.execute(
-            "UPDATE peer_audio_records SET purged_at=3 WHERE session_id=?1",
-            [&id],
-        )
-    })
-    .unwrap();
-    assert_eq!(prune(&a, now).unwrap(), 1);
+        assert_eq!(
+            prune(&a, now).unwrap(),
+            0,
+            "the file of a {status} row is removed first"
+        );
+        a.with(|c| {
+            c.execute(
+                "UPDATE peer_audio_records SET purged_at=3 WHERE session_id=?1",
+                [&id],
+            )
+        })
+        .unwrap();
+        assert_eq!(prune(&a, now).unwrap(), 1, "{status}");
+    }
 }
 
 #[test]

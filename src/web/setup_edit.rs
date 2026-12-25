@@ -9,6 +9,7 @@ use std::fs::File;
 use std::io::Write;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::State;
@@ -28,7 +29,8 @@ pub struct SetupContext {
     port: u16,
     code: String,
     /// One save at a time. The next one finds the file changed and is refused.
-    saving: tokio::sync::Mutex<()>,
+    /// Shared, because the write keeps its turn after its request is dropped.
+    saving: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl SetupContext {
@@ -61,7 +63,7 @@ impl SetupContext {
             values,
             port: bound.port(),
             code,
-            saving: tokio::sync::Mutex::new(()),
+            saving: Arc::default(),
         })
     }
 
@@ -71,26 +73,28 @@ impl SetupContext {
     }
 
     /// What the page may show of the running config. Never a key.
-    fn summary(&self) -> Value {
+    async fn summary(&self) -> Value {
         let value = |key: &str| self.values.get(key).map_or("", |value| value.trim());
         json!({
             "configured": true,
             "livekitEndpoint": super::setup::public_endpoint(value("LIVEKIT_URL")),
             "googleApiKey": !value("GOOGLE_API_KEY").is_empty() || !value("GOOGLE_API_KEYS").is_empty(),
-            "restartPending": !self.unchanged().unwrap_or(false),
+            "restartPending": !self.unchanged().await.unwrap_or(false),
         })
     }
 
     /// Whether the config file still holds what this launch read.
-    fn unchanged(&self) -> std::io::Result<bool> {
-        Ok(regular_file(&self.path)?.is_some_and(|contents| contents == self.contents.as_bytes()))
+    async fn unchanged(&self) -> std::io::Result<bool> {
+        let path = self.path.clone();
+        let read = tokio::task::spawn_blocking(move || regular_file(&path)).await??;
+        Ok(read.is_some_and(|contents| contents == self.contents.as_bytes()))
     }
 
     /// Refuses a save over a file that is not what this launch read, with
     /// `changed`, or with the reason one could not be read: restarting, which
     /// is what `changed` asks for, would not help with that.
-    fn refuse_changed(&self, changed: &str) -> Option<Response> {
-        match self.unchanged() {
+    async fn refuse_changed(&self, changed: &str) -> Option<Response> {
+        match self.unchanged().await {
             Ok(true) => None,
             Ok(false) => Some(error_response(StatusCode::CONFLICT, changed)),
             Err(error) => Some(server_error(&format!(
@@ -111,16 +115,19 @@ impl SetupContext {
                 "Enter the Change keys code this server printed when it started, or the one the desktop app that started it shows.",
             );
         }
-        let _saving = self.saving.lock().await;
+        let saving = Arc::clone(&self.saving).lock_owned().await;
 
         // The new keys are merged into the file as this launch read it, which
         // is what the running config was validated from. Once the file differs,
         // by a save here or an edit elsewhere, it is not what this process runs
         // on, and only a restart makes it so again.
-        if let Some(refusal) = self.refuse_changed(
-            "The config file has changed since this server started. Restart the \
-             server before changing keys again.",
-        ) {
+        if let Some(refusal) = self
+            .refuse_changed(
+                "The config file has changed since this server started. Restart the \
+                 server before changing keys again.",
+            )
+            .await
+        {
             return refusal;
         }
 
@@ -187,13 +194,25 @@ impl SetupContext {
                               Save again once it has ended.",
             );
         }
-        if let Some(refusal) = self.refuse_changed(
-            "The config file changed while the new keys were being checked. \
-             Restart the server before changing keys again.",
-        ) {
+        if let Some(refusal) = self
+            .refuse_changed(
+                "The config file changed while the new keys were being checked. \
+                 Restart the server before changing keys again.",
+            )
+            .await
+        {
             return refusal;
         }
-        if let Err(error) = replace_file(&self.path, &contents) {
+
+        // The turn goes with the write: a client that hangs up drops this
+        // future, and the write finishes without it.
+        let path = self.path.clone();
+        let written = tokio::task::spawn_blocking(move || {
+            let _saving = saving;
+            replace_file(&path, &contents)
+        })
+        .await;
+        if let Err(error) = written.unwrap_or_else(|error| Err(error.into())) {
             return server_error(&format!("could not write {}: {error}", self.path.display()));
         }
         json_response(StatusCode::OK, json!({ "saved": true }))
@@ -360,7 +379,7 @@ pub(super) async fn page_handler(State(state): State<AppState>, headers: HeaderM
 
 pub(super) async fn summary_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
     match allowed(&state, &headers) {
-        Ok(context) => json_response(StatusCode::OK, context.summary()),
+        Ok(context) => json_response(StatusCode::OK, context.summary().await),
         Err(refusal) => refusal,
     }
 }

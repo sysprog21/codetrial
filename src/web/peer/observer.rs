@@ -12,7 +12,9 @@ use crate::peer_audio::PeerAudioWriter;
 use ::livekit::prelude::{RemoteParticipant, RemoteTrack, Room, RoomEvent, RoomOptions, TrackKind};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
@@ -328,17 +330,26 @@ fn interrupted(cancelled: bool, failure: Option<&str>) -> bool {
     cancelled || failure.is_some()
 }
 /// The capture tasks: the one live track of each member, and the stopped ones
-/// that have not handed over their last chunk yet.
+/// that have not handed over their last chunk yet. Under load each member can
+/// also have one replacement waiting for a task slot.
 #[derive(Default)]
 struct Captures {
     tasks: JoinSet<()>,
     live: HashMap<usize, (String, watch::Sender<bool>)>,
+    pending: VecDeque<PendingCapture>,
+}
+
+struct PendingCapture {
+    slot: usize,
+    sid: String,
+    stop: watch::Sender<bool>,
+    capture: Pin<Box<dyn Future<Output = ()> + Send>>,
 }
 
 impl Captures {
     /// Starts `capture` on member `slot`'s track `sid`, ending the track it
-    /// replaces; nothing for a track already captured. False when too many
-    /// earlier captures are still draining to take another.
+    /// replaces; nothing for a track already running or queued. False when
+    /// the new track must wait and may miss some audio before it starts.
     ///
     /// Only the tasks are counted: `live` has one entry a member, and a
     /// stopped capture waiting on a slow transcription must not cost the
@@ -355,11 +366,25 @@ impl Captures {
         if self.live.get(&slot).is_some_and(|(live, _)| *live == sid) {
             return true;
         }
-        self.stop(slot);
-        if self.tasks.len() >= MAX_CAPTURES {
+        if self
+            .pending
+            .iter()
+            .any(|track| track.slot == slot && track.sid == sid)
+        {
             return false;
         }
+        self.stop(slot);
+        self.pending.retain(|track| track.slot != slot);
         let (stop, stopped) = watch::channel(false);
+        if self.tasks.len() >= MAX_CAPTURES {
+            self.pending.push_back(PendingCapture {
+                slot,
+                sid,
+                stop,
+                capture: Box::pin(capture(stopped)),
+            });
+            return false;
+        }
         self.live.insert(slot, (sid, stop));
         self.tasks.spawn(capture(stopped));
         true
@@ -376,12 +401,18 @@ impl Captures {
         if self.live.get(&slot).is_some_and(|(live, _)| live == sid) {
             self.stop(slot);
         }
+        self.pending
+            .retain(|track| track.slot != slot || track.sid != sid);
     }
 
     /// Waits for a capture task to end, and never returns while there is none.
     async fn ended(&mut self) {
         if self.tasks.join_next().await.is_none() {
             std::future::pending::<()>().await;
+        }
+        if let Some(track) = self.pending.pop_front() {
+            self.live.insert(track.slot, (track.sid, track.stop));
+            self.tasks.spawn(track.capture);
         }
     }
 
@@ -475,7 +506,7 @@ impl Observation {
             self.origin_epoch + i64::try_from(chunk.elapsed_ms / 1000).unwrap_or(i64::MAX);
         let ended =
             started + i64::try_from(chunk.samples.len() / capture::SAMPLE_RATE).unwrap_or(i64::MAX);
-        let round = round_for(&self.session, started, ended);
+        let round = self.stored_round(started, ended).await;
         jobs.spawn(async move {
             let data=STANDARD.encode(capture::wav(&chunk.samples));
             let output=crate::gemini::generate_peer_content(&config,
@@ -484,6 +515,19 @@ impl Observation {
             let text=output["text"].as_str().filter(|t|t.len()<=16*1024).ok_or("invalid_transcription")?.trim().to_owned();
             Ok(record::Segment{slot:chunk.slot,round_index:round,started_at:started,ended_at:ended,text})
         });
+    }
+    /// The round a chunk belongs to, by the rounds as they are stored now. The
+    /// session held here is refreshed on a tick, and a swap since the last one
+    /// would leave speech of the new round credited to the old. Rounds that
+    /// cannot be read credit it to none.
+    async fn stored_round(&mut self, start: i64, end: i64) -> Option<usize> {
+        let id = self.session.id.clone();
+        let stored = db(&self.accounts, move |a| a.with(|c| peer::load(c, &id))).await;
+        let Ok(Some(session)) = stored else {
+            self.incomplete = true;
+            return None;
+        };
+        round_for(&session, start, end)
     }
     async fn segment(
         &mut self,

@@ -2,20 +2,19 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use codetrial::config::{AgentConfig, DEFAULT_WEB_ADDR, is_production};
+use codetrial::config::{AgentConfig, DEFAULT_WEB_ADDR, has_livekit_credentials, is_production};
 use codetrial::launch::{
     Bounds, CliOptions, LaunchedBy, Reachable, cold_start_config_path, config_dir,
     data_dir_config_from_environment, environment_and_flags, extend_pool, finish, load_values,
-    local_agent_config, nonempty, prepare, primary_config_path, production_secret_refusal,
+    local_agent_config, prepare, primary_config_path, production_secret_refusal,
     reachable_from_elsewhere, serve, value_or,
 };
 #[cfg(test)]
 use codetrial::launch::{
     DEFAULT_SESSION_SECRET, SESSION_SECRET_FILE, account_db_path, allowed_hosts, apply_options,
-    data_dir_session_secret, environment, guest_mode_enabled, guest_mode_recording_conflict,
-    published_secret_refusal, recording_can_deliver, recording_needs_verified_identity,
-    relaxed_for_local_use, serve_with, task_mode_allowed, task_mode_enabled, task_mode_refusal,
-    web_server_config,
+    data_dir_session_secret, environment, guest_mode_recording_conflict, published_secret_refusal,
+    recording_can_deliver, recording_needs_verified_identity, relaxed_for_local_use, serve_with,
+    task_mode_refusal, web_server_config,
 };
 
 /// Every mode this binary has: its name, how many positionals it takes counting
@@ -383,23 +382,7 @@ fn run_web(options: CliOptions) -> Result<(), String> {
 fn is_cold_start(options: &CliOptions, values: &BTreeMap<String, String>) -> bool {
     options.config_path.is_none()
         && primary_config_path(options).is_err()
-        && !environment_supplies_credentials(values)
-}
-
-/// Whether this launch is already configured without a file.
-///
-/// Its own function so it can be asserted without a filesystem: `is_cold_start`
-/// reaches this only after the config search misses, and the search hits in any
-/// checkout that has a config, which is every machine a developer runs the
-/// suite on.
-///
-/// The LiveKit keys and not `GOOGLE_API_KEY`, because those three are what the
-/// web side refuses to start without. The Google key decides whether this
-/// process also hosts interviewers, which is a shape rather than a requirement.
-fn environment_supplies_credentials(values: &BTreeMap<String, String>) -> bool {
-    ["LIVEKIT_URL", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET"]
-        .iter()
-        .all(|key| nonempty(values, key).is_some())
+        && !has_livekit_credentials(values)
 }
 
 /// Serves Setup until a submission writes `codetrial.env.local`, then returns

@@ -843,10 +843,7 @@ pub fn config_from_values(
     production: bool,
 ) -> Result<Option<String>, String> {
     let value = |key: &str| values.get(key).map_or("", |value| value.trim());
-    if ["LIVEKIT_URL", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET"]
-        .iter()
-        .any(|key| value(key).is_empty())
-    {
+    if !crate::config::has_livekit_credentials(values) {
         return Ok(None);
     }
     let fields = validated_fields(&json!({
@@ -1015,10 +1012,7 @@ fn read_offer(path: &Path) -> Result<(Value, String, Option<String>), String> {
     let mut values = std::collections::BTreeMap::new();
     crate::config::apply_config_file(&mut values, file);
     let value = |key: &str| values.get(key).map_or("", |value| value.trim());
-    if ["LIVEKIT_URL", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET"]
-        .iter()
-        .any(|key| value(key).is_empty())
-    {
+    if !crate::config::has_livekit_credentials(&values) {
         return Err(format!(
             "{shown} does not set LIVEKIT_URL, LIVEKIT_API_KEY and LIVEKIT_API_SECRET."
         ));

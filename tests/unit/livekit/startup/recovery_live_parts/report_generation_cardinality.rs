@@ -235,7 +235,7 @@ impl G2NativeRun {
                 default_duration_min: crate::config::DEFAULT_DURATION_MIN,
                 recording_max_min: None,
             },
-            br#"{"problemId":"two-sum","durationMin":10}"#,
+            &serde_json::json!({"problemId": "two-sum", "durationMin": 10}),
             &self.room_name,
             "candidate",
             crate::current_epoch_seconds(),

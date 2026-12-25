@@ -9,7 +9,8 @@ pub(crate) const RETENTION_SECONDS: i64 = 30 * 86_400;
 /// Delete what has outlived the retention period and return how many sessions
 /// went. A session's members, invites, rounds, snapshots, feedback and its
 /// observation, transcript and audio rows go with it, so a session is kept
-/// while its room or an audio file may still need cleaning up.
+/// while its room or an audio file may still need cleaning up. A failed capture
+/// can leave a part file too, so only `purged_at` says that none is left.
 pub(crate) fn prune(accounts: &Accounts, now: i64) -> rusqlite::Result<usize> {
     let cutoff = now.saturating_sub(RETENTION_SECONDS);
     accounts.transaction(|c| {
@@ -34,7 +35,7 @@ pub(crate) fn prune(accounts: &Accounts, now: i64) -> rusqlite::Result<usize> {
              AND id NOT IN (SELECT session_id FROM peer_availability WHERE session_id IS NOT NULL)
              AND id NOT IN (SELECT session_id FROM peer_pair_requests WHERE session_id IS NOT NULL)
              AND NOT EXISTS (SELECT 1 FROM peer_audio_records a WHERE a.session_id = peer_sessions.id
-                             AND a.purged_at IS NULL AND a.status IN ('recording','ready','deleted'))",
+                             AND a.purged_at IS NULL)",
             [cutoff],
         )
     })

@@ -26,8 +26,8 @@ use codetrial::token::{
 };
 use codetrial::web::{
     AgentJob, DispatchRefusal, MAX_BODY_BYTES, NoShowConsent, READ_RATE_LIMIT, REPLAY_RATE_LIMIT,
-    RoomDispatcher, TOKEN_RATE_LIMIT, TokenConfig, WebServerConfig, initialize_account_database,
-    login_config, static_file_meta, token_response,
+    RoomDispatcher, TOKEN_RATE_LIMIT, TokenConfig, TokenResponse, WebServerConfig,
+    initialize_account_database, login_config, static_file_meta,
 };
 
 #[path = "common/http.rs"]
@@ -43,6 +43,18 @@ fn claims(token: &str) -> Value {
             .unwrap(),
     )
     .unwrap()
+}
+
+/// The token `/api/token` would mint for this body, which it parses first.
+fn token_response(
+    config: &TokenConfig<'_>,
+    body: &[u8],
+    room: &str,
+    identity: &str,
+    now: u64,
+) -> Result<TokenResponse, Box<dyn std::error::Error + Send + Sync>> {
+    let request = serde_json::from_slice(body)?;
+    codetrial::web::token_response(config, &request, room, identity, now)
 }
 
 /// The resolved path alone. The resolver hands back the matched key and the

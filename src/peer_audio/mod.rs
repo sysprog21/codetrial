@@ -25,7 +25,7 @@ pub(crate) fn mark_started(
         c.execute(
             "INSERT INTO peer_audio_records(session_id,status,created_at,expires_at)
              VALUES(?1,'recording',?2,?3) ON CONFLICT(session_id) DO UPDATE
-             SET status='recording',expires_at=excluded.expires_at
+             SET status='recording',expires_at=excluded.expires_at,purged_at=NULL
              WHERE peer_audio_records.status='failed'",
             params![id, now, expires_at],
         )
@@ -141,11 +141,17 @@ pub(crate) fn sweep(accounts: &Accounts, dir: &Path, now: i64) -> rusqlite::Resu
 /// touches a file: a capture that was started again after the read has a new
 /// deadline and is skipped, and one that starts after the claim finds the
 /// refusal instead of a file about to vanish.
+///
+/// A capture that failed goes back to saying so once its files are gone, since
+/// nobody deleted it. The claim marks it with an expiry of zero, which a
+/// withdrawal made in the meantime overwrites, and then it stays deleted.
 fn purge(accounts: &Accounts, dir: &Path, now: i64, ids: Vec<String>) -> rusqlite::Result<()> {
     for id in ids {
         let claimed = accounts.with(|c| {
             c.execute(
-                "UPDATE peer_audio_records SET status='deleted' WHERE session_id=?1 AND expires_at<=?2 AND purged_at IS NULL",
+                "UPDATE peer_audio_records SET status='deleted',
+                 expires_at=CASE status WHEN 'failed' THEN 0 ELSE expires_at END
+                 WHERE session_id=?1 AND expires_at<=?2 AND purged_at IS NULL",
                 params![id, now],
             )
         })?;
@@ -168,7 +174,8 @@ fn purge(accounts: &Accounts, dir: &Path, now: i64, ids: Vec<String>) -> rusqlit
         }
         accounts.with(|c| {
             c.execute(
-                "UPDATE peer_audio_records SET status='deleted',bytes=0,
+                "UPDATE peer_audio_records SET bytes=0,
+                 status=CASE WHEN ?2 AND expires_at=0 THEN 'failed' ELSE 'deleted' END,
                  purged_at=CASE WHEN ?2 THEN ?3 ELSE NULL END WHERE session_id=?1",
                 params![id, removed, now],
             )

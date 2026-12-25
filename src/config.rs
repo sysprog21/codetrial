@@ -665,6 +665,14 @@ pub(crate) fn present<'a>(values: &'a BTreeMap<String, String>, key: &str) -> Op
         .filter(|value| !value.is_empty())
 }
 
+/// Whether all three LiveKit keys are set, which is what the web side refuses
+/// to start without.
+pub fn has_livekit_credentials(values: &BTreeMap<String, String>) -> bool {
+    ["LIVEKIT_URL", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET"]
+        .iter()
+        .all(|key| present(values, key).is_some())
+}
+
 pub(crate) fn optional(values: &BTreeMap<String, String>, key: &str, default: &str) -> String {
     present(values, key).map_or_else(|| default.to_string(), str::to_string)
 }

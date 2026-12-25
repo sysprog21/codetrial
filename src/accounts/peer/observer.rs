@@ -31,15 +31,23 @@ fn ensure_row(
     c.execute("INSERT INTO peer_observations(session_id,status,created_at,last_seen_at,expires_at,transcript_withdrawn) VALUES(?1,'observing',?2,?2,?3,?4) ON CONFLICT(session_id) DO NOTHING",params![id,now,expires_at,withdrawn]).map(|_|())
 }
 
+/// A row a withdrawal made in the lobby has waited without an observer, and
+/// `recover` may have called it interrupted, so it is marked live again here.
 pub(crate) fn begin(accounts: &Accounts, id: &str, now: i64) -> rusqlite::Result<()> {
-    accounts.with(|c| {
+    accounts.transaction(|c| {
         ensure_row(
             c,
             id,
             now,
             now.saturating_add(OBSERVATION_RETENTION_SECONDS),
             false,
+        )?;
+        c.execute(
+            "UPDATE peer_observations SET status='observing',error=NULL,completed_at=NULL,
+             last_seen_at=?2 WHERE session_id=?1",
+            params![id, now],
         )
+        .map(drop)
     })
 }
 

@@ -85,12 +85,6 @@ fn the_launch_reads_its_cap_length_and_compiler_switch_from_the_values() {
         crate::config::configured_duration(&values(&[])).unwrap().0,
         crate::config::DEFAULT_DURATION_MIN
     );
-    for (value, enabled) in [("true", true), ("false", false)] {
-        assert_eq!(
-            compiler_explorer_enabled(&values(&[("CODETRIAL_COMPILER_EXPLORER_ENABLED", value)])),
-            enabled
-        );
-    }
 }
 
 /// The length a launch runs on and what the operator is told about it come from
