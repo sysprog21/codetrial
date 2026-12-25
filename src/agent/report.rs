@@ -320,14 +320,14 @@ fn validate_report_judging(
         object.get("codingFeedback"),
         "$.codingFeedback",
         2,
-        2,
+        MIN_SECTION_IMPROVEMENTS,
         &mut errors,
     );
     validate_feedback(
         object.get("communicationFeedback"),
         "$.communicationFeedback",
         if scored { 2 } else { 0 },
-        if scored { 2 } else { 0 },
+        if scored { MIN_SECTION_IMPROVEMENTS } else { 0 },
         &mut errors,
     );
     if !scored {
@@ -832,6 +832,10 @@ pub(crate) fn sanitize_report_candidate(
     (report, sanitized)
 }
 
+/// What follows a field's path in the error for a field that names the
+/// published problem, which the report repair also looks for.
+pub(crate) const NAMES_PUBLISHED_PROBLEM: &str = ": names the published problem";
+
 /// Reject published-problem names from candidate-facing `summary`,
 /// `codingFeedback`, `communicationFeedback`, `improvementPlan`, and
 /// `followUps` fields.
@@ -847,7 +851,7 @@ fn validate_published_problem_names(
 ) {
     visit_strings(value, path, &mut |path, text| {
         if names_published_problem(title, text) {
-            errors.push(format!("{path}: names the published problem"));
+            errors.push(format!("{path}{NAMES_PUBLISHED_PROBLEM}"));
         }
     });
 }
@@ -929,7 +933,7 @@ fn apply_weakness_tags(report: &mut serde_json::Value) {
 /// repaired; so the copy stays, and only what cannot change its meaning is
 /// forgiven. A match against two improvements, or a paraphrase, is left for
 /// validation to refuse.
-fn snap_plan_weaknesses(raw: &serde_json::Value) -> serde_json::Value {
+pub(crate) fn snap_plan_weaknesses(raw: &serde_json::Value) -> serde_json::Value {
     let improvements = ["codingFeedback", "communicationFeedback"]
         .iter()
         .filter_map(|key| raw.get(*key)?.get("improvements")?.as_array())
@@ -1010,6 +1014,19 @@ fn validate_observable_judgments(value: &serde_json::Value, path: &str, errors: 
 /// The longest a validation error gets, both in the repair prompt and in the
 /// note a candidate reads when no repair succeeded.
 pub(crate) const MAX_ERROR_CHARS: usize = 240;
+
+/// The longest a feedback improvement, and so a plan weakness, may run.
+pub(crate) const MAX_IMPROVEMENT_CHARS: usize = 400;
+
+/// The fewest improvements a counted feedback section may hold, the most it
+/// may hold, and the most items an improvement plan may hold. The report repair
+/// counts by the same limits.
+pub(crate) const MIN_SECTION_IMPROVEMENTS: usize = 2;
+pub(crate) const MAX_SECTION_IMPROVEMENTS: usize = 4;
+pub(crate) const MAX_PLAN_ITEMS: usize = 8;
+/// One past the most plan items, so the item that breaks the cap is read and
+/// reported; the report repair reads exactly as many.
+pub(crate) const MAX_PLAN_ITEMS_READ: usize = MAX_PLAN_ITEMS + 1;
 
 /// Names as many phrases as fit in `MAX_ERROR_CHARS` and counts the rest. Cut
 /// at the bound instead, a field with many phrases loses its last one midway,
@@ -1209,8 +1226,8 @@ fn validate_feedback(
     validate_string_array(
         object.get("improvements"),
         improvements_min,
-        4,
-        400,
+        MAX_SECTION_IMPROVEMENTS,
+        MAX_IMPROVEMENT_CHARS,
         &format!("{path}.improvements"),
         errors,
     );
@@ -1225,11 +1242,13 @@ fn validate_improvement_plan(
         errors.push("$.improvementPlan: expected array".to_string());
         return;
     };
-    if items.len() > 8 {
-        errors.push("$.improvementPlan: expected at most 8 items".to_string());
+    if items.len() > MAX_PLAN_ITEMS {
+        errors.push(format!(
+            "$.improvementPlan: expected at most {MAX_PLAN_ITEMS} items"
+        ));
     }
     let mut seen = std::collections::HashSet::new();
-    for (index, item) in items.iter().take(9).enumerate() {
+    for (index, item) in items.iter().take(MAX_PLAN_ITEMS_READ).enumerate() {
         let path = format!("$.improvementPlan[{index}]");
         let Some(object) = item.as_object() else {
             errors.push(format!("{path}: expected object"));
@@ -1258,7 +1277,7 @@ fn validate_improvement_plan(
         );
         let weakness = strict_text(
             object.get("weakness"),
-            400,
+            MAX_IMPROVEMENT_CHARS,
             &format!("{path}.weakness"),
             errors,
         );

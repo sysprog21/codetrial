@@ -25,6 +25,18 @@ pub(crate) fn isolated_checked(
     loopback_http: bool,
     check: impl FnOnce(&std::process::Output),
 ) -> bool {
+    isolated_checked_with_env(name, marker, loopback_http, &[], check)
+}
+
+/// [`isolated_checked`] with `env` set in the child, for a test of a setting
+/// the process reads once, such as `CODETRIAL_GEMINI_REST_BASE`.
+pub(crate) fn isolated_checked_with_env(
+    name: &str,
+    marker: &str,
+    loopback_http: bool,
+    env: &[(&str, &str)],
+    check: impl FnOnce(&std::process::Output),
+) -> bool {
     if std::env::var(marker).as_deref() == Ok(name) {
         return false;
     }
@@ -32,7 +44,11 @@ pub(crate) fn isolated_checked(
     guard.set_nonblocking(true).unwrap();
     let proxy = format!("http://{}", guard.local_addr().unwrap());
     let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+
+    // The caller's variables go first, so none of them can lift the marker or
+    // the proxy that keeps the child off the network.
     command
+        .envs(env.iter().copied())
         .args(["--exact", name, "--nocapture"])
         .env(marker, name)
         .env("NO_PROXY", if loopback_http { "127.0.0.1" } else { "" })

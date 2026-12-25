@@ -1621,10 +1621,9 @@ fn recovery_offer_matches_browser_limits_and_generation_deadline() {
 
     // Generation can finish while the candidate is away; a return within the
     // grace must still leave every receipt attempt time to land.
-    let delivery = DELIVERY_WAIT * DELIVERY_ATTEMPTS as u32;
     assert!(
         limits["retryWaitSeconds"].as_u64().unwrap()
-            > (REPORT_TIMEOUT + REJOIN_GRACE + delivery).as_secs() + 3
+            >= report_retry_wait(super::super::REPORT_TIMEOUT).as_secs()
     );
 }
 
@@ -1702,7 +1701,7 @@ async fn generate_at(
     refused: &std::sync::atomic::AtomicBool,
 ) -> GeneratedReport {
     tokio::time::timeout(
-        REPORT_TIMEOUT,
+        super::super::REPORT_TIMEOUT,
         crate::gemini::tests::generate_report_at(
             keys,
             url,

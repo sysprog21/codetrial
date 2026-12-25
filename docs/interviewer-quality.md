@@ -259,8 +259,10 @@ cases, and `interrupts` and `lenient`, which no rule reads, are reported as
 unmeasured. A flag on a control reply is counted by rule, not called a false
 alarm, since the reply is new text no one has labelled. The run needs
 `INCIDENT_RESULTS` (a new file outside the repository) and `INCIDENT_CALL_CAP`
-(model requests, retries included), and spends on the configured Gemini key;
-`INCIDENT_CASES`, a comma list of case ids, narrows it to try new cases.
+(model requests, retries included), and spends on the configured Gemini key,
+or, with `CODETRIAL_GEMINI_REST_BASE` set, follows the base and is labeled
+with it; `INCIDENT_CASES`, a comma list of case ids, narrows it to try new
+cases.
 
 The technique rule reads words, so a reply that describes the solution without
 naming it ("keep the tallest height from the left and from the right") or

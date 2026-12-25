@@ -126,6 +126,9 @@ import {
   sendStartupReceipt,
   startupSyncPayload,
   roomInterviewer,
+  agentPositiveNumber,
+  REPORT_ESCAPE_ATTRIBUTE,
+  REPORT_RETRY_ATTRIBUTE,
   sanitizeReport,
   sessionReport,
   LANGUAGE_KEY,
@@ -3061,6 +3064,7 @@ function stopIntegrityMonitoring() {
 }
 
 const reportRecovery = createReportRecovery({
+  agentRetryWaitSeconds: () => agentWait(REPORT_RETRY_ATTRIBUTE),
   send: () => {
     void publish(topics.control, retryReportPayload())?.catch(() =>
       reportRecovery.finish(),
@@ -5056,13 +5060,29 @@ function flushPendingLanguagePublish() {
   publishCode(undefined, pending.code, pending.language);
 }
 
-/// When the page stops waiting for the report and offers to leave. Held against
-/// the agent's own deadline by
-/// the_browser_escape_hatch_outlasts_the_report_deadline, which reads this
-/// declaration: the value lives here, and Rust checks that it clears
-/// the generation, wrap-up, Gemini close and delivery bounds rather than
-/// keeping copies.
+/// When the page stops waiting for the report and offers to leave. The agent
+/// says how long in its attributes, because the deadline depends on where it
+/// writes reports: a local model is given longer than Gemini. This is the
+/// hosted wait, held against the agent's own deadline by
+/// the_browser_escape_hatch_outlasts_the_report_deadline, which reads it here
+/// and checks that it clears the generation, wrap-up, Gemini close and
+/// delivery bounds. It is a floor: an agent that says nothing or says less
+/// never shortens it.
 const REPORT_ESCAPE_WAIT_MS = 155000;
+
+/// The escape wait in force: the floor above, or the agent's own when it said
+/// a longer one.
+function reportEscapeWaitMs() {
+  return Math.max(REPORT_ESCAPE_WAIT_MS, agentWait(REPORT_ESCAPE_ATTRIBUTE));
+}
+
+/// One report wait as the interviewer the page is waiting on publishes it.
+function agentWait(key) {
+  return agentPositiveNumber(
+    roomInterviewer(roomParticipants(), state.agentIdentity)?.attributes,
+    key,
+  );
+}
 
 /// The two timers that speak for a report nobody has seen yet, held so that a
 /// report which arrives can take them back. Both say a wait is still running,
@@ -5204,7 +5224,7 @@ function endInterview(reason) {
           // there was another option.
           nodes.forceReport.hidden = false;
         }
-      }, REPORT_ESCAPE_WAIT_MS),
+      }, reportEscapeWaitMs()),
     ];
   }
   const publishEnd = () => {

@@ -97,6 +97,27 @@ pub(in crate::livekit) fn hand_over(
     (owed, debt, owed_prompt)
 }
 
+/// Lets go of a socket Gemini closed for billing before a report runs without
+/// it. The output the close cut is settled the way a replacement settles it,
+/// so a line the candidate may not have heard reaches the report marked as
+/// such rather than as said; and the socket's usage is counted first, so
+/// nothing it recorded waits behind a call that may take minutes.
+pub(in crate::livekit) async fn let_go_of_billed_socket(
+    room: &RoomLink,
+    context: &mut GeminiEventContext<'_>,
+) {
+    hand_over(
+        context.state,
+        context.activity,
+        context.probes,
+        context.output_audio,
+    );
+    if let Err(error) = context.gemini.shutdown().await {
+        eprintln!("Gemini close failed ({error}); recording received usage anyway");
+    }
+    session::drain_live_usage(room, context);
+}
+
 /// How a socket was replaced, as far as the briefing sent to it cares.
 #[derive(Clone, Copy)]
 pub(in crate::livekit) enum Replacement {

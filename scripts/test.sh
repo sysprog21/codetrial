@@ -19,6 +19,12 @@ esac
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 
+# The suite stands in for Google with loopback servers and expects the key on
+# them. A CODETRIAL_GEMINI_REST_BASE exported for a local model would mark those
+# calls self-hosted and send no key; the tests that need a base set it in their
+# own child processes.
+unset CODETRIAL_GEMINI_REST_BASE
+
 # What this machine can run is settled before anything else. `gate` only records
 # a failure and carries on, so this is a plain step: a missing toolchain stops
 # the run here, naming the tool and the command that installs it, instead of
@@ -729,6 +735,7 @@ else
     gate task-package-tests unittest_gate "$ROOT/tests/test_task_package.py"
     gate task-authoring-tests unittest_gate "$ROOT/tests/test_task_authoring.py"
 fi
+gate gemini-shim-tests unittest_gate "$ROOT/tests/test_gemini_shim.py"
 gate gen-problem-cards "$PYTHON" "$ROOT/scripts/gen-problem-cards.py" --check
 gate wire-fixtures node "$ROOT/scripts/gen-wire-fixtures.mjs" --check
 gate recording-fixtures node "$ROOT/scripts/gen-recording-fixtures.mjs" --check

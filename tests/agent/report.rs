@@ -791,6 +791,17 @@ fn improvement_plans_are_linked_bounded_deduplicated_and_ranked() {
         .join("\n");
     assert!(errors.contains("exactly reference"));
     assert!(errors.contains("exactly one item"));
+
+    // A ninth item is read as well as counted, so its own fault is reported.
+    let mut long = valid_strict_report();
+    let plan = long["improvementPlan"].as_array_mut().unwrap();
+    plan.resize(8, plan[0].clone());
+    plan.push(json!("not an item"));
+    let errors = validate_report_candidate(&long, get_problem(Some("two-sum")))
+        .unwrap_err()
+        .join("\n");
+    assert!(errors.contains("$.improvementPlan: expected at most 8 items"));
+    assert!(errors.contains("$.improvementPlan[8]: expected object"));
 }
 
 /// An outage is not a candidate. The fallback used to emit `NO_HIRE` with 0/100

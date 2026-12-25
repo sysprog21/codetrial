@@ -107,7 +107,7 @@ use crate::token::{LivekitTokenInput, livekit_token};
 mod media;
 #[cfg(test)]
 mod probe;
-mod report;
+pub(crate) mod report;
 mod room;
 mod session;
 mod side_calls;
@@ -141,8 +141,8 @@ use open::{OpenSession, OpenSessionOutcome, open_cold_session_into, open_session
 use readiness::{candidate_returned, handle_candidate_packet};
 use replacement::{
     Fallback, Replacement, Trigger, end_without_interviewer, fallback_reason, hand_over,
-    handover_kind, interviewer_state, prepare_recovery_brief, reconnect_wait, replacement_fields,
-    replacement_notice_line,
+    handover_kind, interviewer_state, let_go_of_billed_socket, prepare_recovery_brief,
+    reconnect_wait, replacement_fields, replacement_notice_line,
 };
 use report::{freeze_assessment, generate_report_bounded};
 use restart::{DeferredRestart, ResumeRecovery, replaced_socket_age, take_restart_attempt};
@@ -711,7 +711,7 @@ async fn on_watch_tick(
     // buys is a final reviewer that arrives at a session somebody has already
     // read.
     //
-    // Not a shorter wait: the report call is bounded at REPORT_TIMEOUT and
+    // Not a shorter wait: the report call is bounded at report_timeout() and
     // measures seconds, and the transcript still reaches it whole, so this is
     // bought for what the report is written from rather than for when it lands.
     // The ten minutes in issue 31 were the interview's own clock, and it is

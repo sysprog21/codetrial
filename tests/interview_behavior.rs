@@ -23,7 +23,7 @@ use codetrial::agent::{
     framework_progress, get_problem, greeting, log_hint_text, names_published_problem,
     phase_judge_system_instruction, take_phase_judge_window,
 };
-use codetrial::gemini::{GeminiFunctionCall, live_tool_declarations};
+use codetrial::gemini::{GeminiFunctionCall, generate_content_post, live_tool_declarations};
 use codetrial::livekit::execute_tool_call;
 use codetrial::runtime::{TOOL_LOG_HINT, TOOL_RECORD_FRAMEWORK_EVIDENCE};
 use serde_json::{Value, json};
@@ -130,9 +130,13 @@ fn the_rules_catch_a_named_source_and_a_volunteered_limit() {
 }
 
 /// Who plays the interviewer. Gemini is the model production runs; a local
-/// OpenAI-compatible server (llama.cpp's `llama-server`) plays it for free,
-/// which makes it a fair stand-in for comparing candidates against one
-/// another and a poor one for judging Gemini.
+/// model plays it for free, which makes it a fair stand-in for comparing
+/// candidates against one another and a poor one for judging Gemini.
+///
+/// A local model is reached one of two ways. `Gemini` follows
+/// `CODETRIAL_GEMINI_REST_BASE` like the report, so through
+/// `scripts/gemini-shim.py` it exercises the report's request shape and shim;
+/// `Local` talks to an OpenAI-compatible server directly, translating here.
 #[derive(Clone)]
 enum Backend {
     Gemini { key: String, model: String },
@@ -193,12 +197,7 @@ impl Conversation {
         };
         for attempt in 1..=incidents::ATTEMPTS {
             incidents::REQUESTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let response = self
-                .client
-                .post(format!(
-                    "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-                ))
-                .header("x-goog-api-key", key)
+            let response = generate_content_post(&self.client, model, key)
                 .json(&json!({
                     "systemInstruction": { "parts": [{ "text": self.instructions }] },
                     "contents": self.contents,

@@ -1264,7 +1264,7 @@ fn static_interview_script_keeps_exit_fallback_short() {
     // that arrive. The wait itself is named and checked against those constants
     // in the_browser_escape_hatch_outlasts_the_report_deadline, so what is left
     // here is that this block is the one that waits.
-    assert!(ending.contains("REPORT_ESCAPE_WAIT_MS"));
+    assert!(ending.contains("reportEscapeWaitMs()"));
     assert!(!ending.contains("25000"), "shorter than REPORT_TIMEOUT");
 }
 

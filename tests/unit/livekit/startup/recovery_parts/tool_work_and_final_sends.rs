@@ -402,9 +402,109 @@ async fn a_failed_replacement_hands_room_work_back_through_replace() {
         )),
         "no notice was published by the failed replacement"
     );
+    assert!(
+        !withdrew_the_reconnect_notice(&sent),
+        "billing leaves at once"
+    );
     rig.finish().await;
     let (seen, _) = server.await.unwrap();
     assert_eq!(seen.len(), 1);
+}
+
+fn withdrew_the_reconnect_notice(sent: &[room_link::Sent]) -> bool {
+    sent.iter().any(|sent| {
+        matches!(
+            sent,
+            room_link::Sent::Data { message, .. }
+                if message["type"] == "interviewer_state" && message["reconnecting"] == false
+        )
+    })
+}
+
+// A self-hosted base is sent no key, so the report does not need the credit the
+// interviewer ran out of: a billing refusal ends through the failure exit,
+// which withdraws the reconnecting notice and writes the report, rather than
+// leaving at once as above. The session is marked ended first, so that exit
+// writes no report and the run makes no HTTP call; the withdrawn notice is its
+// mark.
+#[tokio::test(flavor = "current_thread")]
+async fn billing_with_a_local_base_still_ends_through_the_report_exit() {
+    if isolated_with_local_base("billing_with_a_local_base_still_ends_through_the_report_exit") {
+        return;
+    }
+    assert!(crate::gemini::report_endpoint_is_local());
+    let (fresh, endpoint) = listener().await;
+    let mut rig = Rig::new(endpoint).await;
+    rig.turn.state.ended = true;
+    let server = tokio::spawn(scripted_fresh_gemini(
+        fresh,
+        vec![FreshStep::Refuse(axum::http::StatusCode::PAYMENT_REQUIRED)],
+    ));
+    let flow = rig.run().await;
+    assert!(flow.is_break());
+    assert_eq!(rig.turn.activity.live_exit, LiveOutcome::Billing);
+    let sent = rig.recorder.take();
+    assert!(withdrew_the_reconnect_notice(&sent), "{sent:?}");
+    rig.finish().await;
+    server.await.unwrap();
+}
+
+// Declared before running: a socket Gemini closed for billing has its usage
+// counted, and the line it cut settled, before the report exit runs, the way a
+// replacement does both.
+#[tokio::test(flavor = "current_thread")]
+async fn a_socket_closed_for_billing_is_counted_before_the_local_report() {
+    if isolated_with_local_base("a_socket_closed_for_billing_is_counted_before_the_local_report") {
+        return;
+    }
+    use tokio_tungstenite::tungstenite::protocol::{CloseFrame, frame::coding::CloseCode};
+    let (closing, endpoint) = listener().await;
+    let mut rig = Rig::new("ws://127.0.0.1:9/".into()).await;
+    rig.turn.state.ended = true;
+    // The interviewer is mid-sentence when the credit runs out.
+    let cut = rig.turn.state.transcript.len();
+    let line = "Interviewer: And which input breaks it?".to_string();
+    rig.turn.state.transcript.push(line);
+    rig.turn.state.interviewer_delivery.transcript(cut);
+    rig.turn.activity.generating = true;
+    tokio::spawn(async move {
+        let (socket, _) = closing.accept().await.unwrap();
+        let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
+        socket.next().await.unwrap().unwrap();
+        for text in [
+            r#"{"setupComplete":{}}"#,
+            r#"{"usageMetadata":{"promptTokenCount":17}}"#,
+        ] {
+            socket.send(Message::Text(text.into())).await.unwrap();
+        }
+        let reason = "Your prepayment credits are depleted.".into();
+        let close = CloseFrame {
+            code: CloseCode::Error,
+            reason,
+        };
+        let _ = socket.send(Message::Close(Some(close))).await;
+    });
+    let boot = crate::runtime::bootstrap(&rig.config, "recovery-test", Some("two-sum"), 45);
+    rig.gemini = crate::livekit::tests::fixture_session_at(&endpoint, &rig.keys, &boot, None)
+        .await
+        .unwrap();
+    let reader = rig.gemini.inspect_reader_for_test().unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !reader.is_finished() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(rig.gemini.closed_for_billing(&rig.keys));
+    let flow = rig.run().await;
+    assert!(flow.is_break());
+    assert_eq!(rig.turn.activity.live_exit, LiveOutcome::Billing);
+    assert_eq!(rig.turn.activity.live_usage.prompt, 17);
+    // The cut line reaches the report as one the candidate may not have heard.
+    assert!(rig.turn.state.interviewer_delivery.is_uncertain(cut));
+    assert!(!rig.turn.activity.generating);
+    rig.finish().await;
 }
 
 // The fresh peer for a gated final send. It records what reaches the wire and,

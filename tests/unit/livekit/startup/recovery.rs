@@ -17,6 +17,13 @@ fn isolated_checked(name: &str, check: impl FnOnce(&std::process::Output)) -> bo
     isolated_checked_with_loopback(name, false, check)
 }
 
+/// [`isolated`] in a child whose report calls go to a self-hosted base.
+fn isolated_with_local_base(name: &str) -> bool {
+    let name = format!("livekit::startup::recovery::tests::{name}");
+    let base = [("CODETRIAL_GEMINI_REST_BASE", "http://127.0.0.1:9")];
+    isolation::isolated_checked_with_env(&name, "CODETRIAL_RECOVERY_TEST", false, &base, |_| {})
+}
+
 fn isolated_checked_with_loopback(
     name: &str,
     loopback_http: bool,

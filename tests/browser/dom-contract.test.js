@@ -1060,7 +1060,7 @@ test("a report that never lands still offers the offline summary", () => {
   const ending = functionBody(interviewSource(), "endInterview");
 
   // Inspect the timeout callback rather than a mention in its comment.
-  const deadline = ending.search(/\},\s*REPORT_ESCAPE_WAIT_MS\s*\)/);
+  const deadline = ending.search(/\},\s*reportEscapeWaitMs\(\)\s*\)/);
   assert.ok(deadline !== -1, "the escape timeout left endInterview");
   const callback = ending.lastIndexOf("setTimeout(() => {", deadline);
   assert.ok(callback !== -1 && callback < deadline);
@@ -1195,7 +1195,7 @@ test("the ending overlay offers Skip report and exit for the whole wait", () => 
     /nodes\.skipReport\.hidden = !reportComing/,
     "the skip is offered as soon as an agent is writing a report",
   );
-  const escape = ending.slice(ending.search(/REPORT_ESCAPE_WAIT_MS/) - 600);
+  const escape = ending.slice(ending.search(/reportEscapeWaitMs\(\)/) - 600);
   assert.ok(
     !escape.includes("nodes.skipReport"),
     "the skip must not wait for the escape timer",

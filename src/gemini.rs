@@ -32,6 +32,7 @@ mod http_calls;
 mod lifecycle;
 mod pressure;
 mod report_calls;
+pub(crate) mod rest_base;
 mod setup;
 mod socket;
 mod startup;
@@ -68,6 +69,8 @@ pub(crate) use report_calls::{
     ReportMaterial, ReportRun, generate_report_with_keys, is_report_schema_failure,
     report_regeneration_retry_after,
 };
+pub use rest_base::{gemini_generate_content_url, generate_content_post, report_endpoint_is_local};
+use rest_base::{gemini_model_id, report_deadlines};
 pub(crate) use side_calls::{generate_interim_review_with_keys, generate_phase_judgment_with_keys};
 use tool_ack::tool_ack_pcm;
 #[cfg(test)]
@@ -922,8 +925,7 @@ pub(crate) async fn tool_ack_clip(
     accent: Option<&str>,
     sample_rate: u32,
 ) -> Result<Vec<u8>, Box<dyn std::error::Error + Send + Sync>> {
-    let url = gemini_generate_content_url(TOOL_ACK_TTS_MODEL);
-    tool_ack_clip_at(keys, &url, voice, accent, sample_rate).await
+    tool_ack_clip_at(keys, &rest_base::tool_ack_url(), voice, accent, sample_rate).await
 }
 
 async fn tool_ack_clip_at(
@@ -950,22 +952,6 @@ async fn tool_ack_clip_at(
     )
     .await?;
     tool_ack_pcm(&response, sample_rate)
-}
-
-/// No `?key=` here on purpose. A `reqwest` error Displays the URL it was built
-/// from, and this call's errors reach the candidate's browser in the report
-/// failure note, so the credential travels in a header instead.
-fn gemini_generate_content_url(model: &str) -> String {
-    format!(
-        "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent",
-        gemini_model_id(model)
-    )
-}
-
-/// Model names are accepted both bare and resource-qualified; the REST path
-/// wants the bare id, the live socket wants the qualified one.
-fn gemini_model_id(model: &str) -> &str {
-    model.trim_start_matches("models/")
 }
 
 fn gemini_text(value: &Value) -> Option<String> {

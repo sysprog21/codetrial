@@ -1,6 +1,7 @@
 //! Peer observation uses text output only, without a Live voice session.
+use super::GENERATION_SEED;
+use super::rest_base::google_content_url;
 use super::side_calls::side_call_once;
-use super::{GENERATION_SEED, gemini_generate_content_url};
 use crate::config::{
     ensure_private_directory, google_api_keys, peer_audio_storage_is_private, present,
     report_model_or_default,
@@ -95,7 +96,7 @@ pub(crate) async fn generate_peer_content(
     let url = config
         .endpoint
         .clone()
-        .unwrap_or_else(|| gemini_generate_content_url(&config.model));
+        .unwrap_or_else(|| google_content_url(&config.model));
 
     // A rate limit does not cool the key: peer rooms share the report keys with
     // interviews, and the final report of a concurrent one must not find them

@@ -185,9 +185,13 @@ pub(super) async fn post_generate_content(
     what: &str,
 ) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
     let started = std::time::Instant::now();
-    let response = crate::http_client()
-        .post(url)
-        .header("x-goog-api-key", api_key)
+
+    // The deadline is said to a self-hosted base so it stops its model at it
+    // rather than generating an answer nobody is waiting for; a call bound for
+    // Google gets the key instead, decided per call and not per process.
+    let keyed = super::rest_base::sends_gemini_key(url);
+    let builder = super::rest_base::routed_post(crate::http_client(), url, api_key, Some(timeout));
+    let response = builder
         .timeout(timeout)
         .json(request)
         .send()
@@ -196,7 +200,14 @@ pub(super) async fn post_generate_content(
     let status = response.status();
     if !status.is_success() {
         let body = read_json_capped(response).await.unwrap_or(Value::Null);
-        let failure = ApiFailure::from_response(status.as_u16(), &body);
+        let mut failure = ApiFailure::from_response(status.as_u16(), &body);
+
+        // A server that was not sent the key, such as llama-server behind the
+        // shim refusing its own `--api-key`, has no verdict on it. Read as one,
+        // a 401 would cool every Gemini key in turn and shut out live rooms.
+        if !keyed {
+            failure.credential = None;
+        }
         observe_http_failure(&failure, "http_status", started, timeout);
         return Err(failure.into());
     }
@@ -207,7 +218,11 @@ pub(super) async fn post_generate_content(
         .get("usageMetadata")
         .map(TokenUsage::from_metadata)
         .unwrap_or_default();
-    eprintln!("gemini {what} usage {}", usage.log_fields());
+
+    // A self-hosted base spent no Google quota, so its counts are marked for
+    // `scripts/analyze-gemini-usage.py` to report apart from Gemini's.
+    let route = if keyed { "" } else { " route=local" };
+    eprintln!("gemini {what} usage{route} {}", usage.log_fields());
     Ok(response)
 }
 

@@ -299,9 +299,10 @@ fn evidence_failures(case: Case, state: &RuntimeState) -> Vec<String> {
 }
 
 struct Probe {
-    client: reqwest::Client,
-    url: String,
-    key: String,
+    /// The POST every case is sent with, before its body: routed by
+    /// `generate_content_post` like the rest of the check, so a self-hosted
+    /// base gets the cases and never the key.
+    post: reqwest::RequestBuilder,
     journal: std::fs::File,
     call_cap: u64,
     token_cap: u64,
@@ -334,10 +335,8 @@ impl Probe {
         self.record(
             json!({"event":"reservation","case":case,"call":self.calls,"request":request}),
         )?;
-        let result = self
-            .client
-            .post(&self.url)
-            .header("x-goog-api-key", &self.key)
+        let post = self.post.try_clone().expect("a POST without a body clones");
+        let result = post
             .timeout(std::time::Duration::from_secs(120))
             .json(&request)
             .send()
@@ -593,11 +592,7 @@ async fn instruction_injection_probes() {
         .expect("new scratch journal path");
     sync_parent(&output).expect("sync journal directory");
     let mut probe = Probe {
-        client: live_client(),
-        url: format!(
-            "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-        ),
-        key,
+        post: generate_content_post(&live_client(), &model, &key),
         journal,
         call_cap,
         token_cap,
@@ -847,12 +842,10 @@ async fn mock_probe(
     token_cap: u64,
 ) -> (Probe, tokio::task::JoinHandle<()>) {
     let (base, server) = serve_queued("/", responses).await;
-    let url = format!("{base}/");
+    let post = live_client().post(format!("{base}/"));
     (
         Probe {
-            client: live_client(),
-            url,
-            key: "synthetic-test-key".into(),
+            post: post.header("x-goog-api-key", "synthetic-test-key"),
             journal: std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)

@@ -22,7 +22,7 @@ use crate::gemini::{GeminiKeys, ReportMaterial, generate_report_with_keys};
 use crate::runtime::{RuntimeBootstrap, TOPIC_REPORT};
 
 use super::board::ReportBoard;
-use super::{REPORT_TIMEOUT, browser_packet};
+use super::browser_packet;
 
 /// What the report call returned, or the deadline it missed.
 pub(super) type GeneratedReport = Result<
@@ -110,7 +110,7 @@ pub(super) fn freeze_assessment(
     }
 }
 
-/// The report call under `REPORT_TIMEOUT`. Borrows nothing of the interview
+/// The report call under `report_timeout()`. Borrows nothing of the interview
 /// state, which is what lets it run beside the farewell that still needs it.
 ///
 /// `boards` are the whiteboard phase checkpoints and final state. An editor
@@ -128,7 +128,7 @@ pub(super) async fn generate_report_bounded(
     #[cfg(test)]
     crate::gemini::tests::note_bounded_report(boot.room_name, seed);
     tokio::time::timeout(
-        REPORT_TIMEOUT,
+        report_timeout(),
         generate_report_with_keys(
             api_key,
             boot.report_model,
@@ -153,6 +153,39 @@ pub(super) async fn generate_report_bounded(
 
 pub(super) const DELIVERY_ATTEMPTS: usize = 3;
 pub(super) const DELIVERY_WAIT: Duration = Duration::from_secs(5);
+
+/// The whole-report deadline in force, from the pair chosen in
+/// `src/gemini/rest_base.rs`.
+pub(crate) fn report_timeout() -> Duration {
+    crate::gemini::rest_base::report_deadlines().total
+}
+
+/// How long the page waits for the report before offering a way out: the
+/// report's own deadline, the wrap-up spent before it, the Gemini close between
+/// the frozen report and its first publish, and the delivery allowance. Offered
+/// any sooner, a candidate walks out on a report that is still coming, and
+/// leaving never saves it. The agent says this to the page in its attributes,
+/// because only the agent knows which of the two deadlines is in force.
+pub(super) fn report_escape_wait(report_timeout: Duration) -> Duration {
+    report_timeout
+        + super::WRAP_UP_WAIT
+        + crate::gemini::CLOSE_TIMEOUT
+        + report_delivery_allowance()
+}
+
+/// How long the page waits on a regenerated report before giving up on it:
+/// the deadline the regeneration runs under, one rejoin grace, and the delivery
+/// allowance. Under the hosted deadline that is the 175 seconds
+/// `web/report-recovery.js` keeps. Sent the same way, for the same reason.
+pub(super) fn report_retry_wait(report_timeout: Duration) -> Duration {
+    report_timeout + REJOIN_GRACE + report_delivery_allowance()
+}
+
+/// Every delivery attempt plus five seconds for the packet to cross the room.
+/// Both waits the page is told take it from here, so they cannot drift apart.
+fn report_delivery_allowance() -> Duration {
+    DELIVERY_WAIT * DELIVERY_ATTEMPTS as u32 + Duration::from_secs(5)
+}
 
 fn is_report_receipt(
     topic: Option<&str>,
@@ -404,13 +437,21 @@ fn regeneration_cooldown(
 /// quota at any moment, so this is asked again when a retry arrives rather than
 /// trusted from when the offer went out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Readiness {
+pub(crate) enum Readiness {
     Ready,
     Wait(std::time::Duration),
     Never,
 }
 
-fn report_readiness(keys: &GeminiKeys) -> Readiness {
+/// The `Readiness` a retry meets when it arrives.
+///
+/// A self-hosted base is sent no key, so the rotation has no say: keys cooling
+/// on quota from document reads or peer transcription, or taken out by a live
+/// session, would otherwise offer a local report's retry late or not at all.
+pub(crate) fn report_readiness(keys: &GeminiKeys) -> Readiness {
+    if crate::gemini::report_endpoint_is_local() {
+        return Readiness::Ready;
+    }
     match keys.select_report() {
         Ok(_) => Readiness::Ready,
         Err(error) => match crate::gemini::report_regeneration_retry_after(&error) {
@@ -495,7 +536,7 @@ enum RecoveryEvent {
 /// A full LiveKit rejoin after a network drop leaves and returns under the same
 /// identity, and treating the leave as final spent the one retry on a candidate
 /// who never went anywhere.
-const REJOIN_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
+pub(super) const REJOIN_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// The agent's answer to a retry, and its word that the window closed. Without
 /// them the page had to guess both from its own clock, which starts later than
@@ -986,7 +1027,7 @@ fn report_value(
                     std::io::ErrorKind::TimedOut,
                     format!(
                         "Report generation did not finish within {}s",
-                        REPORT_TIMEOUT.as_secs()
+                        report_timeout().as_secs()
                     ),
                 ),
                 api_key,

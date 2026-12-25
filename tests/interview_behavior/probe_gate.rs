@@ -8,7 +8,7 @@
 //! without the approach's points being stated. A stretch whose judgment named
 //! no gate (a problem without probes, a failed call) is unmeasured.
 
-use super::{gemini_key, live_client};
+use super::{gemini_key, generate_content_post, live_client};
 use codetrial::agent::{
     Problem, RuntimeState, apply_phase_judgment, framework_progress,
     phase_judge_system_instruction, take_phase_judge_window,
@@ -30,11 +30,7 @@ pub(crate) async fn judge_text(
         .ok()
         .filter(|model| !model.is_empty())
         .unwrap_or_else(|| codetrial::config::DEFAULT_GEMINI_REPORT_MODEL.to_string());
-    let response: Value = live_client()
-        .post(format!(
-            "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-        ))
-        .header("x-goog-api-key", gemini_key())
+    let response: Value = generate_content_post(&live_client(), &model, &gemini_key())
         .json(&json!({
             "systemInstruction": { "parts": [{ "text": phase_judge_system_instruction() }] },
             "contents": [{ "parts": [{ "text": prompt }] }],

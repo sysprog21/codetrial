@@ -211,6 +211,7 @@ class Room:
         self.summaries = {}
         self.events = {}
         self.http = {}
+        self.local_http = {}
         self.failures = {
             "report_transport_failed": 0,
             "interim_skipped": 0,
@@ -254,6 +255,13 @@ class Room:
             result["http"] = {
                 surface: summarize(records)
                 for surface, records in sorted(self.http.items())
+            }
+        # Calls answered by a self-hosted base through CODETRIAL_GEMINI_REST_BASE
+        # spent no Gemini quota, so they are never added to the totals above.
+        if self.local_http:
+            result["local_http"] = {
+                surface: summarize(records)
+                for surface, records in sorted(self.local_http.items())
             }
         if any(self.failures.values()):
             result["http_failures"] = self.failures
@@ -330,7 +338,8 @@ def analyze(lines, room_filter=None):
             continue
         usage_records += 1
         if pattern is HTTP_USAGE:
-            state.http.setdefault(marker.group(1), []).append(record)
+            calls = state.local_http if record.get("route") == "local" else state.http
+            calls.setdefault(marker.group(1), []).append(record)
             continue
         sid = record.get("session", UNKNOWN)
         target = state.summaries if pattern is LIVE_SUMMARY else state.events

@@ -127,7 +127,7 @@ pub(super) async fn side_call_once(
     scope: &str,
     cool_on_quota: bool,
 ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
-    let api_key = keys.select_report()?;
+    let api_key = super::rest_base::report_key_for(keys, url)?;
     let result = generate_content_once(
         &api_key,
         url,
