@@ -437,14 +437,34 @@ expanded Example drawing, the stage turns compact: the avatar and Hide avatar
 are hidden, the card is smaller so it covers less of the code and the drawing,
 and the captions move to the bottom corner.
 
-Move stage switches the full stage or the compact card to the opposite window
-edge at the same height. Its visible label is a short "Move" with an arrow, so
-it shares Hide avatar's row in a wide font and the full stage keeps its height;
-at a larger default font size Hide avatar wraps under it and the full stage
-grows by that row. Its accessible name says which edge the next press goes to. A
-mouse click keeps editor focus, and Enter and Space keep focus on the button;
-whether a tap keeps the editor's focus and on-screen keyboard on iOS Safari is
-not yet checked. The editor keeps its full width on both sides, with the caret
+An expanded drawing that leaves no strip beside it wide enough for a readable
+card, as below 1024px wide or at a large root font, docks the card instead in a
+row of its own under the editor, so it covers nothing of the drawing. The page
+scrolls as needed. The card is capped at `40dvh` and scrolls on its own, with the
+captions first so they stay in view. The editor leaves room for that cap and
+the card's row reserves it even when a shorter caption replaces a long one.
+This keeps the drawing still under the pointer at the end of the page.
+The card floats above the ending wait so
+the closing captions stay readable. The report covers the card and makes it
+inert. Shrinking the drawing restores the floating card.
+
+The default sidebar shrinks to leave the expanded drawing a 30rem editor.
+When even the 17.5rem sidebar and 30rem editor cannot fit beside the
+divider, the drawing stacks below the sidebar.
+Expansion and focus moved off the hidden divider bring the editor into view;
+ordinary resizing preserves the reader's scroll position.
+
+Move stage switches the floating stage or card to the opposite window edge
+at the same height. While docked, it moves the card between the two ends of
+its row below the editor. If the card fills the row, Move stage disappears
+until there is room to move again. The chosen side is preserved.
+The visible label is a short "Move" with an arrow. The button shares Hide
+avatar's row in a wide font, keeping the full stage at its usual height. At a
+larger default font size Hide avatar wraps below it and adds a row.
+The accessible name says which edge the next press goes to. A mouse click
+keeps editor focus. Enter and Space keep focus on the button. Whether a tap
+keeps editor focus and the on-screen keyboard on iOS Safari is untested.
+The editor keeps its full width on both sides, with the caret
 and scroll position unchanged: the stage floats over the code rather than
 reserving room beside it, and moving it reveals what it covered. On the left it
 covers part of the sidebar instead, which the candidate chose and one press
@@ -452,12 +472,11 @@ undoes. The card's width is in pixels and the sidebar's in rem, so with a small
 root font and a narrow sidebar it also reaches the editor's line numbers, as it
 reaches the code on the right. An expanded Example drawing gives the strip it
 kept free on the right back, and keeps free on the left only the part the card
-reaches past the sidebar. A phone's compact card spans the bottom edge on either
-side, so moving it would change nothing and its stage controls are hidden; the
-page instead gets room past its end as tall as the part of the window the card
-covers, so the last rows and the caret typing there scroll above it. A stage
-that does not fit in the window where it floats scrolls with the page under the
-toolbar and adds no such room.
+reaches past the sidebar. On a phone, the floating card spans the bottom
+edge and hides the stage controls. Only that floating card adds space past
+the end of the page equal to the height it covers, so the last rows and the
+caret can scroll above it. A stage too tall for the window scrolls with the
+page under the toolbar and adds no such room.
 
 The side is kept across a reload in session storage, because a reload is also
 how the page recovers after a crash or a dropped connection: after a reload the
@@ -497,7 +516,11 @@ candidate's scrolling changes that: scrolling up to reread stops the follow,
 and scrolling back to the end resumes it, with or without a tick in between.
 The bar's own size does not: a bar that shrinks under the reveal, as it does
 when the ending wait opens, grows taller under a candidate who stopped the
-follow, or hides after idling out keeps the follow it had.
+follow, or hides after idling out keeps the follow it had. Docking or
+floating the card preserves that choice too. A completed line that was
+following stays at its end as the bar changes size, even though no reveal
+tick remains. A reader who scrolled up keeps their offset as far as the new
+range allows.
 
 The bar's last resting position is recorded by each tick and by the scroll
 listener. A later position counts as the candidate's scroll unless the
