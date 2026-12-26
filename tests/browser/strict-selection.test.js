@@ -1379,6 +1379,10 @@ for (const failure of ["headers", "body", 408, 504]) {
         assert.equal(await storedReceipt(page), "previous");
       } else {
         await waitForWords(page, "#transcript-panel", "Offline mode is ready");
+        assert.equal(
+          await page.locator("#presence-banner").textContent(),
+          "The interview connection timed out. Offline practice is ready. You can still work the problem, but it will not create a personalized evaluation.",
+        );
         assert.equal(await page.locator("#editor").isEnabled(), true);
         assert.equal(await page.locator("#audio-check").isHidden(), true);
         assert.equal(await page.evaluate(() => window.roomJoins.length), 0);
