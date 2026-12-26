@@ -374,7 +374,7 @@ test("a withdrawal reads the same on both Stop recording buttons", async (t) => 
 /// The server answers a withdrawal only once it has asked the provider for the
 /// room's job and told it to stop, up to thirty seconds each. A page that gives
 /// up sooner says the recording was not stopped when the withdrawal is saved.
-test("a withdrawal waits out a provider that is slow to answer", async (t) => {
+test("a withdrawal allows for a provider that is slow to answer", async (t) => {
   const deadlines = [];
   t.mock.method(AbortSignal, "timeout", (ms) => {
     deadlines.push(ms);

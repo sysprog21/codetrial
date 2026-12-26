@@ -64,7 +64,10 @@ async fn a_checkpoint_is_dated_when_its_frame_arrived() {
     })
     .await;
     let mut session = open_live_session_at(&url, &boot, None).await.unwrap();
-    session.next_event().await.expect("the turn completed");
+    tokio::time::timeout(Duration::from_secs(5), session.next_event())
+        .await
+        .expect("the frame arrives")
+        .expect("the turn completed");
     assert_eq!(session.checkpoint_at(), session.event_received_at());
     session.shutdown().await.unwrap();
     server.abort();

@@ -587,6 +587,13 @@ class TaskAuthoringTests(unittest.TestCase):
                     runtime._set_up(Path(sys.executable), environment)
             self.assertFalse(environment.exists())
 
+            # Nor does one that could not say it was starting.
+            closed = mock.Mock(write=mock.Mock(side_effect=BrokenPipeError))
+            with mock.patch.object(runtime.sys, "stderr", closed):
+                with self.assertRaises(BrokenPipeError):
+                    runtime._set_up(Path(sys.executable), environment)
+            self.assertFalse(environment.exists())
+
     def test_the_cli_lists_references_and_adds_a_task(self):
         with tempfile.TemporaryDirectory() as temporary:
             bank = Path(temporary) / "bank"

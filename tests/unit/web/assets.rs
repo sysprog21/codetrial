@@ -3,7 +3,7 @@
 //! unit
 //! test and not an integration test: private items are in scope.
 
-use super::{embedded_etag, embedded_file, is_refused_segment, static_candidates};
+use super::{embedded_etag, embedded_file, is_refused_segment, packed_file, static_candidates};
 
 /// The table a release embeds. A test build serves the same names off the
 /// disk, so the table is read as text and never compiled into the test.
@@ -84,6 +84,19 @@ fn the_release_table_lists_servable_files_with_their_digests() {
             "{key} should carry its own digest and bytes: {row}"
         );
     }
+}
+
+/// How a release finds a file, on a table small enough to put in a test.
+#[test]
+fn a_packed_file_is_found_by_its_exact_key() {
+    let table = [
+        ("a.js", [1; 32], b"first".as_slice()),
+        ("b/c.js", [2; 32], b"second".as_slice()),
+    ];
+    let file = packed_file(&table, "b/c.js").expect("a row of the table");
+    assert_eq!(&*file.data, b"second");
+    assert_eq!(file.sha256, [2; 32]);
+    assert!(packed_file(&table, "c.js").is_none());
 }
 
 /// Asserts the refusal itself rather than a served request, because a

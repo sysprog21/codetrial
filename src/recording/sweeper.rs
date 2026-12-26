@@ -590,7 +590,9 @@ async fn adopt_room_job(
     // Two lost starts leave two jobs, and a row names one. The others are
     // stopped first: once the row names a job, nothing asks the room again. The
     // one left may be the one that would not stop, and the row's own stop then
-    // asks it again.
+    // asks it again. In a fixed order, so that two callers with the same list
+    // do not each stop the job the other keeps.
+    ours.sort_by(|a, b| b.egress_id.cmp(&a.egress_id));
     let mut refused = Vec::new();
     while ours.len() + refused.len() > 1
         && let Some(job) = ours.pop()

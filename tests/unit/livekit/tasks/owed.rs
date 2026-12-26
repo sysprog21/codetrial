@@ -365,3 +365,22 @@ async fn a_request_after_a_reply_starts_its_own_wait() {
     tokio::time::advance(stall / 2).await;
     assert!(owed.stalled(false, false));
 }
+
+/// Anything the socket produces shows it is at work, so the wait starts again,
+/// and ends when no request is left to wait for.
+#[tokio::test(start_paused = true)]
+async fn output_restarts_the_wait_only_for_what_is_owed() {
+    let stall = crate::livekit::turn::PROMPT_STALL;
+    let mut owed = Owed::default();
+    owed.asked(HINT_REQUEST.to_owned());
+    tokio::time::advance(stall / 2).await;
+    owed.produced();
+    tokio::time::advance(stall / 2).await;
+    assert!(!owed.stalled(false, false));
+    tokio::time::advance(stall / 2).await;
+    assert!(owed.stalled(false, false));
+
+    owed.reply_began();
+    owed.produced();
+    assert!(owed.waiting_since().is_none());
+}

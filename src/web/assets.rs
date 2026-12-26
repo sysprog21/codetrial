@@ -19,23 +19,41 @@ struct EmbeddedFile {
     sha256: [u8; 32],
 }
 
-/// The table `build.rs` writes, sorted by key.
+/// A key, the SHA-256 of its bytes, and the bytes.
+type AssetRow = (&'static str, [u8; 32], &'static [u8]);
+
+/// The table `build.rs` writes, sorted by key. A debug build carries none:
+/// embedding would put 38 MB in each of the test binaries and relink it on
+/// every mutation run.
 #[cfg(not(debug_assertions))]
+static TABLE: &[AssetRow] = include!(concat!(env!("OUT_DIR"), "/web_assets.rs"));
+#[cfg(debug_assertions)]
+static TABLE: &[AssetRow] = &[];
+
 fn embedded_file(key: &str) -> Option<EmbeddedFile> {
-    static TABLE: &[(&str, [u8; 32], &[u8])] = include!(concat!(env!("OUT_DIR"), "/web_assets.rs"));
-    let index = TABLE.binary_search_by_key(&key, |(name, ..)| name).ok()?;
-    let (_, sha256, data) = TABLE[index];
+    if cfg!(debug_assertions) {
+        checkout_file(key)
+    } else {
+        packed_file(TABLE, key)
+    }
+}
+
+fn packed_file(table: &[AssetRow], key: &str) -> Option<EmbeddedFile> {
+    let index = table.binary_search_by_key(&key, |(name, ..)| name).ok()?;
+    let (_, sha256, data) = table[index];
     Some(EmbeddedFile {
         data: Cow::Borrowed(data),
         sha256,
     })
 }
 
-/// A debug build reads the checkout instead: embedding would put 38 MB in
-/// each of the test binaries and relink it on every mutation run. The caller
-/// has already refused a key that could leave `web/`.
-#[cfg(debug_assertions)]
-fn embedded_file(key: &str) -> Option<EmbeddedFile> {
+/// What a debug build serves for the table: the checkout's file. The caller
+/// has already refused a key that could leave `web/`. An avatar model is left
+/// out here as `build.rs` leaves it out of the table.
+fn checkout_file(key: &str) -> Option<EmbeddedFile> {
+    if key.ends_with(".vrm") {
+        return None;
+    }
     let data =
         std::fs::read(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/web")).join(key)).ok()?;
     let sha256 = ring::digest::digest(&ring::digest::SHA256, &data)

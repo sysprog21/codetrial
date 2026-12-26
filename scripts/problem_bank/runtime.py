@@ -87,11 +87,11 @@ def _set_up(base, environment):
             " it set up again, or install the packages in %s into it"
             % (environment, REQUIREMENTS)
         ) from None
-    sys.stderr.write(
-        "task-package: setting up %s with the packages in %s; this happens"
-        " once and downloads them\n" % (environment, REQUIREMENTS)
-    )
     try:
+        sys.stderr.write(
+            "task-package: setting up %s with the packages in %s; this happens"
+            " once and downloads them\n" % (environment, REQUIREMENTS)
+        )
         subprocess.check_call([str(base), "-m", "venv", str(environment)])
         subprocess.check_call(
             [str(_python(environment)), "-m", "pip", "install", "--quiet"]

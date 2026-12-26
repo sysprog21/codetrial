@@ -588,7 +588,9 @@ impl TaskRoom<'_> {
         match &event {
             Some(GeminiEvent::Audio { .. }) => self.words = Words::Current,
             Some(GeminiEvent::OutputTranscript(_)) if self.words == Words::Muted => return,
-            Some(GeminiEvent::OutputTranscript(tail)) if self.words == Words::Heard => {
+            Some(GeminiEvent::OutputTranscript(tail))
+                if self.words == Words::Heard && !self.suppress_output =>
+            {
                 return self.end_last_reply(tail).await;
             }
             Some(GeminiEvent::OutputTranscript(text)) if !text.trim().is_empty() => {

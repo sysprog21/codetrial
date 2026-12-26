@@ -102,14 +102,22 @@ fn a_cleaned_item_is_kept_when_only_another_list_says_it() {
 #[test]
 fn a_cleaned_improvement_does_not_repeat_the_other_section() {
     let said = "Explain the map.";
+    let drawn = format!("{said} Your sketch was clear.");
     let mut raw = crate::gemini::tests::valid_report();
     raw["codingFeedback"]["improvements"][0] = json!(said);
-    raw["communicationFeedback"]["improvements"][0] =
-        json!(format!("{said} Your sketch was clear."));
+    raw["communicationFeedback"]["improvements"][0] = json!(drawn);
+    raw["improvementPlan"][0]["weakness"] = json!(said);
+    raw["improvementPlan"][2]["weakness"] = json!(drawn);
     let problem = get_problem(Some("two-sum"));
     let (clean, _) = sanitize_example_drawing_candidate(raw, problem, InterviewMode::Coding, true);
     assert_eq!(
         clean["communicationFeedback"]["improvements"][0],
         "Additional conversation feedback item 1 was omitted from this report."
     );
+    for (item, section) in [(0, "codingFeedback"), (2, "communicationFeedback")] {
+        assert_eq!(
+            clean["improvementPlan"][item]["weakness"], clean[section]["improvements"][0],
+            "{section}"
+        );
+    }
 }

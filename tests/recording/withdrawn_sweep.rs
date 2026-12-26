@@ -316,3 +316,45 @@ async fn a_finished_room_with_a_lost_job_is_asked_before_it_is_abandoned() {
     assert_eq!(named.egress_id.as_deref(), Some("EG_lost"));
     assert_eq!(provider.stops(), ["EG_lost@interview-abc12345"]);
 }
+
+/// With no job in its room, nothing is left to wait for and the row is ended.
+#[tokio::test]
+async fn a_finished_room_with_no_job_is_abandoned() {
+    let (_scratch, accounts, provider, clock, recorder) = harness("finished-no-job");
+    start(&accounts, &recorder, "int-1", "rec-1").unwrap();
+    move_to(
+        &accounts,
+        &recorder,
+        "rec-1",
+        RecordingState::Finalizing,
+        None,
+    );
+    clock.advance(STALE_SECONDS);
+
+    assert_eq!(sweep_recordings(&accounts, &recorder).await.failed, 1);
+    let ended = recorded(&accounts, "rec-1");
+    assert_eq!(ended.state, RecordingState::Failed);
+    assert_eq!(ended.error.as_deref(), Some("abandoned"));
+    assert!(provider.stops().is_empty());
+}
+
+/// The kill switch waits for a provider that cannot say whether a job runs, up
+/// to the bound any other silent row gets.
+#[tokio::test]
+async fn the_kill_switch_waits_out_a_provider_that_cannot_answer() {
+    let (_scratch, accounts, _provider, clock, recorder) = harness("kill-unreachable");
+    start(&accounts, &recorder, "int-1", "rec-1").unwrap();
+    let mut recorder = Recorder {
+        provider: Arc::new(Unreachable),
+        ..recorder
+    };
+    recorder.config.kill_switch = true;
+
+    clock.advance(STALE_SECONDS - 1);
+    assert_eq!(sweep_recordings(&accounts, &recorder).await.failed, 0);
+    assert_eq!(state_of(&accounts, "rec-1"), RecordingState::Starting);
+
+    clock.advance(1);
+    assert_eq!(sweep_recordings(&accounts, &recorder).await.failed, 1);
+    assert_eq!(state_of(&accounts, "rec-1"), RecordingState::Failed);
+}

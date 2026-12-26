@@ -1196,6 +1196,65 @@ async fn words_trailing_a_heard_reply_answer_no_later_request() {
     assert!(asked.contains(HINT_REQUEST), "{asked}");
 }
 
+/// A reply asked to be silent can be transcribed before any audio of it. Its
+/// words are not the end of the reply the learner heard before it.
+#[tokio::test]
+async fn words_of_a_muted_reply_do_not_end_the_one_before_it() {
+    let config = task_config();
+    let task = admitted().await;
+    let (gemini, _frames) = live_fixture(&task).await;
+    let mut room = task_room(&config, task, gemini);
+    let (link, published) = RoomLink::recording("task-room");
+    room.room = link;
+    let says = |text: &str| Some(GeminiEvent::OutputTranscript(text.to_owned()));
+    room.on_gemini_event(says("What must stay true?")).await;
+    room.on_gemini_event(Some(GeminiEvent::TurnComplete)).await;
+    room.suppress_output = true;
+    published.take();
+    room.on_gemini_event(says("Recorded.")).await;
+    assert_eq!(room.last_reply, "What must stay true?");
+    assert!(published.take().is_empty());
+}
+
+/// The last reply is kept up to its bound, and takes nothing the learner was
+/// not there to hear.
+#[tokio::test]
+async fn trailing_words_past_the_bound_or_an_absent_page_are_dropped() {
+    let config = task_config();
+    let task = admitted().await;
+    let (gemini, _frames) = live_fixture(&task).await;
+    let mut room = task_room(&config, task, gemini);
+    room.last_reply = "x".repeat(LAST_REPLY_BYTES - 4);
+    room.end_last_reply("12345").await;
+    assert_eq!(room.last_reply.len(), LAST_REPLY_BYTES - 4);
+    room.end_last_reply("1234").await;
+    assert_eq!(room.last_reply.len(), LAST_REPLY_BYTES);
+
+    room.last_reply.clear();
+    room.session.page_left();
+    room.end_last_reply("Gone.").await;
+    assert!(room.last_reply.is_empty());
+}
+
+/// Only what moves the task into wrap-up is a notice. Anything said before
+/// wrap-up or once in it is owed a reply.
+#[tokio::test]
+async fn only_the_move_into_wrap_up_owes_no_reply() {
+    let config = task_config();
+    let task = admitted().await;
+    let (gemini, _frames) = live_fixture(&task).await;
+    let mut room = task_room(&config, task, gemini);
+    let before = room.session.phase;
+    assert_ne!(before, Phase::WrapUp);
+    room.relay(Phase::WrapUp, "first".to_owned()).await;
+    assert_eq!(owed(&room), ["first"]);
+    room.session.phase = Phase::WrapUp;
+    room.relay(before, "wait".to_owned()).await;
+    assert_eq!(owed(&room), ["first"]);
+    room.relay(Phase::WrapUp, "second".to_owned()).await;
+    assert_eq!(owed(&room), ["first", "second"]);
+}
+
 /// Every word of a short reply can trail its completion. They are that reply,
 /// not more of the one before it.
 #[tokio::test]

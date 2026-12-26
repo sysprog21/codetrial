@@ -135,6 +135,11 @@ async fn a_withdrawal_stops_its_own_job_and_no_other() {
             vec![lost(), prior(), job("EG_again", "rec-2")],
             vec!["EG_again", "EG_lost"],
         ),
+        (
+            "listed-the-other-way",
+            vec![job("EG_again", "rec-2"), prior(), lost()],
+            vec!["EG_again", "EG_lost"],
+        ),
     ] {
         let (_scratch, accounts, _clock, recorder, room) = withdrawn_beside(label, jobs).await;
         assert_eq!(
@@ -172,14 +177,13 @@ async fn a_job_that_could_be_anyones_keeps_the_row_until_it_is_gone() {
 /// for again, and it does not keep the recording's other jobs running.
 #[tokio::test]
 async fn a_job_that_will_not_stop_spares_no_other() {
-    for (label, jobs) in [
-        ("stuck-first", ["EG_stuck", "EG_lost"]),
-        ("stuck-last", ["EG_lost", "EG_stuck"]),
-    ] {
-        let jobs = jobs.map(|id| job(id, "rec-2")).to_vec();
+    // Jobs are stopped in the order of their ids, whatever the list says, until
+    // one is left: the one that refuses comes last here, and then first.
+    for (label, other) in [("refused-last", "EG_lost"), ("refused-first", "EG_twin")] {
+        let jobs = ["EG_stuck", other].map(|id| job(id, "rec-2")).to_vec();
         let (_scratch, accounts, _clock, recorder, room) = withdrawn_beside(label, jobs).await;
         sweep_recordings(&accounts, &recorder).await;
-        assert_eq!(*room.stopped.lock().unwrap(), ["EG_lost"], "{label}");
+        assert_eq!(*room.stopped.lock().unwrap(), [other], "{label}");
         let named = recorded(&accounts, "rec-2").egress_id;
         assert_eq!(named.as_deref(), Some("EG_stuck"), "{label}");
     }

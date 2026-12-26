@@ -225,6 +225,15 @@ fn grading_a_backlog_keeps_later_hints_with_their_turn() {
     assert!(grades.pending.take().unwrap().hint_logged);
 }
 
+#[test]
+fn a_turn_is_read_once_it_and_its_reply_are_closed() {
+    assert!(has_closed_reply(2, 4, &[]));
+    assert!(has_closed_reply(2, 5, &[4]));
+    assert!(!has_closed_reply(2, 3, &[]), "no reply yet");
+    assert!(!has_closed_reply(2, 4, &[2]), "the turn may still grow");
+    assert!(!has_closed_reply(2, 4, &[3]), "the reply may still grow");
+}
+
 /// The cap stops the calls: the twelfth may start, the thirteenth may not, and
 /// a cap of zero starts none.
 #[test]

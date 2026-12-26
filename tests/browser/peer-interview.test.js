@@ -576,11 +576,6 @@ test("a room joined during an unmute stays muted until the unmute works", async 
   const next = await second;
   assert.equal(live.has(next), false, "open behind a button that says muted");
   calls[2].refuse();
-  // A correction on the new room would be refused too.
-  void call(4).then(
-    (correction) => correction.refuse(),
-    () => {},
-  );
   await unmuting;
   assert.equal(shown.muted, true);
   assert.equal(live.has(next), false);
