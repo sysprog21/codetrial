@@ -632,18 +632,52 @@ jobs:
           path: target/desktop
           key: ${{ steps.desktop.outputs.key }}
 
+  # Nothing else compiles the test targets for Windows: the gate lanes run on
+  # Linux, and the Windows leg of `build` builds only a release binary after a
+  # merge. The commands are the Rust gate's clippy lines in scripts/test.sh. It
+  # runs on every event `check` answers but a pull request from a fork's main,
+  # which the gates refuse first, so `check` takes only success from it.
+  windows-clippy:
+    name: windows clippy
+    needs: [preflight]
+    if: >-
+      ${{ !cancelled()
+      && (needs.preflight.result == 'success' || needs.preflight.result == 'skipped')
+      && github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
+      && (github.event_name != 'pull_request'
+      || github.event.pull_request.head.repo.full_name == github.repository
+      || github.event.pull_request.head.ref != 'main') }}
+    runs-on: windows-2025
+    timeout-minutes: 20
+    # The workflow's mold flag reaches link.exe as LNK1117, and setting
+    # RUSTFLAGS at all drops the static CRT .cargo/config.toml asks for, so
+    # this repeats it, as the Windows leg of `build` does.
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install
+      - name: Clippy the root crates
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Clippy the desktop app
+        run: cargo clippy --locked --workspace --all-targets --manifest-path desktop/Cargo.toml --target-dir target/desktop -- -D warnings
+
   # The one status: every gate lane and audit passed, and on a PR the mutation
   # plan and every shard did too. Planning only runs on pull requests, and the
   # shards only after a plan that found mutants, so a skipped shard job after a
   # successful plan means the plan counted none. A push or a merge group plans
-  # nothing, so it is answered as soon as the lanes finish.
+  # nothing, so it is answered as soon as the lanes finish. Windows clippy
+  # counts as a lane here.
   #
   # `!cancelled()` rather than `always()`: a run superseded by a newer push has
   # nothing to report, while a lane or shard that failed or timed out still
   # reaches this job and fails it. Not on a schedule or a dispatch, which run
   # no gates.
   check:
-    needs: [preflight, gates, audit, plan-mutants, mutants]
+    needs: [preflight, gates, audit, plan-mutants, mutants, windows-clippy]
     if: ${{ !cancelled() && github.event_name != 'schedule' && github.event_name != 'workflow_dispatch' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -652,6 +686,7 @@ jobs:
         env:
           PREFLIGHT: ${{ needs.preflight.result }}
           GATES: ${{ needs.gates.result }}
+          WINDOWS: ${{ needs.windows-clippy.result }}
           AUDIT: ${{ needs.audit.result }}
           PLAN: ${{ needs.plan-mutants.result }}
           MUTANTS: ${{ needs.mutants.result }}
@@ -661,6 +696,7 @@ jobs:
             echo "| --- | --- |"
             echo "| preflight | $PREFLIGHT |"
             echo "| gates | $GATES |"
+            echo "| windows-clippy | $WINDOWS |"
             echo "| audit | $AUDIT |"
             echo "| plan-mutants | $PLAN |"
             echo "| mutants | $MUTANTS |"
@@ -674,6 +710,10 @@ jobs:
           fi
           if [ "$GATES" != success ]; then
             echo "::error::gate lanes: $GATES. This job only collects them; the failed gates lane has the cause."
+            exit 1
+          fi
+          if [ "$WINDOWS" != success ]; then
+            echo "::error::windows clippy: $WINDOWS. The windows clippy job has the cause."
             exit 1
           fi
           if [ "$AUDIT" != success ]; then
