@@ -147,12 +147,18 @@ fn report_rules_correct_a_false_definition_the_candidate_still_holds() {
             .join(" ");
         for rule in [
             "their last general definition of each concept as what they hold",
+            "A correct one in a code comment corrects a false one they said",
             "except that a Repeat restatement is still judged as it stood when they first moved on",
             "or the interviewer using the right term, does not close it",
-            "Each false one gets its own item at the front of `codingFeedback.improvements`",
+            "one entry for each concept the solution relies on",
+            "\"false\" when the last definition they said or wrote is false",
+            "a correct definition in one counts as the last",
+            "Each \"false\" one gets its own item at the front of `codingFeedback.improvements`",
             "\"You said that every X is Y, which is false.\"",
+            "opening with \"You wrote\" instead when only a comment states it",
             "when they confused it with another concept, what that one requires",
             "the communication list never repeats the correction",
+            "If the verdict is \"corrected\" or \"true\", the concept is closed",
             "in either list faults its definition",
             "A mistake in code or reasoning that uses the concept is still judged on its own",
             "Loose shorthand that asserts nothing false gets no improvement",
@@ -165,7 +171,7 @@ fn report_rules_correct_a_false_definition_the_candidate_still_holds() {
 
     let samples = prompt_samples();
     let brief = samples["report"].as_str().expect("the brief is text");
-    let reminder = brief.find("Check the transcript through its last line.");
+    let reminder = brief.find("Check the transcript through its last line");
     let transcript_end = brief.find("END UNTRUSTED TRANSCRIPT");
     assert!(transcript_end.is_some() && transcript_end < reminder);
 }
