@@ -8966,6 +8966,41 @@
           -5
         ],
         "expected": true
+      },
+      {
+        "label": "right child only",
+        "input": [
+          [
+            1,
+            null,
+            2
+          ],
+          1
+        ],
+        "expected": false
+      },
+      {
+        "label": "negative after overshoot",
+        "input": [
+          [
+            5,
+            1,
+            -3
+          ],
+          2
+        ],
+        "expected": true
+      },
+      {
+        "label": "zero-valued rooms",
+        "input": [
+          [
+            0,
+            0
+          ],
+          0
+        ],
+        "expected": true
       }
     ],
     "paramNames": [

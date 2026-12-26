@@ -871,6 +871,9 @@ fn static_problem_bank_and_judges_cover_each_problem() {
             "branching preorder chain",
         ),
         ("path-sum", "partial path is not enough"),
+        ("path-sum", "right child only"),
+        ("path-sum", "negative after overshoot"),
+        ("path-sum", "zero-valued rooms"),
         ("sum-root-to-leaf-numbers", "skewed digits"),
         (
             "binary-tree-maximum-path-sum",
