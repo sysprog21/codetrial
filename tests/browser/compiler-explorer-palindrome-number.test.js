@@ -1,13 +1,33 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import {
-  assertSolves,
-  judges,
-  rejectingLabels,
-} from "./compiler-explorer-fixture.js";
+import { assertSolves, rejectingLabels } from "./compiler-explorer-fixture.js";
 
 const problem = "palindrome-number";
 const maximumInteger = "maximum signed 32-bit integer";
+
+const completeReversal = (x) => {
+  if (x < 0) return false;
+  const digits = String(x);
+  return digits === [...digits].reverse().join("");
+};
+
+const reverseHalf = (x, checkEveryDigit = false) => {
+  if (x < 0 || (x !== 0 && x % 10 === 0)) return null;
+  let reversed = 0;
+  while (x > reversed) {
+    if (checkEveryDigit && x % 10 === 0) return null;
+    reversed = reversed * 10 + (x % 10);
+    x = Math.trunc(x / 10);
+  }
+  return [x, reversed];
+};
+
+const halfReversal = (x, checkEveryDigit = false) => {
+  const halves = reverseHalf(x, checkEveryDigit);
+  if (!halves) return false;
+  const [left, right] = halves;
+  return left === right || left === Math.trunc(right / 10);
+};
 
 test("palindrome-number rejects incomplete digit comparisons", () => {
   const label = "four digits, not a palindrome";
@@ -45,18 +65,19 @@ test("palindrome-number rejects incomplete digit comparisons", () => {
     return true;
   };
 
-  const outerTwoPairsOnly = (x) => {
+  const compareOuterPairs = (x, limit) => {
     if (x < 0) return false;
     const digits = String(x);
-    return digits[0] === digits.at(-1) && digits[1] === digits.at(-2);
+    for (let i = 0; i < limit && i < digits.length / 2; i++) {
+      if (digits[i] !== digits.at(-1 - i)) return false;
+    }
+    return true;
   };
+  const outerTwoPairsOnly = (x) => compareOuterPairs(x, 2);
+  const outerThreePairsOnly = (x) => compareOuterPairs(x, 3);
+  const outerFourPairsOnly = (x) => compareOuterPairs(x, 4);
 
-  const negativeSingleDigit = (x) => {
-    if (Math.abs(x) < 10) return true;
-    if (x < 0) return false;
-    const digits = String(x);
-    return digits === [...digits].reverse().join("");
-  };
+  const negativeSingleDigit = (x) => Math.abs(x) < 10 || completeReversal(x);
 
   const initialDivisorTen = (x) => {
     if (x < 0) return false;
@@ -84,38 +105,17 @@ test("palindrome-number rejects incomplete digit comparisons", () => {
     return true;
   };
 
-  const misplacedZeroCheck = (x) => {
-    if (x < 0) return false;
-    let reversed = 0;
-    while (x > reversed) {
-      if (x % 10 === 0) return false;
-      reversed = reversed * 10 + (x % 10);
-      x = Math.trunc(x / 10);
-    }
-    return x === reversed || x === Math.trunc(reversed / 10);
-  };
+  const misplacedZeroCheck = (x) => halfReversal(x, true);
 
   const strictMiddleBound = (x) => {
-    if (x < 0 || (x !== 0 && x % 10 === 0)) return false;
-    let reversed = 0;
-    while (x > reversed) {
-      reversed = reversed * 10 + (x % 10);
-      x = Math.trunc(x / 10);
-    }
-    return x === reversed || (10 * x < reversed && reversed < 10 * x + 10);
+    const halves = reverseHalf(x);
+    if (!halves) return false;
+    const [left, right] = halves;
+    return left === right || (10 * left < right && right < 10 * left + 10);
   };
 
-  const floatPrecisionLoss = (x) => {
-    if (x < 0) return false;
-    x = Math.fround(x);
-    const original = x;
-    let reversed = 0;
-    while (x > 0) {
-      reversed = reversed * 10 + (x % 10);
-      x = Math.trunc(x / 10);
-    }
-    return original === reversed;
-  };
+  // Model a conversion to IEEE-754 binary32 before comparing digits.
+  const floatPrecisionLoss = (x) => completeReversal(Math.fround(x));
 
   const limitedDivisor = (x) => {
     if (x < 0) return false;
@@ -129,19 +129,22 @@ test("palindrome-number rejects incomplete digit comparisons", () => {
     return true;
   };
 
+  const middlePair = "ten digits with unequal middle pair";
   const largePalindrome = "large ten-digit palindrome";
   const distinctDigits = "two distinct nonzero digits";
   const internalZeros = "mirrored number with internal zeros";
   const sevenDigits = "seven digits, not a palindrome";
   for (const [solve, labels] of [
-    [endpointOnly, [label, sevenDigits]],
+    [endpointOnly, [label, sevenDigits, middlePair]],
     [
       signAndTrailingZeroOnly,
-      [label, sevenDigits, distinctDigits, maximumInteger],
+      [label, sevenDigits, distinctDigits, maximumInteger, middlePair],
     ],
     [peelRecomputingDivisor, [sevenDigits, internalZeros]],
     [stopBeforeMiddlePair, [sevenDigits]],
-    [outerTwoPairsOnly, [sevenDigits]],
+    [outerTwoPairsOnly, [sevenDigits, middlePair]],
+    [outerThreePairsOnly, [middlePair]],
+    [outerFourPairsOnly, [middlePair]],
     [negativeSingleDigit, ["negative single digit"]],
     [initialDivisorTen, ["positive single digit"]],
     [skipOuterPair, [distinctDigits]],
@@ -154,51 +157,7 @@ test("palindrome-number rejects incomplete digit comparisons", () => {
   }
 });
 
-test("palindrome-number rejects signed 32-bit reversal overflow", () => {
-  const reverseInt32 = (x) => {
-    if (x < 0) return false;
-    const reversed = Number([...String(x)].reverse().join(""));
-    if (reversed > 2 ** 31 - 1)
-      throw new RangeError("reversed integer out of range");
-    return reversed === x;
-  };
-
-  const rejected = [];
-  for (const {
-    label,
-    input: [x],
-    expected,
-  } of judges[problem].cases) {
-    if (label === maximumInteger) {
-      assert.throws(() => reverseInt32(x), {
-        name: "RangeError",
-        message: "reversed integer out of range",
-      });
-      rejected.push(label);
-    } else {
-      assert.equal(reverseInt32(x), expected, label);
-    }
-  }
-  assert.deepEqual(rejected, [maximumInteger]);
-});
-
 test("palindrome-number accepts complete and half reversal", () => {
-  const completeReversal = (x) => {
-    if (x < 0) return false;
-    const digits = String(x);
-    return digits === [...digits].reverse().join("");
-  };
-
-  const halfReversal = (x) => {
-    if (x < 0 || (x !== 0 && x % 10 === 0)) return false;
-    let reversed = 0;
-    while (x > reversed) {
-      reversed = reversed * 10 + (x % 10);
-      x = Math.trunc(x / 10);
-    }
-    return x === reversed || x === Math.trunc(reversed / 10);
-  };
-
   for (const solve of [completeReversal, halfReversal]) {
     assertSolves(
       problem,

@@ -93,6 +93,13 @@
         2147483647
       ],
       "expected": false
+    },
+    {
+      "label": "ten digits with unequal middle pair",
+      "input": [
+        2147457412
+      ],
+      "expected": false
     }
   ],
   "paramNames": [

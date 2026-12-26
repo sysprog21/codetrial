@@ -1031,6 +1031,7 @@ fn static_problem_bank_and_judges_cover_each_problem() {
         ("palindrome-number", "mirrored number with internal zeros"),
         ("palindrome-number", "large ten-digit palindrome"),
         ("palindrome-number", "maximum signed 32-bit integer"),
+        ("palindrome-number", "ten digits with unequal middle pair"),
         ("factorial-trailing-zeroes", "one fewer scheduled job"),
         ("factorial-trailing-zeroes", "medium scheduling batch"),
         ("factorial-trailing-zeroes", "two hundred scheduled jobs"),
