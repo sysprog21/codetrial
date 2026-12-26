@@ -1,3 +1,4 @@
+import { clamp } from "./lib.js";
 import {
   BOARD_WIDTH,
   BOARD_HEIGHT,
@@ -10,6 +11,43 @@ import {
   TEXT_MAX_LINES,
   boardPoint,
 } from "./whiteboard.js";
+
+// Between the label and its controls. `layout` places them, so the
+// stylesheet gives `.board-text-controls` no `top` of its own.
+const TEXT_CONTROLS_GAP_PX = 18;
+
+// Stay in viewport coordinates until placing the controls relative to the
+// draft. A collapsed drawing can be clipped by both the drawer and the panel.
+function visibleSurface(host) {
+  const root = host.ownerDocument.documentElement;
+  let top = 0;
+  let bottom = root.clientHeight;
+  let left = 0;
+  let right = root.clientWidth;
+  for (let node = host; node && node !== root;) {
+    const style = getComputedStyle(node);
+    const clipY = style.overflowY !== "visible";
+    const clipX = style.overflowX !== "visible";
+    if (clipY || clipX) {
+      const bounds = node.getBoundingClientRect();
+      if (clipY) {
+        const y = bounds.top + node.clientTop;
+        top = Math.max(top, y);
+        bottom = Math.min(bottom, y + node.clientHeight);
+      }
+      if (clipX) {
+        const x = bounds.left + node.clientLeft;
+        left = Math.max(left, x);
+        right = Math.min(right, x + node.clientWidth);
+      }
+    }
+    // The expanded pane is positioned against the editor. The drawer
+    // between them no longer clips it.
+    node =
+      style.position === "absolute" ? node.offsetParent : node.parentElement;
+  }
+  return { top, bottom, left, right };
+}
 
 // The overlay is a draft, not a drawing operation. Both surfaces commit through
 // their existing recording and publishing paths only when Confirm succeeds.
@@ -56,6 +94,8 @@ export function mountBoardText(
   });
   const controls = document.createElement("div");
   controls.className = "board-text-controls";
+  controls.setAttribute("role", "group");
+  controls.setAttribute("aria-label", "Label controls");
   const colors = document.createElement("div");
   colors.className = "board-pens";
   colors.setAttribute("role", "group");
@@ -101,7 +141,6 @@ export function mountBoardText(
   let lastColor = PEN_COLORS[0].color;
   let gesture = null;
   let composing = false;
-  const limit = (value, min, max) => Math.max(min, Math.min(max, value));
 
   function layout() {
     if (!draft) return;
@@ -124,11 +163,65 @@ export function mountBoardText(
         "aria-pressed",
         String(swatch.dataset.color === draft.color),
       );
-    // Keep fixed-size controls within the scrollable surface, even for a small
-    // draft at its right edge. They are never scaled with the label.
-    const toolbarWidth = Math.min(280, canvas.clientWidth);
-    controls.style.left = `${limit((draft.width * sx - toolbarWidth) / 2, -draft.x * sx, canvas.clientWidth - draft.x * sx - toolbarWidth)}px`;
-    controls.style.width = `${toolbarWidth}px`;
+    const visible = visibleSurface(host);
+    if (visible.top >= visible.bottom || visible.left >= visible.right) return;
+    const label = box.getBoundingClientRect();
+    // Controls stay at reading size even when the label is scaled. A short
+    // strip can leave less room than the card needs for its own error.
+    const width = Math.min(
+      280,
+      canvas.clientWidth,
+      visible.right - visible.left,
+    );
+    controls.style.width = `${width}px`;
+    const lastLeft = visible.right - width;
+    const gap = TEXT_CONTROLS_GAP_PX;
+    // Give up the gap before covering text on either side.
+    const rightSide = clamp(label.right + gap, visible.left, lastLeft);
+    const leftSide = clamp(label.left - gap - width, visible.left, lastLeft);
+    let side = null;
+    if (rightSide >= label.right) side = rightSide;
+    else if (leftSide + width <= label.left) side = leftSide;
+
+    const roomAbove = label.top - visible.top;
+    const roomBelow = visible.bottom - label.bottom;
+    let maxHeight = visible.bottom - visible.top;
+    if (side === null) {
+      // Size the card once. Growing it to measure it on every keystroke
+      // would scroll the actions out of view when the swatches wrap.
+      const row = Math.max(confirm.offsetHeight, cancel.offsetHeight);
+      const frame = controls.offsetHeight - controls.clientHeight;
+      maxHeight = Math.min(
+        maxHeight,
+        Math.max(roomAbove, roomBelow, row + frame),
+      );
+    }
+    controls.style.maxHeight = `${maxHeight}px`;
+    const height = controls.getBoundingClientRect().height;
+    const lastTop = visible.bottom - height;
+    let left = clamp(
+      label.left + (label.width - width) / 2,
+      visible.left,
+      lastLeft,
+    );
+    // Scrolling can take the entire label past either edge of the strip.
+    const below = label.bottom + gap;
+    const above = label.top - gap - height;
+    let top;
+    if (below >= visible.top && below <= lastTop) top = below;
+    else if (above >= visible.top && above <= lastTop) top = above;
+    else if (side !== null) {
+      left = side;
+      top = clamp(label.top, visible.top, lastTop);
+    } else {
+      top = roomAbove >= roomBelow ? visible.top : lastTop;
+    }
+    controls.style.left = `${left - label.left}px`;
+    controls.style.top = `${top - label.top}px`;
+    // A long error needs a keyboard scroll target while it is clipped.
+    if (error.textContent && error.offsetHeight > controls.clientHeight)
+      controls.tabIndex = 0;
+    else controls.removeAttribute("tabindex");
   }
   function close(focus = true) {
     const previous = gesture;
@@ -153,8 +246,8 @@ export function mountBoardText(
   }
   function begin(point, width = 320, height = TEXT_SIZE * TEXT_LINE_HEIGHT) {
     draft = {
-      x: limit(point.x, 0, BOARD_WIDTH - width),
-      y: limit(point.y, 0, BOARD_HEIGHT - height),
+      x: clamp(point.x, 0, BOARD_WIDTH - width),
+      y: clamp(point.y, 0, BOARD_HEIGHT - height),
       width,
       height,
       minimumWidth: width,
@@ -166,6 +259,7 @@ export function mountBoardText(
     error.textContent = "";
     input.removeAttribute("aria-invalid");
     box.hidden = false;
+    controls.scrollTop = 0;
     composing = false;
     layout();
     activity?.();
@@ -218,7 +312,7 @@ export function mountBoardText(
   function fontForHeight(height) {
     // Fill the box with complete line boxes, including the shared line spacing.
     const lines = input.value.replace(/\r\n?/g, "\n").split("\n").length;
-    return limit(
+    return clamp(
       height / (lines * TEXT_LINE_HEIGHT),
       TEXT_MIN_SIZE,
       TEXT_MAX_SIZE,
@@ -233,18 +327,18 @@ export function mountBoardText(
       snapshot.height,
     );
     if (handle.includes("w")) {
-      draft.x = limit(snapshot.x + dx, 0, right - 1);
+      draft.x = clamp(snapshot.x + dx, 0, right - 1);
       draft.width = right - draft.x;
     } else if (handle.includes("e")) {
-      draft.width = limit(snapshot.width + dx, 1, BOARD_WIDTH - snapshot.x);
+      draft.width = clamp(snapshot.width + dx, 1, BOARD_WIDTH - snapshot.x);
     }
     if (handle.includes("w") || handle.includes("e"))
       draft.minimumWidth = draft.width;
     if (handle.includes("n")) {
-      draft.y = limit(snapshot.y + dy, 0, bottom - minHeight);
+      draft.y = clamp(snapshot.y + dy, 0, bottom - minHeight);
       draft.height = bottom - draft.y;
     } else if (handle.includes("s")) {
-      draft.height = limit(
+      draft.height = clamp(
         snapshot.height + dy,
         minHeight,
         BOARD_HEIGHT - snapshot.y,
@@ -308,8 +402,8 @@ export function mountBoardText(
     const dx = point.x - gesture.point.x;
     const dy = point.y - gesture.point.y;
     if (kind === "create") {
-      const x = limit(point.x, 0, BOARD_WIDTH);
-      const y = limit(point.y, 0, BOARD_HEIGHT);
+      const x = clamp(point.x, 0, BOARD_WIDTH);
+      const y = clamp(point.y, 0, BOARD_HEIGHT);
       draft.width = Math.abs(x - gesture.point.x);
       draft.height = Math.abs(y - gesture.point.y);
       draft.fontSize = fontForHeight(draft.height);
@@ -318,19 +412,19 @@ export function mountBoardText(
           (dx * canvas.clientWidth) / BOARD_WIDTH,
           (dy * canvas.clientHeight) / BOARD_HEIGHT,
         ) >= 4;
-      draft.x = limit(
+      draft.x = clamp(
         Math.min(x, gesture.point.x),
         0,
         BOARD_WIDTH - draft.width,
       );
-      draft.y = limit(
+      draft.y = clamp(
         Math.min(y, gesture.point.y),
         0,
         BOARD_HEIGHT - draft.height,
       );
     } else if (kind === "move") {
-      draft.x = limit(snapshot.x + dx, 0, BOARD_WIDTH - draft.width);
-      draft.y = limit(snapshot.y + dy, 0, BOARD_HEIGHT - draft.height);
+      draft.x = clamp(snapshot.x + dx, 0, BOARD_WIDTH - draft.width);
+      draft.y = clamp(snapshot.y + dy, 0, BOARD_HEIGHT - draft.height);
     } else {
       const handle = gesture.target.dataset.handle;
       resize(snapshot, dx, dy, handle);
@@ -420,6 +514,10 @@ export function mountBoardText(
         "The board cannot accept more text. Cancel, then Undo or Clear to make room.";
     }
     input.setAttribute("aria-invalid", "true");
+    layout();
+    // Scroll only the card. Leave a pixel above the first line because
+    // offsetTop rounds fractional positions to the nearest pixel.
+    controls.scrollTop = error.offsetTop - 1;
     input.focus();
   });
   cancel.addEventListener("click", () => close());
@@ -455,5 +553,22 @@ export function mountBoardText(
   canvas.addEventListener("keydown", onDraftKeydown);
   const observer = new ResizeObserver(refresh);
   observer.observe(canvas);
+  // The drawer can shrink while the surface stays at its minimum height
+  // and the canvas does not resize at all.
+  for (let node = host; node; node = node.parentElement) {
+    const style = getComputedStyle(node);
+    if (style.overflowY !== "visible" || style.overflowX !== "visible")
+      observer.observe(node);
+  }
+  // Scroll does not bubble. Include the drawer and the page, but leave
+  // scrolling inside the controls or text input alone.
+  document.addEventListener(
+    "scroll",
+    (event) => {
+      if (draft && event.target.contains(host)) refresh();
+    },
+    { capture: true, passive: true },
+  );
+  window.addEventListener("resize", refresh);
   return { refresh, cancel: close, busy: () => gesture !== null };
 }

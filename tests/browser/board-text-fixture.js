@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { settled } from "./source.js";
 
 export async function exerciseTextPalmRejection(page, canvas) {
   await canvas.evaluate((node) => {
@@ -348,10 +349,7 @@ export async function exerciseTextDraft(page, canvas, textTool) {
     width: viewport.width - 160,
     height: viewport.height,
   });
-  await page.evaluate(async () => {
-    await new Promise(requestAnimationFrame);
-    await new Promise(requestAnimationFrame);
-  });
+  await settled(page);
   const afterResize = await coordinates();
   for (const key of Object.keys(beforeResize))
     assert.ok(

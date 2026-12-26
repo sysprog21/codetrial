@@ -17,7 +17,13 @@ import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
-import { functionBody, launchChromium, reaches, read } from "./source.js";
+import {
+  functionBody,
+  launchChromium,
+  reaches,
+  read,
+  settled,
+} from "./source.js";
 import {
   base,
   browser,
@@ -3835,12 +3841,7 @@ for (const [activation, viewport, reducedMotion] of [
       const selectedCard = page.locator(`[data-problem="${other}"]`);
       await activate(selectedCard);
       // Drain animation callbacks before proving deselection schedules no scroll.
-      await page.evaluate(
-        () =>
-          new Promise((resolve) =>
-            requestAnimationFrame(() => requestAnimationFrame(resolve)),
-          ),
-      );
+      await settled(page);
       assert.equal(await picker.evaluate((node) => node.open), true);
       assert.equal(await selectedCard.isVisible(), true);
       assert.equal(await isFocused(selectedCard), true);
@@ -14593,13 +14594,9 @@ lobbyTest(
     assert.equal(await newest.getAttribute("hidden"), null);
     const stale = page.waitForResponse(`${base}/api/reports`);
     release();
-    await stale;
-    // Wait until the browser has consumed the released body, then let its
-    // promise handlers settle before checking that the older load stayed inert.
-    await page.evaluate(async () => {
-      await new Promise(requestAnimationFrame);
-      await new Promise(requestAnimationFrame);
-    });
+    const response = await stale;
+    await response.finished();
+    await settled(page);
     assert.equal(await newest.getAttribute("hidden"), null);
     assert.equal(
       await page

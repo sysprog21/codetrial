@@ -361,10 +361,8 @@ export function mountExampleBoard(
     expand.title = "Shrink drawing (Esc)";
     expand.setAttribute("aria-keyshortcuts", "Escape");
     onExpandedChange();
-    // The panel can scroll a little on a short screen, and the pane would
-    // scroll with it; the stylesheet stops it scrolling while expanded. A text
-    // box near the bottom keeps its controls below the canvas, so the drawing
-    // can still scroll; it starts from the canvas's top.
+    // A short screen can leave both the panel and the drawing strip
+    // scrolled down. Start at the top of the canvas in the expanded view.
     panel.scrollTop = 0;
     strip.scrollTop = 0;
     // A click focuses the button in Chromium but not in Safari or Firefox on

@@ -7,7 +7,12 @@
 
 import assert from "node:assert/strict";
 
-import { DEFAULT_RUNTIME_CONFIG } from "./source.js";
+import {
+  DEFAULT_RUNTIME_CONFIG,
+  holdDivider,
+  pauseClock,
+  settled,
+} from "./source.js";
 import { base, browser, browserSuite, it, openPage } from "./suite.js";
 
 // At 1280 by 720 and a 16px root: the sidebar may not go below 17.5rem, and
@@ -48,6 +53,7 @@ const layout = (page) =>
     const handle = document.querySelector("#sidebar-resizer");
     return {
       sidebar: rect("#interview-sidebar").width,
+      captured: handle.hasPointerCapture(1),
       editorLeft: rect("#editor")?.left,
       highlightLeft: rect("#editor-highlight")?.left,
       gutterRight: rect("#editor-lines")?.right,
@@ -80,11 +86,7 @@ async function resizeWindow(page, width) {
 /// Presses the divider and carries it `dx` pixels, leaving the button down.
 /// The width is applied on the next animation frame, so one is waited out.
 async function carry(page, dx) {
-  const box = await page.locator("#sidebar-resizer").boundingBox();
-  const x = box.x + box.width / 2;
-  const y = box.y + box.height / 2;
-  await page.mouse.move(x, y);
-  await page.mouse.down();
+  const { x, y } = await holdDivider(page, "#sidebar-resizer");
   await page.mouse.move(x + dx, y, { steps: 4 });
   await page.evaluate(() => new Promise(requestAnimationFrame));
 }
@@ -137,10 +139,6 @@ it("a drag resizes the sidebar, stops at both bounds, and is remembered", async 
 it("releasing or cancelling the pointer ends the drag", async (t) => {
   const page = await openPage(t);
   await openInterview(page);
-  const captured = () =>
-    page.evaluate(() =>
-      document.querySelector("#sidebar-resizer").hasPointerCapture(1),
-    );
   const moveOn = async () => {
     await page.mouse.move(900, 300, { steps: 2 });
     await page.evaluate(() => new Promise(requestAnimationFrame));
@@ -148,9 +146,13 @@ it("releasing or cancelling the pointer ends the drag", async (t) => {
   };
 
   await carry(page, 50);
-  assert.equal(await captured(), true, "the handle holds the pointer");
+  assert.equal(
+    (await layout(page)).captured,
+    true,
+    "the handle holds the pointer",
+  );
   await page.mouse.up();
-  assert.equal(await captured(), false);
+  assert.equal((await layout(page)).captured, false);
   const released = (await layout(page)).sidebar;
   assert.equal(await moveOn(), released, "a released pointer moves nothing");
 
@@ -162,11 +164,30 @@ it("releasing or cancelling the pointer ends the drag", async (t) => {
       .querySelector("#sidebar-resizer")
       .dispatchEvent(new PointerEvent("pointercancel", { pointerId: 1 })),
   );
-  assert.equal(await captured(), false);
+  assert.equal((await layout(page)).captured, false);
   const cancelled = (await layout(page)).sidebar;
   assert.equal(cancelled, released + 30);
   assert.equal(await moveOn(), cancelled, "a cancelled drag moves nothing");
   await page.mouse.up();
+});
+
+it("losing capture ends the drag before the pointer is released elsewhere", async (t) => {
+  const page = await openPage(t);
+  await openInterview(page);
+  await carry(page, 30);
+  const dragged = await layout(page);
+  assert.equal(dragged.captured, true);
+  await page
+    .locator("#sidebar-resizer")
+    .evaluate((handle) => handle.releasePointerCapture(1));
+  await page.mouse.move(900, 300);
+  await page.mouse.up();
+  assert.equal((await layout(page)).stored, String(dragged.sidebar));
+
+  await carry(page, 20);
+  assert.equal((await layout(page)).captured, true);
+  await page.mouse.up();
+  assert.equal((await layout(page)).sidebar, dragged.sidebar + 20);
 });
 
 it("the divider works from the keyboard and says where it is", async (t) => {
@@ -196,6 +217,49 @@ it("the divider works from the keyboard and says where it is", async (t) => {
   assert.equal(reset.sidebar, initial.sidebar, "back to the default width");
   assert.equal(reset.stored, null);
   assert.equal(reset.now, initial.now);
+});
+
+it("a keyboard choice ends the sidebar drag", async (t) => {
+  const page = await openPage(t);
+  await page.clock.install();
+  await openInterview(page);
+  await page.focus("#sidebar-resizer");
+  const initial = (await layout(page)).sidebar;
+  // Pause frames so the key arrives before the last move is painted.
+  await pauseClock(page);
+  for (const moveAgain of [true, false]) {
+    for (const [key, width] of [
+      ["End", MAX],
+      ["Home", MIN],
+      ["ArrowRight", MIN + 16],
+      ["Enter", initial],
+    ]) {
+      const { x, y } = await holdDivider(page, "#sidebar-resizer");
+      await page.mouse.move(x + 50, y);
+      assert.equal((await layout(page)).captured, true, key);
+      await page.keyboard.press(key);
+      const keyed = await layout(page);
+      // Another pixel must not resume the drag from its old origin.
+      if (moveAgain) await page.mouse.move(x + 51, y);
+      await page.mouse.up();
+      const released = await layout(page);
+      assert.equal(released.sidebar, width, key);
+      assert.equal(released.now, width, key);
+      assert.equal(
+        released.stored,
+        key === "Enter" ? null : String(width),
+        key,
+      );
+      assert.equal(keyed.captured, false, key);
+    }
+  }
+
+  // Once the move has painted, the arrow steps from the visible width.
+  await page.clock.resume();
+  await carry(page, 50);
+  await page.keyboard.press("ArrowLeft");
+  await page.mouse.up();
+  assert.equal((await layout(page)).sidebar, initial + 50 - 16);
 });
 
 it("the divider leaves key chords to the page", async (t) => {
@@ -288,6 +352,23 @@ it("a smaller window clamps the sidebar without forgetting the choice", async (t
   assert.equal((await layout(page)).sidebar, MAX);
 });
 
+it("a drag respects the narrower window before the pointer is released", async (t) => {
+  const page = await openPage(t);
+  await openInterview(page);
+  await carry(page, 50);
+  await resizeWindow(page, 1100);
+  await page.mouse.move(900, 300);
+  await settled(page);
+  const dragging = await layout(page);
+  assert.equal(dragging.sidebar, 550);
+  assert.equal(dragging.now, 550);
+  assert.equal(dragging.max, 550);
+  assertEditorIntact(dragging, "while dragging");
+
+  await page.mouse.up();
+  assert.equal((await layout(page)).stored, "550");
+});
+
 it("a single-column page has no divider and ignores the saved width", async (t) => {
   const page = await openPage(t);
   await openInterview(page);
@@ -303,13 +384,12 @@ it("a single-column page has no divider and ignores the saved width", async (t) 
 it("the avatar leaves an editor the sidebar has made narrow", async (t) => {
   const page = await openPage(t);
   await openInterview(page);
-  const settled = async () => {
+  const settledLayout = async () => {
     // The panel's resize observer reports with the frame after the layout.
-    await page.evaluate(() => new Promise(requestAnimationFrame));
-    await page.evaluate(() => new Promise(requestAnimationFrame));
+    await settled(page);
     return layout(page);
   };
-  assert.equal((await settled()).avatarShown, true, "default width");
+  assert.equal((await settledLayout()).avatarShown, true, "default width");
 
   // 49rem is 784px, and 1232px are shared out, so 448 is the widest
   // sidebar that still leaves the avatar its panel.
@@ -318,18 +398,18 @@ it("the avatar leaves an editor the sidebar has made narrow", async (t) => {
   for (let width = 280; width < 440; width += 16) {
     await page.keyboard.press("ArrowRight");
   }
-  const beside = await settled();
+  const beside = await settledLayout();
   assert.equal(beside.sidebar, 440);
   assert.equal(beside.avatarShown, true, "784px or more of editor");
 
   await page.keyboard.press("ArrowRight");
-  const narrow = await settled();
+  const narrow = await settledLayout();
   assert.equal(narrow.sidebar, 456);
   assert.equal(narrow.avatarShown, false, "776px of editor");
   assert.equal(narrow.captionsShown, true, "the captions stay");
 
   await page.keyboard.press("ArrowLeft");
-  assert.equal((await settled()).avatarShown, true, "and it comes back");
+  assert.equal((await settledLayout()).avatarShown, true, "and it comes back");
 });
 
 it("a larger default font keeps the separator's report true", async () => {
@@ -349,6 +429,10 @@ it("a larger default font keeps the separator's report true", async () => {
 
     // A choice is still held to the bounds, and the range goes back to them.
     await unchosen.focus("#sidebar-resizer");
+    // Step from the displayed 450px, then clamp 434px to the 364px limit.
+    await unchosen.keyboard.press("ArrowLeft");
+    assert.equal((await layout(unchosen)).sidebar, 364);
+    await unchosen.keyboard.press("Enter");
     await unchosen.keyboard.press("End");
     const chosen = await layout(unchosen);
     assert.equal(chosen.sidebar, 364);

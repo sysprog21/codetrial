@@ -2,7 +2,12 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { SUPPORTED_MODELS } from "../../web/avatar/model.js";
 import { until } from "./wait.js";
-import { DEFAULT_RUNTIME_CONFIG, read, startStaticServer } from "./source.js";
+import {
+  DEFAULT_RUNTIME_CONFIG,
+  read,
+  startStaticServer,
+  settled,
+} from "./source.js";
 import {
   AUTOPLAY,
   FAKE_MEDIA,
@@ -640,13 +645,7 @@ for (const [width, widening] of [
             () => failed.length === 1,
             "narrowing aborts the pending prefetch",
           );
-        else
-          await page.evaluate(
-            () =>
-              new Promise((done) =>
-                requestAnimationFrame(() => requestAnimationFrame(done)),
-              ),
-          );
+        else await settled(page);
         await page.setViewportSize({ width: 1440, height: 1000 });
         await until(
           () => requested.length === 2,
@@ -986,12 +985,7 @@ for (const started of [true, false]) {
             getComputedStyle(document.querySelector("#jim-avatar")).display ===
             "none",
         );
-        await page.evaluate(
-          () =>
-            new Promise((done) =>
-              requestAnimationFrame(() => requestAnimationFrame(done)),
-            ),
-        );
+        await settled(page);
         await page.setViewportSize({ width: 1440, height: 1000 });
         await until(
           () => requested.length === 3,

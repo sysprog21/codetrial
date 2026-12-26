@@ -4,7 +4,7 @@ import {
   exerciseTextBaseline,
 } from "./board-text-fixture.js";
 import { exerciseLimitAnnouncement } from "./board-limit-fixture.js";
-import { read } from "./source.js";
+import { checkTextActions, read, settled } from "./source.js";
 import { base, browser, browserSuite, it, openPage } from "./suite.js";
 import {
   exampleMarkup,
@@ -843,9 +843,8 @@ it("the example drawer preserves code, journals pen strokes, and sends the clear
   const separator = page.getByRole("separator");
   // Opening details schedules layout observers. Start from a settled layout,
   // and measure at pointerdown rather than before hover can scroll the page.
-  await page.evaluate(async () => {
-    await new Promise(requestAnimationFrame);
-    await new Promise(requestAnimationFrame);
+  await settled(page);
+  await page.evaluate(() => {
     const handle = document.querySelector(".drawer-resizer");
     window.drawerEvents = [];
     window.drawerErrors = [];
@@ -1932,9 +1931,8 @@ it("Escape another handler took, or one from a native dialog, leaves the board e
   assert.equal(await isExpanded(page), true, "from a native dialog");
 });
 
-// A text box near the canvas's bottom puts its controls below the canvas, so
-// the drawing still has room to scroll; expanding from a strip scrolled down to
-// it must show the canvas from its top.
+// A strip scrolled down to edit a bottom label must show the top of the
+// canvas on expansion, wherever the label controls fit.
 it("expanding with a text box at the bottom shows the canvas from its top", async (t) => {
   // #579's short window, where the expanded canvas takes the pane's full
   // height and leaves no room below it for the box's controls.
@@ -1953,6 +1951,193 @@ it("expanding with a text box at the bottom shows the canvas from its top", asyn
     (node) => node.getBoundingClientRect().top,
   );
   assert.ok(canvas.y >= top - 1, `the canvas starts ${top - canvas.y}px above`);
+});
+
+it("a drawer that shrinks and scrolls keeps both label actions reachable", async (t) => {
+  const page = await openExpandableBoard({ width: 1440, height: 1000 });
+  t.after(() => page.close());
+  // Leave room below the drawer so only its edge clips the drawing.
+  await page
+    .locator(".editor-panel")
+    .evaluate((node) => (node.style.height = "600px"));
+  await page.getByRole("button", { name: "Text", exact: true }).click();
+  const handle = page.locator(".drawer-resizer");
+  await handle.press("Home");
+  for (let i = 0; i < 3; i++) await handle.press("ArrowUp");
+  const { surface } = await boardLayout(page);
+  await page.mouse.click(surface.x + 100, surface.y + 12);
+  // The drawer can shrink without changing the surface at its minimum.
+  await handle.press("Home");
+  const clipped = (await boardLayout(page)).surface;
+  assert.equal(clipped.height, surface.height);
+  const drawer = page.locator(".test-drawer");
+  const bounds = await drawer.boundingBox();
+  assert.ok(clipped.y + clipped.height > bounds.y + bounds.height);
+  await checkTextActions(page);
+  const controls = page.locator(".board-text-controls");
+  const before = await controls.boundingBox();
+  assert.ok(before.y + before.height <= bounds.y + bounds.height);
+  await drawer.evaluate((node) => (node.scrollTop = node.scrollHeight));
+  await checkTextActions(page);
+  assert.ok((await boardLayout(page)).surface.y < bounds.y);
+  assert.ok((await controls.boundingBox()).y >= bounds.y);
+});
+
+async function openMinimumDrawer(t, fontSize) {
+  const page = await openExpandableBoard({ width: 1280, height: 1000 });
+  t.after(() => page.close());
+  await page.evaluate((size) => {
+    document.documentElement.style.fontSize = `${size}px`;
+  }, fontSize);
+  await page.locator(".drawer-resizer").press("Home");
+  await page.getByRole("button", { name: "Text", exact: true }).click();
+  await page
+    .locator(".example-surface")
+    .evaluate((node) => node.scrollIntoView({ block: "center" }));
+  await settled(page);
+  const { surface } = await boardLayout(page);
+  assert.equal(surface.height, 120);
+  const input = page.getByRole("textbox", { name: "Label text" });
+  const controls = page.locator(".board-text-controls");
+  return { page, surface, input, controls };
+}
+
+it("wrapped controls leave the label visible in a minimum-height drawer", async (t) => {
+  const { page, surface, input, controls } = await openMinimumDrawer(t, 32);
+  for (const [offset, action] of [
+    [10, "Confirm"],
+    [47, "Cancel"],
+    [84, "Cancel"],
+  ]) {
+    await page.mouse.click(surface.x + 80, surface.y + offset);
+    assert.equal(await controls.evaluate((node) => node.scrollTop), 0);
+    await page.keyboard.type("a");
+    assert.ok(
+      await input.evaluate((node) => {
+        const { x, y, width, height } = node.getBoundingClientRect();
+        return (
+          document.elementFromPoint(x + width / 2, y + height / 2) === node
+        );
+      }),
+      `the card covers the input at ${offset}px`,
+    );
+    // Scroll only the card. Typing again must not scroll the actions away.
+    await controls.evaluate((node) => {
+      const button = node.querySelector(".board-text-confirm");
+      node.scrollTop =
+        button.offsetTop - (node.clientHeight - button.offsetHeight) / 2;
+    });
+    await page.keyboard.type("b");
+    assert.equal(await input.inputValue(), "ab");
+    const targets = await checkTextActions(page, `label at ${offset}px`);
+    const { x, y } = targets[action];
+    await page.mouse.click(x, y);
+    assert.equal(await input.isVisible(), false);
+  }
+});
+
+it("a short drawer shows the start of a label error and lets the keyboard reach the rest", async (t) => {
+  for (const font of [16, 32]) {
+    const { page, surface, input, controls } = await openMinimumDrawer(t, font);
+    await page.mouse.click(surface.x + 80, surface.y + 47);
+    await input.fill("W".repeat(150));
+    await input.press("Control+Enter");
+    const error = controls.getByRole("status");
+    assert.match(await error.textContent(), /Text exceeds/);
+    assert.ok(await input.evaluate((node) => node === document.activeElement));
+    const card = await controls.boundingBox();
+    const message = await error.boundingBox();
+    assert.ok(
+      await error.evaluate((node) => {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const first = range.getClientRects()[0];
+        const parent = node.parentElement;
+        const top = parent.getBoundingClientRect().top + parent.clientTop;
+        return first.top >= top && first.bottom <= top + parent.clientHeight;
+      }),
+      "the first line of the error must be visible",
+    );
+    if (font === 16) {
+      assert.ok(message.y + message.height <= card.y + card.height);
+    } else {
+      await page.keyboard.press("Tab");
+      assert.ok(
+        await controls.evaluate((node) => node === document.activeElement),
+      );
+      await page.keyboard.press("End");
+      await page.waitForFunction(() => {
+        const card = document.querySelector(".board-text-controls");
+        return card.scrollTop + card.clientHeight >= card.scrollHeight - 1;
+      });
+      const end = await error.boundingBox();
+      assert.ok(end.y + end.height <= card.y + card.height);
+    }
+    await input.fill("ok");
+    assert.equal(await controls.getAttribute("tabindex"), null);
+    await input.press("Control+Enter");
+    assert.equal(await input.isVisible(), false);
+  }
+});
+
+it("scrolling a draft past either edge of the drawing keeps its actions in reach", async (t) => {
+  const page = await openExpandableBoard({ width: 1440, height: 1000 });
+  t.after(() => page.close());
+  await page.getByRole("button", { name: "Text", exact: true }).click();
+  const strip = page.locator(".example-surface");
+  const { surface } = await boardLayout(page);
+  const draft = page.locator(".board-text-draft");
+  // Confirm receives the click through its label; Cancel has bare text.
+  await page.locator(".board-text-confirm").evaluate((button) => {
+    const label = document.createElement("span");
+    label.append(...button.childNodes);
+    button.append(label);
+  });
+  for (const action of ["Confirm", "Cancel"]) {
+    const down = action === "Confirm";
+    await page.mouse.click(surface.x + 100, surface.y + 40);
+    await page.keyboard.type("a");
+    await strip.evaluate((node, down) => {
+      node.scrollTop = down ? node.scrollHeight : 0;
+    }, down);
+    const label = await draft.boundingBox();
+    if (down) assert.ok(label.y + label.height < surface.y);
+    else assert.ok(label.y > surface.y + surface.height);
+    const targets = await checkTextActions(page);
+    const { x, y } = targets[action];
+    await page.mouse.click(x, y);
+    assert.equal(await draft.isVisible(), false);
+  }
+});
+
+it("a rejected label near the bottom keeps its error above the text", async (t) => {
+  const page = await openExpandableBoard({ width: 1920, height: 630 });
+  t.after(() => page.close());
+  await page.getByRole("button", { name: "Expand drawing" }).click();
+  await page.getByRole("button", { name: "Text", exact: true }).click();
+  const canvas = await page.locator("canvas").boundingBox();
+  await page.mouse.click(
+    canvas.x + canvas.width / 2,
+    canvas.y + canvas.height - 20,
+  );
+  const input = page.getByRole("textbox", { name: "Label text" });
+  await input.fill("W".repeat(150));
+  const controls = page.locator(".board-text-controls");
+  const before = await controls.boundingBox();
+  assert.ok(before.y + before.height <= (await input.boundingBox()).y);
+  await controls.getByRole("button", { name: "Confirm" }).click();
+  assert.match(
+    await controls.getByRole("status").textContent(),
+    /Text exceeds/,
+  );
+  const after = await controls.boundingBox();
+  const label = await input.boundingBox();
+  assert.ok(after.height > before.height);
+  assert.ok(
+    after.y + after.height <= label.y,
+    `controls end at ${after.y + after.height}, label starts at ${label.y}`,
+  );
+  assert.ok(await input.evaluate((node) => node === document.activeElement));
 });
 
 it("shrinking puts the docked drawing back where it was scrolled", async (t) => {
@@ -2018,12 +2203,7 @@ it("shrink() sizes the docked drawing synchronously after a resize", async (t) =
   const before = await reserved();
   await page.getByRole("button", { name: "Expand drawing" }).click();
   await page.setViewportSize({ width: 1280, height: 600 });
-  await page.evaluate(
-    () =>
-      new Promise((resolve) =>
-        requestAnimationFrame(() => requestAnimationFrame(resolve)),
-      ),
-  );
+  await settled(page);
   assert.equal(
     await reserved(),
     before,
@@ -2041,12 +2221,7 @@ it("shrink() sizes the docked drawing synchronously after a resize", async (t) =
     parseFloat(back.height) < parseFloat(before),
     "the smaller docked height is set before shrink() returns",
   );
-  await page.evaluate(
-    () =>
-      new Promise((resolve) =>
-        requestAnimationFrame(() => requestAnimationFrame(resolve)),
-      ),
-  );
+  await settled(page);
   assert.equal(
     back.height,
     await reserved(),
