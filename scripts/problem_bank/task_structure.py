@@ -5,6 +5,7 @@ packaging tool reads them to keep the source out of what the learner reads,
 and CodeTrial never does."""
 
 import re
+import sys
 
 from .bank import STARTER_LANGS
 
@@ -77,6 +78,35 @@ def case_input_text(value, label):
             )
 
 
+def approx_expected(judge):
+    """Refuse an approxNumber judge the page can never pass: `closeAnswer` in
+    web/lib.js compares a finite number or a flat list of them, so any other
+    expected value fails every answer, correct ones included. So does a class
+    judge, whose results start with null for the constructor."""
+    if judge.get("checker") != "approxNumber":
+        return
+    if judge.get("kind") == "class":
+        raise ValueError("approxNumber cannot judge a class")
+    cases = judge.get("cases")
+    if not isinstance(cases, list):
+        return
+    for case in cases:
+        if not isinstance(case, dict) or "expected" not in case:
+            continue
+        expected = case["expected"]
+        items = expected if isinstance(expected, list) else [expected]
+        # NaN fails the comparison too, and past the largest float the page
+        # reads an integer as Infinity.
+        if not all(
+            type(item) in (int, float) and abs(item) <= sys.float_info.max
+            for item in items
+        ):
+            raise ValueError(
+                f"case {case.get('label')!r} expects neither a finite number nor a "
+                "flat list of them, which approxNumber never accepts"
+            )
+
+
 def judge_options(judge):
     if judge.get("kind") == "function" and "className" in judge:
         raise ValueError("judge carries a name for the wrong kind")
@@ -114,6 +144,7 @@ def judge_options(judge):
     for key in ("outputPrefixParam", "cyclePosParam"):
         if isinstance(names, list) and key in judge and judge[key] >= len(names):
             raise ValueError("invalid judge parameter index")
+    approx_expected(judge)
 
 
 def structural(problem, judge, variant):
