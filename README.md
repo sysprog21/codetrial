@@ -252,9 +252,11 @@ what you can draw, say aloud and defend by tracing an example by hand.
    | Text | With focus on the canvas or drawing toolbar, press T to toggle the text tool and the previously selected pen or eraser. Click or drag on the board to create a text draft. Enter inserts a newline; Ctrl+Enter or Confirm places the label; Escape or Cancel discards it. Committed labels cannot be edited, moved or resized. |
    | Undo, Redo | Step back and forward one stroke, erasure or confirmed text label at a time. With focus in the whiteboard canvas or drawing toolbar, use Ctrl+Z to undo and Ctrl+Y or Ctrl+Shift+Z to redo on Windows/Linux, or Cmd+Z / Cmd+Shift+Z on macOS. Tab reaches the drawing toolbar; the canvas is not a Tab stop. |
    | Clear board | Wipes the board in one step, which Undo brings back. |
+   | Page, Add page | Add page starts a blank page and shows it, up to four pages; Page switches between them. Each page keeps its own drawing and its own Undo, Redo and Clear, and the pen, eraser and text tools are shared. Neither works while the board is locked, a stroke is being drawn, or a text draft is open. |
 
-5. Talk while you draw. Jim hears you live and is sent the whole board a moment
-   after you stop drawing, so pause briefly after a figure you want discussed.
+5. Talk while you draw. Jim hears you live and is sent the page on screen a
+   moment after you stop drawing or switch pages, so pause briefly after a
+   figure you want discussed.
    When a mark is hard to read, Jim asks what it stands for rather than
    guessing, and what you said while drawing it is how it gets read.
 6. Follow the checklist, which renames the six steps for the board: Repeat,
@@ -269,9 +271,14 @@ Write large and leave space between figures: the board reaches Jim as an image,
 and small, crowded handwriting is the hardest part of it to read. Say "can I get a hint?" exactly as in an editor interview.
 
 The report opens on the board, step by step: the board as each step closed, its
-score and Jim's notes, then your final board. The work score is named Board work
-and grades the drawing and the trace instead of code. The step images are not
-saved with the report, so a report reopened from history says so in their place.
+score and Jim's notes, then your final board, the page on screen when the
+interview ended. Other pages reach the report only through those step images:
+while a page other than the one on screen holds ink, a step image shows every
+page with ink, each under its page name. Ending on a blank page still leaves a
+blank final board. The work score is named
+Board work and grades the drawing and the trace instead of code. The step
+images are not saved with the report, so a report reopened from history says
+so in their place.
 
 ## Scoring
 

@@ -23,6 +23,8 @@ pub(crate) use turn_taking::{
     editor_review_allowed, owed_context, owed_context_after_briefing, thinking_change,
     thinking_check_in, thinking_owes_context, thinking_resume, with_thinking_debt,
 };
+mod board;
+pub use board::{BoardInk, MIN_BOARD_STROKES, board_age_seconds, written_work};
 mod code_work;
 pub(crate) mod communication;
 mod evidence;
@@ -237,9 +239,9 @@ pub const THINKING_CHECK_IN_S: u64 = 120;
 pub(crate) const THINKING_RELEASE_COOLDOWN: std::time::Duration =
     std::time::Duration::from_secs(10);
 
-pub const INTERVIEW_CONTRACT_BUNDLE_VERSION: u32 = 52;
-pub const LIVE_PROMPT_VERSION: u32 = 39;
-pub const REPORT_PROMPT_VERSION: u32 = 29;
+pub const INTERVIEW_CONTRACT_BUNDLE_VERSION: u32 = 53;
+pub const LIVE_PROMPT_VERSION: u32 = 40;
+pub const REPORT_PROMPT_VERSION: u32 = 30;
 pub const RUBRIC_VERSION: u32 = 1;
 pub const REPORT_SCHEMA_VERSION: u32 = 4;
 
@@ -648,16 +650,14 @@ pub struct RuntimeState {
     /// send one, and a copy here would be a megabyte of JPEG on a struct the
     /// report path clones.
     pub board_snapshots: u32,
-    /// Ink strokes on the board the interviewer last saw, as the browser
-    /// counted them. The candidate's own claim about their own work, exactly
-    /// like the editor contents: it gates nothing that a lie about it would
-    /// win. What the interviewer is told about the board now, and so it falls
-    /// to zero when the candidate clears it.
-    pub board_strokes: u32,
-    /// Whether any board so far carried `MIN_BOARD_STROKES`. Sticky, unlike
-    /// `board_strokes`, because it is what `written_work` asks: clearing the
-    /// board between steps is how a whiteboard is used, and work the candidate
-    /// drew and then wiped is still work they did.
+    /// The ink on the newest board taken in, which may not have been sent to
+    /// Gemini yet. What the interviewer is told about the board now, and so it
+    /// falls to zero when the candidate clears it.
+    pub board_ink: BoardInk,
+    /// Whether any board so far carried `MIN_BOARD_STROKES` over all its pages.
+    /// Sticky, unlike `board_ink`, because it is what `written_work` asks:
+    /// clearing the board between steps is how a whiteboard is used, and work
+    /// drawn and then wiped is still work the candidate did.
     pub board_drawn: bool,
     pub last_board_at_ms: Option<u64>,
     /// `read_board` asking the room loop to put the latest board in front of
@@ -1071,14 +1071,6 @@ pub fn evidence_tool_declared(mode: InterviewMode) -> bool {
     mode.is_whiteboard()
 }
 
-/// Strokes a board must carry before the phases about written work are
-/// reachable, the board's answer to `MIN_WRITTEN_CHARS`.
-///
-/// A floor against nothing at all, not a measure of quality: three strokes is a
-/// line and two marks, which is less than any real diagram and more than the
-/// stray dot a candidate leaves while finding the pen.
-pub const MIN_BOARD_STROKES: u32 = 3;
-
 /// How far into the interview it is now, in milliseconds.
 ///
 /// One clock for everything that stamps itself against the session: the phase
@@ -1093,29 +1085,6 @@ pub fn elapsed_ms(state: &RuntimeState) -> u64 {
 /// Whole milliseconds, saturating rather than wrapping past `u64::MAX`.
 pub(crate) fn saturating_ms(duration: std::time::Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
-}
-
-/// How long ago the candidate's newest board arrived, in whole seconds, or
-/// `None` before the first one.
-///
-/// Arrival rather than the last send, because what `read_board` reports with it
-/// is how long ago the candidate left the board that way, and the same call
-/// puts that board in front of the interviewer again.
-pub fn board_age_seconds(state: &RuntimeState) -> Option<u64> {
-    Some(elapsed_ms(state).saturating_sub(state.last_board_at_ms?) / 1000)
-}
-
-/// Whether the candidate has produced the written work that Coding, Test and
-/// Optimizations are about: code in the editor, or a drawing on the board.
-///
-/// One question with two surfaces under it. Asking `code_written` directly in a
-/// whiteboard interview answers about an editor nobody has, which is always no,
-/// and that refuses the second half of the interview outright.
-pub fn written_work(state: &RuntimeState) -> bool {
-    match state.interview_mode {
-        InterviewMode::Coding => code_written(state),
-        InterviewMode::Whiteboard => state.board_drawn,
-    }
 }
 
 /// The characters of a piece of code that are content rather than layout.

@@ -24,6 +24,13 @@ export const BOARD_HEIGHT = 1000;
 /// has no alpha, so a transparent board exports as black.
 export const BOARD_BACKGROUND = "#ffffff";
 
+/// What a board is exported at. Below this the handwriting in a dense diagram
+/// stops being legible to the model; above it the image outgrows what a
+/// realtime frame is worth for what it adds. One value for the interview, the
+/// Example drawing and the replay, whose report card shows its final board
+/// beside images the interview encoded.
+export const BOARD_JPEG_QUALITY = 0.72;
+
 /// Strokes one board keeps, and points one stroke keeps.
 ///
 /// Both are ceilings on memory rather than limits anybody should reach: a
@@ -398,10 +405,10 @@ export function createBoard() {
 ///
 /// Page selection belongs to the interview UI. This model only owns the
 /// collection so navigation can switch between complete `createBoard`
-/// instances without sharing Undo, Redo or Clear state.
-/// Each page journal currently has no page identity; the follow-up navigation
-/// and recording step must drain every page and tag each operation before
-/// replay, rather than draining only the visible page.
+/// instances without sharing Undo, Redo or Clear state. A journal carries no
+/// page of its own: the interview drains the page on screen before it leaves
+/// it, and names that page on the replay event, which `createReplayPages`
+/// reads back.
 export function createBoardPages() {
   const pages = [createBoard()];
 
@@ -416,6 +423,40 @@ export function createBoardPages() {
       pages.push(createBoard());
       return pages.length - 1;
     },
+  };
+}
+
+/// The page a replay `board` event was drawn on, which is the one on screen
+/// after it, so a switch is an event with no operations; `undefined` for a
+/// page this build cannot hold. An event with no page is page 0, which is
+/// every recording made before pages, so those replay as they always did.
+export function replayPage(payload) {
+  const page = payload?.page === undefined ? 0 : payload.page;
+  return Number.isInteger(page) && page >= 0 && page < MAX_PAGES
+    ? page
+    : undefined;
+}
+
+/// A whiteboard rebuilt from replay events, one board per page, each event
+/// applied to the page `replayPage` names. An event naming a page this build
+/// cannot hold is ignored, as an unknown operation is.
+export function createReplayPages() {
+  const pages = createBoardPages();
+  let shown = 0;
+  return {
+    apply(payload) {
+      const page = replayPage(payload);
+      if (page === undefined) return;
+      while (pages.count() <= page) pages.add();
+      const board = pages.get(page);
+      for (const op of Array.isArray(payload?.ops) ? payload.ops : [])
+        applyOp(board, op);
+      shown = page;
+    },
+    page: () => shown,
+    shown: () => pages.get(shown),
+    // Every page, for a checkpoint that showed every page with ink.
+    pages: () => pages,
   };
 }
 
@@ -461,6 +502,90 @@ export function drawBoard(
   context.lineJoin = "round";
   for (const stroke of strokes) drawStroke(context, stroke);
   context.restore();
+}
+
+/// The band above each page of an image of several pages, which names it.
+export const PAGE_LABEL_HEIGHT = 40;
+const PAGE_LABEL_BACKGROUND = "#e3e6ea";
+const PAGE_LABEL_COLOR = "#101418";
+const PAGE_LABEL_FONT = "24px Arial, sans-serif";
+
+/// The ink on every page of `pages` but `shown`, the page on screen: the
+/// `other_strokes` a board carries, from which the agent tells a checkpoint of
+/// every page with ink from the page on screen.
+export function otherPagesInk(pages, shown) {
+  let other = 0;
+  for (let index = 0; index < pages.count(); index += 1)
+    if (index !== shown) other += pages.get(index).inkCount();
+  return other;
+}
+
+/// The pages a phase checkpoint shows, in page order: every page with ink once
+/// a page off screen holds some, since the step's work can be on any of them,
+/// and none otherwise, when the checkpoint is the page on screen as it was
+/// before there were pages. Decided by `otherPagesInk`, so the image and the
+/// count the agent reads it by cannot disagree.
+export function checkpointPages(pages, shown) {
+  if (otherPagesInk(pages, shown) === 0) return [];
+  const inked = [];
+  for (let index = 0; index < pages.count(); index += 1)
+    if (pages.get(index).inkCount() > 0) inked.push(index);
+  return inked;
+}
+
+/// The layout of an image of `count` pages: one page at its own size, more at
+/// half size two to a row, so four pages take the pixels of one board and its
+/// label bands.
+export function pagesImageSize(count) {
+  const scale = count > 1 ? 0.5 : 1;
+  const columns = Math.min(count, 2);
+  const rows = Math.ceil(count / columns);
+  return {
+    width: BOARD_WIDTH * scale * columns,
+    height: rows * (PAGE_LABEL_HEIGHT + BOARD_HEIGHT * scale),
+    scale,
+    columns,
+  };
+}
+
+/// Paints `indices` of `pages` as `pagesImageSize` lays them out, each under a
+/// band naming it, "Page 1" for index 0, as the page selector does. Each page
+/// is clipped to its own rectangle, as the canvas the candidate drew on clips
+/// it: a wide eraser or a long label at an edge would otherwise paint over the
+/// page beside it or the band below. It sizes the canvas to that layout first,
+/// so the two always agree.
+export function drawPages(context, pages, indices) {
+  const { width, height, scale, columns } = pagesImageSize(indices.length);
+  context.canvas.width = width;
+  context.canvas.height = height;
+  context.save();
+  context.fillStyle = PAGE_LABEL_BACKGROUND;
+  context.fillRect(0, 0, width, height);
+  context.restore();
+  indices.forEach((index, at) => {
+    const x = (at % columns) * BOARD_WIDTH * scale;
+    const y =
+      Math.floor(at / columns) * (PAGE_LABEL_HEIGHT + BOARD_HEIGHT * scale);
+    context.save();
+    context.fillStyle = PAGE_LABEL_COLOR;
+    context.font = PAGE_LABEL_FONT;
+    context.textBaseline = "middle";
+    context.fillText(`Page ${index + 1}`, x + 12, y + PAGE_LABEL_HEIGHT / 2);
+    context.translate(x, y + PAGE_LABEL_HEIGHT);
+    context.scale(scale, scale);
+    context.beginPath();
+    context.rect(0, 0, BOARD_WIDTH, BOARD_HEIGHT);
+    context.clip();
+    drawBoard(context, pages.get(index).strokes());
+    context.restore();
+  });
+  // Two white pages side by side would read as one.
+  if (columns > 1) {
+    context.save();
+    context.fillStyle = PAGE_LABEL_BACKGROUND;
+    context.fillRect(width / 2 - 2, 0, 4, height);
+    context.restore();
+  }
 }
 
 /// Paints the board a candidate is drawing on, at the cost of what changed.

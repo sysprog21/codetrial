@@ -312,9 +312,9 @@ There is no code editor and no test runner, and nothing they draw will run.",
         event_sources: "board
   snapshots",
         snapshot_note:
-            "- A board snapshot is an image of the whole board, sent a moment after they stop
-  drawing: the state of their thinking, never only what changed since the last.
-  Handwriting and sketches can be hard to read. Read an unclear mark by what
+            "- A board snapshot is an image of the page on screen, sent a moment after they
+  stop drawing: the state of their thinking, never only what changed since the
+  last. Handwriting and sketches can be hard to read. Read an unclear mark by what
   they said while drawing it; if that does not settle it, ask what the box,
   arrow or symbol stands for rather than guessing or naming it for them.",
         read_tool: "`read_board`",
@@ -351,8 +351,10 @@ There is no code editor and no test runner, and nothing they draw will run.",
         read_tool_note:
             "- `read_board`: to check recorded phases when asked whether a step is marked, or
   when you need the board in front of you again; the platform
-  sends it a moment after each change, so the last image you were sent is what is
-  on the board.",
+  sends it a moment after each change. After a page switch it can first send the
+  pages just left, so once those are through, the last image you were sent is the
+  whiteboard page on screen. The candidate can keep other pages, so a blank image
+  does not mean the work was erased.",
         unclear_speech_note: "write their explanation on the board",
     };
 }

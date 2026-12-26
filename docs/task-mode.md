@@ -731,7 +731,13 @@ the binary. This draft field keeps payload version 1.
 
 `board_image` (client to runtime, a byte stream): the learner's whiteboard
 drawing as a JPEG of at most the interview whiteboard's size, with the stroke
-count the page counted as an attribute. It is the interview's example drawing,
+count the page counted, `captured`, the order the page captured it in, and
+`load`, the page load that captured it, as attributes. A drawing captured
+before one already received of the same load, as when two streams finish out
+of order, or one of a load before the last one received, is dropped, so the
+newer one stays the drawing held. A reloaded page cannot resume, so a task
+room sees one load today; should a later load send as the same learner, it is
+the newest whatever its clock says. It is the interview's example drawing,
 sent once the drawing has been still for a moment, and the runtime reads it
 off the stream with the interview's bounds on size, time, concurrent readers
 and sender. A drawing is held for the attempt and shown to Jim only when Jim

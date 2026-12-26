@@ -10,6 +10,8 @@ import {
   taskThinkingPayload,
   taskEditPayload,
   boardStreamOptions,
+  BOARD_LOAD,
+  nextBoardCapture,
   formatTime,
   countdown as timeLeft,
   languageLabel,
@@ -1388,8 +1390,13 @@ async function publishBoard(blob, strokes) {
   if (!st.room || !blob) return false;
   const bytes = new Uint8Array(await blob.arrayBuffer());
   st.boardSequence += 1;
+  st.boardCaptured = nextBoardCapture(st.boardCaptured);
   const writer = await st.room.localParticipant.streamBytes(
-    boardStreamOptions(st.boardSequence, strokes, bytes.byteLength),
+    boardStreamOptions(
+      st.boardSequence,
+      { strokes, captured: st.boardCaptured, load: BOARD_LOAD },
+      bytes.byteLength,
+    ),
   );
   try {
     await writer.write(bytes);

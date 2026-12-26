@@ -876,7 +876,7 @@ so a producer from a later deploy does not stop a recording.
 |---|---|---|
 | `stage` | `{title, meta, remainingSeconds, avatarId?}` | the problem heading, clock, and supported Jim appearance |
 | `editor` | `{code, language}` | the code panel, as text |
-| `board` | `{ops, checkpoint?, surface?}`, each op `{op: "stroke", color, width, points}`, `{op: "text", text, color, x, y, fontSize}` or `{op: "undo" \| "redo" \| "clear"}`; `checkpoint` is a completed REACTO phase id; `surface: "example"` accompanies the coding editor | the drawing, redrawn from every op so far, with completed phases named in the replay |
+| `board` | `{ops, page?, checkpoint?, surface?}`, each op `{op: "stroke", color, width, points}`, `{op: "text", text, color, x, y, fontSize}` or `{op: "undo" \| "redo" \| "clear"}`; `page` is the zero-based whiteboard page the ops were drawn on and the page on screen after them, 0 when absent; `checkpoint` is a completed REACTO phase id; `surface: "example"` accompanies the coding editor | the page on screen, redrawn from every op so far on that page; the replay page names completed phases and, at a checkpoint taken while a page off screen held ink, draws every page with ink |
 | `tests` | `{passed, failed, total}` | one line, red if anything failed |
 | `avatar` | `{state}`, one of `speaking`, `thinking`, `listening` | Jim's expression and label |
 | `transcript` | `{speaker, text}` | nothing here; the replay page renders it |
@@ -932,6 +932,22 @@ as a JPEG with the phase id in its byte-stream header. The agent retains one
 image per phase for the report model, so clearing the live board cannot erase
 the Example or Approach evidence that came before it. Replay stores no JPEG:
 it rebuilds each checkpoint from the operations it already has.
+
+A whiteboard has up to four pages, each with its own Undo, Redo and Clear
+history, so a replay keeps one board per page: an operation applies to the page
+its event names, never to the others. Every board event of a whiteboard names
+its page, except the empty board that opens the recording, which is page 0;
+switching or adding a page records an event with no operations naming the
+page now on screen, which is the page the replay draws. A checkpoint
+is the page that was on screen when the phase was banked, unless a page off
+screen held ink then: the image the report was given shows every page with
+ink, each under its page name (`checkpointBoard` in `web/interview.js`), and
+the replay draws the same pages with the same `drawPages`, its label naming
+them. The recording template draws the page on screen throughout, since it
+records what the candidate saw. An event
+with no `page` is page 0, so a recording made before pages replays as it did;
+a page outside 0-3 is ignored, as an unknown operation is. A viewer from before
+pages draws every page's operations on one board.
 
 Cadence is where the per-interview budget goes. The editor rides the debounce
 the agent's `code_update` already uses; the board rides the same settle that

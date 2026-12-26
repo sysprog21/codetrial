@@ -431,26 +431,80 @@ async function integrityChain() {
 // reads off it. The sizes are the ones a real board produces.
 function boardCases() {
   return [
-    { name: "first board", options: lib.boardStreamOptions(1, 3, 21_504) },
+    {
+      name: "first board",
+      options: lib.boardStreamOptions(1, { strokes: 3 }, 21_504),
+    },
     {
       name: "an approach checkpoint",
-      options: lib.boardStreamOptions(17, 214, 96_318, "algorithm"),
+      options: lib.boardStreamOptions(
+        17,
+        { strokes: 214 },
+        96_318,
+        "algorithm",
+      ),
     },
     // A board that was cleared: no strokes, and still a board, because the
     // interviewer has to see that what they were asked about is gone.
-    { name: "cleared board", options: lib.boardStreamOptions(18, 0, 4_096) },
+    {
+      name: "cleared board",
+      options: lib.boardStreamOptions(18, { strokes: 0 }, 4_096),
+    },
+    // A blank second page on screen while another whiteboard page holds the
+    // work: the interviewer is told the board is not empty.
+    {
+      name: "a blank page beside drawn pages",
+      options: lib.boardStreamOptions(
+        19,
+        { strokes: 0, other: 37, page: 1 },
+        4_096,
+      ),
+    },
+    // Repeat recorded while the candidate is on a blank second page and the
+    // first holds the restatement: a checkpoint taken while another page holds
+    // ink shows every page with ink, so the agent keeps it for the report
+    // alone, and the page on screen reaches the interviewer as the ordinary
+    // board the browser sends beside it.
+    {
+      name: "a checkpoint of every page with ink",
+      options: lib.boardStreamOptions(
+        20,
+        {
+          strokes: 0,
+          other: 37,
+          page: 1,
+          captured: 1_790_000_000_500,
+          load: 2_718_281_828,
+        },
+        30_720,
+        "repeat",
+        1,
+      ),
+    },
     // Repeat taken first and Example second, in the order they arrive when
     // Repeat's upload failed twice: Example goes out first, and the held
-    // Repeat after it, each with the order it was taken in. The page's own
-    // uploads are checked against these two in
-    // tests/browser/board-checkpoint-order.test.js.
+    // Repeat after it, each with the order it was taken in, when it was
+    // captured and by which page load, which a retry keeps. The page's own uploads are checked
+    // against these two in tests/browser/board-checkpoint-order.test.js.
     {
       name: "an example checkpoint ahead of a held repeat",
-      options: lib.boardStreamOptions(21, 12, 30_720, "example", 2),
+      options: lib.boardStreamOptions(
+        21,
+        { strokes: 12, captured: 1_790_000_002_000, load: 2_718_281_828 },
+        30_720,
+        "example",
+        2,
+      ),
     },
     {
       name: "the held repeat checkpoint, sent last",
-      options: lib.boardStreamOptions(22, 9, 28_672, "repeat", 1),
+      options: lib.boardStreamOptions(
+        22,
+        { strokes: 9, captured: 1_790_000_001_000, load: 2_718_281_828 },
+        28_672,
+        "repeat",
+        1,
+      ),
     },
   ];
 }

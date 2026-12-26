@@ -103,6 +103,7 @@ RUST_READ_FILES = frozenset(
         "web/runners.js",
         "web/styles.css",
         "web/vendor/livekit-client.js",
+        "web/whiteboard.js",
     )
 )
 # Under tests/ everything is in scope except the browser lane, the executable

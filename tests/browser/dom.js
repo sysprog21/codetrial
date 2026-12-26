@@ -145,6 +145,7 @@ class Element {
           calls.push([name, ...args]);
       this.context = {
         calls,
+        canvas: this,
         save: record("save"),
         restore: record("restore"),
         beginPath: record("beginPath"),
@@ -154,9 +155,22 @@ class Element {
         fill: record("fill"),
         arc: record("arc"),
         fillRect: record("fillRect"),
+        fillText: record("fillText"),
+        translate: record("translate"),
+        scale: record("scale"),
+        rect: record("rect"),
+        clip: record("clip"),
       };
     }
     return this.context;
+  }
+
+  /// The image a canvas holds, as its size and the calls that drew it, since
+  /// the stub has no pixels to encode.
+  toDataURL(type) {
+    if (this.tag !== "canvas") return undefined;
+    const calls = JSON.stringify(this.context?.calls ?? []);
+    return `data:${type};size=${this.width}x${this.height},${calls}`;
   }
 
   append(...children) {

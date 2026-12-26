@@ -9,8 +9,7 @@ import { formatTime, isAgent } from "/lib.js";
 import {
   BOARD_HEIGHT,
   BOARD_WIDTH,
-  applyOp,
-  createBoard,
+  createReplayPages,
   drawBoard,
 } from "/whiteboard.js";
 import {
@@ -170,10 +169,10 @@ function attachCandidate(track) {
 /// The drawing, rebuilt from the replay as it plays.
 ///
 /// Held across events because the operations accumulate: a `board` row is what
-/// changed, and the board is every row so far applied in order. It is built
-/// with the same module the candidate drew on, so a stroke that was refused
-/// there is refused here.
-const board = createBoard();
+/// changed on one page, and each page is every row for it so far applied in
+/// order. It is built with the same module the candidate drew on, so a stroke
+/// that was refused there is refused here.
+const board = createReplayPages();
 
 /// One replay event onto the page.
 ///
@@ -207,11 +206,10 @@ export function applyReplayEvent(event) {
         nodes.code.hidden = payload.surface !== "example";
       }
       nodes.board.classList.toggle("example", payload.surface === "example");
-      for (const op of Array.isArray(payload.ops) ? payload.ops : [])
-        applyOp(board, op);
+      board.apply(payload);
       drawBoard(
         nodes.board.getContext("2d"),
-        board.strokes(),
+        board.shown().strokes(),
         BOARD_WIDTH,
         BOARD_HEIGHT,
       );

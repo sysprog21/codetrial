@@ -37,15 +37,17 @@ impl RuntimeState {
 
     /// Speech counts from the first candidate turn after the clue began, so a
     /// request transcribed after a spoken opening counts. A wiped board tried
-    /// nothing. A cut clue may never have been heard, so it holds nothing: a
-    /// cut counts on the clue until the interviewer speaks again after the
-    /// first answer, a held reply with no words yet included, erring toward a
-    /// rung over a question about a clue they may not have heard.
+    /// nothing, counted over every page: the work stays on the board while a
+    /// blank page is on screen. A cut clue may never have been heard, so it
+    /// holds nothing: a cut counts on the clue until the interviewer speaks
+    /// again after the first answer, a held reply with no words yet included,
+    /// erring toward a rung over a question about a clue they may not have
+    /// heard.
     fn acted_since_hint(&self, mark: HintAttemptMark) -> bool {
         let (attempt, reply) = (&self.hint_attempt, self.hint_reply(mark));
         self.evidence_ledger.code.candidate_edits > mark.candidate_edits
             || attempt.real_test_runs > mark.real_test_runs
-            || (attempt.board_revisions > mark.board_revisions && self.board_strokes > 0)
+            || (attempt.board_revisions > mark.board_revisions && self.board_ink.total() > 0)
             || reply.is_some_and(|reply| attempt.quoted_turn_start >= Some(reply))
             || mark.cut
     }

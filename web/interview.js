@@ -65,16 +65,21 @@ import {
 import { createJavaScriptFormatter } from "./format.js";
 import { attachSplitter } from "./splitter.js";
 import {
+  BOARD_JPEG_QUALITY,
   BOARD_WIDTH,
   ERASER_WIDTH,
   ERASER_WIDTHS,
+  MAX_PAGES,
   MAX_STROKES,
   MAX_STROKES_MESSAGE,
   PEN_COLORS,
   boardPoint,
-  createBoard,
+  checkpointPages,
+  createBoardPages,
   createBoardPainter,
   createPointerGate,
+  drawPages,
+  otherPagesInk,
 } from "./whiteboard.js";
 import { createDevicePool, openMicrophone } from "./devices.js";
 import { createAudioInput } from "./audio-input.js";
@@ -104,6 +109,8 @@ import {
   claimReport,
   boardOpBatches,
   boardStreamOptions,
+  BOARD_LOAD,
+  nextBoardCapture,
   clamp,
   codeUpdatePayload,
   createInterviewerReadiness,
@@ -458,6 +465,8 @@ const candidateLedEnabled = params.get("candidateLed") === "1";
 /// either.
 const board = {
   model: null,
+  pages: null,
+  pageIndex: 0,
   pointers: createPointerGate(),
   context: null,
   /// Keeps the finished strokes on a layer of their own, so a pointer move
@@ -491,6 +500,15 @@ const board = {
   /// after one taken later. The agent orders checkpoints by this number, and
   /// the report reads that order as the order they were taken.
   checkpointsTaken: 0,
+  /// The capture number of the last board captured; see `nextBoardCapture`.
+  /// The agent tells by it which of two boards of a page is newer, which the
+  /// order uploads arrive in cannot say once a held one is retried.
+  captured: 0,
+  /// The newest ordinary board queued of each page: its capture number, its
+  /// image, and the capture number of the newest edit of the page queued,
+  /// carried over the switches to it since, so a switch's capture with a newer
+  /// capture of its page behind it, and no edit since, is not uploaded.
+  queuedPages: new Map(),
   /// Phase ids already captured. A reconnect can restate the whole framework
   /// checklist, and restating it must not create a second checkpoint for every
   /// phase the interviewer had already banked.
@@ -509,9 +527,24 @@ const board = {
   /// nothing sent later can stand in for it. Retried ahead of every later
   /// board; see `retryHeldCheckpoints`.
   heldCheckpoints: new Map(),
+  /// The last ordinary board of each page that did not go out, by page, in the
+  /// order the pages were last left. Every later upload shows only the page on
+  /// screen, so a page left while its upload failed would otherwise never
+  /// reach the agent. Retried ahead of every later board, and dropped once its
+  /// page goes out again; see `retryHeldPages`.
+  heldPages: new Map(),
+  /// The pages whose latest board went out only in a checkpoint that has not
+  /// arrived yet, by page, with the number that checkpoint was taken with. The
+  /// agent shows a checkpoint that arrives after one taken later only as the
+  /// board of a page left with nothing newer, so a page left in this state is
+  /// captured again as an ordinary board, which goes out as the page's newest
+  /// however that checkpoint fares; see `selectBoardPage`.
+  checkpointOnlyPages: new Map(),
 };
 /// The frame that will show the limit message after a refused stroke, or 0.
 let boardStatusFrame = 0;
+/// The frame that will show a page refusal said again word for word, or 0.
+let boardPageStatusFrame = 0;
 let behavioralMinutes =
   interviewLoop === "coding_behavioral" ? Math.min(8, durationMin) : 0;
 let codingMinutes = durationMin - behavioralMinutes;
@@ -793,8 +826,12 @@ const nodes = {
   sidebarResizer: document.querySelector("#sidebar-resizer"),
   editorPanel: document.querySelector(".editor-panel"),
   boardPanel: document.querySelector("#board-panel"),
-  boardToolbar: document.querySelector(".board-toolbar"),
+  // Scoped: the Example drawing's toolbar shares the class and comes first.
+  boardToolbar: document.querySelector(".board-panel > .board-toolbar"),
   board: document.querySelector("#board"),
+  boardPageSelect: document.querySelector("#board-page-select"),
+  boardAddPage: document.querySelector("#board-add-page"),
+  boardPageStatus: document.querySelector("#board-page-status"),
   boardPens: document.querySelector("#board-pens"),
   boardEraser: document.querySelector("#board-eraser"),
   boardText: document.querySelector("#board-text"),
@@ -1031,7 +1068,12 @@ async function init() {
             !board.ready ||
             state.phase !== "live" ||
             frameworkRound !== "coding",
-          publish: (blob, strokes) => publishBoard(blob, strokes, ""),
+          publish: async (blob, strokes) =>
+            publishBoard(
+              await boardBytes(blob),
+              { strokes, captured: captureBoard() },
+              "",
+            ),
           connected: () => Boolean(state.room && state.connected),
           turnActivity: () => drawingTurn.activity(),
           cancelTurn: () => drawingTurn.reset(),
@@ -3953,7 +3995,7 @@ function receiveControl(bytes, participant, room) {
         nodes.resultsLabel.textContent = "Coding round complete";
         // The round changed, so the checklist and the offer change with it.
         frameworkRound = "behavioral";
-        if (whiteboard) paintBoard();
+        if (whiteboard) paintBoardKeepingControlFocus();
         else exampleBoard?.refresh();
         updateRunAvailability();
         renderFrameworkProgress();
@@ -6380,17 +6422,25 @@ const BOARD_MAX_SETTLE_MS = 4000;
 /// waits for board uploads ahead of it; see `boardUploadsSettled`.
 const BOARD_UPLOAD_WAIT_MS = 2000;
 
-/// What a board is exported at. Below this the handwriting in a dense diagram
-/// stops being legible to the model; above it the image outgrows what a
-/// realtime frame is worth for what it adds.
-const BOARD_JPEG_QUALITY = 0.72;
-
 /// Builds the board panel and puts it where the editor was.
 function initWhiteboard() {
   nodes.editorPanel.remove();
   nodes.boardPanel.hidden = false;
-  board.model = createBoard();
+  board.pages = createBoardPages();
+  board.pageIndex = 0;
+  board.model = board.pages.get(board.pageIndex);
   board.context = nodes.board.getContext("2d");
+  nodes.board.setAttribute("aria-label", "Whiteboard page 1");
+  nodes.boardPageSelect.addEventListener("change", () => {
+    const value = nodes.boardPageSelect.value;
+    selectBoardPage(value === "" ? Number.NaN : Number(value));
+  });
+  nodes.boardAddPage.addEventListener("click", addBoardPage);
+  // A held Enter clicks again on every repeat, and a page cannot be removed.
+  nodes.boardAddPage.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && event.repeat) event.preventDefault();
+  });
+  paintBoardPageControls();
   for (const { color, name } of PEN_COLORS) {
     const swatch = document.createElement("button");
     swatch.type = "button";
@@ -6454,6 +6504,18 @@ function initWhiteboard() {
     }
   }
   nodes.boardPanel.addEventListener("keydown", (event) => {
+    // A held P repeats no shortcut, but on the page selector its repeats would
+    // otherwise reach the type-ahead and switch pages.
+    if (
+      event.repeat &&
+      event.target === nodes.boardPageSelect &&
+      event.key.toLowerCase() === "p" &&
+      !event.shiftKey &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      !event.metaKey
+    )
+      event.preventDefault();
     if (
       event.defaultPrevented ||
       event.repeat ||
@@ -6465,7 +6527,10 @@ function initWhiteboard() {
     if (
       !(target instanceof HTMLElement) ||
       target.isContentEditable ||
-      target.closest('input, textarea, select, [role="textbox"]') ||
+      target.closest('input, textarea, [role="textbox"]') ||
+      // The page selector is the board's own control: its options all start
+      // with "Page", so P left to its type-ahead would switch pages.
+      (target.closest("select") && target !== nodes.boardPageSelect) ||
       (target !== nodes.board && !target.closest(".board-toolbar"))
     )
       return;
@@ -6521,6 +6586,121 @@ function initWhiteboard() {
   paintBoard();
 }
 
+function paintBoardPageControls(message = "") {
+  cancelAnimationFrame(boardPageStatusFrame);
+  boardPageStatusFrame = 0;
+  if (!board.pages) return;
+  const count = board.pages.count();
+  while (nodes.boardPageSelect.options.length < count) {
+    const index = nodes.boardPageSelect.options.length;
+    const option = document.createElement("option");
+    option.value = String(index);
+    option.textContent = `Page ${index + 1}`;
+    nodes.boardPageSelect.append(option);
+  }
+  nodes.boardPageSelect.value = String(board.pageIndex);
+  // The text draft stays out, so a click still gets the refusal message.
+  const blocked = boardPageEditBusy();
+  nodes.boardPageSelect.disabled = blocked;
+  nodes.boardAddPage.disabled = blocked || count >= MAX_PAGES;
+  const status =
+    message ||
+    (count >= MAX_PAGES ? `Maximum of ${MAX_PAGES} pages reached.` : "");
+  if (nodes.boardPageStatus.textContent !== status)
+    nodes.boardPageStatus.textContent = status;
+}
+
+/// Whether the board is locked or mid-gesture, which disables the page
+/// controls; `boardPageNavigationBlocked` adds the text draft.
+function boardPageEditBusy() {
+  return boardLocked() || board.model.isDrawing() || board.pointers.held();
+}
+
+function boardPageNavigationBlocked() {
+  return (
+    boardPageEditBusy() || board.textDraft?.busy() || board.textDraft?.active()
+  );
+}
+
+/// Says why a page action was refused. A live region speaks only when its text
+/// changes, so a refusal repeated word for word empties the line and sets it
+/// again a frame later, as the stroke limit does; any repaint before then
+/// cancels it.
+function refuseBoardPage(message) {
+  if (nodes.boardPageStatus.textContent !== message) {
+    paintBoardPageControls(message);
+    return;
+  }
+  cancelAnimationFrame(boardPageStatusFrame);
+  nodes.boardPageStatus.textContent = "";
+  boardPageStatusFrame = requestAnimationFrame(() => {
+    boardPageStatusFrame = 0;
+    paintBoardPageControls(message);
+  });
+}
+
+/// Why a page cannot be changed or added now; `action` names the attempt.
+function boardPageRefusal(action) {
+  return board.textDraft?.active()
+    ? `Confirm or cancel the text label before ${action}.`
+    : `Finish the current action before ${action}.`;
+}
+
+function selectBoardPage(index) {
+  if (!Number.isInteger(index) || !board.pages.get(index)) {
+    refuseBoardPage("That whiteboard page is unavailable.");
+    return false;
+  }
+  if (index === board.pageIndex) {
+    paintBoardPageControls();
+    return true;
+  }
+  if (boardPageNavigationBlocked()) {
+    refuseBoardPage(boardPageRefusal("changing pages"));
+    return false;
+  }
+  board.model.end();
+  flushPendingBoardCheckpoints();
+  // A stroke still settling is uploaded with the page it was drawn on: the
+  // upload below sends only the new page, and `read_board` re-sends the page
+  // on screen, so cancelling the settle would leave it unseen. Read after the
+  // checkpoints, which upload the page themselves. A page with a held board is
+  // uploaded too, so a fresh capture replaces that board: a checkpoint taken
+  // since does not, and the older board would be retried after it. So is a
+  // page only a checkpoint still on its way covers.
+  const unsent =
+    board.settle !== null ||
+    board.unsentSince !== 0 ||
+    board.heldPages.has(board.pageIndex) ||
+    board.checkpointOnlyPages.has(board.pageIndex);
+  if (unsent) publishSettledBoard();
+  else recordBoardOps();
+  board.pageIndex = index;
+  board.model = board.pages.get(index);
+  // The switch itself, so a replay shows the page the interviewer was sent.
+  recordReplay("board", { ops: [], page: index });
+  nodes.board.setAttribute("aria-label", `Whiteboard page ${index + 1}`);
+  paintBoardKeepingFocus();
+  queueBoardPublish("", 0, true);
+  return true;
+}
+
+function addBoardPage() {
+  if (boardPageNavigationBlocked()) {
+    refuseBoardPage(boardPageRefusal("adding a page"));
+    return;
+  }
+  const index = board.pages.add();
+  if (index < 0) {
+    paintBoardPageControls();
+    return;
+  }
+  // Focus stays on Add page and the new page is blank, so say what happened;
+  // the last page says the limit instead.
+  if (selectBoardPage(index) && board.pages.count() < MAX_PAGES)
+    paintBoardPageControls(`Page ${index + 1} added.`);
+}
+
 /// Mouse, pen and finger alike; `createPointerGate` decides which pointer
 /// draws and keeps a resting palm off the board while a pen is down. The
 /// canvas sets `touch-action: none`, so a finger draws instead of scrolling.
@@ -6534,6 +6714,8 @@ function bindBoardPointer() {
     pointers: board.pointers,
     active: () => board.tool === "text" && !board.model.isDrawing(),
     locked: boardLocked,
+    // A refusal the draft caused is stale once it closes.
+    closed: () => paintBoardPageControls(),
     commit(label) {
       const changed = applyBoardEdit(board.model.addText(label));
       if (changed) flushPendingBoardCheckpoints();
@@ -6674,13 +6856,29 @@ function editBoard(action) {
 /// them asking about a diagram that is no longer on the board.
 function applyBoardEdit(changed) {
   if (!changed) return false;
-  // A button the repaint disables would drop focus to the page.
-  const owner = document.activeElement;
-  paintBoard();
-  if (owner === document.body || owner?.disabled)
-    nodes.board.focus({ preventScroll: true });
+  paintBoardKeepingFocus();
   scheduleBoardPublish();
   return true;
+}
+
+/// Repaints after the candidate's own edit, and gives the board focus that
+/// had none: the edit came from the board, so that is where focus belongs.
+function paintBoardKeepingFocus() {
+  const unfocused = document.activeElement === document.body;
+  paintBoardKeepingControlFocus();
+  if (unfocused) nodes.board.focus({ preventScroll: true });
+}
+
+/// Repaints, and moves focus to the board when the repaint disabled the
+/// toolbar control that had it: Undo or Clear on an emptied page, Add page at
+/// the last page, a page control when the behavioral round locks the board.
+/// Focus dropped to the page would take the board shortcuts with it; focus
+/// anywhere else stays where it is.
+function paintBoardKeepingControlFocus() {
+  const owner = document.activeElement;
+  const control = nodes.boardToolbar.contains(owner);
+  paintBoard();
+  if (control && owner.disabled) nodes.board.focus({ preventScroll: true });
 }
 
 function paintBoard() {
@@ -6702,6 +6900,7 @@ function paintBoard() {
     boardStatusFrame = 0;
     nodes.boardStatus.textContent = "";
   }
+  paintBoardPageControls();
 }
 
 /// Whether the board takes edits: not until the connect attempt has settled,
@@ -6756,20 +6955,30 @@ function publishSettledBoard() {
 /// attachment or a replay label.
 function captureBoardCheckpoints(phases) {
   if (!whiteboard) return;
+  const taken = [];
   for (const id of uncapturedBoardPhases(phases, board.checkpoints)) {
     board.checkpoints.add(id);
     if (board.model.isDrawing()) {
       board.pendingCheckpoints.push(id);
       continue;
     }
-    checkpointBoard(id);
+    taken.push(id);
   }
+  checkpointBoards(taken);
 }
 
 function flushPendingBoardCheckpoints() {
   if (board.model.isDrawing()) return;
-  for (const phase of board.pendingCheckpoints.splice(0))
-    checkpointBoard(phase);
+  checkpointBoards(board.pendingCheckpoints.splice(0));
+}
+
+/// Freezes each phase in turn, then sends the page on screen once if any of
+/// them showed every page with ink: a reconnect can deliver all six steps at
+/// once, and the agent reads only so many board streams.
+function checkpointBoards(phases) {
+  let shownPage = false;
+  for (const phase of phases) shownPage = checkpointBoard(phase) || shownPage;
+  if (shownPage) queueBoardPublish();
 }
 
 /// Freezes one phase before the candidate can clear or change the board.
@@ -6778,14 +6987,40 @@ function flushPendingBoardCheckpoints() {
 /// board state produced by every earlier operation. The JPEG is captured now,
 /// before it joins the serialized upload chain, so a slow earlier stream cannot
 /// make this checkpoint photograph a later drawing.
+///
+/// The step's work can be on any page: Repeat is recorded seconds after it is
+/// said, by when the candidate may be on a new page. So while a page off
+/// screen holds ink the checkpoint shows every page with ink, and the agent,
+/// told by the `other_strokes` it carries, keeps it for the report alone.
+/// Returns whether it did, so that `checkpointBoards` sends the page on screen
+/// after it as an ordinary board for the interviewer.
 function checkpointBoard(phase) {
   clearTimeout(board.settle);
   board.settle = null;
   board.unsentSince = 0;
   recordBoardOps(phase);
   board.checkpointsTaken += 1;
+  const pages = board.pages
+    ? checkpointPages(board.pages, board.pageIndex)
+    : [];
+  if (pages.length) {
+    const canvas = pagesCanvas(pages);
+    queueBoardPublish(phase, board.checkpointsTaken, false, canvas);
+    board.snapshots.set(phase, boardDataUrl(canvas));
+    return true;
+  }
+  board.checkpointOnlyPages.set(board.pageIndex, board.checkpointsTaken);
   queueBoardPublish(phase, board.checkpointsTaken);
   board.snapshots.set(phase, boardDataUrl());
+  return false;
+}
+
+/// The pages at `indices` painted onto one canvas the candidate never sees;
+/// see `drawPages`.
+function pagesCanvas(indices) {
+  const canvas = document.createElement("canvas");
+  drawPages(canvas.getContext("2d"), board.pages, indices);
+  return canvas;
 }
 
 /// The board as the candidate left it, for their own report card.
@@ -6799,9 +7034,9 @@ function finalBoardImage() {
   return whiteboard ? boardDataUrl() : undefined;
 }
 
-function boardDataUrl() {
+function boardDataUrl(canvas = nodes.board) {
   try {
-    return nodes.board.toDataURL("image/jpeg", BOARD_JPEG_QUALITY);
+    return canvas.toDataURL("image/jpeg", BOARD_JPEG_QUALITY);
   } catch (error) {
     // A canvas that will not export is not a reason to lose the report. The
     // card says the board could not be read rather than showing an empty code
@@ -6825,12 +7060,13 @@ function boardDataUrl() {
 /// memory twice.
 function recordBoardOps(checkpoint = "") {
   const batches = boardOpBatches(board.model.takeOps());
+  const page = board.pageIndex;
   if (!batches.length && checkpoint) {
-    recordReplay("board", { ops: [], checkpoint });
+    recordReplay("board", { ops: [], page, checkpoint });
     return;
   }
   for (const [index, ops] of batches.entries()) {
-    const payload = { ops };
+    const payload = { ops, page };
     if (checkpoint && index === batches.length - 1)
       payload.checkpoint = checkpoint;
     recordReplay("board", payload);
@@ -6838,38 +7074,131 @@ function recordBoardOps(checkpoint = "") {
 }
 
 /// Captures the board and appends its upload to the one stream-at-a-time chain.
-function queueBoardPublish(checkpoint = "", taken = 0) {
-  const strokes = board.model.inkCount();
+/// An ordinary board carries, in place of a checkpoint's number, how many
+/// checkpoints had been taken when it was captured, which says which of them
+/// its image covers; only a checkpoint sends that number to the agent. A
+/// board `switched` to is one a page switch captured, which shows only what is
+/// already queued: every change to a page is uploaded by its settle or as the
+/// page is left. `canvas` is what the image is read off, the board on screen
+/// unless a checkpoint shows every page with ink; see `checkpointBoard`.
+function queueBoardPublish(
+  checkpoint = "",
+  taken = 0,
+  switched = false,
+  canvas = nodes.board,
+) {
+  const ink = {
+    strokes: board.model.inkCount(),
+    other: board.pages ? otherPagesInk(board.pages, board.pageIndex) : 0,
+    page: board.pageIndex,
+    captured: captureBoard(),
+  };
+  // Handled here, not only where the chain awaits it: that can be after a
+  // held page's upload, and a capture that throws meanwhile would be an
+  // unhandled rejection. No image keeps the page's held board, as a canvas
+  // that yields none does. Read into bytes here too, so that once the chain
+  // has the image nothing is left to wait for before its stream opens.
   const image = new Promise((resolve) => {
-    nodes.board.toBlob(resolve, "image/jpeg", BOARD_JPEG_QUALITY);
-  });
-  chainBoardPublish(image, strokes, checkpoint, taken);
+    canvas.toBlob(resolve, "image/jpeg", BOARD_JPEG_QUALITY);
+  })
+    .then(boardBytes)
+    .catch((error) => {
+      console.warn("codetrial board_capture_failed", error);
+      return null;
+    });
+  if (!checkpoint) {
+    const queued = board.queuedPages.get(ink.page);
+    board.queuedPages.set(ink.page, {
+      captured: ink.captured,
+      image,
+      edited: switched ? (queued?.edited ?? 0) : ink.captured,
+    });
+  }
+  chainBoardPublish(
+    image,
+    ink,
+    checkpoint,
+    checkpoint ? taken : board.checkpointsTaken,
+    switched,
+  );
+}
+
+/// Numbers a board as it is captured; a retry sends the number it was
+/// captured with.
+function captureBoard() {
+  board.captured = nextBoardCapture(board.captured);
+  return board.captured;
 }
 
 /// Appends one captured board to the upload chain, behind any checkpoint
 /// still held.
-function chainBoardPublish(image, strokes, checkpoint, taken) {
+function chainBoardPublish(image, ink, checkpoint, taken, switched) {
+  // An ordinary board captured before the interview ended has no reader once
+  // it has, and would only hold the final board back; see `retryHeldPages`.
+  const live = state.phase === "live";
   board.publishing = board.publishing
     .then(async () => {
       await retryHeldCheckpoints();
-      await sendBoard(await image, strokes, checkpoint, taken);
+      await retryHeldPages(ink.page);
+      // The candidate can end while the canvas is still encoding the image,
+      // so the phase is read after every wait, just before the stream opens.
+      const bytes = await image;
+      // Flipping between pages while a write is slow queues a capture per
+      // switch, and a switch's capture shows only what is already queued, so
+      // one is dropped when its page was captured again since, by switches
+      // alone, and the newest capture yielded an image. Not when an edit of
+      // the page was queued after it, though a switch back came later: the
+      // agent reads the first board of a page as a switch rather than as
+      // work, so an edit that went out as the page's first board would not
+      // count as the work it is, and the hint hold and the idle count would
+      // miss it. Any other board may be the only one to show a change, such
+      // as ink later cleared, so it always goes out.
+      const newest = board.queuedPages.get(ink.page);
+      if (
+        switched &&
+        newest.captured !== ink.captured &&
+        !(newest.edited > ink.captured) &&
+        (await newest.image)
+      )
+        return;
+      if (!checkpoint && live && state.phase !== "live") return;
+      await sendBoard(bytes, ink, checkpoint, taken);
     })
     .catch((error) => {
       console.warn("codetrial board_publish_failed", error);
     });
 }
 
-/// Sends one captured board, and holds it if it is a checkpoint that did not
-/// make it out; see `board.heldCheckpoints`. A held checkpoint keeps the
-/// number it was taken with, so it takes its place when it does arrive.
-async function sendBoard(blob, strokes, checkpoint, taken) {
+/// Sends one captured board, and holds it if it did not make it out: a
+/// checkpoint in `board.heldCheckpoints`, any other board in `board.heldPages`.
+/// A held checkpoint keeps the number it was taken with, so it takes its place
+/// when it does arrive, and a held board the count it was captured with, so
+/// that, retried, it still clears the checkpoint its page owes.
+async function sendBoard(bytes, ink, checkpoint, taken) {
+  const { page } = ink;
   try {
-    if (await publishBoard(blob, strokes, checkpoint, taken)) return;
+    if (await publishBoard(bytes, ink, checkpoint, taken)) {
+      // Not for a checkpoint: one retried late is older than the board its
+      // page may have held since.
+      if (!checkpoint) board.heldPages.delete(page);
+      // An ordinary board clears its page only if captured after the page's
+      // checkpoint: one captured before it lacks what the checkpoint took.
+      const owed = board.checkpointOnlyPages.get(page);
+      if (checkpoint ? owed === taken : owed <= taken)
+        board.checkpointOnlyPages.delete(page);
+      return;
+    }
   } catch (error) {
     console.warn("codetrial board_publish_failed", error);
   }
-  if (checkpoint && blob)
-    board.heldCheckpoints.set(checkpoint, { blob, strokes, taken });
+  if (!bytes) return;
+  if (checkpoint) board.heldCheckpoints.set(checkpoint, { bytes, ink, taken });
+  else {
+    // A Map keeps a key where it was first set, so a page held again moves
+    // behind the pages left since.
+    board.heldPages.delete(page);
+    board.heldPages.set(page, { bytes, ink, taken });
+  }
 }
 
 /// Every held checkpoint, each as it was captured, ahead of the board about to
@@ -6884,14 +7213,32 @@ async function retryHeldCheckpoints() {
   if (!state.connected) return;
   const held = [...board.heldCheckpoints];
   board.heldCheckpoints.clear();
-  for (const [checkpoint, { blob, strokes, taken }] of held)
-    await sendBoard(blob, strokes, checkpoint, taken);
+  for (const [checkpoint, { bytes, ink, taken }] of held)
+    await sendBoard(bytes, ink, checkpoint, taken);
 }
 
-/// After a reconnect: the board as it is now, behind whatever checkpoints the
-/// gap held back. Without it, a board that settled while the room was down
-/// reached the interviewer only with the candidate's next stroke, and one who
-/// had stopped drawing never made one.
+/// The held board of every page but `page`, each as it was left, ahead of the
+/// board of `page` about to go out. That page's own held board stays until an
+/// ordinary board of it arrives, which `sendBoard` sees: the board behind this
+/// can be a checkpoint, which does not replace it, or a capture that yielded
+/// no image. In the chain for the reasons `retryHeldCheckpoints` gives, and
+/// behind the held checkpoints, which are older.
+async function retryHeldPages(page) {
+  if (!state.connected) return;
+  const held = [...board.heldPages].filter(([left]) => left !== page);
+  for (const [left] of held) board.heldPages.delete(left);
+  // Once the interview is over the report reads only the checkpoints and the
+  // final board, so a held page has no reader left and would only hold the
+  // final board back behind it, past the wait `end_interview` gives boards.
+  // Read before each page, since the candidate can end while one uploads.
+  for (const [, { bytes, ink, taken }] of held)
+    if (state.phase === "live") await sendBoard(bytes, ink, "", taken);
+}
+
+/// After a reconnect: the board as it is now, behind whatever checkpoints and
+/// pages the gap held back. Without it, a board that settled while the room
+/// was down reached the interviewer only with the candidate's next stroke, and
+/// one who had stopped drawing never made one.
 function republishBoard() {
   if (!whiteboard) return;
   queueBoardPublish();
@@ -6923,20 +7270,28 @@ async function boardUploadsSettled() {
   }
 }
 
-/// Sends one already-captured board JPEG over its own byte stream, and says
-/// whether it did.
+/// A captured JPEG as the bytes a board stream carries, or null for none.
+async function boardBytes(blob) {
+  return blob ? new Uint8Array(await blob.arrayBuffer()) : null;
+}
+
+/// Sends the bytes of one already-captured board JPEG over its own byte
+/// stream, and says whether it did.
 ///
-/// An ordinary board is dropped rather than queued while the room is down: it
-/// is the whole state of the drawing, so the one `republishBoard` sends after
-/// the reconnect carries everything this one would have.
-async function publishBoard(blob, strokes, checkpoint, taken = 0) {
-  if (!state.room || !state.connected || !blob) return false;
-  const bytes = new Uint8Array(await blob.arrayBuffer());
+/// An ordinary board is not queued while the room is down: it is the whole
+/// state of its page, so only the last one of each page is kept, and the next
+/// upload sends those of the other pages ahead of the page on screen.
+/// `ink` is the stroke count of the page sent and of the pages not on screen,
+/// the page sent and when it was captured, as `boardStreamOptions` takes them.
+/// Every board, the Example drawing's and a retried one's included, names this
+/// page load beside its capture, `BOARD_LOAD`.
+async function publishBoard(bytes, ink, checkpoint, taken = 0) {
+  if (!state.room || !state.connected || !bytes) return false;
   board.sequence += 1;
   const writer = await state.room.localParticipant.streamBytes(
     boardStreamOptions(
       board.sequence,
-      strokes,
+      { ...ink, load: BOARD_LOAD },
       bytes.byteLength,
       checkpoint,
       taken,
