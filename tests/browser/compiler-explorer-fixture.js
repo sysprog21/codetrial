@@ -34,6 +34,26 @@ export const judges = Object.fromEntries(
 export const runJsWorkerCase = (problem, source, input) =>
   runJsWorker(source, { ...judges[problem], cases: [{ input }] })[0];
 
+/// Run a boolean solver on the worker's decoded arguments. A worker error
+/// or a non-boolean result must fail the test, not count as a rejected case.
+export const booleanInWorker =
+  (problem, params, body) =>
+  (...input) => {
+    const { actual, error } = runJsWorkerCase(
+      problem,
+      `self.__codetrialEntry = function (${params}) { ${body} };`,
+      input,
+    );
+    const context = `${problem} on ${JSON.stringify(input)}`;
+    assert.equal(error, undefined, `${context}: worker error: ${error}`);
+    assert.equal(
+      typeof actual,
+      "boolean",
+      `${context}: expected a boolean, got ${String(actual)}`,
+    );
+    return actual;
+  };
+
 /// The built-in case `label` of `problem`, which a test pinning a wrong
 /// solution to it must still find, so dropping the case fails by its name.
 export const pinnedCase = (problem, label) => {
