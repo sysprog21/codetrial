@@ -1,27 +1,21 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import {
-  rejectingLabels,
-  runJsWorkerCase,
-} from "./compiler-explorer-fixture.js";
+import { rejectingLabelsInWorker } from "./compiler-explorer-fixture.js";
 
 const problem = "populating-next-right-pointers-in-each-node-ii";
 
-// Runs `code`, which defines linkRowNeighbors, in the JavaScript worker on one
-// tree and returns its levels, read along the child pointers, or the error
-// the worker raises when a `next` pointer breaks that order, which no case
-// expects. Any other error fails the test: it means the program is broken,
-// not that a case rejects it.
+// The labels of the cases that reject `code`, which defines
+// linkRowNeighbors, run in the JavaScript worker. The worker reads the
+// returned levels along the child pointers and raises `mismatch` when a
+// `next` pointer breaks that order, which no case expects, so that error
+// rejects the case; any other error fails the test.
 const mismatch = "next pointers do not match the tree level order.";
-const inWorker = (code) => (tree) => {
-  const { actual, error } = runJsWorkerCase(
+const rejecting = (code) =>
+  rejectingLabelsInWorker(
     problem,
     `${code}\nself.__codetrialEntry = linkRowNeighbors;`,
-    [tree],
+    { errors: [mismatch] },
   );
-  assert.ok(error === undefined || error === mismatch, error);
-  return error ?? actual;
-};
 
 // Each node links its own children, then the recursion enters `first` before
 // `second`. `findNext` is given the node after the parent on its level and
@@ -89,7 +83,7 @@ test("populating-next-right-pointers-in-each-node-ii cases reject links that can
     ["Left-first recursion", recursive(scan, "left", "right"), [childless]],
   ]) {
     assert.deepEqual(
-      rejectingLabels(problem, inWorker(code)),
+      rejecting(code),
       labels,
       `the cases that reject "${name}"`,
     );

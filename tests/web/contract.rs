@@ -904,6 +904,78 @@ fn static_problem_bank_and_judges_cover_each_problem() {
             "validate-binary-search-tree",
             "deep descendant violates ancestor",
         ),
+        ("validate-binary-search-tree", "left child equals root"),
+        ("validate-binary-search-tree", "right child equals root"),
+        ("validate-binary-search-tree", "32-bit extreme keys"),
+        (
+            "validate-binary-search-tree",
+            "left key equals a non-parent ancestor",
+        ),
+        (
+            "validate-binary-search-tree",
+            "right key equals a non-parent ancestor",
+        ),
+        (
+            "validate-binary-search-tree",
+            "left child above a minimum root",
+        ),
+        (
+            "validate-binary-search-tree",
+            "right child below a maximum root",
+        ),
+        (
+            "validate-binary-search-tree",
+            "left child equals a maximum root",
+        ),
+        (
+            "validate-binary-search-tree",
+            "right child equals a minimum root",
+        ),
+        (
+            "validate-binary-search-tree",
+            "left great-grandchild above the root",
+        ),
+        (
+            "validate-binary-search-tree",
+            "right great-grandchild below the root",
+        ),
+        (
+            "validate-binary-search-tree",
+            "left grandchild above a zero root",
+        ),
+        (
+            "validate-binary-search-tree",
+            "right grandchild below a zero root",
+        ),
+        ("validate-binary-search-tree", "valid with four levels"),
+        (
+            "validate-binary-search-tree",
+            "left key above a non-parent ancestor",
+        ),
+        (
+            "validate-binary-search-tree",
+            "right key below a non-parent ancestor",
+        ),
+        (
+            "validate-binary-search-tree",
+            "left grandchild equals a maximum root",
+        ),
+        (
+            "validate-binary-search-tree",
+            "right grandchild equals a minimum root",
+        ),
+        (
+            "validate-binary-search-tree",
+            "left key above the root with only a left child",
+        ),
+        (
+            "validate-binary-search-tree",
+            "right key below the root with only a right child",
+        ),
+        (
+            "validate-binary-search-tree",
+            "32-bit extremes below the root",
+        ),
         ("surrounded-regions", "edge connected pocket stays"),
         ("surrounded-regions", "corridor with four turns stays"),
         ("surrounded-regions", "lone air on every side stays"),
