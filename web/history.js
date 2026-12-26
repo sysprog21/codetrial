@@ -9,6 +9,12 @@ export const reviewHistoryKey = "codetrial_review_history";
 const REVIEW_HISTORY_CAP = 500;
 const REVIEW_HISTORY_BYTES = 164 * 1024;
 
+export const BROWSER_PRACTICE_SOURCE = "browser_local";
+
+export function isBrowserPractice(report) {
+  return report?.assessmentSource === BROWSER_PRACTICE_SOURCE;
+}
+
 /// Every request here is a small same-origin call, and every one of them is
 /// awaited by something the candidate is looking at: a stalled save leaves the
 /// report page saying "Saving report..." with no end, and a stalled clear leaves
@@ -265,6 +271,7 @@ export async function saveReportHistory(
   }
 
   const local = saveLocalReport(entry, storage);
+  if (isBrowserPractice(entry?.report)) return { local, account: "skipped" };
   const account = await inOrder(entry?.id, () =>
     saveAccountReport(entry, fetcher),
   );
@@ -341,13 +348,15 @@ export async function clearReportHistory({
 /// store held the id. A row `migrateLegacyIds` gave an id it could not write
 /// back is one: both stores still hold it without that id, so it is drawn
 /// again on the next read, and "deleted" reported a removal that never ran.
+/// Browser practice skips the session check because `saveReportHistory` never
+/// sends these reports to the account, so there is no account copy to delete.
 export async function deleteReport(
   id,
-  { account = false, fetcher = fetch, storage } = {},
+  { account = false, deviceOnly = false, fetcher = fetch, storage } = {},
 ) {
   if (typeof id !== "string" || id === "") return "failed";
   try {
-    const session = await sessionState(fetcher);
+    const session = deviceOnly ? "out" : await sessionState(fetcher);
     if (session === "failed") return "failed";
     let fromAccount = false;
     if (session === "in") {
@@ -360,7 +369,7 @@ export async function deleteReport(
       // the delete, and calling that missing would hide a removal.
       const body = await deleted.json().catch(() => null);
       fromAccount = body?.deleted !== 0;
-    } else if (account !== false) {
+    } else if (!deviceOnly && account !== false) {
       return "failed";
     }
     let removed = fromAccount;

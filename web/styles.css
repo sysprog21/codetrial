@@ -3401,6 +3401,18 @@ body:not([data-recording]) .replay-detail > :not(header) {
   background: var(--surface);
 }
 
+#browser-turn textarea {
+  display: block;
+  width: 100%;
+  margin-bottom: 0.5rem;
+  resize: vertical;
+}
+
+#browser-turn {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .session-dock .control-row {
   margin-top: 0;
 }

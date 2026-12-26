@@ -23,6 +23,7 @@ import {
   isStageDirectionLeak,
   STAGE_DIRECTION_HIDDEN,
 } from "./lib.js";
+import { isBrowserPractice } from "./history.js";
 import { atScrollEnd, scrolledByCandidate } from "./scroll-follow.js";
 
 export const FINAL_CODE_NOT_SAVED = "(final code was not saved)";
@@ -649,14 +650,17 @@ export function reportMarkup({
   unclearLines = [],
   categoryComparison,
 }) {
+  const practice = isBrowserPractice(report);
   const atBoard = heldAtBoard(report, board);
   // At a board the coding score is for the drawing, the trace and the cases
   // the candidate named against it, so it is not called Coding there.
   const workTitle = workLabel(atBoard);
   const hire = report.decision === "HIRE";
-  const heading = report.incomplete
-    ? "No evaluation"
-    : "Your performance packet";
+  const heading = practice
+    ? "Practice summary"
+    : report.incomplete
+      ? "No evaluation"
+      : "Your performance packet";
   const practiceLevel = report.incomplete
     ? ""
     : report.practiceLevel
@@ -739,9 +743,10 @@ export function reportMarkup({
   const surface = report.interviewMode
     ? ` · ${surfaceLabel(report.interviewMode)}`
     : "";
-  const rounds = report.rounds?.length
-    ? `<section><h3>${ROUND_BUDGETS_LABEL}</h3><ul>${report.rounds.map((round) => `<li>${escapeHtml(round.kind)} · ${escapeHtml(round.budgetMin)} min · ${escapeHtml(round.status)}</li>`).join("")}</ul></section>`
-    : "";
+  const rounds =
+    !practice && report.rounds?.length
+      ? `<section><h3>${ROUND_BUDGETS_LABEL}</h3><ul>${report.rounds.map((round) => `<li>${escapeHtml(round.kind)} · ${escapeHtml(round.budgetMin)} min · ${escapeHtml(round.status)}</li>`).join("")}</ul></section>`
+      : "";
   const executionNote =
     report.codeExecution === false
       ? '<p class="muted small">Code execution was disabled for this interview.</p>'
@@ -757,7 +762,7 @@ export function reportMarkup({
   return `
     <div class="report-card">
       <div class="report-header">
-        <div><p>${report.mode ? `${modeLabel(report.mode)} ` : ""}interview report${loop}${surface} · ${escapeHtml(problemTitle)}</p><p class="muted small">${escapeHtml(contract)}</p>${interviewerStyle(report) ? `<p class="muted small">${escapeHtml(interviewerStyle(report))}</p>` : ""}${practiceLevel ? `<p class="muted small">${practiceLevel}</p>` : ""}<h2>${heading}</h2><p class="report-original-problem" hidden></p></div>
+        <div><p>${report.mode ? `${modeLabel(report.mode)} ` : ""}interview report${loop}${surface} · ${escapeHtml(problemTitle)}</p>${practice ? "" : `<p class="muted small">${escapeHtml(contract)}</p>`}${interviewerStyle(report) ? `<p class="muted small">${escapeHtml(interviewerStyle(report))}</p>` : ""}${practiceLevel ? `<p class="muted small">${practiceLevel}</p>` : ""}<h2>${heading}</h2><p class="report-original-problem" hidden></p></div>
         ${badge}
       </div>${scores}
       <section><h3>${report.incomplete ? "What happened" : "Committee summary"}</h3><p>${escapeHtml(report.summary)}</p></section>
@@ -770,7 +775,7 @@ export function reportMarkup({
       ${rounds}${executionNote}
       ${phaseScores}
       ${frameworkTimeline}
-      ${integrityEvidenceMarkup(report)}
+      ${practice ? "" : integrityEvidenceMarkup(report)}
       ${atBoard ? "" : finalCodeMarkup(language, code)}
       ${!atBoard && boardImage(exampleDrawing) ? `<figure class="board-final"><figcaption>Example drawing</figcaption><p class="muted small">Saved from your interview. Example drawings do not affect coding or communication scores.</p><img class="report-board" src="${exampleDrawing}" alt="Your final example drawing"></figure>` : ""}
       ${saveStatus ? `<p id="report-save-status" class="${saveStatus.className}" role="status">${saveStatus.message}</p>` : ""}
@@ -1132,8 +1137,13 @@ export function reportMarkdown({
     // same section.
     return [fence + info, body, fence];
   };
+  const practice = isBrowserPractice(report);
   const head = report.incomplete
-    ? ["## No evaluation", "", mdText(report.summary) || "(none)"]
+    ? [
+        practice ? "## Practice summary" : "## No evaluation",
+        "",
+        mdText(report.summary) || "(none)",
+      ]
     : [
         `## Verdict: ${verdictLabel(report.decision)}`,
         "",
@@ -1221,11 +1231,13 @@ export function reportMarkdown({
     ...(report.codeExecution === false
       ? ["Code execution was disabled for this interview."]
       : []),
-    report.interviewContract
-      ? `Contract: bundle ${report.interviewContract.bundleVersion}; live prompt ${report.interviewContract.livePromptVersion}; report prompt ${report.interviewContract.reportPromptVersion}; rubric ${report.interviewContract.rubricVersion}; report schema ${report.interviewContract.reportSchemaVersion}`
-      : "Contract: legacy/unversioned",
+    practice
+      ? "Browser practice (unscored)"
+      : report.interviewContract
+        ? `Contract: bundle ${report.interviewContract.bundleVersion}; live prompt ${report.interviewContract.livePromptVersion}; report prompt ${report.interviewContract.reportPromptVersion}; rubric ${report.interviewContract.rubricVersion}; report schema ${report.interviewContract.reportSchemaVersion}`
+        : "Contract: legacy/unversioned",
     ...(interviewerStyle(report) ? [mdText(interviewerStyle(report))] : []),
-    ...(report.rounds?.length
+    ...(!practice && report.rounds?.length
       ? [
           `${ROUND_BUDGETS_LABEL}: ` +
             report.rounds
@@ -1248,11 +1260,7 @@ export function reportMarkdown({
     // A session with no evaluation can still be one that ended because the
     // camera saw something. Refusing to score it is not a reason to drop the
     // evidence, which `sanitizeReport` deliberately keeps.
-    "## Integrity Evidence",
-    evidence,
-    "",
-    chainNote,
-    "",
+    ...(practice ? [] : ["## Integrity Evidence", evidence, "", chainNote, ""]),
     ...(atBoard
       ? boardStepsMarkdown(report, mdText)
       : [

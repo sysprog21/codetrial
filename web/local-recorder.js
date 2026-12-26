@@ -83,6 +83,7 @@ export function initLocalRecording({
   state,
   nodes,
   recordingEnabled,
+  disabled = false,
   isRoomLive,
   prepareMicrophone,
   onRecordingChange,
@@ -90,6 +91,7 @@ export function initLocalRecording({
   canStart,
   onSetupChange,
 }) {
+  const enabled = !recordingEnabled && !disabled;
   const panel = nodes.localRecording;
   const start = panel.querySelector("[data-local-start]");
   const stop = panel.querySelector("[data-local-stop]");
@@ -116,7 +118,7 @@ export function initLocalRecording({
   let cancelStartup;
   let stopMicrophoneWatch = () => {};
   let captureHandle;
-  if (!recordingEnabled) {
+  if (enabled) {
     try {
       const handle = crypto.randomUUID();
       navigator.mediaDevices.setCaptureHandleConfig({
@@ -312,7 +314,7 @@ export function initLocalRecording({
   async function startRecording() {
     if (ended || !["idle", "ready", "error"].includes(phase))
       return !ended && phase === "recording";
-    if (canStart && !canStart()) return false;
+    if (!enabled || (canStart && !canStart())) return false;
     onSetupChange?.(true);
     try {
       return await requestRecording();
@@ -496,7 +498,7 @@ export function initLocalRecording({
   }
   start.addEventListener("click", startRecording);
   stop.addEventListener("click", stopRecording);
-  panel.hidden = recordingEnabled;
+  panel.hidden = !enabled;
   paint();
 
   return {
@@ -529,7 +531,7 @@ export function initLocalRecording({
       ended = true;
       stopRecording();
       paint();
-      if (target && !recordingEnabled && panel.parentElement !== target) {
+      if (target && enabled && panel.parentElement !== target) {
         const focused = document.activeElement;
         target.append(panel);
         if (panel.contains(focused)) {

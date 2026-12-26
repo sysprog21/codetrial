@@ -828,6 +828,29 @@ export function modeIsWhiteboard(value) {
   return interviewMode(value) === "whiteboard";
 }
 
+export const BROWSER_PRACTICE_REQUIREMENTS =
+  typeof globalThis.CODETRIAL_RECORDING_ENABLED !== "boolean"
+    ? "Could not check server recording. Reload to try again."
+    : "Choose Practice, Coding only and Editor. Clear 'Enable Example drawing' and 'Candidate-led coding'. Server recording is not supported.";
+
+export function supportsBrowserPractice({
+  selection,
+  interviewLoop,
+  mode,
+  exampleDrawing,
+  candidateLed,
+  recordingEnabled,
+}) {
+  return (
+    selection === "practice" &&
+    interviewLoop === "coding_only" &&
+    mode === "coding" &&
+    !exampleDrawing &&
+    !candidateLed &&
+    recordingEnabled === false
+  );
+}
+
 /// The drawing, cut into replay events that fit.
 ///
 /// One settle can carry a lot of drawing, and one replay event may not exceed

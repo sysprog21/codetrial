@@ -1895,6 +1895,10 @@
           <p class="duration-note" id="mode-note" aria-live="polite" hidden></p>
           <details class="advanced-settings">
             <summary>Advanced settings</summary>
+            <label class="setting-option">
+              <input id="browser-practice" type="checkbox" autocomplete="off" />
+              Browser AI (text only)
+            </label>
             <label class="setting-option"
               ><input id="enable-example-drawing" type="checkbox" /> Enable
               Example drawing</label
@@ -2098,6 +2102,11 @@
               </fieldset>
             </details>
           </details>
+          <p
+            id="browser-practice-note"
+            role="status"
+            class="muted small visually-hidden"
+          ></p>
           <dialog
             id="session-presets-dialog"
             class="session-presets"
