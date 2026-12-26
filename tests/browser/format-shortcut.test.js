@@ -11,8 +11,8 @@ import { before } from "node:test";
 import assert from "node:assert/strict";
 
 import { createJavaScriptFormatter } from "../../web/format.js";
+import { COMPILED_RUNTIME_CONFIG } from "./source.js";
 import {
-  COMPILER_RUNTIME_CONFIG,
   browserSuite,
   fakeRoom,
   it,
@@ -30,7 +30,7 @@ const CHORD = "Shift+Alt+F";
 
 let tidy = "";
 
-browserSuite({ runtimeConfig: COMPILER_RUNTIME_CONFIG });
+browserSuite({ runtimeConfig: COMPILED_RUNTIME_CONFIG });
 
 before(async () => {
   tidy = (await createJavaScriptFormatter()(MESSY, 0, "    ")).value;

@@ -8,7 +8,6 @@
 import { after, before, test } from "node:test";
 
 import {
-  DEFAULT_RUNTIME_CONFIG,
   FAKE_SPEECH_CAPTURE,
   fakeLiveKit,
   launchChromium,
@@ -27,15 +26,6 @@ export const FAKE_MEDIA = [
 ];
 
 export const AUTOPLAY = "--autoplay-policy=no-user-gesture-required";
-
-/// Offers the compiled languages, at an origin nothing answers.
-export const COMPILER_RUNTIME_CONFIG = DEFAULT_RUNTIME_CONFIG.replace(
-  "COMPILER_EXPLORER_ENABLED = false",
-  "COMPILER_EXPLORER_ENABLED = true",
-).replace(
-  'COMPILER_EXPLORER_BASE_URL = ""',
-  'COMPILER_EXPLORER_BASE_URL = "https://compiler.invalid"',
-);
 
 /// `args` are Chromium's; the rest is what `startStaticServer` takes.
 export function browserSuite({ args = [], ...serving } = {}) {

@@ -61,6 +61,30 @@ test("workspace indentation calls onEdit and read-only run cannot execute", () =
   workspace.destroy();
 });
 
+test("workspace Tab exit survives modifiers and resets on another key or blur", () => {
+  const editor = new Node();
+  const workspace = mountWorkspace({ nodes: { editor } });
+  const press = (key) => {
+    const event = new Event("keydown", { cancelable: true });
+    Object.assign(event, { key });
+    editor.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  for (const modifier of ["Shift", "Control", "Alt", "Meta"]) {
+    assert.equal(press("Escape"), false);
+    assert.equal(press(modifier), false);
+    assert.equal(press("Tab"), false);
+    assert.equal(press("Tab"), true);
+  }
+  press("Escape");
+  press("ArrowLeft");
+  assert.equal(press("Tab"), true);
+  press("Escape");
+  editor.dispatchEvent(new Event("blur"));
+  assert.equal(press("Tab"), true);
+  workspace.destroy();
+});
+
 test("shared results panel renders runner progress and filters passing cases", async () => {
   const {
     renderWorkspaceResults,

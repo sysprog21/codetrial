@@ -1,6 +1,38 @@
 import { lineCommentFor, tokenize } from "./tokenizer.js";
 import { parseSyntax } from "./syntax-parser.js";
 
+export function isModifierKey(event) {
+  return ["Shift", "Control", "Alt", "Meta"].includes(event.key);
+}
+
+/// Tracks the key that lets the next Tab leave the editor. `indents` answers
+/// `null` for the arming key and bare modifiers, which the caller ignores,
+/// `true` for a Tab that indents, and `false` for every other key.
+export function createTabIndent({
+  exitKey = "Escape",
+  preventExitDefault = false,
+} = {}) {
+  let leavesEditor = false;
+  return {
+    indents(event) {
+      if (event.key === exitKey) {
+        leavesEditor = true;
+        if (preventExitDefault) event.preventDefault();
+        return null;
+      }
+      // Shift fires its own keydown before Shift+Tab, so a modifier must not
+      // disarm the exit, or reverse tab order has no way out.
+      if (isModifierKey(event)) return null;
+      const indents = event.key === "Tab" && !leavesEditor;
+      leavesEditor = false;
+      return indents;
+    },
+    reset() {
+      leavesEditor = false;
+    },
+  };
+}
+
 // One level of indentation unless the candidate chose another in the lobby.
 const DEFAULT_INDENT = "    ";
 // Columns a tab advances, as `tab-size: 4` in styles.css draws it, so

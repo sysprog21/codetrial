@@ -6,7 +6,7 @@ import {
 } from "../../web/editor-completion.js";
 import {
   closeSetupCheck,
-  DEFAULT_RUNTIME_CONFIG,
+  COMPILED_RUNTIME_CONFIG,
   FAKE_SPEECH_CAPTURE,
   fakeLiveKit,
   launchChromium,
@@ -25,13 +25,7 @@ before(async () => {
     ],
   });
   ({ server, base } = await startStaticServer({
-    runtimeConfig: DEFAULT_RUNTIME_CONFIG.replace(
-      "COMPILER_EXPLORER_ENABLED = false",
-      "COMPILER_EXPLORER_ENABLED = true",
-    ).replace(
-      'COMPILER_EXPLORER_BASE_URL = ""',
-      'COMPILER_EXPLORER_BASE_URL = "https://compiler.invalid"',
-    ),
+    runtimeConfig: COMPILED_RUNTIME_CONFIG,
   }));
 });
 after(async () => {

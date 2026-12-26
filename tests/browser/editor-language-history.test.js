@@ -1,13 +1,7 @@
 /* global modifierKey */
 import assert from "node:assert/strict";
-import { closeSetupCheck } from "./source.js";
-import {
-  COMPILER_RUNTIME_CONFIG,
-  browserSuite,
-  it,
-  openPage,
-  gotoInterview,
-} from "./suite.js";
+import { closeSetupCheck, COMPILED_RUNTIME_CONFIG } from "./source.js";
+import { browserSuite, it, openPage, gotoInterview } from "./suite.js";
 
 // Bound each interaction independently of the runner's cumulative file limit.
 const test = (name, fn) => it(name, { timeout: 30_000 }, fn);
@@ -16,7 +10,7 @@ const LANGUAGES = ["python", "javascript", "c", "cpp", "java"];
 
 browserSuite({
   // Offer compiled languages without running code or contacting a compiler.
-  runtimeConfig: COMPILER_RUNTIME_CONFIG,
+  runtimeConfig: COMPILED_RUNTIME_CONFIG,
 });
 
 async function editorPage(t, platform) {

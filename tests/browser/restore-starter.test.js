@@ -3,8 +3,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
+import { COMPILED_RUNTIME_CONFIG } from "./source.js";
 import {
-  COMPILER_RUNTIME_CONFIG,
   browser,
   browserSuite,
   fakeRoom,
@@ -27,7 +27,7 @@ const starters = startersOf(PROBLEM);
 // The compiled languages stay disabled in the default config, and a disabled
 // tab ignores the click, so the C, C++ and Java cases need them offered.
 // Nothing here runs a compiled test, so the origin never has to answer.
-browserSuite({ runtimeConfig: COMPILER_RUNTIME_CONFIG });
+browserSuite({ runtimeConfig: COMPILED_RUNTIME_CONFIG });
 
 /// Page errors, and every dialog the page opens. Restore relies on
 /// page history because a native dialog blocks the event loop, so a dialog
