@@ -1221,6 +1221,35 @@
           ]
         ],
         "expected": 0
+      },
+      {
+        "label": "highest price first, lowest price last",
+        "input": [
+          [
+            9,
+            4,
+            6,
+            3,
+            5,
+            4,
+            4,
+            4,
+            8,
+            1
+          ]
+        ],
+        "expected": 5
+      },
+      {
+        "label": "highest price on the last day",
+        "input": [
+          [
+            2,
+            0,
+            4
+          ]
+        ],
+        "expected": 4
       }
     ],
     "paramNames": [
