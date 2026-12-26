@@ -881,6 +881,126 @@ fn a_goodbye_with_time_left_in_a_coding_only_interview_closes_early() {
     );
 }
 
+/// The closes the text model gives a coding-only interview that thank nobody:
+/// it says nothing is left to ask, or hands the floor back before the end.
+#[test]
+fn a_close_without_thanks_or_with_a_closing_question_closes_early() {
+    for goodbye in [
+        "Interviewer: You've covered the core logic well. I don't have any further questions, so we can wrap up here.",
+        "Interviewer: That covers everything I wanted to see, so we can wrap up here.",
+        "Interviewer: We've covered the design and the extensions well, so we are all set.",
+        "Interviewer: If you're comfortable with that, we're all set.",
+        "Interviewer: We have covered quite a bit, and I have no further questions.",
+        "Interviewer: I do not have any more questions for you.",
+        "Interviewer: Thank you for your time today, and feel free to reach out if you have any questions about next steps.",
+        "Interviewer: We're all set. Do you have any questions for me?",
+        "Interviewer: Thanks for your time. Do you have any more questions?",
+        "Interviewer: We have covered a lot today. Is there anything else you would like to discuss before we finish up?",
+        "Interviewer: We have covered the main points well. Is there anything else you'd like to discuss, or are you happy to wrap up?",
+        "Interviewer: Do you have any final questions for me?",
+        "Interviewer: Do you have any final questions about the problem before we wrap up?",
+        "Interviewer: I'm happy with where we are. Do you have any questions for me about the role or the team?",
+        "Interviewer: Is there anything you would like to ask me before we finish?",
+        "Interviewer: Since you feel good about your solution, we're all set. Great work today.",
+        "Interviewer: I think we have covered the key areas. We are all set for today.",
+        "Interviewer: Do you have any final questions for me about the role or the team?",
+        "Interviewer: Is there anything else you'd like to discuss before we finish up, or are you all set?",
+        "Interviewer: Do you have any questions for me before we wrap up the interview?",
+        "Interviewer: We'll wrap up here, and the recruiter will be in touch after today.",
+        "Interviewer: We'll wrap up here, and we'll email you once the panel has met.",
+        "Interviewer: We're all set. Do you have any questions about the role or the team?",
+        "Interviewer: We're all set. Let's call it a day.",
+        "Interviewer: I don't have any more questions. Let's wrap up here.",
+        "Interviewer: We can wrap up here. Let's say goodbye for today.",
+        "Interviewer: We're all set. Thanks again, and best of luck as you start your job search.",
+        "Interviewer: We're all set. You can start your job search.",
+        "Interviewer: Thanks for your time. Do you have any questions before you go?",
+        "Interviewer: Thanks for your time. Any questions for me before we say goodbye?",
+        "Interviewer: Thank you for your time today. Do you have any questions for me before we wrap things up?",
+        "Interviewer: Thanks for your time. What questions do you have for me?",
+        "Interviewer: Thanks for your time. How about you, any questions for me?",
+    ] {
+        let state = with_minutes_left(&[goodbye], 20);
+        assert!(
+            check_turn(&state, 0).contains(&MonitorFlag::EarlyClose),
+            "{goodbye}"
+        );
+    }
+    for going_on in [
+        "Interviewer: Before we wrap up, are there any edge cases you've considered?",
+        "Interviewer: We can wrap up here, or look at one more case. What would you like to do?",
+        "Interviewer: We can wrap up here, or look at one more case.",
+        "Interviewer: Let's wrap up here with the brute force and move on to optimizing it.",
+        "Interviewer: We don't need to wrap up here yet.",
+        "Interviewer: We can wrap up here if you like, but we don't need to wrap up yet.",
+        "Interviewer: We're all set to start coding.",
+        "Interviewer: We're all set on the brute force; let's optimize it.",
+        "Interviewer: We have a few minutes left if you'd like to explore larger inputs, or we can wrap up here.",
+        "Interviewer: We're all set on the brute force. Is there anything else you'd like to add? How would you make it faster?",
+        "Interviewer: We're all set. Is there anything else we should test?",
+        "Interviewer: Thanks for your time. Do you have any questions for me, and what would you try?",
+        "Interviewer: Any final questions about the problem before you start coding?",
+        "Interviewer: Do you have any questions about the role of each pointer?",
+        "Interviewer: Do you have any questions for me before you start?",
+        "Interviewer: Is there anything else you would like to check first?",
+        "Interviewer: Do you have any other questions about the approach or the problem?",
+        "Interviewer: If you have no further questions, go ahead and start coding.",
+        "Interviewer: I don't have any further questions about your approach, so go ahead and code it.",
+        "Interviewer: Once that's done, we can finish up.",
+        "Interviewer: You're all set to start coding.",
+        "Interviewer: Great, we're all set. Go ahead and start coding whenever you're ready.",
+        "Interviewer: Okay, we're all set. Let's start with the brute force.",
+        "Interviewer: We're all set with the brute force, so let's look at optimizing it.",
+        "Interviewer: We're all set for testing. Run your implementation against the edge cases.",
+        "Interviewer: We're all set, so we can move on to testing.",
+        "Interviewer: Once you've added that test, we can wrap up here.",
+        "Interviewer: We can wrap up here after you've added that test.",
+        "Interviewer: Either we test one more case, or we'll wrap up here.",
+        "Interviewer: We can try another example, or we'll wrap up here.",
+        "Interviewer: We can try another example, or we will wrap up here.",
+        "Interviewer: We'll wrap up here, or try another example.",
+        "Interviewer: We will wrap up here, or try another example.",
+        "Interviewer: I have no further questions on the brute force; let's optimize it.",
+        "Interviewer: I have no more questions for this part, so let's move on to testing.",
+        "Interviewer: I don't have any more questions regarding the hash map version. Let's look at the two-pointer approach next.",
+        "Interviewer: I have no more questions for this part.",
+        "Interviewer: I don't have any more questions regarding the hash map version.",
+        "Interviewer: Any questions before we wrap up this part and move on to testing?",
+        "Interviewer: Do you have any questions before we finish the brute force?",
+        "Interviewer: Do you have any final questions for me about the algorithm?",
+        "Interviewer: Do you have any final questions on the algorithm?",
+        "Interviewer: Any final questions before you start coding?",
+        "Interviewer: Great, we're all set. Do you have any questions about the problem?",
+        "Interviewer: We're all set. Any final questions about the problem?",
+        "Interviewer: After you've added that test, we can wrap up here.",
+        "Interviewer: We can wrap up here once you've added that test.",
+        "Interviewer: Any final questions before we wrap up this part?",
+        "Interviewer: Any final questions before you begin coding?",
+        "Interviewer: We're all set. Any final questions before you begin coding?",
+        "Interviewer: Great, we're all set. Let's begin.",
+        "Interviewer: Okay, we're all set. Let's get started.",
+        "Interviewer: Sounds good, we're all set. Feel free to start whenever you're ready.",
+        "Interviewer: I don't have any further questions. Let's begin with the brute force.",
+        "Interviewer: Okay, we're all set. Any questions before we move on to the implementation?",
+        "Interviewer: I have no further questions. Anything else before we move on?",
+        "Interviewer: We're all set. Any final questions before we wrap up this part?",
+        "Interviewer: We're all set for today's problem. Take a moment to read it.",
+        "Interviewer: We're all set for today's coding exercise.",
+        "Interviewer: Do you have any final questions? If not, go ahead and start coding.",
+        "Interviewer: Any final questions? Let's start coding.",
+        "Interviewer: We're all set. You can start coding whenever you're ready.",
+        "Interviewer: Thanks for your time. Do you have any questions for me, and how would you test it?",
+        "Interviewer: We're all set. What questions do you have for me about the problem?",
+        "Interviewer: We're all set. Do you have any questions for me about the problem?",
+    ] {
+        let state = with_minutes_left(&[going_on], 20);
+        assert!(
+            !check_turn(&state, 0).contains(&MonitorFlag::EarlyClose),
+            "{going_on}"
+        );
+    }
+}
+
 #[test]
 fn a_narrower_probe_or_a_retried_cut_question_is_not_a_repeat() {
     let state = monitored(&[

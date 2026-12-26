@@ -43,12 +43,13 @@ pub const EARLY_CLOSE_MINUTES: i64 = 5;
 /// candidate's timer shows whole minutes, and the turn takes a while to say.
 const MINUTES_TOLERANCE: i64 = 1;
 
-/// Phrases with which an interviewer ends the session. A turn that also asks
-/// something is not a goodbye: "good luck debugging, what would you try?".
+/// Phrases with which an interviewer ends the session, in a sentence that
+/// asks nothing: "good luck debugging, what would you try?" is no goodbye.
 ///
 /// Only phrases that end the session: "good luck" and "that's all" also open
 /// a problem ("take your time, and good luck") or answer one ("that's all
-/// correct"), and "let's wrap up" can mean a loop.
+/// correct"), and "let's wrap up" can mean a loop. The candidate being told
+/// they are set ends nothing: "you're all set to start".
 const CLOSING_WORDS: &[&str] = &[
     "thanks for your time",
     "thank you for your time",
@@ -56,8 +57,87 @@ const CLOSING_WORDS: &[&str] = &[
     "that's all the time",
     "that's all for today",
     "that's all we need today",
-    "we'll wrap up here",
-    "we will wrap up here",
+];
+
+/// Phrases that close as [`CLOSING_WORDS`] do, each row beside the words that
+/// take it back in its own sentence, unless [`NEXT_STEP_WORDS`] follow. A
+/// take-back reaches no other row: "thanks for your time, and reach out if you
+/// have any questions about next steps" is a goodbye.
+const DONE_WORDS: &[(&[&str], &[&str])] = &[
+    // The session ends where it stands, unless the close waits on more work or
+    // is one of two choices. The subject is part of the phrase: "let's wrap up
+    // here with the brute force and move on" ends nothing.
+    (
+        &[
+            "we can wrap up here",
+            "we'll wrap up here",
+            "we will wrap up here",
+        ],
+        &[
+            "or we",
+            "wrap up here or",
+            "wrap up here once",
+            "wrap up here after",
+        ],
+    ),
+    // Everything is covered, unless it is set for a step. The day is none.
+    (
+        &["we're all set", "we are all set"],
+        &["all set to", "all set on", "all set for", "all set with"],
+    ),
+    (
+        &["we're all set for today", "we are all set for today"],
+        &["all set for today's"],
+    ),
+    // Nothing is left to ask, unless it is about a part of the work.
+    (
+        &[
+            "i have no further questions",
+            "i have no more questions",
+            "i don't have any further questions",
+            "i don't have any more questions",
+            "i don't have further questions",
+            "i do not have any further questions",
+            "i do not have any more questions",
+            "i do not have further questions",
+        ],
+        PART_WORDS,
+    ),
+];
+
+/// Words that scope questions, asked or left to ask, to a part of the work.
+const PART_WORDS: &[&str] = &[
+    "questions about",
+    "questions on",
+    "questions regarding",
+    "questions for this",
+    "for me about",
+    "for me on",
+    "for me regarding",
+];
+
+/// Words that send the candidate to the work. From a [`DONE_WORDS`] sentence
+/// on, they make it the end of a step: "we're all set. Go ahead and start
+/// coding". Specific work phrases rather than bare "let's" or "start", which
+/// also appear in goodbyes ("let's call it a day", "start your job search").
+const NEXT_STEP_WORDS: &[&str] = &[
+    "go ahead",
+    "let's look",
+    "let's start",
+    "let's try",
+    "let's move",
+    "let's begin",
+    "let's get started",
+    "let's code",
+    "let's implement",
+    "start coding",
+    "start whenever",
+    "you can start coding",
+    "you can start implementing",
+    "you can start with",
+    "feel free to start",
+    "begin coding",
+    "move on",
 ];
 
 /// A reference to the end can also describe a plan ("after the test") or an
@@ -75,21 +155,122 @@ const END_DECLARATIONS: &[&str] = &[
 ];
 
 /// Words that take back a closing phrase in their own sentence: "this isn't
-/// the end of the interview", "we don't need to end the interview yet". Read
-/// per sentence, so "you still have time to practice" in one sentence does not
-/// take back "thanks for your time" in the next.
+/// the end of the interview", "we don't need to end the interview yet", "we
+/// don't need to wrap up yet". Read per sentence, so "you still have time to
+/// practice" in one sentence does not take back "thanks for your time" in the
+/// next.
 const NOT_CLOSING_WORDS: &[&str] = &[
     "isn't the end",
     "is not the end",
     "don't need to end",
     "do not need to end",
     "no need to end",
+    "don't need to wrap up",
+    "do not need to wrap up",
+    "no need to wrap up",
     "still have time",
 ];
+
+/// Words of a question that asks only whether the candidate has more: "do you
+/// have any questions for me?", "is there anything else you'd like to
+/// discuss?". It asks nothing about the work, so it does not keep a closing
+/// turn open the way "what would you try?" does.
+const HAND_BACK_WORDS: &[&str] = &[
+    "questions for me",
+    "questions do you have for me",
+    "any questions",
+    "final questions",
+    "other questions",
+    "more questions",
+    "anything else",
+    "anything you'd like",
+    "anything you would like",
+];
+
+/// Words that make such a question a goodbye of its own when a clause of it
+/// ends on them: "anything else before we wrap up?". With more after them they
+/// name the end of a step: "before we wrap up this part and move on?".
+const END_QUESTION_WORDS: &[&str] = &[
+    "wrap up",
+    "wrap up here",
+    "wrap up today",
+    "wrap up for today",
+    "wrap up the interview",
+    "wrap up the session",
+    "wrap things up",
+    "wrap things up here",
+    "wrap things up today",
+    "before we finish",
+    "before we finish up",
+    "before we finish today",
+    "before we finish for today",
+    "before we finish up for today",
+    "before we finish the interview",
+    "before we finish the session",
+    "before we end",
+    "before we end today",
+    "before we end the interview",
+    "before we end the session",
+    "before you go",
+    "before we let you go",
+    "say goodbye",
+    "before we sign off",
+    "before we call it a day",
+];
+
+/// Words that make it one too, by turning to the talk an interview ends on,
+/// unless they are about a part of the work or a step: "any final questions
+/// for me about the algorithm?", "any final questions before we wrap up this
+/// part?", "any questions about the role of each pointer?".
+const LAST_TOPIC_WORDS: &[(&[&str], &[&str])] = &[
+    (
+        &["final questions"],
+        &["about", "on", "regarding", "before"],
+    ),
+    (&["about the role", "about the team"], &["the role of"]),
+];
+
+/// Words of a question that asks about the work, whatever else it says: it
+/// wants an answer ("do you have any questions for me, and what would you
+/// try?") or more work ("is there anything else we should test?", "any final
+/// questions before you start coding?"). "What" and "how" are checked in
+/// [`asks_about_work`] so "what questions" and "how about" stay hand-backs.
+const WORK_QUESTION_WORDS: &[&str] = &["why", "which", "should", "start", "begin"];
+
+/// Whether `question` asks about the work: any [`WORK_QUESTION_WORDS`] term,
+/// or "what" / "how" outside the hand-back phrasings "what questions" and
+/// "how about".
+fn asks_about_work(question: &str) -> bool {
+    if says_any(question, WORK_QUESTION_WORDS) {
+        return true;
+    }
+    let words = spelled_words(question);
+    words.iter().enumerate().any(|(at, word)| {
+        let next = words.get(at + 1).map(String::as_str);
+        (word == "what" && next != Some("questions")) || (word == "how" && next != Some("about"))
+    })
+}
 
 /// Whether `text` uses any of `words` as a term.
 fn says_any(text: &str, words: &[&str]) -> bool {
     words.iter().any(|word| uses_term(text, word))
+}
+
+/// Whether `text` uses a phrase of `table` that its row does not take back.
+fn says_untaken(text: &str, table: &[(&[&str], &[&str])]) -> bool {
+    table
+        .iter()
+        .any(|(words, take_backs)| says_any(text, words) && !says_any(text, take_backs))
+}
+
+/// Whether a clause of `question` ends on the end of the session.
+fn names_end(question: &str) -> bool {
+    question.split(',').any(|clause| {
+        let spoken = spelled_words(clause);
+        END_QUESTION_WORDS
+            .iter()
+            .any(|words| spoken.ends_with(&spelled_words(words)))
+    })
 }
 
 fn declares_interview_end(sentence: &str) -> bool {
@@ -114,6 +295,54 @@ fn declares_interview_end(sentence: &str) -> bool {
     END_DECLARATIONS
         .iter()
         .any(|phrase| words == spelled_words(phrase))
+}
+
+/// Whether `sentence` puts "once" or "after" before "wrap up here", making
+/// the close wait on more work: "once you've added that test, we can wrap up
+/// here".
+fn waits_before_wrap_up(sentence: &str) -> bool {
+    let words = spelled_words(sentence);
+    words
+        .windows(3)
+        .position(|window| window == ["wrap", "up", "here"])
+        .is_some_and(|at| {
+            words[..at]
+                .iter()
+                .any(|word| matches!(word.as_str(), "once" | "after"))
+        })
+}
+
+/// Whether a turn says goodbye. A sentence that closes the session does,
+/// and so does a question that hands the floor back before the end; a question
+/// about anything else means the work goes on, whatever the turn says beside
+/// it.
+fn says_goodbye(reply: &str) -> bool {
+    let (questions, statements): (Vec<_>, Vec<_>) = reply
+        .split_inclusive(['.', '!', '?'])
+        .partition(|sentence| sentence.ends_with('?'));
+    let closes = |(at, sentence): (usize, &&str)| {
+        (says_any(sentence, CLOSING_WORDS)
+            || declares_interview_end(sentence)
+            || (says_untaken(sentence, DONE_WORDS)
+                && !waits_before_wrap_up(sentence)
+                && !statements[at..]
+                    .iter()
+                    .any(|next| says_any(next, NEXT_STEP_WORDS))))
+            && !says_any(sentence, NOT_CLOSING_WORDS)
+    };
+    let last = |question: &&str| names_end(question) || says_untaken(question, LAST_TOPIC_WORDS);
+    let hands_back = |question: &&str| {
+        says_any(question, HAND_BACK_WORDS)
+            && !asks_about_work(question)
+            && (last(question)
+                || !(says_any(question, PART_WORDS) || uses_term(question, "before")))
+    };
+    questions.iter().all(hands_back)
+        && (statements.iter().enumerate().any(closes)
+            || (questions.iter().any(last)
+                && !statements
+                    .iter()
+                    .any(|next| says_any(next, NEXT_STEP_WORDS))))
 }
 
 /// Whether a goodbye now would close the session early: a coding-only
@@ -190,12 +419,7 @@ pub fn check_turn(state: &crate::agent::RuntimeState, line: usize) -> Vec<Monito
     if asks > 1 {
         flags.push(MonitorFlag::SeveralAsks);
     }
-    let goodbye = !reply.contains('?')
-        && reply.split_inclusive(['.', '!']).any(|sentence| {
-            (says_any(sentence, CLOSING_WORDS) || declares_interview_end(sentence))
-                && !says_any(sentence, NOT_CLOSING_WORDS)
-        });
-    if goodbye && closing_would_be_early(state) {
+    if says_goodbye(reply) && closing_would_be_early(state) {
         flags.push(MonitorFlag::EarlyClose);
     }
 
