@@ -89,13 +89,19 @@ impl HelpGrades {
             self.considered_to = state.transcript.len();
             return None;
         }
-        // Nothing new since the last look: no transcript copy on this tick.
-        if self.considered_to >= state.transcript.len() {
+
+        // The next turn has no reply yet, or one of the two lines may still
+        // grow: no transcript copy on this tick.
+        let open = turns.open_lines();
+        let reply = self.considered_to + 1;
+        if reply >= state.transcript.len()
+            || open.contains(&self.considered_to)
+            || open.contains(&reply)
+        {
             return None;
         }
         let lines = help_transcript(state);
         let brief = problem.variant().brief_text();
-        let open = turns.open_lines();
         let (due, considered) = due_help_grade(&lines, self.considered_to, &brief, &open);
         self.considered_to = considered;
         let line = due?;

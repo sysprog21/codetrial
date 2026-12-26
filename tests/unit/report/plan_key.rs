@@ -42,3 +42,74 @@ fn a_weakness_two_replaced_improvements_could_name_is_left_unresolved() {
         "{weakness:?} took one of {notes:?}"
     );
 }
+
+/// Two feedback items can differ only in the drawing sentence taken out of
+/// them. What is left is one text twice, which the validator refuses as a
+/// duplicate, so the second becomes its omission note and the plan item that
+/// names it follows it.
+#[test]
+fn items_a_removed_drawing_sentence_told_apart_stay_apart() {
+    let rounds = crate::agent::ReportRounds {
+        behavioral_opened: true,
+        follow_up_release: crate::agent::FollowUpRelease::All,
+        communication_evidence: crate::agent::CommunicationEvidence::Sufficient,
+    };
+    let problem = get_problem(Some("two-sum"));
+    let mut raw = crate::gemini::tests::valid_report();
+    for kind in ["strengths", "improvements"] {
+        for (at, drawn) in ["Your sketch was clear.", "Your diagram was clear."]
+            .iter()
+            .enumerate()
+        {
+            let text = format!("State the {kind} of the map. {drawn}");
+            if kind == "improvements" {
+                raw["improvementPlan"][at]["weakness"] = json!(text);
+            }
+            raw["codingFeedback"][kind][at] = json!(text);
+        }
+    }
+    let (clean, _) = sanitize_example_drawing_candidate(raw, problem, InterviewMode::Coding, true);
+    assert_eq!(
+        clean["codingFeedback"]["improvements"],
+        json!([
+            "State the improvements of the map.",
+            "Additional implementation feedback item 2 was omitted from this report."
+        ])
+    );
+    crate::agent::validate_report_for_round(&clean, problem, rounds, InterviewMode::Coding, true)
+        .expect("the cleaned report is valid");
+}
+
+/// Only a repeat the validator refuses is a repeat: the two strengths lists
+/// are separate, and a strength may read like an improvement.
+#[test]
+fn a_cleaned_item_is_kept_when_only_another_list_says_it() {
+    let said = "Clear explanation.";
+    let drawn = format!("{said} Your sketch was clear.");
+    let mut raw = crate::gemini::tests::valid_report();
+    raw["codingFeedback"]["strengths"][0] = json!(said);
+    raw["communicationFeedback"]["strengths"][0] = json!(drawn);
+    raw["communicationFeedback"]["improvements"][0] = json!(drawn);
+    let problem = get_problem(Some("two-sum"));
+    let (clean, _) = sanitize_example_drawing_candidate(raw, problem, InterviewMode::Coding, true);
+    for kind in ["strengths", "improvements"] {
+        assert_eq!(clean["communicationFeedback"][kind][0], said, "{kind}");
+    }
+}
+
+/// The plan names an improvement of either section by its text, so the two
+/// improvement lists share one set of taken wordings.
+#[test]
+fn a_cleaned_improvement_does_not_repeat_the_other_section() {
+    let said = "Explain the map.";
+    let mut raw = crate::gemini::tests::valid_report();
+    raw["codingFeedback"]["improvements"][0] = json!(said);
+    raw["communicationFeedback"]["improvements"][0] =
+        json!(format!("{said} Your sketch was clear."));
+    let problem = get_problem(Some("two-sum"));
+    let (clean, _) = sanitize_example_drawing_candidate(raw, problem, InterviewMode::Coding, true);
+    assert_eq!(
+        clean["communicationFeedback"]["improvements"][0],
+        "Additional conversation feedback item 1 was omitted from this report."
+    );
+}

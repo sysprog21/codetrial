@@ -14,7 +14,7 @@ use super::{InterviewMode, Problem, RUBRIC_VERSION};
 mod example_drawings;
 mod judgment_rules;
 mod plan_key;
-use example_drawings::example_drawing_judgments;
+use example_drawings::{DrawingRule, example_drawing_judgments};
 use judgment_rules::{JUDGMENT_RULES, SPEECH_WORDS};
 use plan_key::{note_replacement, plan_key};
 
@@ -351,7 +351,7 @@ fn validate_report_candidate(
     if !errors.is_empty() {
         return Err(errors);
     }
-    let mut report = raw.clone();
+    let mut report = snapped;
     sort_improvement_plan(&mut report);
     apply_weakness_tags(&mut report);
     if let Some(follow_ups) = follow_ups {
@@ -555,29 +555,16 @@ pub(crate) fn sanitize_example_drawing_candidate(
     mode: InterviewMode,
     drawing_received: bool,
 ) -> (serde_json::Value, usize) {
-    if mode.is_whiteboard() || !drawing_received {
+    let Some(rule) = DrawingRule::of(problem, mode, drawing_received) else {
         return (report, 0);
-    }
-    let refused = |text: &str| {
-        text.split_inclusive(['.', '!', '?']).any(|sentence| {
-            !example_drawing_judgments(
-                &serde_json::json!({"summary": sentence}),
-                problem,
-                mode,
-                true,
-            )
-            .is_empty()
-        })
     };
+    let refused = |text: &str| rule.refuses(text);
     let clean = |text: &str, fallback: &str| {
-        let kept = text
-            .split_inclusive(['.', '!', '?'])
-            .filter(|sentence| !refused(sentence))
-            .collect::<String>();
-        if kept.trim().is_empty() {
+        let kept = rule.kept(text);
+        if kept.is_empty() {
             fallback.to_owned()
         } else {
-            kept.trim().to_owned()
+            kept
         }
     };
     let mut removed = 0;
@@ -591,9 +578,28 @@ pub(crate) fn sanitize_example_drawing_candidate(
         ));
         removed += 1;
     }
+    const SECTIONS: [&str; 2] = ["codingFeedback", "communicationFeedback"];
+    const KINDS: [&str; 2] = ["strengths", "improvements"];
+
+    // Two items may differ only in the sentence taken out of them, and the
+    // validator refuses a list, or a plan, that says one thing twice. The plan
+    // names improvements of both sections, so those share one scope.
+    let scope = |section, kind| (kind == "strengths").then_some(section);
+    let mut taken = std::collections::HashSet::new();
+    for section in SECTIONS {
+        for kind in KINDS {
+            let items = report[section][kind].as_array().into_iter().flatten();
+            taken.extend(
+                items
+                    .filter_map(serde_json::Value::as_str)
+                    .filter(|text| !refused(text))
+                    .map(|text| (scope(section, kind), text.trim().to_owned())),
+            );
+        }
+    }
     let mut replacements = std::collections::HashMap::new();
-    for section in ["codingFeedback", "communicationFeedback"] {
-        for kind in ["strengths", "improvements"] {
+    for section in SECTIONS {
+        for kind in KINDS {
             let items = rows_mut(&mut report, &format!("/{section}/{kind}"));
             for (index, value) in items.iter_mut().enumerate() {
                 if let Some(text) = value.as_str()
@@ -611,7 +617,9 @@ pub(crate) fn sanitize_example_drawing_candidate(
                         "Additional {label} feedback item {} was omitted from this report.",
                         index + 1
                     );
-                    let kept = clean(text, &note);
+                    let kept = Some(clean(text, &note))
+                        .filter(|kept| taken.insert((scope(section, kind), kept.clone())))
+                        .unwrap_or(note);
                     if kind == "improvements" {
                         note_replacement(&mut replacements, text, kept.clone());
                     }
@@ -853,19 +861,24 @@ fn feedback_improvements(report: &serde_json::Value) -> Vec<&str> {
 /// forgiven. A match against two improvements, or a paraphrase, is left for
 /// validation to refuse.
 fn snap_plan_weaknesses(raw: &serde_json::Value) -> serde_json::Value {
-    let improvements = feedback_improvements(raw);
+    let improvements = feedback_improvements(raw)
+        .into_iter()
+        .map(|improvement| (improvement, plan_key(improvement)))
+        .collect::<Vec<_>>();
     let mut snapped = raw.clone();
     for item in rows_mut(&mut snapped, "/improvementPlan") {
         let Some(weakness) = item["weakness"].as_str() else {
             continue;
         };
-        if improvements.contains(&weakness.trim()) {
-            continue;
-        }
+        let key = plan_key(weakness);
         let matches = improvements
             .iter()
-            .filter(|improvement| plan_key(improvement) == plan_key(weakness))
+            .filter(|(_, improvement)| *improvement == key)
+            .map(|(improvement, _)| *improvement)
             .collect::<Vec<_>>();
+
+        // An exact copy is the one match, or one of several and so left as it
+        // is.
         if let [only] = matches.as_slice() {
             item["weakness"] = serde_json::Value::String(only.to_string());
         }
@@ -1197,14 +1210,14 @@ fn validate_framework_assessment(value: Option<&serde_json::Value>, errors: &mut
         // `apply_weakness_tags` wrote, which is the shape `final_report` hands
         // back here. Its contents are not checked, since that function
         // overwrites them from the plan. `evidence` is the grader's own note,
-        // dropped from the stored report. A score beside evidence the grader
-        // wrote as null is one it said it cannot point to, so it goes back for
-        // repair rather than reaching the candidate.
-        let unsupported = match row.get("evidence") {
-            Some(serde_json::Value::Null) => true,
-            Some(serde_json::Value::String(text)) => text.trim().is_empty(),
-            _ => false,
-        };
+        // dropped from the stored report. A score beside evidence that is null,
+        // blank or no text at all is one the grader cannot point to, so it goes
+        // back for repair rather than reaching the candidate.
+        let unsupported = row.get("evidence").is_some_and(|evidence| {
+            evidence
+                .as_str()
+                .is_none_or(|written| written.trim().is_empty())
+        });
         if unsupported && row.get("score").is_some_and(|score| !score.is_null()) {
             fields.refuse("score", "expected null when evidence is null");
         }
@@ -1291,15 +1304,24 @@ pub fn final_report(
         _ => (error_note.unwrap_or("report generation failed"), Vec::new()),
     };
 
-    // Bounded, because a wholly wrong shape produces one per field and this is
-    // a log line, not the report.
+    eprintln!("{}", incomplete_line(reason, &errors));
+    fallback_report(hints_used, reason)
+}
+
+/// Bounded, because a wholly wrong shape produces an error per field and this
+/// is a log line, not the report. Quoted, because an error names the key the
+/// model chose, and a line break in one would forge a line of the log.
+fn incomplete_line(reason: &str, errors: &[String]) -> String {
+    let quoted = |text| crate::quote::quoted_body(text, MAX_ERROR_CHARS);
     let detail = errors
         .iter()
         .take(5)
-        .map(|error| format!(" | {error}"))
+        .map(|error| format!(" | {}", quoted(error)))
         .collect::<String>();
-    eprintln!("codetrial report_incomplete reason={reason}{detail}");
-    fallback_report(hints_used, reason)
+    format!(
+        "codetrial report_incomplete reason={}{detail}",
+        quoted(reason)
+    )
 }
 
 #[cfg(test)]

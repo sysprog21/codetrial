@@ -26,14 +26,18 @@ fn a_drawing_reference_is_judged_within_its_own_sentence() {
     spans_sentences["communicationFeedback"]["strengths"][0] =
         json!("You provided a solution. The diagram helps.");
     judge(&spans_sentences).expect("provided and diagram are in different sentences");
+    spans_sentences["communicationFeedback"]["strengths"][0] =
+        json!("You checked the data provided. An image matrix fits in memory.");
+    judge(&spans_sentences).expect("provided and an image are in different sentences");
 
-    let mut same_sentence = valid;
-    same_sentence["communicationFeedback"]["strengths"][0] =
-        json!("You provided a solution. You provided a diagram.");
-    assert!(
-        judge(&same_sentence).is_err(),
-        "the same sentence is still refused"
-    );
+    for text in [
+        "You provided a solution. You provided a diagram.",
+        "You provided a solution. You provided an image.",
+    ] {
+        let mut same_sentence = valid.clone();
+        same_sentence["communicationFeedback"]["strengths"][0] = json!(text);
+        assert!(judge(&same_sentence).is_err(), "{text:?} was accepted");
+    }
 }
 
 #[test]
@@ -547,6 +551,25 @@ fn strict_report_validation_rejects_each_semantic_drift_class() {
             validate_report_candidate(&report, get_problem(Some("two-sum"))).is_err(),
             "accepted {name}"
         );
+    }
+}
+
+/// A score needs evidence the grader could write down. Null and blank text say
+/// there is none, and so does a value that is not text at all.
+#[test]
+fn a_phase_score_beside_evidence_that_is_not_text_is_refused() {
+    let problem = get_problem(Some("two-sum"));
+    for evidence in [json!(false), json!(0), json!([]), json!({}), json!(" ")] {
+        let mut report = valid_strict_report();
+        let row = &mut report["frameworkAssessment"]["phases"][0];
+        assert!(row["score"].is_number(), "the row is scored");
+        row["evidence"] = evidence.clone();
+        assert!(
+            validate_report_candidate(&report, problem).is_err(),
+            "accepted {evidence}"
+        );
+        report["frameworkAssessment"]["phases"][0]["evidence"] = json!("They restated the task.");
+        validate_report_candidate(&report, problem).expect("written evidence supports a score");
     }
 }
 

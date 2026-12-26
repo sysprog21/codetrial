@@ -206,6 +206,10 @@ pub(super) fn is_final_report(payload: &[u8]) -> bool {
 
 pub(super) trait DeliveryEvent {
     fn acknowledges(&self, candidate: &str, id: &str, candidate_gone: bool) -> bool;
+    /// The candidate asking for the report again.
+    fn asks_retry(&self, _candidate: &str) -> bool {
+        false
+    }
     fn disconnected(&self) -> bool {
         false
     }
@@ -235,6 +239,25 @@ impl DeliveryEvent for RoomEvent {
             false
         }
     }
+    fn asks_retry(&self, candidate: &str) -> bool {
+        let Self::DataReceived {
+            payload,
+            topic,
+            participant,
+            ..
+        } = self
+        else {
+            return false;
+        };
+        let sender = participant.as_ref().map(|p| p.identity().0);
+        candidate_asks(
+            "retry_report",
+            topic.as_deref(),
+            sender.as_deref(),
+            candidate,
+            payload,
+        )
+    }
     fn disconnected(&self) -> bool {
         matches!(self, Self::Disconnected { .. })
     }
@@ -258,6 +281,8 @@ where
 {
     let id = crate::sha256_hex(&[&packet.payload]);
     let mut published = false;
+    let mut acknowledged = false;
+    let mut retry = None;
     for attempt in 1..=DELIVERY_ATTEMPTS {
         let deadline = tokio::time::Instant::now() + DELIVERY_WAIT;
         let failure = match tokio::time::timeout_at(deadline, publish(packet.clone())).await {
@@ -277,8 +302,8 @@ where
         // A failed publish waits out the rest of its window. The wait also
         // accepts a late receipt for an earlier attempt and observes
         // departures.
-        let gone = |events: &mut super::RoomEventReader<Event>| {
-            if queued_receipt(events, candidate, &id) {
+        let gone = |events: &mut super::RoomEventReader<Event>, retry: &mut Option<Event>| {
+            if queued_receipt(events, candidate, &id, retry) {
                 Wait::Acknowledged
             } else {
                 Wait::Gone
@@ -293,8 +318,11 @@ where
                     if event.acknowledges(candidate, &id, candidate_gone) {
                         return Wait::Acknowledged;
                     }
+                    if event.asks_retry(candidate) {
+                        retry.get_or_insert(event);
+                    }
                     if candidate_gone {
-                        return gone(events);
+                        return gone(events, &mut retry);
                     }
                 }
                 Wait::Gone
@@ -302,14 +330,15 @@ where
             .await
             .unwrap_or(Wait::TimedOut)
         } else {
-            gone(events)
+            gone(events, &mut retry)
         };
         match wait {
             Wait::Acknowledged => {
                 eprintln!(
                     "codetrial report_delivery room={room_name} attempt={attempt} outcome=acknowledged"
                 );
-                return Ok(true);
+                acknowledged = true;
+                break;
             }
             Wait::Gone => break,
             Wait::TimedOut => (),
@@ -318,7 +347,15 @@ where
             eprintln!("codetrial report_receipt_missing room={room_name} attempt={attempt}");
         }
     }
-    if published {
+
+    // The page asks for a retry once and then waits for its answer, so one read
+    // here is handed back for the recovery wait to answer.
+    if let Some(retry) = retry {
+        events.put_back(retry);
+    }
+    if acknowledged {
+        Ok(true)
+    } else if published {
         eprintln!("codetrial report_delivery room={room_name} outcome=unconfirmed");
         Ok(false)
     } else {
@@ -343,10 +380,14 @@ fn queued_receipt<Event: DeliveryEvent>(
     events: &mut super::RoomEventReader<Event>,
     candidate: &str,
     id: &str,
+    retry: &mut Option<Event>,
 ) -> bool {
     while let Ok(event) = events.try_recv() {
         if event.acknowledges(candidate, id, true) {
             return true;
+        }
+        if event.asks_retry(candidate) {
+            retry.get_or_insert(event);
         }
     }
     false
@@ -555,25 +596,7 @@ fn recovery_event(event: Option<::livekit::RoomEvent>, candidate: &str) -> Recov
         Some(::livekit::RoomEvent::ParticipantConnected(p)) => {
             candidate_only(&p.identity().0, candidate, RecoveryEvent::Back)
         }
-        Some(::livekit::RoomEvent::DataReceived {
-            topic,
-            payload,
-            participant,
-            ..
-        }) => {
-            let sender = participant.as_ref().map(|p| p.identity().0);
-            if candidate_asks(
-                "retry_report",
-                topic.as_deref(),
-                sender.as_deref(),
-                candidate,
-                &payload,
-            ) {
-                RecoveryEvent::Retry
-            } else {
-                RecoveryEvent::Ignore
-            }
-        }
+        Some(event) if event.asks_retry(candidate) => RecoveryEvent::Retry,
         _ => RecoveryEvent::Ignore,
     }
 }
@@ -611,9 +634,9 @@ impl RecoveryRoom for LiveRecoveryRoom<'_> {
         }
     }
 
-    /// Reports only. Retry requests and departures that arrive during the
-    /// receipt wait are consumed by it; `recover_report` reads presence from
-    /// the room again when its own wait begins and after each republish.
+    /// Reports only. Departures that arrive during the receipt wait are
+    /// consumed by it; `recover_report` reads presence from the room again when
+    /// its own wait begins and after each republish.
     async fn publish(
         &mut self,
         packet: DataPacket,
@@ -723,8 +746,11 @@ async fn recover_report(
         let RecoveryEvent::Retry = event else {
             continue;
         };
-        // Only a page holding the provisional report can ask for a retry.
+
+        // Only a page holding the provisional report can ask for a retry. One
+        // handed back by a delivery can be older than a departure read there.
         unconfirmed = None;
+        roster_presence(events, &mut presence);
         let waited = started.elapsed();
         if waited < cooldown {
             events
