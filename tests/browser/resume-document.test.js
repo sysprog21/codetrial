@@ -539,6 +539,152 @@ test("a wrapped line flush with its bullet continues that bullet", () => {
   ]);
 });
 
+// The PDF draws the markers, so no line carries one (#1194).
+const drawnMarkerWork = (first, second) =>
+  decomposeResume([
+    at("EXPERIENCE", 42, 738, 13),
+    at("Software Engineer | Example Corp", 42, 725, 10, 154),
+    at("Jan 2025 - Jun 2025", 204, 725, 10, 94),
+    at(first, 58, 714, 10, 341),
+    at(second, 58, 703, 10, 318),
+    at("latency from 80 ms to 20 ms.", 58, 691, 10, 128),
+  ]);
+
+test("a capitalized wrap continues a drawn-marker bullet that reached the edge", () => {
+  assert.deepEqual(
+    outline(
+      drawnMarkerWork(
+        "Moved the search service to Kubernetes, Docker, PostgreSQL, Redis, Kafka,",
+        "Prometheus, Grafana, Terraform, Nginx and GitHub Actions, cutting p95",
+      ),
+    ),
+    [
+      [
+        "work",
+        [
+          "# Software Engineer @ Jan 2025 - Jun 2025",
+          "Moved the search service to Kubernetes, Docker, PostgreSQL, Redis, Kafka, Prometheus, Grafana, Terraform, Nginx and GitHub Actions, cutting p95 latency from 80 ms to 20 ms.",
+        ],
+      ],
+    ],
+  );
+});
+
+test("a drawn-marker bullet without a period that stops short starts no wrap", () => {
+  const document = decomposeResume([
+    at("EXPERIENCE", 42, 738, 13),
+    at("Software Engineer | Example Corp", 42, 725, 10, 154),
+    at("Jan 2025 - Jun 2025", 304, 725, 10, 94),
+    at("Moved the search service to Kubernetes", 58, 714, 10, 190),
+    at("Wrote integration tests for the billing API", 58, 703, 10, 210),
+  ]);
+  assert.deepEqual(outline(document), [
+    [
+      "work",
+      [
+        "# Software Engineer @ Jan 2025 - Jun 2025",
+        "Moved the search service to Kubernetes",
+        "Wrote integration tests for the billing API",
+      ],
+    ],
+  ]);
+});
+
+test("a capitalized flush line continues only a line that wrapped as a sentence", () => {
+  const work = (lines) =>
+    decomposeResume([
+      at("EXPERIENCE", 42, 738, 13),
+      at("Engineer | Example Co", 42, 725, 10, 100),
+      at("Jan 2025 - Jun 2025", 476, 725, 10, 94),
+      ...lines.map(([text, width], row) =>
+        at(text, 58, 714 - row * 11, 10, width),
+      ),
+    ]);
+  const cases = [
+    // 30 points left: room for "HNSW" at the average width, not as drawn.
+    [
+      work([
+        [
+          "Developed an offline agent over 315 files, with PostgreSQL/pgvector",
+          482,
+        ],
+        ["HNSW search and reranking.", 130],
+      ]),
+      [
+        "# Engineer @ Jan 2025 - Jun 2025",
+        "Developed an offline agent over 315 files, with PostgreSQL/pgvector HNSW search and reranking.",
+      ],
+    ],
+    // The wrap that matters is the last line of the item, not its first.
+    [
+      work([
+        ["Moved the search service to Kubernetes, Docker, Redis, Kafka,", 512],
+        ["and Nginx", 50],
+        ["Wrote integration tests.", 120],
+      ]),
+      [
+        "# Engineer @ Jan 2025 - Jun 2025",
+        "Moved the search service to Kubernetes, Docker, Redis, Kafka, and Nginx",
+        "Wrote integration tests.",
+      ],
+    ],
+  ];
+  for (const [document, items] of cases) {
+    assert.deepEqual(outline(document), [["work", items]]);
+  }
+  const education = decomposeResume([
+    at("EDUCATION", 42, 738, 13),
+    at(
+      "Example University, M.S. in Computing Expected Jun 2028",
+      42,
+      722,
+      10,
+      528,
+    ),
+    at("Advisor: Prof. Example", 42, 710, 10, 110),
+  ]);
+  assert.deepEqual(outline(education), [
+    [
+      "education",
+      [
+        "Example University, M.S. in Computing Expected Jun 2028",
+        "Advisor: Prof. Example",
+      ],
+    ],
+  ]);
+  const skills = decomposeResume([
+    at("TECHNICAL SKILLS", 42, 738, 13),
+    at(
+      "LLM & Inference: PyTorch, Transformers, vLLM, Ray, LangChain,",
+      42,
+      722,
+      10,
+      528,
+    ),
+    at("Systems: Linux, Kubernetes, Docker", 42, 710, 10, 170),
+  ]);
+  assert.deepEqual(outline(skills), [
+    [
+      "skills",
+      [
+        "LLM & Inference: PyTorch, Transformers, vLLM, Ray, LangChain,",
+        "Systems: Linux, Kubernetes, Docker",
+      ],
+    ],
+  ]);
+  // Short lines: the widest alone at its edge is no margin.
+  const short = decomposeResume([
+    at("Skills: Rust, C, Python", 72, 720, 12, 125),
+    at("Projects", 72, 704, 12, 47),
+    at("Led the (key-update) rollback fix", 72, 688, 12, 180),
+    at("Built a parser", 72, 672, 12, 75),
+  ]);
+  assert.deepEqual(outline(short), [
+    ["skills", ["Rust, C, Python"]],
+    ["projects", ["Led the (key-update) rollback fix", "Built a parser"]],
+  ]);
+});
+
 test("a letter-spaced heading outside the lexicon is still a heading", () => {
   const document = decomposeResume(
     [
