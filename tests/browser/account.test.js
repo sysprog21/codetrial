@@ -67,7 +67,10 @@ test("lobby exposes signed in and signed out account hooks", () => {
   assert.match(script, /fetchJson\("\/api\/session"\)/);
   assert.match(script, /fetchJson\("\/api\/reports"\)/);
   assert.match(script, /readDeviceHistory\(\)/);
-  assert.match(script, /clearReportHistory\(\{ account: accountHistory \}\)/);
+  assert.match(
+    script,
+    /clearReportHistory\(\{\s*account: accountHistory,\s*login: progressLogin,/,
+  );
   assert.match(
     script,
     /setStartGate\(true\)/,
@@ -1459,6 +1462,10 @@ test("report history exposes every local and account failure", async () => {
 test("report history rechecks signed-out and signed-in storage before clearing", async () => {
   const signedOut = memoryStorage();
   signedOut.setItem(historyKey, "local");
+  signedOut.setItem(
+    reviewHistoryKey,
+    JSON.stringify([{ deviceLogin: "other" }]),
+  );
   const signedOutCalls = [];
   assert.equal(
     await clearReportHistory({
@@ -1471,30 +1478,38 @@ test("report history rechecks signed-out and signed-in storage before clearing",
     "cleared",
   );
   assert.equal(signedOut.getItem(historyKey), null);
+  assert.deepEqual(readReviewHistory(signedOut), [{ deviceLogin: "other" }]);
   assert.deepEqual(signedOutCalls, ["/api/session"]);
 
   const signedIn = memoryStorage();
-  signedIn.setItem(historyKey, "local");
+  const other = { deviceLogin: "other" };
+  for (const key of [historyKey, reviewHistoryKey])
+    signedIn.setItem(key, JSON.stringify([other, { deviceLogin: "me" }, {}]));
   const calls = [];
-  const clear = () =>
+  const clear = (login = "me") =>
     clearReportHistory({
+      login,
       storage: signedIn,
       fetcher: async (url, options) => {
         calls.push({ url, options });
         return url === "/api/session"
-          ? response({ signedIn: true })
+          ? response({ signedIn: true, user: { login: "me" } })
           : response({ deleted: 1 });
       },
     });
   assert.equal(await clear(), "cleared");
+  for (const key of [historyKey, reviewHistoryKey])
+    assert.deepEqual(JSON.parse(signedIn.getItem(key)), [other]);
   signedIn.setItem(historyKey, "local-again");
-  assert.equal(await clear(), "cleared");
+  assert.equal(await clear(null), "cleared");
   assert.equal(signedIn.getItem(historyKey), null);
   assert.deepEqual(
     calls.map(({ url }) => url),
     ["/api/session", "/api/reports", "/api/session", "/api/reports"],
   );
   assert.equal(calls[1].options.method, "DELETE");
+  assert.equal(await clear("other"), "failed");
+  assert.equal(calls.at(-1).url, "/api/session");
 });
 
 test("report history retains local data on account failure and reports a partial clear", async () => {

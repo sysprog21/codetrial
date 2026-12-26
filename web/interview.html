@@ -93,6 +93,18 @@
              action used most, so it leads; ending the interview sits apart at
              the far end of the row below, where it is not hit by mistake. -->
         <section class="session-dock" aria-label="Interview controls">
+          <form id="browser-turn" hidden>
+            <textarea
+              aria-label="Your answer or question"
+              placeholder="Your answer or question"
+              rows="2"
+              maxlength="4000"
+              required
+            ></textarea>
+            <button class="pill-button" type="submit">Send to Jim</button>
+            <span class="small" role="alert"></span>
+            <span class="muted small" role="status"></span>
+          </form>
           <div class="control-row">
             <button
               id="yield-turn"
