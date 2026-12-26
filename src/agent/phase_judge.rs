@@ -226,7 +226,7 @@ pub fn take_phase_judge_window(state: &mut RuntimeState, problem: &Problem) -> S
         .any(|id| matches!(*id, "coding" | "optimizations"))
         || (!state.behavioral_round_started && code_written(state))
     {
-        code_head(&state.code, PHASE_JUDGE_CODE_BYTES)
+        super::with_omission(&state.code, judge_window(&state.code))
     } else {
         String::new()
     };
@@ -551,19 +551,148 @@ fn quote_is_grounded(
 /// grows with the square of a line's words, so a long pasted line would
 /// otherwise hold the session for a second or more.
 fn own_comment_words(state: &RuntimeState) -> String {
-    let given = typed_comments(&state.language, starter(state, &state.language));
-    let given = given
+    let given = starter_lines(state, typed_comments);
+    words_beyond_starter(
+        &state.language,
+        judge_window(&state.code),
+        typed_comments,
+        &given,
+    )
+}
+
+/// The head of `code` the phase judge reads, in whole lines: a line the
+/// `PHASE_JUDGE_CODE_BYTES` cut ends inside is dropped, so no cut word reads as
+/// the candidate's, and a last line it holds whole is kept, newline or not. A
+/// line longer than the cut itself, wherever it starts, keeps its whole words
+/// up to the cut instead, so a long single-line solution under a starter line
+/// is still judged on its head; no starter line is that long. The judge is
+/// shown this window, and its quotes and the candidate's own words are both
+/// checked against it.
+fn judge_window(code: &str) -> &str {
+    let window = &code[..code.floor_char_boundary(PHASE_JUDGE_CODE_BYTES)];
+    let start = window.rfind('\n').map_or(0, |newline| newline + 1);
+    let line = code[start..].split('\n').next().unwrap_or_default();
+    if start + line.len() == window.len() {
+        return window;
+    }
+    let cut = if line.len() > PHASE_JUDGE_CODE_BYTES {
+        window.rsplit_once(char::is_whitespace)
+    } else {
+        window.rsplit_once('\n')
+    };
+    cut.map_or("", |(kept, _)| kept)
+}
+
+/// The starter's lines as `read` finds them, `quote_words` spelling, blank
+/// ones left out: what `words_beyond_starter` cuts from the candidate's.
+fn starter_lines(state: &RuntimeState, read: fn(&str, &str) -> String) -> Vec<String> {
+    read(&state.language, starter(state, &state.language))
         .lines()
         .map(quote_words)
         .filter(|words| !words.is_empty())
-        .collect::<Vec<_>>();
-    let shown = &state.code[..state.code.floor_char_boundary(PHASE_JUDGE_CODE_BYTES)];
-    typed_comments(&state.language, shown)
+        .collect()
+}
+
+/// The words `read` finds in `code`, with the starter's words marked out as
+/// `|`.
+fn words_beyond_starter(
+    language: &str,
+    code: &str,
+    read: fn(&str, &str) -> String,
+    given: &[String],
+) -> String {
+    read(language, code)
         .lines()
-        .map(|line| without_starter(&quote_words(line), &given))
+        .map(|line| without_starter(&quote_words(line), given))
         .filter(|words| !words.is_empty())
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// What a candidate who never spoke wrote in the editor that an explanation
+/// phase may score.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EditorExplanation {
+    /// The judge recorded a comment for Repeat, the only way bundle 51 lets a
+    /// comment earn Repeat credit; the row stands after the comment is
+    /// overwritten.
+    pub repeat: bool,
+    /// The judge recorded a comment for Algorithm, or the final code explains
+    /// itself in a comment or Python docstring of the candidate's own.
+    pub algorithm: bool,
+    /// The same for Optimizations: a recorded row speaks for its own phase
+    /// alone, while a comment in the final code is read for both.
+    pub optimizations: bool,
+}
+
+impl EditorExplanation {
+    /// Whether `phase`, a phase a silent candidate's report reads, has nothing
+    /// here to be scored on.
+    pub(super) fn leaves_unscored(self, phase: &str) -> bool {
+        match phase {
+            "Repeat" => !self.repeat,
+            "Algorithm" => !self.algorithm,
+            "Optimizations" => !self.optimizations,
+            _ => false,
+        }
+    }
+}
+
+/// What the candidate wrote in the editor for the explanation phases, read
+/// only when the editor alone can speak for them: no speech, and no board,
+/// which is the candidate's writing. A short transcript can still state an
+/// approach, so it is not silent here, and `None` leaves every score to the
+/// grader.
+pub(super) fn editor_explanation(
+    state: &RuntimeState,
+    evidence: CommunicationEvidence,
+) -> Option<EditorExplanation> {
+    if evidence != CommunicationEvidence::NoSpeech || state.interview_mode.is_whiteboard() {
+        return None;
+    }
+    let recorded = |phase: FrameworkPhase| {
+        state.framework_evidence.iter().any(|item| {
+            item.source == EvidenceSource::EditorSnapshot
+                && item.kind != EvidenceKind::Skipped
+                && item.phase == phase
+        })
+    };
+    let explained = explains_in_own_words(state);
+    Some(EditorExplanation {
+        repeat: recorded(FrameworkPhase::Repeat),
+        algorithm: explained || recorded(FrameworkPhase::Algorithm),
+        optimizations: explained || recorded(FrameworkPhase::Optimizations),
+    })
+}
+
+/// Whether the final code's comments and docstrings hold a word the starter's
+/// cut leaves the candidate's. Only a candidate who wrote nothing of their own
+/// is left with nothing to score: a comment of any length, `# done` or code
+/// commented out included, goes to the grader, who reads it and scores only
+/// what the candidate said or wrote. The cut only marks words of a starter
+/// line, so a word no starter comment or docstring holds settles it however the
+/// cut falls, and the whole code is checked for one in a single pass, as the
+/// grader reads it whole. Only text made wholly of the starter's words needs
+/// the cut itself, whose cost grows with the square of a line's words, so that
+/// is read in the judge's window: the starter's words rearranged past it are
+/// not counted.
+fn explains_in_own_words(state: &RuntimeState) -> bool {
+    let read = super::code_work::comments_and_docstrings;
+    let given = starter_lines(state, read);
+    let starter_words = given
+        .iter()
+        .flat_map(|line| line.split(' '))
+        .collect::<std::collections::HashSet<_>>();
+    let written = quote_words(&read(&state.language, &state.code));
+    if written
+        .split_whitespace()
+        .any(|word| !starter_words.contains(word))
+    {
+        return true;
+    }
+    words_beyond_starter(&state.language, judge_window(&state.code), read, &given)
+        .split(' ')
+        .any(|word| !word.is_empty() && word != "|")
 }
 
 /// Records what the judge found, through the same gate the interviewer's calls

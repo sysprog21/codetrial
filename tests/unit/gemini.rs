@@ -927,14 +927,9 @@ fn report_problem() -> &'static crate::agent::Problem {
     crate::agent::get_problem(Some("two-sum"))
 }
 
-/// The rounds a report is judged under, with the follow-ups released.
-fn rounds(behavioral_opened: bool) -> crate::agent::ReportRounds {
-    crate::agent::ReportRounds {
-        behavioral_opened,
-        follow_up_release: crate::agent::FollowUpRelease::All,
-        communication_evidence: crate::agent::CommunicationEvidence::Sufficient,
-    }
-}
+#[path = "gemini/report_rounds.rs"]
+mod report_rounds;
+use report_rounds::rounds;
 
 /// The size limit is checked before the parse, and at the size it names.
 ///
@@ -1105,9 +1100,9 @@ async fn zero_candidate_turns_send_the_unassessed_schema() {
     let keys = GeminiKeys::single("silent-schema-key");
     let refused = std::sync::atomic::AtomicBool::new(false);
     let rounds = crate::agent::ReportRounds {
-        behavioral_opened: true,
         follow_up_release: crate::agent::FollowUpRelease::Withheld,
         communication_evidence: crate::agent::CommunicationEvidence::NoSpeech,
+        ..rounds(true)
     };
     let calls = ReportCalls {
         keys: &keys,

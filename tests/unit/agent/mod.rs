@@ -426,6 +426,53 @@ fn a_digit_separator_is_not_a_quote_in_c_or_cpp() {
     assert_eq!(kept("javascript", "s = 1'000 // x"), "s=1'000//x");
 }
 
+/// A C++ raw string spans lines up to its closing delimiter, so a comment
+/// marker on a later line of it is data: it neither reads as the candidate's
+/// comment nor hides the code after the literal from the run comparison.
+#[test]
+fn a_cpp_raw_string_runs_to_its_delimiter() {
+    let kept = |code: &str| {
+        uncommented_chars("cpp", code)
+            .into_iter()
+            .collect::<String>()
+    };
+    let page =
+        "std::string page = R\"(\n  // header row\n  /api/*\n)\";\nint main() { return 0; }\n";
+    assert_eq!(typed_comments("cpp", page), "");
+    assert_eq!(
+        kept(page),
+        "std::stringpage=R\"(//headerrow/api/*)\";intmain(){return0;}"
+    );
+    for prefix in ["u8R", "uR", "UR", "LR"] {
+        let code = format!("auto s = {prefix}\"x(\n// a )\" b\n)x\"; // why\n");
+        assert_eq!(typed_comments("cpp", &code), " why\n", "{prefix}");
+    }
+
+    let longest = format!("auto s = R\"{0}(\n// a\n){0}\"; // why\n", "d".repeat(16));
+    assert_eq!(typed_comments("cpp", &longest), " why\n");
+
+    // As in the browser's tokenizer, an `R` ending an identifier is no prefix,
+    // and a delimiter longer than 16 characters or holding a space, a `)` or a
+    // backslash opens no raw string, so the string ends with its line. Only C++
+    // has raw strings.
+    for code in [
+        "x = FOR\"(\n// why\n",
+        "x = xu8R\"(\n// why\n",
+        "x = _R\"(\n// why\n",
+        "x = $R\"(\n// why\n",
+        "x = R\"ab\n// why\n",
+        "x = R\"a b(\n// why\n",
+        "x = R\"a)(\n// why\n",
+        "x = R\"a\\b(\n// why\n",
+        "x = R\"ddddddddddddddddd(\n// why\n",
+    ] {
+        assert_eq!(typed_comments("cpp", code), " why\n", "{code:?}");
+    }
+    assert_eq!(typed_comments("c", "x = R\"(\n// why\n"), " why\n");
+    // An unterminated raw string runs to the end, as the browser reads it.
+    assert_eq!(typed_comments("cpp", "x = R\"(\n// a\n"), "");
+}
+
 /// Reading separators does not make lexing quadratic. A long chain of them is
 /// one number, and each quote looked back over all that came before it.
 #[test]

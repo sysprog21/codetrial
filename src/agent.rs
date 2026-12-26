@@ -132,8 +132,8 @@ pub(crate) use framework::{
 };
 pub use hints::record_hint;
 pub use phase_judge::{
-    PhaseJudgeDue, apply_phase_judgment, phase_judge_due, phase_judge_need, phase_judge_open,
-    record_interim_notes, take_phase_judge_window,
+    EditorExplanation, PhaseJudgeDue, apply_phase_judgment, phase_judge_due, phase_judge_need,
+    phase_judge_open, record_interim_notes, take_phase_judge_window,
 };
 #[cfg(test)]
 pub(crate) use prompts::editor_update_execution_status;
@@ -237,7 +237,7 @@ pub const THINKING_CHECK_IN_S: u64 = 120;
 pub(crate) const THINKING_RELEASE_COOLDOWN: std::time::Duration =
     std::time::Duration::from_secs(10);
 
-pub const INTERVIEW_CONTRACT_BUNDLE_VERSION: u32 = 52;
+pub const INTERVIEW_CONTRACT_BUNDLE_VERSION: u32 = 53;
 pub const LIVE_PROMPT_VERSION: u32 = 39;
 pub const REPORT_PROMPT_VERSION: u32 = 29;
 pub const RUBRIC_VERSION: u32 = 1;
@@ -917,12 +917,17 @@ pub(crate) fn unreviewed_from(state: &RuntimeState) -> usize {
 /// browser sent -- so a large paste would otherwise be re-sent whole to every
 /// idle-window review, each of which has twelve seconds to answer.
 pub fn code_head(code: &str, budget: usize) -> String {
-    if code.len() <= budget {
-        return code.to_string();
-    }
+    with_omission(code, &code[..code.floor_char_boundary(budget)])
+}
 
-    let end = code.floor_char_boundary(budget);
-    format!("{}\n(remainder of the editor omitted)", &code[..end])
+/// `shown`, a head of `code`, followed by the notice that the rest was left
+/// out whenever it is not all of `code`.
+fn with_omission(code: &str, shown: &str) -> String {
+    if shown.len() < code.len() {
+        format!("{shown}\n(remainder of the editor omitted)")
+    } else {
+        shown.to_string()
+    }
 }
 
 /// The newest line `speaker` wrote, with its index.

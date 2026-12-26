@@ -1139,6 +1139,7 @@ fn follow_up_judgments_are_mended_but_their_text_is_scanned() {
         behavioral_opened: true,
         follow_up_release: codetrial::agent::FollowUpRelease::Withheld,
         communication_evidence: CommunicationEvidence::Sufficient,
+        editor_explanation: None,
     };
     let report = validate_report_for_round(&raw, problem, unreleased, InterviewMode::Coding, false)
         .expect("nothing is judged");
@@ -1326,6 +1327,7 @@ fn follow_up_assessment_keeps_round_rules_and_excludes_drawing_credit() {
         behavioral_opened: true,
         follow_up_release: codetrial::agent::FollowUpRelease::Withheld,
         communication_evidence: CommunicationEvidence::Sufficient,
+        editor_explanation: None,
     };
     let accepted =
         validate_report_for_round(&report, problem, unreleased, InterviewMode::Coding, true)

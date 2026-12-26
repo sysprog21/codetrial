@@ -942,6 +942,7 @@ fn rounds(behavioral_opened: bool) -> ReportRounds {
         behavioral_opened,
         follow_up_release: codetrial::agent::FollowUpRelease::All,
         communication_evidence: CommunicationEvidence::Sufficient,
+        editor_explanation: None,
     }
 }
 
