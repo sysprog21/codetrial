@@ -498,6 +498,7 @@ gate()
         passing = dict.fromkeys(
             ("PREFLIGHT", "GATES", "AUDIT", "PLAN", "MUTANTS"), "success"
         )
+        passing.update(MACOS="success", MACOS_PLAN="success", MACOS_NEEDED="true")
         return subprocess.run(
             ["bash", "-e", "-c", command],
             env={**os.environ, **passing, "GITHUB_STEP_SUMMARY": os.devnull, **env},
@@ -507,9 +508,9 @@ gate()
 
     def test_check_requires_the_lanes_and_explains_every_mutation_skip(self):
         check = support.job("check")
-        self.assertIn(
-            "    needs: [preflight, gates, audit, plan-mutants, mutants]\n", check
-        )
+        needs = re.search(r"^    needs: \[(.*)\]$", check, re.M)[1].split(", ")
+        for job in ("preflight", "gates", "audit", "plan-mutants", "mutants"):
+            self.assertIn(job, needs)
         self.assertIn(f"    if: ${{{{ !cancelled() && {NOT_AVATAR} }}}}\n", check)
         command = support.run_block(check)
         states = ("success", "failure", "cancelled", "skipped", "")

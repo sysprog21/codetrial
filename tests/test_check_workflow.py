@@ -1,5 +1,6 @@
 """The shape of the mutation job and the aggregate status in check.yml."""
 
+from itertools import product
 import os
 from pathlib import Path
 import re
@@ -426,8 +427,15 @@ def ancestors(body):
 def simulate(event, preflight_fails=False):
     """Each gating job's result, assuming a job that starts passes."""
     results = {}
-    outputs = {"plan-mutants.count": "3"}
-    for name in ("preflight", "gates", "plan-mutants", "mutants"):
+    outputs = {"plan-mutants.count": "3", "plan-macos.needed": "true"}
+    for name in (
+        "preflight",
+        "gates",
+        "plan-macos",
+        "macos-scripts",
+        "plan-mutants",
+        "mutants",
+    ):
         body = "\n" + support.job(name)
         condition = header(body, "if") if "\n    if:" in body else "True"
         runs = evaluate(condition, event, results, outputs=outputs)
@@ -446,6 +454,8 @@ class ConditionModelTests(unittest.TestCase):
             {
                 "preflight": "success",
                 "gates": "success",
+                "plan-macos": "success",
+                "macos-scripts": "success",
                 "plan-mutants": "success",
                 "mutants": "success",
             },
@@ -457,6 +467,8 @@ class ConditionModelTests(unittest.TestCase):
             {
                 "preflight": "failure",
                 "gates": "skipped",
+                "plan-macos": "skipped",
+                "macos-scripts": "skipped",
                 "plan-mutants": "skipped",
                 "mutants": "skipped",
             },
@@ -468,6 +480,7 @@ class ConditionModelTests(unittest.TestCase):
             results = simulate(event)
             self.assertEqual("skipped", results["preflight"], event)
             self.assertEqual("success", results["gates"], event)
+            self.assertEqual("success", results["macos-scripts"], event)
             self.assertEqual("skipped", results["mutants"], event)
 
     def test_a_schedule_runs_no_gates(self):
@@ -480,15 +493,100 @@ class ConditionModelTests(unittest.TestCase):
         )
 
 
+class MacosScriptsTests(unittest.TestCase):
+    suites = (
+        "tests/test_fetch_gate_note.py",
+        "tests/test_interview_run_budget.py",
+        "tests/test_interactive_review_hook.py",
+    )
+
+    def test_change_detection_uses_the_tested_tree_and_fails_on_a_bad_base(self):
+        body = support.job("plan-macos")
+        self.assertIn(
+            "github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before",
+            body,
+        )
+        self.assertIn("needed: ${{ steps.diff.outputs.needed }}", body)
+        with tempfile.TemporaryDirectory() as scratch:
+            repo = Path(scratch)
+            support.scratch_repo(repo)
+            output = repo / ".git/output"
+            support.commit_files(repo, {"README.md": "base"})
+            for path in (
+                *self.suites,
+                "scripts/sub/tool",
+                ".github/workflows/check.yml",
+                "README.md",
+                None,
+            ):
+                with self.subTest(path=path):
+                    if path:
+                        base = support.git(repo, "rev-parse", "HEAD")
+                        support.commit_files(repo, {path: "changed"})
+                    else:
+                        base = "missing"
+                    output.write_text("")
+                    done = subprocess.run(
+                        ["bash", "-e", "-c", support.run_block(body)],
+                        cwd=repo,
+                        env=dict(support.GIT_ENV, BASE=base, GITHUB_OUTPUT=str(output)),
+                        capture_output=True,
+                        text=True,
+                    )
+                    if path is None:
+                        self.assertNotEqual(done.returncode, 0)
+                        self.assertEqual(output.read_text(), "")
+                    else:
+                        self.assertEqual(done.returncode, 0, done.stderr)
+                        needed = "false" if path == "README.md" else "true"
+                        self.assertEqual(output.read_text().strip(), "needed=" + needed)
+
+    def test_mac_runs_only_if_planned_and_check_waits_for_both_jobs(self):
+        for event in ("schedule", "workflow_dispatch"):
+            self.assertEqual("skipped", simulate(event)["plan-macos"])
+        self.assertIn("preflight", needs_of(support.job("plan-macos")))
+        job = support.job("macos-scripts")
+        self.assertEqual(header(job, "runs-on"), "macos-15")
+        self.assertIn("plan-macos", needs_of(job))
+        for needed in ("true", "false", ""):
+            for result in ("success", "failure", "skipped"):
+                runs = evaluate(
+                    header(job, "if"),
+                    "merge_group",
+                    {"plan-macos": result},
+                    outputs={"plan-macos.needed": needed},
+                )
+                self.assertEqual(runs, result == "success" and needed == "true")
+        for suite in self.suites:
+            self.assertIn(suite, support.run_block(job))
+        check = support.job("check")
+        self.assertLessEqual({"plan-macos", "macos-scripts"}, needs_of(check))
+        self.assertIn("MACOS: ${{ needs.macos-scripts.result }}", check)
+        self.assertIn("MACOS_PLAN: ${{ needs.plan-macos.result }}", check)
+        self.assertIn("MACOS_NEEDED: ${{ needs.plan-macos.outputs.needed }}", check)
+
+
 class AggregatePreflightTests(unittest.TestCase):
     """Run the aggregate job's own script over preflight results."""
 
-    def run_check(self, preflight, gates="success", audit="success"):
+    def run_check(
+        self,
+        preflight,
+        gates="success",
+        audit="success",
+        *,
+        macos="success",
+        plan="success",
+        needed="true",
+    ):
         script = run_blocks(support.job("check"))[0]
         env = dict(
             os.environ,
             GATES=gates,
             AUDIT=audit,
+            MACOS=macos,
+            MACOS_PLAN=plan,
+            MACOS_NEEDED=needed,
             PLAN="skipped",
             MUTANTS="skipped",
             PREFLIGHT=preflight,
@@ -497,6 +595,17 @@ class AggregatePreflightTests(unittest.TestCase):
         return subprocess.run(
             ["sh", "-c", script], env=env, capture_output=True, text=True
         )
+
+    def test_macos_may_skip_only_after_a_successful_negative_plan(self):
+        states = ("success", "failure", "skipped", "cancelled", "")
+        for plan, result, needed in product(states, states, ("true", "false", "")):
+            with self.subTest(plan=plan, macos=result, needed=needed):
+                passed = plan == "success" and (result, needed) in (
+                    ("success", "true"),
+                    ("skipped", "false"),
+                )
+                done = self.run_check("success", macos=result, plan=plan, needed=needed)
+                self.assertEqual(done.returncode, 0 if passed else 1)
 
     def test_success_and_skipped_pass(self):
         for result in ("success", "skipped"):
