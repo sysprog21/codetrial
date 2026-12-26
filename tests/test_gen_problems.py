@@ -19,7 +19,7 @@ SPEC.loader.exec_module(GEN)
 
 from problem_bank.bank import validated_problem_data  # noqa: E402
 from problem_bank.references import case_arguments  # noqa: E402
-from problem_bank.rules import has_boundary_case  # noqa: E402
+from problem_bank.rules import has_boundary_case, unread_bounds  # noqa: E402
 
 CARDS_SPEC = importlib.util.spec_from_file_location(
     "gen_problem_cards", ROOT / "scripts/gen-problem-cards.py"
@@ -848,6 +848,108 @@ class VariantValidationTests(unittest.TestCase):
             below[index] = {"label": "below", "input": [0]}
             with self.subTest(index), self.assertRaisesRegex(RuntimeError, "'below'"):
                 GEN.check_judge_case_bounds(problem, {**judge, "cases": below})
+
+    def test_a_length_a_name_stands_for_is_held_to_the_bound(self):
+        matrix = {"paramNames": ["matrix"], "paramTypes": ["integer[][]"]}
+        pair = {"paramNames": ["a", "b"], "paramTypes": ["integer[]", "integer[]"]}
+        merge = {
+            "paramNames": ["nums1", "m", "nums2", "n"],
+            "paramTypes": ["integer[]", "integer", "integer[]", "integer"],
+        }
+        # (constraints, judge fields, accepted arguments, refused arguments)
+        for constraints, fields, accepted, refused in (
+            # A name defined as a length: no row, or a row with no value.
+            (
+                ["m == matrix.length", "n == matrix[i].length", "1 <= m, n <= 10"],
+                matrix,
+                [[[[1]]], [[[1, 2], [3, 4]]]],
+                [[[]], [[[]]], [[[1, 2], []]], [None]],
+            ),
+            # One name defined as both, and the definition written the other way.
+            (
+                ["n == matrix.length == matrix[i].length", "1 <= n"],
+                matrix,
+                [[[[1]]]],
+                [[[]], [[[]]]],
+            ),
+            (
+                ["matrix.length == n", "matrix[i].length == n", "2 <= n <= 20"],
+                matrix,
+                [[[[1, 2], [3, 4]]]],
+                [[[[1]]], [[[1, 2]]]],
+            ),
+            # A strict bound on an alias is one more, as on any length.
+            (
+                ["m == matrix.length", "n == matrix[i].length", "1 <= m < n"],
+                matrix,
+                [[[[1, 2]]]],
+                [[[[1]]], [[]]],
+            ),
+            # A sum of lengths, and a sum of two integers.
+            (["1 <= a.length + b.length"], pair, [[[1], []], [[], [1]]], [[[], []]]),
+            (
+                ["1 <= m + n <= 200"],
+                merge,
+                [[[1], 1, [], 0], [[1], 0, [1], 1]],
+                [[[], 0, [], 0]],
+            ),
+            # An equality in a chain bounds each name in it.
+            (
+                ["1 <= a.length == b.length <= 9"],
+                pair,
+                [[[1], [2]]],
+                [[[], []], [[], [1]]],
+            ),
+        ):
+            problem = {"id": "p", "constraints": constraints}
+            for arguments in accepted:
+                with self.subTest(constraints, accepted=arguments):
+                    judge = {"kind": "function", **fields}
+                    judge["cases"] = [{"label": "given", "input": arguments}]
+                    GEN.check_judge_case_bounds(problem, judge)
+            for arguments in refused:
+                with (
+                    self.subTest(constraints, refused=arguments),
+                    self.assertRaisesRegex(RuntimeError, "p: case 'given' is below"),
+                ):
+                    judge = {"kind": "function", **fields}
+                    judge["cases"] = [{"label": "given", "input": arguments}]
+                    GEN.check_judge_case_bounds(problem, judge)
+
+    def test_the_forms_the_checker_reads_leave_no_bound_unread(self):
+        bank = {
+            problem["id"]: problem
+            for problem in json.loads((ROOT / "problem-bank/problems.json").read_text())
+        }
+        judges = json.loads((ROOT / "problem-bank/judges.json").read_text())
+        # Each reads a matrix through `m`, `n`, a sum, or an equality chain.
+        for problem_id in (
+            "spiral-matrix",
+            "set-matrix-zeroes",
+            "game-of-life",
+            "number-of-islands",
+            "surrounded-regions",
+            "word-search",
+            "word-search-ii",
+            "rotate-image",
+            "construct-quad-tree",
+            "snakes-and-ladders",
+            "median-of-two-sorted-arrays",
+            "merge-sorted-array",
+            "ipo",
+        ):
+            with self.subTest(problem_id):
+                self.assertEqual(
+                    unread_bounds(bank[problem_id], judges[problem_id]), []
+                )
+        # A name nothing defines is still given up on, and said so.
+        self.assertEqual(
+            unread_bounds(
+                {"id": "p", "constraints": ["1 <= rows <= 10", "1 <= x.length"]},
+                {"kind": "function", "paramNames": ["x"], "cases": []},
+            ),
+            ["1 <= rows <= 10"],
+        )
 
     def test_the_bank_check_refuses_a_case_below_a_bound(self):
         # `--check` refuses such a case, while the variant check alone, which
