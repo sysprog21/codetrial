@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 
 import { closeSetupCheck } from "./source.js";
+import { copiedFeedback, stubClipboard } from "./clipboard.js";
 import {
   FAKE_MEDIA,
   browser,
@@ -328,6 +329,68 @@ it("Java locations without columns use the pending run snapshot and newer runs r
     assert.deepEqual(errors, []);
   } finally {
     release();
+    await page.close();
+  }
+});
+
+it("Copy results preserves compiler diagnostics as displayed plain text", async (t) => {
+  compilerReply = (source) => locationsIn(source, ["missing_name"]);
+  const context = await interviewPage(t, "c");
+  if (!context) return;
+  const { page, errors } = context;
+  const copyButton = page.getByRole("button", {
+    name: "Copy results",
+    exact: true,
+  });
+  try {
+    await stubClipboard(page);
+    await replaceCode(
+      page,
+      "bool canSpellFromTiles(char* message, char* tiles) {\n  return missing_name;\n}",
+    );
+    await page.click("#run-tests");
+    await waitForLocations(page, 1);
+    const text = (await page.locator("#results-content").innerText())
+      .replace(/^Compiling with Compiler Explorer\.\.\.\s*/, "")
+      .trim();
+    assert.match(text, /Couldn't run your code/);
+    assert.match(text, /error: missing_name\n/);
+    assert.match(text, /note: external header/);
+    await copyButton.click();
+    await copiedFeedback(page);
+    assert.deepEqual(await page.evaluate(() => globalThis.copiedResults), [
+      text,
+    ]);
+    assert.doesNotMatch(
+      await page.evaluate(() => globalThis.copiedResults[0]),
+      /Compiling with Compiler Explorer\.\.\./,
+    );
+    await replaceCode(page, "// edited after compilation");
+    await page.locator("[data-diagnostic-line]").click();
+    const navigationStatus = page.locator(
+      "[data-diagnostic-navigation-status]",
+    );
+    assert.equal(
+      await navigationStatus.textContent(),
+      "Code or language has changed. Run tests again to navigate to this location.",
+    );
+    assert.equal(await copyButton.isVisible(), true);
+    assert.equal(await copyButton.isEnabled(), true);
+    const original = await page.locator("#results-content").innerHTML();
+    await copyButton.click();
+    await page.waitForFunction(
+      () =>
+        globalThis.copiedResults.length === 2 &&
+        document
+          .querySelector("[data-copy-results]")
+          .getAttribute("aria-disabled") !== "true",
+    );
+    const copied = await page.evaluate(() => globalThis.copiedResults[1]);
+    assert.doesNotMatch(copied, /Code or language has changed/);
+    assert.equal(copied, text);
+    assert.equal(await page.locator("#results-content").innerHTML(), original);
+    assert.deepEqual(errors, []);
+  } finally {
     await page.close();
   }
 });
