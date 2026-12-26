@@ -64,3 +64,69 @@ it("a list or a recording the network dropped is said to be unread", async (t) =
     5000,
   );
 });
+
+/// A page of recordings whose events and reports the test answers.
+async function replayPage(t, ids, events) {
+  const page = await openPage(t);
+  await page.route("**/api/recordings", (route) =>
+    route.fulfill({ json: { recordings: ids.map(recording) } }),
+  );
+  for (const id of ids) {
+    await page.route(`**/api/recordings/${id}`, (route) =>
+      route.fulfill({ json: { ...recording(id), interviewId: id } }),
+    );
+    await page.route(`**/api/recordings/${id}/events*`, (route) =>
+      events(id, route),
+    );
+  }
+  await page.goto(`${base}/replay.html`);
+  return page;
+}
+
+it("a recording opened again shows one transcript, not two", async (t) => {
+  let reads = 0;
+  let release;
+  const page = await replayPage(t, ["a", "b"], async (id, route) => {
+    if (id === "a" && ++reads === 1)
+      await new Promise((resolve) => (release = resolve));
+    return route.fulfill({
+      json: { events: [{ kind: "transcript", at: 1, payload: { text: id } }] },
+    });
+  });
+  await page.route("**/api/reports", (route) =>
+    route.fulfill({ json: { reports: [] } }),
+  );
+  await page.locator('[data-recording="a"]').click();
+  await until(() => release, "the first read of the events");
+  await page.locator('[data-recording="b"]').click();
+  await page.locator('[data-recording="a"]').click();
+  await waitForText(
+    page,
+    "#replay-report",
+    "No report was saved for this interview.",
+  );
+  const late = page.waitForResponse("**/api/recordings/a/events*");
+  release();
+  await (await late).finished();
+  // Outwaits the page handling the late events: a second transcript would
+  // have been drawn by then.
+  await page.evaluate(() => new Promise((done) => setTimeout(done, 100)));
+  assert.equal(await page.locator("#replay-transcript li").count(), 1);
+});
+
+it("a report the network dropped leaves the replay it belongs to", async (t) => {
+  const page = await replayPage(t, ["a"], (_id, route) =>
+    route.fulfill({
+      json: {
+        events: [{ kind: "tests", at: 1, payload: { passed: 2, total: 3 } }],
+      },
+    }),
+  );
+  await page.route("**/api/reports", (route) => route.abort());
+  await page.locator('[data-recording="a"]').click();
+  await waitForText(page, "#replay-report", "Could not load the report.");
+  assert.equal(
+    await page.locator("#replay-tests").textContent(),
+    "2/3 passing",
+  );
+});

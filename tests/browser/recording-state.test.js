@@ -9,7 +9,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { failFetchWith } from "./source.js";
+import { failFetchWith, stallFetch } from "./source.js";
 import {
   initRecording,
   pollRecordingState,
@@ -235,6 +235,32 @@ test("a poll answer parsed after a newer start is discarded", async (t) => {
   assert.ok(!cleared.includes(2), "nor stop the poll that start armed");
 });
 
+/// One read at a time: two in flight could answer out of order, and the older
+/// answer would then relabel a recording whose poll the newer one has stopped.
+test("a poll still being read is not joined by the next tick's", async (t) => {
+  const stall = stallFetch(t);
+  let polls = 0;
+  const { nodes, cleared } = harness(t, async (_url, init) => {
+    if (init?.method === "POST") return response(200, { state: "recording" });
+    polls += 1;
+    return polls === 1
+      ? stall.untilAborted(init?.signal)
+      : response(200, { state: "ready" });
+  });
+
+  await startRecording();
+  const stalled = pollRecordingState();
+  await pollRecordingState();
+  assert.equal(polls, 1);
+
+  stall.expire();
+  await stalled;
+  await pollRecordingState();
+  assert.equal(polls, 2, "the deadline gives the next tick its turn");
+  assert.match(nodes.recordingState.textContent, /Recording saved/);
+  assert.ok(cleared.includes(1));
+});
+
 /// Gone, not ours, or signed out: none of them change by asking again.
 test("a status route that has nothing to say stops the poll", async (t) => {
   const { nodes, cleared } = harness(t, async () =>
@@ -343,4 +369,26 @@ test("a withdrawal reads the same on both Stop recording buttons", async (t) => 
       "an accepted one is done on both",
     );
   assert.equal(said.length, 1, "and is said once, not once per button");
+});
+
+/// The server answers a withdrawal only once it has asked the provider for the
+/// room's job and told it to stop, up to thirty seconds each. A page that gives
+/// up sooner says the recording was not stopped when the withdrawal is saved.
+test("a withdrawal waits out a provider that is slow to answer", async (t) => {
+  const deadlines = [];
+  t.mock.method(AbortSignal, "timeout", (ms) => {
+    deadlines.push(ms);
+    return new AbortController().signal;
+  });
+  harness(t, async () => response(204));
+  initRecording({
+    state: { interviewId: "interview/one" },
+    nodes: { withdrawConsent: {}, endingWithdrawConsent: {} },
+    recordingEnabled: true,
+    addTranscript: () => {},
+    setBanner: () => {},
+  });
+  await withdrawRecordingConsent();
+  assert.equal(deadlines.length, 1, "it is still bounded");
+  assert.ok(deadlines[0] > 60_000, `gave up after ${deadlines[0]} ms`);
 });

@@ -7,6 +7,7 @@ import path from "node:path";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
+import { audio } from "./audio-fixture.js";
 const require = createRequire(import.meta.url);
 const {
   installNamedReplay,
@@ -19,26 +20,7 @@ const {
 const { BudgetDenied } = require("../../scripts/run-budget-guard.cjs");
 const { loadFixture } = require("../../scripts/replay-fixture.cjs");
 
-function wav(durationMs = 200) {
-  const rate = 48000;
-  const pcm = Buffer.alloc((rate * 2 * durationMs) / 1000);
-  for (let i = 0; i < pcm.length / 2; i++)
-    pcm.writeInt16LE(Math.round(6000 * Math.sin(i / 8)), i * 2);
-  const header = Buffer.alloc(44);
-  header.write("RIFF");
-  header.writeUInt32LE(36 + pcm.length, 4);
-  header.write("WAVEfmt ", 8);
-  header.writeUInt32LE(16, 16);
-  header.writeUInt16LE(1, 20);
-  header.writeUInt16LE(1, 22);
-  header.writeUInt32LE(rate, 24);
-  header.writeUInt32LE(rate * 2, 28);
-  header.writeUInt16LE(2, 32);
-  header.writeUInt16LE(16, 34);
-  header.write("data", 36);
-  header.writeUInt32LE(pcm.length, 40);
-  return Buffer.concat([header, pcm]);
-}
+const wav = () => audio("wav_pcm_s16le", 200);
 
 function manifestFor(bytes, gate = {}) {
   return {

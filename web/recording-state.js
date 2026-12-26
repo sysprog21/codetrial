@@ -12,6 +12,12 @@
 /// circular.
 
 import { closeReplay } from "./replay-feed.js";
+import { requestDeadline } from "./request.js";
+
+/// The server saves a withdrawal first, and answers once it has asked the
+/// provider for the room's job and told it to stop, up to thirty seconds each.
+/// Giving up sooner would call a saved withdrawal a failed one.
+const WITHDRAW_REQUEST_MS = 90_000;
 
 let state = null;
 let nodes = null;
@@ -25,6 +31,9 @@ export function initRecording(deps) {
 
 let recordingPoll = null;
 let recordingAttempt = 0;
+/// The attempt whose status is being read, or null: one read at a time, so an
+/// older answer cannot land after the one that stopped the poll.
+let readingAttempt = null;
 
 /// Slower than the timer on purpose: the states a recording moves through are
 /// minutes apart, and a poll per second would be a request per second for a
@@ -67,6 +76,7 @@ export async function startRecording() {
       `/api/interviews/${encodeURIComponent(state.interviewId)}/recording`,
       {
         method: "POST",
+        signal: requestDeadline(),
       },
     );
     if (!response.ok)
@@ -97,9 +107,12 @@ export async function pollRecordingState() {
   // the interview before it: relabelling from it says the wrong thing, and
   // acting on a terminal one stops a poll the newer attempt is relying on.
   const attempt = recordingAttempt;
+  if (readingAttempt === attempt) return;
+  readingAttempt = attempt;
   try {
     const response = await fetch(
       `/api/interviews/${encodeURIComponent(state.interviewId)}/recording`,
+      { signal: requestDeadline() },
     );
     if (attempt !== recordingAttempt) return;
     if (response.ok) {
@@ -131,6 +144,8 @@ export async function pollRecordingState() {
     // The interview is the thing that matters; a status that cannot be read is
     // left showing whatever it last said rather than blanked.
     console.warn("codetrial recording_status_failed", error);
+  } finally {
+    if (readingAttempt === attempt) readingAttempt = null;
   }
 }
 
@@ -205,6 +220,7 @@ export async function withdrawRecordingConsent() {
       `/api/interviews/${encodeURIComponent(state.interviewId)}/consent`,
       {
         method: "DELETE",
+        signal: AbortSignal.timeout(WITHDRAW_REQUEST_MS),
       },
     );
     if (!response.ok) throw new Error("The server did not accept the request.");

@@ -111,7 +111,6 @@ export function nativeLiteral(value, type, language) {
     return helperCall("listNode", value, "integer[]", language);
   if (type === "Node")
     throw new Error("Node literals require argTypes preparation");
-  if (type === "ListNode[]") return arrayLiteral(value, "ListNode", language);
   if (type === "TreeNode") return treeNodeLiteral(value, language);
   throw new Error(`Unsupported literal type: ${type}`);
 }
@@ -573,7 +572,7 @@ function cCall(spec) {
     return `int actualSize = ${spec.entry}(${callArgs});`;
   }
   if (spec.returnType === "void") return `${spec.entry}(${callArgs});`;
-  return `${cReturnDeclaration(spec.returnType)} actual = ${spec.entry}(${callArgs});`;
+  return `${compilerType(spec.returnType, "c")} actual = ${spec.entry}(${callArgs});`;
 }
 
 function cCallArgs(spec) {
@@ -594,10 +593,6 @@ function cCallArgs(spec) {
   )
     args.push("&returnColumnSizes");
   return args;
-}
-
-function cReturnDeclaration(type) {
-  return compilerType(type, "c");
 }
 
 function cPrintActual(spec) {
@@ -759,7 +754,7 @@ function cppCase(spec, testCase) {
     .map((type, paramIndex) => cppDeclaration(spec, testCase, type, paramIndex))
     .join("\n");
   const callArgs = callParamNames(spec).join(", ");
-  const output = cppActualExpression(spec);
+  const output = actualExpression(spec);
   const call = Number.isInteger(spec.outputPrefixParam)
     ? `auto outputSize = solution.${spec.entry}(${callArgs});\n    ${cppPrefixGuard(spec, "outputSize")}\n    auto actual = ${cppPrefixExpression(spec, "outputSize")};`
     : spec.returnType === "void"
@@ -823,7 +818,7 @@ ${methods
 }
 
 function cppClassMethodCall(method, args, returnType) {
-  const call = `instance.${method}(${(args || []).map((value) => cppClassLiteral(value)).join(", ")})`;
+  const call = `instance.${method}(${(args || []).map((value) => classLiteral(value, "cpp")).join(", ")})`;
   return returnType === "void"
     ? `    ${call};\n    actual.push_back("null");`
     : `    actual.push_back(toJson(${call}));`;
@@ -853,32 +848,31 @@ function cppClassConstructorDeclarations(spec, args) {
 function cppClassArgs(args, argTypes) {
   return (args || []).map((value, index) => {
     if (argTypes?.[index] === "binaryTree") return `constructorArg${index}`;
-    return cppClassLiteral(value);
+    return classLiteral(value, "cpp");
   });
 }
 
-function cppClassLiteral(value) {
-  if (typeof value === "string") return nativeLiteral(value, "string", "cpp");
-  if (typeof value === "boolean") return nativeLiteral(value, "boolean", "cpp");
-  if (Number.isInteger(value)) return nativeLiteral(value, "integer", "cpp");
-  if (typeof value === "number") return nativeLiteral(value, "double", "cpp");
-  if (Array.isArray(value)) return nativeLiteral(value, "integer[]", "cpp");
-  if (value === null) return "nullptr";
-  throw new Error(`Unsupported C++ class literal: ${JSON.stringify(value)}`);
+function classLiteral(value, language) {
+  if (value === null) return language === "cpp" ? "nullptr" : "null";
+  if (Array.isArray(value)) return nativeLiteral(value, "integer[]", language);
+  const type = Number.isInteger(value)
+    ? "integer"
+    : { string: "string", boolean: "boolean", number: "double" }[typeof value];
+  if (type) return nativeLiteral(value, type, language);
+  throw new Error(
+    `Unsupported ${language} class literal: ${JSON.stringify(value)}`,
+  );
 }
 
-function cppActualExpression(spec) {
+function actualExpression(spec) {
   if (Number.isInteger(spec.outputParam))
     return spec.paramNames[spec.outputParam];
   return "actual";
 }
 
 function cppPrefixExpression(spec, lengthName) {
-  if (Number.isInteger(spec.outputPrefixParam)) {
-    const name = spec.paramNames[spec.outputPrefixParam];
-    return `vector(${name}.begin(), ${name}.begin() + ${lengthName})`;
-  }
-  return lengthName;
+  const name = spec.paramNames[spec.outputPrefixParam];
+  return `vector(${name}.begin(), ${name}.begin() + ${lengthName})`;
 }
 
 function cppPrefixGuard(spec, lengthName) {
@@ -987,7 +981,7 @@ function javaCase(spec, testCase) {
   const call = Number.isInteger(spec.outputPrefixParam)
     ? `int outputSize = solution.${spec.entry}(${callArgs});\n      ${javaPrefixGuard(spec, "outputSize")}\n      Object actual = ${javaPrefixExpression(spec, "outputSize")};`
     : spec.returnType === "void"
-      ? `solution.${spec.entry}(${callArgs});\n      Object actual = ${javaActualExpression(spec)};`
+      ? `solution.${spec.entry}(${callArgs});\n      Object actual = ${actualExpression(spec)};`
       : `Object actual = solution.${spec.entry}(${callArgs});`;
   return `    try {
 ${declarations}
@@ -1046,7 +1040,7 @@ ${methods
 }
 
 function javaClassMethodCall(method, args, returnType) {
-  const call = `instance.${method}(${(args || []).map((value) => javaClassLiteral(value)).join(", ")})`;
+  const call = `instance.${method}(${(args || []).map((value) => classLiteral(value, "java")).join(", ")})`;
   return returnType === "void"
     ? `      ${call};\n      actual.add("null");`
     : `      actual.add(jsonAny(${call}));`;
@@ -1056,33 +1050,12 @@ function javaClassArgs(args, argTypes) {
   return (args || []).map((value, index) => {
     if (argTypes?.[index] === "binaryTree")
       return treeNodeLiteral(value, "java");
-    return javaClassLiteral(value);
+    return classLiteral(value, "java");
   });
 }
 
-function javaClassLiteral(value) {
-  if (typeof value === "string") return nativeLiteral(value, "string", "java");
-  if (typeof value === "boolean")
-    return nativeLiteral(value, "boolean", "java");
-  if (Number.isInteger(value)) return nativeLiteral(value, "integer", "java");
-  if (typeof value === "number") return nativeLiteral(value, "double", "java");
-  if (Array.isArray(value)) return nativeLiteral(value, "integer[]", "java");
-  if (value === null) return "null";
-  throw new Error(`Unsupported Java class literal: ${JSON.stringify(value)}`);
-}
-
-function javaActualExpression(spec) {
-  if (Number.isInteger(spec.outputParam))
-    return spec.paramNames[spec.outputParam];
-  return "actual";
-}
-
 function javaPrefixExpression(spec, lengthName) {
-  if (Number.isInteger(spec.outputPrefixParam)) {
-    const name = spec.paramNames[spec.outputPrefixParam];
-    return `Arrays.copyOf(${name}, ${lengthName})`;
-  }
-  return lengthName;
+  return `Arrays.copyOf(${spec.paramNames[spec.outputPrefixParam]}, ${lengthName})`;
 }
 
 function javaPrefixGuard(spec, lengthName) {
@@ -1218,12 +1191,12 @@ function callParamNames(spec) {
 
 function arrayLiteral(value, itemType, language) {
   const values = value || [];
-  if (language === "c")
-    return `{${values.map((item) => nativeLiteral(item, itemType, language)).join(", ")}}`;
-  if (language === "cpp") {
-    if (itemType === "TreeNode")
-      return `{${values.map((item) => nativeLiteral(item, itemType, language)).join(", ")}}`;
-    if (itemType === "integer" && values.some((item) => item === null))
+  if (language !== "java") {
+    if (
+      language === "cpp" &&
+      itemType === "integer" &&
+      values.some((item) => item === null)
+    )
       return `{${values.map((item) => (item === null ? "nullopt" : String(item))).join(", ")}}`;
     return `{${values.map((item) => nativeLiteral(item, itemType, language)).join(", ")}}`;
   }
@@ -1242,8 +1215,7 @@ function javaArrayBody(values, itemType) {
 
 function listLiteral(value, itemType, language) {
   const values = value || [];
-  if (language === "c") return arrayLiteral(values, itemType, language);
-  if (language === "cpp")
+  if (language !== "java")
     return `{${values.map((item) => nativeLiteral(item, itemType, language)).join(", ")}}`;
   return `Arrays.asList(${values.map((item) => nativeLiteral(item, itemType, language)).join(", ")})`;
 }
@@ -1304,9 +1276,7 @@ function octalEscape(code) {
 }
 
 function cNeedsSize(type) {
-  return (
-    type.endsWith("[]") || type.endsWith("[][]") || /^list<.+>$/.test(type)
-  );
+  return type.endsWith("[]") || /^list<.+>$/.test(type);
 }
 
 /// A string element gets a `char` array of its own, as a string argument

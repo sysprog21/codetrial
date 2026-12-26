@@ -264,6 +264,24 @@ test("a page restored while a check is scheduled keeps one schedule", async (t) 
   assert.equal(lobby.asked.length, 3);
 });
 
+test("an older check that answers last neither shows nor schedules", async (t) => {
+  let answerOlder;
+  const answers = [
+    new Promise((resolve) => (answerOlder = resolve)),
+    { enabled: false },
+  ];
+  const lobby = mounted(t, answers);
+  const older = lobby.check();
+  await lobby.refresh();
+  answerOlder(newer());
+  await older;
+  lobby.paint();
+  assert.equal(lobby.notice.hidden, true);
+  t.mock.timers.tick(3 * 60 * 60_000);
+  await settle();
+  assert.equal(lobby.asked.length, 2);
+});
+
 test("a dismissal storage refused still holds on the next check", async (t) => {
   const lobby = mounted(t, [newer("def5678"), newer("def5678")], {
     refuseWrites: true,

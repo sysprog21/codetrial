@@ -203,7 +203,7 @@ export function stopIntegrityWorker() {
   state.integrityAnalysisDetail = "not_configured";
 }
 
-export function startIntegrityFrameSampler(source, track, video, intervalMs) {
+function startIntegrityFrameSampler(source, track, video, intervalMs) {
   if (!track || !video || !state.integrityWorker) return null;
   const ownsVideo = !video.srcObject;
   if (ownsVideo) {
