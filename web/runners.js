@@ -569,7 +569,10 @@ export async function runBrowserTests(
         ? { runnerUnavailable: error?.runnerUnavailable !== false }
         : {}),
       setupError: errorText(error),
-      diagnostic: error?.name === "TimeoutError" ? DIAGNOSTIC.timeout : null,
+      diagnostic:
+        error?.name === "TimeoutError"
+          ? DIAGNOSTIC.timeout
+          : (error?.diagnostic ?? null),
     };
   }
 }
@@ -1483,9 +1486,61 @@ function runWorker(code, spec) {
         cutText(message, ERROR_LENGTH - line.length) + line,
       );
       error.runnerUnavailable = false;
-      reject(error);
+      if (!/^SyntaxError\b/.test(message)) {
+        reject(error);
+        return;
+      }
+      // The first worker's timeout is already cleared, so a parse check that
+      // fails to start must still settle the run, or Run stays busy for good.
+      parsesUnrun(code).then(
+        (parsed) => {
+          if (!parsed) error.diagnostic = DIAGNOSTIC.syntax;
+          reject(error);
+        },
+        () => reject(error),
+      );
     };
     worker.postMessage({ spec, name, lines, showLine, capture });
+  });
+}
+
+/// Whether `code` parses, from a worker that runs none of it: the code is the
+/// body of a function nothing calls. The text of a SyntaxError cannot tell
+/// code that never parsed from code that threw one as it ran, and only the
+/// first is the candidate's code failing to build. A function body accepts
+/// whatever a script does, so code that parses as the script also parses
+/// here. A hashbang is allowed only at a script's start, so it is read as a
+/// comment. A check that never answers says the code parsed, which names no
+/// category.
+function parsesUnrun(code) {
+  return new Promise((resolve) => {
+    const body = code.startsWith("#!") ? `//${code.slice(2)}` : code;
+    const url = URL.createObjectURL(
+      new Blob(["(function () {\n", body, "\n});\nself.postMessage(0);\n"], {
+        type: "application/javascript",
+      }),
+    );
+    let worker;
+    try {
+      worker = new Worker(url);
+    } catch (error) {
+      // A page at its worker limit throws here, and nothing revokes the URL.
+      URL.revokeObjectURL(url);
+      throw error;
+    }
+    const done = (parsed) => {
+      clearTimeout(timer);
+      worker.terminate();
+      URL.revokeObjectURL(url);
+      resolve(parsed);
+    };
+    const timer = setTimeout(() => done(true), testTimeoutMs);
+    worker.onmessage = () => done(true);
+    // Only the parse error itself says the code does not parse. A worker that
+    // fails to load, or is killed, fires an error with no SyntaxError in it,
+    // and that says nothing about the code.
+    worker.onerror = (event) =>
+      done(!/\bSyntaxError\b/.test(event?.message ?? ""));
   });
 }
 
@@ -1894,8 +1949,20 @@ def _codetrial_run(user_code, spec_json, real_stdout, own_stdout, printed):
     lines = len(user_code.replace("\\r\\n", "\\n").replace("\\r", "\\n").split("\\n"))
     # SystemExit is not an Exception: catch it too, so an answer's sys.exit()
     # fails its own case, or the setup, instead of ending the whole run.
+    # A failure at compile() is the answer failing to build, the Python form of
+    # a compile error, and the agent reads the category to tell the interviewer
+    # so. A parser stack overflow is a MemoryError, still a build failure, so
+    # only a SyntaxError is named syntax. The same aliases as _codetrial_error,
+    # since an earlier run's code may have rebound the builtins.
     try:
-        exec(compile(user_code, "<candidate>", "exec"), ns)
+        code = compile(user_code, "<candidate>", "exec")
+    except (Exception, SystemExit) as exc:
+        category = "syntax" if _issubclass(_type(exc), _SyntaxError) else "compile"
+        return json.dumps({"setupError": _codetrial_error(exc, lines), "diagnostic": {"category": category}})
+    # What the compiled module raises while it runs, a SyntaxError from text it
+    # evaluates included, comes from code that built, and names no category.
+    try:
+        exec(code, ns)
     except (Exception, SystemExit) as exc:
         return json.dumps({"setupError": _codetrial_error(exc, lines)})
     finally:

@@ -155,6 +155,39 @@ function matchDisputedCharge(nums, target) {
 }
 `,
     setupError: "SyntaxError: Unexpected token '{' (line 2)",
+    category: "syntax",
+  },
+  {
+    name: "a SyntaxError the code throws as it runs names no category",
+    code: `throw new SyntaxError("Unexpected token '{'");
+function matchDisputedCharge(nums, target) {
+  return [];
+}
+`,
+    setupError: "SyntaxError: Unexpected token '{' (line 1)",
+  },
+  {
+    name: "a SyntaxError from text the code parses names no category",
+    code: `const pairs = JSON.parse("{");
+function matchDisputedCharge(nums, target) {
+  return [];
+}
+`,
+    setupError:
+      "SyntaxError: Expected property name or '}' in JSON at position 1 (line 1 column 2) (line 1)",
+  },
+  {
+    // Parsed as the body of a function, which accepts a top-level return, so
+    // the check says it parsed and the run keeps the setup-error words. A
+    // wrapper that rejected it would reject code a script accepts instead: a
+    // block, two async functions of one name. Left unnamed, deliberately.
+    name: "a top-level return, which a function body accepts, names no category",
+    code: `return [];
+function matchDisputedCharge(nums, target) {
+  return [];
+}
+`,
+    setupError: "SyntaxError: Illegal return statement (line 1)",
   },
   {
     name: "a block the code never closes names the code's last line",
@@ -166,6 +199,7 @@ function matchDisputedCharge(nums, target) {
 `,
     setupError:
       "SyntaxError: the code ends before a block, string, comment or statement is finished (line 5)",
+    category: "syntax",
   },
   {
     name: "a string the code never closes names no word of the runner",
@@ -176,6 +210,7 @@ function matchDisputedCharge(nums, target) {
 `,
     setupError:
       "SyntaxError: the code ends before a block, string, comment or statement is finished (line 4)",
+    category: "syntax",
   },
   {
     name: "a statement the code never finishes names the code's last line",
@@ -186,6 +221,7 @@ const limit =
 `,
     setupError:
       "SyntaxError: the code ends before a block, string, comment or statement is finished (line 4)",
+    category: "syntax",
   },
   {
     name: "a runner check after the code returned keeps its bare message",
@@ -291,6 +327,7 @@ function matchDisputedCharge(nums, target) {
 }
 `,
         setupError: "SyntaxError: Unexpected token '{'",
+        category: "syntax",
       },
       {
         name: `${label} in the code still names a string it never closes`,
@@ -302,6 +339,7 @@ function matchDisputedCharge(nums, target) {
 `,
         setupError:
           "SyntaxError: the code ends before a block, string, comment or statement is finished",
+        category: "syntax",
       },
     ];
   }),
@@ -316,6 +354,7 @@ function matchDisputedCharge(nums, target) {
     code: "function matchDisputedCharge(nums, target) {\r  if (nums.length) {\r",
     setupError:
       "SyntaxError: the code ends before a block, string, comment or statement is finished (line 2)",
+    category: "syntax",
   },
   {
     name: "an error's stack reads as before once the runner has named its line",
@@ -622,6 +661,7 @@ for (const {
   code,
   error,
   setupError,
+  category = null,
   second,
   passes,
 } of javascript) {
@@ -636,6 +676,7 @@ for (const {
       [judge, code],
     );
     assert.equal(summary.setupError, setupError);
+    assert.equal(summary.diagnostic?.category ?? null, category);
     if (error !== undefined) assert.equal(summary.cases[0].error, error);
     if (second) assert.equal(summary.cases[1].pass, true);
     if (passes) assert.equal(summary.cases[0].pass, true);
@@ -665,6 +706,104 @@ it("an uncaught error event with no line names none", async (t) => {
   });
   assert.equal(summary.setupError, "Error: lost");
 });
+
+// A SyntaxError sends the code to a second worker that only parses it. When
+// that worker cannot start, as on a page at its worker limit, the run still
+// ends with the error, uncategorized, and the URL made for it is revoked.
+it("a parse check that cannot start still ends the run", async (t) => {
+  const page = await openPage(t);
+  await page.goto(`${base}/observer.html`);
+  const result = await page.evaluate(async () => {
+    const created = [];
+    const revoked = new Set();
+    const make = URL.createObjectURL.bind(URL);
+    const revoke = URL.revokeObjectURL.bind(URL);
+    URL.createObjectURL = (blob) => {
+      const url = make(blob);
+      created.push(url);
+      return url;
+    };
+    URL.revokeObjectURL = (url) => {
+      revoked.add(url);
+      revoke(url);
+    };
+    let workers = 0;
+    self.Worker = class {
+      constructor() {
+        if (++workers > 1) throw new Error("too many workers");
+      }
+      postMessage() {
+        setTimeout(() =>
+          this.onerror({
+            message: "Uncaught SyntaxError: Unexpected token '{'",
+            lineno: 0,
+          }),
+        );
+      }
+      terminate() {}
+    };
+    const { runBrowserTests } = await import("/runners.js");
+    const summary = await Promise.race([
+      runBrowserTests(
+        "runtime-error-lines",
+        "function matchDisputedCharge(nums, target) {}\n",
+        "javascript",
+      ),
+      new Promise((resolve) => setTimeout(() => resolve(null), 5000)),
+    ]);
+    return {
+      summary,
+      workers,
+      parseUrlRevoked: revoked.has(created.at(-1)),
+    };
+  });
+  assert.notEqual(result.summary, null, "the run never settled");
+  assert.equal(result.workers, 2);
+  assert.equal(result.summary.setupError, "SyntaxError: Unexpected token '{'");
+  assert.equal(result.summary.diagnostic ?? null, null);
+  assert.equal(result.parseUrlRevoked, true);
+});
+
+// The parse check names a syntax category only on the parse error itself. A
+// check worker that fails to load or is killed fires an error with an empty
+// message, and the run's SyntaxError then stays uncategorized, since it may
+// have been thrown as the code ran.
+for (const [check, category] of [
+  ["Uncaught SyntaxError: Unexpected token '{'", "syntax"],
+  ["", null],
+]) {
+  it(`a parse check failing with ${JSON.stringify(check)} names ${category}`, async (t) => {
+    const page = await openPage(t);
+    await page.goto(`${base}/observer.html`);
+    const summary = await page.evaluate(async (check) => {
+      let workers = 0;
+      self.Worker = class {
+        constructor() {
+          // The parse worker posts on its own, with no message sent to it.
+          if (++workers > 1)
+            setTimeout(() => this.onerror({ message: check, lineno: 0 }));
+        }
+        postMessage() {
+          setTimeout(() =>
+            this.onerror({
+              message: "Uncaught SyntaxError: Unexpected token '{'",
+              lineno: 0,
+            }),
+          );
+        }
+        terminate() {}
+      };
+      const { runBrowserTests } = await import("/runners.js");
+      return runBrowserTests(
+        "runtime-error-lines",
+        "function matchDisputedCharge(nums, target) {}\n",
+        "javascript",
+      );
+    }, check);
+    assert.equal(summary.setupError, "SyntaxError: Unexpected token '{'");
+    assert.equal(summary.diagnostic?.category ?? null, category);
+  });
+}
 
 it("an error whose message carries another stack names where it was built", async () => {
   const page = await browser.newPage();

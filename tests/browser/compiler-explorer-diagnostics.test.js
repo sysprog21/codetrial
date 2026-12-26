@@ -70,7 +70,7 @@ test("compiler output helpers parse results and map failures to setupError", () 
     }),
     {
       setupError: "build failed",
-      diagnostic: { category: "other" },
+      diagnostic: { category: "compile" },
     },
   );
   assert.deepEqual(
@@ -87,7 +87,7 @@ test("compiler output helpers parse results and map failures to setupError", () 
     {
       setupError:
         "<source>:3: error: ';' expected\n        return 1\n                ^",
-      diagnostic: { category: "other" },
+      diagnostic: { category: "compile" },
     },
   );
   assert.deepEqual(mapCompilerResponse({ stdout: "not json" }), {
@@ -150,6 +150,41 @@ test("compiler location parser ignores Java excerpts and keeps include chains", 
   );
   assert.equal(runtime.setupError, "<source>:1:2: candidate runtime text");
   assert.equal(runtime.diagnostic.category, "runtime_signal");
+});
+
+// A build that never ran is the candidate's code failing to compile, and the
+// agent tells the interviewer so. A timeout and a crash after the build get
+// categories of their own, and a missing response or output with no results
+// in it gets none (#1115).
+test("a build that never ran is named a compile failure, apart from runner failures", () => {
+  const build = mapCompilerResponse(
+    {
+      didExecute: false,
+      stderr: [{ text: "<source>:3:5: error: expected ';'" }],
+    },
+    { offset: 0, lineCount: 4 },
+  );
+  assert.equal(build.diagnostic.category, "compile");
+  assert.equal(build.setupError, "<source>:3:5: error: expected ';'");
+
+  const silent = mapCompilerResponse({ didExecute: false, stderr: [] });
+  assert.equal(silent.diagnostic.category, "compile");
+  assert.equal(
+    silent.setupError,
+    "Compilation failed before the tests could run.",
+  );
+
+  assert.equal(
+    mapCompilerResponse({ timedOut: true }).diagnostic.category,
+    "timeout",
+  );
+  assert.equal(
+    mapCompilerResponse({ didExecute: true, code: 139, stderr: [] }).diagnostic
+      .category,
+    "runtime_signal",
+  );
+  assert.equal(mapCompilerResponse(null).diagnostic, undefined);
+  assert.equal(parseCompilerResults("no json here").diagnostic, undefined);
 });
 
 // javac puts a binary-operator error at the operator, so a line holding only

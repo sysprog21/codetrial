@@ -1125,6 +1125,46 @@ for (const {
   });
 }
 
+// A syntax error stops the answer from loading at all, the Python form of a
+// compile failure, so it carries the structured category the agent reads to
+// tell the interviewer the code did not compile. An exception the loaded code
+// raises at its top level is not a syntax error and names no category (#1115).
+// Only compile() decides: a SyntaxError raised while the module runs comes
+// from code that compiled, and a compile() failure that is not a SyntaxError
+// (a parser stack overflow is a MemoryError on 3.12) is still a build failure.
+test(
+  "a Python syntax error carries the syntax category and a top-level raise none",
+  { skip },
+  () => {
+    const syntax = runDriver(
+      candidateSource("python-driver/missing-colon.py"),
+      indexPair,
+    );
+    assert.equal(syntax.setupError, "SyntaxError: expected ':' (line 4)");
+    assert.deepEqual(syntax.diagnostic, { category: "syntax" });
+
+    const raised = runDriver(
+      candidateSource("python-driver/name-error-at-top-level.py"),
+      indexPair,
+    );
+    assert.match(raised.setupError, /^NameError: /);
+    assert.equal(raised.diagnostic, undefined);
+
+    for (const code of [
+      'eval("1 +")\n',
+      'raise SyntaxError("raised, not compiled")\n',
+    ]) {
+      const ran = runDriver(code, indexPair);
+      assert.match(ran.setupError, /^SyntaxError: /, code);
+      assert.equal(ran.diagnostic, undefined, code);
+    }
+
+    const overflow = runDriver(`x = ${"-".repeat(200000)}1\n`, indexPair);
+    assert.doesNotMatch(overflow.setupError, /^SyntaxError: /);
+    assert.deepEqual(overflow.diagnostic, { category: "compile" });
+  },
+);
+
 test(
   "a builtin rebound in one run reaches no later run's error text",
   { skip },

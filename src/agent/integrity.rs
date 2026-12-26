@@ -126,9 +126,7 @@ pub fn sanitize_test_run(payload: &serde_json::Value) -> serde_json::Value {
     // which is also the only run the browser ever attaches a category to.
     // Recording one on any other run would put a runner failure on a run that
     // reported no failure at all.
-    let diagnostic = payload["diagnostic"]["category"]
-        .as_str()
-        .filter(|category| super::evidence::DiagnosticCategory::from_wire(category).is_some())
+    let diagnostic = super::evidence::structured_category(payload)
         .map(|category| serde_json::json!({ "category": category }));
 
     // A truthy error the bound leaves nothing of (a bare `true`, a lone line

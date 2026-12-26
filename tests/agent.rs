@@ -632,7 +632,7 @@ fn prompt_samples() -> Value {
                 &RuntimeState::default(),
                 SincePrevious::Other,
             ),
-            "testsSetupError": test_setup_error_reaction("The runner could not start.", None),
+            "testsSetupError": test_setup_error_reaction("The runner could not start.", None, false),
             "logHint": log_hint_text(2),
             "unloggedHelpNote": codetrial::agent::unlogged_help_note(3),
             "hintRung": hint_rung_text(2, 2, "Compare the current value with what you recorded."),
@@ -790,6 +790,16 @@ fn prompt_samples() -> Value {
     )
     .unwrap();
     let solved_state = both;
+    let compile = json!({"setupError": "x", "diagnostic": {"category": "compile"}});
+    let failed = |run: Value, edit: &str| {
+        let state = RuntimeState {
+            last_test_run: Some(run),
+            tested_code: None,
+            code: format!("{}{edit}", tested_state.code),
+            ..tested_state.clone()
+        };
+        silence_nudge(&state, "", None)
+    };
     let behavioral_state = RuntimeState {
         behavioral_round_started: true,
         ..RuntimeState::default()
@@ -799,17 +809,10 @@ fn prompt_samples() -> Value {
         ("silenceSolved", silence_nudge(&solved_state, "", None)),
         (
             "silenceSetupError",
-            silence_nudge(
-                &RuntimeState {
-                    last_test_run: Some(json!({"setupError": "runner unavailable"})),
-                    tested_code: None,
-                    last_test_run_code: None,
-                    ..tested_state.clone()
-                },
-                "",
-                None,
-            ),
+            failed(json!({"setupError": "runner unavailable"}), ""),
         ),
+        ("silenceCompileError", failed(compile.clone(), "")),
+        ("silenceCompileErrorEdited", failed(compile, "\n")),
         ("compressedContext", compressed_context(&tested_state)),
         ("compressedContextSolved", compressed_context(&solved_state)),
         ("reviewTested", proactive_review(&tested_state, "", None)),
@@ -892,6 +895,7 @@ fn prompt_samples() -> Value {
         &RuntimeState::default(),
         SincePrevious::Other,
     ));
+    prompts["testsCompileError"] = json!(test_setup_error_reaction("expected ';'", None, true));
     prompts["testsRunnerUnavailable"] = json!(test_runner_unavailable_reaction(
         "Compiler Explorer returned HTTP 503.",
         None
@@ -1328,6 +1332,8 @@ mod problems;
 #[path = "agent/runtime.rs"]
 mod runtime;
 
+#[path = "agent/build_language.rs"]
+mod build_language;
 #[path = "agent/whiteboard.rs"]
 mod whiteboard;
 
