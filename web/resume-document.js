@@ -87,6 +87,11 @@ const date = new RegExp(
   `(?<![\\p{L}\\p{N}])\\(?(${dateValue}|${monthOnly})\\s*(?:[-\\u2013\\u2014]|to|bis)\\s*(${dateValue}|${ongoing})\\)?$`,
   "iu",
 );
+// A line ending in one date, as an entry header with its date beside it does.
+const endsInDate = new RegExp(
+  `(?<![\\p{L}\\p{N}])(?:${dateValue}|${ongoing})\\)?$`,
+  "iu",
+);
 const letterSpaced = /^(?:\p{L}\s+){2,}\p{L}$/u;
 
 // The sections whose items are achievements: they anchor interview questions,
@@ -463,15 +468,50 @@ export function projectHeader(
   };
 }
 
+// The right edge of each line's column, its text or a date beside it: a
+// margin only where two lines end within a tenth of the column's width, as
+// wrapped lines do, so a page of short lines has none. Text lines have none.
+function columnEdges(lines) {
+  const edges = [];
+  let start = 0;
+  const close = (end) => {
+    const column = lines.slice(start, end);
+    const ends = column.flatMap(({ right, dateColumn }) =>
+      [right, dateColumn?.right].filter((value) => value !== undefined),
+    );
+    const edge = Math.max(...ends);
+    const near = edge - (edge - Math.min(...column.map(({ x }) => x))) * 0.1;
+    const margin = ends.filter((end) => end >= near).length > 1 ? edge : NaN;
+    edges.push(...column.map(() => margin));
+    start = end;
+  };
+  for (const [index, line] of lines.entries()) {
+    if (index > start && line.columnStart) close(index);
+  }
+  close(lines.length);
+  return edges;
+}
+
+// Whether the line above wrapped: the next line's first word, at its average
+// character width and half again for capitals, does not fit before the edge.
+function wrappedBefore(previous, line, edge) {
+  if (previous.right === undefined || !Number.isFinite(edge)) return false;
+  const word = line.text.split(" ")[0];
+  const perCharacter = (line.right - line.x) / line.text.length;
+  return edge - previous.right <= (word.length + 1) * perCharacter * 1.5;
+}
+
 export function decomposeResume(source) {
   const lines =
     typeof source === "string" ? textLines(source) : positionedLines(source);
+  const edges = columnEdges(lines);
   const sections = [];
   let section;
   let entry;
   let entryX;
   let previous;
   let itemLine;
+  let itemTail;
   let number = 0;
   let headerThrough = -1;
   let dateColumns = [];
@@ -493,6 +533,7 @@ export function decomposeResume(source) {
     if (!entry) newEntry();
     entry.items.push({ id: ++number, text });
     itemLine = line;
+    itemTail = line;
   };
   for (const [index, line] of lines.entries()) {
     if (index <= headerThrough) continue;
@@ -517,8 +558,9 @@ export function decomposeResume(source) {
     }
     const range = bullet ? "" : resumeDate(text);
     const item = entry?.items.at(-1);
-    // An indented line, or a flush one going on in lower case from an
-    // unfinished bullet, continues the last item.
+    // An indented line, or a flush one going on from an unfinished bullet in
+    // lower case or after a wrapped line (a drawn marker leaves no text),
+    // continues the last item; a contact, skills or date line never wraps.
     const continues =
       !bullet &&
       item &&
@@ -528,7 +570,11 @@ export function decomposeResume(source) {
         (previous === itemLine &&
           Math.abs(line.x - previous.x) <= 1 &&
           !/[.!?]$/u.test(item.text) &&
-          /^[\p{Ll}\p{Nd}(]/u.test(text)));
+          (/^[\p{Ll}\p{Nd}(]/u.test(text) ||
+            (section.kind !== "skills" &&
+              !contactText(item.text) &&
+              !endsInDate.test(itemTail.text) &&
+              wrappedBefore(itemTail, line, edges[index])))));
     if (
       !bullet &&
       !range &&
@@ -636,6 +682,7 @@ export function decomposeResume(source) {
       if (text) addItem(text, line);
     } else if (continues) {
       item.text += ` ${text}`;
+      itemTail = line;
       continue;
     } else if (
       ["work", "projects"].includes(section.kind) &&
