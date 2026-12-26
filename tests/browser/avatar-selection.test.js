@@ -167,7 +167,7 @@ for (const event of ["pagehide", "Leave"]) {
         },
       );
       // A navigation must not satisfy the abort assertion by unloading the page.
-      await page.route(`${base}/`, async (route) => {
+      await page.route(`${base}/index.html`, async (route) => {
         await pending;
         await route.fulfill({ body: "Left preflight" }).catch(() => {});
       });

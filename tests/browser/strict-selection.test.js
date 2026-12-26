@@ -668,7 +668,7 @@ it("a join finishing after a report's receipt went out does not take the room ba
     await saved;
     await route.fulfill({ json: {} });
   });
-  await context.route(`${base}/`, (route) =>
+  await context.route(`${base}/index.html`, (route) =>
     route.fulfill({ contentType: "text/html", body: "<p>Lobby</p>" }),
   );
   const page = await interview(
@@ -705,7 +705,7 @@ it("a join finishing after a report's receipt went out does not take the room ba
   save();
   await page.locator("#done:not([disabled])").waitFor();
   await page.locator("#done").click();
-  await page.waitForURL(`${base}/`);
+  await page.waitForURL(/\/index\.html#attempt=.+$/);
   assert.equal(
     await page.evaluate(() => sessionStorage.getItem("leftAfterReport")),
     null,
@@ -989,10 +989,35 @@ for (const loginRequired of [false, true]) {
       browser,
       { signedIn: false, loginRequired, guestModeAvailable: true },
     );
-    await page.waitForURL(`${base}/`);
+    await page.waitForURL(`${base}/index.html`);
     assert.equal(requests, 0);
   });
 }
+
+it("Strict in task mode sends signed-out candidates to the lobby, not the assignment", async (t) => {
+  const context = await browser.newContext();
+  t.after(() => context.close());
+  const assignment = "/t/default/rubik";
+  await context.route(`${base}/`, (route) =>
+    route.fulfill({ status: 307, headers: { location: assignment } }),
+  );
+  let requests = 0;
+  const page = await interview(
+    t,
+    "selection=strict&problem=chargeback-pair-match",
+    (route) => {
+      requests++;
+      return route.fulfill({ json: { error: "Unexpected token request" } });
+    },
+    context,
+    { signedIn: false, loginRequired: true, guestModeAvailable: true },
+  );
+  await page.waitForURL(
+    (url) => url.pathname === "/index.html" || url.pathname === assignment,
+  );
+  assert.equal(new URL(page.url()).pathname, "/index.html");
+  assert.equal(requests, 0);
+});
 
 it("Practice guests still join their specified problem after preflight", async (t) => {
   const requests = [];
@@ -1162,7 +1187,7 @@ it("a refused Strict assignment returns to the lobby without retrying or spendin
   assert.equal(consents.length, 1);
   assert.equal(await storedReceipt(page), "previous");
   await page.locator("#audio-check-leave").click();
-  await page.waitForURL(`${base}/`);
+  await page.waitForURL(`${base}/index.html`);
   assert.equal(calls.length, 1);
   assert.equal(consents.length, 1);
 });
@@ -1921,6 +1946,13 @@ for (const saved of [false, true]) {
       assert.equal(calls, 1);
       assert.equal(reportSaves, 1);
       assert.equal(await storedReceipt(page), "report-history-receipt");
+      if (!saved) {
+        await page.route(`${base}/index.html`, (route) =>
+          route.fulfill({ contentType: "text/html", body: "<p>Lobby</p>" }),
+        );
+        await page.locator("#done").click();
+        await page.waitForURL(`${base}/index.html`, { timeout: 4000 });
+      }
     },
   );
 }
@@ -2069,7 +2101,7 @@ it("an invalid Strict URL difficulty returns to the lobby without broadening or 
   assert.equal(calls.length, 1);
   assert.equal(consents.length, 1);
   await page.locator("#audio-check-leave").click();
-  await page.waitForURL(`${base}/`);
+  await page.waitForURL(`${base}/index.html`);
   assert.equal(calls.length, 1);
   assert.equal(consents.length, 1);
 });

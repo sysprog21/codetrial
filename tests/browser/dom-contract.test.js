@@ -14,6 +14,7 @@ import {
   failFetchWith,
   firstPartyScripts,
   functionBody,
+  leaveRoomSource,
   initialisedModules,
   interviewSource,
   root,
@@ -1317,9 +1318,12 @@ test("the skip packet is the control message the agent listens for", async () =>
 test("skip waits for agent acknowledgement before disconnecting", async () => {
   const script = interviewSource();
   const { skipReportPayload } = await import(webUrl("lib.js"));
-  const bodies = ["skipReport", "leaveRoom", "receiveControl"]
-    .map((name) => `${functionBody(script, name)}\n}`)
-    .join("\n");
+  const bodies = [
+    ...["skipReport", "receiveControl"].map(
+      (name) => `${functionBody(script, name)}\n}`,
+    ),
+    leaveRoomSource(script),
+  ].join("\n");
 
   function setup() {
     const events = [];
@@ -1367,6 +1371,11 @@ test("skip waits for agent acknowledgement before disconnecting", async () => {
       stopLocalMedia() {},
       localRecording: { stop: async () => {} },
       beforeUnloadGuard: { dispose() {} },
+      setTimeout() {},
+      requestTimeoutMs: 10_000,
+      LOBBY_PATH: "/index.html",
+      consumeSelectedPracticeFocus() {},
+      tabStorage: {},
       reportRecovery: {
         stop: () => events.push("stop-recovery"),
         finish: () => events.push("finish-recovery"),
@@ -1420,7 +1429,7 @@ test("skip waits for agent acknowledgement before disconnecting", async () => {
     page.acknowledge();
     await leaving;
     assert.equal(page.events.filter((e) => e === "disconnect").length, 1);
-    assert.equal(page.scope.window.location.href, "/");
+    assert.equal(page.scope.window.location.href, "/index.html");
   }
 
   // The acknowledged exit still owes any recording's final chunks.
@@ -1438,7 +1447,7 @@ test("skip waits for agent acknowledgement before disconnecting", async () => {
     assert.equal(page.scope.window.location.href, "/interview");
     finishRecording();
     await leaving;
-    assert.equal(page.scope.window.location.href, "/");
+    assert.equal(page.scope.window.location.href, "/index.html");
   }
 
   // Missing acknowledgements must not trap the candidate indefinitely.
@@ -1450,7 +1459,7 @@ test("skip waits for agent acknowledgement before disconnecting", async () => {
     page.expire();
     await leaving;
     assert.ok(page.events.includes("disconnect"));
-    assert.equal(page.scope.window.location.href, "/");
+    assert.equal(page.scope.window.location.href, "/index.html");
   }
 
   // Recovery arriving during the ACK wait must not finalize a skipped report.
@@ -1464,6 +1473,6 @@ test("skip waits for agent acknowledgement before disconnecting", async () => {
     assert.ok(page.events.includes("stop-recovery"));
     assert.ok(!page.events.includes("finish-recovery"));
     assert.ok(page.events.includes("disconnect"));
-    assert.equal(page.scope.window.location.href, "/");
+    assert.equal(page.scope.window.location.href, "/index.html");
   }
 });

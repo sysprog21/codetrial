@@ -66,6 +66,35 @@ export function read(name) {
   return readFileSync(join(root, name), "utf8");
 }
 
+/// leaveRoom and the helpers it calls in web/interview.js, helpers first.
+export const LEAVE_ROOM = [
+  "warnBeforeUnload",
+  "updateBeforeUnloadGuard",
+  "restoreRoomDeparture",
+  "leaveRoom",
+];
+
+/// The source of LEAVE_ROOM, ready to evaluate in a scope of stubs.
+export function leaveRoomSource(script) {
+  return LEAVE_ROOM.map((name) => `${functionBody(script, name)}\n}`).join(
+    "\n",
+  );
+}
+
+export async function waitInViewport(page, selector) {
+  await page.waitForFunction((selector) => {
+    const rect = document.querySelector(selector)?.getBoundingClientRect();
+    return (
+      rect?.width > 0 &&
+      rect.height > 0 &&
+      rect.left >= 0 &&
+      rect.right <= innerWidth &&
+      rect.top >= 0 &&
+      rect.bottom <= innerHeight
+    );
+  }, selector);
+}
+
 /// A candidate's code that a test hands to a harness or a driver, kept under
 /// `tests/fixtures/candidates/<test>/` so it reads as its own language rather
 /// than as a string with its backslashes doubled.

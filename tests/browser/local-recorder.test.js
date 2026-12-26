@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { durationHeader } from "../../web/local-recorder.js";
 import { grant } from "./interview-fixture.js";
-import { functionBody, read } from "./source.js";
+import { functionBody, leaveRoomSource, read } from "./source.js";
 import {
   AUTOPLAY,
   FAKE_MEDIA,
@@ -1451,38 +1451,44 @@ it("microphone loss saves a partial take and ignores a replaced input", async (t
 it("leaving waits for the recording to finish before navigating", async (t) => {
   const page = await setup(t, { pendingStop: true });
   await record(page);
-  await page.evaluate(
-    (source) => {
-      window.navigations = [];
-      const leave = new Function(
-        "scope",
-        `with (scope) { ${source}\n}\nreturn leaveRoom; }`,
-      )({
-        state: { phase: "ending" },
-        beforeUnloadGuard: { dispose() {} },
-        stopEndingClock() {},
-        stopAvatar() {},
-        stopLocalMedia: () => window.local.finish(),
-        localRecording: window.local,
-        window: {
-          location: {
-            set href(value) {
-              window.navigations.push(value);
-            },
+  const source = read("web/interview.js");
+  await page.evaluate((source) => {
+    window.navigations = [];
+    const leave = new Function(
+      "scope",
+      `with (scope) { ${source}\nreturn leaveRoom; }`,
+    )({
+      state: { phase: "ending" },
+      nodes: {},
+      beforeUnloadGuard: { dispose() {} },
+      stopEndingClock() {},
+      stopAvatar() {},
+      stopLocalMedia: () => window.local.finish(),
+      localRecording: window.local,
+      window: {
+        location: {
+          set href(value) {
+            window.navigations.push(value);
           },
         },
-      });
-      window.leaveResult = leave();
-    },
-    functionBody(read("web/interview.js"), "leaveRoom"),
-  );
+      },
+      setTimeout() {},
+      requestTimeoutMs: 10_000,
+      LOBBY_PATH: "/index.html",
+      consumeSelectedPracticeFocus() {},
+      tabStorage: {},
+    });
+    window.leaveResult = leave();
+  }, leaveRoomSource(source));
   await page.waitForFunction(() => window.completeStop);
   assert.deepEqual(await page.evaluate(() => window.navigations), []);
   assert.equal(await page.locator(download).isHidden(), true);
   await page.evaluate(() => window.completeStop());
   await recorderResult(page, "leaveResult");
   await ready(page);
-  assert.deepEqual(await page.evaluate(() => window.navigations), ["/"]);
+  assert.deepEqual(await page.evaluate(() => window.navigations), [
+    "/index.html",
+  ]);
   assert.deepEqual(
     await page.evaluate(() => [window.created.length, window.downloadClicks]),
     [1, 1],
@@ -2171,11 +2177,14 @@ for (const outcome of [
     );
     if (leavesPendingPicker) {
       // Keep the document around so it can receive a grant after Back.
-      await page.route(`${base}/`, (route) => route.fulfill({ status: 204 }));
+      await page.route(`${base}/index.html`, (route) =>
+        route.fulfill({ status: 204 }),
+      );
       await Promise.all([
         page.waitForRequest(
           (request) =>
-            request.isNavigationRequest() && request.url() === `${base}/`,
+            request.isNavigationRequest() &&
+            request.url() === `${base}/index.html`,
           { timeout: 5_000 },
         ),
         page.locator("#audio-check-leave").click(),

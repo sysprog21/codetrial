@@ -9,7 +9,9 @@ import {
   problemAttemptSummaries,
   normalizeProgressEntries,
   normalizeProgressEntry,
+  parseHistoryDestination,
   pendingPageMapProblemId,
+  savedAttemptFragment,
   phaseChartData,
   pickerEntry,
   progressModelFrom,
@@ -1296,4 +1298,25 @@ test("an attempt marks pageMapPending only for unchecked non-blank string proble
     ),
     true,
   );
+});
+
+test("a saved-attempt link parses back to the attempt and revision it names", () => {
+  const attemptId = "a b&revision=9#x/\u00e9";
+  const fragment = savedAttemptFragment(attemptId, 4);
+  assert.deepEqual(new URLSearchParams(fragment.slice(1)).getAll("revision"), [
+    "4",
+  ]);
+  assert.deepEqual(parseHistoryDestination(fragment), {
+    attemptId,
+    expectedRevision: 4,
+  });
+  assert.deepEqual(parseHistoryDestination("#attempt=saved-0"), {
+    attemptId: "saved-0",
+    expectedRevision: 0,
+  });
+  assert.deepEqual(parseHistoryDestination("#attempt-history-title"), {
+    heading: true,
+  });
+  assert.equal(parseHistoryDestination("#attempt="), null);
+  assert.equal(parseHistoryDestination(""), null);
 });

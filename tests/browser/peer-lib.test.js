@@ -144,6 +144,20 @@ test("a code the page does not know is shown as sent, never swallowed", async (t
   );
 });
 
+test("the peer lobby links back to the AI practice lobby, not the root", () => {
+  // Task mode serves an assignment at `/`, so the lobby is only `/index.html`.
+  const html = readFileSync(
+    new URL("../../web/peer-lobby.html", import.meta.url),
+    "utf8",
+  );
+  const links = [
+    ...html.matchAll(
+      /<a class="brand" href="([^"]*)">|<a href="([^"]*)">AI practice<\/a>/g,
+    ),
+  ].map((match) => match[1] ?? match[2]);
+  assert.deepEqual(links, ["/index.html", "/index.html"]);
+});
+
 test("every consent surface states the 30-day retention of workspace data", () => {
   const sentence =
     /Workspace snapshots, your feedback and session details are kept for up to 30 days after the session is created/g;

@@ -773,7 +773,12 @@ export function reportMarkup({
       ${integrityEvidenceMarkup(report)}
       ${atBoard ? "" : finalCodeMarkup(language, code)}
       ${!atBoard && boardImage(exampleDrawing) ? `<figure class="board-final"><figcaption>Example drawing</figcaption><p class="muted small">Saved from your interview. Example drawings do not affect coding or communication scores.</p><img class="report-board" src="${exampleDrawing}" alt="Your final example drawing"></figure>` : ""}
-      ${saveStatus ? `<p id="report-save-status" class="${saveStatus.className}" role="status">${saveStatus.message}</p>` : ""}
+      ${
+        saveStatus
+          ? `<p id="report-save-status" class="${saveStatus.className}" role="status">${saveStatus.message}</p>
+      <div id="report-leave-status" role="status"></div>`
+          : ""
+      }
       <div class="report-actions"><button id="download-report" class="secondary" type="button">Download report (.md)</button><button id="done" type="button"${saveResult === null ? " disabled" : ""}>Done - back to lobby</button></div>
     </div>
   `;
