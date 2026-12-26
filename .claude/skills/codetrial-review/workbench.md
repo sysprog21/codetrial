@@ -302,13 +302,14 @@ A changed submission or an intervening manual reply cancels the running process
 and discards its result. Shutdown terminates the reviewer process group.
 
 A diff over 200 000 bytes is not cut off at the end. The patch of the file the
-question is about goes first and whole. The other files follow smallest first:
+question is about goes first, and whole if it fits. The other files follow smallest first:
 whole while they fit, then as their changed lines alone, then, for a large file
 that is mostly new lines, as its first changed lines from an allowance set
 aside for the purpose, and last as a line giving the added and deleted counts.
-Every file is therefore named with its size, and the evidence lists which were
-reduced, so the reference says what it could not read in full instead of
-guessing about it.
+Every file is therefore named with its size, unless the names alone pass the
+limit, when the question's file keeps up to half of it; the evidence lists
+which files were reduced, so the reference says what it could not read in full
+instead of guessing about it.
 
 The runner receives the pinned diff and author explanation as untrusted data,
 with a strict response schema. It uses an ephemeral read-only Codex invocation,

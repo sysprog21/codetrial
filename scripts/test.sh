@@ -727,7 +727,7 @@ if in_lane portable && ! has_cryptography "$PYTHON"; then
     skip "instructor packaging tests: $PYTHON has no \`cryptography\`; see docs/development.md"
 else
     gate task-package-tests unittest_gate "$ROOT/tests/test_task_package.py"
-    gate task-authoring-tests unittest_gate "$ROOT/tests/test_task_authoring.py"
+    gate task-authoring-tests unittest_gate --processes "$ROOT/tests/test_task_authoring.py"
 fi
 gate gen-problem-cards "$PYTHON" "$ROOT/scripts/gen-problem-cards.py" --check
 gate wire-fixtures node "$ROOT/scripts/gen-wire-fixtures.mjs" --check
@@ -809,6 +809,7 @@ gate --lane browser browser-tests browser_tests static
 gate c-cpp-harness-audit node --test "$ROOT/tests/harness/harness-audit.test.js"
 gate test-timing node "$ROOT/scripts/check-test-timing.mjs"
 gate test-timing-tests unittest_gate "$ROOT/tests/test_check_test_timing.py"
+gate browser-check-script-tests unittest_gate "$ROOT/tests/test_browser_check_script.py"
 gate eslint eslint_gate
 gate --lane all cargo-audit cargo_audit_gate
 
@@ -957,6 +958,12 @@ prune_by_tree()
 # next run, possibly on another branch.
 write_receipt()
 {
+    # One slice of the browser suites is not their lane, so its pass says
+    # nothing. A failure in it is still a failure of the lane.
+    case $1:$lane:${BROWSER_SHARD:-1/1} in
+        false:* | true:rust:* | true:portable:* | true:*:?/1) ;;
+        *) return 0 ;;
+    esac
     [ -n "$receipt_tree" ] || return 0
     dir=$(cd "$ROOT" && git rev-parse --git-common-dir 2> /dev/null) || return 0
     case "$dir" in /*) ;; *) dir=$ROOT/$dir ;; esac

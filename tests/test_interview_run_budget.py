@@ -144,6 +144,8 @@ class Scratch(unittest.TestCase):
         path.write_text(json.dumps(self.manifest(**overrides)))
         return path
 
+    worker = WORKER
+
     def command(self, path, extra):
         return [
             sys.executable,
@@ -162,7 +164,7 @@ class Scratch(unittest.TestCase):
             *extra,
             "--",
             sys.executable,
-            str(WORKER),
+            str(self.worker),
         ]
 
     def launch(self, mode, *, extra=(), env=None, manifest=None, **overrides):
@@ -384,7 +386,7 @@ class PermitServiceTests(Scratch):
         for seq, action in enumerate(ACTIONS, start=1):
             self.assertTrue(self.ask(service, action, seq)["granted"])
         self.assertTrue(self.ask(service, "end", 5)["granted"])
-        self.assertEqual(service.count(), 5)
+        self.assertEqual(len(service.granted), 5)
 
     def test_a_duplicate_is_denied_and_stops_new_work(self):
         service = self.service()
@@ -394,7 +396,7 @@ class PermitServiceTests(Scratch):
             reply, {"v": 1, "granted": False, "reason": "duplicate_action"}
         )
         self.assertFalse(self.ask(service, "mic_1", 2)["granted"])
-        self.assertEqual(service.count(), 1)
+        self.assertEqual(len(service.granted), 1)
 
     def test_every_refused_request_leaves_the_count_untouched(self):
         rows = [
@@ -417,7 +419,7 @@ class PermitServiceTests(Scratch):
                     service, fields.pop("action_id"), fields.pop("seq"), **fields
                 )
                 self.assertEqual((reply["granted"], reply["reason"]), (False, reason))
-                self.assertEqual(service.count(), 0)
+                self.assertEqual(len(service.granted), 0)
         self.assertFalse(self.service().decide("not an object")["granted"])
 
     def test_only_the_reserved_end_is_granted_while_draining(self):
@@ -445,7 +447,7 @@ class PermitServiceTests(Scratch):
         self.assertEqual(
             (reply["granted"], reply["reason"]), (False, "binary_changed:candidate")
         )
-        self.assertEqual(service.count(), 0)
+        self.assertEqual(len(service.granted), 0)
 
 
 class ServedPermitTests(Scratch):
@@ -476,7 +478,7 @@ class ServedPermitTests(Scratch):
         reloaded = self.guard()
         self.assertEqual(reloaded.next_seq, 3)
         reloaded.permit("edit_1")
-        self.assertEqual(self.service.count(), 3)
+        self.assertEqual(len(self.service.granted), 3)
 
     def test_a_guard_that_restarts_its_own_count_is_refused_and_dies(self):
         first = self.guard()
@@ -485,7 +487,7 @@ class ServedPermitTests(Scratch):
         stale.next_seq = 1
         with self.assertRaises(irb.PermitDenied):
             stale.permit("mic_1")
-        self.assertEqual(self.service.count(), 1)
+        self.assertEqual(len(self.service.granted), 1)
         with self.assertRaises(irb.PermitDenied) as raised:
             stale.permit("mic_1")
         self.assertIn("guard is dead", str(raised.exception))
@@ -505,7 +507,7 @@ class ServedPermitTests(Scratch):
         conn.close()
         self.assertTrue(wait_until(lambda: self.service.fault is not None))
         self.assertEqual(self.service.fault, "malformed_request")
-        self.assertEqual(self.service.count(), 0)
+        self.assertEqual(len(self.service.granted), 0)
 
     def test_a_silent_connection_is_dropped_without_a_fault(self):
         conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -818,6 +820,82 @@ class LauncherRunTests(Scratch):
         self.assertLess(exposure["seconds"], 3)
         self.assertEqual(self.grants(), ["candidate_join", "end"])
 
+    # Alive and gone between two ticks, then a clean exit. The launcher's first
+    # resource sample is written on the first tick, and the wait outlasts the
+    # limit, so a launcher that is late to read still charges enough.
+    BRIEF_WORKER = (
+        """
+import json, os, time
+
+path = os.environ["BROWSER_CHECK_BUDGET_TELEMETRY"]
+sample = os.path.join(os.path.dirname(path), "%s")
+deadline = time.monotonic() + 10
+while time.monotonic() < deadline and not os.path.exists(sample):
+    time.sleep(0.02)
+time.sleep(1.5)
+with open(path, "a") as handle:
+    for value in (True, False):
+        handle.write(json.dumps({"event": "agent_alive", "value": value}) + "\\n")
+"""
+        % irb.RESOURCE_SAMPLES_FILE
+    )
+
+    def test_exposure_crossed_between_two_ticks_fails_a_worker_that_exited_clean(self):
+        # Exposure counts from the read before, so a one second tick spends the
+        # whole limit, and the worker has exited 0 by the time it is counted.
+        self.worker = self.root / "brief_worker.py"
+        self.worker.write_text(self.BRIEF_WORKER)
+        result, _ = self.launch(
+            "brief_exposure",
+            limits={"agent_alive_s": 1},
+            scopes=HARD_SCOPES,
+            extra=("--sample-interval", "1"),
+        )
+        self.assertEqual(result.returncode, irb.EXIT_INCOMPLETE_BUDGET, result.stderr)
+        report = self.result()
+        self.assertEqual(report["child_exit"], 0)
+        self.assertEqual(report["budget_failure"], "agent_exposure")
+        self.assertGreaterEqual(report["hard"]["agent_alive_exposure"]["seconds"], 1)
+
+    LATE_WORKER = """
+import importlib.util, json, os, sys, time
+
+spec = importlib.util.spec_from_file_location("irb", os.environ["IRB_MODULE"])
+irb = importlib.util.module_from_spec(spec)
+sys.modules["irb"] = irb
+spec.loader.exec_module(irb)
+samples = os.path.join(os.environ["FAKE_DIR"], "..", "out", "resource-samples.jsonl")
+line = ""
+while not line.endswith("\\n"):
+    time.sleep(0.01)
+    if os.path.exists(samples):
+        with open(samples) as handle:
+            line = handle.readline()
+time.sleep(2.02 - json.loads(line)["elapsed_s"])
+try:
+    irb.WorkerGuard.from_env().permit("candidate_join")
+except irb.PermitDenied:
+    os._exit(0)
+sys.exit(9)
+"""
+
+    def test_a_join_denied_at_the_deadline_is_a_budget_failure(self):
+        # The deadline is at 2 s and the ticks around it from 1.4 s and 2.1 s:
+        # the worker asks just past the deadline and is gone before the second.
+        self.worker = self.root / "late_worker.py"
+        self.worker.write_text(self.LATE_WORKER)
+        result, _ = self.launch(
+            "late",
+            outer_wall_cap_s=5,
+            cleanup_reserve_s=3,
+            selected_duration_s=1,
+            extra=("--sample-interval", "0.7"),
+        )
+        self.assertEqual(result.returncode, irb.EXIT_INCOMPLETE_BUDGET, result.stderr)
+        report = self.result()
+        self.assertEqual(report["child_exit"], 0)
+        self.assertEqual(report["budget_failure"], "wall_budget")
+
     def start_waiting_launcher(self, extra=(), **overrides):
         """A launcher over a worker that waits for it to die; returns the process."""
         path = self.write_manifest(outer_wall_cap_s=60, **overrides)
@@ -954,6 +1032,21 @@ class LauncherRunTests(Scratch):
                 ("--sample-interval", "2"),
                 "at most 1 second",
             ),
+            "a sampler interval that is not a number": (
+                {},
+                ("--sample-interval", "nan"),
+                "at most 1 second",
+            ),
+            "a stale limit nothing can pass": (
+                {},
+                ("--telemetry-stale", "nan"),
+                "--telemetry-stale must be positive",
+            ),
+            "a reap budget that is not a number": (
+                {},
+                ("--reap-budget", "nan"),
+                "--reap-budget must be positive",
+            ),
             "a reap that does not fit the reserve": (
                 {},
                 ("--reap-budget", "9"),
@@ -1002,6 +1095,7 @@ class PreflightHashTests(Scratch):
             sample_interval = 0.5
             reap_budget = 1.5
             resource_cadence = 30.0
+            telemetry_stale = 5.0
 
         manifest = self.manifest()
         self.assertEqual(irb.preflight(manifest, Args, None), [])
@@ -1052,6 +1146,96 @@ class ReapTests(Scratch):
         self.assertEqual(survivors, [])
         self.assertNotIn(other.pid, signalled)
         self.assertTrue(alive(other.pid))
+
+    def test_a_child_forked_by_the_term_handler_is_reaped_too(self):
+        root, child, stranger = 500000001, 500000002, 500000003
+        table = {
+            root: ("S", 1, root, "t1"),
+            stranger: ("S", 1, stranger, "t3"),
+        }
+        signalled = []
+
+        def send(pid, sig):
+            signalled.append((pid, sig))
+            if sig == signal.SIGTERM and root in table:
+                # The worker's handler forks its own cleanup and exits.
+                del table[root]
+                table[child] = ("S", 1, root, "t2")
+            elif sig == signal.SIGKILL and abs(pid) in (root, child):
+                table.pop(child, None)
+
+        tree = irb.OwnedTree(root, root)
+        with mock.patch.object(irb, "process_table", lambda: dict(table)):
+            _, survivors = irb.reap_owned(tree, 0.3, send=send)
+        self.assertEqual(survivors, [])
+        self.assertNotIn(child, table)
+        self.assertNotIn(stranger, {abs(pid) for pid, _ in signalled})
+
+    def test_a_scan_that_missed_the_forked_child_is_not_taken_as_empty(self):
+        root, child = 500000001, 500000002
+        gone = {root: ("Z", 1, root, "t1")}
+        forked = {**gone, child: ("S", 1, root, "t2")}
+        scans = [{root: ("S", 1, root, "t1")}, gone]
+        signalled = []
+
+        def send(pid, sig):
+            signalled.append((pid, sig))
+            if sig == signal.SIGKILL and pid == child:
+                del forked[child]
+
+        tree = irb.OwnedTree(root, root)
+        table = lambda: scans.pop(0) if scans else dict(forked)  # noqa: E731
+        with mock.patch.object(irb, "process_table", table):
+            _, survivors = irb.reap_owned(tree, 0.3, send=send)
+        self.assertEqual(survivors, [])
+        self.assertIn((child, signal.SIGKILL), signalled)
+
+
+class TelemetryExposureTests(Scratch):
+    def telemetry(self, late=()):
+        """A telemetry over a scripted clock; `late` lands after the first read."""
+        test = self
+        self.now = 10.0
+        self.path = self.root / "telemetry.jsonl"
+        self.path.write_text("")
+        late = list(late)
+
+        class Scripted(irb.Telemetry):
+            def _read(self, now):
+                alive = super()._read(now)
+                if late:
+                    # Descheduled between reading the file and returning.
+                    test.log(*late)
+                    late.clear()
+                    test.now += 1.1
+                return alive
+
+        return Scripted(str(self.path), clock=lambda: self.now)
+
+    def log(self, *values):
+        with open(self.path, "a") as handle:
+            for value in values:
+                handle.write(json.dumps({"event": "agent_alive", "value": value}))
+                handle.write("\n")
+
+    def test_time_that_passes_while_a_read_returns_is_charged(self):
+        telemetry = self.telemetry(late=(True, False))
+        telemetry.poll()
+        telemetry.poll()
+        self.assertAlmostEqual(telemetry.alive_s, 1.1)
+
+    def test_an_agent_alive_across_reads_is_charged_once(self):
+        telemetry = self.telemetry()
+        self.log(True)
+        for _ in range(4):
+            self.now += 0.5
+            telemetry.poll()
+        self.log(False)
+        self.now += 0.5
+        telemetry.poll()
+        self.now += 5
+        telemetry.poll()
+        self.assertAlmostEqual(telemetry.alive_s, 2.5)
 
 
 class RootEnrollmentTests(Scratch):
@@ -1990,7 +2174,7 @@ class WorkerGuardNodeTests(Scratch):
         self.assertEqual(first["granted"], ["candidate_join", "mic_1"])
         _, reloaded = self.drive("edit_1", "board_1", "end")
         self.assertEqual(reloaded["granted"], ["edit_1", "board_1", "end"])
-        self.assertEqual(self.service.count(), 5)
+        self.assertEqual(len(self.service.granted), 5)
 
     def test_a_denied_action_is_not_dispatched_and_kills_the_guard(self):
         _, out = self.drive("candidate_join", "candidate_join", "mic_1")
@@ -1998,7 +2182,7 @@ class WorkerGuardNodeTests(Scratch):
         self.assertEqual(out["dispatched"], ["candidate_join"])
         self.assertEqual(out["denied"]["candidate_join"], "duplicate_action")
         self.assertIn("guard is dead", out["denied"]["mic_1"])
-        self.assertEqual(self.service.count(), 1)
+        self.assertEqual(len(self.service.granted), 1)
 
     def test_a_manifest_the_launcher_did_not_hash_ends_the_worker_before_any_ask(self):
         for env, expected in (
@@ -2014,7 +2198,7 @@ class WorkerGuardNodeTests(Scratch):
                 result, out = self.drive("candidate_join", **env)
                 self.assertEqual(result.returncode, 2)
                 self.assertIn(expected, out["refused"])
-        self.assertEqual(self.service.count(), 0)
+        self.assertEqual(len(self.service.granted), 0)
 
     def test_without_a_budget_the_guard_is_absent(self):
         _, out = self.drive(
@@ -2031,7 +2215,7 @@ class WorkerGuardNodeTests(Scratch):
         )
         self.assertEqual(out["denied"], {})
         self.assertEqual(sorted(out["granted"]), sorted(ACTIONS))
-        self.assertEqual(self.service.count(), 4)
+        self.assertEqual(len(self.service.granted), 4)
 
     def test_a_silent_launcher_denies_within_the_timeout(self):
         stub = str(self.root / "silent.sock")
@@ -2342,13 +2526,14 @@ class ResourceRunTests(Scratch):
         self.assertTrue((self.out / "incomplete_artifact.json").exists())
         self.assertTrue((self.out / "incomplete_budget.json").exists())
 
-    def test_a_zero_or_negative_resource_cadence_is_refused_before_launch(self):
-        for value in ("0", "-5"):
+    def test_a_resource_cadence_that_bounds_nothing_is_refused_before_launch(self):
+        for value in ("0", "-5", "nan", "inf", "1e-320"):
             self.out = self.root / f"out{value}"
             result, _ = self.launch("linger", extra=("--resource-cadence", value))
             self.assertEqual(result.returncode, irb.EXIT_PREFLIGHT, result.stderr)
             self.assertIn("--resource-cadence must be positive", result.stderr)
             self.assertFalse((self.out / irb.RESOURCE_SAMPLES_FILE).exists())
+            self.assertFalse((self.fake / "pids").exists())
 
     def capture_file(self, qualification):
         path = self.root / "capture.json"
@@ -2470,6 +2655,7 @@ class JoinHashLimitTests(Scratch):
         sample_interval = 0.5
         reap_budget = 1.5
         resource_cadence = 30.0
+        telemetry_stale = 5.0
 
     def args(self, value=None):
         namespace = type("Args", (self.Args,), {})
@@ -2679,10 +2865,23 @@ class JoinPermitHashTests(Scratch):
         self.assertEqual(
             (reply["granted"], reply["reason"]), (False, "join_hash_too_slow")
         )
-        self.assertEqual(over.count(), 0)
+        self.assertEqual(len(over.granted), 0)
         self.assertEqual(over.phase, "draining")
         self.assertEqual(over.fault, "join_hash_too_slow")
         self.assertFalse(self.ask(over, "candidate_join", 1)["granted"])
+
+    def test_a_hash_that_crosses_the_deadline_does_not_grant_the_join(self):
+        now = [9.9]
+
+        def hasher(path):
+            now[0] += 0.15
+            return self.pin
+
+        _, service = self.build(hasher, clock=lambda: now[0])
+        service.new_work_deadline = 10.0
+        reply = self.ask(service, "candidate_join", 1)
+        self.assertEqual((reply["granted"], reply["reason"]), (False, "draining"))
+        self.assertTrue(self.ask(service, "end", 1)["granted"])
 
     def serve(self, hasher):
         _, service = self.build(hasher)
@@ -2705,7 +2904,7 @@ class JoinPermitHashTests(Scratch):
         elapsed = time.monotonic() - started
         self.assertGreaterEqual(elapsed, 0.6)
         self.assertLess(elapsed, irb.PERMIT_TIMEOUT_S)
-        self.assertEqual(service.count(), 1)
+        self.assertEqual(len(service.granted), 1)
         self.assertIsNone(guard.dead)
 
     def test_a_join_permit_over_the_ceiling_is_denied_not_granted_late(self):
@@ -2720,7 +2919,7 @@ class JoinPermitHashTests(Scratch):
             guard.permit("candidate_join")
         self.assertIn("join_hash_too_slow", str(caught.exception))
         self.assertLess(time.monotonic() - started, irb.PERMIT_TIMEOUT_S)
-        self.assertEqual(service.count(), 0)
+        self.assertEqual(len(service.granted), 0)
         self.assertNotIn('"grant"', Path(self.ledger).read_text())
 
 

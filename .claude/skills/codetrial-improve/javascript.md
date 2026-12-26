@@ -37,7 +37,7 @@ the page tests do not pin needs its own node test, as that file has.
 
 ## Splitting a file
 
-A new `web/*.js` file is embedded without being listed anywhere: `rust-embed`
+A new `web/*.js` file is embedded without being listed anywhere: `build.rs`
 takes the `web/` folder, and only a page's entry module has a `<script>` tag in
 its HTML, by an absolute path such as `/task.js`. Every other file is imported by
 a relative path that keeps the `.js` extension, or started as a Worker by an

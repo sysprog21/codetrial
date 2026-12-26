@@ -1135,13 +1135,6 @@ async function soakInterview(
       record(final, null, null);
       throw failure(final.reasons);
     }
-    if (final.watchdogRebuildsTotal > 0) {
-      console.log(
-        `soak: ${final.watchdogRebuildsTotal} rebuild(s) from local state after a reply timeout, ${final.strictCapEligibleTotal} counting toward the strict cap`,
-      );
-    }
-    for (const note of final.diagnostics) console.log(`soak: ${note}`);
-
     // Each replacement is held to the reply it owed. The last one may have been
     // read on the final tick and its reply still be on the way, so it gets a
     // bounded window before a reply that has not finished counts against it.
@@ -1152,6 +1145,8 @@ async function soakInterview(
     }
     refresh();
     await stopMarking();
+    // Judged again: the wait can bring in the GoAway's expiry or a rebuild.
+    const settled = judge(true);
     const replies = coverage(true);
     const parsedEpisodes = parseEpisodes(evidenceText(), roomName);
     const unaccounted = replacementsWithoutEpisode(
@@ -1167,6 +1162,12 @@ async function soakInterview(
           : "a rotation was logged but no replacement start/end lines were",
       );
     }
+    if (settled.watchdogRebuildsTotal > 0) {
+      console.log(
+        `soak: ${settled.watchdogRebuildsTotal} rebuild(s) from local state after a reply timeout, ${settled.strictCapEligibleTotal} counting toward the strict cap`,
+      );
+    }
+    for (const note of settled.diagnostics) console.log(`soak: ${note}`);
     for (const e of replies.episodes) {
       console.log(
         `soak episode ${e.episode} trigger=${e.trigger} result=${e.result}: ${e.status} (${e.class}) ${e.reasons.join("; ")}`,
@@ -1185,8 +1186,12 @@ async function soakInterview(
       audio = await judgeSettledSwapAudio(page, replies, "soak", SETTLE);
     }
 
-    const result = record(final, replies, audio);
-    const detail = [...replies.reasons, ...(audio?.reasons ?? [])];
+    const result = record(settled, replies, audio);
+    const detail = [
+      ...settled.reasons,
+      ...replies.reasons,
+      ...(audio?.reasons ?? []),
+    ];
     console.log(
       `soak verdict mode=${result.mode} verdict=${result.verdict} structural=${result.structural_verdict} strict=${result.strict_verdict} qualification=${result.qualification} watchdog_rebuilds_total=${result.watchdog_rebuilds_total} strict_cap_eligible_total=${result.strict_cap_eligible_total} exposure_s=${result.exposure_s ?? "unknown"}`,
     );
@@ -1196,7 +1201,7 @@ async function soakInterview(
       );
     }
     if (result.verdict !== "pass") {
-      throw failure(detail.length > 0 ? detail : final.reasons);
+      throw failure(detail);
     }
   } finally {
     await swapMarker?.halt();

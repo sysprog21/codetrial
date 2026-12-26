@@ -110,8 +110,8 @@ def spells(name: str, text: str) -> bool:
     words = spelled_words(text)
     for start in range(len(words)):
         joined = ""
-        for word in words[start:]:
-            joined += word
+        for index in range(start, len(words)):
+            joined += words[index]
             if joined == target:
                 return True
             if len(joined) >= len(target):

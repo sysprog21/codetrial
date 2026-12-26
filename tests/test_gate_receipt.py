@@ -74,6 +74,23 @@ class ReceiptTests(unittest.TestCase):
     def head_tree(self, root):
         return support.sh("git rev-parse 'HEAD^{tree}'", root).stdout.strip()
 
+    def test_a_browser_shard_leaves_no_pass_for_the_whole_lane(self):
+        rows = [
+            ("all", "1/3", "true", False),
+            ("browser", "3/3", "true", False),
+            ("browser", "1/3", "false", True),
+            ("browser", "1/1", "true", True),
+            ("browser", "", "true", True),
+            ("portable", "1/3", "true", True),
+        ]
+        for lane, shard, verdict, kept in rows:
+            with self.subTest(lane=lane, shard=shard, verdict=verdict):
+                root = self.repo()
+                self.run_gate(
+                    root, f"BROWSER_SHARD={shard}", verdict=verdict, lane=lane
+                )
+                self.assertEqual((self.folder(root) / f"{lane}.json").exists(), kept)
+
     def test_a_clean_tree_is_the_head_tree(self):
         root = self.repo()
         self.run_gate(root)

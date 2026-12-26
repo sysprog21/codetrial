@@ -274,8 +274,14 @@ class Reviewer:
         core = next((e for e in entries if e[4]), None)
         rest = [e for e in entries if not e[4]]
         large = [e for e in rest if len(e[1].encode()) > 4 * OPENING]
-        # A count line is about 100 bytes; keep room for one per file.
-        room = limit - 150 * len(entries)
+
+        def count_line(entry):
+            return f"# {entry[0]}: +{entry[2]} -{entry[3]}, not shown\n"
+
+        # Room is kept for a count line per file and the marker of a cut one.
+        # In a change of very many files that can be all there is, and then the
+        # asked file still gets half.
+        room = limit - sum(len(count_line(e).encode()) + 50 for e in entries)
         parts, condensed, opening, counted = {}, [], [], []
 
         def changed_only(text):
@@ -295,18 +301,20 @@ class Reviewer:
         if core:
             # First, with all of the room: the passage asked about is why the
             # reviewer was called, and must not be cut for what comes after it.
-            if len(core[1].encode()) <= room:
+            allowed = max(room, limit // 2)
+            if len(core[1].encode()) <= allowed:
                 parts[id(core)] = core[1]
             else:
-                parts[id(core)] = start_of(core[1], room)
+                parts[id(core)] = start_of(core[1], allowed)
                 opening.append(core[0])
             room -= len(parts[id(core)].encode())
+        room = max(0, room)
         # Then an allowance for the opening lines of the large files, out of
         # what is left, so a large new file is not reduced to a count.
         pool = min(OPENING * len(large), room // 2)
         room -= pool
         for entry in sorted(rest, key=lambda e: len(e[1].encode())):
-            name, text, added, deleted, _ = entry
+            name, text = entry[:2]
             if len(text.encode()) <= room:
                 parts[id(entry)] = text
                 room -= len(text.encode())
@@ -320,11 +328,17 @@ class Reviewer:
                 opening.append(name)
                 pool -= take
             else:
-                parts[id(entry)] = f"# {name}: +{added} -{deleted}, not shown\n"
+                parts[id(entry)] = count_line(entry)
                 counted.append(name)
         ordered = ([core] if core else []) + rest
+        shown = "".join(parts[id(e)] for e in ordered)
+        if len(shown.encode()) > limit:
+            # Only count lines are left to cut here, and `counted` names them.
+            cut = "# ... more files not shown\n"
+            shown = shown.encode()[: limit - len(cut)].decode(errors="ignore")
+            shown = shown[: shown.rfind("\n") + 1] + cut
         return (
-            "".join(parts[id(e)] for e in ordered),
+            shown,
             condensed,
             opening,
             counted,

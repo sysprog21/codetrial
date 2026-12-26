@@ -559,12 +559,27 @@ class TaskAuthoringTests(unittest.TestCase):
             self.assertIn("exists", str(refused.exception))
             self.assertEqual((existing / "keep").read_text(), "kept")
 
+    def test_a_second_set_up_leaves_the_first_ones_directory_alone(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            environment = Path(temporary) / "tools"
+
+            def overtaken(argv):
+                # Another set-up starts while this one runs its first command.
+                (environment / "installed").write_text("by the first")
+                with self.assertRaises(SystemExit):
+                    runtime._set_up(Path(sys.executable), environment)
+                self.assertTrue((environment / "installed").exists())
+
+            with mock.patch.object(runtime.subprocess, "check_call", overtaken):
+                runtime._set_up(Path(sys.executable), environment)
+            self.assertEqual((environment / "installed").read_text(), "by the first")
+
     def test_a_failed_set_up_leaves_nothing_behind(self):
         with tempfile.TemporaryDirectory() as temporary:
             environment = Path(temporary) / "tools"
 
             def fail(argv):
-                environment.mkdir()
+                (environment / "bin").mkdir()
                 raise subprocess.CalledProcessError(1, argv)
 
             with mock.patch.object(runtime.subprocess, "check_call", fail):
