@@ -389,7 +389,7 @@ class PreflightWiringTests(unittest.TestCase):
         self.assertIn("preflight", ancestors(support.job("release")))
 
 
-def evaluate(condition, event, results, cancelled=False, outputs=None):
+def evaluate(condition, event, results, cancelled=False, outputs=None, pull=None):
     """A job condition over an event and the results of the jobs it needs.
 
     Enough of GitHub's expression language for what this workflow writes. It
@@ -403,13 +403,23 @@ def evaluate(condition, event, results, cancelled=False, outputs=None):
         r"needs\.([a-z-]+)\.outputs\.(\w+)", lambda m: f"O[{m[1] + '.' + m[2]!r}]", text
     )
     text = text.replace("github.event_name", "E")
-    text = re.sub(r"github\.event\.pull_request\.[a-z_.]+", "'same'", text)
+    text = re.sub(
+        r"github\.event\.pull_request\.([a-z_.]+)",
+        lambda m: f"P.get({m[1]!r}, 'same')",
+        text,
+    )
     text = text.replace("github.repository", "'same'")
     text = text.replace("github.ref", "'refs/heads/main'")
     text = text.replace("!cancelled()", "(not C)").replace("always()", "True")
     text = re.sub(r"!(?!=)", "not ", text)
     text = text.replace("&&", " and ").replace("||", " or ")
-    scope = {"E": event, "R": results, "O": outputs or {}, "C": cancelled}
+    scope = {
+        "E": event,
+        "R": results,
+        "O": outputs or {},
+        "C": cancelled,
+        "P": pull or {},
+    }
     return bool(eval(text, {"__builtins__": {}}, scope))
 
 
@@ -438,6 +448,69 @@ def simulate(event, preflight_fails=False):
         failed = name == "preflight" and preflight_fails
         results[name] = "skipped" if not runs else "failure" if failed else "success"
     return results
+
+
+class WindowsClippyJobTests(unittest.TestCase):
+    def setUp(self):
+        self.body = support.job("windows-clippy")
+
+    def test_lints_every_target_of_both_crates_and_runs_no_test(self):
+        self.assertEqual("windows-2025", header(self.body, "runs-on"))
+        commands = re.findall(r"^ +(?:- )?run: (.+)$", steps_text(self.body), re.M)
+        self.assertEqual(
+            [
+                "rustup toolchain install",
+                "cargo clippy --locked --workspace --all-targets -- -D warnings",
+                "cargo clippy --locked --workspace --all-targets"
+                " --manifest-path desktop/Cargo.toml --target-dir target/desktop"
+                " -- -D warnings",
+            ],
+            commands,
+        )
+        self.assertNotIn("cargo test", self.body)
+
+    def test_replaces_the_linux_linker_flag(self):
+        env = support.section(self.body, "\n    env:\n", "\n    steps:", "env")
+        self.assertEqual(
+            ["-C target-feature=+crt-static"],
+            re.findall(r"^      RUSTFLAGS: (.+)$", env, re.M),
+        )
+
+    def test_runs_whenever_the_gate_lanes_do(self):
+        # `check` needs success from both, and `ConditionModelTests` drives
+        # the `gates` condition through `simulate()`. The one clause added
+        # skips a pull request from a fork's main, which the gates refuse.
+        gates = header(support.job("gates"), "if").removesuffix(" }}")
+        fork_main = (
+            "(github.event_name != 'pull_request'"
+            " || github.event.pull_request.head.repo.full_name == github.repository"
+            " || github.event.pull_request.head.ref != 'main')"
+        )
+        self.assertEqual(f"{gates} && {fork_main} }}}}", header(self.body, "if"))
+
+    def test_skips_a_pull_request_from_a_forks_main(self):
+        condition = header(self.body, "if")
+        passed = {"preflight": "success"}
+        fork = {"head.repo.full_name": "fork"}
+        self.assertFalse(
+            evaluate(
+                condition, "pull_request", passed, pull=fork | {"head.ref": "main"}
+            )
+        )
+        self.assertTrue(
+            evaluate(
+                condition, "pull_request", passed, pull=fork | {"head.ref": "topic"}
+            )
+        )
+        self.assertTrue(
+            evaluate(condition, "pull_request", passed, pull={"head.ref": "main"})
+        )
+
+    def test_the_aggregate_requires_it(self):
+        self.assertIn("preflight", needs_of(self.body))
+        body = support.job("check")
+        self.assertIn("windows-clippy", needs_of(body))
+        self.assertIn("WINDOWS: ${{ needs.windows-clippy.result }}", body)
 
 
 class ConditionModelTests(unittest.TestCase):
@@ -483,11 +556,12 @@ class ConditionModelTests(unittest.TestCase):
 class AggregatePreflightTests(unittest.TestCase):
     """Run the aggregate job's own script over preflight results."""
 
-    def run_check(self, preflight, gates="success", audit="success"):
+    def run_check(self, preflight, gates="success", windows="success", audit="success"):
         script = run_blocks(support.job("check"))[0]
         env = dict(
             os.environ,
             GATES=gates,
+            WINDOWS=windows,
             AUDIT=audit,
             PLAN="skipped",
             MUTANTS="skipped",
@@ -515,6 +589,12 @@ class AggregatePreflightTests(unittest.TestCase):
         done = self.run_check("success", audit="failure")
         self.assertEqual(1, done.returncode)
         self.assertIn("avatar pin", done.stdout)
+
+    def test_only_a_windows_clippy_success_passes(self):
+        for result in ("failure", "skipped", "cancelled"):
+            done = self.run_check("success", windows=result)
+            self.assertEqual(1, done.returncode, result)
+            self.assertIn("windows clippy", done.stdout.lower(), result)
 
 
 # The files whose change can make a supported avatar fail to load: the

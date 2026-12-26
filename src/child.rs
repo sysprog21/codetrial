@@ -2,7 +2,7 @@
 
 use std::ffi::OsStr;
 use std::path::PathBuf;
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, ExitStatus};
 use std::time::{Duration, Instant};
 
 /// Kill the child's process group, where there are groups: its id is the
@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 pub(crate) fn kill_group(child: &mut Child) {
     #[cfg(unix)]
     {
+        use std::process::{Command, Stdio};
         let group = format!("-{}", child.id());
         let _status = Command::new("kill")
             .args(["-KILL", "--", &group])

@@ -29,9 +29,10 @@ CI runs one `gates (<lane>)` job per lane in parallel: `gates (rust)`,
 `gates (browser 2/3)` and `gates (browser 3/3)`
 (`BROWSER_SHARD=1/3 ./scripts/test.sh browser` runs one
 locally). The `check` job only collects their
-results, the independent `audit` job and the mutation jobs', so its log does
-not say what failed: open the failing lane, `audit`, `plan-mutants` job or
-`mutants` shard. On a pull request the portable lane checks the commit
+results and those of the independent `audit` and `windows clippy` jobs and the
+mutation jobs, so its log does not say what failed: open the failing lane,
+`audit`, `windows clippy`, `plan-mutants` job or `mutants` shard. On a pull
+request the portable lane checks the commit
 messages first, and a bad message skips the rest of that lane only. A gate
 names its lane where it is declared, one naming none is portable, and a test
 proves the three lanes plus the independent audit cover the full run.

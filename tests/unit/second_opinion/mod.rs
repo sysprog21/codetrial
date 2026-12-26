@@ -22,6 +22,14 @@ const FORBIDDEN_FLAGS: &[&str] = &[
     "--settings",
 ];
 
+/// Creates `path`, readable by its owner only where the platform has modes.
+pub(super) fn create_private_dir(path: &Path) {
+    let builder = &mut std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(builder, 0o700);
+    builder.create(path).unwrap();
+}
+
 /// A private directory of stub binaries under a random name, created
 /// exclusively with mode 0700 and removed when dropped.
 struct Stubs {
@@ -38,10 +46,7 @@ impl Stubs {
     fn new() -> Self {
         let name = crate::accounts::random_token(12).unwrap();
         let dir = std::env::temp_dir().join(format!("codetrial-second-opinion-test-{name}"));
-        let mut builder = std::fs::DirBuilder::new();
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder.create(&dir).unwrap();
+        create_private_dir(&dir);
         Self { dir }
     }
 
@@ -750,10 +755,7 @@ fn codex_checks_features_before_reading_a_document_in_its_ephemeral_profile() {
     }
     let stubs = Stubs::new();
     let store = stubs.dir().join("auth");
-    let mut builder = std::fs::DirBuilder::new();
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(&store).unwrap();
+    create_private_dir(&store);
     std::fs::write(store.join("auth.json"), "{}").unwrap();
     let peer = r#"
 import json, os, sys
@@ -937,10 +939,7 @@ fn auto_discovers_each_cli_and_requires_one_eligible_runner() {
     let path = stubs.bare();
     let home = stubs.logged_in();
     let store = stubs.dir().join("codex-login");
-    let mut builder = std::fs::DirBuilder::new();
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(&store).unwrap();
+    create_private_dir(&store);
     std::fs::write(store.join("auth.json"), "{}").unwrap();
     let select = |mode| {
         super::discover(
