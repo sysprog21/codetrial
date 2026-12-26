@@ -230,3 +230,26 @@ fn an_incomplete_report_is_logged_on_one_bounded_line() {
     let long = vec!["x".repeat(10_000); 40];
     assert!(incomplete_line("refused", &long).len() < 6 * (MAX_ERROR_CHARS + 10));
 }
+
+#[test]
+fn only_a_false_definition_the_coding_list_can_hold_and_leaves_out_is_uncorrected() {
+    let missing = |verdicts: &[&str], improvements: &[&str]| {
+        let checks = verdicts.iter().map(|v| serde_json::json!({ "verdict": v }));
+        uncorrected_definitions(&serde_json::json!({
+            "conceptChecks": checks.collect::<Vec<_>>(),
+            "codingFeedback": { "improvements": improvements },
+        }))
+    };
+    let correct = [
+        "You said that X, which is false.",
+        "You wrote Y, which is false.",
+    ];
+    let other = [
+        "You said it returns false.",
+        "You said it stops when the flag is false.",
+        "State the invariant, which is false.",
+    ];
+    assert_eq!(missing(&["false", "corrected"], &other), Some(1));
+    assert_eq!(missing(&["false", "false"], &correct), None);
+    assert_eq!(missing(&["false"; 6], &correct), Some(2));
+}

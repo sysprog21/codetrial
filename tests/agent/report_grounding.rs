@@ -140,20 +140,47 @@ fn a_late_spoken_restatement_does_not_date_the_same_comment() {
 /// last-statement half after the transcript, which it has to follow.
 #[test]
 fn report_rules_correct_a_false_definition_the_candidate_still_holds() {
-    for mode in [InterviewMode::Coding, InterviewMode::Whiteboard] {
+    for (mode, noted, shown, sample, look) in [
+        (
+            InterviewMode::Coding,
+            "in a code comment of their own",
+            "in the final code",
+            "report",
+            "if there is code, their own comments in it, not the starter code's",
+        ),
+        (
+            InterviewMode::Whiteboard,
+            "on the board",
+            "on the last board image",
+            "boardReport",
+            "if a board is attached, the writing on it",
+        ),
+    ] {
         let rules = report_system_instruction(mode, false)
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
         for rule in [
+            &format!(
+                "A correct one they wrote {noted} corrects a false one they said, but a false one still {shown} is held"
+            ),
+            &format!("quote what they `wrote` about it {noted}"),
+            &format!(
+                "a correct definition {noted} counts as the last, but a false one still {shown} makes the verdict \"false\""
+            ),
             "their last general definition of each concept as what they hold",
             "except that a Repeat restatement is still judged as it stood when they first moved on",
             "or the interviewer using the right term, does not close it",
-            "Each false one gets its own item at the front of `codingFeedback.improvements`",
+            "one entry for each concept the solution relies on",
+            "With more than 8, list the false ones first, then the corrected ones, then the rest",
+            "\"false\" when the last definition they said or wrote is false",
+            "Each \"false\" one gets its own item at the front of `codingFeedback.improvements`",
+            "in two short sentences of under 400 characters together",
             "\"You said that every X is Y, which is false.\"",
+            "opening with \"You wrote\" instead when they wrote that claim but never said it",
             "when they confused it with another concept, what that one requires",
             "the communication list never repeats the correction",
-            "in either list faults its definition",
+            "If the verdict is \"corrected\" or \"true\", the concept is closed: no improvement, drill or self-review check in either list faults its definition, the earlier version or the need to get it right the first time, except an item about a Repeat restatement as it stood when they first moved on;",
             "A mistake in code or reasoning that uses the concept is still judged on its own",
             "Loose shorthand that asserts nothing false gets no improvement",
         ] {
@@ -161,11 +188,34 @@ fn report_rules_correct_a_false_definition_the_candidate_still_holds() {
         }
         let scoring = rules.find("Concept definitions: before scoring");
         assert!(scoring.is_some() && scoring < rules.find("Decision rule:"));
+        let brief = prompt_samples()[sample].to_string();
+        assert_eq!(
+            brief.contains("STARTER CODE"),
+            mode == InterviewMode::Coding
+        );
+        let (_, reminder) = brief.split_once("END UNTRUSTED TRANSCRIPT").unwrap();
+        assert!(reminder.contains(&format!("its last line and, {look}. A definition the candidate corrected in either place is not held and earns no improvement, except an item about a Repeat restatement as it stood when they first moved on, unless a false one is still {shown}.")));
     }
+}
 
-    let samples = prompt_samples();
-    let brief = samples["report"].as_str().expect("the brief is text");
-    let reminder = brief.find("Check the transcript through its last line.");
-    let transcript_end = brief.find("END UNTRUSTED TRANSCRIPT");
-    assert!(transcript_end.is_some() && transcript_end < reminder);
+/// The starter shown is the one for the final language, fenced on its own lines
+/// though this one ends without a newline.
+#[test]
+fn the_brief_shows_the_starter_of_the_final_language() {
+    let problem = PROBLEMS.iter().find(|problem| {
+        problem.variant().starters[0]
+            .1
+            .contains("backfillSealedPockets")
+    });
+    let brief = report_prompt(ReportPromptInput {
+        language: "java",
+        ..report_input(problem.unwrap())
+    });
+    let (_, shown) = brief.split_once("comments included:\n```\n").unwrap();
+    let (starter, _) = shown.split_once("\n```\n").unwrap();
+    assert!(
+        starter.contains("backfillSealedPockets(char[][] board)"),
+        "{starter}"
+    );
+    assert!(starter.ends_with("\n}"), "{starter}");
 }

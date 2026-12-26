@@ -9,6 +9,7 @@ use super::material::{
 use super::nudges::BEHAVIORAL_ROUND_MARK;
 use super::progress::released_follow_ups;
 use crate::agent::phase_judge::MAX_PHASE_JUDGE_QUOTE_CHARS;
+use crate::agent::report::{MAX_CONCEPT_CHECKS, MAX_FEEDBACK_ITEM_CHARS, MAX_FEEDBACK_ITEMS};
 use crate::agent::{
     FrameworkEvidence, InterviewLoop, InterviewMode, MAX_INTERIM_LINE_CHARS,
     MAX_INTERIM_LINES_PER_REVIEW, Problem, RUBRIC_VERSION, RuntimeState, evidence_kind_id,
@@ -717,11 +718,17 @@ pub fn report_prompt(input: ReportPromptInput<'_>) -> String {
             board_work_block(input.board_attached)
         )
     } else {
+        let starter = variant
+            .starter(input.language)
+            .map_or(String::new(), |starter| {
+                format!("STARTER CODE the platform put in the editor; the candidate wrote none of it, comments included:\n```\n{}\n```\n\n", starter.trim_end())
+            });
         format!(
-            "{EDITOR_MATERIAL}\n\n{}",
+            "{starter}{EDITOR_MATERIAL}\n\n{}",
             untrusted_block("EDITOR", &format!(" ({})", input.language), final_code)
         )
     };
+    let (written_definitions, _, still_shown) = definition_sites(input.interview_mode);
     let execution = if whiteboard {
         WHITEBOARD_EXECUTION.to_string()
     } else {
@@ -750,7 +757,7 @@ Common pitfalls: {}{reference_notes}
 
 {}
 
-Check the transcript through its last line. A definition the candidate corrected there is not held: it earns no improvement. A false general definition of a concept the solution relies on, still held, gets one improvement saying it is false and why; when there are more than the list holds, correct the ones the solution relies on most.
+Check the transcript through its last line and, {written_definitions}. A definition the candidate corrected in either place is not held and earns no improvement, except an item about a Repeat restatement as it stood when they first moved on, unless a false one is still {still_shown}. A false general definition of a concept the solution relies on, still held, gets one improvement saying it is false and why; when there are more than the list holds, correct the ones the solution relies on most.
 
 {communication_evidence}
 
@@ -845,6 +852,24 @@ const WHITEBOARD_SCORING: &str = r#"1. codingScore — the solution the candidat
    is itself an explanation, so weigh whether it is organized enough to follow;
    never judge handwriting, neatness, or drawing skill."#;
 
+/// Where a definition the candidate wrote is looked for, how the rules name one
+/// written there, and where a false one still stands at the end.
+const fn definition_sites(mode: InterviewMode) -> (&'static str, &'static str, &'static str) {
+    if mode.is_whiteboard() {
+        (
+            "if a board is attached, the writing on it",
+            "on the board",
+            "on the last board image",
+        )
+    } else {
+        (
+            "if there is code, their own comments in it, not the starter code's",
+            "in a code comment of their own",
+            "in the final code",
+        )
+    }
+}
+
 /// The reviewer's role, the scoring, the schema and the rules for filling it
 /// in: the same document for every interview held at one surface, sent as the
 /// system instruction ahead of the brief.
@@ -937,6 +962,7 @@ pub fn report_system_instruction(mode: InterviewMode, example_drawings: bool) ->
                  clarification, as the rule on typed editor comments above says.\n ",
         )
     };
+    let (_, noted, still_shown) = definition_sites(mode);
     format!(
         r#"You are the hiring-committee reviewer for a technical interview. Evaluate
 the candidate strictly but fairly, like a FAANG debrief, from the interview brief
@@ -958,7 +984,9 @@ Apply the unassessed verdict rule in that case.
 
 Concept definitions: before scoring, read the whole transcript for general
 definitions the candidate states for a concept their solution relies on, and take
-their last general definition of each concept as what they hold. A definition they
+their last general definition of each concept as what they hold. A correct one they
+wrote {noted} corrects a false one they said, but a false one still
+{still_shown} is held. A definition they
 corrected earns exactly what stating it correctly the first time would earn, in
 both scores, except that a Repeat restatement is still judged as it stood when
 they first moved on. A false one they still hold at the end is an open gap;
@@ -1033,7 +1061,7 @@ Grounding rules — a real debrief cites evidence:
   mandatory.
 
 Return ONLY the JSON object the response schema defines, no markdown fences:
-codingScore (integer 0-100) and communicationScore (integer 0-100, or `null`
+conceptChecks (below); codingScore (integer 0-100) and communicationScore (integer 0-100, or `null`
 when communication is unassessed); decision ("HIRE" or
 "NO_HIRE"); summary (3-4 sentences written to the candidate as "you");
 codingFeedback and communicationFeedback, each with strengths and improvements;
@@ -1044,7 +1072,7 @@ frameworkAssessment with rubricVersion {rubric_version} and one phase entry each
 for Repeat, Example, Algorithm, Coding, Test, Optimizations, Situation, Task,
 Action and Result in that order, each with a score (integer 0-100 or null); and
 followUps, one entry per follow-up the brief lists, as it describes.
-Each strengths/improvements list must contain 2 to 4 concrete, specific items
+Each strengths/improvements list must contain 2 to {MAX_FEEDBACK_ITEMS} concrete, specific items
 grounded in the rolling assessment, the transcript, and {material}, never generic
 filler, and no item may repeat another in the same list. A session with little to praise still holds two
 distinct observations: a clarifying question asked, uncertainty admitted instead
@@ -1054,26 +1082,36 @@ exception is unassessed communication: communication strengths and
 improvements must both be empty, because editor and test activity cannot
 establish spoken communication or ground a communication critique.
 
-Before writing either improvements list, decide for each defined concept whether
-the candidate's last general definition of it is true. Each false one gets its own item at
-the front of `codingFeedback.improvements`, in two short sentences:
+Fill `conceptChecks` first, one entry for each concept the solution relies on
+that the candidate said or wrote a general definition of, such as "a stack is ...";
+only using a term, even loosely, is not one. With more than {MAX_CONCEPT_CHECKS}, list the
+false ones first, then the corrected ones, then the rest, in each group those the
+solution relies on most first. Quote what they `said` about it, quote what they `wrote` about it
+{noted}, then the `verdict`: "false" when the last definition they said or wrote
+is false, "corrected" when it is true and an earlier one was false, "true" when
+none was false. Writing cannot be dated against speech, so a correct definition
+{noted} counts as the last, but a false one still {still_shown}
+makes the verdict "false" even if they also said or wrote a correct one. Each "false" one gets its own item at
+the front of `codingFeedback.improvements`, in two short sentences of under {MAX_FEEDBACK_ITEM_CHARS}
+characters together, shortening their claim if needed:
 "You said that every X is Y, which is false." with the claim they made about X,
+opening with "You wrote" instead when they wrote that claim but never said it,
 and then what X actually requires, and, when they confused it with another
 concept, what that one requires.
 If there are more than the list can hold, correct the ones the solution relies on
 most and leave out the rest.
-Calling it a wording or terminology slip is not enough. If it is
-true, the concept is closed: no improvement, drill or self-review
+Calling it a wording or terminology slip is not enough. If the verdict is
+"corrected" or "true", the concept is closed: no improvement, drill or self-review
 check in either list faults its definition, the earlier version or the need to get it right
-the first time; the correction may appear only as a strength. A mistake in code or
+the first time, except an item about a Repeat restatement as it stood when they first moved on; the correction may appear only as a strength. A mistake in code or
 reasoning that uses the concept is still judged on its own. Loose shorthand that
 asserts nothing false gets no improvement. This rule changes what the items say,
 never how many there are: when communication is assessed, both
 `codingFeedback.improvements` and `communicationFeedback.improvements` still
-hold 2 to 4 items and neither is empty, but the communication list never repeats
+hold 2 to {MAX_FEEDBACK_ITEMS} items and neither is empty, but the communication list never repeats
 the correction: its items are about other things. `improvementPlan` still covers both lists: one entry for every coding
 improvement, then one for every communication improvement, so 2 and 2 make 4
-entries. Write it in the scenario's terms.
+entries. Write each correction in the scenario's terms.
 
 For `improvementPlan`, take every string in `codingFeedback.improvements` and
 `communicationFeedback.improvements` together and emit one item for each, so the

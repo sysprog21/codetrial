@@ -971,7 +971,7 @@ fn report_parser_requires_the_entire_response_and_strict_schema() {
     let accepted = |text: &str| {
         matches!(
             attempt_for(text, 0, report_problem()),
-            ReportStep::Complete(_)
+            ReportStep::Complete(..)
         )
     };
     let valid = valid_report().to_string();

@@ -1124,11 +1124,7 @@ const INTERVIEW_TERMS: &[&str] = &[
 /// it is the exercise. `INTERVIEW_TERMS` come last.
 fn recognition_vocabulary(problem: &crate::agent::Problem) -> Vec<&'static str> {
     let variant = problem.variant();
-    let starter = variant
-        .starters
-        .iter()
-        .find(|(language, _)| *language == "python")
-        .map_or("", |(_, code)| *code);
+    let starter = variant.starter("python").unwrap_or_default();
     let mut terms = vec![variant.title];
     let mut in_docstring = false;
     for line in starter.lines() {

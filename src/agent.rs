@@ -93,6 +93,7 @@ pub(crate) use prompts::{
     numbered_page, pending_candidate_line, report_transcript_lines, tool_editor_review,
     untrusted_block,
 };
+pub(crate) use report::uncorrected_definitions;
 pub(crate) use report::{
     MAX_ERROR_CHARS, Sanitized, sanitize_example_drawing_candidate, sanitize_report_candidate,
 };
@@ -302,6 +303,14 @@ impl ProblemVariant {
     pub fn brief_text(&self) -> String {
         self.brief.join(" ")
     }
+
+    /// The code the editor opens with in `language`.
+    pub fn starter(&self, language: &str) -> Option<&'static str> {
+        self.starters
+            .iter()
+            .find(|(name, _)| *name == language)
+            .map(|(_, code)| *code)
+    }
 }
 
 /// A probed problem's judge cases, as JSON text, and the checker that reads
@@ -403,10 +412,10 @@ impl InterviewMode {
 }
 
 pub const MAX_PROFILE_TEXT_CHARS: usize = 80;
-/// A practice focus is a report's improvement item quoted word for word, and
-/// those run to the 400 characters `sanitizeReport` keeps. The profile bound
-/// cut one mid-sentence before the interviewer read it.
-pub const MAX_PRACTICE_FOCUS_CHARS: usize = 400;
+/// A practice focus is a report's improvement item quoted word for word, so it
+/// shares that item's limit. The profile bound cut one mid-sentence before the
+/// interviewer read it.
+pub const MAX_PRACTICE_FOCUS_CHARS: usize = report::MAX_FEEDBACK_ITEM_CHARS;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct InterviewProfile {

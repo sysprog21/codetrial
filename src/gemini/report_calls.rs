@@ -4,6 +4,8 @@
 
 use super::http_calls::body_stage;
 use super::*;
+use serde_json::value::RawValue;
+use std::collections::HashMap;
 
 /// Gemini answers 503 often enough that a single attempt loses reports for a
 /// reason that clears in seconds, and answers a rule the response schema cannot
@@ -223,7 +225,15 @@ pub(super) async fn report_attempts(
             Err(error) => return attempts.finish(problem, "transport_error", error),
         };
         match attempts.step(prompt, &output, semantic_attempt, problem) {
-            ReportStep::Complete(report) => return Ok((report, None)),
+            ReportStep::Complete(report, uncorrected) => {
+                if let Some(count) = uncorrected {
+                    eprintln!(
+                        "codetrial report_definition_uncorrected problem={} count={count}",
+                        problem.id
+                    );
+                }
+                return Ok((report, None));
+            }
 
             // Transient retries can spend the call a repair was owed, and that
             // leaves a refusal its repairs never fixed, not an outage.
@@ -283,7 +293,8 @@ pub(super) struct ReportAttempts {
 }
 
 pub(super) enum ReportStep {
-    Complete(Value),
+    /// The report, and how many false definitions it leaves uncorrected.
+    Complete(Value, Option<usize>),
     /// The repair prompt, and what the response fails with if no call is left
     /// to send it.
     Repair(String, Box<dyn std::error::Error + Send + Sync>),
@@ -307,7 +318,10 @@ impl ReportAttempts {
                 self.mode,
                 self.drawing_received,
             ) {
-                Ok(report) => return ReportStep::Complete(report),
+                Ok(report) => {
+                    let uncorrected = crate::agent::uncorrected_definitions(&raw);
+                    return ReportStep::Complete(report, uncorrected);
+                }
                 Err(errors) => {
                     if let Some(salvage) = salvage_report(
                         raw,
@@ -355,8 +369,11 @@ impl ReportAttempts {
         } else {
             format!(" drawings={}", salvage.removed.drawings)
         };
+        let definition_note = salvage
+            .uncorrected
+            .map_or_else(String::new, |count| format!(" uncorrected={count}"));
         let line = format!(
-            "gemini report salvaged problem={} checks={} criteria={} assessments={}{} attempt={} after={after} error={:?}",
+            "gemini report salvaged problem={} checks={} criteria={} assessments={}{}{definition_note} attempt={} after={after} error={:?}",
             problem.id,
             salvage.removed.checks,
             salvage.removed.criteria,
@@ -395,6 +412,7 @@ pub(super) struct Salvage {
     pub(super) report: Value,
     pub(super) removed: crate::agent::Sanitized,
     attempt: usize,
+    uncorrected: Option<usize>,
 }
 
 /// A response whose only fault is a self-review check, success criterion or
@@ -429,6 +447,7 @@ pub(super) fn salvage_report(
         report,
         removed,
         attempt,
+        uncorrected: crate::agent::uncorrected_definitions(&sanitized),
     })
 }
 
@@ -582,12 +601,33 @@ pub(super) fn bounded_errors(errors: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// Most of a refused response, in characters, that a repair prompt repeats.
+const REPAIR_ECHO_CHARS: usize = 12_000;
+
 /// Compact only a complete parseable response already inside the echo limit.
 /// Re-serializing a Value could change numeric lexemes or duplicate keys.
-/// Larger responses retain the existing prefix cap, including its truncation.
+/// Larger responses retain the existing prefix cap, including its truncation,
+/// but an object first has its `conceptChecks` left out where that saves room:
+/// those notes lead the response and are never validated, so they would push
+/// the field that failed out of the echo. The rest keeps its order and lexemes.
+/// Of a repeated `conceptChecks` only the last copy is left out.
 pub(super) fn compact_report_repair_echo(invalid: &str) -> String {
-    if invalid.chars().count() > 12_000 || parse_report_text(invalid).is_err() {
-        return invalid.chars().take(12_000).collect();
+    let oversized = |text: &str| text.chars().count() > REPAIR_ECHO_CHARS;
+    let left_out = r#""left out here for length""#;
+    let without_notes;
+    let mut invalid = invalid;
+    if oversized(invalid)
+        && let Ok(fields) = serde_json::from_str::<HashMap<String, &RawValue>>(invalid)
+        && let Some(notes) = fields.get("conceptChecks").map(|notes| notes.get())
+        && notes.chars().count() > left_out.len()
+    {
+        let start = notes.as_ptr().addr() - invalid.as_ptr().addr();
+        let (before, after) = (&invalid[..start], &invalid[start + notes.len()..]);
+        without_notes = format!("{before}{left_out}{after}");
+        invalid = &without_notes;
+    }
+    if oversized(invalid) || parse_report_text(invalid).is_err() {
+        return invalid.chars().take(REPAIR_ECHO_CHARS).collect();
     }
     let mut compact = String::with_capacity(invalid.len());
     let mut quoted = false;
