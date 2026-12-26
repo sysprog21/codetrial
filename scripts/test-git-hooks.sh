@@ -1395,6 +1395,13 @@ if command -v ruff > /dev/null 2>&1; then
     printf 'line-length = 88\n' > ruff.toml
     git add tests/rb_legacy.py ruff.toml
     commit_unhooked "Move main along" "Main gains a formatter setting and a file nobody formatted."
+
+    # Main also holds a message from before a rule it now breaks: a subject
+    # alone. It is upstream's history, so the rebased push does not replay it.
+    git -c core.hooksPath=/dev/null commit -q --allow-empty -m "Keep a subject alone" \
+        && python3 scripts/hashchain.py rechain > /dev/null 2>&1
+    expect 1 "main's subject-alone commit breaks today's rules" \
+        sh -c 'git rev-parse HEAD | ./scripts/check-commit-log.sh'
     # What a fetch of upstream would leave: its main is where main moved to.
     policy=$(git rev-parse -q --verify refs/remotes/upstream/main || :)
     git update-ref refs/remotes/upstream/main HEAD
@@ -1402,8 +1409,29 @@ if command -v ruff > /dev/null 2>&1; then
     git -c core.hooksPath=/dev/null rebase -q rb-main
     python3 scripts/hashchain.py rechain > /dev/null 2>&1
     plant_receipt rust true
+
+    # A new ref has no remote tip, so the push is judged against what rb has
+    # published, which predates main's subject-alone commit: this passes only if
+    # that path skips upstream's main too.
+    expect 0 "a rebased head pushed to a new ref skips upstream's main" \
+        git push -q rb HEAD:refs/heads/rb-new
+    git -c core.hooksPath=/dev/null push -q rb :refs/heads/rb-new
+    git update-ref -d refs/remotes/rb/rb-new 2> /dev/null || :
     expect 0 "a rebased branch is judged by its own files" \
         git push -q -f rb HEAD:refs/heads/rb-topic
+
+    # Only upstream's main is skipped: a commit on another upstream branch is
+    # still in CI's base..head, so the push judges it too.
+    git checkout -q -b rb-other
+    git -c core.hooksPath=/dev/null commit -q --allow-empty -m "Keep another subject alone" \
+        && python3 scripts/hashchain.py rechain > /dev/null 2>&1
+    git update-ref refs/remotes/upstream/other HEAD
+    expect 1 "a commit on another upstream branch is still judged" \
+        git push -q rb HEAD:refs/heads/rb-other
+    contains "the refusal names that commit" "$work/last.out" "Keep another subject alone"
+    git update-ref -d refs/remotes/upstream/other
+    git checkout -q rb-topic
+    git branch -q -D rb-other
 
     # A push of nothing but a merge is judged too, for what its resolution
     # holds.

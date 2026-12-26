@@ -323,13 +323,24 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     # The remote tip is whatever the other side advertised, which a clone that
     # has not fetched since does not have. Judging what is unpublished anywhere
     # is the same question asked a wider way, and it beats refusing the push
-    # over an object nobody here can read.
+    # over an object nobody here can read. Upstream's main is not this push's to
+    # judge either, as CI reads only the pull request's base..head: a branch
+    # rebased onto a main that moved would otherwise replay every main commit
+    # since its old base against rules some of them predate. Only main, since a
+    # commit on another upstream branch is still in CI's range.
+    set -- "$local_sha" --not
     if [ "$remote_sha" = "$zero" ] \
         || ! git cat-file -e "${remote_sha}^{commit}" 2> /dev/null; then
-        commits=$(git rev-list --no-merges "$local_sha" --not "$published")
+        set -- "$@" "$published"
     else
-        commits=$(git rev-list --no-merges "${remote_sha}..${local_sha}")
-    fi || {
+        set -- "$@" "$remote_sha"
+    fi
+    if [ -n "$upstream" ] \
+        && git rev-parse --verify --quiet "refs/remotes/$upstream/main^{commit}" \
+            > /dev/null 2>&1; then
+        set -- "$@" "refs/remotes/$upstream/main"
+    fi
+    commits=$(git rev-list --no-merges "$@") || {
         echo "Push rejected: cannot list commits for $local_ref" >&2
         failed=1
         continue
