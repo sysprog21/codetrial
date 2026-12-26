@@ -3617,6 +3617,22 @@
           "ABC"
         ],
         "expected": "CAB"
+      },
+      {
+        "label": "input lacks a required copy",
+        "input": [
+          "ABB",
+          "AAB"
+        ],
+        "expected": ""
+      },
+      {
+        "label": "shorter spans lack a required copy",
+        "input": [
+          "AAACAB",
+          "AAB"
+        ],
+        "expected": "ACAB"
       }
     ],
     "paramNames": [
