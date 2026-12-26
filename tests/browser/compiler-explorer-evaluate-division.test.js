@@ -1,6 +1,8 @@
-import assert from "node:assert/strict";
 import { test } from "node:test";
-import { assertSolves, rejectingLabels } from "./compiler-explorer-fixture.js";
+import {
+  assertRejectingLabels,
+  assertSolves,
+} from "./compiler-explorer-fixture.js";
 
 const links = (pairs, ratios, bothWays = true) => {
   const graph = new Map();
@@ -142,7 +144,7 @@ const join = "a later pair joins a linked unit";
 const loop = "a loop apart from another pair";
 
 test("the unit converter judge rejects searches that miss a path", () => {
-  for (const [name, solve, labels] of [
+  assertRejectingLabels("evaluate-division", [
     ["at most one unit in between", perQuery(oneUnitBetween), [chain]],
     ["one pass over the pairs", perQuery(onePass), [chain]],
     ["Floyd-Warshall, middle unit innermost", floydWarshall(false), [chain]],
@@ -165,8 +167,7 @@ test("the unit converter judge rejects searches that miss a path", () => {
       perQuery(skipOnlyPrevious),
       [loop],
     ],
-  ])
-    assert.deepEqual(rejectingLabels("evaluate-division", solve), labels, name);
+  ]);
 });
 
 test("the unit converter judge accepts complete searches", () => {

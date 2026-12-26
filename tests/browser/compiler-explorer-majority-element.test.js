@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  assertRejectingLabels,
   assertSolves,
   judges,
-  rejectingLabels,
 } from "./compiler-explorer-fixture.js";
 
 const sorted = (nums) => [...nums].sort((a, b) => a - b);
@@ -304,15 +304,12 @@ const regressions = [
   [skipsFirst, "a count that skips the first value", [behind]],
 ];
 
-for (const [run, name, labels] of regressions) {
-  test(`majority-element cases reject ${name}`, () => {
-    assert.deepEqual(
-      rejectingLabels("majority-element", run),
-      labels,
-      `returning ${name} must fail exactly these cases`,
-    );
-  });
-}
+test("majority-element rejects each solver on its pinned cases", () => {
+  assertRejectingLabels(
+    "majority-element",
+    regressions.map(([run, name, labels]) => [name, run, labels]),
+  );
+});
 
 test("each added majority-element case alone rejects a listed answer", () => {
   // The first five cases predate this table; every later one is listed here.

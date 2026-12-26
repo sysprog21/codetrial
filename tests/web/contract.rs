@@ -1001,6 +1001,7 @@ fn static_problem_bank_and_judges_cover_each_problem() {
         ("add-binary", "wide all ones plus one"),
         ("add-binary", "two wide values with multi-bit carry"),
         ("add-binary", "maximum length all ones plus one"),
+        ("single-number-ii", "negative triplicate"),
         ("factorial-trailing-zeroes", "one fewer scheduled job"),
         ("factorial-trailing-zeroes", "medium scheduling batch"),
         ("factorial-trailing-zeroes", "two hundred scheduled jobs"),

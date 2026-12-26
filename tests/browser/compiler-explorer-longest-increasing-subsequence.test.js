@@ -1,6 +1,5 @@
-import assert from "node:assert/strict";
 import { test } from "node:test";
-import { rejectingLabels } from "./compiler-explorer-fixture.js";
+import { assertRejectingLabels } from "./compiler-explorer-fixture.js";
 
 // best[i] is the longest chain that ends at build i, and `answer` reads the
 // result from the table. Taking the last few entries only works when a longest
@@ -53,16 +52,16 @@ test("longest-increasing-subsequence rejects partial table reads and in-range se
   const lowest = "last build scores lowest";
   const twice = "every score twice";
   const one = "one build";
-  for (const [name, solve, labels] of [
-    ["Control: quadratic table, largest entry", quadratic(), []],
-    ["Control: take or skip from -Infinity", takeOrSkip(), []],
-    ["Control: take or skip from -10001", takeOrSkip(-10001), []],
-    ["Control: take or skip back from 10001", takeOrSkipFromRight(10001), []],
-    ["Control: take or skip from a null marker", takeOrSkip(null, null), []],
+  assertRejectingLabels("longest-increasing-subsequence", [
+    ["Control: quadratic table, largest entry", quadratic(), null],
+    ["Control: take or skip from -Infinity", takeOrSkip(), null],
+    ["Control: take or skip from -10001", takeOrSkip(-10001), null],
+    ["Control: take or skip back from 10001", takeOrSkipFromRight(10001), null],
+    ["Control: take or skip from a null marker", takeOrSkip(null, null), null],
     [
       "Control: take or skip back from a null marker",
       takeOrSkipFromRight(null, null),
-      [],
+      null,
     ],
     ["Quadratic table, last entry", quadratic((best) => best.at(-1)), [lowest]],
     ...[2, 3, 4].map((k) => [
@@ -94,11 +93,5 @@ test("longest-increasing-subsequence rejects partial table reads and in-range se
       takeOrSkipFromRight(10000, 10000),
       [twice],
     ],
-  ]) {
-    assert.deepEqual(
-      rejectingLabels("longest-increasing-subsequence", solve),
-      labels,
-      `the cases that reject "${name}"`,
-    );
-  }
+  ]);
 });

@@ -1,6 +1,8 @@
-import assert from "node:assert/strict";
 import { test } from "node:test";
-import { assertSolves, rejectingLabels } from "./compiler-explorer-fixture.js";
+import {
+  assertRejectingLabels,
+  assertSolves,
+} from "./compiler-explorer-fixture.js";
 
 const problem = "palindrome-number";
 
@@ -47,15 +49,17 @@ test("palindrome-number rejects incomplete digit comparisons", () => {
   };
 
   const sevenDigits = "seven digits, not a palindrome";
-  for (const [solve, labels] of [
+  const regressions = [
     [endpointOnly, [label, sevenDigits]],
     [signAndTrailingZeroOnly, [label, sevenDigits]],
     [peelRecomputingDivisor, [sevenDigits]],
     [stopBeforeMiddlePair, [sevenDigits]],
     [outerTwoPairsOnly, [sevenDigits]],
-  ]) {
-    assert.deepEqual(rejectingLabels(problem, solve), labels, solve.name);
-  }
+  ];
+  assertRejectingLabels(
+    problem,
+    regressions.map(([solve, labels]) => [solve.name, solve, labels]),
+  );
 });
 
 test("palindrome-number accepts complete and half reversal", () => {
