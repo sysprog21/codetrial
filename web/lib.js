@@ -107,6 +107,16 @@ function closeNumber(left, right) {
   );
 }
 
+// A number, or a flat list of numbers in order, each one close to its own.
+function closeAnswer(actual, expected) {
+  if (!Array.isArray(expected)) return closeNumber(actual, expected);
+  return (
+    Array.isArray(actual) &&
+    actual.length === expected.length &&
+    expected.every((value, index) => closeNumber(actual[index], value))
+  );
+}
+
 function sortedValues(value) {
   return Array.isArray(value)
     ? [...value].sort((left, right) =>
@@ -290,7 +300,7 @@ export function checkAnswer(spec, testCase, actual) {
     return isTopologicalOrder(testCase, actual);
   }
   if (spec.checker === "approxNumber") {
-    return closeNumber(actual, testCase.expected);
+    return closeAnswer(actual, testCase.expected);
   }
   return deepEqual(normalize(actual), normalize(testCase.expected));
 }

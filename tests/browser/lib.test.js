@@ -223,6 +223,38 @@ test("approxNumber checker accepts small floating point drift", () => {
   );
 });
 
+test("approxNumber checker compares a list number by number", () => {
+  const row = { input: [], expected: [3, 13 / 3] };
+  for (const answer of [
+    [3, 13 / 3],
+    [3.000009, 4.333325],
+  ])
+    assert.equal(checkAnswer(approxNumber, row, answer), true, `${answer}`);
+  for (const [why, answer] of [
+    ["the first number is off", [3.00002, 13 / 3]],
+    ["the last number is off", [3, 4.33]],
+    ["the numbers are swapped", [13 / 3, 3]],
+    ["one is missing", [3]],
+    ["one is left over", [3, 13 / 3, 0]],
+    ["empty", []],
+    ["NaN", [3, NaN]],
+    ["Infinity", [3, Infinity]],
+    ["null in the list", [3, null]],
+    ["text in the list", ["3", 13 / 3]],
+    ["a list in the list", [[3], 13 / 3]],
+    ["not a list", 3],
+    ["null", null],
+    ["undefined", undefined],
+    ["an object", { 0: 3, 1: 13 / 3, length: 2 }],
+  ])
+    assert.equal(checkAnswer(approxNumber, row, answer), false, why);
+  assert.equal(
+    checkAnswer(approxNumber, { input: [], expected: 3 }, [3]),
+    false,
+    "a list is no answer where one number is expected",
+  );
+});
+
 test("arrayBag checker ignores order but preserves multiplicity", () => {
   const spec = { checker: "arrayBag" };
 

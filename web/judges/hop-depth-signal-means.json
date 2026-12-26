@@ -1,7 +1,7 @@
 {
   "kind": "function",
   "entry": "meanReadingPerHop",
-  "checker": "exact",
+  "checker": "approxNumber",
   "argTypes": [
     "binaryTree"
   ],
@@ -89,6 +89,48 @@
         4,
         4.5,
         5
+      ]
+    },
+    {
+      "label": "readings at the 32-bit maximum",
+      "input": [
+        [
+          2147483647,
+          2147483647,
+          2147483647,
+          2147483647,
+          2147483647,
+          2147483647
+        ]
+      ],
+      "expected": [
+        2147483647,
+        2147483647,
+        2147483647
+      ]
+    },
+    {
+      "label": "left-only and right-only parents",
+      "input": [
+        [
+          1,
+          2,
+          -2,
+          0,
+          null,
+          null,
+          4,
+          6,
+          null,
+          7,
+          0
+        ]
+      ],
+      "expected": [
+        1,
+        0,
+        2,
+        4.333333333333333
       ]
     }
   ],

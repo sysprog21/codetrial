@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { generateHarness } from "../../web/compiler-explorer.js";
-import { runCompiledOutput, compiledSkip } from "./source.js";
+import { runCompiledOutput, compiledSkip, pythonSkip } from "./source.js";
 import { judges } from "./compiler-explorer-fixture.js";
 
 export const run = promisify(execFile);
@@ -21,6 +21,8 @@ export const noCc = compiledSkip("c");
 export const noGpp = compiledSkip("cpp");
 
 export const noJava = compiledSkip("java");
+
+export const noPython = pythonSkip();
 
 /// Whether cc builds and runs a program under AddressSanitizer. A write one
 /// slot past a global array lands on whatever the linker put next to it, so
