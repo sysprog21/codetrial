@@ -28,10 +28,15 @@
 
 use crate::sha256_hex;
 
+use super::value::elided_model_text;
 use super::{
     MAX_INTEGRITY_TEXT, MAX_TEST_CASES, MAX_TEST_FAILURES, MAX_TEST_TEXT, json_int, python_truthy,
     spoken_language,
 };
+
+fn trim_diagnostic_text(value: &str) -> &str {
+    value.trim_matches(|c: char| c.is_whitespace() || super::value::breaks_a_prompt_line(c))
+}
 
 /// Bounds a test-run packet before anything stores or renders it.
 ///
@@ -60,7 +65,18 @@ pub fn sanitize_test_run(payload: &serde_json::Value) -> serde_json::Value {
     let text = |value: Option<&serde_json::Value>| {
         value
             .and_then(serde_json::Value::as_str)
-            .map(|value| super::bounded_model_text(value, MAX_TEST_TEXT))
+            .map(|value| elided_model_text(value, MAX_TEST_TEXT))
+    };
+    let case_error = |value: Option<&serde_json::Value>| {
+        let value = value.and_then(serde_json::Value::as_str)?;
+        if value.is_empty() {
+            return Some(String::new());
+        }
+        let trimmed = trim_diagnostic_text(value);
+        if trimmed.is_empty() {
+            return Some("The test raised an error with no message.".to_string());
+        }
+        Some(elided_model_text(trimmed, MAX_TEST_TEXT))
     };
 
     // Clamped against each other and not only against the ceiling.
@@ -106,7 +122,7 @@ pub fn sanitize_test_run(payload: &serde_json::Value) -> serde_json::Value {
                             "input": text(case.get("input")),
                             "expected": text(case.get("expected")),
                             "got": text(case.get("got")),
-                            "error": text(case.get("error")),
+                            "error": case_error(case.get("error")),
                         })
                     })
                     .collect::<Vec<_>>()
@@ -136,8 +152,11 @@ pub fn sanitize_test_run(payload: &serde_json::Value) -> serde_json::Value {
     // candidate the congratulation for code that never executed.
     let setup_error = match payload.get("setupError") {
         Some(error) if python_truthy(error) => Some(
-            text(Some(error))
-                .filter(|text| !text.trim().is_empty())
+            error
+                .as_str()
+                .map(trim_diagnostic_text)
+                .filter(|text| !text.is_empty())
+                .map(|text| elided_model_text(text, MAX_TEST_TEXT))
                 .unwrap_or_else(|| "The runner reported a setup error.".to_string()),
         ),
         other => text(other),
