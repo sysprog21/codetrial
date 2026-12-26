@@ -135,6 +135,16 @@ impl PeerObservers {
         .await
         .map_err(|_| "observer_connect_timeout")?
     }
+    /// Whether the observer of `id` is in the room, as it last told: an answer
+    /// `start_ready` gave can be out of date by the time it is used.
+    pub(crate) fn present(&self, id: &str) -> Result<(), &'static str> {
+        self.tasks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(id)
+            .and_then(|actor| *actor.ready.borrow())
+            .unwrap_or(Err("observer_unavailable"))
+    }
     pub(crate) async fn withdraw_audio(&self, id: &str) -> bool {
         let audio = self
             .tasks
@@ -189,16 +199,22 @@ fn log_audio_status_failure<T>(session_id: &str, written: &Result<T, &'static st
     eprintln!("peer audio status was not recorded session={session_id}: {code}");
     true
 }
+/// Marks the recording failed once its writer is gone, and reports a write that
+/// did not land.
+async fn fail_audio(accounts: &Arc<Accounts>, session_id: &str) {
+    let id = session_id.to_owned();
+    let marked = db(accounts, move |a| {
+        crate::peer_audio::mark_failed(a, &id, crate::current_epoch_seconds_i64())
+    })
+    .await;
+    log_audio_status_failure(session_id, &marked);
+}
 fn settled_session(accounts: &Accounts, id: &str, now: i64) -> rusqlite::Result<Option<Session>> {
     accounts.transaction(|connection| {
         let Some(mut session) = peer::load(connection, id)? else {
             return Ok(None);
         };
-        let version = session.version;
-        peer::settle(connection, &mut session, now)?;
-        if session.version != version {
-            peer::save(connection, &session)?;
-        }
+        peer::settle_and_save(connection, &mut session, now)?;
         Ok(Some(session))
     })
 }
@@ -479,12 +495,7 @@ impl Observation {
             Ok((chunk, failed)) => {
                 self.incomplete |= failed;
                 if failed {
-                    let id = self.session.id.clone();
-                    let marked = db(&self.accounts, move |a| {
-                        crate::peer_audio::mark_failed(a, &id, crate::current_epoch_seconds_i64())
-                    })
-                    .await;
-                    log_audio_status_failure(&self.session.id, &marked);
+                    fail_audio(&self.accounts, &self.session.id).await;
                 }
                 chunk
             }
@@ -495,6 +506,12 @@ impl Observation {
         };
         if chunk.samples.iter().all(|sample| *sample == 0) {
             return;
+        }
+
+        // A finished job still counts until it is collected, so collect those
+        // before deciding there is no room.
+        while let Some(result) = jobs.try_join_next() {
+            self.segment(result).await;
         }
         if jobs.len() >= 4 {
             self.incomplete = true;
@@ -612,6 +629,72 @@ where
     }))
 }
 
+/// Waits in the room for the first round, and returns the session as it is
+/// once that round is active. A room lost meanwhile is an error, so that the
+/// next start joins again instead of trusting a join that is over. The other
+/// events say nothing yet: tracks are subscribed when the round starts. The
+/// room is watched while the session is read as well, since a read can wait on
+/// the database.
+async fn await_round(
+    accounts: &Arc<Accounts>,
+    id: &str,
+    stop: &mut watch::Receiver<bool>,
+    events: &mut mpsc::UnboundedReceiver<RoomEvent>,
+) -> Result<Session, &'static str> {
+    let deadline = start_deadline(tokio::time::Instant::now());
+    let started = async {
+        loop {
+            let session = load(accounts, id).await?;
+            if round_is_active(&session) {
+                return Ok(session);
+            }
+            if start_abandoned(
+                &session,
+                *stop.borrow(),
+                tokio::time::Instant::now(),
+                deadline,
+            ) {
+                return Err("observer_start_abandoned");
+            }
+            tokio::select! {
+                _=stop.changed()=>{},
+                ()=tokio::time::sleep(Duration::from_millis(250))=>{},
+            }
+        }
+    };
+    tokio::select! {
+        biased;
+        ()=room_lost(events)=>Err("observer_disconnected"),
+        session=started=>session,
+    }
+}
+
+/// Returns once the room is gone.
+async fn room_lost(events: &mut mpsc::UnboundedReceiver<RoomEvent>) {
+    while !matches!(
+        events.recv().await,
+        Some(RoomEvent::Disconnected { .. }) | None
+    ) {}
+}
+
+/// Tells the start that asked that the observer is in the room, and waits there
+/// for the first round. A wait that fails is told at once, since leaving the
+/// room takes time in which another start would trust the join.
+async fn stay_ready(
+    accounts: &Arc<Accounts>,
+    id: &str,
+    stop: &mut watch::Receiver<bool>,
+    events: &mut mpsc::UnboundedReceiver<RoomEvent>,
+    ready: &watch::Sender<Option<Result<(), &'static str>>>,
+) -> Result<Session, &'static str> {
+    let _ = ready.send(Some(Ok(())));
+    let waited = await_round(accounts, id, stop, events).await;
+    if let Err(reason) = &waited {
+        let _ = ready.send(Some(Err(*reason)));
+    }
+    waited
+}
+
 async fn run(
     accounts: Arc<Accounts>,
     config: PeerObserverConfig,
@@ -660,27 +743,13 @@ async fn run(
     // the room alive after the observer has been marked unavailable.
     let room = Arc::new(room);
     let _leave = leave_room_on_drop(Arc::clone(&room));
-    let _ = ready.send(Some(Ok(())));
-    let wait_deadline = start_deadline(tokio::time::Instant::now());
-    loop {
-        session = load(&accounts, &id).await?;
-        if round_is_active(&session) {
-            break;
-        }
-        if start_abandoned(
-            &session,
-            *stop.borrow(),
-            tokio::time::Instant::now(),
-            wait_deadline,
-        ) {
+    session = match stay_ready(&accounts, &id, &mut stop, &mut events, ready).await {
+        Ok(session) => session,
+        Err(reason) => {
             let _ = tokio::time::timeout(Duration::from_secs(3), room.close()).await;
-            return Err("observer_start_abandoned");
+            return Err(reason);
         }
-        tokio::select! {
-            _=stop.changed()=>{},
-            _=tokio::time::sleep(Duration::from_millis(250))=>{},
-        }
-    }
+    };
     let origin_millis = crate::current_epoch_millis();
     let origin_epoch = epoch_seconds(origin_millis);
     let origin = tokio::time::Instant::now();
@@ -801,12 +870,7 @@ async fn run(
             drop(audio.lock().unwrap_or_else(|e| e.into_inner()).take());
         })
         .await;
-        let key = id.clone();
-        let marked = db(&accounts, move |a| {
-            crate::peer_audio::mark_failed(a, &key, crate::current_epoch_seconds_i64())
-        })
-        .await;
-        log_audio_status_failure(&id, &marked);
+        fail_audio(&accounts, &id).await;
         return Err(failure.unwrap_or("observer_stopped"));
     }
     let audio = Arc::clone(&observation.audio);
@@ -820,9 +884,9 @@ async fn run(
     .await
     .map_err(|_| "audio_unavailable")?;
     if let Some(result) = artifact {
-        let key = id.clone();
         match result {
             Ok(artifact) => {
+                let key = id.clone();
                 let marked = db(&accounts, move |a| {
                     crate::peer_audio::mark_ready(
                         a,
@@ -834,13 +898,7 @@ async fn run(
                 .await;
                 log_audio_status_failure(&id, &marked);
             }
-            Err(_) => {
-                let marked = db(&accounts, move |a| {
-                    crate::peer_audio::mark_failed(a, &key, crate::current_epoch_seconds_i64())
-                })
-                .await;
-                log_audio_status_failure(&id, &marked);
-            }
+            Err(_) => fail_audio(&accounts, &id).await,
         }
     }
     let key = id.clone();

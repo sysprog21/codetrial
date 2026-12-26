@@ -3,11 +3,19 @@
 use crate::accounts::Accounts;
 use rusqlite::{OptionalExtension, params};
 use std::path::Path;
+use std::sync::Mutex;
 mod wav;
 #[cfg(test)]
 pub(crate) use crate::config::ensure_private_directory;
 pub(crate) use wav::{PeerAudioArtifact, PeerAudioWriter, audio_path, wav_header};
 pub(crate) const RETENTION_SECONDS: i64 = 24 * 60 * 60;
+
+/// Held from a row's claim until its files are gone and it is settled. The
+/// timed sweep and a member's delete run on different threads, and a second
+/// claim of the same row could unlink the file of a capture started again
+/// once the first had settled it. It guards no data, so a panic under it
+/// leaves nothing to distrust.
+static PURGING: Mutex<()> = Mutex::new(());
 
 /// Records that a capture began. A row that failed is a capture the member is
 /// starting again, so it becomes a recording with a deadline of its own; any
@@ -147,6 +155,7 @@ pub(crate) fn sweep(accounts: &Accounts, dir: &Path, now: i64) -> rusqlite::Resu
 /// withdrawal made in the meantime overwrites, and then it stays deleted.
 fn purge(accounts: &Accounts, dir: &Path, now: i64, ids: Vec<String>) -> rusqlite::Result<()> {
     for id in ids {
+        let _purging = PURGING.lock().unwrap_or_else(|e| e.into_inner());
         let claimed = accounts.with(|c| {
             c.execute(
                 "UPDATE peer_audio_records SET status='deleted',
