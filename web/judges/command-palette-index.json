@@ -172,6 +172,84 @@
         null,
         false
       ]
+    },
+    {
+      "label": "prefix no word begins with",
+      "input": [
+        [
+          "CommandIndex",
+          "insert",
+          "startsWith",
+          "startsWith",
+          "startsWith",
+          "startsWith",
+          "startsWith"
+        ],
+        [
+          [],
+          [
+            "car"
+          ],
+          [
+            "cat"
+          ],
+          [
+            "ar"
+          ],
+          [
+            "cor"
+          ],
+          [
+            "bar"
+          ],
+          [
+            "cat"
+          ]
+        ]
+      ],
+      "expected": [
+        null,
+        null,
+        false,
+        false,
+        false,
+        false,
+        false
+      ]
+    },
+    {
+      "label": "prefix reaches the end of the word",
+      "input": [
+        [
+          "CommandIndex",
+          "insert",
+          "startsWith",
+          "startsWith",
+          "startsWith"
+        ],
+        [
+          [],
+          [
+            "dog"
+          ],
+          [
+            "dog"
+          ],
+          [
+            "dogs"
+          ],
+          [
+            "d"
+          ]
+        ]
+      ],
+      "expected": [
+        null,
+        null,
+        true,
+        false,
+        true
+      ]
     }
   ],
   "methodReturnTypes": {
