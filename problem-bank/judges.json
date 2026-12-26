@@ -5373,6 +5373,118 @@
           "b"
         ],
         "expected": true
+      },
+      {
+        "label": "repeated positions differ",
+        "input": [
+          "aab",
+          "abb"
+        ],
+        "expected": false
+      },
+      {
+        "label": "mixed character pairs",
+        "input": [
+          "AaA2! ",
+          "1b1c?d"
+        ],
+        "expected": true
+      },
+      {
+        "label": "different earlier occurrences",
+        "input": [
+          "abca",
+          "xyzy"
+        ],
+        "expected": false
+      },
+      {
+        "label": "partially unchanged string",
+        "input": [
+          "abcc",
+          "bacc"
+        ],
+        "expected": true
+      },
+      {
+        "label": "third occurrence changes",
+        "input": [
+          "aaa",
+          "xx1"
+        ],
+        "expected": false
+      },
+      {
+        "label": "third occurrence stays the same",
+        "input": [
+          "aaa",
+          "xxx"
+        ],
+        "expected": true
+      },
+      {
+        "label": "swapped second appearances",
+        "input": [
+          "abba",
+          "abab"
+        ],
+        "expected": false
+      },
+      {
+        "label": "joined indices collide past ten",
+        "input": [
+          "abcdefghijklbl",
+          "abcdefghijkllb"
+        ],
+        "expected": false
+      },
+      {
+        "label": "repeated source digit",
+        "input": [
+          "11",
+          "ab"
+        ],
+        "expected": false
+      },
+      {
+        "label": "mixed case target",
+        "input": [
+          "ab",
+          "Aa"
+        ],
+        "expected": true
+      },
+      {
+        "label": "third target occurrence",
+        "input": [
+          "aab",
+          "xxx"
+        ],
+        "expected": false
+      },
+      {
+        "label": "new pair at the end",
+        "input": [
+          "aab",
+          "xyz"
+        ],
+        "expected": false
+      },
+      {
+        "label": "different first repeat positions",
+        "input": [
+          "aab",
+          "xyx"
+        ],
+        "expected": false
+      },
+      {
+        "label": "one-based indices collide past ten",
+        "input": [
+          "abcdefghijkak",
+          "abcdefghijkka"
+        ],
+        "expected": false
       }
     ],
     "paramNames": [
