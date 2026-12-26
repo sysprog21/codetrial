@@ -850,6 +850,11 @@ fn static_problem_bank_and_judges_cover_each_problem() {
         ("same-tree", "same values different null side"),
         ("invert-binary-tree", "sparse tree keeps null positions"),
         ("symmetric-tree", "cross sparse mirror"),
+        ("symmetric-tree", "inner values differ"),
+        ("symmetric-tree", "outer values differ"),
+        ("symmetric-tree", "upper values differ"),
+        ("symmetric-tree", "same values unmirrored"),
+        ("symmetric-tree", "empty pair before a deeper mismatch"),
         (
             "construct-binary-tree-from-preorder-and-inorder-traversal",
             "left skew",
