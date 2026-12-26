@@ -177,6 +177,62 @@ jobs:
                   ;;
           esac
 
+  # Filter inside the workflow so the required check always reports. Compare
+  # the tested tree (the proposed merge on a PR) with the event's base.
+  plan-macos:
+    needs: [preflight]
+    if: >-
+      ${{ !cancelled()
+      && (needs.preflight.result == 'success' || needs.preflight.result == 'skipped')
+      && github.event_name != 'schedule' && github.event_name != 'workflow_dispatch' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      needed: ${{ steps.diff.outputs.needed }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Detect changes that need macOS
+        id: diff
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+        run: |
+          changed=$(git diff --name-only --no-renames "$BASE" HEAD -- scripts/ \
+            tests/test_fetch_gate_note.py tests/test_interview_run_budget.py \
+            tests/test_interactive_review_hook.py .github/workflows/check.yml)
+          if [ -n "$changed" ]; then
+            echo "needed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "needed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  macos-scripts:
+    needs: [plan-macos]
+    if: >-
+      ${{ !cancelled() && needs.plan-macos.result == 'success'
+      && needs.plan-macos.outputs.needed == 'true' }}
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # The run-budget fixtures use a stand-in worker, but browser-check.sh
+      # still resolves Playwright before starting it. No browser is launched.
+      - name: Install node dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Run the macOS script suites
+        run: |
+          command -v timeout || command -v gtimeout || brew install coreutils
+          command -v timeout || command -v gtimeout
+          python3 scripts/run-python-tests.py tests/test_fetch_gate_note.py
+          # The join permit sleeps for 0.6 s against a 0.7 s ceiling. Other
+          # launchers can consume the remaining margin on the macOS runner.
+          python3 scripts/run-python-tests.py --processes --jobs 1 tests/test_interview_run_budget.py
+          python3 scripts/run-python-tests.py tests/test_interactive_review_hook.py
+
   audit:
     if: github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-24.04
@@ -635,15 +691,16 @@ jobs:
   # The one status: every gate lane and audit passed, and on a PR the mutation
   # plan and every shard did too. Planning only runs on pull requests, and the
   # shards only after a plan that found mutants, so a skipped shard job after a
-  # successful plan means the plan counted none. A push or a merge group plans
-  # nothing, so it is answered as soon as the lanes finish.
+  # successful plan means the plan counted none. Pushes and merge groups skip
+  # mutation planning. All three events require the macOS decision and, for
+  # relevant changes, a passing macOS run.
   #
   # `!cancelled()` rather than `always()`: a run superseded by a newer push has
   # nothing to report, while a lane or shard that failed or timed out still
   # reaches this job and fails it. Not on a schedule or a dispatch, which run
   # no gates.
   check:
-    needs: [preflight, gates, audit, plan-mutants, mutants]
+    needs: [preflight, gates, audit, plan-macos, macos-scripts, plan-mutants, mutants]
     if: ${{ !cancelled() && github.event_name != 'schedule' && github.event_name != 'workflow_dispatch' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -653,6 +710,9 @@ jobs:
           PREFLIGHT: ${{ needs.preflight.result }}
           GATES: ${{ needs.gates.result }}
           AUDIT: ${{ needs.audit.result }}
+          MACOS: ${{ needs.macos-scripts.result }}
+          MACOS_PLAN: ${{ needs.plan-macos.result }}
+          MACOS_NEEDED: ${{ needs.plan-macos.outputs.needed }}
           PLAN: ${{ needs.plan-mutants.result }}
           MUTANTS: ${{ needs.mutants.result }}
         run: |
@@ -662,6 +722,7 @@ jobs:
             echo "| preflight | $PREFLIGHT |"
             echo "| gates | $GATES |"
             echo "| audit | $AUDIT |"
+            echo "| macos-scripts | $MACOS (plan: $MACOS_PLAN, needed: $MACOS_NEEDED) |"
             echo "| plan-mutants | $PLAN |"
             echo "| mutants | $MUTANTS |"
           } >> "$GITHUB_STEP_SUMMARY"
@@ -680,6 +741,10 @@ jobs:
             echo "::error::security audit: $AUDIT. See the audit job for new vulnerabilities, a failed avatar pin scan or an incomplete scan."
             exit 1
           fi
+          case "$MACOS_PLAN/$MACOS/$MACOS_NEEDED" in
+            success/success/true | success/skipped/false) ;;
+            *) echo "::error::macOS scripts: $MACOS (plan: $MACOS_PLAN, needed: $MACOS_NEEDED)"; exit 1 ;;
+          esac
           case "$MUTANTS/$PLAN" in
             success/success | skipped/success | skipped/skipped) ;;
             *) echo "::error::mutants: $MUTANTS (plan: $PLAN)"; exit 1 ;;
