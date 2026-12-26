@@ -188,7 +188,8 @@ pub trait RecordingProvider: Send + Sync + 'static {
         egress_id: &'a str,
         room_name: &'a str,
     ) -> BoxFuture<'a, Result<(), String>>;
-    /// An Egress job already running for this room, if there is one.
+    /// Every Egress job running for this room, whichever recording began it: a
+    /// pinned room is handed from one interview to the next.
     ///
     /// Asked before every retry. A start that succeeded and whose id this side
     /// failed to write down leaves a job nothing knows about, and starting
@@ -197,7 +198,16 @@ pub trait RecordingProvider: Send + Sync + 'static {
     fn active_for_room<'a>(
         &'a self,
         room_name: &'a str,
-    ) -> BoxFuture<'a, Result<Option<String>, String>>;
+    ) -> BoxFuture<'a, Result<Vec<RunningEgress>, String>>;
+}
+
+/// One job a room's list shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunningEgress {
+    pub egress_id: String,
+    /// The objects it was asked to write or says it writes, which is what tells
+    /// whose it is. Empty when the list does not say.
+    pub objects: Vec<String>,
 }
 
 /// Epoch seconds, injected.
@@ -302,6 +312,40 @@ impl LiveKitEgress {
     }
 }
 
+/// The id a provider's answer carries under `key`. An empty one names nothing.
+pub(super) fn id_in(answer: &Value, key: &str) -> Option<String> {
+    answer
+        .get(key)
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+}
+
+/// The jobs of a `ListEgress` answer. protojson may leave an empty list out, so
+/// an object without one lists none; any other shape has not said.
+fn listed_jobs(answer: &Value) -> Result<&[Value], String> {
+    match answer.as_object().map(|answer| answer.get("items")) {
+        Some(None) => Ok(&[]),
+        Some(Some(Value::Array(jobs))) => Ok(jobs),
+        Some(Some(_)) | None => Err(format!(
+            "LiveKit {EGRESS_LIST_METHOD} returned no readable list of jobs"
+        )),
+    }
+}
+
+/// The objects a listed job writes: the request it answers, which the list
+/// repeats, and the results once it has some.
+fn job_objects(job: &Value) -> Vec<String> {
+    [
+        ("/room_composite/file_outputs", "filepath"),
+        ("/file_results", "filename"),
+    ]
+    .into_iter()
+    .filter_map(|(files, name)| Some((job.pointer(files)?.as_array()?, name)))
+    .flat_map(|(files, name)| files.iter().filter_map(move |file| id_in(file, name)))
+    .collect()
+}
+
 /// The JSON of an answer that says the call was accepted.
 fn accepted(method: &str, status: reqwest::StatusCode, text: &str) -> Result<Value, String> {
     if !status.is_success() {
@@ -338,11 +382,7 @@ impl RecordingProvider for LiveKitEgress {
 
             // snake_case on the way back, unlike the webhook. The contract
             // document is where that asymmetry is explained.
-            response
-                .get("egress_id")
-                .and_then(Value::as_str)
-                .filter(|id| !id.is_empty())
-                .map(str::to_string)
+            id_in(&response, "egress_id")
                 .ok_or_else(|| "LiveKit start returned no egress_id".to_string())
         })
     }
@@ -365,7 +405,7 @@ impl RecordingProvider for LiveKitEgress {
     fn active_for_room<'a>(
         &'a self,
         room_name: &'a str,
-    ) -> BoxFuture<'a, Result<Option<String>, String>> {
+    ) -> BoxFuture<'a, Result<Vec<RunningEgress>, String>> {
         Box::pin(async move {
             let response = self
                 .call(
@@ -374,13 +414,18 @@ impl RecordingProvider for LiveKitEgress {
                     json!({ "room_name": room_name, "active": true }),
                 )
                 .await?;
-            Ok(response
-                .get("items")
-                .and_then(Value::as_array)
-                .and_then(|items| items.first())
-                .and_then(|item| item.get("egress_id"))
-                .and_then(Value::as_str)
-                .map(str::to_string))
+            listed_jobs(&response)?
+                .iter()
+                .map(|job| {
+                    let egress_id = id_in(job, "egress_id").ok_or_else(|| {
+                        format!("LiveKit {EGRESS_LIST_METHOD} listed a job with no egress_id")
+                    })?;
+                    Ok(RunningEgress {
+                        egress_id,
+                        objects: job_objects(job),
+                    })
+                })
+                .collect()
         })
     }
 }

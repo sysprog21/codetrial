@@ -472,7 +472,8 @@ Consent withdrawal is not a normal end. The recording is not finished, it is
 abandoned: it goes to `failed` with reason `consent_withdrawn` and the file it
 produced is scheduled for deletion. The withdrawal is written down before the
 provider is told, because the other order loses the withdrawal when the stop
-fails.
+fails. If the row names no egress id, the provider is first asked for the room's
+job, as below; while it cannot answer, the row is left to the sweep.
 
 The withdrawal and the end of the recording are two writes, so the process can
 die, or the database fail, between them. Every sweep therefore starts with the
@@ -494,7 +495,10 @@ first attempt is not a retry, and the route that makes it does not count one
 when the provider refuses; counting it made the first retry five minutes out.
 Running out of retries is its own ending, `provider_start_failed`, rather than
 waiting for the stale rule: a provider that refused every time is a different
-thing from nobody having said anything, and the reason has to say which.
+thing from nobody having said anything, and the reason has to say which. The
+room is asked once more before that ending, since the last answer can be the
+lost one, and a job it has is adopted. While the provider cannot answer, the row
+waits for the next sweep, for at most fifteen minutes.
 
 Every retry asks the provider what it already has for the room before starting
 anything. A start that succeeded and whose id this side never wrote down leaves
@@ -511,7 +515,13 @@ schedule. A row in an active state whose `updated_at` has not moved for its own
 bound is stopped and failed with reason `abandoned`, except a row the delivery
 queue still holds work for, which is the queue's to finish unless the kill
 switch is set. A pass can spend minutes on provider calls after it reads its
-rows, so a row written since that read is left for the next pass.
+rows, so a row written since that read is left for the next pass. A row that
+names no job, because its room finished before a lost start was found, is asked
+about before it is failed. A job its room still has is this recording's when it
+writes the file named by the recording's id, and only such a job is named on the
+row and stopped. A job that names no file and is on no other row may be this
+recording's or another's, so it is left running, and the row is not failed until
+that job leaves the room's list, however long that takes.
 
 The bound is fifteen minutes for every state except `recording`, which gets
 `CODETRIAL_RECORDING_MAX_MINUTES` plus five. `recording` is the one state with
@@ -529,7 +539,8 @@ project could end another project's recording by naming its room.
 `CODETRIAL_RECORDING_KILL_SWITCH` refuses new starts inside the same statement
 that would have created them, and the next sweep stops everything already
 running with reason `kill_switch` and a structured line on stderr, except a
-recording whose consent was withdrawn, which keeps that reason. A switch that
+recording whose consent was withdrawn, which keeps that reason. A row that names
+no job is asked about first, with the same fifteen-minute bound. A switch that
 can be raced is not a kill switch.
 
 ## Failures, and what a person does about them

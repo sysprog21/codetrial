@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use codetrial::accounts::withdraw_consent;
 use codetrial::recording::{
-    BoxFuture, Clock, Recorder, RecordingProvider, RecordingState, STALE_SECONDS, StartEgress,
-    claim_retry, sweep_recordings,
+    BoxFuture, Clock, Recorder, RecordingProvider, RecordingState, RunningEgress, STALE_SECONDS,
+    StartEgress, claim_retry, stop_recording, sweep_recordings,
 };
 
 use crate::lifecycle::{harness, move_to, recorded, start, start_live, state_of};
@@ -100,7 +100,10 @@ impl RecordingProvider for Unreachable {
         Box::pin(async { Ok(()) })
     }
 
-    fn active_for_room<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Option<String>, String>> {
+    fn active_for_room<'a>(
+        &'a self,
+        _: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<RunningEgress>, String>> {
         Box::pin(async { Err("unreachable".to_string()) })
     }
 }
@@ -169,4 +172,147 @@ async fn a_withdrawn_start_cannot_be_claimed_for_a_retry() {
     let seen = recorded(&accounts, "rec-1").updated_at;
     withdraw_consent(&accounts, "int-1", 1, clock.now()).unwrap();
     assert!(!claim_retry(&accounts, clock.as_ref(), "rec-1", seen).unwrap());
+}
+
+/// The route that takes consent back stops the recording at once, and it meets
+/// the same lost answer as the sweep: the row it fails is terminal, so the job
+/// has to be named before.
+#[tokio::test]
+async fn abandoning_a_start_stops_the_job_it_never_named() {
+    let (_scratch, accounts, provider, _clock, recorder) = harness("abandon-lost-job");
+    let recording = start(&accounts, &recorder, "int-1", "rec-1").unwrap();
+    *provider.adopt.lock().unwrap() = Some("EG_lost".to_string());
+
+    let reason = Some("consent_withdrawn");
+    let failed = RecordingState::Failed;
+    let stopped = stop_recording(&accounts, &recorder, &recording, failed, reason).await;
+    assert_eq!(stopped, Ok((failed, true)));
+    assert_eq!(provider.stops(), ["EG_lost@interview-abc12345"]);
+}
+
+/// A lookup that fails leaves the row to the sweep, which keeps asking.
+#[tokio::test]
+async fn abandoning_a_start_the_provider_cannot_account_for_is_left_to_the_sweep() {
+    let (_scratch, accounts, provider, clock, recorder) = harness("abandon-unreachable");
+    let recording = start(&accounts, &recorder, "int-1", "rec-1").unwrap();
+    withdraw_consent(&accounts, "int-1", 1, clock.now()).unwrap();
+    let unreachable = Recorder {
+        provider: Arc::new(Unreachable),
+        ..recorder.clone()
+    };
+
+    let reason = Some("consent_withdrawn");
+    let failed = RecordingState::Failed;
+    let refused = stop_recording(&accounts, &unreachable, &recording, failed, reason).await;
+    assert!(!refused.unwrap_err().moved);
+    assert_eq!(state_of(&accounts, "rec-1"), RecordingState::Starting);
+
+    *provider.adopt.lock().unwrap() = Some("EG_lost".to_string());
+    assert_eq!(sweep_recordings(&accounts, &recorder).await.failed, 1);
+    assert_eq!(provider.stops(), ["EG_lost@interview-abc12345"]);
+}
+
+/// The kill switch stops everything running, a job no row names included.
+#[tokio::test]
+async fn the_kill_switch_stops_a_job_no_row_names() {
+    let (_scratch, accounts, provider, _clock, mut recorder) = harness("kill-lost-job");
+    start(&accounts, &recorder, "int-1", "rec-1").unwrap();
+    *provider.adopt.lock().unwrap() = Some("EG_lost".to_string());
+
+    recorder.config.kill_switch = true;
+    assert_eq!(sweep_recordings(&accounts, &recorder).await.failed, 1);
+    assert_eq!(state_of(&accounts, "rec-1"), RecordingState::Failed);
+    assert_eq!(provider.stops(), ["EG_lost@interview-abc12345"]);
+}
+
+/// A job the provider named is not forgotten because the row could not take its
+/// id: failing the row then would leave the job running with nothing naming it.
+#[tokio::test]
+async fn a_job_that_could_not_be_written_down_keeps_its_row() {
+    let (scratch, accounts, provider, clock, mut recorder) = harness("kill-write-fails");
+    start(&accounts, &recorder, "int-1", "rec-1").unwrap();
+    *provider.adopt.lock().unwrap() = Some("EG_lost".to_string());
+    scratch.batch(
+        "CREATE TRIGGER refuse_id BEFORE UPDATE OF egress_id ON recordings
+             BEGIN SELECT RAISE(ABORT, 'the test refuses the id'); END;",
+    );
+    recorder.config.kill_switch = true;
+    clock.advance(STALE_SECONDS);
+    sweep_recordings(&accounts, &recorder).await;
+    assert_eq!(state_of(&accounts, "rec-1"), RecordingState::Starting);
+
+    scratch.batch("DROP TRIGGER refuse_id;");
+    sweep_recordings(&accounts, &recorder).await;
+    assert_eq!(state_of(&accounts, "rec-1"), RecordingState::Failed);
+    assert_eq!(provider.stops(), ["EG_lost@interview-abc12345"]);
+}
+
+/// A row deleted during the lookup gave its room up, so this call is the last
+/// that can stop the job it found.
+#[tokio::test]
+async fn a_job_found_for_a_deleted_row_is_stopped() {
+    let (scratch, accounts, provider, _clock, recorder) = harness("kill-deleted");
+    start(&accounts, &recorder, "int-1", "rec-1").unwrap();
+    *provider.adopt.lock().unwrap() = Some("EG_lost".to_string());
+    let path = scratch.path().to_path_buf();
+    let mut recorder = Recorder {
+        provider: Arc::new(super::ActsWhenAsked {
+            inner: Arc::clone(&provider),
+            act: Box::new(move || {
+                rusqlite::Connection::open(&path)
+                    .unwrap()
+                    .execute(
+                        "UPDATE recordings SET state = 'deleted', room_name = NULL, \
+                         recipient_email = NULL, deleted_at = 60 WHERE id = 'rec-1'",
+                        [],
+                    )
+                    .unwrap();
+            }),
+        }),
+        ..recorder
+    };
+    recorder.config.kill_switch = true;
+    sweep_recordings(&accounts, &recorder).await;
+    assert_eq!(provider.stops(), ["EG_lost@interview-abc12345"]);
+}
+
+/// A room handed from one interview to the next can still list the job of the
+/// recording before. That job is not this row's, and does not hold it back.
+#[tokio::test]
+async fn a_job_another_recording_names_is_left_to_it() {
+    let (scratch, accounts, provider, _clock, mut recorder) = harness("kill-other-job");
+    start_live(&accounts, &recorder, "EG_other");
+    scratch.run(
+        "UPDATE recordings SET state = 'failed', error = 'abandoned', stopped_at = 1",
+        [],
+    );
+    start(&accounts, &recorder, "int-2", "rec-2").unwrap();
+    *provider.adopt.lock().unwrap() = Some("EG_other".to_string());
+    recorder.config.kill_switch = true;
+    assert_eq!(sweep_recordings(&accounts, &recorder).await.failed, 1);
+    assert_eq!(state_of(&accounts, "rec-2"), RecordingState::Failed);
+    assert!(provider.stops().is_empty());
+}
+
+/// The room can finish before the retry that would have found a lost job. The
+/// row then waits in `finalizing`, naming nothing the orphan sweep could stop.
+#[tokio::test]
+async fn a_finished_room_with_a_lost_job_is_asked_before_it_is_abandoned() {
+    let (_scratch, accounts, provider, clock, recorder) = harness("finished-lost-job");
+    start(&accounts, &recorder, "int-1", "rec-1").unwrap();
+    move_to(
+        &accounts,
+        &recorder,
+        "rec-1",
+        RecordingState::Finalizing,
+        None,
+    );
+    *provider.adopt.lock().unwrap() = Some("EG_lost".to_string());
+    clock.advance(STALE_SECONDS);
+
+    assert_eq!(sweep_recordings(&accounts, &recorder).await.failed, 0);
+    let named = recorded(&accounts, "rec-1");
+    assert_eq!(named.state, RecordingState::Finalizing);
+    assert_eq!(named.egress_id.as_deref(), Some("EG_lost"));
+    assert_eq!(provider.stops(), ["EG_lost@interview-abc12345"]);
 }

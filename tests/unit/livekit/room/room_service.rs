@@ -21,10 +21,10 @@ struct Seen {
     body: serde_json::Value,
 }
 
-/// A RoomService that gives every request the same answer and remembers what
-/// it was asked. The URL is `ws://` because that is what an operator
-/// configures, so `delete_room` has to map it to HTTP before the request can
-/// arrive here.
+/// A RoomService that answers each request from a script, repeating the last
+/// entry once it runs out, and remembers what it was asked. The URL is `ws://`
+/// because that is what an operator configures, so `delete_room` has to map it
+/// to HTTP before the request can arrive here.
 struct RoomService {
     url: String,
     seen: Arc<Mutex<Vec<Seen>>>,
@@ -32,12 +32,19 @@ struct RoomService {
 
 impl RoomService {
     async fn start(status: u16, reply: &'static str) -> Self {
+        Self::scripted(vec![(status, reply)]).await
+    }
+
+    async fn scripted(script: Vec<(u16, &'static str)>) -> Self {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let recorded = Arc::clone(&seen);
         let app = Router::new().fallback(move |uri: Uri, headers: HeaderMap, body: String| {
             let recorded = Arc::clone(&recorded);
+            let script = script.clone();
             async move {
-                recorded.lock().unwrap().push(Seen {
+                let mut seen = recorded.lock().unwrap();
+                let index = seen.len().min(script.len() - 1);
+                seen.push(Seen {
                     path: uri.path().to_string(),
                     bearer: headers
                         .get(header::AUTHORIZATION)
@@ -46,6 +53,7 @@ impl RoomService {
                         .map(str::to_string),
                     body: serde_json::from_str(&body).unwrap_or_default(),
                 });
+                let (status, reply) = script[index];
                 (
                     StatusCode::from_u16(status).unwrap(),
                     [(header::CONTENT_TYPE, "application/json")],
@@ -63,6 +71,19 @@ impl RoomService {
         delete_room(&self.url, STUB_API_KEY, STUB_API_SECRET, room, NOW)
             .await
             .map_err(|error| error.to_string())
+    }
+
+    async fn create(&self, room: &str) -> Result<(), String> {
+        create_interview_room_with(
+            &self.url,
+            STUB_API_KEY,
+            STUB_API_SECRET,
+            room,
+            NOW,
+            FAST_POLICY,
+        )
+        .await
+        .map_err(|error| error.to_string())
     }
 
     fn requests(&self) -> Vec<Seen> {
@@ -172,64 +193,6 @@ const FAST_POLICY: RoomCreatePolicy = RoomCreatePolicy {
     backoff: Duration::from_millis(5),
 };
 
-/// A RoomService that answers each request from a script, repeating the last
-/// entry once it runs out, and remembers what it was asked.
-struct ScriptedRoomService {
-    url: String,
-    seen: Arc<Mutex<Vec<Seen>>>,
-}
-
-impl ScriptedRoomService {
-    async fn start(script: Vec<(u16, &'static str)>) -> Self {
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let recorded = std::sync::Arc::clone(&seen);
-        let app = Router::new().fallback(move |uri: Uri, headers: HeaderMap, body: String| {
-            let recorded = std::sync::Arc::clone(&recorded);
-            let script = script.clone();
-            async move {
-                let mut seen = recorded.lock().unwrap();
-                let index = seen.len().min(script.len() - 1);
-                seen.push(Seen {
-                    path: uri.path().to_string(),
-                    bearer: headers
-                        .get(header::AUTHORIZATION)
-                        .and_then(|value| value.to_str().ok())
-                        .and_then(|value| value.strip_prefix("Bearer "))
-                        .map(str::to_string),
-                    body: serde_json::from_str(&body).unwrap_or_default(),
-                });
-                let (status, reply) = script[index];
-                (
-                    StatusCode::from_u16(status).unwrap(),
-                    [(header::CONTENT_TYPE, "application/json")],
-                    reply,
-                )
-            }
-        });
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("ws://{}", listener.local_addr().unwrap());
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        Self { url, seen }
-    }
-
-    async fn create(&self, room: &str) -> Result<(), String> {
-        create_interview_room_with(
-            &self.url,
-            STUB_API_KEY,
-            STUB_API_SECRET,
-            room,
-            NOW,
-            FAST_POLICY,
-        )
-        .await
-        .map_err(|error| error.to_string())
-    }
-
-    fn requests(&self) -> Vec<Seen> {
-        std::mem::take(&mut *self.seen.lock().unwrap())
-    }
-}
-
 /// The exact body a production room is created with. The departure timeout is
 /// the absence limit (90 s) plus one watch tick (2 s) plus an 8 s margin
 /// (100 s), and the empty timeout is the agent's candidate wait plus a 30 s
@@ -237,7 +200,7 @@ impl ScriptedRoomService {
 /// after the candidate leaves.
 #[tokio::test]
 async fn creating_an_interview_room_posts_the_exact_timeouts_under_a_room_create_token() {
-    let service = ScriptedRoomService::start(vec![(200, "{}")]).await;
+    let service = RoomService::start(200, "{}").await;
 
     service.create("interview-abc12345").await.unwrap();
 
@@ -291,7 +254,7 @@ async fn an_existing_room_counts_as_created() {
         (409, "conflict"),
         (400, r#"{"code":"already_exists","msg":"room exists"}"#),
     ] {
-        let service = ScriptedRoomService::start(vec![(status, reply)]).await;
+        let service = RoomService::start(status, reply).await;
         assert_eq!(
             service.create("interview-abc12345").await,
             Ok(()),
@@ -306,8 +269,7 @@ async fn an_existing_room_counts_as_created() {
 async fn a_transient_refusal_is_retried_once() {
     for first in [500, 503, 429] {
         let service =
-            ScriptedRoomService::start(vec![(first, r#"{"code":"unavailable"}"#), (200, "{}")])
-                .await;
+            RoomService::scripted(vec![(first, r#"{"code":"unavailable"}"#), (200, "{}")]).await;
         assert_eq!(
             service.create("interview-abc12345").await,
             Ok(()),
@@ -316,8 +278,7 @@ async fn a_transient_refusal_is_retried_once() {
         assert_eq!(service.requests().len(), 2, "{first}");
     }
 
-    let failing =
-        ScriptedRoomService::start(vec![(500, r#"{"code":"internal","msg":"boom"}"#)]).await;
+    let failing = RoomService::start(500, r#"{"code":"internal","msg":"boom"}"#).await;
     let error = failing.create("interview-abc12345").await.unwrap_err();
     assert!(error.contains("CreateRoom"), "{error}");
     assert!(error.contains("500"), "{error}");
@@ -329,8 +290,7 @@ async fn a_transient_refusal_is_retried_once() {
 /// returned after one try, and the error never carries the bearer token.
 #[tokio::test]
 async fn a_permanent_refusal_is_not_retried_and_does_not_leak_the_token() {
-    let service =
-        ScriptedRoomService::start(vec![(401, r#"{"code":"unauthenticated","msg":"no"}"#)]).await;
+    let service = RoomService::start(401, r#"{"code":"unauthenticated","msg":"no"}"#).await;
     let error = service.create("interview-abc12345").await.unwrap_err();
     assert!(error.contains("401"), "{error}");
     let requests = service.requests();

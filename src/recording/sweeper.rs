@@ -9,7 +9,8 @@ use super::summary::deletion_reason;
 use super::{
     Clock, EVENT_RETENTION_SECONDS, Failure, Recorder, Recording, RecordingState, StartEgress,
     audit, delete_recording, due_for_deletion, gcs_object_path, prune_webhook_events,
-    record_egress_id, recording_by_id, requeue_orphaned_deliveries, stale_active, transition,
+    record_egress_id, recording_by_id, recording_for_egress, requeue_orphaned_deliveries,
+    stale_active, transition,
 };
 
 /// Moves the row and then stops the provider, in that order.
@@ -27,7 +28,31 @@ use super::{
 /// The `bool` is whether this call moved the row, and it is reported even when
 /// the provider then refuses. The move happened; a caller that only audited on
 /// `Ok` lost the record of a state change that is now in the database.
+///
+/// A recording abandoned before its row named a job is the exception to the
+/// order: see `with_its_job`. While the provider cannot say, the row stays
+/// active and the sweep ends it.
 pub async fn stop_recording(
+    accounts: &Arc<Accounts>,
+    recorder: &Recorder,
+    recording: &Recording,
+    next: RecordingState,
+    reason: Option<&str>,
+) -> Result<(RecordingState, bool), StopFailure> {
+    if next != RecordingState::Failed {
+        return move_and_stop(accounts, recorder, recording, next, reason).await;
+    }
+    let named = with_its_job(accounts, recorder, recording, 0)
+        .await
+        .map_err(|error| StopFailure {
+            state: recording.state,
+            moved: false,
+            error,
+        })?;
+    move_and_stop(accounts, recorder, &named, next, reason).await
+}
+
+async fn move_and_stop(
     accounts: &Arc<Accounts>,
     recorder: &Recorder,
     recording: &Recording,
@@ -43,7 +68,7 @@ pub async fn stop_recording(
     stop_moved(accounts, recorder, recording, moved).await
 }
 
-/// The second half of [`stop_recording`]: tells the provider, if `moved` says
+/// The second half of [`move_and_stop`]: tells the provider, if `moved` says
 /// this caller is the one that moved the row.
 async fn stop_moved(
     accounts: &Arc<Accounts>,
@@ -469,28 +494,15 @@ async fn end_withdrawn_recordings(
         }
     };
     let failure = Failure::ConsentWithdrawn;
-    for (mut recording, withdrawn_at) in withdrawn {
-        if recording.egress_id.is_none() {
-            match find_unnamed_job(accounts, recorder, &recording).await {
-                Ok(found) => recording.egress_id = found,
-
-                // Not knowing is not permission to forget the job, so the row
-                // stays for the next pass, up to the bound of any silent row.
-                // Counted from the withdrawal: the row's own last write can be
-                // a start whose answer was lost long before, and a wait counted
-                // from that one would not wait at all.
-                Err(error) => {
-                    eprintln!(
-                        "recording {} was withdrawn and its job could not be looked up: {error}",
-                        recording.id
-                    );
-                    if now - withdrawn_at < STALE_SECONDS {
-                        continue;
-                    }
-                }
-            }
-        }
-        let stopped = stop_recording(
+    for (recording, withdrawn_at) in withdrawn {
+        // Counted from the withdrawal: the row's own last write can be a start
+        // whose answer was lost long before, and a wait counted from that one
+        // would not wait at all.
+        let waited = now - withdrawn_at;
+        let Ok(recording) = with_its_job(accounts, recorder, &recording, waited).await else {
+            continue;
+        };
+        let stopped = move_and_stop(
             accounts,
             recorder,
             &recording,
@@ -504,22 +516,128 @@ async fn end_withdrawn_recordings(
     }
 }
 
-/// The job a recording's room has although its row names none, which a start
-/// whose answer was lost leaves behind. It is written on the row before it is
-/// returned, so a stop that then fails can be asked for again.
-async fn find_unnamed_job(
+/// `recording` as it has to be read before it is failed: naming the job its
+/// room has, when its row names none.
+///
+/// `failed` is terminal and the orphan sweep finds a job by the id on the row,
+/// so a row failed without asking leaves a job from a lost start answer running
+/// for good. Not knowing is not permission to forget that job, so a lookup that
+/// fails is an error until `waited` reaches the bound of any silent row, and
+/// after that the row is ended without one. A job that was found and is not on
+/// the row is an error however long that takes.
+async fn with_its_job(
     accounts: &Arc<Accounts>,
     recorder: &Recorder,
     recording: &Recording,
-) -> Result<Option<String>, String> {
+    waited: i64,
+) -> Result<Recording, String> {
+    let mut named = recording.clone();
+    if named.egress_id.is_some() {
+        return Ok(named);
+    }
+    match adopt_room_job(accounts, recorder, recording).await {
+        Ok(RoomJob::Absent) => {}
+        Ok(RoomJob::Named(egress_id)) => named.egress_id = Some(egress_id),
+        Ok(RoomJob::NotNamed) => return Err("its job is not on the row".to_string()),
+        Err(error) => {
+            eprintln!(
+                "recording {} is to end and its job could not be looked up: {error}",
+                recording.id
+            );
+            if waited < STALE_SECONDS {
+                return Err(format!("its job could not be looked up: {error}"));
+            }
+        }
+    }
+    Ok(named)
+}
+
+/// What a room's provider and an unnamed row settled between them.
+enum RoomJob {
+    /// The room has no job of this recording's.
+    Absent,
+    /// The row names this job now.
+    Named(String),
+    /// The room has a job and the row does not name it: it was stopped, or the
+    /// write failed or nothing says whose it is, and a later pass has to ask
+    /// again.
+    NotNamed,
+}
+
+/// Looks for the job a recording's room has although its row names none, which
+/// a start whose answer was lost leaves behind, and writes it on the row, so a
+/// stop that then fails can be asked for again. The error is the provider's.
+///
+/// The file a job writes says whose it is, since each is named by one
+/// recording's id. Not its whole path: the deployment's prefix may have changed
+/// since the job began. A job that names none and is on no row may be this
+/// recording's or another's lost start: it is not ours to stop, and it is not
+/// proof that nothing of ours is running.
+async fn adopt_room_job(
+    accounts: &Arc<Accounts>,
+    recorder: &Recorder,
+    recording: &Recording,
+) -> Result<RoomJob, String> {
     let room_name = recording.room_name.as_deref().unwrap_or_default();
-    let Some(egress_id) = recorder.provider.active_for_room(room_name).await? else {
-        return Ok(None);
+    let file = format!("{}.mp4", recording.id);
+    let jobs = recorder.provider.active_for_room(room_name).await?;
+    let (mut ours, others): (Vec<_>, Vec<_>) = jobs.into_iter().partition(|job| {
+        job.objects
+            .iter()
+            .any(|object| object.rsplit('/').next() == Some(&file))
+    });
+
+    // Two lost starts leave two jobs, and a row names one. The others are
+    // stopped first: once the row names a job, nothing asks the room again. The
+    // one left may be the one that would not stop, and the row's own stop then
+    // asks it again.
+    let mut refused = Vec::new();
+    while ours.len() + refused.len() > 1
+        && let Some(job) = ours.pop()
+    {
+        if let Err(error) = recorder.provider.stop(&job.egress_id, room_name).await {
+            eprintln!(
+                "recording {} could not stop its job {}: {error}",
+                recording.id, job.egress_id
+            );
+            refused.push(job);
+        }
+    }
+    ours.append(&mut refused);
+    if ours.len() > 1 {
+        return Ok(RoomJob::NotNamed);
+    }
+    let Some(egress_id) = ours.pop().map(|job| job.egress_id) else {
+        for job in others.iter().filter(|job| job.objects.is_empty()) {
+            let named = on_row(accounts, &job.egress_id, recording_for_egress).await;
+            if !matches!(named, Ok(Some(_))) {
+                eprintln!(
+                    "recording {} cannot tell whose job {} is",
+                    recording.id, job.egress_id
+                );
+                return Ok(RoomJob::NotNamed);
+            }
+        }
+        return Ok(RoomJob::Absent);
     };
     match store_egress_id(accounts, recorder, &recording.id, &egress_id).await {
-        Ok(true) => Ok(Some(egress_id)),
-        Ok(false) => Err("the row names another job now".to_string()),
-        Err(error) => Err(error.to_string()),
+        Ok(true) => Ok(RoomJob::Named(egress_id)),
+
+        // The row was deleted meanwhile, or another caller recorded a job
+        // first. Either way nothing else can find this one, so it is stopped.
+        Ok(false) => {
+            stop_unrecorded_job(recorder, &recording.id, &egress_id, room_name).await;
+            Ok(RoomJob::NotNamed)
+        }
+
+        // The write failed, which says nothing about the job.
+        Err(error) => {
+            eprintln!(
+                "recording {} could not record the job its room has: {error}",
+                recording.id
+            );
+            Ok(RoomJob::NotNamed)
+        }
     }
 }
 
@@ -641,6 +759,16 @@ async fn sweep_stale_recording(
     // is a different thing from nobody having said anything, and
     // `Failure::Start` is the word for it.
     if never_started && retry_delay(recording.retries).is_none() {
+        match with_its_job(accounts, recorder, recording, age).await {
+            Ok(named) if named.egress_id.is_none() => {}
+
+            // The last attempt did start a job, and its row now says so.
+            Ok(_) => {
+                outcome.retried += 1;
+                return;
+            }
+            Err(_) => return,
+        }
         end_stale(
             accounts,
             recorder,
@@ -653,6 +781,18 @@ async fn sweep_stale_recording(
         return;
     }
     if age < stale_after(recording.state, recorder.config.max_minutes) {
+        return;
+    }
+
+    // The room can finish before the retry that finds a lost job. A row that
+    // names it now is no longer silent: the orphan pass stops the job, and its
+    // end completes the recording.
+    if recording.egress_id.is_none()
+        && !matches!(
+            with_its_job(accounts, recorder, recording, age).await,
+            Ok(named) if named.egress_id.is_none()
+        )
+    {
         return;
     }
 
@@ -732,7 +872,11 @@ async fn fail_stale(
 ) -> bool {
     let next = RecordingState::Failed;
     let stopped = if recorder.config.kill_switch {
-        stop_recording(accounts, recorder, recording, next, reason).await
+        let waited = recorder.clock.now() - recording.updated_at;
+        let Ok(named) = with_its_job(accounts, recorder, recording, waited).await else {
+            return false;
+        };
+        move_and_stop(accounts, recorder, &named, next, reason).await
     } else {
         let clock = Arc::clone(&recorder.clock);
         let reason = reason.map(str::to_string);
@@ -753,9 +897,13 @@ async fn fail_stale(
 async fn stop_orphaned_jobs(accounts: &Arc<Accounts>, recorder: &Recorder) {
     let orphans = {
         let accounts = Arc::clone(accounts);
-        blocking(move || unstopped_jobs(&accounts))
-            .await
-            .unwrap_or_default()
+        match blocking(move || unstopped_jobs(&accounts)).await {
+            Ok(orphans) => orphans,
+            Err(error) => {
+                eprintln!("WARNING: recording sweep could not read its unstopped jobs: {error}");
+                return;
+            }
+        }
     };
     for orphan in orphans {
         let Some(egress_id) = &orphan.egress_id else {
@@ -781,9 +929,26 @@ async fn spend_retry(accounts: &Arc<Accounts>, recorder: &Recorder, recording: &
 }
 
 async fn retry_start(accounts: &Arc<Accounts>, recorder: &Recorder, recording: &Recording) -> bool {
-    // Taken before anything is asked of the provider. Two sweepers can read the
-    // same stale row, both find no job for the room, and both start one; the
-    // unique index guards row creation and says nothing about who owns a retry.
+    // Asked before starting, not after failing. A start that succeeded and
+    // whose id this side never wrote down leaves a job nothing knows about;
+    // starting again would make a second one, and neither would be stoppable by
+    // a candidate withdrawing consent.
+    let unnamed = match adopt_room_job(accounts, recorder, recording).await {
+        Ok(RoomJob::Named(egress_id)) => {
+            settle_new_egress(accounts, recorder, &recording.id, &egress_id).await;
+            return true;
+        }
+        Ok(RoomJob::NotNamed) => return false,
+        Ok(RoomJob::Absent) => Ok(()),
+
+        // Not knowing is not permission to start a second one.
+        Err(error) => Err(format!("its room could not be asked for a job: {error}")),
+    };
+
+    // Taken last, because the claim reads consent and the lookup above can take
+    // seconds in which it is withdrawn. Two sweepers can read the same stale
+    // row and both find no job for the room; only the one that claims it starts
+    // one, or spends an attempt.
     let claimed = {
         let clock = Arc::clone(&recorder.clock);
         let seen = recording.updated_at;
@@ -795,59 +960,11 @@ async fn retry_start(accounts: &Arc<Accounts>, recorder: &Recorder, recording: &
     if !claimed.unwrap_or(false) {
         return false;
     }
-
-    let room_name = recording.room_name.clone().unwrap_or_default();
-
-    // Asked before starting, not after failing. A start that succeeded and
-    // whose id this side never wrote down leaves a job nothing knows about;
-    // starting again would make a second one, and neither would be stoppable by
-    // a candidate withdrawing consent.
-    match recorder.provider.active_for_room(&room_name).await {
-        Ok(Some(egress_id)) => {
-            eprintln!(
-                "recording {} already had an Egress job; adopting it rather than starting a second",
-                recording.id
-            );
-            let recorded = store_egress_id(accounts, recorder, &recording.id, &egress_id).await;
-            return match recorded {
-                Ok(true) => {
-                    settle_new_egress(accounts, recorder, &recording.id, &egress_id).await;
-                    true
-                }
-
-                // The row does not name this job: it was deleted since the
-                // retry claimed it, or another caller recorded a job first.
-                // Either way nothing else can find this one, so it is stopped.
-                Ok(false) => {
-                    stop_unrecorded_job(recorder, &recording.id, &egress_id, &room_name).await;
-                    false
-                }
-
-                // The write failed, which says nothing about the job. It is
-                // left running for the next retry, which asks the provider
-                // again.
-                Err(error) => {
-                    eprintln!(
-                        "recording {} could not record the job it was to adopt: {error}",
-                        recording.id
-                    );
-                    false
-                }
-            };
-        }
-        Ok(None) => {}
-        Err(error) => {
-            // Not knowing is not permission to start a second one.
-            eprintln!(
-                "recording {} could not be reconciled with the provider: {error}",
-                recording.id
-            );
-            spend_retry(accounts, recorder, recording).await;
-            return false;
-        }
-    }
-
-    match start_and_record_egress(accounts, recorder, recording).await {
+    let started = match unnamed {
+        Ok(()) => start_and_record_egress(accounts, recorder, recording).await,
+        Err(error) => Err(error),
+    };
+    match started {
         Ok(stored) => stored,
 
         // A retry that could not start spends one of its attempts, which is
@@ -885,9 +1002,8 @@ fn moved_by_this_call(
 /// One place that decides which of the two stop failures this is.
 ///
 /// `moved` is the difference. With it the transition happened and the provider
-/// refused; without it the transition never happened and the provider was never
-/// called, and reporting that as a refusal sends an operator to the wrong
-/// service.
+/// refused; without it the transition never happened and no stop was asked for,
+/// and reporting that as a refusal sends an operator to the wrong service.
 pub fn report_stop_failure(recording_id: &str, step: Option<&str>, failure: &StopFailure) {
     let event = if failure.moved {
         "recording_stop_refused"

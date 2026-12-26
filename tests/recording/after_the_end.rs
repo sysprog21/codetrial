@@ -11,7 +11,8 @@ use std::sync::Arc;
 use tokio::sync::Notify;
 
 use codetrial::recording::{
-    BoxFuture, CreateFailure, DeliveryProvider, Recorder, RecordingProvider, StartEgress,
+    BoxFuture, CreateFailure, DeliveryProvider, Recorder, RecordingProvider, RunningEgress,
+    StartEgress,
 };
 
 use crate::cleanup_script::CleanupScript;
@@ -22,6 +23,8 @@ mod late_create;
 mod reopen_retry;
 #[path = "replay_retention.rs"]
 mod replay_retention;
+#[path = "room_jobs.rs"]
+mod room_jobs;
 #[path = "stale_read.rs"]
 mod stale_read;
 #[path = "start_retry.rs"]
@@ -30,6 +33,15 @@ mod start_retry;
 mod withdrawn_sweep;
 use crate::failure::{FakeDelivery, deliver, exhaust, transferring};
 use crate::lifecycle::{FakeProvider, harness, recorded, start, state_of};
+
+/// `egress_id` as a room lists it when it is `rec-1`'s.
+pub(crate) fn first_recordings(egress_id: &Option<String>) -> Vec<RunningEgress> {
+    let job = |id: &String| RunningEgress {
+        egress_id: id.clone(),
+        objects: vec!["codetrial/rec-1.mp4".to_string()],
+    };
+    egress_id.iter().map(job).collect()
+}
 
 /// The fake provider, with something done while it is asked whether a room
 /// already has a job: where a deletion lands between a retry's claim and its
@@ -55,7 +67,7 @@ impl RecordingProvider for ActsWhenAsked {
     fn active_for_room<'a>(
         &'a self,
         room_name: &'a str,
-    ) -> BoxFuture<'a, Result<Option<String>, String>> {
+    ) -> BoxFuture<'a, Result<Vec<RunningEgress>, String>> {
         (self.act)();
         self.inner.active_for_room(room_name)
     }

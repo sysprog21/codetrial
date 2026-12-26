@@ -247,6 +247,14 @@ async fn the_staged_size_is_read_from_the_named_object() {
     assert_eq!(*seen.lock().unwrap(), ["/b/staging/o/codetrial%2Fabc.mp4 "]);
 }
 
+/// Read as no file, a match without an id would have the caller make a second.
+#[tokio::test]
+async fn a_found_file_without_an_id_is_not_no_file() {
+    let (base, _seen) = storage_stub(|| axum::Json(json!({ "files": [{}] })).into_response()).await;
+    let delivery = delivery_reading_from(base);
+    assert!(delivery.existing_file("rec-1", "token").await.is_err());
+}
+
 /// A chunk is uploaded as returned, so its bytes have to be the object's.
 #[tokio::test]
 async fn a_range_returns_the_bytes_the_object_holds() {
@@ -258,7 +266,7 @@ async fn a_range_returns_the_bytes_the_object_holds() {
         delivery
             .object_range("codetrial/abc.mp4", "token", 10, 14)
             .await,
-        Ok(b"hello".to_vec())
+        Ok(axum::body::Bytes::from_static(b"hello"))
     );
     assert_eq!(
         *seen.lock().unwrap(),

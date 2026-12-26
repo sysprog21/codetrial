@@ -1226,9 +1226,14 @@ impl codetrial::recording::RecordingProvider for FakeRecordingProvider {
         &'a self,
         _room_name: &'a str,
     ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<Option<String>, String>> + Send + 'a>,
+        Box<
+            dyn std::future::Future<
+                    Output = Result<Vec<codetrial::recording::RunningEgress>, String>,
+                > + Send
+                + 'a,
+        >,
     > {
-        Box::pin(async move { Ok(None) })
+        Box::pin(async move { Ok(Vec::new()) })
     }
 }
 
