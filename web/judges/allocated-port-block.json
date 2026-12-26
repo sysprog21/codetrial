@@ -114,6 +114,16 @@
         ]
       ],
       "expected": 3
+    },
+    {
+      "label": "one value repeated",
+      "input": [
+        [
+          7,
+          7
+        ]
+      ],
+      "expected": 1
     }
   ],
   "paramNames": [

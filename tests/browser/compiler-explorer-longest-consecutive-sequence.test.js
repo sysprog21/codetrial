@@ -79,18 +79,23 @@ test("longest consecutive sequence rejects counts that join runs or miss one val
   const apart = "two runs one apart";
   const single = "single value";
   const repeated = "joining and last values repeated";
+  const same = "one value repeated";
   for (const [name, solve, labels] of [
     ["count kept across a gap", scan({ restart: false }), [apart]],
     ["adjacent pairs plus one", pairs, [apart]],
     ["one missing value stepped over", scan({ reach: 2 }), [apart]],
-    ["answer of zero before a second value", scan({ first: 0 }), [single]],
+    [
+      "answer of zero before a second value",
+      scan({ first: 0 }),
+      [single, same],
+    ],
     [
       "short list taken as empty",
       (nums) => (nums.length < 2 ? 0 : starts(nums)),
       [single],
     ],
     ["joining value left unrecorded", ends(false), [repeated]],
-    ["repeat checked one pair back", repeats(1), [repeated]],
+    ["repeat checked one pair back", repeats(1), [repeated, same]],
   ]) {
     assert.deepEqual(rejectingLabels(problem, solve), labels, name);
   }

@@ -767,6 +767,7 @@ fn static_problem_bank_and_judges_cover_each_problem() {
             "longest-consecutive-sequence",
             "joining and last values repeated",
         ),
+        ("longest-consecutive-sequence", "one value repeated"),
         ("summary-ranges", "negative to positive range"),
         ("insert-interval", "touching endpoints merge"),
         ("insert-interval", "no existing blocks"),
