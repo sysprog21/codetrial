@@ -51,6 +51,55 @@
         1100111
       ],
       "expected": false
+    },
+    {
+      "label": "negative single digit",
+      "input": [
+        -1
+      ],
+      "expected": false
+    },
+    {
+      "label": "positive single digit",
+      "input": [
+        7
+      ],
+      "expected": true
+    },
+    {
+      "label": "two distinct nonzero digits",
+      "input": [
+        12
+      ],
+      "expected": false
+    },
+    {
+      "label": "mirrored number with internal zeros",
+      "input": [
+        1010101
+      ],
+      "expected": true
+    },
+    {
+      "label": "large ten-digit palindrome",
+      "input": [
+        2147447412
+      ],
+      "expected": true
+    },
+    {
+      "label": "maximum signed 32-bit integer",
+      "input": [
+        2147483647
+      ],
+      "expected": false
+    },
+    {
+      "label": "ten digits with unequal middle pair",
+      "input": [
+        2147457412
+      ],
+      "expected": false
     }
   ],
   "paramNames": [
