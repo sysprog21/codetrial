@@ -2472,16 +2472,15 @@ async function connect(preflight, presenting, liveKitSdkReady) {
     // interview is over, so no fallback is offered under its ending.
     if (state.phase !== "live") return false;
     if (!preserveMicrophone) localRecording.stop({ discard: true });
+    const timedOut =
+      error?.name === "TimeoutError" || [408, 504].includes(error?.status);
     let reason = error?.message;
     if (error?.startup) {
       reason = interviewerReconnectMessage(error.startup, { strict });
     } else if (strict && error?.code === "livekit_sdk_unavailable") {
       reason =
         "The interview connection could not start. Return to the lobby or retry media preflight.";
-    } else if (
-      strict &&
-      (error?.name === "TimeoutError" || [408, 504].includes(error?.status))
-    ) {
+    } else if (strict && timedOut) {
       reason =
         "Strict Interview connection timed out. Return to the lobby or retry media preflight.";
     }
@@ -2531,7 +2530,7 @@ async function connect(preflight, presenting, liveKitSdkReady) {
     const degraded = providerUiState(
       "degraded",
       reason,
-      error?.name === "TimeoutError"
+      timedOut
         ? "The interview connection timed out. Offline practice is ready."
         : undefined,
     );
