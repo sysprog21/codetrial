@@ -674,7 +674,8 @@ async function preview(page, revision, seq, code) {
   );
 }
 
-it("a preview typed on a later save outlasts an older poll that matches it", async (t) => {
+/// An interviewer's page with its audio connected, so previews reach it.
+async function watching(t) {
   const f = await fixture(t, "interviewer", false, { audio: true });
   f.state.members[1].identity = "candidate";
   await f.page.route("**/api/peer/sessions/s/token", (r) =>
@@ -682,6 +683,11 @@ it("a preview typed on a later save outlasts an older poll that matches it", asy
   );
   await f.page.evaluate(() => document.querySelector("#peer-connect").click());
   await f.page.waitForFunction(() => window.roomHandlers.data);
+  return f;
+}
+
+it("a preview typed on a later save outlasts an older poll that matches it", async (t) => {
+  const f = await watching(t);
   const code = () => f.page.locator("#editor").inputValue();
   // The candidate saved other code as revision 3 and typed back to the code
   // of revision 2; the poll that answers next was read before that save.
@@ -695,43 +701,11 @@ it("a preview typed on a later save outlasts an older poll that matches it", asy
 });
 
 it("a poll does not take the interviewer back behind the live preview", async (t) => {
-  const f = await fixture(t, "interviewer", false, { audio: true });
-  f.state.members[1].identity = "candidate";
-  await f.page.route("**/api/peer/sessions/s/token", (r) =>
-    r.fulfill({ json: { url: "wss://example", token: "token" } }),
-  );
-  await f.page.evaluate(() => document.querySelector("#peer-connect").click());
-  await f.page.waitForFunction(() => window.roomHandlers.data);
+  const f = await watching(t);
   const code = () => f.page.locator("#editor").inputValue();
-  const poll = async () => {
-    // The refresh names the language again once it has read the snapshot.
-    await f.page.evaluate(() => {
-      document.querySelector("#peer-language").textContent = "";
-      window.peerTicks[0]();
-    });
-    await f.page.waitForFunction(
-      () => document.querySelector("#peer-language").textContent !== "",
-    );
-  };
-  await f.page.evaluate(() =>
-    window.roomHandlers.data(
-      new TextEncoder().encode(
-        JSON.stringify({
-          kind: "preview",
-          round: 0,
-          revision: 2,
-          seq: 1,
-          language: "javascript",
-          code: "const typed = 2;",
-        }),
-      ),
-      { identity: "candidate" },
-      undefined,
-      "peer.workspace.preview.v1",
-    ),
-  );
+  await preview(f.page, 2, 1, "const typed = 2;");
   assert.equal(await code(), "const typed = 2;");
-  await poll();
+  await pollThrough(f.page);
   assert.equal(await code(), "const typed = 2;");
   // Typed back to the saved code at the saved revision, the preview gives way
   // and the saved results show.
@@ -741,14 +715,109 @@ it("a poll does not take the interviewer back behind the live preview", async (t
     cases: [{ label: "saved test result", pass: true }],
   };
   await preview(f.page, 2, 2, "const initial = 1;");
-  await poll();
+  await pollThrough(f.page);
   await waitForWords(f.page, "#peer-results", "saved test result");
   assert.equal(await code(), "const initial = 1;");
 
   f.snapshot.revision = 3;
   f.snapshot.code = "const saved = 3;";
-  await poll();
+  await pollThrough(f.page);
   assert.equal(await code(), "const saved = 3;");
+});
+
+it("results saved for other code leave with a live preview", async (t) => {
+  const f = await watching(t);
+  f.snapshot.revision = 3;
+  f.snapshot.tests = {
+    passed: 1,
+    total: 1,
+    cases: [{ label: "saved test result", pass: true }],
+  };
+  await pollThrough(f.page);
+  const results = () => f.page.locator("#peer-results").textContent();
+  const label = () => f.page.locator("#peer-results-label").textContent();
+  assert.match(await results(), /saved test result/);
+  assert.match(await label(), /1\/1/);
+  await preview(f.page, 3, 1, "const typed = 2;");
+  assert.doesNotMatch(await results(), /saved test result/);
+  assert.equal(await label(), "Tests");
+  await preview(f.page, 3, 2, "const initial = 1;");
+  await pollThrough(f.page);
+  assert.match(await results(), /saved test result/);
+  assert.match(await label(), /1\/1/);
+});
+
+/// Serves round 1, where this member is the candidate, as the swap opens it.
+async function swapRoles(f, readSnapshot) {
+  const written = [];
+  const round = "**/api/peer/sessions/s/rounds/1";
+  await f.page.route(`${round}/problem`, (r) =>
+    r.fulfill({ json: { page: "chargeback-pair-match", title: "Pair" } }),
+  );
+  await f.page.route(`${round}/writer`, (r) =>
+    r.fulfill({ json: { lease: "next" } }),
+  );
+  await f.page.route(`${round}/snapshot`, (r) => {
+    if (r.request().method() === "GET") return readSnapshot(r);
+    written.push(r.request().postDataJSON());
+    return r.fulfill({ json: { revision: written.length } });
+  });
+  Object.assign(f.state.currentRound, {
+    index: 1,
+    role: "candidate",
+    status: "active",
+  });
+  return written;
+}
+it("nothing is saved for a new round until its own code has loaded", async (t) => {
+  const f = await fixture(t, "interviewer");
+  let reads = 0;
+  const written = await swapRoles(f, (r) =>
+    ++reads === 1
+      ? r.fulfill({ status: 503, json: { code: "database_unavailable" } })
+      : r.fulfill({ json: { revision: 0, language: "javascript", code: "" } }),
+  );
+  await f.page.evaluate(() => window.peerTicks[0]());
+  await waitForWords(f.page, "#peer-error", "busy");
+  // The editor still holds the partner's code from the round before.
+  await f.page.evaluate(() => window.peerTicks[1]());
+  await pollThrough(f.page);
+  await f.page.evaluate(() => window.peerTicks[1]());
+  await until(() => written.length > 0, "the first save of the round");
+  assert.doesNotMatch(written[0].code, /const initial = 1;/);
+  assert.equal(written.length, 1);
+});
+
+it("a swap that would drop unsaved code asks first", async (t) => {
+  const feedback = {
+    authorSlot: 0,
+    submitted: true,
+    payload: { dimensions: {} },
+  };
+  const f = await fixture(t, "candidate");
+  let advances = 0;
+  await f.page.route("**/api/peer/sessions/s/advance", (r) => {
+    advances++;
+    return r.fulfill({ json: {} });
+  });
+  await f.page.route("**/api/peer/sessions/s/rounds/0/feedback", (r) =>
+    r.fulfill({ json: { feedback: [feedback] } }),
+  );
+  await f.page.locator("#editor").fill("const unsaved = 9;");
+  f.state.currentRound.status = "feedback";
+  await f.page.evaluate(() => window.peerTicks[0]());
+  await waitForEnabled(f.page, "#peer-advance");
+  const answers = [];
+  f.page.on("dialog", (dialog) => {
+    answers.push(dialog.message());
+    return answers.length === 1 ? dialog.dismiss() : dialog.accept();
+  });
+  await f.page.locator("#peer-advance").click();
+  assert.match(answers[0], /not saved/);
+  assert.equal(advances, 0);
+  await f.page.locator("#peer-download").waitFor({ state: "visible" });
+  await f.page.locator("#peer-advance").click();
+  await until(() => advances === 1, "the swap after confirming");
 });
 
 it("an audio drop holds the candidate's editor until audio connects again", async (t) => {
@@ -763,13 +832,7 @@ it("an audio drop holds the candidate's editor until audio connects again", asyn
   await f.page.evaluate(() => window.roomHandlers.disconnected());
   assert.equal(await readOnly(), true);
   // The poll that once gave the editor back with no audio connected.
-  await f.page.evaluate(() => {
-    document.querySelector("#peer-language").textContent = "";
-    window.peerTicks[0]();
-  });
-  await f.page.waitForFunction(
-    () => document.querySelector("#peer-language").textContent !== "",
-  );
+  await pollThrough(f.page);
   assert.equal(await readOnly(), true);
   await f.page.locator("#peer-connect").click();
   await f.page.waitForFunction(

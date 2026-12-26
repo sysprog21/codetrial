@@ -12,6 +12,7 @@ export function mountPeerArtifacts({
   let stopped = false;
   let timer;
   let refreshing = false;
+  let audioDeleted = false;
   nodes.panel.hidden = false;
   nodes.transcript.hidden = !settings.saveTranscript;
   nodes.withdrawTranscript.hidden = !settings.saveTranscript;
@@ -106,32 +107,39 @@ export function mountPeerArtifacts({
         "AI suggestions could not be loaded. Try again.";
       onError?.(error);
     }
-    if (settings.saveAudio && !stopped) {
-      try {
-        const audio = await peerApi(`${base}/audio/status`);
-        if (stopped) return;
-        nodes.audio.hidden = audio.status !== "ready";
-        nodes.withdraw.hidden = audio.status !== "ready";
-        nodes.audio.href = `${base}/audio`;
-        nodes.audioNote.textContent =
-          {
-            recording: "Finalizing your saved audio...",
-            ready:
-              "Saved audio is available only to you and your partner for 24 hours after practice ends.",
-            failed: "Audio could not be saved for this session.",
-            deleted: "The saved audio has been deleted.",
-            unavailable: "No saved audio is available for this session.",
-          }[audio.status] ?? "Checking saved audio...";
-        pending ||= audio.status === "recording";
-      } catch (error) {
-        nodes.audioNote.textContent =
-          "Saved audio could not be loaded. Try again.";
-        onError?.(error);
-      }
-    }
+    if (settings.saveAudio && !stopped && (await refreshAudio()))
+      pending = true;
     refreshing = false;
     clearTimeout(timer);
     if (pending && !stopped) timer = setTimeout(() => void refresh(), 5000);
+  }
+  /// Whether the audio is still being finalized. An answer read before the
+  /// audio was deleted changes nothing.
+  async function refreshAudio() {
+    if (audioDeleted) return false;
+    try {
+      const { status } = await peerApi(`${base}/audio/status`);
+      if (stopped || audioDeleted) return false;
+      nodes.audio.hidden = status !== "ready";
+      nodes.withdraw.hidden = status !== "ready";
+      nodes.audio.href = `${base}/audio`;
+      nodes.audioNote.textContent =
+        {
+          recording: "Finalizing your saved audio...",
+          ready:
+            "Saved audio is available only to you and your partner for 24 hours after practice ends.",
+          failed: "Audio could not be saved for this session.",
+          deleted: "The saved audio has been deleted.",
+          unavailable: "No saved audio is available for this session.",
+        }[status] ?? "Checking saved audio...";
+      return status === "recording";
+    } catch (error) {
+      if (audioDeleted) return false;
+      nodes.audioNote.textContent =
+        "Saved audio could not be loaded. Try again.";
+      onError?.(error);
+      return false;
+    }
   }
   nodes.retry.addEventListener("click", () => void refresh());
   nodes.transcript.addEventListener("click", async () => {
@@ -200,7 +208,10 @@ export function mountPeerArtifacts({
     nodes.withdraw.disabled = true;
     try {
       await peerApi(`${base}/audio`, {}, "DELETE");
-      await refresh();
+      audioDeleted = true;
+      nodes.audio.hidden = true;
+      nodes.withdraw.hidden = true;
+      nodes.audioNote.textContent = "The saved audio has been deleted.";
     } catch (error) {
       onError?.(error);
     } finally {
