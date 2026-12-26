@@ -496,7 +496,7 @@ gate()
 
     def run_check(self, command, **env):
         passing = dict.fromkeys(
-            ("PREFLIGHT", "GATES", "AUDIT", "PLAN", "MUTANTS"), "success"
+            ("PREFLIGHT", "GATES", "WINDOWS", "AUDIT", "PLAN", "MUTANTS"), "success"
         )
         return subprocess.run(
             ["bash", "-e", "-c", command],
@@ -512,14 +512,15 @@ gate()
     def test_check_requires_the_lanes_and_explains_every_mutation_skip(self):
         check = support.job("check")
         self.assertIn(
-            "    needs: [preflight, gates, audit, plan-mutants, mutants]\n", check
+            "    needs: [preflight, gates, audit, plan-mutants, mutants, windows-clippy]\n",
+            check,
         )
         self.assertIn(f"    if: ${{{{ !cancelled() && {NOT_AVATAR} }}}}\n", check)
         command = support.run_block(check)
         states = ("success", "failure", "cancelled", "skipped", "")
-        # The lanes and audit are checked first, so one passing mutation answer
-        # stands in for the rest.
-        for lane in ("GATES", "AUDIT"):
+        # The lanes, windows clippy and audit are checked first, so one passing
+        # mutation answer stands in for the rest.
+        for lane in ("GATES", "AUDIT", "WINDOWS"):
             for state in states:
                 with self.subTest(lane=lane, state=state):
                     status = self.run_status(command, **{lane: state})
@@ -872,7 +873,9 @@ printf 'python:%s\\n' "$*" >> "$CALLS"
         # The builds start beside the lanes and only the release waits on both,
         # so nothing is published from a commit a lane rejected.
         self.assertNotIn("    needs:", support.job("build"))
-        self.assertIn("    needs: [gates, audit, build]\n", support.job("release"))
+        self.assertIn(
+            "    needs: [gates, audit, build, windows-clippy]\n", support.job("release")
+        )
 
     def test_each_lane_has_a_bounded_job(self):
         timeouts = {lane: int(entry["timeout"]) for lane, entry in lanes().items()}

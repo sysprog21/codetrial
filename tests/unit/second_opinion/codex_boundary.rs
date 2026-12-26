@@ -12,14 +12,11 @@ impl Fixture {
     fn new() -> Self {
         let name = crate::accounts::random_token(12).unwrap();
         let root = std::env::temp_dir().join(format!("codetrial-codex-profile-{name}"));
-        let mut private_dir = std::fs::DirBuilder::new();
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut private_dir, 0o700);
-        private_dir.create(&root).unwrap();
+        crate::second_opinion::tests::create_private_dir(&root);
         let root = root.canonicalize().unwrap();
         let store = root.join("login");
         let config = root.join("server").join("custom.env");
-        private_dir.create(&store).unwrap();
+        crate::second_opinion::tests::create_private_dir(&store);
         std::fs::create_dir(config.parent().unwrap()).unwrap();
         std::fs::write(&config, b"test fixture").unwrap();
         std::fs::write(store.join("auth.json"), b"test fixture").unwrap();

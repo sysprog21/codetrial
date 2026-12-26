@@ -32,6 +32,7 @@ pub(super) fn phase_label_errors(item: &Item, report: &Value) -> Vec<String> {
 /// list, `CODETRIAL_REPORT_EVAL_ITEM_IDS`) when given, else every item, then
 /// the first `limit` of them. An id the manifest does not hold is refused, so a
 /// typo cannot run, and pay for, something else.
+#[cfg(unix)]
 pub(super) fn selected(items: Vec<Item>, limit: usize) -> Vec<Item> {
     select(
         items,
@@ -69,6 +70,7 @@ fn select(items: Vec<Item>, limit: usize, ids: Option<String>) -> Vec<Item> {
 
 /// The item named `id`, wherever the manifest puts it: a run takes the
 /// first items in order, so new items go last and nothing finds one by place.
+#[cfg(unix)]
 pub(super) fn named<'a>(items: &'a [Item], id: &str) -> &'a Item {
     items
         .iter()
