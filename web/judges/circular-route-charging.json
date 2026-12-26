@@ -84,6 +84,134 @@
         ]
       ],
       "expected": 0
+    },
+    {
+      "label": "one viable start among equal drains",
+      "input": [
+        [
+          2,
+          1,
+          4,
+          5
+        ],
+        [
+          3,
+          3,
+          3,
+          3
+        ]
+      ],
+      "expected": 2
+    },
+    {
+      "label": "surplus left after the only viable start",
+      "input": [
+        [
+          2,
+          4,
+          0,
+          0,
+          4,
+          0
+        ],
+        [
+          1,
+          1,
+          2,
+          3,
+          1,
+          1
+        ]
+      ],
+      "expected": 4
+    },
+    {
+      "label": "loss at the first depot",
+      "input": [
+        [
+          0,
+          3,
+          0,
+          3,
+          0
+        ],
+        [
+          2,
+          1,
+          1,
+          1,
+          1
+        ]
+      ],
+      "expected": 1
+    },
+    {
+      "label": "every stop falls short",
+      "input": [
+        [
+          1,
+          1
+        ],
+        [
+          2,
+          2
+        ]
+      ],
+      "expected": -1
+    },
+    {
+      "label": "early gain on a short route",
+      "input": [
+        [
+          2,
+          0
+        ],
+        [
+          1,
+          3
+        ]
+      ],
+      "expected": -1
+    },
+    {
+      "label": "dry on the eleventh leg",
+      "input": [
+        [
+          10,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          3,
+          0,
+          1,
+          0
+        ],
+        [
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          2,
+          0,
+          1,
+          0,
+          1
+        ]
+      ],
+      "expected": 11
     }
   ],
   "paramNames": [
