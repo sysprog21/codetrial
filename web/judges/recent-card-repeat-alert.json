@@ -66,6 +66,40 @@
         2
       ],
       "expected": true
+    },
+    {
+      "label": "repeat closer than k",
+      "input": [
+        [
+          1,
+          1,
+          2
+        ],
+        2
+      ],
+      "expected": true
+    },
+    {
+      "label": "k beyond the array",
+      "input": [
+        [
+          1,
+          1
+        ],
+        3
+      ],
+      "expected": true
+    },
+    {
+      "label": "opposite values are distinct",
+      "input": [
+        [
+          -1,
+          1
+        ],
+        1
+      ],
+      "expected": false
     }
   ],
   "paramNames": [
