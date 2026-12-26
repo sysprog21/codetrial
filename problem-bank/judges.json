@@ -2890,6 +2890,44 @@
         "expected": [
           "a"
         ]
+      },
+      {
+        "label": "three spare spaces over five gaps",
+        "input": [
+          [
+            "a",
+            "b",
+            "c",
+            "d",
+            "b",
+            "a",
+            "ghi"
+          ],
+          14
+        ],
+        "expected": [
+          "a  b  c  d b a",
+          "ghi           "
+        ]
+      },
+      {
+        "label": "one spare space over five gaps",
+        "input": [
+          [
+            "a",
+            "b",
+            "c",
+            "d",
+            "b",
+            "a",
+            "ghi"
+          ],
+          12
+        ],
+        "expected": [
+          "a  b c d b a",
+          "ghi         "
+        ]
       }
     ],
     "paramNames": [
