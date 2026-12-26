@@ -2667,13 +2667,13 @@ async fn presence_is_read_again_after_a_republish() {
 fn a_whiteboard_report_is_built_from_the_board_and_not_the_editor() {
     let config = report_test_config();
     let boot = board_bootstrap(&config);
-    let state = RuntimeState {
+    let mut state = RuntimeState {
         interview_mode: crate::agent::InterviewMode::Whiteboard,
         board_snapshots: 9,
-        board_strokes: 64,
         transcript: vec!["Candidate: here is the trace.".to_string()],
         ..RuntimeState::default()
     };
+    state.board_ink.strokes = 64;
 
     // `board.latest()` decides this: a whiteboard interview whose board never
     // arrived is reported without one.
@@ -2693,12 +2693,12 @@ fn a_whiteboard_report_is_built_from_the_board_and_not_the_editor() {
 fn a_frozen_assessment_keeps_its_boards_for_every_generation() {
     let config = report_test_config();
     let boot = board_bootstrap(&config);
-    let state = RuntimeState {
+    let mut state = RuntimeState {
         interview_mode: crate::agent::InterviewMode::Whiteboard,
-        board_strokes: 12,
         transcript: vec!["Candidate: here is the trace.".to_string()],
         ..RuntimeState::default()
     };
+    state.board_ink.strokes = 12;
 
     let mut live = state.clone();
     let frozen = freeze_assessment(

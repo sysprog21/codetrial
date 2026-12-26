@@ -92,6 +92,7 @@ test("replay Practice this stores the selected item with its problem and stays o
       "mountFinalCodeCopy",
       "loadOriginalProblem",
       "LOBBY_PATH",
+      "finalWork",
       `${body}\n}\nreturn loadReport;`,
     )(
       selection,
@@ -126,6 +127,7 @@ test("replay Practice this stores the selected item with its problem and stays o
       () => {},
       () => Promise.resolve(),
       LOBBY_PATH,
+      () => ({ language: "javascript", code: "return 1;" }),
     );
 
     await loadReport("interview-1", selection, "(none)");

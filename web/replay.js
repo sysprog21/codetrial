@@ -27,7 +27,16 @@ import {
   unclearLinesOf,
   whiteboardPhaseLabel,
 } from "/lib.js";
-import { createReplayPages, drawBoard, replayPage } from "/whiteboard.js";
+import {
+  BOARD_HEIGHT,
+  BOARD_JPEG_QUALITY,
+  BOARD_WIDTH,
+  checkpointPages,
+  createReplayPages,
+  drawBoard,
+  drawPages,
+  replayPage,
+} from "/whiteboard.js";
 import { LOBBY_PATH, storeReportPracticeFocus } from "/problem-picker.js";
 import { storageArea } from "/audio-output.js";
 import { reportsDeadline, requestDeadline } from "/request.js";
@@ -73,10 +82,11 @@ let cursor = null;
 /// again is three selections, and an answer for the first is not the third's.
 let selected = null;
 /// The last editor snapshot rendered, which is also what the report card shows
-/// as the candidate's code. Taken from the replay rather than stored a second
-/// time in the report: the replay already has every version of it, and a copy
-/// in two places is a copy that can disagree.
-let latest = { language: "" };
+/// as the candidate's code, and the strokes of the page on screen then, its
+/// final board. Taken from the replay rather than stored a second time in the
+/// report: the replay already has every version of it, and a copy in two places
+/// is a copy that can disagree.
+let latest = { language: "", board: [] };
 /// Whether the recording contains a drawing, including coding examples.
 ///
 /// Read off the events rather than off the report: a replay is loaded before
@@ -85,8 +95,9 @@ let latest = { language: "" };
 let drawn = false;
 
 /// The page each moment shows, by index into the moments, in a recording whose
-/// boards name one: two blank pages draw the same canvas. Empty for one made
-/// before pages, which keeps the labels it always had.
+/// boards name one: two blank pages draw the same canvas. A checkpoint taken
+/// while a page off screen held ink shows the pages with ink, a list of them.
+/// Empty for one made before pages, which keeps the labels it always had.
 let momentPages = [];
 
 /// A recording whose media is gone, in the words the server used.
@@ -267,7 +278,7 @@ async function loadRecording(selection) {
 }
 
 function clearDetail() {
-  latest = { language: "" };
+  latest = { language: "", board: [] };
   drawn = false;
   nodes.board.hidden = true;
   nodes.code.hidden = false;
@@ -407,16 +418,36 @@ export function render(events) {
 /// first page: the interview names page 0 on every board event, and a single
 /// board needs no page named. Only a board event is applied, so only a board
 /// event's page counts, and not one `replayPage` refuses, since
-/// `createReplayPages` ignores the event that names it.
+/// `createReplayPages` ignores the event that names it; its moment shows the
+/// page on screen, whatever checkpoint it names.
 function pagesOf(moments) {
   const leaves = ({ kind, payload }) =>
     kind === "board" && replayPage(payload) > 0;
   if (!moments.some(leaves)) return [];
   const pages = createReplayPages();
   return moments.map(({ kind, payload }) => {
-    if (kind === "board") pages.apply(payload);
-    return pages.page();
+    if (kind !== "board") return pages.page();
+    if (replayPage(payload) === undefined) return pages.page();
+    pages.apply(payload);
+    return momentShows(pages, payload);
   });
+}
+
+/// What a board moment shows: at a checkpoint taken while a page off screen
+/// held ink, every page with ink, which is the image the report was given
+/// (`checkpointBoard` in web/interview.js); otherwise the page on screen.
+function momentShows(board, payload) {
+  const pages = whiteboardPhaseLabel(payload?.checkpoint)
+    ? checkpointPages(board.pages(), board.page())
+    : [];
+  return pages.length ? pages : board.page();
+}
+
+/// How a label names the page or the pages a moment shows.
+function pagesText(shows) {
+  if (Array.isArray(shows) && shows.length > 1)
+    return ` · pages ${shows.map((page) => page + 1).join(", ")}`;
+  return ` · page ${(Array.isArray(shows) ? shows[0] : shows) + 1}`;
 }
 
 /// The phase a moment's board was taken at, or "" for a moment that is no
@@ -438,7 +469,7 @@ function momentButton(moments, index) {
   const label = checkpoint ? `${checkpoint} checkpoint` : moment.kind;
   const page =
     moment.kind === "board" && momentPages.length
-      ? ` · page ${momentPages[index] + 1}`
+      ? pagesText(momentPages[index])
       : "";
   button.textContent = `${momentTime(moment.at)} · ${label}${page}`;
   button.addEventListener("click", () => showMoment(moments, index));
@@ -499,17 +530,22 @@ function showMoment(moments, index) {
     if (moment.kind === "tests") tests = moment.payload;
     if (moment.kind === "board") board.apply(moment.payload);
   }
-  latest = { code, language };
+  latest = { code, language, board: board.shown().strokes() };
   nodes.codeLabel.textContent = language ? `Code · ${language}` : "Code";
   if (drawn) {
     const checkpoint = boardCheckpoint(moments[index]);
     const label = checkpoint ? `${checkpoint} board checkpoint` : "Whiteboard";
+    const shows = momentPages[index];
     nodes.momentLabel.textContent = !nodes.code.hidden
       ? "Example drawing"
       : momentPages.length
-        ? `${label} · page ${momentPages[index] + 1}`
+        ? `${label}${pagesText(shows)}`
         : label;
-    drawBoard(nodes.board.getContext("2d"), board.shown().strokes());
+    if (Array.isArray(shows)) {
+      drawPages(nodes.board.getContext("2d"), board.pages(), shows);
+    } else {
+      drawOnePage(nodes.board, board.shown().strokes());
+    }
   } else {
     nodes.momentLabel.textContent = language ? `Code · ${language}` : "Code";
   }
@@ -522,6 +558,38 @@ function showMoment(moments, index) {
   markCurrent(index);
 }
 
+/// The work as the events left it, which the report card shows beside the
+/// report: the code, and the Example drawing beside it or the final board. The
+/// final board is the page on screen, drawn again from its strokes, since the
+/// moment on screen can be a checkpoint that shows every page with ink.
+/// `withoutCode` stands in for the code when the events carried none.
+export function finalWork(withoutCode) {
+  return {
+    exampleDrawing:
+      drawn && !nodes.code.hidden
+        ? nodes.board.toDataURL("image/jpeg", BOARD_JPEG_QUALITY)
+        : undefined,
+    language: latest.language,
+    code: latest.code ?? withoutCode,
+    board: drawn && nodes.code.hidden ? boardImage(latest.board) : undefined,
+  };
+}
+
+/// `strokes` as the JPEG of one board.
+function boardImage(strokes) {
+  const canvas = document.createElement("canvas");
+  drawOnePage(canvas, strokes);
+  return canvas.toDataURL("image/jpeg", BOARD_JPEG_QUALITY);
+}
+
+/// Paints `strokes` on `canvas` as one board at its own size, which also
+/// undoes the size `drawPages` gave a canvas of several pages.
+function drawOnePage(canvas, strokes) {
+  canvas.width = BOARD_WIDTH;
+  canvas.height = BOARD_HEIGHT;
+  drawBoard(canvas.getContext("2d"), strokes);
+}
+
 /// The report, which is `/api/reports` rather than anything recording owns.
 /// `withoutCode` stands in for the code when the events carried none.
 async function loadReport(interviewId, selection, withoutCode) {
@@ -529,18 +597,7 @@ async function loadReport(interviewId, selection, withoutCode) {
   // live while it is in flight, and a moment picked during it redraws the
   // panel and moves `latest`, so the card would call an earlier board or an
   // earlier buffer the final one.
-  const final = {
-    exampleDrawing:
-      drawn && !nodes.code.hidden
-        ? nodes.board.toDataURL("image/jpeg", 0.72)
-        : undefined,
-    language: latest.language,
-    code: latest.code ?? withoutCode,
-    board:
-      drawn && nodes.code.hidden
-        ? nodes.board.toDataURL("image/jpeg", 0.72)
-        : undefined,
-  };
+  const final = finalWork(withoutCode);
   const deadline = reportsDeadline();
   const response = await read(
     "/api/reports",

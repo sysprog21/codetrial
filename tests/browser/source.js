@@ -639,7 +639,12 @@ window.LivekitClient = {
             );
           }
         },
-        streamBytes: async () => ({ write: async () => {}, close: async () => {} }),
+        // The header of every byte stream the page opens, which is where a
+        // board says what it carries.
+        streamBytes: async (options) => {
+          (window.__byteStreams ||= []).push(options);
+          return { write: async () => {}, close: async () => {} };
+        },
       };
     }
     on(name, handler) {

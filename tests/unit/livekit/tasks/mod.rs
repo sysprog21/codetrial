@@ -968,7 +968,6 @@ fn task_room<'a>(
         media: CandidateMedia::new(),
         streams: CandidateStreams::default(),
         board: Board::example(),
-        board_strokes: 0,
         session,
         setup_deadline: Instant::now(),
         last_speech: 0,

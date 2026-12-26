@@ -836,6 +836,13 @@ export function boardOpBatches(ops, budget = 24 * 1024) {
   return batches;
 }
 
+/// The capture number of the next board after one numbered `last`: the clock
+/// in milliseconds, kept above `last` so two captures in one millisecond, or
+/// one after the clock steps back, still come later.
+export function nextBoardCapture(last, now = Date.now()) {
+  return Math.max(now, last + 1);
+}
+
 /// The header a board's byte stream opens with.
 ///
 /// A board is tens of kilobytes, which is several times what `publishData`
@@ -846,10 +853,23 @@ export function boardOpBatches(ops, budget = 24 * 1024) {
 /// A checkpoint also carries `taken`, the order the page took it in, which
 /// the agent sorts checkpoints by: a checkpoint held after a failed upload
 /// arrives after one taken later, and `sequence` counts uploads.
-/// `page` is the zero-based whiteboard page the image shows, sent only past
-/// the first, so the agent can tell a switch from a change to the page it
-/// holds. `ink` carries the two as `{ strokes, page }`; a board with a single
-/// page has only `strokes`.
+/// `other_strokes` is the ink on the whiteboard pages not on screen, sent only
+/// when there is some: a blank page is not an empty board when another page
+/// holds the work, and the agent says so beside the image it shows. A
+/// checkpoint that carries it shows every page with ink rather than the page
+/// on screen, so the agent keeps it for the report alone. `page` is
+/// the zero-based page the image shows, sent only past the first, so the agent
+/// can tell a switch from a change to the page it holds. `captured` is when
+/// the image was captured, from `nextBoardCapture`, sent unchanged on a retry:
+/// a retry opens a new stream, so only this tells the agent that a checkpoint
+/// held after a failed upload is older than a board of its page that arrived
+/// first. `edited` is when the candidate last edited the whiteboard before the
+/// capture, from the same clock, and also sent unchanged on a retry: a page
+/// switch leaves it as it was, so the agent counts a board as new work when
+/// this is above every one it counted, whatever page the board shows and
+/// whenever it arrives. `ink` carries the five as
+/// `{ strokes, other, page, captured, edited }`; the Example drawing sends
+/// only `strokes` and `captured`.
 export function boardStreamOptions(
   sequence,
   ink,
@@ -857,9 +877,15 @@ export function boardStreamOptions(
   checkpoint = "",
   taken = 0,
 ) {
-  const { strokes, page = 0 } = ink;
+  const { strokes, other = 0, page = 0, captured = 0, edited = 0 } = ink;
   const attributes = { strokes: String(strokes) };
+  if (Number.isSafeInteger(other) && other > 0)
+    attributes.other_strokes = String(other);
   if (Number.isSafeInteger(page) && page > 0) attributes.page = String(page);
+  if (Number.isSafeInteger(captured) && captured > 0)
+    attributes.captured = String(captured);
+  if (Number.isSafeInteger(edited) && edited > 0)
+    attributes.edited = String(edited);
   if (whiteboardPhaseLabel(checkpoint)) {
     attributes.checkpoint = checkpoint;
     if (Number.isSafeInteger(taken) && taken > 0)
@@ -920,9 +946,9 @@ const textEncoder = new TextEncoder();
 /// function-local, moving it left the whole suite green with the supported-card
 /// branch no longer rendering, which is the defect a local constant invites.
 export const ACTIVE_CONTRACT = {
-  bundleVersion: 54,
-  livePromptVersion: 40,
-  reportPromptVersion: 30,
+  bundleVersion: 55,
+  livePromptVersion: 41,
+  reportPromptVersion: 31,
   reportSchemaVersion: 4,
   rubricVersion: 1,
 };
