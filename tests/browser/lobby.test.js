@@ -9767,7 +9767,17 @@ lobbyTest(
     reports = [savedAttempt(EASY[0])];
     await page.addInitScript(
       (entry) => {
-        localStorage.setItem("codetrial_history", JSON.stringify([entry]));
+        const practice = ["candidate", "other"].map((deviceLogin) => ({
+          ...entry,
+          id: deviceLogin,
+          deviceLogin,
+          problemTitle: deviceLogin,
+          report: { assessmentSource: "browser_local", incomplete: true },
+        }));
+        localStorage.setItem(
+          "codetrial_history",
+          JSON.stringify([entry, ...practice]),
+        );
         const removeItem = Storage.prototype.removeItem;
         Storage.prototype.removeItem = function removeHistory(key) {
           if (key === "codetrial_history") throw new Error("blocked");
@@ -9783,6 +9793,9 @@ lobbyTest(
     await lobby(page);
     await deleteReports(page);
 
+    const history = await page.locator("#attempt-history").innerText();
+    assert.match(history, /candidate/);
+    assert.doesNotMatch(history, /other/);
     assert.equal(deleteRequests, 1);
     assert.deepEqual(reports, []);
     assert.match(
@@ -11998,6 +12011,7 @@ lobbyTest(
           interviewMode: "whiteboard",
           exampleDrawing: true,
           candidateLed: true,
+          browserPractice: false,
           indent: "2",
           editorOptions: {
             highlight: false,
@@ -12046,6 +12060,7 @@ lobbyTest(
       .locator("details.problem-picker")
       .getByRole("button", { name: "Done", exact: true })
       .click();
+    await page.check("#browser-practice");
     const beforeSwitch = await snapshot(page);
     await page.click("details.interview-context summary");
     await page.fill("#profile-role", "Platform engineer");
@@ -12053,6 +12068,7 @@ lobbyTest(
     await page.selectOption("#session-preset", "Quick whiteboard");
     await page.click("#apply-session-preset");
 
+    assert.equal(await page.isChecked("#browser-practice"), false);
     const afterSwitch = await snapshot(page);
     assert.equal(afterSwitch.card, beforeSwitch.card);
     assert.deepEqual(afterSwitch.levels, beforeSwitch.levels);

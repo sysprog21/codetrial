@@ -20,6 +20,7 @@ import {
   resetAssignments,
 } from "./selection.js";
 import { createEditorHistory, editorSnapshot } from "./editor-history.js";
+import { startBrowserPractice } from "./browser-practice.js";
 import { createReportRecovery } from "./report-recovery.js";
 import { createAudioPlayback } from "./audio-playback.js";
 import { createAudioResponseTiming } from "./audio-response-timing.js";
@@ -108,6 +109,7 @@ import {
   codeUpdatePayload,
   createInterviewerReadiness,
   codingLoop,
+  supportsBrowserPractice,
   countdown,
   createBannerBoard,
   FRAMEWORKS,
@@ -369,6 +371,7 @@ let tabSwitches = 0;
 // Counts every change to the buffer, an undo included, so a result is
 // dropped after an edit even when the text came back to what was formatted.
 let editorEdits = 0;
+const browserPractice = params.get("interviewer") === "local";
 const strict = params.get("selection") === "strict";
 // Start this independent request while the problem data is loading. It has to
 // settle rather than reject: nothing awaits it until init() reaches the sign-in
@@ -578,6 +581,7 @@ const state = {
   phase: "live",
   transcript: null, // createTranscriptView, built in init once nodes exist
   latestSummary: null,
+  coach: null,
   latestRunSnapshot: null,
   testStatus: "done",
   runningTests: false,
@@ -862,6 +866,7 @@ const localRecording = initLocalRecording({
   state,
   nodes,
   recordingEnabled,
+  disabled: browserPractice,
   isRoomLive: microphoneLive,
   async prepareMicrophone(isCurrent) {
     if (
@@ -1100,6 +1105,40 @@ async function init() {
   );
   // Sign in before requesting media or prefetching the selected model.
   if (await signInRequired()) return;
+  if (browserPractice) {
+    state.coach = await startBrowserPractice({
+      allowed: supportsBrowserPractice({
+        selection: params.get("selection") ?? "practice",
+        interviewLoop,
+        mode,
+        exampleDrawing: exampleDrawingEnabled,
+        candidateLed: candidateLedEnabled,
+        recordingEnabled: globalThis.CODETRIAL_RECORDING_ENABLED,
+      }),
+      nodes,
+      snapshot: () => ({
+        problem: {
+          title: problem.title,
+          brief: problem.brief,
+        },
+        code: currentCode(),
+        language: state.language,
+        tests: practiceTests(),
+      }),
+      transcript(speaker, text) {
+        addTranscript(speaker, text, true);
+      },
+    });
+    if (!state.coach) return;
+    state.isGuest = state.coach.isGuest;
+    state.workStarted = true;
+    state.endsAt = Date.now() + durationMin * 60 * 1000;
+    updateBeforeUnloadGuard();
+    selectTab("transcript");
+    tickTimer();
+    setInterval(tickTimer, 1000);
+    return;
+  }
   const liveKitSdkReady = loadLiveKitBrowserSdk();
   const preflight = await runAudioCheck();
   state.interviewerAvatar = preflight.interviewerAvatar;
@@ -3538,6 +3577,7 @@ function renderProblem() {
   // is why `connect` sends it again once there is one.
   recordStage();
   nodes.problemPanel.innerHTML = problemMarkup(problem, {
+    guidance: !browserPractice,
     examples: !nodes.hideExamples.checked,
     showSources: readStored(SHOW_SOURCES_KEY) === "1",
   });
@@ -4302,6 +4342,16 @@ function applyThinking(thinking) {
   });
 }
 
+function practiceTests() {
+  const run = state.latestRunSnapshot;
+  if (!run || run.code !== currentCode() || run.language !== state.language)
+    return null;
+  const { passed, total, failures, setupError } = testPayload(
+    state.latestSummary,
+  );
+  return setupError ? { setupError } : { passed, total, failure: failures[0] };
+}
+
 async function runTests() {
   if (strict) {
     updateRunAvailability();
@@ -4399,7 +4449,9 @@ async function runTests() {
       "Test results (not sent to the interviewer; run again)";
   };
   flushPendingCodePublish();
-  if (resultsWaiting >= PUBLISH_QUEUE_MAX) {
+  if (state.coach) {
+    state.coach.reviewTests();
+  } else if (resultsWaiting >= PUBLISH_QUEUE_MAX) {
     notSent();
   } else {
     resultsWaiting += 1;
@@ -4416,7 +4468,7 @@ async function runTests() {
     failed: Math.max(0, summary.total - summary.passed),
     total: summary.total,
   });
-  if (!room && !state.room) {
+  if (!state.coach && !room && !state.room) {
     addTranscript("you", "I ran the tests.", true);
     addTranscript(
       "interviewer",
@@ -5123,6 +5175,17 @@ function endInterview(reason) {
   pendingLanguagePublish = null;
   clearCandidateCases();
   nodes.end.disabled = true;
+  if (state.coach) {
+    state.coach.stop();
+    if (state.runningTests) {
+      nodes.endingTitle.textContent = "Finishing practice";
+      nodes.endingDetail.textContent = "Waiting for test results...";
+      nodes.forceReport.hidden = true;
+      nodes.ending.hidden = false;
+    }
+    void activeRun.then(showReport, showReport);
+    return;
+  }
   nodes.ending.hidden = false;
   // Only the interviewer answers `end_interview`, so a report is coming only
   // if one is still in the room. Checking for a room was not enough: the
@@ -5346,8 +5409,9 @@ async function showReport() {
   void state.room?.disconnect?.().catch?.(() => {});
   state.room = null;
   state.connected = false;
-  const passed = state.latestSummary?.passed || 0;
-  const total = state.latestSummary?.total || 0;
+  const results = state.coach ? practiceTests() : state.latestSummary;
+  const passed = results?.passed || 0;
+  const total = results?.total || 0;
   // Only the candidate's own turns count as having communicated. Jim's greeting
   // is a row in the same transcript, so `transcript.size` was non-zero the
   // instant he said hello, and a candidate who never spoke was scored 70 for
@@ -5362,14 +5426,16 @@ async function showReport() {
   // failure it came from live in `sessionReport`.
   state.recordedDecision = null;
   state.report = {
-    ...sessionReport({
-      joinedRoom: state.joinedRoom,
-      interviewStarted: state.endsAt > 0,
-      passed,
-      total,
-      candidateTurns,
-      reportUnreadable: state.reportUnreadable,
-    }),
+    ...(state.coach
+      ? state.coach.summary(results)
+      : sessionReport({
+          joinedRoom: state.joinedRoom,
+          interviewStarted: state.endsAt > 0,
+          passed,
+          total,
+          candidateTurns,
+          reportUnreadable: state.reportUnreadable,
+        })),
     interviewLoop,
     ...(!whiteboard && !editorOptions.execution
       ? { codeExecution: false }
@@ -5474,7 +5540,8 @@ function renderReport() {
   mountFinalCodeCopy(nodes.report, currentCode());
   void loadOriginalProblem(nodes.report, problem.page);
   localRecording.finish(nodes.report);
-  mountBehavioralReview(nodes.report, state.transcript.values());
+  if (!state.coach)
+    mountBehavioralReview(nodes.report, state.transcript.values());
   state.categoryComparisonReady = updateCategoryComparison(state.report);
 }
 
@@ -5584,9 +5651,9 @@ async function saveHistory(report = state.report) {
   //
   // One id per interview, so an outcome saved over a provisional failure
   // replaces it in both stores instead of filing a second attempt.
-  // The token response is authoritative for guest mode. A signed-in report
-  // is kept on this device as well as in the account; a guest's is kept in
-  // neither, and the page tells them to download it.
+  // The room token determines guest mode for calls, the session for browser
+  // practice. Guests must download their reports. Signed-in practice reports
+  // stay on this device; signed-in calls also save to the account.
   state.reportId ||= randomId();
 
   // No language at a whiteboard: nothing is compiled, the tabs are not on
@@ -5617,6 +5684,7 @@ async function saveHistory(report = state.report) {
   const generation = ++saveGeneration;
   state.reportPersisted = false;
   updateBeforeUnloadGuard();
+  if (state.coach) entry.deviceLogin = state.coach.login;
   const result = await saveReportHistory(entry, {
     persistAccount: !state.isGuest,
   });

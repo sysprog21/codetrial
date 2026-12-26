@@ -8,6 +8,8 @@ import {
   SHOW_SOURCES_KEY,
   clamp,
   codingLoop,
+  supportsBrowserPractice,
+  BROWSER_PRACTICE_REQUIREMENTS,
   interviewMode,
   languageLabel,
   modeIsWhiteboard,
@@ -18,6 +20,7 @@ import {
 } from "./lib.js";
 import {
   clearReportHistory,
+  isBrowserPractice,
   deleteReport,
   readDeviceHistory,
   renameLocalHistory,
@@ -444,6 +447,8 @@ function normalizePreset(raw) {
     normalizedSettings.exampleDrawing = settings.exampleDrawing;
   if (typeof settings.candidateLed === "boolean")
     normalizedSettings.candidateLed = settings.candidateLed;
+  if (typeof settings.browserPractice === "boolean")
+    normalizedSettings.browserPractice = settings.browserPractice;
   if (
     typeof settings.indent === "string" &&
     [...nodes.editorIndent.options].some(
@@ -601,6 +606,7 @@ function currentPreset() {
     interviewMode: mode,
     exampleDrawing: nodes.exampleDrawing.checked,
     candidateLed: nodes.candidateLed.checked,
+    browserPractice: browserPractice.checked,
     indent: nodes.editorIndent.value,
     editorOptions: selectedEditorOptions(),
   };
@@ -611,6 +617,8 @@ function applyPreset(settings) {
     nodes.exampleDrawing.checked = settings.exampleDrawing;
   if (typeof settings.candidateLed === "boolean")
     nodes.candidateLed.checked = settings.candidateLed;
+  if (typeof settings.browserPractice === "boolean")
+    browserPractice.checked = settings.browserPractice;
   if (typeof settings.indent === "string") {
     nodes.editorIndent.value = settings.indent;
     saveIndent(settings.indent);
@@ -1225,6 +1233,27 @@ nodes.exampleDrawing.addEventListener("change", () => {
 });
 nodes.candidateLed.addEventListener("change", rememberSettings);
 
+const browserPractice = document.querySelector("#browser-practice");
+const practiceNote = document.querySelector("#browser-practice-note");
+browserPractice.addEventListener("change", () => {
+  rememberSettings();
+  applyCostNote();
+});
+
+function incompatiblePractice() {
+  return (
+    browserPractice.checked &&
+    !supportsBrowserPractice({
+      selection: selectionMode,
+      interviewLoop,
+      mode,
+      exampleDrawing: nodes.exampleDrawing.checked,
+      candidateLed: nodes.candidateLed.checked,
+      recordingEnabled: globalThis.CODETRIAL_RECORDING_ENABLED,
+    })
+  );
+}
+
 const start = document.querySelector("#start");
 
 let signInFirst = false;
@@ -1265,6 +1294,7 @@ function syncSelectionMode() {
 start.addEventListener("click", async () => {
   syncSelectionMode();
   if (
+    incompatiblePractice() ||
     (selectionMode === "practice" && !problem) ||
     (selectionMode === "strict" &&
       (!historyReady || accountHistory !== true)) ||
@@ -1280,6 +1310,8 @@ start.addEventListener("click", async () => {
   // button was pressed and 60 by the time it was answered, and the same for
   // the round plan and the profile beside them. One read, then go.
   const destination = new URL("/interview", window.location.origin);
+  if (browserPractice.checked)
+    destination.searchParams.set("interviewer", "local");
   // The scenario's page name, not the id: the address bar is on screen for the
   // whole interview, and the id is the published problem's slug.
   const strict = selectionMode === "strict";
@@ -1441,7 +1473,12 @@ function syncLobbyControls() {
   const accountBusy = accountUpdatePending();
   // Practice may start a manual pick during the initial history load. Strict
   // waits for a signed-in account and suggested difficulties to settle.
+  const incompatible = incompatiblePractice();
+  browserPractice.disabled = starting;
+  practiceNote.classList.toggle("visually-hidden", !incompatible);
+  practiceNote.textContent = incompatible ? BROWSER_PRACTICE_REQUIREMENTS : "";
   start.disabled =
+    incompatible ||
     (selectionMode === "practice" && !problem) ||
     (selectionMode === "strict" &&
       (!historyReady || accountHistory !== true)) ||
@@ -1889,7 +1926,16 @@ async function renderServerHistory(generation, recheckReports401) {
     // The server reads its rows back under page names, so no map is needed.
     const rows = withLocalCode(data.reports);
     reports = rows.map(pickerEntry);
-    showProgress(rows, "saved to your account");
+    const practice = readDeviceHistory().filter(
+      (row) =>
+        isBrowserPractice(row?.report) && row.deviceLogin === progressLogin,
+    );
+    showProgress(
+      [...rows, ...practice],
+      practice.length
+        ? "saved to your account or this device"
+        : "saved to your account",
+    );
   } catch (error) {
     if (generation !== historyLoad) return;
     if (recheckReports401 && error.status === 401) {
@@ -1924,7 +1970,14 @@ async function renderLocalHistory(generation = historyLoad) {
         pageMapLookupFailed = true;
       }
     }
-    reports = entries.map(pickerEntry);
+    entries = entries.filter(
+      (row) =>
+        !row?.deviceLogin ||
+        (accountHistory && row.deviceLogin === progressLogin),
+    );
+    reports = entries
+      .filter((row) => !isBrowserPractice(row?.report))
+      .map(pickerEntry);
     showProgress(entries, "saved on this device", pageMapLookupFailed);
   } catch {
     if (generation !== historyLoad) return;
@@ -2002,7 +2055,7 @@ const deleteFailedMessage =
 async function deleteSavedReports() {
   if (starting || accountUpdatePending() || deletingReports) return;
   const confirmed = window.confirm(
-    "Delete saved reports and progress? Recording files follow their separate retention policy. This cannot be undone.",
+    "Delete saved reports and progress? This includes all browser practice on this device, even for other accounts. Recording files follow their separate retention policy. This cannot be undone.",
   );
   if (!confirmed) return;
   deletingReports = true;
@@ -2062,6 +2115,7 @@ async function deleteSavedReport(attempt, when, button) {
     // drawn then is this device's, so only `true` names an account list.
     const result = await deleteReport(attempt.id, {
       account: accountHistory === true,
+      deviceOnly: attempt.deviceOnly,
     });
     if (result !== "failed") {
       if (result === "account-deleted-local-failed") {
@@ -2473,6 +2527,12 @@ function setInterviewMode(value) {
 /// span projects. Enabled candidate video is "any camera video" because a
 /// skipped camera or a hand-off to the presenter sends none.
 function applyCostNote() {
+  if (browserPractice.checked) {
+    nodes.costNote.hidden = false;
+    nodes.costNote.textContent =
+      "Text practice uses the browser model. No microphone, camera or LiveKit room.";
+    return;
+  }
   const voice = candidateVideo
     ? "your voice and any camera video"
     : "your voice";
@@ -2490,6 +2550,7 @@ function applyCostNote() {
 }
 
 function rememberSettings() {
+  syncLobbyControls();
   writeStored(
     SETTINGS_KEY,
     JSON.stringify({
@@ -2498,6 +2559,7 @@ function rememberSettings() {
       interviewMode: mode,
       exampleDrawing: nodes.exampleDrawing.checked,
       candidateLed: nodes.candidateLed.checked,
+      browserPractice: browserPractice.checked,
     }),
   );
 }
@@ -2514,6 +2576,7 @@ function restoreSettings() {
   if (!settings || typeof settings !== "object") return;
   nodes.exampleDrawing.checked = settings.exampleDrawing === true;
   nodes.candidateLed.checked = settings.candidateLed === true;
+  browserPractice.checked = settings.browserPractice === true;
   if (
     durations.some(
       (button) => Number(button.dataset.duration) === settings.durationMin,
