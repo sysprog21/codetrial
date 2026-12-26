@@ -874,6 +874,7 @@ fn static_problem_bank_and_judges_cover_each_problem() {
         ("path-sum", "right child only"),
         ("path-sum", "negative after overshoot"),
         ("path-sum", "zero-valued rooms"),
+        ("path-sum", "single room"),
         ("sum-root-to-leaf-numbers", "skewed digits"),
         (
             "binary-tree-maximum-path-sum",

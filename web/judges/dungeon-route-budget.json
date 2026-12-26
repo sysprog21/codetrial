@@ -106,6 +106,16 @@
         0
       ],
       "expected": true
+    },
+    {
+      "label": "single room",
+      "input": [
+        [
+          7
+        ],
+        7
+      ],
+      "expected": true
     }
   ],
   "paramNames": [

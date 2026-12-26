@@ -13,7 +13,7 @@ const inWorker =
   (...input) => {
     const { actual, error } = runJsWorkerCase(
       problem,
-      `self.__codetrialEntry = function visit(node, target) { ${body} };`,
+      `self.__codetrialEntry = function (node, target) { ${body} };`,
       input,
     );
     assert.equal(error, undefined);
@@ -22,14 +22,18 @@ const inWorker =
   };
 
 const recursive = ({
+  start = "return visit(node, target);",
   skip = "false",
   leaf = "!node.left && !node.right",
 } = {}) =>
   inWorker(`
-    if (!node || (${skip})) return false;
-    const rest = target - node.val;
-    if ((${leaf}) && rest === 0) return true;
-    return visit(node.left, rest) || visit(node.right, rest);`);
+    function visit(node, target) {
+      if (!node || (${skip})) return false;
+      const rest = target - node.val;
+      if ((${leaf}) && rest === 0) return true;
+      return visit(node.left, rest) || visit(node.right, rest);
+    }
+    ${start}`);
 
 const iterative = (push = "child") =>
   inWorker(`
@@ -67,6 +71,23 @@ for (const [name, solve, label] of [
   ],
   ["reject a zero target", recursive({ skip: "!target" }), "zero-valued rooms"],
   ["push only nonzero children", iterative("child?.val"), "zero-valued rooms"],
+  [
+    "reject a lone entrance",
+    recursive({
+      start: `if (!node || (!node.left && !node.right)) return false;
+              return visit(node, target);`,
+    }),
+    "single room",
+  ],
+  [
+    "start at the exits",
+    recursive({
+      start: `if (!node) return false;
+              const rest = target - node.val;
+              return visit(node.left, rest) || visit(node.right, rest);`,
+    }),
+    "single room",
+  ],
 ]) {
   test(`path-sum rejects the shortcut: ${name}`, () => {
     assert.deepEqual(rejectingLabels(problem, solve), [label]);
