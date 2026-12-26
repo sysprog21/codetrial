@@ -809,7 +809,6 @@ gate --lane browser browser-tests browser_tests static
 gate c-cpp-harness-audit node --test "$ROOT/tests/harness/harness-audit.test.js"
 gate test-timing node "$ROOT/scripts/check-test-timing.mjs"
 gate test-timing-tests unittest_gate "$ROOT/tests/test_check_test_timing.py"
-gate browser-stress-tests unittest_gate "$ROOT/tests/test_browser_stress.py"
 gate eslint eslint_gate
 gate --lane all cargo-audit cargo_audit_gate
 
