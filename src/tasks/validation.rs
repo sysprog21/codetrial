@@ -30,6 +30,15 @@ fn text(value: &Value) -> Result<(), TaskError> {
     Ok(())
 }
 
+/// Whether `closeAnswer` in `web/lib.js` can accept any answer against this
+/// expected value: a number, or a flat list of numbers.
+fn approx_comparable(expected: &Value) -> bool {
+    match expected {
+        Value::Array(items) => items.iter().all(Value::is_number),
+        other => other.is_number(),
+    }
+}
+
 /// Whether a string anywhere in a case input holds NUL. C and C++ end a string
 /// there, so the case would run on less than its author wrote. serde_json
 /// already refuses a lone surrogate, which they cannot compile either.
@@ -250,6 +259,12 @@ pub(super) fn bank(problem: &Value, judge: &Value, variant: &Value) -> Result<()
         _ => return Err(invalid("unsupported judge kind")),
     };
 
+    // A class run's results start with null for the constructor, which
+    // `closeAnswer` in `web/lib.js` never accepts.
+    if declared == "className" && judge["checker"] == "approxNumber" {
+        return Err(invalid("approxNumber cannot judge a class"));
+    }
+
     // The compiled-language harnesses name every argument; a function judge
     // without the names could pose only a Python task, and fail at the first C,
     // C++ or Java run.
@@ -361,6 +376,12 @@ pub(super) fn bank(problem: &Value, judge: &Value, variant: &Value) -> Result<()
         if holds_nul(&case["input"]) {
             return Err(invalid(format!(
                 "case {} holds U+0000, which C and C++ read as the end of a string",
+                case["label"]
+            )));
+        }
+        if judge["checker"] == "approxNumber" && !approx_comparable(&case["expected"]) {
+            return Err(invalid(format!(
+                "case {} expects neither a number nor a flat list of numbers, which approxNumber never accepts",
                 case["label"]
             )));
         }

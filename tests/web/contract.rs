@@ -888,6 +888,14 @@ fn static_problem_bank_and_judges_cover_each_problem() {
         ),
         ("average-of-levels-in-binary-tree", "mixed signs average"),
         (
+            "average-of-levels-in-binary-tree",
+            "readings at the 32-bit maximum",
+        ),
+        (
+            "average-of-levels-in-binary-tree",
+            "left-only and right-only parents",
+        ),
+        (
             "binary-tree-level-order-traversal",
             "sparse keeps left to right",
         ),

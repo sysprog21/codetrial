@@ -558,5 +558,153 @@
       "0"
     ],
     "value": "a\u0000"
+  },
+  {
+    "name": "nested expected value under approxNumber",
+    "structural": true,
+    "patches": [
+      {
+        "path": [
+          "judge",
+          "checker"
+        ],
+        "value": "approxNumber"
+      },
+      {
+        "path": [
+          "judge",
+          "cases"
+        ],
+        "value": [
+          {
+            "label": "s=\"()\"",
+            "input": [
+              "()"
+            ],
+            "expected": 0
+          },
+          {
+            "label": "s=\"()[]{}\"",
+            "input": [
+              "()[]{}"
+            ],
+            "expected": [
+              1,
+              2.5
+            ]
+          },
+          {
+            "label": "mismatched type: s=\"(]\"",
+            "input": [
+              "(]"
+            ],
+            "expected": 2
+          },
+          {
+            "label": "interleaved: s=\"([)]\"",
+            "input": [
+              "([)]"
+            ],
+            "expected": 3
+          },
+          {
+            "label": "nested: s=\"{[]}\"",
+            "input": [
+              "{[]}"
+            ],
+            "expected": 4
+          },
+          {
+            "label": "unclosed: s=\"(\"",
+            "input": [
+              "("
+            ],
+            "expected": 5
+          },
+          {
+            "label": "close first: s=\")(\"",
+            "input": [
+              ")("
+            ],
+            "expected": [
+              [
+                1,
+                2.5
+              ],
+              [
+                2,
+                0.5
+              ]
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "approxNumber on a class judge",
+    "fixture": "class-renamed-method",
+    "structural": true,
+    "patches": [
+      {
+        "path": [
+          "judge",
+          "checker"
+        ],
+        "value": "approxNumber"
+      },
+      {
+        "path": [
+          "judge",
+          "cases"
+        ],
+        "value": [
+          {
+            "label": "negative minimum after positive values",
+            "input": [
+              [
+                "MinStack",
+                "push",
+                "push",
+                "push",
+                "getMin",
+                "top"
+              ],
+              [
+                [],
+                [
+                  4
+                ],
+                [
+                  6
+                ],
+                [
+                  -1
+                ],
+                [],
+                []
+              ]
+            ],
+            "expected": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ]
+          }
+        ]
+      },
+      {
+        "path": [
+          "variant",
+          "examples",
+          "0",
+          "case"
+        ],
+        "value": 0
+      }
+    ]
   }
 ]

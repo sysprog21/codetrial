@@ -226,7 +226,10 @@ typed. CodeTrial's reader refuses both as well: the first by name, the second
 by refusing to read the package. Every command that loads the bank also
 refuses a case below a lower bound its constraints state, in the form
 [adding-a-problem.md](adding-a-problem.md#validation-messages) gives; a set
-already built still opens. The instructor's
+already built still opens. Packaging and the reader both refuse
+`approxNumber` on a class judge, and an `approxNumber` case that expects neither
+a finite number nor a flat list of them, because no answer could pass. The
+instructor's
 `render-prompt --language` previews the prompt in any of a task's languages,
 the first by default. Custom records
 declare `origin: "original"` and omit published `title` and `examples`; the

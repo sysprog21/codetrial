@@ -4087,7 +4087,7 @@
       "A field sensor network relays data through a tree of stations, each forwarding to at most two stations below it. Every station reports a signal reading, and the dashboard shows the mean reading for all stations that are the same number of hops from the gateway.",
       "Implement meanReadingPerHop(root), where root is the TreeNode for the gateway and each node's value is that station's reading, and return the mean reading for each hop distance, starting with the gateway."
     ],
-    "contract": "meanReadingPerHop(root) receives a non-empty tree of 1 to 10^4 nodes with 32-bit signed values and returns a list of the unrounded arithmetic mean of node values at each depth, root depth first. Means are compared as exact numbers, so integer-valued means like 3 and 3.0 both match.",
+    "contract": "meanReadingPerHop(root) receives a non-empty tree of 1 to 10^4 nodes with 32-bit signed values and returns a list of the unrounded arithmetic mean of node values at each depth, root depth first. Each mean is accepted within an absolute tolerance of 1e-5.",
     "examples": [
       {
         "case": 3
