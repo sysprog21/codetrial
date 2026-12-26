@@ -47,8 +47,9 @@ done
         )
 
     def run_step(self, name):
+        step = planner_step(name)
         return subprocess.run(
-            ["bash", "-e", "-c", support.run_block(planner_step(name))],
+            [*support.actions_shell(step), "-c", support.run_block(step)],
             cwd=self.directory,
             env=self.env,
             capture_output=True,
