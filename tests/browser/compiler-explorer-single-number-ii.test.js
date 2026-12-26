@@ -28,6 +28,11 @@ test("single-number-ii cancels the sign bit of a negative triplicate", () => {
   assertRejectingLabels("single-number-ii", [
     ["all 32 bits", (nums) => countBits(nums, 32), null],
     ["frequency table", byFrequency, null],
+    [
+      "bits 0 to 30 only",
+      (nums) => countBits(nums, 31),
+      ["negative unique value"],
+    ],
     ["any negative input", anyNegative, [label]],
     ["odd count of negative inputs", oddNegatives, [label]],
   ]);

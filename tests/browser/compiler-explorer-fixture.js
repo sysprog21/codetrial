@@ -74,19 +74,20 @@ export const rejectingLabels = (problem, solve) => {
     .map((row) => row.label);
 };
 
-/// Compare all [name, solve, labels] rows together so one mismatch cannot
-/// hide a later one. A control uses null. Every faulty solver must name
-/// at least one case that rejects it.
+/// Report only mismatched [name, solve, labels] rows so the diff keeps
+/// each solver's name with its labels. A control uses null. Every faulty
+/// solver must name at least one case that rejects it.
 export const assertRejectingLabels = (problem, rows) => {
-  const expected = rows.map(([name, , labels]) => {
+  assert.ok(rows.length > 0, `${problem}: no rows`);
+  const differ = rows.flatMap(([name, solve, labels]) => {
     assert.ok(labels === null || labels.length > 0, `${problem}: ${name}`);
-    return [name, labels ?? []];
+    const want = labels ?? [];
+    const got = rejectingLabels(problem, solve);
+    return JSON.stringify(got) === JSON.stringify(want)
+      ? []
+      : [{ name, got, want }];
   });
-  assert.deepEqual(
-    rows.map(([name, solve]) => [name, rejectingLabels(problem, solve)]),
-    expected,
-    problem,
-  );
+  assert.deepEqual(differ, [], problem);
 };
 
 /// Asserts that the judge accepts `solve` on every built-in case of `problem`.
