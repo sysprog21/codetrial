@@ -116,6 +116,16 @@
         7
       ],
       "expected": true
+    },
+    {
+      "label": "single room off target",
+      "input": [
+        [
+          7
+        ],
+        0
+      ],
+      "expected": false
     }
   ],
   "paramNames": [

@@ -2,24 +2,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   assertSolves,
+  booleanInWorker,
   rejectingLabels,
-  runJsWorkerCase,
 } from "./compiler-explorer-fixture.js";
 
 const problem = "path-sum";
 
-const inWorker =
-  (body) =>
-  (...input) => {
-    const { actual, error } = runJsWorkerCase(
-      problem,
-      `self.__codetrialEntry = function (node, target) { ${body} };`,
-      input,
-    );
-    assert.equal(error, undefined);
-    assert.equal(typeof actual, "boolean");
-    return actual;
-  };
+const inWorker = (body) => booleanInWorker(problem, "node, target", body);
 
 const recursive = ({
   start = "return visit(node, target);",
@@ -87,6 +76,22 @@ for (const [name, solve, label] of [
               return visit(node.left, rest) || visit(node.right, rest);`,
     }),
     "single room",
+  ],
+  [
+    "accept any lone entrance",
+    recursive({
+      start: `if (node && !node.left && !node.right) return true;
+              return visit(node, target);`,
+    }),
+    "single room off target",
+  ],
+  [
+    "accept any nonempty tree for a zero target",
+    recursive({
+      start: `if (node && target === 0) return true;
+              return visit(node, target);`,
+    }),
+    "single room off target",
   ],
 ]) {
   test(`path-sum rejects the shortcut: ${name}`, () => {
