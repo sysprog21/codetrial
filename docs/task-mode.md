@@ -699,8 +699,9 @@ wrap-up, and it suppresses nudges. `task_error`: `version`, `code`, `requestId`
 (or null), `retryable`, `message`.
 `task_transcript` (runtime to page): `version`, `role` enum `learner | jim`,
 `turnId` (the learner's turn id, else null), `at` (epoch seconds), `text` (at
-most 4,000 characters); one line per finished turn, sent best effort. The page
-keeps them for a defense's submission and is not told of a line it missed.
+most 4,000 characters); one line per finished turn, sent best effort, and
+another for words of Jim's transcribed after the turn finished. The page keeps
+them for a defense's submission and is not told of a line it missed.
 
 `task_revision`: `version`, `requestId`, `revisionId`, `code` (at most 32,000
 UTF-8 bytes, a limit the page enforces before sending), `trigger` enum
@@ -908,10 +909,16 @@ are refused.
 recovery is pending and `unavailable` means its budget is spent; both disable
 Hint and Discuss while editing, runs, Finish and the deadline continue. A
 replacement provider connection is briefed with the task state, the recent
-conversation and any reply still owed, including a platform request the dropped
-connection never began to answer, and the old connection is closed. A
-connection that produces nothing for 20 seconds while a reply is owed is
-replaced the same way, within the same recovery budget.
+conversation and any reply still owed, including every platform request the
+learner has not heard an answer to begin, in the order they were made, and the
+old connection is closed. A reply answers the oldest request still owed; the
+instruction to wait for the wrap-up questions is owed none, and neither is a new
+target chosen with Hint once no rung is left. A connection that
+produces nothing for 20 seconds while a reply is owed, counted from when Jim was
+last heard, is replaced the same way, within the same recovery budget; ending a
+turn in silence is producing nothing. When it had finished a reply begun after
+the requests still owed were sent, that reply is taken to have answered them
+too, and the connection is kept.
 Captured learner turns are bounded to 128 entries of 8 KiB each.
 
 ## Acceptance evidence

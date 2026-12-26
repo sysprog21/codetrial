@@ -58,13 +58,16 @@ impl Checkout {
     /// is.
     pub fn stamp(&self) -> Result<Stamp, &'static str> {
         let head = self.commit("HEAD").ok_or("workspace_not_git")?;
-        let tree =
-            git(&self.root, &["rev-parse", "HEAD^{tree}"]).map_err(|_| "workspace_not_git")?;
+
+        // Read of the commit just named, not of HEAD again: the student can
+        // commit or switch branches between two reads.
+        let tree = git(&self.root, &["rev-parse", &format!("{head}^{{tree}}")])
+            .map_err(|_| "workspace_not_git")?;
         let upstream = UPSTREAM_REFS
             .iter()
             .find_map(|name| self.commit(name))
             .ok_or("workspace_upstream")?;
-        let student_id = git(&self.root, &["show", "HEAD:STUDENT_ID"])
+        let student_id = git(&self.root, &["show", &format!("{head}:STUDENT_ID")])
             .ok()
             .and_then(|text| text.lines().next().map(|line| line.trim().to_owned()))
             .filter(|id| valid_student_id(id))

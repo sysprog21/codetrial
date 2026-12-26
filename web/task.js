@@ -1132,7 +1132,7 @@ function lock() {
   ])
     $(control).disabled =
       locked ||
-      (control === "run" && st.runBusy) ||
+      (control === "run" && st.runRevision !== null) ||
       (["hint", "discuss"].includes(control) &&
         st.state?.interviewer !== "available");
 }
@@ -1146,6 +1146,15 @@ const CODE_TOO_LARGE = Object.freeze({
   message: `The code is longer than ${TASK_MAX_CODE_BYTES} bytes; shorten it to continue.`,
 });
 
+// Revisions the server holds for a Run it has had no summary of, and whether
+// the gap report that releases each is on its way. The server holds a revision
+// once however many Runs name it, so the revision is reported, not each Run.
+const heldRuns = new Map();
+// Sends leave in order: a report still waiting to go follows this Run out and
+// answers for it too.
+function holdRun(revision) {
+  if (!heldRuns.has(revision)) heldRuns.set(revision, false);
+}
 async function capture(trigger) {
   if (st.pendingRevision)
     throw new Error("A revision is still awaiting acknowledgement.");
@@ -1161,44 +1170,60 @@ async function capture(trigger) {
       new Error("Revision acknowledgement timed out."),
     );
     st.pendingRevision = null;
+    // Unanswered, so the server holds the revision if this Run ever leaves,
+    // however late. A refusal is an answer, and so is the attempt's end.
+    if (trigger === "run")
+      sending.then(
+        () => {
+          holdRun(captured.id);
+          releaseRun(captured.id);
+        },
+        () => {},
+      );
   }, 10000);
-  // The server holds a run's revision only once it has received it; a gap
-  // reported for one it never saw is refused.
-  let sent = false;
+  const sending = send(
+    TASK_TOPICS.revision,
+    taskRevisionPayload(requestId, captured.id, captured.code, trigger),
+  );
   try {
-    await send(
-      TASK_TOPICS.revision,
-      taskRevisionPayload(requestId, captured.id, captured.code, trigger),
-    );
-    sent = true;
-    await promise;
+    // Waited for together: a send can stall while the channel is down, and the
+    // acknowledgement, or its timeout, settles the capture all the same.
+    await Promise.race([promise, sending.then(() => promise)]);
     return captured;
   } catch (value) {
     // A send that never left settles nothing, so the slot is freed here or
     // every later capture refuses as still awaiting this one.
     if (st.pendingRevision?.requestId === requestId) st.pendingRevision = null;
-    if (
-      trigger === "run" &&
-      sent &&
-      !attemptFinished() &&
-      value !== ATTEMPT_ENDED
-    )
-      await sendRunGap(
-        captured.id,
-        "Capture acknowledgement missing; no practice cases ran.",
-      ).catch(() => {});
     throw value;
   } finally {
     clearTimeout(timer);
   }
 }
-// A run that produced no summary, reported so the server releases the
-// revision it held for it; a telemetry gap, never a failed case.
-function sendRunGap(revision, diagnostics) {
-  return send(
-    TASK_TOPICS.run,
-    taskRunPayload(id(), id(), revision, 0, 0, diagnostics),
-  );
+// Reports a held revision that no Run in progress will answer for, so the
+// server lets it go; a telemetry gap, never a failed case. Not waited for by
+// the controls: the channel that lost the acknowledgement may hold it too.
+async function releaseRun(
+  revision,
+  diagnostics = "Capture acknowledgement missing; no practice cases ran.",
+) {
+  if (
+    heldRuns.get(revision) !== false ||
+    st.runRevision === revision ||
+    attemptFinished() ||
+    st.state?.phase === "feedback"
+  )
+    return;
+  heldRuns.set(revision, true);
+  try {
+    await send(
+      TASK_TOPICS.run,
+      taskRunPayload(id(), id(), revision, 0, 0, diagnostics),
+    );
+    heldRuns.delete(revision);
+  } catch {
+    // The next Run of this revision reports it.
+    heldRuns.set(revision, false);
+  }
 }
 async function action(action, revision = null) {
   await send(
@@ -1317,13 +1342,14 @@ $("confirm-finish").onclick = () => {
   return captureThen("finish");
 };
 $("run").onclick = async () => {
-  // The captured revision until its summary is sent.
-  let unreported;
-  st.runBusy = true;
+  const revision = st.revisionId;
+  let gap;
+  st.runRevision = revision;
   lock();
   try {
     const captured = await capture("run");
-    unreported = captured.id;
+    holdRun(revision);
+    gap = "Practice runner did not complete; this is a telemetry gap.";
     const results = await runBrowserTests(
       st.taskId,
       captured.code,
@@ -1351,7 +1377,7 @@ $("run").onclick = async () => {
       taskRunPayload(
         id(),
         id(),
-        captured.id,
+        revision,
         results.runnerUnavailable ? 0 : results.passed,
         results.runnerUnavailable ? 0 : results.total,
         String(
@@ -1360,17 +1386,14 @@ $("run").onclick = async () => {
         ).slice(0, 4096),
       ),
     );
-    unreported = null;
+    // It answers for every Run of this revision that left before it.
+    heldRuns.delete(revision);
   } catch (value) {
     if (value !== ATTEMPT_ENDED && !attemptFinished()) error(value);
   } finally {
-    if (unreported && !attemptFinished())
-      await sendRunGap(
-        unreported,
-        "Practice runner did not complete; this is a telemetry gap.",
-      ).catch(error);
-    st.runBusy = false;
+    st.runRevision = null;
     lock();
+    releaseRun(revision, gap);
   }
 };
 $("thinking").onchange = () =>

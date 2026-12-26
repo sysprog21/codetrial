@@ -122,18 +122,19 @@ fn value(record: &[u8], field: &Field) -> u32 {
 /// The retire records of a version-2 retire log, with the cycle of each:
 /// a `pc=` line is a record in a cycle of its own, `idle <n>` is that many
 /// cycles without one, and `mark` and `end` lines take no cycle.
-fn retire_records(log: &str) -> Vec<(u64, &str)> {
+fn retire_records(log: &str) -> impl Iterator<Item = (u64, &str)> {
     let mut cycle = 0_u64;
-    let mut out = Vec::new();
-    for line in log.lines() {
+    log.lines().filter_map(move |line| {
         if line.starts_with("pc=") {
-            out.push((cycle, line));
+            let at = cycle;
             cycle = cycle.saturating_add(1);
-        } else if let Some(idle) = line.strip_prefix("idle ") {
+            return Some((at, line));
+        }
+        if let Some(idle) = line.strip_prefix("idle ") {
             cycle = cycle.saturating_add(idle.trim().parse::<u64>().unwrap_or(0));
         }
-    }
-    out
+        None
+    })
 }
 
 /// Whether a retire log is whole: its last line is the harness's `end`
@@ -157,9 +158,10 @@ pub(super) fn ended_by_itself(log: &str) -> bool {
 
 /// The retire records of a log within `count` cycles from `first`.
 pub fn retire_window(log: &str, first: u64, count: u64) -> Vec<(u64, String)> {
+    let end = first.saturating_add(count);
     retire_records(log)
-        .into_iter()
-        .filter(|(cycle, _)| (first..first.saturating_add(count)).contains(cycle))
+        .skip_while(|&(cycle, _)| cycle < first)
+        .take_while(|&(cycle, _)| cycle < end)
         .map(|(cycle, line)| (cycle, line.to_owned()))
         .collect()
 }
@@ -170,7 +172,6 @@ pub(super) fn retire_digest(log: &str) -> Vec<(u64, u64)> {
     use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
     let hasher = BuildHasherDefault::<DefaultHasher>::default();
     retire_records(log)
-        .into_iter()
         .map(|(cycle, line)| (cycle, hasher.hash_one(line)))
         .collect()
 }

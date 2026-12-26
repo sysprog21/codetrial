@@ -138,13 +138,15 @@ fn tokens(text: &str) -> Vec<String> {
     result
 }
 
+#[cfg(test)]
 pub fn validate(session: &TaskSession, value: &Value, reference: &str) -> Result<(), TaskError> {
     refusals(session, value, reference).map_err(|places| invalid(joined(&places)))
 }
 
-/// Every place `validate` refuses a review at, in the order it checks them.
-/// `validate` joins them into one refusal for the next prompt, and a log line,
-/// which has less room, keeps the whole places that fit.
+/// Every place a review is refused at, in the order they are checked.
+///
+/// The next prompt gets them joined, and a log line, which has less room,
+/// keeps the whole places that fit.
 pub(crate) fn refusals(
     session: &TaskSession,
     value: &Value,
