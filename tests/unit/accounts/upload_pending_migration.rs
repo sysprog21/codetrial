@@ -4,6 +4,23 @@
 
 use super::*;
 
+/// Recording `rec-1` in `state`, with its Drive file and permission recorded.
+/// The columns it names exist in every schema version the tests here start
+/// from.
+fn seed_existing_recording(connection: &rusqlite::Connection, state: &str) -> rusqlite::Result<()> {
+    connection.execute_batch(&format!(
+        "INSERT INTO users (id, github_id, login, created_at, updated_at)
+         VALUES (1, 1, 'octo', 1, 1);
+         INSERT INTO interviews (id, account_id, consent_version, consent_at)
+         VALUES ('int-1', 1, 'v1', 1);
+         INSERT INTO recordings (id, account_id, interview_id, room_name,
+             idempotency_key, recipient_email, state, drive_file_id,
+             drive_permission_id, created_at, updated_at)
+         VALUES ('rec-1', 1, 'int-1', 'interview-aaa', 'k', 'one@example.test',
+             '{state}', 'drive-file-1', 'permission-1', 20, 20);"
+    ))
+}
+
 /// A version 15 database already holds delivered recordings. Their files were
 /// written down only after the upload finished, so the upgrade must keep each
 /// row and must not mark its file as still waiting for bytes, or the next
@@ -18,18 +35,8 @@ fn an_existing_recording_keeps_its_file_and_owes_no_upload() {
             for migration in &ACCOUNT_MIGRATIONS[..15] {
                 connection.execute_batch(migration)?;
             }
-            connection.execute_batch(
-                "PRAGMA user_version = 15;
-                 INSERT INTO users (id, github_id, login, created_at, updated_at)
-                 VALUES (1, 1, 'octo', 1, 1);
-                 INSERT INTO interviews (id, account_id, consent_version, consent_at)
-                 VALUES ('int-1', 1, 'v1', 1);
-                 INSERT INTO recordings (id, account_id, interview_id, room_name,
-                     idempotency_key, recipient_email, state, drive_file_id,
-                     drive_permission_id, created_at, updated_at)
-                 VALUES ('rec-1', 1, 'int-1', 'interview-aaa', 'k', 'one@example.test',
-                     'ready', 'drive-file-1', 'permission-1', 20, 20);",
-            )
+            connection.execute_batch("PRAGMA user_version = 15;")?;
+            seed_existing_recording(connection, "ready")
         })
         .unwrap();
 
@@ -38,7 +45,7 @@ fn an_existing_recording_keeps_its_file_and_owes_no_upload() {
     accounts
         .with(|connection| {
             let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-            assert_eq!(version, 16);
+            assert_eq!(version, ACCOUNT_SCHEMA_VERSION);
             let row: (String, String, Option<String>, i64, Option<i64>) = connection.query_row(
                 "SELECT state, drive_file_id, drive_permission_id, drive_upload_pending,
                         drive_create_sent_at
@@ -77,4 +84,56 @@ fn an_existing_recording_keeps_its_file_and_owes_no_upload() {
             Ok(())
         })
         .unwrap();
+}
+
+/// A version 16 database can hold an in-flight delivery that already recorded
+/// `drive_permission_id`, and delivered rows whose `expires_at` is their
+/// retention deadline. Version 17 adds `drive_permission_expires_at` as NULL to
+/// both: the next retry then extends the first, and the second keeps its
+/// deadline.
+#[test]
+fn existing_grants_upgrade_with_no_recorded_expiry() {
+    for (state, expires_at) in [("transferring", None), ("ready", Some(86_420_i64))] {
+        let path = crate::scratch::Scratch::new(&format!("drive-permission-expiry-{state}"));
+        initialize_account_database(&path).unwrap();
+        {
+            let connection = rusqlite::Connection::open(&path).unwrap();
+            seed_existing_recording(&connection, state).unwrap();
+            connection
+                .execute("UPDATE recordings SET expires_at = ?1", [expires_at])
+                .unwrap();
+        }
+        super::migration_tests::rewind_to(&path, 16);
+        assert!(
+            !super::migration_tests::columns(&path, "recordings")
+                .contains(&"drive_permission_expires_at".to_string()),
+            "the fixture did not drop drive_permission_expires_at at version 16"
+        );
+
+        initialize_account_database(&path).unwrap();
+
+        assert_eq!(
+            super::migration_tests::user_version(&path),
+            ACCOUNT_SCHEMA_VERSION
+        );
+        let row: (String, Option<String>, Option<i64>, Option<i64>) =
+            rusqlite::Connection::open(&path)
+                .unwrap()
+                .query_row(
+                    "SELECT state, drive_permission_id, drive_permission_expires_at, expires_at
+                     FROM recordings WHERE id = 'rec-1'",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                )
+                .unwrap();
+        assert_eq!(
+            row,
+            (
+                state.to_string(),
+                Some("permission-1".to_string()),
+                None,
+                expires_at
+            )
+        );
+    }
 }

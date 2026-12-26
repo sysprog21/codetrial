@@ -118,7 +118,7 @@ fn sweeping_removes_expired_throwaways_and_keeps_everything_earned() {
 
 use crate::scratch::Scratch;
 
-fn user_version(path: &Path) -> i64 {
+pub(super) fn user_version(path: &Path) -> i64 {
     rusqlite::Connection::open(path)
         .unwrap()
         .query_row("PRAGMA user_version", [], |row| row.get(0))
@@ -134,7 +134,7 @@ fn set_user_version(path: &Path, version: i64) {
 
 #[path = "schema_rewind.rs"]
 mod rewind;
-use rewind::rewind_to;
+pub(super) use rewind::rewind_to;
 
 fn tables(path: &Path) -> Vec<String> {
     let connection = rusqlite::Connection::open(path).unwrap();
@@ -604,7 +604,7 @@ fn query_plan(path: &Path) -> String {
         .unwrap()
 }
 
-fn columns(path: &Path, table: &str) -> Vec<String> {
+pub(super) fn columns(path: &Path, table: &str) -> Vec<String> {
     let connection = rusqlite::Connection::open(path).unwrap();
     let mut statement = connection
         .prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))

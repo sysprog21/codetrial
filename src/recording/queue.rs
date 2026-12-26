@@ -14,8 +14,8 @@ use rusqlite::{OptionalExtension, named_params};
 use crate::accounts::{Accounts, blocking};
 
 use super::store::{
-    CONSENT_PRESENT, CREATE_UNSETTLED, DELIVERY_CLAIM_SECONDS, SELECT_RECORDING, on_row,
-    row_to_recording,
+    CONSENT_PRESENT, CREATE_UNSETTLED, DELIVERY_CLAIM_SECONDS, REOPENABLE, SELECT_RECORDING,
+    on_row, row_to_recording,
 };
 use super::{
     Clock, DeliveryProvider, Failure, Recorder, Recording, RecordingState, audit,
@@ -338,6 +338,7 @@ async fn deliver_claimed(
         &recording,
         &recipient,
         RETENTION_SECONDS,
+        claim,
     )
     .await;
     let Err(failure) = delivered else {
@@ -512,12 +513,11 @@ pub fn reopen_delivery(
                 "
         UPDATE recordings
         SET state = 'transferring', updated_at = ?2
-        WHERE id = ?1 AND state = 'failed' AND error = ?3 AND deleted_at IS NULL
-          AND expires_at IS NULL
+        WHERE id = ?1 AND {REOPENABLE}
           AND {CONSENT_PRESENT}
         "
             ),
-            (recording_id, clock.now(), Failure::Drive.as_str()),
+            (recording_id, clock.now()),
         )?;
         if moved == 0 {
             return Ok(None);

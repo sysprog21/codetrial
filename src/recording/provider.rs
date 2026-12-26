@@ -423,6 +423,19 @@ impl std::fmt::Display for CreateFailure {
     }
 }
 
+/// What Drive said to moving a grant's expiry.
+#[derive(Debug, PartialEq, Eq)]
+pub enum PermissionExtension {
+    /// The grant now runs to the new deadline.
+    Moved,
+    /// Drive answered `404`. It drops a grant once its `expirationTime` passes,
+    /// so a retry that comes back after the deadline finds nothing to extend
+    /// and has to grant again. A missing file answers the same way, and the
+    /// fresh share then meets the same `404`, so nothing here depends on
+    /// telling the two apart.
+    Gone,
+}
+
 /// Where a recording's media goes once the provider is done with it.
 ///
 /// A trait for the same reason [`RecordingProvider`] is one: every failure this
@@ -443,13 +456,22 @@ pub trait DeliveryProvider: Send + Sync + 'static {
         gcs_object: &'a str,
         drive_file_id: &'a str,
     ) -> BoxFuture<'a, Result<(), String>>;
-    /// The permission id, given the file and who may read it.
+    /// The permission id, given the file and who may read it. If they already
+    /// hold a grant on the file, its deadline may stay as it was, so only
+    /// [`Self::extend_permission`] settles `expires_at`.
     fn share<'a>(
         &'a self,
         drive_file_id: &'a str,
         recipient_email: &'a str,
         expires_at: i64,
     ) -> BoxFuture<'a, Result<String, String>>;
+    /// Move the expiry on an existing grant, or report that the grant is gone.
+    fn extend_permission<'a>(
+        &'a self,
+        drive_file_id: &'a str,
+        permission_id: &'a str,
+        expires_at: i64,
+    ) -> BoxFuture<'a, Result<PermissionExtension, String>>;
     /// Take back one grant. The permission carries the file it is on, and that
     /// file is not necessarily one the caller may delete: a delivery that
     /// reused an earlier attempt's file and then created its own permission has

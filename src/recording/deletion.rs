@@ -7,8 +7,8 @@ use rusqlite::{OptionalExtension, named_params};
 use crate::accounts::Accounts;
 
 use super::store::{
-    CREATE_UNSETTLED, DELETABLE_STATES, DELIVERY_CLAIM_SECONDS, FORGET_DRIVE_FILE, Handle,
-    clear_handle, on_row,
+    CREATE_UNSETTLED, DELETABLE_STATES, DELIVERY_CLAIM_SECONDS, FORGET_DRIVE_FILE,
+    FORGET_DRIVE_PERMISSION, Handle, clear_handle, on_row,
 };
 use super::{
     Clock, DeliveryProvider, Failure, Recorder, Recording, RecordingState, audit, gcs_object_path,
@@ -404,7 +404,7 @@ fn tombstone(
             recipient_email = NULL,
             gcs_object = NULL,
             {FORGET_DRIVE_FILE},
-            drive_permission_id = NULL,
+            {FORGET_DRIVE_PERMISSION},
             updated_at = ?2
         WHERE id = ?1 AND deleted_at IS NULL
         "
