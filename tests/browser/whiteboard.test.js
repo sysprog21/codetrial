@@ -4,6 +4,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
 
 import {
   applyOp,
@@ -16,15 +17,20 @@ import {
   MAX_POINTS,
   MAX_STROKE_WIDTH,
   MAX_STROKES,
+  PAGE_LABEL_HEIGHT,
   PEN_COLORS,
   PEN_WIDTH,
   boardPoint,
+  checkpointPages,
   createBoard,
   createBoardPages,
   createBoardPainter,
   createPointerGate,
   createReplayPages,
   drawBoard,
+  drawPages,
+  otherPagesInk,
+  pagesImageSize,
   replayPage,
 } from "../../web/whiteboard.js";
 import { base, browserSuite, it, openPage } from "./suite.js";
@@ -49,6 +55,7 @@ function recordingContext() {
       calls.push([name, ...args]);
   return {
     calls,
+    canvas: {},
     save: record("save"),
     restore: record("restore"),
     beginPath: record("beginPath"),
@@ -60,6 +67,10 @@ function recordingContext() {
     fillRect: record("fillRect"),
     drawImage: record("drawImage"),
     fillText: record("fillText"),
+    translate: record("translate"),
+    scale: record("scale"),
+    rect: record("rect"),
+    clip: record("clip"),
     measureText: () => ({
       fontBoundingBoxAscent: 30,
       fontBoundingBoxDescent: 8,
@@ -555,6 +566,120 @@ test("a board is painted background first, then its strokes in order", () => {
     ["stroke"],
     ["restore"],
   ]);
+});
+
+test("a checkpoint shows every page with ink once a page off screen holds some", () => {
+  const pages = createBoardPages();
+  pages.add();
+  pages.add();
+  assert.deepEqual(checkpointPages(pages, 0), [], "no ink anywhere");
+  stroke(pages.get(0), 0, 0, 10, 10);
+  assert.deepEqual(checkpointPages(pages, 0), [], "ink only on screen");
+  assert.deepEqual(checkpointPages(pages, 1), [0], "ink only off screen");
+  stroke(pages.get(2), 0, 0, 10, 10);
+  assert.deepEqual(checkpointPages(pages, 0), [0, 2]);
+  assert.deepEqual(checkpointPages(pages, 1), [0, 2]);
+});
+
+// The agent keeps a checkpoint for the report alone when it carries
+// `other_strokes`, and the browser paints every page when `checkpointPages`
+// says so: one count decides both, so the two cannot drift apart.
+test("the ink off screen is the one count a checkpoint of every page follows", () => {
+  const pages = createBoardPages();
+  pages.add();
+  pages.add();
+  const both = (shown) => [
+    otherPagesInk(pages, shown),
+    checkpointPages(pages, shown).length > 0,
+  ];
+  assert.deepEqual(both(0), [0, false], "no ink anywhere");
+  stroke(pages.get(0), 0, 0, 10, 10);
+  stroke(pages.get(0), 0, 20, 10, 30);
+  assert.deepEqual(both(0), [0, false], "ink only on screen");
+  assert.deepEqual(both(1), [2, true], "ink only off screen");
+  stroke(pages.get(2), 0, 0, 10, 10);
+  assert.deepEqual(both(0), [1, true]);
+  assert.deepEqual(both(2), [2, true]);
+  pages.get(0).clear();
+  pages.get(2).clear();
+  assert.deepEqual(both(1), [0, false], "ink cleared off screen");
+});
+
+// The interview, the Example drawing and the replay export boards side by side
+// on one report, so a quality written out in one of them is one that can
+// drift from the others.
+test("every board is exported at the one JPEG quality", () => {
+  const literal = /["']image\/jpeg["']\s*,\s*\d*\.\d/;
+  const web = new URL("../../web/", import.meta.url);
+  const written = readdirSync(web)
+    .filter((name) => name.endsWith(".js"))
+    .filter((name) => literal.test(readFileSync(new URL(name, web), "utf8")));
+  assert.deepEqual(written, []);
+});
+
+test("pages share one image, each under its label, at half size past one", () => {
+  assert.deepEqual(pagesImageSize(1), {
+    width: BOARD_WIDTH,
+    height: PAGE_LABEL_HEIGHT + BOARD_HEIGHT,
+    scale: 1,
+    columns: 1,
+  });
+  assert.deepEqual(pagesImageSize(2), {
+    width: BOARD_WIDTH,
+    height: PAGE_LABEL_HEIGHT + BOARD_HEIGHT / 2,
+    scale: 0.5,
+    columns: 2,
+  });
+  // Four pages take no more pixels than one board and its label bands.
+  assert.deepEqual(pagesImageSize(4), {
+    width: BOARD_WIDTH,
+    height: 2 * (PAGE_LABEL_HEIGHT + BOARD_HEIGHT / 2),
+    scale: 0.5,
+    columns: 2,
+  });
+
+  const pages = createBoardPages();
+  pages.add();
+  pages.add();
+  stroke(pages.get(0), 0, 0, 10, 10);
+  stroke(pages.get(2), 5, 5, 15, 15);
+  stroke(pages.get(2), 0, 100, 0, 200, "eraser");
+  const context = recordingContext();
+  drawPages(context, pages, [0, 2]);
+  const { width, height } = pagesImageSize(2);
+  assert.deepEqual(
+    [context.canvas.width, context.canvas.height],
+    [width, height],
+    "the canvas is sized to the layout drawn on it",
+  );
+  assert.deepEqual(
+    context.calls
+      .filter(([name]) => name === "fillText")
+      .map(([, text]) => text),
+    ["Page 1", "Page 3"],
+  );
+  // Each page is clipped to its own rectangle before its strokes: the eraser
+  // at x = 0 on the right-hand page would otherwise paint over the page to its
+  // left. And each page draws its own strokes, which a count would not tell
+  // from the first page drawn twice.
+  assert.deepEqual(
+    context.calls.filter(([name]) =>
+      ["translate", "scale", "rect", "clip", "moveTo"].includes(name),
+    ),
+    [
+      ["translate", 0, PAGE_LABEL_HEIGHT],
+      ["scale", 0.5, 0.5],
+      ["rect", 0, 0, BOARD_WIDTH, BOARD_HEIGHT],
+      ["clip"],
+      ["moveTo", 0, 0],
+      ["translate", BOARD_WIDTH / 2, PAGE_LABEL_HEIGHT],
+      ["scale", 0.5, 0.5],
+      ["rect", 0, 0, BOARD_WIDTH, BOARD_HEIGHT],
+      ["clip"],
+      ["moveTo", 5, 5],
+      ["moveTo", 0, 100],
+    ],
+  );
 });
 
 test("a click with no drag is painted as a dot", () => {

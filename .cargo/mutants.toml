@@ -198,7 +198,7 @@
 # it takes a `ByteStreamOpened` room event, and the reader that event carries
 # sits in a `TakeCell` whose constructor the SDK keeps private, so no test can
 # build the one event it acts on. What it decides is tested where it is
-# decided: `board_stream_refusal`, `strokes_from_attributes`, and `drain`,
+# decided: `board_stream_refusal`, `ink_from_attributes`, and `drain`,
 # which reads any stream of chunks rather than the SDK's reader alone.
 #
 # `create_interview`'s two comparisons on the insert rowcount are the one pair
@@ -348,8 +348,8 @@
 # `wrap_up_request`, `wrap_up_due` and `speaking`, each tested in tests/unit.
 # `read_board` and `keep_board` are the whiteboard's share of that: one puts the
 # drawing on the Gemini socket and the other files it beside the room's state,
-# and what they use is tested apart, in `Board::keep`, `arrived`, `hold` and
-# `has_board`, and `TaskSession::note_activity`.
+# and what they use is tested apart, in `Board::keep`, `kept_strokes`,
+# `arrived`, `hold` and `has_board`, and `TaskSession::note_activity`.
 #
 # `owner_only_dacl` is compiled only on Windows, and this gate runs on Linux,
 # where a mutant of it changes nothing that is built and so cannot fail a

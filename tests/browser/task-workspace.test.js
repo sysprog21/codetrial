@@ -493,6 +493,14 @@ it("a whiteboard drawing reaches the room once it settles", async (t) => {
   assert.equal(sent.options.mimeType, "image/jpeg");
   assert.equal(sent.options.totalSize, sent.bytes);
   assert.ok(Number(sent.options.attributes.strokes) >= 1);
+  assert.ok(
+    Number(sent.options.attributes.captured) > 0,
+    "the board says when it was captured",
+  );
+  assert.ok(
+    Number(sent.options.attributes.load) > 0,
+    "the board names the page load that captured it",
+  );
   assert.equal(sent.closed, true);
   assert.match(
     await page
@@ -502,6 +510,21 @@ it("a whiteboard drawing reaches the room once it settles", async (t) => {
   );
   // Nothing the drawing does is a message about the task.
   assert.deepEqual(await ended(page), []);
+
+  // Clearing it sends a board captured later, which is how the agent tells
+  // the cleared board from the drawing if the drawing's arrives last.
+  await page.locator("#task-board [data-action=clear]").click();
+  await page.clock.runFor(1100);
+  await page.waitForFunction(() => globalThis.taskHarness.boards.length > 1);
+  const [first, cleared] = (await boards()).map((board) =>
+    Number(board.options.attributes.captured),
+  );
+  assert.ok(Number.isSafeInteger(first), `captured ${first}`);
+  assert.ok(Number.isSafeInteger(cleared), `captured ${cleared}`);
+  assert.ok(
+    cleared > first,
+    `the cleared board is captured later: ${first} then ${cleared}`,
+  );
 });
 
 it("the whiteboard stops taking ink when the attempt is frozen", async (t) => {

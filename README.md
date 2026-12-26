@@ -272,8 +272,10 @@ and small, crowded handwriting is the hardest part of it to read. Say "can I get
 
 The report opens on the board, step by step: the board as each step closed, its
 score and Jim's notes, then your final board, the page on screen when the
-interview ended. Other pages reach the report only through those step images,
-so ending on a blank page leaves a blank final board. The work score is named
+interview ended. Other pages reach the report only through those step images:
+while a page other than the one on screen holds ink, a step image shows every
+page with ink, each under its page name. Ending on a blank page still leaves a
+blank final board. The work score is named
 Board work and grades the drawing and the trace instead of code. The step
 images are not saved with the report, so a report reopened from history says
 so in their place.

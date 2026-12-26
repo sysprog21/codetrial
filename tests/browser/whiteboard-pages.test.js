@@ -10,9 +10,13 @@ import {
   boardPage,
   inspect,
   uploadedAttributesSince,
+  snapshotSize,
+  imageSize,
+  uploadImage,
   ops,
   draw,
   expectBoardUpload,
+  openTwoPages,
 } from "./whiteboard-fixture.js";
 
 serveBoardPage();
@@ -35,27 +39,30 @@ it("page navigation adds pages and sends the selected page and checkpoint image"
   assert.equal((await inspect(page)).pageCount, 2);
   assert.equal((await inspect(page)).strokes.length, 0);
   assert.notEqual((await inspect(page)).image, firstPage.image);
-  uploads = await expectBoardUpload(page, uploads, 0);
+  uploads = await expectBoardUpload(page, uploads, 0, 1);
 
   await draw(page, 80);
-  uploads = await expectBoardUpload(page, uploads, 1);
+  uploads = await expectBoardUpload(page, uploads, 1, 1);
   const secondPage = await inspect(page);
   await page.evaluate(() => globalThis.boardTest.checkpoint(["repeat"]));
-  assert.equal(
+  // Both pages hold ink, so the checkpoint shows both; the page on screen
+  // still goes out after it.
+  uploads = await expectBoardUpload(page, uploads, 1, 1);
+  assert.notEqual(
     await page.evaluate(() => globalThis.boardTest.snapshot("repeat")),
     secondPage.jpeg,
   );
-  uploads = await expectBoardUpload(page, uploads, 1);
+  assert.deepEqual(await snapshotSize(page, "repeat"), imageSize(2));
 
   await selector.selectOption("0");
   assert.equal((await inspect(page)).strokes.length, 1);
   assert.equal((await inspect(page)).image, firstPage.image);
-  uploads = await expectBoardUpload(page, uploads, 1);
+  uploads = await expectBoardUpload(page, uploads, 1, 1);
 
   await selector.selectOption("1");
   assert.equal((await inspect(page)).strokes.length, 1);
   assert.equal((await inspect(page)).image, secondPage.image);
-  uploads = await expectBoardUpload(page, uploads, 1);
+  uploads = await expectBoardUpload(page, uploads, 1, 1);
 
   await selector.evaluate((select) => {
     select.value = "invalid";
@@ -92,7 +99,91 @@ it("page navigation adds pages and sends the selected page and checkpoint image"
   assert.equal(await page.locator("#board-page-status").textContent(), "");
   await selector.selectOption("0");
   assert.equal((await inspect(page)).pageIndex, 0);
+  await expectBoardUpload(page, uploads, 1, 1);
+});
+
+// Repeat can be recorded after the candidate has moved to a blank page, with
+// the restatement on the page before it, and the report credits writing only
+// when the Repeat image shows it: the checkpoint shows every page with ink,
+// and the interviewer is still sent the page on screen beside it.
+it("a checkpoint shows every page with ink and the page on screen still goes out", async (t) => {
+  const { page } = await boardPage(t);
+  await draw(page);
+  let uploads = await expectBoardUpload(page, 0, 1);
+  await page.getByRole("button", { name: "Add page", exact: true }).click();
+  uploads = await expectBoardUpload(page, uploads, 0, 1);
+  const blank = await inspect(page);
+
+  await page.evaluate(() => globalThis.boardTest.checkpoint(["repeat"]));
+  const afterRepeat = await expectBoardUpload(page, uploads, 0, 1);
+  const keys = ["checkpoint", "taken", "strokes", "other_strokes", "page"];
+  assert.deepEqual(await uploadedAttributesSince(page, uploads, keys), [
+    ["repeat", "1", "0", "1", "1"],
+    [undefined, undefined, "0", "1", "1"],
+  ]);
+  const repeat = await page.evaluate(() =>
+    globalThis.boardTest.snapshot("repeat"),
+  );
+  assert.notEqual(repeat, blank.jpeg, "not the blank page on screen");
+  assert.equal(await uploadImage(page, uploads), repeat);
+  assert.deepEqual(await snapshotSize(page, "repeat"), imageSize(1));
+
+  await draw(page, 80);
+  uploads = await expectBoardUpload(page, afterRepeat, 1, 1);
+  await page.evaluate(() =>
+    globalThis.boardTest.checkpoint(["repeat", "example"]),
+  );
+  await expectBoardUpload(page, uploads, 1, 1);
+  assert.equal(
+    await uploadImage(page, uploads),
+    await page.evaluate(() => globalThis.boardTest.snapshot("example")),
+  );
+  assert.deepEqual(await snapshotSize(page, "example"), imageSize(2));
+});
+
+// Steps recorded together send the page on screen once after their images:
+// a reconnect can deliver every coding step at once, and the agent reads only
+// so many board streams.
+it("steps recorded together send the page on screen once", async (t) => {
+  const { page } = await boardPage(t);
+  await draw(page);
+  let uploads = await expectBoardUpload(page, 0, 1);
+  await page.getByRole("button", { name: "Add page", exact: true }).click();
+  uploads = await expectBoardUpload(page, uploads, 0, 1);
+
+  await page.evaluate(() =>
+    globalThis.boardTest.checkpoint(["repeat", "example", "algorithm"]),
+  );
+  await expectBoardUpload(page, uploads, 0, 1);
+  assert.deepEqual(
+    await uploadedAttributesSince(page, uploads, ["checkpoint", "taken"]),
+    [
+      ["repeat", "1"],
+      ["example", "2"],
+      ["algorithm", "3"],
+      [undefined, undefined],
+    ],
+  );
+});
+
+// With ink on the page on screen alone, a checkpoint is that page and nothing
+// goes out beside it, as before there were pages.
+it("a checkpoint with ink on the page on screen alone is that page", async (t) => {
+  const { page } = await boardPage(t);
+  await page.getByRole("button", { name: "Add page", exact: true }).click();
+  let uploads = await expectBoardUpload(page, 0, 0);
+  await draw(page);
+  uploads = await expectBoardUpload(page, uploads, 1);
+  await page.evaluate(() => globalThis.boardTest.checkpoint(["repeat"]));
   await expectBoardUpload(page, uploads, 1);
+  assert.deepEqual(
+    await uploadedAttributesSince(page, uploads, ["checkpoint"]),
+    [["repeat"]],
+  );
+  assert.equal(
+    await page.evaluate(() => globalThis.boardTest.snapshot("repeat")),
+    (await inspect(page)).jpeg,
+  );
 });
 
 it("the whiteboard page selector border has at least 3:1 contrast", async (t) => {
@@ -149,10 +240,14 @@ it("page switching records settled operations before selecting the next page", a
     const uploads = globalThis.boardTest.uploads.slice(before);
     return uploads.length >= 2 && uploads.every((upload) => upload.closed);
   }, before);
-  const sent = await uploadedAttributesSince(page, before, ["strokes", "page"]);
+  const sent = await uploadedAttributesSince(page, before, [
+    "strokes",
+    "other_strokes",
+    "page",
+  ]);
   assert.deepEqual(sent, [
-    ["1", undefined],
-    ["0", "1"],
+    ["1", undefined, undefined],
+    ["0", "1", "1"],
   ]);
 });
 
@@ -177,6 +272,825 @@ it("a recording replays each page on its own", async (t) => {
   assert.equal(replay.shown().strokes().length, 0);
   replay.apply({ ops: [], page: 0 });
   assert.equal(replay.shown().strokes().length, 1);
+});
+
+it("a page left while the room is down is sent when it comes back", async (t) => {
+  const { page } = await boardPage(t);
+  const before = await page.evaluate(() => {
+    globalThis.boardTest.disconnect();
+    return globalThis.boardTest.uploads.length;
+  });
+  await draw(page);
+  await page.getByRole("button", { name: "Add page", exact: true }).click();
+  await page.evaluate(() => globalThis.boardTest.waitUploads());
+  assert.equal(
+    await page.evaluate(() => globalThis.boardTest.uploads.length),
+    before,
+    "nothing goes out while the room is down",
+  );
+
+  // The reconnect sends the first page as it was left, then the page on
+  // screen: that page alone would leave the first page's stroke unseen.
+  await page.evaluate(() => globalThis.boardTest.reconnect());
+  await page.waitForFunction((before) => {
+    const uploads = globalThis.boardTest.uploads.slice(before);
+    return uploads.length >= 2 && uploads.every((upload) => upload.closed);
+  }, before);
+  await page.evaluate(() => globalThis.boardTest.waitUploads());
+  const sent = await uploadedAttributesSince(page, before, ["strokes", "page"]);
+  assert.deepEqual(sent, [
+    ["1", undefined],
+    ["0", "1"],
+  ]);
+});
+
+it("an ended interview sends the final board without the pages held before it", async (t) => {
+  const { page } = await boardPage(t);
+  const before = await page.evaluate(() => {
+    globalThis.boardTest.disconnect();
+    return globalThis.boardTest.uploads.length;
+  });
+  // The first page is held while the room is down, and the interview ends
+  // on the second. Only the checkpoints and the final board reach the report,
+  // so a held page sent after the end only holds the final board back behind
+  // it, past the wait `end_interview` gives the boards.
+  await draw(page);
+  await page.getByRole("button", { name: "Add page", exact: true }).click();
+  await draw(page, 80);
+  await page.evaluate(() => globalThis.boardTest.waitUploads());
+  await page.evaluate(() => globalThis.boardTest.end());
+  await page.evaluate(() => globalThis.boardTest.waitUploads());
+
+  await page.evaluate(() => globalThis.boardTest.reconnect());
+  await page.waitForFunction((before) => {
+    const uploads = globalThis.boardTest.uploads.slice(before);
+    return uploads.length >= 1 && uploads.every((upload) => upload.closed);
+  }, before);
+  await page.evaluate(() => globalThis.boardTest.waitUploads());
+  const sent = await uploadedAttributesSince(page, before, ["page"]);
+  assert.deepEqual(sent, [["1"]]);
+});
+
+it("ending while held pages go out sends no held page after the end", async (t) => {
+  const { page } = await boardPage(t);
+  await page.evaluate(() => globalThis.boardTest.disconnect());
+  // The first two pages are held while the room is down, and the third is on
+  // screen when it comes back.
+  await draw(page);
+  await page.getByRole("button", { name: "Add page", exact: true }).click();
+  await draw(page, 80);
+  await page.getByRole("button", { name: "Add page", exact: true }).click();
+  await draw(page, 120);
+  await page.evaluate(() => globalThis.boardTest.waitUploads());
+
+  // The first held page is still uploading when the candidate ends.
+  const before = await page.evaluate(() => {
+    globalThis.boardTest.pause();
+    globalThis.boardTest.reconnect();
+    return globalThis.boardTest.uploads.length;
+  });
+  await page.evaluate(() => globalThis.boardTest.end());
+  await page.evaluate(() => {
+    globalThis.boardTest.resume();
+    return globalThis.boardTest.waitUploads();
+  });
+  // The held page already uploading finishes; the other is dropped, and so is
+  // the board the reconnect queued before the end, so the final board follows.
+  const sent = await uploadedAttributesSince(page, before, ["page"]);
+  assert.deepEqual(sent, [[undefined], ["2"]]);
+});
+
+it("flipping pages behind a slow upload sends only each page's newest board", async (t) => {
+  const { page } = await boardPage(t);
+  await openTwoPages(page);
+
+  // While a write is held, each switch captures the page it lands on; only
+  // the last capture of each page is still the board as it is.
+  const before = await page.evaluate(() => {
+    globalThis.boardTest.pause();
+    const before = globalThis.boardTest.uploads.length;
+    for (const index of [0, 1, 0, 1]) globalThis.boardTest.select(index);
+    return before;
+  });
+  await page.evaluate(() => {
+    globalThis.boardTest.resume();
+    return globalThis.boardTest.waitUploads();
+  });
+  const sent = await uploadedAttributesSince(page, before, [
+    "page",
+    "captured",
+  ]);
+  assert.deepEqual(
+    sent.map(([index]) => index),
+    [undefined, "1"],
+  );
+  assert.ok(Number(sent[0][1]) < Number(sent[1][1]), JSON.stringify(sent));
+});
+
+it("a newer capture of a page that yields no image does not drop the one before it", async (t) => {
+  const { page } = await boardPage(t);
+  await openTwoPages(page, { inkSecond: false });
+
+  // The last switch back to the first page captures nothing, as a canvas that
+  // fails to encode does, so the capture before it is still the page's board.
+  const before = await page.evaluate(() => {
+    globalThis.boardTest.pause();
+    const before = globalThis.boardTest.uploads.length;
+    globalThis.boardTest.select(0);
+    globalThis.boardTest.select(1);
+    const toBlob = HTMLCanvasElement.prototype.toBlob;
+    HTMLCanvasElement.prototype.toBlob = function (done) {
+      HTMLCanvasElement.prototype.toBlob = toBlob;
+      done(null);
+    };
+    globalThis.boardTest.select(0);
+    return before;
+  });
+  await page.evaluate(() => {
+    globalThis.boardTest.resume();
+    return globalThis.boardTest.waitUploads();
+  });
+  assert.deepEqual(await uploadedAttributesSince(page, before, ["page"]), [
+    [undefined],
+    ["1"],
+  ]);
+});
+
+it("a checkpoint taken behind a slow upload does not replace the board of its page", async (t) => {
+  const { page } = await boardPage(t);
+  await openTwoPages(page, { inkSecond: false });
+
+  // The checkpoint is filed apart from the board on screen, so the switch to
+  // the first page still has to reach the interviewer.
+  const before = await page.evaluate(() => {
+    globalThis.boardTest.pause();
+    const before = globalThis.boardTest.uploads.length;
+    globalThis.boardTest.select(0);
+    globalThis.boardTest.checkpoint(["repeat"]);
+    return before;
+  });
+  await page.evaluate(() => {
+    globalThis.boardTest.resume();
+    return globalThis.boardTest.waitUploads();
+  });
+  assert.deepEqual(
+    await uploadedAttributesSince(page, before, ["page", "checkpoint"]),
+    [
+      [undefined, undefined],
+      [undefined, "repeat"],
+    ],
+  );
+});
+
+it("a board cleared behind a slow upload still sends the drawing before it", async (t) => {
+  const { page } = await boardPage(t);
+  const before = await page.evaluate(() => {
+    globalThis.boardTest.pause();
+    return globalThis.boardTest.uploads.length;
+  });
+
+  // The first stroke's upload is held, so the drawing and the cleared board
+  // both queue behind it. Only the drawing says enough was drawn to reach the
+  // phases about written work.
+  await draw(page);
+  await page.waitForFunction(() => !globalThis.boardTest.settling());
+  await draw(page, 80);
+  await draw(page, 160);
+  await page.waitForFunction(() => !globalThis.boardTest.settling());
+  await page.locator("#board-clear").click();
+  await page.waitForFunction(() => !globalThis.boardTest.settling());
+  await page.evaluate(() => {
+    globalThis.boardTest.resume();
+    return globalThis.boardTest.waitUploads();
+  });
+  assert.deepEqual(await uploadedAttributesSince(page, before, ["strokes"]), [
+    ["1"],
+    ["3"],
+    ["0"],
+  ]);
+});
+
+it("a stroke drawn behind a slow upload is sent though its page is flipped back to", async (t) => {
+  const { page } = await boardPage(t);
+  await page.getByRole("button", { name: "Add page", exact: true }).click();
+  await page.evaluate(() => {
+    globalThis.boardTest.select(0);
+    return globalThis.boardTest.waitUploads();
+  });
+  const before = await page.evaluate(() => {
+    globalThis.boardTest.pause();
+    return globalThis.boardTest.uploads.length;
+  });
+
+  // The second stroke changes the first page, and the switches after it only
+  // show what is already queued; dropping the stroke for them would leave the
+  // interviewer reading the page's return as a switch rather than as work.
+  await draw(page);
+  await page.waitForFunction(() => !globalThis.boardTest.settling());
+  await draw(page, 80);
+  await page.waitForFunction(() => !globalThis.boardTest.settling());
+  await page.evaluate(() => {
+    globalThis.boardTest.select(1);
+    globalThis.boardTest.select(0);
+    globalThis.boardTest.resume();
+    return globalThis.boardTest.waitUploads();
+  });
+  assert.deepEqual(
+    await uploadedAttributesSince(page, before, ["page", "strokes"]),
+    [
+      [undefined, "1"],
+      [undefined, "2"],
+      ["1", "0"],
+      [undefined, "2"],
+    ],
+  );
+});
+
+/// Pauses the board's writes and holds one upload in them, a stroke on the
+/// page on screen, so that whether a board queued behind it goes out is
+/// decided only once the writes resume, against every capture queued by then.
+async function holdAnUpload(page) {
+  const before = await page.evaluate(() => {
+    globalThis.boardTest.pause();
+    return globalThis.boardTest.uploads.length;
+  });
+  await draw(page, 40);
+  await page.waitForFunction(() => globalThis.boardTest.waiting > 0);
+  return before;
+}
+
+// The agent reads the first board of a page after another page's as a switch,
+// not as work, so a stroke drawn after a switch behind a slow upload has to
+// reach it after the switch's board, or the hint hold and the idle count miss
+// the stroke.
+it("a stroke drawn behind a slow upload after a switch follows the switch's board", async (t) => {
+  const { page } = await boardPage(t);
+  await openTwoPages(page, { inkSecond: false });
+  const before = await holdAnUpload(page);
+  await page.evaluate(() => globalThis.boardTest.select(0));
+  await draw(page, 80);
+  await page.waitForFunction(() => !globalThis.boardTest.settling());
+  await page.evaluate(() => {
+    globalThis.boardTest.resume();
+    return globalThis.boardTest.waitUploads();
+  });
+  assert.deepEqual(
+    await uploadedAttributesSince(page, before, ["page", "strokes"]),
+    [
+      ["1", "1"],
+      [undefined, "1"],
+      [undefined, "2"],
+    ],
+  );
+  // Every board names the one page load that captured it.
+  const loads = await uploadedAttributesSince(page, 0, ["load"]);
+  assert.ok(Number(loads[0][0]) > 0, JSON.stringify(loads));
+  assert.deepEqual(new Set(loads.flat()).size, 1, JSON.stringify(loads));
+});
+
+// A later switch back to the page does not drop the switch's board either
+// when the page was drawn on in between: the stroke's board would then follow
+// the other page's, and read as a switch again.
+it("a switch's board stays when its page is drawn on before a later switch back", async (t) => {
+  const { page } = await boardPage(t);
+  await openTwoPages(page, { inkSecond: false });
+  const before = await holdAnUpload(page);
+  await page.evaluate(() => globalThis.boardTest.select(0));
+  await draw(page, 80);
+  await page.waitForFunction(() => !globalThis.boardTest.settling());
+  await page.evaluate(() => {
+    globalThis.boardTest.select(1);
+    globalThis.boardTest.select(0);
+    globalThis.boardTest.resume();
+    return globalThis.boardTest.waitUploads();
+  });
+  assert.deepEqual(
+    await uploadedAttributesSince(page, before, ["page", "strokes"]),
+    [
+      ["1", "1"],
+      [undefined, "1"],
+      [undefined, "2"],
+      ["1", "1"],
+      [undefined, "2"],
+    ],
+  );
+});
+
+it("ending sends no board a page switch queued ahead of the final board", async (t) => {
+  const { page } = await boardPage(t);
+  await draw(page);
+  await page.waitForFunction(() => !globalThis.boardTest.settling());
+  await page.evaluate(() => globalThis.boardTest.waitUploads());
+
+  // The room never drops, but the first upload after this point is slow, so
+  // the boards two page switches queue are still waiting when the candidate
+  // ends on the third page.
+  const before = await page.evaluate(() => {
+    globalThis.boardTest.pause();
+    return globalThis.boardTest.uploads.length;
+  });
+  await page.getByRole("button", { name: "Add page", exact: true }).click();
+  await draw(page, 80);
+  await page.getByRole("button", { name: "Add page", exact: true }).click();
+  await draw(page, 120);
+  await page.evaluate(() => {
+    globalThis.boardTest.checkpoint(["repeat"]);
+    globalThis.boardTest.end();
+  });
+  await page.evaluate(() => {
+    globalThis.boardTest.resume();
+    return globalThis.boardTest.waitUploads();
+  });
+  // The blank second page already uploading finishes; the ordinary boards
+  // queued behind it before the end are dropped, while the checkpoint, which
+  // the report reads, still goes out ahead of the final board.
+  const sent = await uploadedAttributesSince(page, before, [
+    "page",
+    "checkpoint",
+  ]);
+  assert.deepEqual(sent, [
+    ["1", undefined],
+    ["2", "repeat"],
+    ["2", undefined],
+  ]);
+});
+
+// Each of the two waits between a board's capture and its stream opening: the
+// canvas encoding its JPEG, then the JPEG being read into bytes. A candidate
+// who ends during either has made the board one with no reader.
+for (const [wait, stall] of [
+  [
+    "encoded",
+    () => {
+      const toBlob = HTMLCanvasElement.prototype.toBlob;
+      HTMLCanvasElement.prototype.toBlob = function (...args) {
+        HTMLCanvasElement.prototype.toBlob = toBlob;
+        globalThis.finishWait = () => toBlob.apply(this, args);
+      };
+    },
+  ],
+  [
+    "read into bytes",
+    () => {
+      const read = Blob.prototype.arrayBuffer;
+      Blob.prototype.arrayBuffer = function () {
+        Blob.prototype.arrayBuffer = read;
+        return new Promise((resolve) => {
+          globalThis.finishWait = () => resolve(read.call(this));
+        });
+      };
+    },
+  ],
+]) {
+  it(`ending while a board is still being ${wait} sends only the final board`, async (t) => {
+    const { page } = await boardPage(t);
+    await draw(page);
+    await page.waitForFunction(() => !globalThis.boardTest.settling());
+    await page.evaluate(() => globalThis.boardTest.waitUploads());
+
+    // Nothing is held, so the chain reaches the board settled by the second
+    // stroke at once, and waits there for its image while the candidate ends.
+    await page.evaluate(stall);
+    const before = await page.evaluate(
+      () => globalThis.boardTest.uploads.length,
+    );
+    await draw(page, 80);
+    await page.waitForFunction(() => Boolean(globalThis.finishWait));
+    await page.evaluate(() => {
+      globalThis.boardTest.end();
+      globalThis.finishWait();
+      return globalThis.boardTest.waitUploads();
+    });
+    assert.deepEqual(await uploadedAttributesSince(page, before, ["strokes"]), [
+      ["2"],
+    ]);
+  });
+}
+
+it("held pages go out in the order they were last left", async (t) => {
+  const { page } = await boardPage(t);
+  const selector = page.getByRole("combobox", { name: "Whiteboard page" });
+  const before = await page.evaluate(() => {
+    globalThis.boardTest.disconnect();
+    return globalThis.boardTest.uploads.length;
+  });
+  // With the room down: page 0 is left, then page 1, then page 0 again for a
+  // new page 2, so page 1 was left before page 0 was last left.
+  await draw(page);
+  await page.getByRole("button", { name: "Add page", exact: true }).click();
+  await draw(page, 80);
+  await page.evaluate(() => globalThis.boardTest.waitUploads());
+  await selector.selectOption("0");
+  await page.evaluate(() => globalThis.boardTest.waitUploads());
+  await page.getByRole("button", { name: "Add page", exact: true }).click();
+  await page.evaluate(() => globalThis.boardTest.waitUploads());
+
+  await page.evaluate(() => globalThis.boardTest.reconnect());
+  await page.waitForFunction((before) => {
+    const uploads = globalThis.boardTest.uploads.slice(before);
+    return uploads.length >= 3 && uploads.every((upload) => upload.closed);
+  }, before);
+  await page.evaluate(() => globalThis.boardTest.waitUploads());
+  const sent = await uploadedAttributesSince(page, before, ["page"]);
+  assert.deepEqual(sent, [["1"], [undefined], ["2"]]);
+});
+
+it("a page whose capture yields no image keeps its held board", async (t) => {
+  const { page } = await boardPage(t);
+  // The stroke on the first page settles while every write fails, so the
+  // page's board is held. Writes then work, but the next capture of the page
+  // yields no image, as a canvas toBlob may.
+  await page.evaluate(() => {
+    globalThis.boardTest.failing = true;
+  });
+  await draw(page);
+  await page.waitForFunction(() => !globalThis.boardTest.settling());
+  await page.evaluate(() => globalThis.boardTest.waitUploads());
+  const before = await page.evaluate(() => {
+    globalThis.boardTest.failing = false;
+    const toBlob = HTMLCanvasElement.prototype.toBlob;
+    HTMLCanvasElement.prototype.toBlob = function (resolve, ...rest) {
+      HTMLCanvasElement.prototype.toBlob = toBlob;
+      resolve(null);
+    };
+    globalThis.boardTest.reconnect();
+    return globalThis.boardTest.uploads.length;
+  });
+  await page.evaluate(() => globalThis.boardTest.waitUploads());
+
+  // Leaving the page still sends it with its stroke, ahead of the new page.
+  await page.getByRole("button", { name: "Add page", exact: true }).click();
+  await page.evaluate(() => globalThis.boardTest.waitUploads());
+  const sent = await uploadedAttributesSince(page, before, ["strokes", "page"]);
+  assert.deepEqual(sent, [
+    ["1", undefined],
+    ["0", "1"],
+  ]);
+});
+
+it("a capture that throws keeps the held board and rejects nothing unhandled", async (t) => {
+  const { page } = await boardPage(t);
+  // Every write fails while the first page gets a stroke and a second page is
+  // added, so both pages' boards are held.
+  await page.evaluate(() => {
+    globalThis.boardTest.failing = true;
+    globalThis.unhandled = [];
+    addEventListener("unhandledrejection", (event) =>
+      globalThis.unhandled.push(String(event.reason)),
+    );
+  });
+  await draw(page);
+  await page.waitForFunction(() => !globalThis.boardTest.settling());
+  await page.getByRole("button", { name: "Add page", exact: true }).click();
+  await page.evaluate(() => globalThis.boardTest.waitUploads());
+
+  // Writes work again, but the first page's retry waits on its write while
+  // the capture of the second page throws, so nothing awaits that capture yet.
+  const before = await page.evaluate(() => {
+    globalThis.boardTest.failing = false;
+    globalThis.boardTest.pause();
+    const toBlob = HTMLCanvasElement.prototype.toBlob;
+    HTMLCanvasElement.prototype.toBlob = function () {
+      HTMLCanvasElement.prototype.toBlob = toBlob;
+      throw new DOMException("The canvas has been tainted.", "SecurityError");
+    };
+    globalThis.boardTest.reconnect();
+    return globalThis.boardTest.uploads.length;
+  });
+  // Outwaits the report of an unhandled rejection, which the browser makes
+  // only after the throwing capture's microtasks have run.
+  await page.evaluate(() => new Promise((done) => setTimeout(done, 50)));
+  await page.evaluate(() => {
+    globalThis.boardTest.resume();
+    return globalThis.boardTest.waitUploads();
+  });
+  assert.deepEqual(await page.evaluate(() => globalThis.unhandled), []);
+  // Only the first page went out: the failed capture sent nothing.
+  assert.deepEqual(
+    await uploadedAttributesSince(page, before, ["strokes", "page"]),
+    [["1", undefined]],
+  );
+
+  // The second page's board is still held: going back to the first page sends
+  // it ahead of the first page.
+  await page.locator("#board-page-select").selectOption("0");
+  await page.evaluate(() => globalThis.boardTest.waitUploads());
+  const sent = await uploadedAttributesSince(page, before, ["strokes", "page"]);
+  assert.deepEqual(sent, [
+    ["1", undefined],
+    ["0", "1"],
+    ["1", undefined],
+  ]);
+});
+
+it("a board a failed write held goes out before the next upload", async (t) => {
+  const { page } = await boardPage(t);
+  // With the room up and every write failing: a Repeat checkpoint of the first
+  // page is held, then the stroke drawn after it, then the blank second page.
+  await page.evaluate(() => {
+    globalThis.boardTest.failing = true;
+    globalThis.boardTest.checkpoint(["repeat"]);
+  });
+  await draw(page);
+  await page.waitForFunction(() => !globalThis.boardTest.settling());
+  await page.getByRole("button", { name: "Add page", exact: true }).click();
+  await page.evaluate(() => globalThis.boardTest.waitUploads());
+
+  // Writes work again, with no reconnect to wait for: the next upload sends
+  // the held Repeat, then the first page as it was left, which the older
+  // Repeat must not replace, then the second page with its stroke.
+  const before = await page.evaluate(() => {
+    globalThis.boardTest.failing = false;
+    return globalThis.boardTest.uploads.length;
+  });
+  await draw(page, 80);
+  await page.waitForFunction(() => !globalThis.boardTest.settling());
+  await page.evaluate(() => globalThis.boardTest.waitUploads());
+  const sent = await uploadedAttributesSince(page, before, [
+    "strokes",
+    "page",
+    "checkpoint",
+  ]);
+  assert.deepEqual(sent, [
+    ["0", undefined, "repeat"],
+    ["1", undefined, undefined],
+    ["1", "1", undefined],
+  ]);
+});
+
+it("a page left after a checkpoint is not sent as its older held board", async (t) => {
+  const { page } = await boardPage(t);
+  // With the room down: the first stroke settles and is held, the second is
+  // taken by a Repeat checkpoint, which ends the settle, and the page is left.
+  const before = await page.evaluate(() => {
+    globalThis.boardTest.disconnect();
+    return globalThis.boardTest.uploads.length;
+  });
+  await draw(page);
+  await page.waitForFunction(() => !globalThis.boardTest.settling());
+  await page.evaluate(() => globalThis.boardTest.waitUploads());
+  await draw(page, 80);
+  await page.evaluate(() => globalThis.boardTest.checkpoint(["repeat"]));
+  await page.getByRole("button", { name: "Add page", exact: true }).click();
+  await page.evaluate(() => globalThis.boardTest.waitUploads());
+
+  // The first page goes out after the checkpoint as it was left, with both
+  // strokes, not as the one-stroke board held before the checkpoint.
+  await page.evaluate(() => globalThis.boardTest.reconnect());
+  await page.waitForFunction((before) => {
+    const uploads = globalThis.boardTest.uploads.slice(before);
+    return uploads.length >= 3 && uploads.every((upload) => upload.closed);
+  }, before);
+  await page.evaluate(() => globalThis.boardTest.waitUploads());
+  const sent = await uploadedAttributesSince(page, before, [
+    "strokes",
+    "page",
+    "checkpoint",
+  ]);
+  assert.deepEqual(sent, [
+    ["2", undefined, "repeat"],
+    ["2", undefined, undefined],
+    ["0", "1", undefined],
+  ]);
+});
+
+it("a page left while only a failing checkpoint covers it is sent as it was left", async (t) => {
+  const { page } = await boardPage(t);
+  // A Repeat checkpoint ends the settle of the stroke on the first page, its
+  // upload fails and is held, and the page is left. The agent files a Repeat
+  // that arrives after a later checkpoint without showing it to the
+  // interviewer, so the page has to go out as an ordinary board too.
+  const before = await page.evaluate(() => {
+    globalThis.boardTest.failingCheckpoints = ["repeat"];
+    return globalThis.boardTest.uploads.length;
+  });
+  await draw(page);
+  await page.evaluate(() => globalThis.boardTest.checkpoint(["repeat"]));
+  await page.getByRole("button", { name: "Add page", exact: true }).click();
+  await page.evaluate(() => globalThis.boardTest.waitUploads());
+  const sent = await uploadedAttributesSince(page, before, [
+    "strokes",
+    "page",
+    "checkpoint",
+  ]);
+  assert.deepEqual(sent, [
+    ["1", undefined, undefined],
+    ["0", "1", undefined],
+  ]);
+});
+
+it("a page left after its checkpoint arrived is not sent again", async (t) => {
+  const { page } = await boardPage(t);
+  const before = await page.evaluate(() => globalThis.boardTest.uploads.length);
+  await draw(page);
+  await page.evaluate(() => {
+    globalThis.boardTest.checkpoint(["repeat"]);
+    return globalThis.boardTest.waitUploads();
+  });
+  await page.getByRole("button", { name: "Add page", exact: true }).click();
+  await page.evaluate(() => globalThis.boardTest.waitUploads());
+  const sent = await uploadedAttributesSince(page, before, [
+    "strokes",
+    "page",
+    "checkpoint",
+  ]);
+  assert.deepEqual(sent, [
+    ["1", undefined, "repeat"],
+    ["0", "1", undefined],
+  ]);
+});
+
+it("a page whose own board arrived after a failing checkpoint is not sent again", async (t) => {
+  const { page } = await boardPage(t);
+  // The Repeat stays held, but the stroke drawn after it settles and goes out
+  // as an ordinary board of the page, which covers the page as it is left.
+  const before = await page.evaluate(() => {
+    globalThis.boardTest.failingCheckpoints = ["repeat"];
+    return globalThis.boardTest.uploads.length;
+  });
+  await draw(page);
+  await page.evaluate(() => {
+    globalThis.boardTest.checkpoint(["repeat"]);
+    return globalThis.boardTest.waitUploads();
+  });
+  await draw(page, 80);
+  await page.waitForFunction(() => !globalThis.boardTest.settling());
+  await page.evaluate(() => globalThis.boardTest.waitUploads());
+  await page.getByRole("button", { name: "Add page", exact: true }).click();
+  await page.evaluate(() => globalThis.boardTest.waitUploads());
+  const sent = await uploadedAttributesSince(page, before, [
+    "strokes",
+    "page",
+    "checkpoint",
+  ]);
+  assert.deepEqual(sent, [
+    ["2", undefined, undefined],
+    ["0", "1", undefined],
+  ]);
+});
+
+it("a held board retried after a failing checkpoint clears its page", async (t) => {
+  const { page } = await boardPage(t);
+  const selector = page.getByRole("combobox", { name: "Whiteboard page" });
+  // The Repeat of the first page fails and stays held. The stroke drawn after
+  // it settles while every write fails, so the page's board is held too, and
+  // so is the blank second page added then.
+  await page.evaluate(() => {
+    globalThis.boardTest.failingCheckpoints = ["repeat"];
+  });
+  await draw(page);
+  await page.evaluate(() => {
+    globalThis.boardTest.checkpoint(["repeat"]);
+    globalThis.boardTest.failing = true;
+    return globalThis.boardTest.waitUploads();
+  });
+  await draw(page, 80);
+  await page.waitForFunction(() => !globalThis.boardTest.settling());
+  await page.evaluate(() => globalThis.boardTest.waitUploads());
+  await page.getByRole("button", { name: "Add page", exact: true }).click();
+  await page.evaluate(() => globalThis.boardTest.waitUploads());
+
+  // Writes work again: the second page's next board retries the first page's,
+  // captured after the Repeat. Back on the first page, its capture yields no
+  // image, so nothing newer of it goes out before it is left again.
+  await page.evaluate(() => {
+    globalThis.boardTest.failing = false;
+  });
+  await draw(page, 120);
+  await page.waitForFunction(() => !globalThis.boardTest.settling());
+  await page.evaluate(() => {
+    const toBlob = HTMLCanvasElement.prototype.toBlob;
+    HTMLCanvasElement.prototype.toBlob = function (resolve) {
+      HTMLCanvasElement.prototype.toBlob = toBlob;
+      resolve(null);
+    };
+    return globalThis.boardTest.waitUploads();
+  });
+  await selector.selectOption("0");
+  await page.evaluate(() => globalThis.boardTest.waitUploads());
+
+  // The retried board covers the first page, so leaving it sends only the new
+  // page.
+  const before = await page.evaluate(() => globalThis.boardTest.uploads.length);
+  await page.getByRole("button", { name: "Add page", exact: true }).click();
+  await page.evaluate(() => globalThis.boardTest.waitUploads());
+  const sent = await uploadedAttributesSince(page, before, [
+    "strokes",
+    "page",
+    "checkpoint",
+  ]);
+  assert.deepEqual(sent, [["0", "2", undefined]]);
+});
+
+it("a checkpoint retried after a later board keeps the order it was captured in", async (t) => {
+  const { page } = await boardPage(t);
+  // The Repeat fails and is held, the stroke drawn after it goes out, and the
+  // Repeat goes out only with the board after that: last but one, though it
+  // was captured first. The clock stands still, so only each capture staying
+  // above the last keeps them apart.
+  const before = await page.evaluate(() => {
+    Date.now = () => 1_790_000_000_000;
+    globalThis.boardTest.failingCheckpoints = ["repeat"];
+    return globalThis.boardTest.uploads.length;
+  });
+  await draw(page);
+  await page.evaluate(() => {
+    globalThis.boardTest.checkpoint(["repeat"]);
+    return globalThis.boardTest.waitUploads();
+  });
+  await draw(page, 80);
+  await page.waitForFunction(() => !globalThis.boardTest.settling());
+  await page.evaluate(() => {
+    globalThis.boardTest.failingCheckpoints = [];
+    return globalThis.boardTest.waitUploads();
+  });
+  await draw(page, 120);
+  await page.waitForFunction(() => !globalThis.boardTest.settling());
+  await page.evaluate(() => globalThis.boardTest.waitUploads());
+  const sent = await uploadedAttributesSince(page, before, [
+    "strokes",
+    "checkpoint",
+    "captured",
+  ]);
+  assert.deepEqual(
+    sent.map(([strokes, checkpoint]) => [strokes, checkpoint]),
+    [
+      ["2", undefined],
+      ["1", "repeat"],
+      ["3", undefined],
+    ],
+  );
+  const [drawn, repeat, last] = sent.map(([, , captured]) => Number(captured));
+  assert.ok(repeat > 0, `the Repeat carries its capture, got ${sent[1][2]}`);
+  assert.ok(
+    repeat < drawn,
+    "the Repeat was captured before the board after it",
+  );
+  assert.ok(drawn < last, "boards are captured in the order they were drawn");
+});
+
+it("a board taken before a failing checkpoint leaves the page owed", async (t) => {
+  const { page } = await boardPage(t);
+  // The first stroke settles and its upload is still on its way when the
+  // second is drawn and a Repeat checkpoint takes both. That board arrives
+  // after the checkpoint was taken, the Repeat fails, and the page is left.
+  const before = await page.evaluate(() => {
+    globalThis.boardTest.failingCheckpoints = ["repeat"];
+    globalThis.boardTest.pause();
+    return globalThis.boardTest.uploads.length;
+  });
+  await draw(page);
+  await page.waitForFunction(() => !globalThis.boardTest.settling());
+  await draw(page, 80);
+  await page.evaluate(() => {
+    globalThis.boardTest.checkpoint(["repeat"]);
+    globalThis.boardTest.resume();
+    return globalThis.boardTest.waitUploads();
+  });
+  await page.getByRole("button", { name: "Add page", exact: true }).click();
+  await page.evaluate(() => globalThis.boardTest.waitUploads());
+  const sent = await uploadedAttributesSince(page, before, [
+    "strokes",
+    "page",
+    "checkpoint",
+  ]);
+  assert.deepEqual(sent, [
+    ["1", undefined, undefined],
+    ["2", undefined, undefined],
+    ["0", "1", undefined],
+  ]);
+});
+
+it("an older checkpoint arriving leaves a page covered by a later one owed", async (t) => {
+  const { page } = await boardPage(t);
+  // A held Repeat goes out on the Example's upload, which fails: only the
+  // Example covers the page as it is now, and it has not arrived.
+  const before = await page.evaluate(() => {
+    globalThis.boardTest.failingCheckpoints = ["repeat"];
+    return globalThis.boardTest.uploads.length;
+  });
+  await draw(page);
+  await page.evaluate(() => {
+    globalThis.boardTest.checkpoint(["repeat"]);
+    return globalThis.boardTest.waitUploads();
+  });
+  await page.evaluate(() => {
+    globalThis.boardTest.failingCheckpoints = ["example"];
+    globalThis.boardTest.checkpoint(["repeat", "example"]);
+    return globalThis.boardTest.waitUploads();
+  });
+  await page.getByRole("button", { name: "Add page", exact: true }).click();
+  await page.evaluate(() => globalThis.boardTest.waitUploads());
+  const sent = await uploadedAttributesSince(page, before, [
+    "strokes",
+    "page",
+    "checkpoint",
+  ]);
+  assert.deepEqual(sent, [
+    ["1", undefined, "repeat"],
+    ["1", undefined, undefined],
+    ["0", "1", undefined],
+  ]);
 });
 
 it("page Undo, Redo and Clear retain independent histories", async (t) => {
@@ -224,7 +1138,7 @@ it("page Undo, Redo and Clear retain independent histories", async (t) => {
   assert.equal((await inspect(page)).canRedo, false);
   await page.locator("#board-undo").click();
   assert.equal((await inspect(page)).strokes.length, 1);
-  await expectBoardUpload(page, uploads, 1);
+  await expectBoardUpload(page, uploads, 1, 1);
   await selector.selectOption("0");
   assert.equal((await inspect(page)).strokes.length, 1);
 });

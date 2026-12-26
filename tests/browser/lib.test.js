@@ -23,6 +23,8 @@ import {
   boardOpBatches,
   surfaceLabel,
   boardStreamOptions,
+  BOARD_LOAD,
+  nextBoardCapture,
   interviewMode,
   modeIsWhiteboard,
   FRAMEWORKS,
@@ -3318,15 +3320,67 @@ test("a board stream is announced on its own topic with its stroke count", () =>
       undefined,
       `taken ${String(taken)}`,
     );
-  // The page shown comes in the same object as the strokes, sent only past
-  // the first.
+  // The ink of the pages not on screen and the page shown come in the same
+  // object as the strokes, each sent only past zero.
   assert.deepEqual(
-    boardStreamOptions(9, { strokes: 0, page: 1 }, 4_096).attributes,
-    { strokes: "0", page: "1" },
+    boardStreamOptions(9, { strokes: 0, other: 37, page: 1 }, 4_096).attributes,
+    { strokes: "0", other_strokes: "37", page: "1" },
   );
   assert.deepEqual(
-    boardStreamOptions(10, { strokes: 5, page: 0 }, 4_096).attributes,
+    boardStreamOptions(10, { strokes: 5, other: 0, page: 0 }, 4_096).attributes,
     { strokes: "5" },
+  );
+  // When the board was captured goes out whole, ordinary board or checkpoint,
+  // and only as a positive whole number.
+  assert.deepEqual(
+    boardStreamOptions(
+      11,
+      { strokes: 5, captured: 1_790_000_001_000 },
+      4_096,
+      "repeat",
+      1,
+    ).attributes,
+    {
+      strokes: "5",
+      captured: "1790000001000",
+      checkpoint: "repeat",
+      taken: "1",
+    },
+  );
+  for (const captured of [0, -1, 1.5, Number.NaN, "2"])
+    assert.equal(
+      boardStreamOptions(12, { strokes: 5, captured }, 4_096).attributes
+        .captured,
+      undefined,
+      `captured ${String(captured)}`,
+    );
+  // The page load that captured it goes out beside it, only as a positive
+  // whole number; this load's own is one, and the same for every board.
+  assert.equal(
+    boardStreamOptions(13, { strokes: 5, load: 2_718_281_828 }, 4_096)
+      .attributes.load,
+    "2718281828",
+  );
+  for (const load of [0, -1, 1.5, Number.NaN, "2"])
+    assert.equal(
+      boardStreamOptions(14, { strokes: 5, load }, 4_096).attributes.load,
+      undefined,
+      `load ${String(load)}`,
+    );
+  assert.ok(
+    Number.isSafeInteger(BOARD_LOAD) && BOARD_LOAD > 0,
+    String(BOARD_LOAD),
+  );
+  // The clock, kept above the last capture, so a capture in the same
+  // millisecond or after the clock steps back still comes later.
+  assert.equal(nextBoardCapture(0, 1_790_000_001_000), 1_790_000_001_000);
+  assert.equal(
+    nextBoardCapture(1_790_000_001_000, 1_790_000_001_000),
+    1_790_000_001_001,
+  );
+  assert.equal(
+    nextBoardCapture(1_790_000_001_000, 1_789_999_999_000),
+    1_790_000_001_001,
   );
   assert.equal(whiteboardPhaseLabel("algorithm"), "Approach");
   assert.equal(whiteboardPhaseLabel("unknown"), "");

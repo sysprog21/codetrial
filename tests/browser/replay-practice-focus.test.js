@@ -85,6 +85,7 @@ test("replay Practice this stores the selected item with its problem and stays o
       "window",
       "mountFinalCodeCopy",
       "loadOriginalProblem",
+      "finalWork",
       `${body}\n}\nreturn loadReport;`,
     )(
       "recording-1",
@@ -117,6 +118,7 @@ test("replay Practice this stores the selected item with its problem and stays o
       fakeWindow,
       () => {},
       () => Promise.resolve(),
+      () => ({ language: "javascript", code: "return 1;" }),
     );
 
     await loadReport("interview-1", "recording-1");

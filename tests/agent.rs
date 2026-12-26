@@ -388,21 +388,21 @@ fn prompt_samples() -> Value {
             "greeting": greeting(InterviewMode::Coding),
             "chosenLanguageGreeting": greeting_with_language("Java"),
             "boardGreeting": greeting(InterviewMode::Whiteboard),
-            "boardSilenceEmpty": board_silence_nudge(&empty, 0, false),
-            "boardSilenceDrawn": board_silence_nudge(&board_working, 17, false),
-            "boardSilenceCandidateLed": board_silence_nudge(&board_working, 17, true),
+            "boardSilenceEmpty": board_silence_nudge(&empty, BoardInk { strokes: 0, other_strokes: 0, page: 0 }, false),
+            "boardSilenceDrawn": board_silence_nudge(&board_working, BoardInk { strokes: 17, other_strokes: 0, page: 0 }, false),
+            "boardSilenceCandidateLed": board_silence_nudge(&board_working, BoardInk { strokes: 17, other_strokes: 0, page: 0 }, true),
             "boardColdRestart": cold_restart(&RuntimeState {
                 interview_mode: InterviewMode::Whiteboard,
                 board_snapshots: 4,
-                board_strokes: 22,
+                board_ink: BoardInk { strokes: 22, ..BoardInk::default() },
                 ..RuntimeState::default()
             }),
             "boardColdRestartEmpty": cold_restart(&RuntimeState {
                 interview_mode: InterviewMode::Whiteboard,
                 ..RuntimeState::default()
             }),
-            "readBoard": read_board_text(22, 4, Some(9), 31),
-            "readBoardEmpty": read_board_text(0, 0, None, 44),
+            "readBoard": read_board_text(BoardInk { strokes: 22, other_strokes: 0, page: 0 }, 4, Some(9), 31),
+            "readBoardEmpty": read_board_text(BoardInk { strokes: 0, other_strokes: 0, page: 0 }, 0, None, 44),
             "languageChoice": language_choice("C++", LanguageChoiceContext::Start),
             "languageSwitch": language_choice("Java", LanguageChoiceContext::SwitchWithCode),
             "languageContinue": language_choice("C", LanguageChoiceContext::Continue),
@@ -722,6 +722,9 @@ fn prompt_samples() -> Value {
         prompts[key] = json!(prompt);
     }
     prompts["openQuestionNote"] = json!(codetrial::agent::open_question_note(3));
+    for (key, prompt) in whiteboard::other_page_samples(&board_working) {
+        prompts[key] = json!(prompt);
+    }
     prompts["earlyCloseCorrection"] =
         json!(codetrial::agent::early_close_correction(&RuntimeState {
             interview_loop: InterviewLoop::CodingOnly,

@@ -1,4 +1,5 @@
 import {
+  BOARD_JPEG_QUALITY,
   BOARD_WIDTH,
   BOARD_HEIGHT,
   PEN_COLORS,
@@ -139,7 +140,7 @@ export function mountExampleBoard(
     unsentSince = 0;
     const strokes = model.inkCount();
     const blob = await new Promise((resolve) =>
-      canvas.toBlob(resolve, "image/jpeg", 0.72),
+      canvas.toBlob(resolve, "image/jpeg", BOARD_JPEG_QUALITY),
     );
     try {
       const sent = await publish(blob, strokes);
@@ -469,7 +470,7 @@ export function mountExampleBoard(
     image() {
       if (!edited) return undefined;
       try {
-        return canvas.toDataURL("image/jpeg", 0.72);
+        return canvas.toDataURL("image/jpeg", BOARD_JPEG_QUALITY);
       } catch {
         return undefined;
       }

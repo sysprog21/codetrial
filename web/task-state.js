@@ -104,6 +104,9 @@ export const st = Object.seal({
   // stream once the drawing settles; Jim looks at it only when the learner
   // refers to it, and it is never evidence.
   boardSequence: 0,
+  // When the last drawing was captured, which orders its boards for Jim; see
+  // `nextBoardCapture`.
+  boardCaptured: 0,
   // The clock and the result poll run from Start, or a restored attempt, until
   // the result is shown; before and after there is nothing for them to do.
   attemptTimers: null,

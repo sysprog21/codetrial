@@ -1176,7 +1176,7 @@ impl Driver<'_, '_, '_> {
                 }
         }
         if !resumed && self.context.state.interview_mode.is_whiteboard()
-            && let Some(bytes) = self.context.board.recovery_image()
+            && let Some(bytes) = self.context.board.image_for_new_session()
             && self.guarded("board_image", session.send_video_frame(&bytes, crate::gemini::GEMINI_IMAGE_MIME_TYPE)).await?.is_ok() {
             self.context.board.recovered_image(&bytes, Instant::now());
         }

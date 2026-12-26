@@ -876,7 +876,7 @@ so a producer from a later deploy does not stop a recording.
 |---|---|---|
 | `stage` | `{title, meta, remainingSeconds, avatarId?}` | the problem heading, clock, and supported Jim appearance |
 | `editor` | `{code, language}` | the code panel, as text |
-| `board` | `{ops, page?, checkpoint?, surface?}`, each op `{op: "stroke", color, width, points}`, `{op: "text", text, color, x, y, fontSize}` or `{op: "undo" \| "redo" \| "clear"}`; `page` is the zero-based whiteboard page the ops were drawn on and the page on screen after them, 0 when absent; `checkpoint` is a completed REACTO phase id; `surface: "example"` accompanies the coding editor | the page on screen, redrawn from every op so far on that page, with completed phases named in the replay |
+| `board` | `{ops, page?, checkpoint?, surface?}`, each op `{op: "stroke", color, width, points}`, `{op: "text", text, color, x, y, fontSize}` or `{op: "undo" \| "redo" \| "clear"}`; `page` is the zero-based whiteboard page the ops were drawn on and the page on screen after them, 0 when absent; `checkpoint` is a completed REACTO phase id; `surface: "example"` accompanies the coding editor | the page on screen, redrawn from every op so far on that page; the replay page names completed phases and, at a checkpoint taken while a page off screen held ink, draws every page with ink |
 | `tests` | `{passed, failed, total}` | one line, red if anything failed |
 | `avatar` | `{state}`, one of `speaking`, `thinking`, `listening` | Jim's expression and label |
 | `transcript` | `{speaker, text}` | nothing here; the replay page renders it |
@@ -939,7 +939,12 @@ its event names, never to the others. Every board event of a whiteboard names
 its page, except the empty board that opens the recording, which is page 0;
 switching or adding a page records an event with no operations naming the
 page now on screen, which is the page the replay draws. A checkpoint
-is therefore the page that was on screen when the phase was banked. An event
+is the page that was on screen when the phase was banked, unless a page off
+screen held ink then: the image the report was given shows every page with
+ink, each under its page name (`checkpointBoard` in `web/interview.js`), and
+the replay draws the same pages with the same `drawPages`, its label naming
+them. The recording template draws the page on screen throughout, since it
+records what the candidate saw. An event
 with no `page` is page 0, so a recording made before pages replays as it did;
 a page outside 0-3 is ignored, as an unknown operation is. A viewer from before
 pages draws every page's operations on one board.

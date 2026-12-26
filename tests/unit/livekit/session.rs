@@ -666,9 +666,9 @@ fn reading_the_board_asks_for_it_to_be_sent_again() {
     let mut state = RuntimeState {
         interview_mode: crate::agent::InterviewMode::Whiteboard,
         board_snapshots: 3,
-        board_strokes: 12,
         ..RuntimeState::default()
     };
+    state.board_ink.strokes = 12;
     let answer = execute_tool_call(
         &mut state,
         &GeminiFunctionCall {
@@ -1363,11 +1363,11 @@ fn board_tool_keeps_recent_candidate_context_under_compression() {
     let mut state = RuntimeState {
         interview_mode: crate::agent::InterviewMode::Whiteboard,
         board_snapshots: 2,
-        board_strokes: 9,
         context_compression: compressing(),
         transcript: vec!["Candidate: Is the second pointer on my board right?".into()],
         ..RuntimeState::default()
     };
+    state.board_ink.strokes = 9;
     let result = execute_tool_call(
         &mut state,
         &GeminiFunctionCall {

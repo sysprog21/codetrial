@@ -859,6 +859,22 @@ export function boardOpBatches(ops, budget = 24 * 1024) {
   return batches;
 }
 
+/// The capture number of the next board after one numbered `last`: the clock
+/// in milliseconds, kept above `last` so two captures in one millisecond still
+/// differ. From the clock rather than a count, so a page reloaded mid-interview
+/// does not start again below the boards it sent before.
+export function nextBoardCapture(last, now = Date.now()) {
+  return Math.max(now, last + 1);
+}
+
+/// This page load, which every board names beside `captured`: a capture
+/// number is this load's clock, which can run behind the load before it, after
+/// a reload once the clock stepped back or on a second device, so the agent
+/// compares capture numbers within one load alone. Random rather than counted,
+/// since a second device knows nothing of the first's count.
+export const BOARD_LOAD =
+  globalThis.crypto.getRandomValues(new Uint32Array(1))[0] + 1;
+
 /// The header a board's byte stream opens with.
 ///
 /// A board is tens of kilobytes, which is several times what `publishData`
@@ -869,10 +885,20 @@ export function boardOpBatches(ops, budget = 24 * 1024) {
 /// A checkpoint also carries `taken`, the order the page took it in, which
 /// the agent sorts checkpoints by: a checkpoint held after a failed upload
 /// arrives after one taken later, and `sequence` counts uploads.
-/// `page` is the zero-based whiteboard page the image shows, sent only past
-/// the first, so the agent can tell a switch from a change to the page it
-/// holds. `ink` carries the two as `{ strokes, page }`; a board with a single
-/// page has only `strokes`.
+/// `other_strokes` is the ink on the whiteboard pages not on screen, sent only
+/// when there is some: a blank page is not an empty board when another page
+/// holds the work, and the agent says so beside the image it shows. A
+/// checkpoint that carries it shows every page with ink rather than the page
+/// on screen, so the agent keeps it for the report alone. `page` is
+/// the zero-based page the image shows, sent only past the first, so the agent
+/// can tell a switch from a change to the page it holds. `captured` is when
+/// the image was captured, from `nextBoardCapture`, sent unchanged on a retry:
+/// a retry opens a new stream, so only this tells the agent that a checkpoint
+/// held after a failed upload is older than a board of its page that arrived
+/// first. `load` is the page load that captured it, `BOARD_LOAD`, so that the
+/// agent compares `captured` only with the captures of the same load. `ink`
+/// carries the five as `{ strokes, other, page, captured, load }`; a board with
+/// a single page has only `strokes`, `captured` and `load`.
 export function boardStreamOptions(
   sequence,
   ink,
@@ -880,9 +906,14 @@ export function boardStreamOptions(
   checkpoint = "",
   taken = 0,
 ) {
-  const { strokes, page = 0 } = ink;
+  const { strokes, other = 0, page = 0, captured = 0, load = 0 } = ink;
   const attributes = { strokes: String(strokes) };
+  if (Number.isSafeInteger(other) && other > 0)
+    attributes.other_strokes = String(other);
   if (Number.isSafeInteger(page) && page > 0) attributes.page = String(page);
+  if (Number.isSafeInteger(captured) && captured > 0)
+    attributes.captured = String(captured);
+  if (Number.isSafeInteger(load) && load > 0) attributes.load = String(load);
   if (whiteboardPhaseLabel(checkpoint)) {
     attributes.checkpoint = checkpoint;
     if (Number.isSafeInteger(taken) && taken > 0)
@@ -943,9 +974,9 @@ const textEncoder = new TextEncoder();
 /// function-local, moving it left the whole suite green with the supported-card
 /// branch no longer rendering, which is the defect a local constant invites.
 export const ACTIVE_CONTRACT = {
-  bundleVersion: 52,
-  livePromptVersion: 39,
-  reportPromptVersion: 29,
+  bundleVersion: 53,
+  livePromptVersion: 40,
+  reportPromptVersion: 30,
   reportSchemaVersion: 4,
   rubricVersion: 1,
 };

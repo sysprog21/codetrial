@@ -3192,7 +3192,9 @@ body:not([data-recording]) .replay-detail > :not(header) {
 .replay-board {
   display: block;
   width: 100%;
-  aspect-ratio: 1600 / 1000;
+  /* The canvas's own proportions: a checkpoint of several pages is not one
+     board's. */
+  height: auto;
   border: 1px solid var(--hairline);
   border-radius: var(--radius-sm);
   background: var(--paper);

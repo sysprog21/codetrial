@@ -6,6 +6,7 @@
 import assert from "node:assert/strict";
 import { DEFAULT_RUNTIME_CONFIG, read } from "./source.js";
 import { base, browserSuite, openPage } from "./suite.js";
+import { pagesImageSize } from "../../web/whiteboard.js";
 
 // Only the served copy exposes state setup. Pointer, key, paint, debounce,
 // stream and replay handlers remain the production ones; no live room is used.
@@ -18,6 +19,14 @@ globalThis.boardTest = {
     state.interviewId = "shortcut-test";
     state.connected = true;
     state.room = { localParticipant: { streamBytes: async (options) => {
+      this.waiting += 1;
+      await this.paused;
+      this.waiting -= 1;
+      if (
+        this.failing ||
+        this.failingCheckpoints.includes(options.attributes?.checkpoint)
+      )
+        throw new Error("upload failed");
       const upload = { options, bytes: 0, chunks: [], closed: false };
       this.uploads.push(upload);
       return {
@@ -47,6 +56,9 @@ globalThis.boardTest = {
   addPage() {
     addBoardPage();
   },
+  select(index) {
+    selectBoardPage(index);
+  },
   checkpoint(phases) {
     captureBoardCheckpoints(phases);
   },
@@ -68,6 +80,25 @@ globalThis.boardTest = {
   waitUploads() {
     return board.publishing;
   },
+  failing: false,
+  failingCheckpoints: [],
+  paused: null,
+  waiting: 0,
+  pause() {
+    this.paused = new Promise((resolve) => {
+      this.resume = () => {
+        this.paused = null;
+        resolve();
+      };
+    });
+  },
+  disconnect() {
+    state.connected = false;
+  },
+  reconnect() {
+    state.connected = true;
+    republishBoard();
+  },
   jpeg() {
     return nodes.board.toDataURL("image/jpeg", BOARD_JPEG_QUALITY);
   },
@@ -76,6 +107,9 @@ globalThis.boardTest = {
     state.phase = kind === "before-start" ? "preflight" : kind === "ended" ? "report" : "live";
     frameworkRound = kind === "behavioral" ? "behavioral" : "coding";
     paintBoardKeepingControlFocus();
+  },
+  end() {
+    endInterview("candidate");
   },
   behavioralRound() {
     const message = { type: "round_state", round: "behavioral", status: "started" };
@@ -167,6 +201,41 @@ export async function uploadedAttributesSince(page, before, keys) {
   );
 }
 
+/// The width and height of the checkpoint image the report card keeps for
+/// `phase`.
+export function snapshotSize(page, phase) {
+  return page.evaluate(async (phase) => {
+    const image = new Image();
+    image.src = globalThis.boardTest.snapshot(phase);
+    await image.decode();
+    return { width: image.naturalWidth, height: image.naturalHeight };
+  }, phase);
+}
+
+/// The width and height of an image of `count` pages.
+export function imageSize(count) {
+  const { width, height } = pagesImageSize(count);
+  return { width, height };
+}
+
+/// The image upload `index` carried, as a JPEG data URL.
+export function uploadImage(page, index) {
+  return page.evaluate(
+    (index) =>
+      new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(
+          new Blob(globalThis.boardTest.uploads[index].chunks, {
+            type: "image/jpeg",
+          }),
+        );
+      }),
+    index,
+  );
+}
+
 export const ops = (events) =>
   events
     .filter((event) => event.kind === "board")
@@ -183,7 +252,9 @@ export async function draw(page, offset = 0, dot = false) {
   await page.mouse.up();
 }
 
-export async function expectBoardUpload(page, previous, strokes) {
+/// `other` is the ink on the pages not on screen, which the interviewer is told
+/// beside the image so a blank page does not read as an empty board.
+export async function expectBoardUpload(page, previous, strokes, other = 0) {
   await page.waitForFunction((previous) => {
     const test = globalThis.boardTest;
     return (
@@ -214,6 +285,20 @@ export async function expectBoardUpload(page, previous, strokes) {
   assert.equal(sent.options.topic, "board_image");
   assert.equal(sent.options.mimeType, "image/jpeg");
   assert.equal(sent.options.attributes.strokes, String(strokes));
+  assert.equal(
+    sent.options.attributes.other_strokes,
+    other ? String(other) : undefined,
+  );
   assert.equal(sent.image, sent.expected);
   return sent.count;
+}
+
+/// The opening most page tests share: a stroke on the first page, Add page, a
+/// stroke on the second unless `inkSecond` is false, and every upload settled.
+export async function openTwoPages(page, { inkSecond = true } = {}) {
+  await draw(page);
+  await page.getByRole("button", { name: "Add page", exact: true }).click();
+  if (inkSecond) await draw(page, 80);
+  await page.waitForFunction(() => !globalThis.boardTest.settling());
+  await page.evaluate(() => globalThis.boardTest.waitUploads());
 }

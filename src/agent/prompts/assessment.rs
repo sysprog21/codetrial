@@ -588,7 +588,7 @@ in the transcript and on the board."#;
 fn board_work_block(attached: bool) -> String {
     let board = if attached {
         "THE CANDIDATE'S BOARD:
-The labeled images attached to this message are the whiteboard at the REACTO phases the candidate completed, followed by the final board when it changed afterwards. Read them in order before scoring: a later board can be empty because the candidate cleared it, without erasing the examples, approach, or trace preserved by an earlier checkpoint."
+The labeled images attached to this message are the whiteboard at the REACTO phases the candidate completed, followed by the final board when it changed afterwards. Read them in order before scoring: a later board can be empty because the candidate cleared it, without erasing the examples, approach, or trace preserved by an earlier checkpoint. A checkpoint taken while the candidate had ink on a whiteboard page other than the one on screen shows every page with ink, each under a band naming it (\"Page 1\", \"Page 2\"); the final board is only the page on screen when the interview ended, so work on the other pages is read from the checkpoints."
     } else {
         "THE CANDIDATE'S BOARD:
 (no board reached this review: either the candidate drew nothing or the last image did not arrive. Judge from the transcript and the rolling assessment alone, and say in `summary` that there was no board to read.)"
