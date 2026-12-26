@@ -16,11 +16,13 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from problem_bank import task_package  # noqa: E402
 from problem_bank.task_package import (  # noqa: E402
+    associated_data,
     build_package,
     check_output,
     checked_manifest,
     checked_pin,
     decrypt,
+    derive_key,
     encrypt,
     load_bank,
     preview,
@@ -34,6 +36,7 @@ from problem_bank.task_package import (  # noqa: E402
 from problem_bank.rules import task_variant  # noqa: E402
 from problem_bank.tasks import DEFAULTS  # noqa: E402
 from cryptography.exceptions import InvalidTag  # noqa: E402
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM  # noqa: E402
 
 PIN = "583209"
 SITE = "https://teacher.github.io/course"
@@ -596,6 +599,61 @@ task_package.build_package(bank, "", "https://example.test", work / "site/publis
                 bank_files(directory, value)
                 with self.assertRaisesRegex(RuntimeError, f"is below '{bound}"):
                     load_bank(directory, "classroom", 7)
+
+    def test_numbers_past_a_double_are_refused_when_a_file_is_read(self):
+        value = package()
+        judge = value["judges"][value["problems"][0]["id"]]
+        self.assertNotEqual(judge["checker"], "approxNumber")
+        judge["cases"][0]["expected"] = "@number@"
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            bank_files(directory, value)
+            judges = directory / "judges.json"
+            text = judges.read_text()
+            self.assertEqual(text.count('"@number@"'), 1)
+            # The reader's own limits; tests/unit/tasks/package.rs holds it to
+            # the same numbers.
+            largest = str(sys.float_info.max)
+            integer = "17976931348623156224" + "9" * 289
+            for number in ("1.5", largest, f"-{largest}", integer, f"-{integer}"):
+                judges.write_text(text.replace('"@number@"', number))
+                with self.subTest(number):
+                    load_bank(directory, "classroom", 7)
+            past = ("17976931348623156225" + "0" * 289, "9" * 5000)
+            past += tuple(f"-{number}" for number in past)
+            for number in ("NaN", "Infinity", "-Infinity", "1e400", "-1e400", *past):
+                judges.write_text(text.replace('"@number@"', number))
+                with (
+                    self.subTest(number[:20]),
+                    self.assertRaisesRegex(
+                        ValueError, r"judges.json: \S{1,24} is (not a finite|too large)"
+                    ),
+                ):
+                    load_bank(directory, "classroom", 7)
+
+    def test_a_number_past_a_double_in_memory_is_not_previewed_or_sealed(self):
+        value = package()
+        task_id = value["problems"][0]["id"]
+        for number, refused in ((float("nan"), "not a finite"), (10**400, "too large")):
+            value["judges"][task_id]["cases"][0]["expected"] = number
+            with self.subTest(refused):
+                with self.assertRaisesRegex(ValueError, refused):
+                    preview(value, task_id)
+                with self.assertRaisesRegex(ValueError, refused):
+                    encrypt(value, PIN)
+
+    def test_a_sealed_set_that_holds_nan_does_not_open(self):
+        # `encrypt` refuses to seal one, so this seals the bytes itself.
+        names = "classroom", 7
+        data, manifest = encrypt(package(), PIN)
+        cipher, nonce = AESGCM(derive_key(PIN, *names, manifest["salt"])), data[:12]
+        data = nonce + cipher.encrypt(nonce, b"NaN", associated_data(*names))
+        manifest["ciphertextSha256"] = hashlib.sha256(data).hexdigest()
+        manifest["ciphertextBytes"] = len(data)
+        with tempfile.TemporaryDirectory() as temporary:
+            published(Path(temporary), data, manifest)
+            with self.assertRaisesRegex(ValueError, "tasks.enc: NaN is not a finite"):
+                task_package.check_pin(temporary, *names, PIN)
 
     def test_the_package_the_server_tests_open_is_what_this_side_builds(self):
         # The Rust suite opens this file with PIN 123456; decrypting it here

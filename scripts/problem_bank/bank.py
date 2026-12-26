@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 
@@ -172,8 +173,51 @@ def listed(value: object, key: str) -> list:
     return found if isinstance(found, list) else []
 
 
+def refuse_constant(name: str) -> None:
+    raise ValueError(f"{name} is not a finite number")
+
+
+# The largest integer CodeTrial's reader accepts, just under the largest double:
+# serde_json scales the first 20 digits by a power of ten, and one more here
+# overflows. tests/unit/tasks/package.rs fails if a new release moves it.
+LARGEST_INTEGER = 17976931348623156225 * 10**289 - 1
+
+
+def refusing_past_double(convert, largest):
+    """`convert`, refusing a number past `largest`. Python would read it as
+    infinity or keep it whole; CodeTrial's reader refuses the file."""
+
+    def read(digits: str) -> int | float:
+        try:
+            value = convert(digits)
+        except ValueError:  # int() refuses a literal past 4300 digits
+            value = float("inf")
+        if abs(value) > largest:
+            shown = digits if len(digits) <= 24 else f"{digits[:20]}..."
+            raise ValueError(f"{shown} is too large for a number")
+        return value
+
+    return read
+
+
+def parse_json(text: str | bytes) -> object:
+    return json.loads(
+        text,
+        parse_constant=refuse_constant,
+        parse_float=refusing_past_double(float, sys.float_info.max),
+        parse_int=refusing_past_double(int, LARGEST_INTEGER),
+    )
+
+
+class UnreadableJson(ValueError):
+    """A file `read_json` refused; the message names it."""
+
+
 def read_json(path: Path) -> object:
-    return json.loads(path.read_text())
+    try:
+        return parse_json(path.read_text())
+    except ValueError as error:
+        raise UnreadableJson(f"{path}: {error}") from None
 
 
 def write_json(path: Path, value: object) -> None:

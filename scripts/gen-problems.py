@@ -18,6 +18,7 @@ from problem_bank.bank import (  # noqa: E402, F401 -- read by main, the tests a
     REACTO_STAGES,
     ROOT,
     SOURCE,
+    UnreadableJson,
     invalid_origins,
     is_imported,
     public_metadata,
@@ -120,7 +121,14 @@ def parse_args() -> argparse.Namespace:
 
 
 def main() -> int:
-    args = parse_args()
+    try:
+        return run(parse_args())
+    except UnreadableJson as error:
+        print(error, file=sys.stderr)
+        return 1
+
+
+def run(args: argparse.Namespace) -> int:
     if args.plan_drift:
         return plan_drift()
     if args.scaffold:

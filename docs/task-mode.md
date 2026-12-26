@@ -228,7 +228,9 @@ refuses a case below a lower bound its constraints state, in the form
 [adding-a-problem.md](adding-a-problem.md#validation-messages) gives; a set
 already built still opens. Packaging and the reader both refuse
 `approxNumber` on a class judge, and an `approxNumber` case that expects neither
-a finite number nor a flat list of them, because no answer could pass. The
+a finite number nor a flat list of them, because no answer could pass. Both also
+refuse `NaN`, `Infinity` and a number past the largest double, such as `1e400`,
+anywhere in a file. The limit for an integer is just below that double. The
 instructor's
 `render-prompt --language` previews the prompt in any of a task's languages,
 the first by default. Custom records
