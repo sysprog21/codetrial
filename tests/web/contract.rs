@@ -685,6 +685,11 @@ fn static_problem_bank_and_judges_cover_each_problem() {
             "trailing space only",
         ),
         ("minimum-window-substring", "duplicate required"),
+        ("minimum-window-substring", "input lacks a required copy"),
+        (
+            "minimum-window-substring",
+            "shorter spans lack a required copy",
+        ),
         (
             "substring-with-concatenation-of-all-words",
             "duplicate words",
