@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { failFetchWith, stallFetch } from "./source.js";
 import {
   acceptsPreview,
   previewPayload,
@@ -142,6 +143,28 @@ test("a code the page does not know is shown as sent, never swallowed", async (t
     () => peerApi("/api/peer/sessions/s", {}),
     /brand_new_code/,
   );
+});
+
+test("an answer cut short is an error, not an empty answer", async (t) => {
+  t.after(
+    failFetchWith(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => JSON.parse('{"revision":'),
+    })),
+  );
+  await assert.rejects(
+    () => peerApi("/api/peer/sessions/s/rounds/0/snapshot"),
+    /could not be read/,
+  );
+});
+
+test("a request the server never answers is given up on", async (t) => {
+  const stall = stallFetch(t);
+  t.after(failFetchWith((_url, init) => stall.untilAborted(init.signal)));
+  const read = peerApi("/api/peer/sessions/s");
+  stall.expire();
+  await assert.rejects(read, /did not answer in time/);
 });
 
 test("every consent surface states the 30-day retention of workspace data", () => {

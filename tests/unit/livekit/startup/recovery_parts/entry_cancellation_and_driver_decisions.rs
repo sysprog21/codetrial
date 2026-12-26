@@ -1155,3 +1155,98 @@ async fn only_speech_that_ends_a_hold_releases_what_the_hold_left_owed() {
         rig.finish().await;
     }
 }
+
+/// A departure and a return the startup held back can still be queued when a
+/// replacement begins. The return came in time, so the replacement goes on and
+/// reads it; one that came at the limit, or none, ends the interview.
+#[tokio::test]
+async fn a_replacement_reads_a_queued_return_before_judging_an_absence() {
+    let candidate = crate::livekit::tests::startup::publication::participant("candidate").await;
+    for (returned_after, survives) in [
+        (Some(CANDIDATE_ABSENCE_LIMIT - Duration::from_secs(1)), true),
+        (Some(CANDIDATE_ABSENCE_LIMIT), false),
+        (None, false),
+    ] {
+        let mut rig = Rig::new("ws://127.0.0.1:9/".into()).await;
+        let left_at = Instant::now()
+            .checked_sub(CANDIDATE_ABSENCE_LIMIT + Duration::from_secs(1))
+            .unwrap();
+        rig.loops.presence.left(left_at);
+        let queued = returned_after.map(|after| {
+            (
+                left_at + after,
+                RoomEvent::ParticipantConnected(candidate.clone()),
+            )
+        });
+        rig.events.lock().await.replay(queued.into_iter().collect());
+        rig.drive(async |driver| {
+            let judged = driver.wait(std::future::ready(())).await;
+            assert_eq!(judged.is_ok(), survives, "{returned_after:?}");
+            assert_eq!(driver.loops.presence.left_at.is_none(), survives);
+            assert_eq!(
+                matches!(driver.terminal, Some(Terminal::Absent)),
+                !survives,
+                "{returned_after:?}"
+            );
+        })
+        .await;
+        rig.finish().await;
+    }
+}
+
+/// Only a checkpoint taken after the listening note reached Gemini holds it, so
+/// the cutoff is when that write finished. One set before the write let a
+/// checkpoint that arrived during it resume a conversation without the note.
+#[tokio::test]
+async fn a_handoff_checkpoint_counts_from_the_end_of_the_listening_note() {
+    if isolated("a_handoff_checkpoint_counts_from_the_end_of_the_listening_note") {
+        return;
+    }
+    let (listener, endpoint) = listener().await;
+    let server = tokio::spawn(async move {
+        let mut socket = crate::livekit::tests::accept_live(&listener).await;
+        let mut messages = Vec::new();
+        messages.push(socket.next().await.unwrap().unwrap());
+        let heard = serde_json::json!({
+            "serverContent": {"inputTranscription": {"text": "The answer is"}}
+        });
+        socket
+            .send(Message::Text(heard.to_string().into()))
+            .await
+            .unwrap();
+        messages.push(socket.next().await.unwrap().unwrap());
+        messages.len()
+    });
+    let mut rig = Rig::new("ws://127.0.0.1:9/".into()).await;
+    rig.media.identity = Some("candidate".into());
+    let boot = crate::runtime::bootstrap(&rig.config, "recovery-test", Some("two-sum"), 45);
+    let mut old = crate::livekit::tests::fixture_session_at(&endpoint, &rig.keys, &boot, None)
+        .await
+        .unwrap();
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    rig.loops.recovery_writes.push_back(WriteBarrier {
+        phase: "prefix_listening_context",
+        entered: Arc::clone(&entered),
+        release: Arc::clone(&release),
+    });
+    let writing = async {
+        entered.notified().await;
+        let during = Instant::now();
+        release.notify_one();
+        during
+    };
+    let mut audio = Vec::new();
+    let (handoff, during) = rig
+        .drive(async |driver| tokio::join!(driver.prefix(&mut old, &mut audio), writing))
+        .await;
+    let handoff = handoff.unwrap().unwrap();
+    assert_eq!(handoff.transcript_fragments, ["The answer is"]);
+    assert!(
+        handoff.checkpoint_after > during,
+        "a checkpoint that arrives during the write must not qualify"
+    );
+    assert_eq!(server.await.unwrap(), 2);
+    old.shutdown().await.unwrap();
+    rig.finish().await;
+}

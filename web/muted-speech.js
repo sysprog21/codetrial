@@ -28,12 +28,12 @@ export const MUTED_SPEECH_ONSET_MS = 100;
 /// too little voiced time to remind on most of its loop. Fast typing leaves at
 /// least 80 ms between keys (ten keys a second, each one a 20 ms spike), so
 /// 60 ms bridges the first and never the second. The dip itself is not voiced.
-export const MUTED_SPEECH_DIP_MS = 60;
+const MUTED_SPEECH_DIP_MS = 60;
 /// The reminder fires once voiced time covers `MUTED_SPEECH_VOICED_MS` of the
 /// last `MUTED_SPEECH_WINDOW_MS`. Speech pauses between words, so continuous
 /// sound for a whole second would miss most sentences; half of one is a
 /// phrase.
-export const MUTED_SPEECH_WINDOW_MS = 1000;
+const MUTED_SPEECH_WINDOW_MS = 1000;
 export const MUTED_SPEECH_VOICED_MS = 500;
 
 /// One verdict per level: true once the recent audio holds enough speech.

@@ -426,13 +426,13 @@ test("replay-producer envelope", () => {
     "a server that records nothing, an interview that does not exist yet, and a replay the server has stopped accepting",
   );
   assert.ok(
-    record.includes(
-      "const event = { v: replayVersion, kind, at: Date.now(), payload };",
+    /const json = JSON\.stringify\(\{\s*v: replayVersion,\s*kind,\s*at: Date\.now\(\),\s*payload,\s*\}\);/.test(
+      record,
     ),
     "one envelope, written once",
   );
   assert.ok(
-    record.includes("replayQueue.push(event);"),
+    record.includes("replayQueue.push({ kind, json, bytes });"),
     "and queued as it was written: the size the queue is bounded by is this event's own",
   );
   assert.ok(
@@ -444,7 +444,7 @@ test("replay-producer envelope", () => {
   // front of it that keeps two POSTs from committing out of order.
   const flush = withoutComments(functionBody(interview, "sendQueuedBatch"));
   assert.ok(
-    flush.includes("const batch = takeBatch();"),
+    flush.includes("const { batch, bytes } = takeBatch();"),
     "one batch, taken in one place",
   );
   const take = withoutComments(functionBody(interview, "takeBatch"));

@@ -150,18 +150,22 @@ pub fn completed_with_output(event: &Value, expected_object: &str) -> bool {
                 file.get("filename")
                     .and_then(Value::as_str)
                     .is_some_and(|name| name == expected_object)
-                    && file.get("size").is_some_and(byte_count_is_positive)
+                    && file
+                        .get("size")
+                        .is_some_and(|size| byte_count(size).is_some())
             })
         })
 }
 
+/// A size of at least one byte.
+///
 /// `int64` crosses protojson as a string, so a quoted count is the shape this
 /// pipeline receives. A number is accepted too: it is a serializer setting on
 /// somebody else's service, and rejecting a size that is plainly present would
 /// throw away a recording over a configuration nobody here controls.
-fn byte_count_is_positive(size: &Value) -> bool {
+pub(super) fn byte_count(size: &Value) -> Option<u64> {
     size.as_str()
         .and_then(|size| size.parse::<u64>().ok())
         .or_else(|| size.as_u64())
-        .is_some_and(|size| size > 0)
+        .filter(|size| *size > 0)
 }

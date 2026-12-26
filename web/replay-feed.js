@@ -41,16 +41,11 @@ const REPLAY_RESTATES_KINDS = new Set(["editor", "stage"]);
 
 const encoder = new TextEncoder();
 
-/// The body an event goes in, and the event alone. The separators are counted
-/// where the batch is, because there is one fewer of them than there are
-/// events and a batch of exactly the budget must not be split.
-const REPLAY_ENVELOPE_BYTES = encoder.encode(
-  JSON.stringify({ events: [] }),
-).length;
-
-function eventBytes(event) {
-  return encoder.encode(JSON.stringify(event)).length;
-}
+/// The size of a post of `count` events that take `bytes` between them. The
+/// separators are one fewer than the events, and a batch of exactly the budget
+/// must not be split.
+const bodyBytes = (bytes, count) =>
+  '{"events":[]}'.length + bytes + Math.max(0, count - 1);
 
 /// How often the clock and the problem heading are restated.
 ///
@@ -60,9 +55,11 @@ function eventBytes(event) {
 /// more than fifteen seconds stale in a replay nobody scrubs to the second.
 const REPLAY_STAGE_MS = 15000;
 
+/// Each event as `{ kind, json, bytes }`: serialized and measured once, as it
+/// is recorded, however often a refused batch is sent again.
 let replayQueue = [];
-/// What `replayQueue` would encode to, kept in step with every push, batch and
-/// put-back so the size of the next post is known without encoding it.
+/// The sum of `bytes` over `replayQueue`, kept in step with every push, batch
+/// and put-back.
 let queuedBytes = 0;
 /// When the server's rate limit stops applying, as a wall-clock instant.
 let retryAfter = 0;
@@ -80,9 +77,15 @@ let replayWindowOpen = false;
 /// stops when the server says it has heard enough.
 export function recordReplay(kind, payload) {
   if (!recordingEnabled || !state.interviewId || replayClosed) return;
-  const event = { v: replayVersion, kind, at: Date.now(), payload };
-  replayQueue.push(event);
-  queuedBytes += eventBytes(event);
+  const json = JSON.stringify({
+    v: replayVersion,
+    kind,
+    at: Date.now(),
+    payload,
+  });
+  const { length: bytes } = encoder.encode(json);
+  replayQueue.push({ kind, json, bytes });
+  queuedBytes += bytes;
   const full =
     replayQueue.length >= REPLAY_MAX_BATCH ||
     queuedBodyBytes() > REPLAY_KEEPALIVE_MAX_BYTES;
@@ -94,9 +97,7 @@ export function recordReplay(kind, payload) {
 }
 
 function queuedBodyBytes() {
-  return (
-    REPLAY_ENVELOPE_BYTES + queuedBytes + Math.max(0, replayQueue.length - 1)
-  );
+  return bodyBytes(queuedBytes, replayQueue.length);
 }
 
 function scheduleFlush() {
@@ -164,8 +165,7 @@ async function sendQueuedBatch() {
     return;
   }
   compactSupersededRestates();
-  const batch = takeBatch();
-  const body = JSON.stringify({ events: batch });
+  const { batch, bytes } = takeBatch();
   try {
     // Kept alive so a batch already on its way survives the tab closing. The
     // interview's last events are flushed as the candidate reaches the report,
@@ -183,10 +183,9 @@ async function sendQueuedBatch() {
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body,
+        body: `{"events":[${batch.map(({ json }) => json).join(",")}]}`,
         signal: requestDeadline(),
-        keepalive:
-          new TextEncoder().encode(body).length <= REPLAY_KEEPALIVE_MAX_BYTES,
+        keepalive: bodyBytes(bytes, batch.length) <= REPLAY_KEEPALIVE_MAX_BYTES,
       },
     );
     // 404 is an interview whose consent was withdrawn or whose recording was
@@ -221,12 +220,10 @@ async function sendQueuedBatch() {
     // back leaves the queue at the size that makes `recordReplay` flush on
     // sight, so without this the next event asks again, and so does every
     // event after it: a limit answered by asking harder.
-    if (response.status === 429) {
+    // A feed closed while the post was out has nothing left to send.
+    if (response.status === 429 && !replayClosed) {
       replayQueue.unshift(...batch);
-      queuedBytes += batch.reduce(
-        (total, event) => total + eventBytes(event),
-        0,
-      );
+      queuedBytes += bytes;
       retryAfter =
         Date.now() + retryDelayMs(response.headers.get("Retry-After"));
     }
@@ -248,20 +245,16 @@ async function sendQueuedBatch() {
 /// batch of none would hand the queue back to the timer that would take none
 /// again.
 function takeBatch() {
-  let bytes = REPLAY_ENVELOPE_BYTES;
-  let taken = 0;
+  let bytes = 0;
   let count = 0;
   while (count < REPLAY_MAX_BATCH && count < replayQueue.length) {
-    const next = eventBytes(replayQueue[count]);
-    // The comma this event brings with it, which the first one does not.
-    const cost = count ? next + 1 : next;
-    if (count && bytes + cost > REPLAY_KEEPALIVE_MAX_BYTES) break;
-    bytes += cost;
-    taken += next;
+    const next = bytes + replayQueue[count].bytes;
+    if (count && bodyBytes(next, count + 1) > REPLAY_KEEPALIVE_MAX_BYTES) break;
+    bytes = next;
     count += 1;
   }
-  queuedBytes -= taken;
-  return replayQueue.splice(0, count);
+  queuedBytes -= bytes;
+  return { batch: replayQueue.splice(0, count), bytes };
 }
 
 /// Drop the queued `editor` and `stage` frames that a later queued frame of the
@@ -295,7 +288,7 @@ function compactSupersededRestates() {
     const event = replayQueue[index];
     if (REPLAY_RESTATES_KINDS.has(event.kind)) {
       if (newest.has(event.kind)) {
-        queuedBytes -= eventBytes(event);
+        queuedBytes -= event.bytes;
         continue;
       }
       newest.add(event.kind);

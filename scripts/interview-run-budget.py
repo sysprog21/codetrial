@@ -436,7 +436,6 @@ class PermitService:
         self.phase_reason = None
         self.fault = None
         self.denials = []
-        self.joined = False
         self._server = None
         self._thread = None
 
@@ -467,10 +466,6 @@ class PermitService:
                 self.phase_reason = reason
                 self._record({"event": "close", "reason": reason})
 
-    def count(self):
-        with self.lock:
-            return len(self.granted)
-
     # -- decisions --------------------------------------------------------
 
     def _fault(self, reason):
@@ -485,6 +480,26 @@ class PermitService:
         if self.on_fault:
             self.on_fault(reason)
         return {"v": PROTOCOL_VERSION, "granted": False, "reason": reason}
+
+    def _not_open(self, action_id):
+        """The denial of an action the phase no longer allows, or None."""
+        # Called with the lock held.
+        if (
+            self.phase == "open"
+            and self.new_work_deadline is not None
+            and self.clock() >= self.new_work_deadline
+        ):
+            # Checked here as well as by the sampler, so a stalled sampler
+            # cannot let new work start inside the cleanup window.
+            self.phase = "draining"
+            self.phase_reason = "wall_budget"
+            self._record({"event": "drain", "reason": "wall_budget"})
+        if self.phase == "open" or (
+            self.phase == "draining" and action_id == FINAL_ACTION_ID
+        ):
+            return None
+        self.denials.append("not_open:" + self.phase)
+        return {"v": PROTOCOL_VERSION, "granted": False, "reason": self.phase}
 
     def decide(self, request):
         """The reply to one request. The grant is durable before it is returned."""
@@ -524,21 +539,9 @@ class PermitService:
             return self._fault("duplicate_action")
         if seq != len(self.granted) + 1 or seq > self.ceiling:
             return self._fault("sequence_mismatch")
-        if (
-            self.phase == "open"
-            and self.new_work_deadline is not None
-            and self.clock() >= self.new_work_deadline
-        ):
-            # Checked here as well as by the sampler, so a stalled sampler
-            # cannot let new work start inside the cleanup window.
-            self.phase = "draining"
-            self.phase_reason = "wall_budget"
-            self._record({"event": "drain", "reason": "wall_budget"})
-        if self.phase == "closed" or (
-            self.phase == "draining" and action_id != FINAL_ACTION_ID
-        ):
-            self.denials.append("not_open:" + self.phase)
-            return {"v": PROTOCOL_VERSION, "granted": False, "reason": self.phase}
+        not_open = self._not_open(action_id)
+        if not_open:
+            return not_open
         if action_id in JOIN_ACTION_IDS and self.verify_join_binaries:
             # Re-hashed, not just re-stat'ed: a rewrite of the same length
             # inside one clock tick keeps the inode, size and mtime. Each
@@ -556,6 +559,10 @@ class PermitService:
                         return self._fault("join_hash_too_slow")
             except OSError:
                 return self._fault("binary_missing")
+            # The deadline can pass while the binaries are hashed.
+            not_open = self._not_open(action_id)
+            if not_open:
+                return not_open
         self.granted[action_id] = seq
         self._record({"event": "grant", "action_id": action_id, "seq": seq})
         return {
@@ -905,60 +912,46 @@ def reap_owned(tree, budget_s, send=os.kill, clock=time.monotonic):
     started = clock()
     own_group = os.getpgrp()
 
-    def signal_all(sig, pids):
-        for pid in pids:
+    def signal_tree(sig, table):
+        alive = tree.alive(table)
+        targets = list(alive)
+        # Group-wide first, so a child holding no shell keeps nothing alive.
+        # The group ID is only ours while an owned process still sits in it;
+        # once the last one is gone the number may belong to someone else.
+        if (
+            tree.root_pgid != own_group
+            and tree.root_pgid > 1
+            and any(table[pid][2] == tree.root_pgid for pid in alive)
+        ):
+            targets.insert(0, -tree.root_pgid)
+        for pid in targets:
             try:
                 send(pid, sig)
             except (ProcessLookupError, PermissionError):
                 pass
 
     def wait(until):
-        alive = []
-        while clock() < until:
-            table = process_table()
-            for pid in list(tree.owned):
-                if pid != tree.root_pid and pid in table and table[pid][0] == "Z":
+        while True:
+            # Refreshed on every pass: a TERM handler can fork a child and
+            # exit, and that child is this run's too.
+            table = tree.refresh()
+            for pid in tree.owned:
+                if pid != tree.root_pid and table[pid][0] == "Z":
                     try:
                         os.waitpid(pid, os.WNOHANG)
                     except OSError:
                         pass
-            alive = tree.alive(table)
-            if not alive:
-                return []
+            # Empty only when a second look agrees: one scan can miss a child
+            # forked while it ran by a process that then exits.
+            alive = tree.alive(table) or tree.alive(tree.refresh())
+            if not alive or clock() >= until:
+                return alive
             time.sleep(0.02)
-        return tree.alive(process_table())
 
-    def group_is_ours(table):
-        # The group ID is only ours while an owned process still sits in it;
-        # once the last one is gone the number may belong to someone else.
-        return (
-            tree.root_pgid != own_group
-            and tree.root_pgid > 1
-            and any(table[p][2] == tree.root_pgid for p in tree.alive(table))
-        )
-
-    tree.refresh()
-    table = process_table()
-    targets = [p for p in tree.alive(table) if p != os.getpid()]
-    # Group-wide first, so a child holding no shell keeps nothing alive. The
-    # root's group is ours by construction. Individual PIDs cover the rest.
-    if group_is_ours(table):
-        try:
-            send(-tree.root_pgid, signal.SIGTERM)
-        except (ProcessLookupError, PermissionError):
-            pass
-    signal_all(signal.SIGTERM, targets)
+    signal_tree(signal.SIGTERM, tree.refresh())
     survivors = wait(started + budget_s * 0.4)
     if survivors:
-        tree.refresh()
-        if group_is_ours(process_table()):
-            try:
-                send(-tree.root_pgid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
-        signal_all(
-            signal.SIGKILL, [p for p in tree.alive(process_table()) if p != os.getpid()]
-        )
+        signal_tree(signal.SIGKILL, tree.refresh())
         survivors = wait(started + budget_s)
     return clock() - started, survivors
 
@@ -984,8 +977,11 @@ def become_subreaper():
 class Telemetry:
     """Tails the worker's JSONL telemetry; absence is reported, never zeroed."""
 
-    def __init__(self, path):
+    def __init__(self, path, clock=time.monotonic):
         self.path = path
+        self.clock = clock
+        self.alive_s = 0.0
+        self.last_read = self.charged_to = clock()
         self.offset = 0
         self.partial = b""
         self.last_heartbeat = None
@@ -995,17 +991,32 @@ class Telemetry:
         self.malformed = 0
         self.events = 0
 
-    def poll(self, now):
+    def poll(self):
+        """Read what was appended and charge the agent's time in `alive_s`.
+
+        An agent seen alive is charged from the start of the read before, since
+        its event can land while that read runs: over-counts rather than
+        misses, but no moment twice.
+        """
+        started = self.clock()
+        if self._read(started):
+            now = self.clock()
+            self.alive_s += now - max(self.last_read, self.charged_to)
+            self.charged_to = now
+        self.last_read = started
+
+    def _read(self, now):
+        """Whether the agent was alive at any point since the last read."""
+        was_alive = self.agent_alive
         try:
             with open(self.path, "rb") as handle:
                 handle.seek(self.offset)
                 block = handle.read()
         except OSError:
-            return []
+            return was_alive
         self.offset += len(block)
         data = self.partial + block
         *lines, self.partial = data.split(b"\n")
-        events = []
         for line in lines:
             if not line.strip():
                 continue
@@ -1020,15 +1031,15 @@ class Telemetry:
                 self.last_heartbeat = now
             elif kind == "agent_alive" and isinstance(event.get("value"), bool):
                 self.last_heartbeat = now
-                events.append(("agent_alive", event["value"]))
                 self.agent_alive = event["value"]
+                was_alive = was_alive or self.agent_alive
             elif kind == "observed" and is_int(event.get("value")):
                 self.observed[str(event.get("name"))] = event["value"]
             elif kind == "dispatched" and isinstance(event.get("action_id"), str):
                 self.dispatched.append(event["action_id"])
             else:
                 self.malformed += 1
-        return events
+        return was_alive
 
 
 def read_process_resources(pid, start, proc_root="/proc"):
@@ -1230,11 +1241,17 @@ def preflight(manifest, args, resource_cleaner, max_hash_s=None, verify=None):
         errors.append(
             "named_resources are declared and no --resource-cleaner closes them"
         )
-    if args.sample_interval > SAMPLE_INTERVAL_MAX_S or args.sample_interval <= 0:
+    # Written so that NaN, which is neither above nor below anything, fails.
+    if not 0 < args.sample_interval <= SAMPLE_INTERVAL_MAX_S:
         errors.append("--sample-interval must be above 0 and at most 1 second")
-    if args.resource_cadence <= 0:
-        errors.append("--resource-cadence must be positive")
-    if args.reap_budget <= 0:
+    # A cadence small enough to overflow the quotient bounds no sample count.
+    if not 0 < args.resource_cadence < math.inf or math.isinf(
+        manifest["outer_wall_cap_s"] / args.resource_cadence
+    ):
+        errors.append("--resource-cadence must be positive and finite")
+    if not 0 < args.telemetry_stale < math.inf:
+        errors.append("--telemetry-stale must be positive and finite")
+    if not args.reap_budget > 0:
         errors.append("--reap-budget must be positive")
     passes = 2 if runs_cleaner(manifest, resource_cleaner) else 1
     if args.reap_budget * passes >= manifest["cleanup_reserve_s"]:
@@ -1289,33 +1306,25 @@ def launch(args, command):
     """Run `command` under the budget; returns the process exit status."""
     artifacts = os.path.abspath(args.artifact_dir)
     os.makedirs(artifacts, exist_ok=True)
-    stale_refusal = os.path.join(artifacts, "preflight_failed.json")
-    if os.path.exists(stale_refusal):
-        os.unlink(stale_refusal)
+    refusal = os.path.join(artifacts, "preflight_failed.json")
+    if os.path.exists(refusal):
+        os.unlink(refusal)
+
+    def refuse(errors, **run):
+        write_json(refusal, {"status": "preflight_failed", **run, "errors": errors})
+        print("preflight failed: " + "; ".join(errors), file=sys.stderr)
+        return EXIT_PREFLIGHT
+
     min_reserve = (
         args.allow_short_reserve if args.allow_short_reserve else MIN_CLEANUP_RESERVE_S
     )
     try:
         manifest, raw, digest = load_manifest(args.manifest, min_reserve)
     except ManifestError as error:
-        write_json(
-            os.path.join(artifacts, "preflight_failed.json"),
-            {"status": "preflight_failed", "errors": error.errors},
-        )
-        print("preflight failed: " + "; ".join(error.errors), file=sys.stderr)
-        return EXIT_PREFLIGHT
+        return refuse(error.errors)
     errors = preflight(manifest, args, args.resource_cleaner)
     if errors:
-        write_json(
-            os.path.join(artifacts, "preflight_failed.json"),
-            {
-                "status": "preflight_failed",
-                "run_id": manifest["run_id"],
-                "errors": errors,
-            },
-        )
-        print("preflight failed: " + "; ".join(errors), file=sys.stderr)
-        return EXIT_PREFLIGHT
+        return refuse(errors, run_id=manifest["run_id"])
 
     existing = [
         name
@@ -1332,17 +1341,10 @@ def launch(args, command):
     if existing:
         # A rerun here would start from a fresh count and mix two runs'
         # verdicts, so each run gets an empty directory.
-        message = "artifact directory already holds a run: " + ", ".join(existing)
-        write_json(
-            os.path.join(artifacts, "preflight_failed.json"),
-            {
-                "status": "preflight_failed",
-                "run_id": manifest["run_id"],
-                "errors": [message],
-            },
+        return refuse(
+            ["artifact directory already holds a run: " + ", ".join(existing)],
+            run_id=manifest["run_id"],
         )
-        print("preflight failed: " + message, file=sys.stderr)
-        return EXIT_PREFLIGHT
 
     manifest_copy = os.path.join(artifacts, "run-manifest.json")
     with open(manifest_copy, "wb") as handle:
@@ -1415,17 +1417,9 @@ def launch(args, command):
             signal.signal(signum, handler)
         service.stop()
         shutil.rmtree(socket_dir, ignore_errors=True)
-        message = f"cannot start the worker: {error.strerror}"
-        write_json(
-            os.path.join(artifacts, "preflight_failed.json"),
-            {
-                "status": "preflight_failed",
-                "run_id": manifest["run_id"],
-                "errors": [message],
-            },
+        return refuse(
+            [f"cannot start the worker: {error.strerror}"], run_id=manifest["run_id"]
         )
-        print("preflight failed: " + message, file=sys.stderr)
-        return EXIT_PREFLIGHT
     tree = OwnedTree(child.pid, child.pid, adopt_orphans=subreaper)
     telemetry = Telemetry(telemetry_path)
     max_archive = manifest.get("max_archive_bytes")
@@ -1438,8 +1432,6 @@ def launch(args, command):
     artifact_failure = None
 
     failure = None  # first budget failure reason
-    exposure = 0.0
-    alive_since = None
     previous_tick = t0
     max_gap = 0.0
     reap_elapsed = 0.0
@@ -1474,11 +1466,27 @@ def launch(args, command):
             artifact_failure = reason
             stop_run("artifact:" + reason)
 
+    def account():
+        """Charge what the telemetry and the permits say up to now."""
+        telemetry.poll()
+        for dispatched in telemetry.dispatched:
+            if dispatched not in service.granted:
+                trigger("dispatch_without_permit")
+        if faults:
+            trigger("permit_fault:" + faults[0])
+        # A permit can find the deadline passed before a tick does, and the
+        # worker can be gone by the next one.
+        if service.phase_reason == "wall_budget":
+            trigger("wall_budget")
+        if exposure_hard and telemetry.alive_s >= exposure_limit:
+            trigger("agent_exposure")
+
     try:
         while True:
             now = time.monotonic()
             elapsed = now - t0
             max_gap = max(max_gap, now - previous_tick)
+            previous_tick = now
             table = tree.refresh()
             if sampler.due(elapsed):
                 sampler.sample(elapsed, tree, table)
@@ -1486,34 +1494,15 @@ def launch(args, command):
                 artifact_trigger("resource_samples_" + sampler.overflow)
             if max_archive is not None and archive_bytes(artifacts) > max_archive:
                 artifact_trigger("archive_bytes")
-            for kind, value in telemetry.poll(now):
-                if kind == "agent_alive":
-                    if value and alive_since is None:
-                        # From the previous tick: over-counts rather than misses.
-                        alive_since = previous_tick
-                    elif not value and alive_since is not None:
-                        exposure += now - alive_since
-                        alive_since = None
-            live_exposure = exposure + (
-                now - alive_since if alive_since is not None else 0.0
-            )
-            previous_tick = now
-
-            for dispatched in telemetry.dispatched:
-                if dispatched not in service.granted:
-                    trigger("dispatch_without_permit")
+            account()
             if interrupted:
                 trigger("launcher_signal:" + signal.Signals(interrupted[0]).name)
                 break
-            if faults:
-                trigger("permit_fault:" + faults[0])
             child_status = child.poll()
             if child_status is not None:
                 break
             if elapsed >= stop_new_work:
                 trigger("wall_budget")
-            if exposure_hard and live_exposure >= exposure_limit:
-                trigger("agent_exposure")
             if exposure_hard:
                 silent_since = telemetry.last_heartbeat
                 if (
@@ -1527,19 +1516,11 @@ def launch(args, command):
 
         # Worker gone or out of time: close the permit service, then reap what
         # this run still owns, including anything the worker leaked.
-        telemetry.poll(time.monotonic())
         # What arrived since the last tick still counts: a worker can log an
         # ungranted dispatch or send a bad request and exit between two ticks.
-        for dispatched in telemetry.dispatched:
-            if dispatched not in service.granted:
-                trigger("dispatch_without_permit")
-        if faults:
-            trigger("permit_fault:" + faults[0])
-        if alive_since is not None:
-            exposure += time.monotonic() - alive_since
+        account()
         service.close("reaping")
-        tree.refresh()
-        leaked = len([p for p in tree.alive(process_table()) if p != child.pid])
+        leaked = len([p for p in tree.alive(tree.refresh()) if p != child.pid])
         reap_elapsed, survivors = reap_owned(tree, args.reap_budget)
         reaped = True
         child_status = child.poll()
@@ -1552,7 +1533,6 @@ def launch(args, command):
         if not reaped:
             # An exception escaped the loop: the worker still must not outlive
             # the launcher that was bounding it.
-            tree.refresh()
             reap_owned(tree, args.reap_budget)
         # The recording handlers stay until the result is written: a second
         # signal during the resource cleaner would otherwise kill the launcher
@@ -1603,7 +1583,7 @@ def launch(args, command):
                 "max_sample_gap_s": round(max_gap, 3),
             },
             "agent_alive_exposure": (
-                {"seconds": round(exposure, 3), "limit_s": exposure_limit}
+                {"seconds": round(telemetry.alive_s, 3), "limit_s": exposure_limit}
                 if exposure_hard
                 else "not_enforced"
             ),

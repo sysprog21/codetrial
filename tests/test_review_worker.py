@@ -280,6 +280,35 @@ Path(sys.argv[sys.argv.index('--output-last-message')+1]).write_text(json.dumps(
             self.assertIn(f"new_{name}", evidence["diff"], name)
         self.assertLessEqual(len(evidence["diff"].encode()), 200000)
 
+    def test_a_change_of_many_files_stays_in_the_limit_and_shows_the_asked_one(self):
+        def block(name, count):
+            return (
+                f"diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n"
+                f"@@ -0,0 +1,{count} @@\n" + "+x\n" * count
+            )
+
+        question = {"id": "core", "path": "asked.py", "prompt": "Why?", "quote": "x"}
+        self.questions.write_text(json.dumps([question]))
+        manifest = json.loads((self.bundle / "manifest.json").read_text())
+        for lines, prefix in ((150000, "file"), (900, "file"), (900, "d" * 140)):
+            with self.subTest(lines=lines, prefix=prefix):
+                sizes = {"asked.py": lines}
+                sizes |= {f"{prefix}{n}.py": 40 for n in range(1340)}
+                asked, *others = [block(n, count) for n, count in sizes.items()]
+                (self.bundle / "pr.diff").write_text(asked + "".join(others))
+                manifest["files"] = [
+                    {"path": n, "additions": count, "deletions": 0}
+                    for n, count in sizes.items()
+                ]
+                (self.bundle / "manifest.json").write_text(json.dumps(manifest))
+                self.app = workbench.Workbench(self.bundle, self.questions)
+                reviewer = self.start()
+                shown, _, _, counted, _ = reviewer.fit(200000)
+                reviewer.close()
+                self.assertLessEqual(len(shown.encode()), 200000)
+                self.assertTrue(shown.startswith(asked[:99000]))
+                self.assertTrue(counted)
+
     def test_moved_lines_and_whitespace_edits_are_folded_before_anything_is_cut(self):
         func = [
             "def compute(total, counted):",
@@ -366,7 +395,7 @@ Path(sys.argv[sys.argv.index('--output-last-message')+1]).write_text(json.dumps(
 
         def unavailable(instance, snapshot):
             if instance.app is self.app and len(failures) < 2:
-                self.until(lambda: (self.root / "calls").exists())
+                self.until(self.calls)
                 failures.append(True)
                 raise ValueError("Temporary session read failure")
             return original(instance, snapshot)

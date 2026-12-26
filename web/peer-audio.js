@@ -10,7 +10,11 @@ export function createPeerAudio({
 }) {
   let room = null;
   let generation = 0;
-  let desiredMuted = false;
+  // What a joining room starts from. An unmute changes it only once it has
+  // worked, so no room opens the microphone behind a button that says muted.
+  let joinMuted = false;
+  // The latest join, its microphone included.
+  let joining = Promise.resolve();
   const attached = createRemoteAudio();
   const attach = (track) => {
     if (track.kind !== "audio" || attached.has(track)) return;
@@ -42,50 +46,71 @@ export function createPeerAudio({
       onError(error);
     }
   });
-  return {
-    async connect(url, token) {
-      await disconnect();
-      const epoch = generation;
-      const next = new sdk.Room({
-        disconnectOnPageLeave: false,
-        stopLocalTrackOnUnpublish: true,
-      });
-      room = next;
-      next.on(sdk.RoomEvent.TrackSubscribed, attach);
-      next.on(sdk.RoomEvent.TrackUnsubscribed, attached.drop);
-      next.on(sdk.RoomEvent.Disconnected, () => {
-        if (room === next) {
-          room = null;
-          attached.clear();
-          onDisconnect();
-        }
-      });
-      next.on(sdk.RoomEvent.Reconnected, () => {
-        if (room !== next) return;
+  async function join(url, token) {
+    await disconnect();
+    const epoch = generation;
+    const next = new sdk.Room({
+      disconnectOnPageLeave: false,
+      stopLocalTrackOnUnpublish: true,
+    });
+    room = next;
+    next.on(sdk.RoomEvent.TrackSubscribed, attach);
+    next.on(sdk.RoomEvent.TrackUnsubscribed, attached.drop);
+    next.on(sdk.RoomEvent.Disconnected, () => {
+      if (room === next) {
+        room = null;
         attached.clear();
-        for (const participant of next.remoteParticipants.values()) {
-          for (const publication of participant.trackPublications.values())
-            if (publication.track) attach(publication.track);
-        }
-        void onReconnect().catch(onError);
-      });
-      await next.connect(url, token);
-      if (generation !== epoch || room !== next) {
-        await next.disconnect();
-        return null;
+        onDisconnect();
       }
-      await next.localParticipant.setMicrophoneEnabled(!desiredMuted);
-      if (generation !== epoch || room !== next) {
-        for (const publication of next.localParticipant.trackPublications.values())
-          publication.track?.stop();
-        await next.disconnect();
-        return null;
+    });
+    next.on(sdk.RoomEvent.Reconnected, () => {
+      if (room !== next) return;
+      attached.clear();
+      for (const participant of next.remoteParticipants.values()) {
+        for (const publication of participant.trackPublications.values())
+          if (publication.track) attach(publication.track);
       }
-      return next;
+      void onReconnect().catch(onError);
+    });
+    await next.connect(url, token);
+    if (generation !== epoch || room !== next) {
+      await next.disconnect();
+      return null;
+    }
+    await next.localParticipant.setMicrophoneEnabled(!joinMuted);
+    if (generation !== epoch || room !== next) {
+      for (const publication of next.localParticipant.trackPublications.values())
+        publication.track?.stop();
+      await next.disconnect();
+      return null;
+    }
+    return next;
+  }
+  return {
+    connect(url, token) {
+      joining = join(url, token);
+      return joining;
     },
+    /// Settles on the room that is current at the end. A join is waited for:
+    /// until it has published a track the SDK has nothing to mute.
     async mute(muted) {
-      desiredMuted = muted;
-      await room?.localParticipant.setMicrophoneEnabled(!muted);
+      const before = joinMuted;
+      joinMuted ||= muted;
+      let joined;
+      do {
+        joined = joining;
+        await joined.catch(() => {});
+        if (joined !== joining) continue;
+        try {
+          await room?.localParticipant.setMicrophoneEnabled(!muted);
+        } catch (error) {
+          // A room joined since then joined muted, whatever the old one said.
+          if (muted && joined !== joining) continue;
+          joinMuted = before;
+          throw error;
+        }
+      } while (joined !== joining);
+      joinMuted = muted;
     },
     async device(id) {
       await room?.switchActiveDevice("audioinput", id);

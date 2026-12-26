@@ -1,3 +1,4 @@
+use super::transcript::MAX_TRANSCRIPT_CHARS;
 use super::*;
 use crate::tasks::session::OutcomeKind;
 use crate::tasks::test_support::admitted;
@@ -281,7 +282,7 @@ async fn a_followup_from_a_replaced_socket_precedes_the_next_answer() {
             &mut session,
             "What does the stack hold?",
             buffered,
-            &mut VecDeque::new(),
+            &mut Owed::default(),
         )
         .await
         .unwrap();
@@ -324,38 +325,47 @@ async fn the_briefing_asks_for_a_reply_only_when_one_is_owed_and_nothing_else_wi
     // Speech the dropped socket never answered: the briefing asks for the
     // reply.
     let (mut gemini, mut frames) = live_fixture(&task).await;
-    let mut pending = VecDeque::new();
+    let mut owed = Owed::default();
     brief_replacement(
         &mut gemini,
         &mut session,
         "",
         "I think the stack",
-        &mut pending,
+        &mut owed,
     )
     .await
     .unwrap();
     assert!(briefing_turn(next_frame(&mut frames).await));
     // Nothing owed: the briefing is context only, and Jim waits.
     let (mut gemini, mut frames) = live_fixture(&task).await;
-    brief_replacement(&mut gemini, &mut session, "", "  ", &mut pending)
+    brief_replacement(&mut gemini, &mut session, "", "  ", &mut owed)
         .await
         .unwrap();
     assert!(!briefing_turn(next_frame(&mut frames).await));
     // Owed, but a queued action is replayed next and draws the reply itself.
     let (mut gemini, mut frames) = live_fixture(&task).await;
-    let mut pending = VecDeque::from(["Discuss this acknowledged revision.".to_owned()]);
+    let mut owed = Owed::default();
+    owed.queue(DISCUSS_REQUEST.to_owned());
     brief_replacement(
         &mut gemini,
         &mut session,
         "",
         "I think the stack",
-        &mut pending,
+        &mut owed,
     )
     .await
     .unwrap();
     assert!(!briefing_turn(next_frame(&mut frames).await));
     assert!(next_frame(&mut frames).await.is_some());
-    assert!(pending.is_empty());
+
+    // One only told to wait draws no reply, so the briefing still asks.
+    let (mut gemini, mut frames) = live_fixture(&task).await;
+    let mut owed = Owed::default();
+    owed.queue_notice("Wait for the platform.".to_owned());
+    brief_replacement(&mut gemini, &mut session, "", "I think", &mut owed)
+        .await
+        .unwrap();
+    assert!(briefing_turn(next_frame(&mut frames).await));
 }
 
 #[tokio::test]
@@ -554,32 +564,15 @@ async fn a_socket_dropped_without_shutdown_still_closes() {
 }
 
 #[test]
-fn a_request_the_dropped_socket_never_answered_is_asked_again() {
-    let hint = "The learner requested hint rung 1.".to_owned();
-    let again = unanswered_request("  ", Some(hint.clone())).unwrap();
-    assert!(again.contains("never answered"));
-    assert!(again.ends_with(&hint));
-    // A reply cut off part way was heard; the briefing carries it instead.
-    assert_eq!(
-        unanswered_request("Think about what the stack", Some(hint)),
-        None
-    );
-    assert_eq!(unanswered_request("", None), None);
-}
-
-#[test]
 fn a_reply_owed_past_the_prompt_stall_marks_the_socket_stalled() {
     let since = Instant::now();
     let stall = super::super::turn::PROMPT_STALL;
-    assert!(!reply_stalled(None, since + stall, false));
+    assert!(!reply_stalled(None, since + stall));
     assert!(!reply_stalled(
         Some(since),
-        since + stall - Duration::from_millis(1),
-        false
+        since + stall - Duration::from_millis(1)
     ));
-    assert!(reply_stalled(Some(since), since + stall, false));
-    // Output still playing is the reply arriving.
-    assert!(!reply_stalled(Some(since), since + stall, true));
+    assert!(reply_stalled(Some(since), since + stall));
 }
 
 #[tokio::test]
@@ -654,7 +647,7 @@ async fn a_replacement_is_opened_without_the_learner_s_code_and_briefed_with_it(
     assert!(session.provider_context().contains("LEARNER_SECRET_MARKER"));
     assert!(session.learner_state().contains("LEARNER_SECRET_MARKER"));
     let (mut live, mut frames) = live_fixture(&session.task).await;
-    brief_replacement(&mut live, &mut session, "", "", &mut VecDeque::new())
+    brief_replacement(&mut live, &mut session, "", "", &mut Owed::default())
         .await
         .unwrap();
     let briefing = next_frame(&mut frames).await.unwrap();
@@ -844,7 +837,7 @@ async fn the_hints_a_replacement_is_told_never_run_past_the_task_list() {
 #[test]
 fn a_transcript_line_has_the_fixtures_shape_and_is_bounded() {
     let fixture: serde_json::Value =
-        serde_json::from_str(include_str!("../../../tests/fixtures/task-transcript.json")).unwrap();
+        serde_json::from_str(include_str!("../../../fixtures/task-transcript.json")).unwrap();
     assert_eq!(fixture["topic"], crate::runtime::TOPIC_TASK_TRANSCRIPT);
     for case in fixture["cases"].as_array().unwrap() {
         let payload = &case["payload"];
@@ -980,3 +973,316 @@ async fn a_replacement_opens_on_the_backup_of_the_key_that_closed_the_socket() {
     assert!(replacement.is_none());
     assert_eq!(opened_on.as_deref(), Some("task-replacement-second"));
 }
+
+/// A task room at work over `gemini`, with a recorded room.
+fn task_room<'a>(
+    config: &'a crate::config::AgentConfig,
+    task: PinnedTask,
+    gemini: GeminiLiveSession,
+) -> TaskRoom<'a> {
+    let boot = TaskLive::new(config, &task);
+    let now = crate::current_epoch_seconds();
+    let mut session = TaskSession::new(task, now);
+    session.start(now);
+    TaskRoom {
+        room: RoomLink::recording("task-room").0,
+        room_name: "task-room",
+        candidate: "learner",
+        keys: GeminiKeys::from_config(config),
+        boot,
+        gemini,
+        output: crate::livekit::tests::test_output_audio().0,
+        media: CandidateMedia::new(),
+        streams: CandidateStreams::default(),
+        board: Board::example(),
+        board_strokes: 0,
+        session,
+        setup_deadline: Instant::now(),
+        last_speech: 0,
+        last_completed_turn: 0,
+        turn: 0,
+        transcript: String::new(),
+        transcript_since: 0,
+        reply: String::new(),
+        last_reply: String::new(),
+        suppress_output: false,
+        words: Words::Next,
+        owed: Owed::default(),
+        disconnected_at: None,
+        wrap_up_asked_at: None,
+        wrap_up_recording_since: None,
+        alive: true,
+        recovery: RecoveryBudget::new(Instant::now()),
+        usage: LiveUsage::new(),
+        published_seq: None,
+    }
+}
+
+const HINT_REQUEST: &str = "The learner requested hint rung 1.";
+const DISCUSS_REQUEST: &str = "Discuss this acknowledged revision.";
+
+/// The audio of a reply being spoken.
+fn spoken() -> GeminiEvent {
+    GeminiEvent::Audio {
+        bytes: vec![0; 480],
+        mime_type: "audio/pcm;rate=24000".into(),
+    }
+}
+
+/// The requests `room` still owes a reply, as sent.
+fn owed(room: &TaskRoom<'_>) -> Vec<String> {
+    let note = unanswered_request("");
+    room.owed
+        .turns()
+        .map(|turn| turn.trim_start_matches(&note).to_owned())
+        .collect()
+}
+
+/// Every socket that drops before answering leaves the same requests owed, so
+/// the third is asked for what the first and the second never answered, once
+/// each and under one note, however many sockets it took.
+#[tokio::test]
+async fn requests_stay_owed_across_every_socket_that_never_answers() {
+    let config = task_config();
+    let task = admitted().await;
+    let (gemini, _first) = live_fixture(&task).await;
+    let mut room = task_room(&config, task.clone(), gemini);
+    room.owed.asked(HINT_REQUEST.to_owned());
+    room.owed.queue(DISCUSS_REQUEST.to_owned());
+
+    for _ in 0..3 {
+        let (replacement, mut frames) = live_fixture(&task).await;
+        room.gemini = replacement;
+        room.resume_conversation().await;
+        assert!(room.alive);
+        assert!(room.owed.waiting_since().is_some());
+        room.gemini.shutdown().await.unwrap();
+        let mut asked = String::new();
+        while let Some(frame) = next_frame(&mut frames).await {
+            asked.push_str(&frame);
+        }
+        for once in [HINT_REQUEST, DISCUSS_REQUEST, "never answered"] {
+            assert_eq!(asked.matches(once).count(), 1, "{once}: {asked}");
+        }
+    }
+
+    // Once the learner hears each answer begin, nothing is asked again.
+    let (replacement, mut frames) = live_fixture(&task).await;
+    room.gemini = replacement;
+    for said in ["Which line?", "Think about what the stack"] {
+        room.on_gemini_event(Some(GeminiEvent::TurnComplete)).await;
+        room.on_gemini_event(Some(spoken())).await;
+        room.on_gemini_event(Some(GeminiEvent::OutputTranscript(said.to_owned())))
+            .await;
+    }
+    room.resume_conversation().await;
+    room.gemini.shutdown().await.unwrap();
+    let briefing = next_frame(&mut frames).await.unwrap();
+    assert!(briefing.contains("Think about what the stack"));
+    assert_eq!(next_frame(&mut frames).await, None);
+}
+
+/// A replacement that dies while it is being briefed has answered nothing, and
+/// what the learner heard last is still what they heard last.
+#[tokio::test]
+async fn a_failed_briefing_keeps_what_is_owed_and_what_was_heard() {
+    let config = task_config();
+    let task = admitted().await;
+    let (mut closed, _frames) = live_fixture(&task).await;
+    closed.shutdown().await.unwrap();
+    let mut room = task_room(&config, task, closed);
+    room.alive = false;
+    room.owed.asked(HINT_REQUEST.to_owned());
+    room.resume_conversation().await;
+    assert!(!room.alive);
+    assert_eq!(owed(&room), [HINT_REQUEST]);
+
+    let said = GeminiEvent::OutputTranscript("Think about what the stack".to_owned());
+    room.on_gemini_event(Some(said)).await;
+    room.resume_conversation().await;
+    assert_eq!(room.last_reply, "Think about what the stack");
+    assert!(owed(&room).is_empty());
+}
+
+/// Words Gemini transcribes while the learner cannot hear them, muted or with
+/// the page gone, are not in the record of what Jim said.
+#[tokio::test]
+async fn output_the_learner_could_not_hear_is_not_recorded_as_said() {
+    let config = task_config();
+    let task = admitted().await;
+    let (gemini, _frames) = live_fixture(&task).await;
+    let mut room = task_room(&config, task, gemini);
+    let says = |text: &str| Some(GeminiEvent::OutputTranscript(text.to_owned()));
+    room.on_gemini_event(says("What must stay true")).await;
+    room.suppress_output = true;
+    room.on_gemini_event(says(" as the loop advances?")).await;
+    room.suppress_output = false;
+    room.session.page_left();
+    room.on_gemini_event(says(" And why?")).await;
+    room.on_gemini_event(Some(GeminiEvent::TurnComplete)).await;
+    assert_eq!(room.last_reply, "What must stay true");
+}
+
+/// Gemini can end a turn having said nothing. The learner heard no answer, so
+/// a replacement socket still asks for one.
+#[tokio::test]
+async fn a_silent_completion_answers_no_request() {
+    let config = task_config();
+    let task = admitted().await;
+    let (gemini, _frames) = live_fixture(&task).await;
+    let mut room = task_room(&config, task, gemini);
+    room.owed.asked(HINT_REQUEST.to_owned());
+    room.on_gemini_event(Some(GeminiEvent::TurnComplete)).await;
+    assert_eq!(owed(&room), [HINT_REQUEST]);
+    let said = GeminiEvent::OutputTranscript("Look at the stack.".to_owned());
+    room.on_gemini_event(Some(said)).await;
+    assert!(owed(&room).is_empty());
+}
+
+/// Gemini can send the last words of a reply after its completion. Those of a
+/// muted reply were not heard, and are no part of the reply after it.
+#[tokio::test]
+async fn words_trailing_a_muted_reply_stay_out_of_the_next_one() {
+    let config = task_config();
+    let task = admitted().await;
+    let (gemini, _frames) = live_fixture(&task).await;
+    let mut room = task_room(&config, task, gemini);
+    let says = |text: &str| Some(GeminiEvent::OutputTranscript(text.to_owned()));
+    room.suppress_output = true;
+    room.on_gemini_event(Some(GeminiEvent::TurnComplete)).await;
+    assert!(!room.suppress_output);
+    room.owed.asked(HINT_REQUEST.to_owned());
+    room.on_gemini_event(says("Recorded.")).await;
+    assert_eq!(owed(&room), [HINT_REQUEST]);
+    room.on_gemini_event(Some(spoken())).await;
+    room.on_gemini_event(says("What must stay true?")).await;
+    room.on_gemini_event(Some(GeminiEvent::TurnComplete)).await;
+    assert_eq!(room.last_reply, "What must stay true?");
+}
+
+/// The last words of a reply the learner heard can come after its completion
+/// too, and after the learner asked for a hint. They answer nothing: the hint
+/// is still owed and its stall still timed, and they end the reply they belong
+/// to, not the next one.
+#[tokio::test]
+async fn words_trailing_a_heard_reply_answer_no_later_request() {
+    let config = task_config();
+    let task = admitted().await;
+    let (gemini, _frames) = live_fixture(&task).await;
+    let mut room = task_room(&config, task.clone(), gemini);
+    let says = |text: &str| Some(GeminiEvent::OutputTranscript(text.to_owned()));
+    room.on_gemini_event(Some(spoken())).await;
+    room.on_gemini_event(says("What must")).await;
+    room.on_gemini_event(Some(GeminiEvent::TurnComplete)).await;
+    room.owed.asked(HINT_REQUEST.to_owned());
+    room.on_gemini_event(says(" stay true?")).await;
+    assert_eq!(owed(&room), [HINT_REQUEST]);
+    assert!(room.owed.waiting_since().is_some());
+
+    let (replacement, mut frames) = live_fixture(&task).await;
+    room.gemini = replacement;
+    room.resume_conversation().await;
+    assert_eq!(room.last_reply, "What must stay true?");
+    room.on_gemini_event(Some(spoken())).await;
+    assert!(owed(&room).is_empty(), "a new reply answers it");
+    room.on_gemini_event(says("Look at the stack.")).await;
+    room.on_gemini_event(Some(GeminiEvent::TurnComplete)).await;
+    assert_eq!(room.last_reply, "Look at the stack.");
+    room.gemini.shutdown().await.unwrap();
+    let mut asked = String::new();
+    while let Some(frame) = next_frame(&mut frames).await {
+        asked.push_str(&frame);
+    }
+    assert!(asked.contains(HINT_REQUEST), "{asked}");
+}
+
+/// A reply asked to be silent can be transcribed before any audio of it. Its
+/// words are not the end of the reply the learner heard before it.
+#[tokio::test]
+async fn words_of_a_muted_reply_do_not_end_the_one_before_it() {
+    let config = task_config();
+    let task = admitted().await;
+    let (gemini, _frames) = live_fixture(&task).await;
+    let mut room = task_room(&config, task, gemini);
+    let (link, published) = RoomLink::recording("task-room");
+    room.room = link;
+    let says = |text: &str| Some(GeminiEvent::OutputTranscript(text.to_owned()));
+    room.on_gemini_event(says("What must stay true?")).await;
+    room.on_gemini_event(Some(GeminiEvent::TurnComplete)).await;
+    room.suppress_output = true;
+    published.take();
+    room.on_gemini_event(says("Recorded.")).await;
+    assert_eq!(room.last_reply, "What must stay true?");
+    assert!(published.take().is_empty());
+}
+
+/// The last reply is kept up to its bound, and takes nothing the learner was
+/// not there to hear.
+#[tokio::test]
+async fn trailing_words_past_the_bound_or_an_absent_page_are_dropped() {
+    let config = task_config();
+    let task = admitted().await;
+    let (gemini, _frames) = live_fixture(&task).await;
+    let mut room = task_room(&config, task, gemini);
+    room.last_reply = "x".repeat(LAST_REPLY_BYTES - 4);
+    room.end_last_reply("12345").await;
+    assert_eq!(room.last_reply.len(), LAST_REPLY_BYTES - 4);
+    room.end_last_reply("1234").await;
+    assert_eq!(room.last_reply.len(), LAST_REPLY_BYTES);
+
+    room.last_reply.clear();
+    room.session.page_left();
+    room.end_last_reply("Gone.").await;
+    assert!(room.last_reply.is_empty());
+}
+
+/// Only what moves the task into wrap-up is a notice. Anything said before
+/// wrap-up or once in it is owed a reply.
+#[tokio::test]
+async fn only_the_move_into_wrap_up_owes_no_reply() {
+    let config = task_config();
+    let task = admitted().await;
+    let (gemini, _frames) = live_fixture(&task).await;
+    let mut room = task_room(&config, task, gemini);
+    let before = room.session.phase;
+    assert_ne!(before, Phase::WrapUp);
+    room.relay(Phase::WrapUp, "first".to_owned()).await;
+    assert_eq!(owed(&room), ["first"]);
+    room.session.phase = Phase::WrapUp;
+    room.relay(before, "wait".to_owned()).await;
+    assert_eq!(owed(&room), ["first"]);
+    room.relay(Phase::WrapUp, "second".to_owned()).await;
+    assert_eq!(owed(&room), ["first", "second"]);
+}
+
+/// Every word of a short reply can trail its completion. They are that reply,
+/// not more of the one before it.
+#[tokio::test]
+async fn a_reply_transcribed_only_after_its_completion_is_the_last_reply() {
+    let config = task_config();
+    let task = admitted().await;
+    let (gemini, _frames) = live_fixture(&task).await;
+    let mut room = task_room(&config, task, gemini);
+    let (link, published) = RoomLink::recording("task-room");
+    room.room = link;
+    room.last_reply = "An older reply.".to_owned();
+    room.on_gemini_event(Some(spoken())).await;
+    room.on_gemini_event(Some(GeminiEvent::TurnComplete)).await;
+    let said = GeminiEvent::OutputTranscript("Go on.".to_owned());
+    published.take();
+    room.on_gemini_event(Some(said)).await;
+    assert_eq!(room.last_reply, "Go on.");
+    assert!(room.reply.is_empty());
+
+    // The page is sent them too, or its transcript would miss the reply.
+    let sent = published.take();
+    let [crate::livekit::room_link::Sent::Data { topic, message }] = sent.as_slice() else {
+        panic!("one transcript line, not {} packets", sent.len());
+    };
+    assert_eq!(topic.as_deref(), Some(TOPIC_TASK_TRANSCRIPT));
+    assert_eq!(message["role"], "jim");
+    assert_eq!(message["text"], "Go on.");
+}
+
+#[path = "owed.rs"]
+mod owed_requests;

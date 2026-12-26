@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { base, browserSuite, it, openPage, waitForWords } from "./suite.js";
+import { until } from "./wait.js";
 browserSuite();
 it("completed practice shows member advice and only the chosen saved artifacts", async (t) => {
   const page = await openPage(t);
@@ -141,6 +142,59 @@ it("audio-only choice exposes member download and withdrawal without fetching tr
   await page.locator("#peer-download-audio").waitFor({ state: "hidden" });
   assert.equal(deleted, true);
   assert.equal(transcripts, 0);
+});
+
+it("a status read before the audio was deleted does not offer it again", async (t) => {
+  const page = await openPage(t);
+  await page.route("**/api/peer/sessions/audio", (route) =>
+    route.fulfill({
+      json: {
+        sessionId: "audio",
+        status: "complete",
+        version: 10,
+        serverNow: Math.floor(Date.now() / 1000),
+        you: { slot: 0 },
+        members: [
+          { slot: 0, login: "alice" },
+          { slot: 1, login: "bob" },
+        ],
+        settings: { saveTranscript: false, saveAudio: true },
+        currentRound: null,
+      },
+    }),
+  );
+  let advice = 0;
+  await page.route("**/api/peer/sessions/audio/advice", (route) => {
+    advice++;
+    return route.fulfill({ json: { status: "unavailable", advice: [] } });
+  });
+  let reads = 0;
+  let release;
+  await page.route("**/api/peer/sessions/audio/audio/status", async (route) => {
+    if (++reads === 2) await new Promise((resolve) => (release = resolve));
+    return route.fulfill({ json: { status: "ready" } });
+  });
+  await page.route("**/api/peer/sessions/audio/audio", (route) =>
+    route.fulfill({ json: { status: "deleted" } }),
+  );
+  await page.goto(`${base}/peer-interview.html?session=audio`);
+  await page.locator("#peer-download-audio").waitFor({ state: "visible" });
+  await page.evaluate(() =>
+    document.querySelector("#peer-advice-retry").click(),
+  );
+  await until(() => release, "the second status read");
+  await page.locator("#peer-withdraw-audio").click();
+  await page.locator("#peer-download-audio").waitFor({ state: "hidden" });
+  const answered = page.waitForResponse("**/audio/status");
+  release();
+  await (await answered).finished();
+  // Outwaits the page handling the late answer: a download offered again
+  // would have appeared by then.
+  await page.evaluate(() => new Promise((done) => setTimeout(done, 100)));
+  assert.equal(await page.locator("#peer-download-audio").isHidden(), true);
+  assert.match(await page.locator("#peer-audio-note").textContent(), /deleted/);
+  await page.locator("#peer-advice-retry").click();
+  await until(() => advice === 3, "the advice to be asked for again");
 });
 
 it("expired practice artifacts say so instead of offering a retry", async (t) => {

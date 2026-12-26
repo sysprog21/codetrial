@@ -283,6 +283,25 @@ class MemoryCase(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
         return result
 
+    def add_decision(self, topic, summary, path, *sources, ref=None, ok=True):
+        summary_file = self.dir / "summary.md"
+        summary_file.write_text(summary)
+        cited = [arg for source in sources for arg in ("--source", source)]
+        if ref:
+            cited += ["--ref", ref]
+        return self.run_memory(
+            "decisions",
+            "add",
+            "--topic",
+            topic,
+            "--summary-file",
+            str(summary_file),
+            "--path",
+            path,
+            *cited,
+            ok=ok,
+        )
+
     def memory_module(self):
         """memory.py loaded in this process, for cases that patch gh or now."""
         memory = support.load(MEMORY)
@@ -1966,18 +1985,10 @@ class EvidenceSafetyTests(MemoryCase):
         self,
     ):
         self.run_memory("backfill")
-        summary = self.dir / "summary.md"
-        summary.write_text("Local unsupported claim")
-        self.run_memory(
-            "decisions",
-            "add",
-            "--topic",
+        self.add_decision(
             "Local annotation",
-            "--summary-file",
-            str(summary),
-            "--path",
+            "Local unsupported claim",
             "src/livekit.rs",
-            "--source",
             "review_comment:21",
         )
         memory = self.memory_module()
@@ -2195,19 +2206,8 @@ class RepositoryTests(MemoryCase):
 
     def test_every_command_rejects_another_repository_without_touching_history(self):
         self.run_memory("backfill")
-        summary = self.dir / "summary.md"
-        summary.write_text("Retries stay bounded.")
-        self.run_memory(
-            "decisions",
-            "add",
-            "--topic",
-            "retries",
-            "--summary-file",
-            str(summary),
-            "--path",
-            "src/livekit.rs",
-            "--source",
-            "review_comment:21",
+        self.add_decision(
+            "retries", "Retries stay bounded.", "src/livekit.rs", "review_comment:21"
         )
         before, calls = self.snapshot(), self.calls()
         foreign = json.loads(
@@ -3124,21 +3124,8 @@ class RulesTests(MemoryCase):
 
     def test_decisions_refuse_what_they_cannot_do(self):
         self.run_memory("backfill")
-        summary = self.dir / "summary.md"
-        summary.write_text("Bounded.")
-        self.run_memory(
-            "decisions",
-            "add",
-            "--topic",
-            "t",
-            "--summary-file",
-            str(summary),
-            "--path",
-            "src/web",
-            "--source",
-            "review_comment:21",
-            "--source",
-            "review_comment:21",
+        self.add_decision(
+            "t", "Bounded.", "src/web", "review_comment:21", "review_comment:21"
         )
         listed = self.run_memory("decisions", "list", "--ref", "HEAD").stdout
         self.assertIn("sources review_comment:21\n", listed)
@@ -3651,19 +3638,8 @@ class QueryTests(MemoryCase):
         self.run_memory("backfill")
 
     def test_decision_detects_an_old_edit_discovered_after_creation(self):
-        summary = self.dir / "summary.md"
-        summary.write_text("Retries stay bounded.")
-        self.run_memory(
-            "decisions",
-            "add",
-            "--topic",
-            "retries",
-            "--summary-file",
-            str(summary),
-            "--path",
-            "src/livekit.rs",
-            "--source",
-            "review_comment:21",
+        self.add_decision(
+            "retries", "Retries stay bounded.", "src/livekit.rs", "review_comment:21"
         )
         edited = dict(HISTORY)
         edited["{}/issues?since".format(REPO)] = []
@@ -3764,35 +3740,20 @@ class QueryTests(MemoryCase):
         self.assertIn("at the size limit", (bundle / "history.md").read_text())
 
     def test_a_decision_cites_maintainers_and_goes_stale_with_its_source(self):
-        summary = self.dir / "summary.md"
-        summary.write_text("Reconnect retries stay bounded; each one is billed.")
-        refused = self.run_memory(
-            "decisions",
-            "add",
-            "--topic",
+        refused = self.add_decision(
             "retries",
-            "--summary-file",
-            str(summary),
-            "--path",
+            "Reconnect retries stay bounded; each one is billed.",
             "src/livekit.rs",
-            "--source",
             "issue_comment:11",
             ok=False,
         )
         self.assertIn("not a maintainer's", refused.stderr)
-        self.run_memory(
-            "decisions",
-            "add",
-            "--topic",
+        self.add_decision(
             "retries",
-            "--summary-file",
-            str(summary),
-            "--path",
+            "Reconnect retries stay bounded; each one is billed.",
             "src/livekit.rs",
-            "--source",
             "review_comment:21",
-            "--ref",
-            "HEAD",
+            ref="HEAD",
         )
         self.assertIn(
             "[current]", self.run_memory("decisions", "list", "--ref", "HEAD").stdout

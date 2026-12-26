@@ -47,7 +47,6 @@ pub(crate) use {
 // The whole of this module's public surface, named rather than left to fall out
 // of whichever items happen to carry `pub`. A glob would re-export a future
 // `pub fn` here silently; this way adding one is a deliberate line.
-pub use assets::static_file_meta;
 pub use auth::login_config;
 pub use documents::DocumentModels;
 pub use interviews::{REPLAY_RATE_LIMIT, REPORT_RATE_LIMIT};
@@ -1176,7 +1175,7 @@ pub(crate) fn replay_response(
     use crate::recording::SnapshotView;
 
     match view {
-        Ok(SnapshotView::Ready(snapshot)) => json_response(StatusCode::OK, replay_body(&snapshot)),
+        Ok(SnapshotView::Ready(snapshot)) => json_response(StatusCode::OK, replay_body(snapshot)),
         Ok(SnapshotView::Expired) => coded_error(
             StatusCode::GONE,
             "replay_expired",
@@ -1200,21 +1199,22 @@ pub(crate) fn replay_response(
 ///
 /// Private since the fold: `replay_response` above is the only caller, and the
 /// routes that used to build this themselves now go through it.
-fn replay_body(snapshot: &crate::recording::Snapshot) -> Value {
-    json!({
-        "seq": snapshot.seq,
-        "quotaExceeded": snapshot.quota_exceeded,
-        "events": snapshot
-            .events
-            .iter()
-            .map(|(seq, event)| json!({
-                "seq": seq,
-                "kind": event.kind.as_str(),
-                "at": event.at,
-                "payload": event.payload,
-            }))
-            .collect::<Vec<_>>(),
-    })
+///
+/// Payloads are moved in by assignment, since `json!` copies every value it is
+/// given and a replay can hold thousands of them.
+fn replay_body(snapshot: crate::recording::Snapshot) -> Value {
+    let events = snapshot
+        .events
+        .into_iter()
+        .map(|(seq, event)| {
+            let mut row = json!({ "seq": seq, "kind": event.kind.as_str(), "at": event.at });
+            row["payload"] = event.payload;
+            row
+        })
+        .collect();
+    let mut body = json!({ "seq": snapshot.seq, "quotaExceeded": snapshot.quota_exceeded });
+    body["events"] = Value::Array(events);
+    body
 }
 
 /// Room-name suffix. Random, not clock-derived.

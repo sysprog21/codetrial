@@ -583,7 +583,7 @@ async fn terminal_matrix_joins_readers_at_pending_open_boundaries() {
                 rig.gemini.input_cause = Some("tool");
                 let old = rig.gemini.inspect_reader_for_test().unwrap();
                 wait_for_received_usage(&old).await;
-                assert_eq!(rig.gemini.recovery_handle(&rig.keys).is_some(), checkpoint);
+                assert_eq!(rig.gemini.resume_point(&rig.keys).is_some(), checkpoint);
                 rig.loops.deadline_at = tokio::time::Instant::now() + Duration::from_secs(8);
                 let mut stops = rig.stops(cause);
                 let deadline = stops.deadline;

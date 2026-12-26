@@ -516,6 +516,32 @@ fn a_wide_directory_is_reported_until_it_is_split() {
 }
 
 #[test]
+fn a_wide_workspace_root_can_be_allowed_by_the_key_it_is_reported_under() {
+    let workspace = workspace("clean", None, "wide_root");
+    let lib = ["src/lib.rs", "src/main.rs"]
+        .map(|name| workspace.join(name))
+        .into_iter()
+        .find(|path| path.is_file())
+        .expect("the fixture has a crate root");
+    let mut root = std::fs::read_to_string(&lib).unwrap();
+    for n in 1..=16 {
+        root.push_str(&format!("#[path = \"../part{n}.rs\"]\nmod part{n};\n"));
+        let part = format!("pub struct Part{n};\n");
+        std::fs::write(workspace.join(format!("part{n}.rs")), part).unwrap();
+    }
+    std::fs::write(&lib, root).unwrap();
+    assert_eq!(keys(&workspace), ["wide-directory ./"]);
+
+    let allow = workspace.with_extension("allow");
+    std::fs::write(&allow, "wide-directory ./ # listed\n").unwrap();
+    let allowed = run(
+        &workspace,
+        &["--allow", allow.to_str().unwrap(), "--ratchet"],
+    );
+    assert_eq!(allowed.code, Some(0), "{}", allowed.stderr);
+}
+
+#[test]
 fn the_allow_file_suppresses_only_existing_entries_and_notes_what_is_fixed() {
     let workspace = workspace("field_leak", None, "allow");
     let allow = workspace.with_extension("allow");

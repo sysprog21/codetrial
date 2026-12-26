@@ -231,6 +231,16 @@ impl DeliveryEvent for AckEvent {
             candidate_gone,
         )
     }
+
+    fn asks_retry(&self, candidate: &str) -> bool {
+        candidate_asks(
+            "retry_report",
+            Some(crate::runtime::TOPIC_CONTROL),
+            Some(self.sender),
+            candidate,
+            &self.payload,
+        )
+    }
 }
 
 /// A room whose published packets are recorded and answered by
@@ -411,4 +421,47 @@ fn the_candidate_ack_matches_the_receipt_the_agent_accepts() {
     assert!(is_final_report(report));
     assert!(!is_final_report(br#"{"reportRecovery":{}}"#));
     assert!(!is_final_report(b"invalid"));
+}
+
+/// A provisional report is republished to a candidate who rejoins, and they can
+/// ask for a retry while that delivery still waits for its receipt. The page
+/// sends the request once and then waits minutes for the answer, so the
+/// delivery hands it back to the recovery wait. It is no receipt: the packet is
+/// still retransmitted.
+#[tokio::test(start_paused = true)]
+async fn a_retry_asked_for_during_a_delivery_is_left_for_the_recovery_wait() {
+    let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+    let mut events = super::super::RoomEventReader::from(receiver);
+    let retry = br#"{"type":"retry_report"}"#;
+    for (sender_id, payload) in [
+        ("observer", retry.as_slice()),
+        ("candidate", br#"{"type":"thinking"}"#.as_slice()),
+        ("candidate", retry.as_slice()),
+        ("candidate", retry.as_slice()),
+    ] {
+        let sent = sender.send(AckEvent {
+            sender: sender_id,
+            payload: payload.to_vec(),
+        });
+        assert!(sent.is_ok());
+    }
+    let mut published = 0;
+    let delivered = deliver_report(
+        |_| {
+            published += 1;
+            async { Ok::<_, std::io::Error>(()) }
+        },
+        &mut events,
+        "candidate",
+        "room",
+        || true,
+        report_data_packet(serde_json::json!({"incomplete": true})),
+    )
+    .await
+    .unwrap();
+    assert!(!delivered);
+    assert_eq!(published, DELIVERY_ATTEMPTS);
+    let kept = events.try_recv().expect("the retry was kept");
+    assert!(kept.asks_retry("candidate"));
+    assert!(events.try_recv().is_err(), "one request is one retry");
 }

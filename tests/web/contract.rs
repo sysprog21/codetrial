@@ -532,7 +532,7 @@ fn static_problem_bank_and_judges_cover_each_problem() {
             "rejected push keeps later order",
         ),
         ("two-sum", "duplicates"),
-        ("merge-sorted-array", "duplicates"),
+        ("merge-sorted-array", "duplicates and negatives"),
         ("merge-sorted-array", "trailing zero in valid prefix"),
         ("merge-sorted-array", "leading zero in valid prefix"),
         ("merge-sorted-array", "leading zero changes position"),
@@ -540,12 +540,18 @@ fn static_problem_bank_and_judges_cover_each_problem() {
         ("merge-sorted-array", "leading zero in nums2"),
         ("merge-sorted-array", "zero in both inputs"),
         ("merge-sorted-array", "repeated zeros in both inputs"),
-        ("remove-element", "remove every"),
+        ("remove-element", "remove every element"),
         ("remove-element", "last unchecked element is the target"),
         ("remove-element", "only element is the target"),
-        ("remove-duplicates-from-sorted-array", "several duplicate"),
-        ("remove-duplicates-from-sorted-array-ii", "single repeated"),
-        ("majority-element", "not the first"),
+        (
+            "remove-duplicates-from-sorted-array",
+            "several duplicate runs",
+        ),
+        (
+            "remove-duplicates-from-sorted-array-ii",
+            "single repeated value",
+        ),
+        ("majority-element", "not the first value"),
         (
             "majority-element",
             "majority hidden from the ends and the middle",
@@ -563,19 +569,19 @@ fn static_problem_bank_and_judges_cover_each_problem() {
         ),
         ("majority-element", "one negative minority"),
         ("majority-element", "majority dropped by both halves"),
-        ("rotate-array", "k larger"),
+        ("rotate-array", "k larger than length"),
         ("rotate-array", "shift three elements right by seven"),
         ("rotate-array", "shift three elements right by five"),
         ("rotate-array", "shift three elements right by six"),
         ("rotate-array", "shift repeated values right by one"),
         ("rotate-array", "shift three elements right by three"),
         ("rotate-array", "shift a zero item right by one"),
-        ("best-time-to-buy-and-sell-stock", "decreasing"),
+        ("best-time-to-buy-and-sell-stock", "decreasing prices"),
         ("best-time-to-buy-and-sell-stock-ii", "multiple small rises"),
         ("happy-number", "single digit that settles"),
         ("happy-number", "seven steps to one"),
         ("happy-number", "reaches seven before one"),
-        ("jump-game", "late unreachable"),
+        ("jump-game", "late unreachable gap"),
         ("jump-game-ii", "three hops needed"),
         ("jump-game-ii", "two pads with room to spare"),
         ("jump-game-ii", "three pads with room to spare"),
@@ -595,15 +601,15 @@ fn static_problem_bank_and_judges_cover_each_problem() {
             "jump-game-ii",
             "last pad in range beside a farther-reaching pad",
         ),
-        ("h-index", "h capped"),
-        ("insert-delete-getrandom-o1", "removed value"),
+        ("h-index", "h capped by paper count"),
+        ("insert-delete-getrandom-o1", "removed value is not random"),
         ("product-of-array-except-self", "two zeros"),
-        ("gas-station", "wraparound"),
-        ("candy", "plateau between"),
+        ("gas-station", "wraparound start"),
+        ("candy", "plateau between slopes"),
         ("candy", "first outscores the last"),
         ("candy", "long descent"),
         ("candy", "two peaks"),
-        ("trapping-rain-water", "right boundary"),
+        ("trapping-rain-water", "right boundary lower"),
         ("roman-to-integer", "compound subtractive"),
         ("roman-to-integer", "fours in three places"),
         ("roman-to-integer", "subtractive hundreds after thousands"),
@@ -614,7 +620,7 @@ fn static_problem_bank_and_judges_cover_each_problem() {
         ("length-of-last-word", "trailing spaces"),
         ("length-of-last-word", "last word shorter than the first"),
         ("length-of-last-word", "single word without spaces"),
-        ("longest-common-prefix", "empty string"),
+        ("longest-common-prefix", "empty string in list"),
         ("longest-common-prefix", "middle string breaks prefix"),
         ("longest-common-prefix", "same substring appears later"),
         ("longest-common-prefix", "later string ends first"),
@@ -717,7 +723,7 @@ fn static_problem_bank_and_judges_cover_each_problem() {
         ("word-pattern", "many pattern letters share one word"),
         ("valid-anagram", "same letters wrong multiplicity"),
         ("group-anagrams", "duplicate words preserved"),
-        ("contains-duplicate-ii", "k zero"),
+        ("contains-duplicate-ii", "k zero cannot reuse index"),
         ("longest-consecutive-sequence", "duplicates in long run"),
         ("summary-ranges", "negative to positive range"),
         ("insert-interval", "touching endpoints merge"),
@@ -836,7 +842,10 @@ fn static_problem_bank_and_judges_cover_each_problem() {
         ("linked-list-cycle", "five tasks in a loop"),
         ("add-two-numbers", "carry extends result"),
         ("merge-two-sorted-lists", "negative values"),
-        ("copy-list-with-random-pointer", "duplicate values"),
+        (
+            "copy-list-with-random-pointer",
+            "duplicate values different randoms",
+        ),
         ("reverse-linked-list-ii", "negative values"),
         ("reverse-nodes-in-k-group", "k equals one"),
         ("remove-nth-node-from-end-of-list", "remove head"),
@@ -974,7 +983,7 @@ fn static_problem_bank_and_judges_cover_each_problem() {
             "convert-sorted-array-to-binary-search-tree",
             "two values allow either root",
         ),
-        ("merge-intervals", "unsorted"),
+        ("merge-intervals", "unsorted input"),
         ("merge-intervals", "chained overlaps"),
         ("merge-intervals", "later window inside the first"),
         ("merge-intervals", "four windows in one chain"),
@@ -1153,11 +1162,17 @@ fn static_problem_bank_and_judges_cover_each_problem() {
             .unwrap()
             .iter()
             .filter_map(|case| case["label"].as_str())
-            .collect::<Vec<_>>()
-            .join(" | ");
+            .collect::<Vec<_>>();
+
+        // The whole name, which some fixtures follow with ": " and the input. A
+        // substring would be met by another case that happens to contain it.
+        let covered = labels.iter().any(|have| {
+            have.strip_prefix(label)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(": "))
+        });
         assert!(
-            labels.contains(label),
-            "{id} judge fixtures should cover the {label} case, got: {labels}"
+            covered,
+            "{id} judge fixtures should cover the {label} case, got: {labels:?}"
         );
     }
 }

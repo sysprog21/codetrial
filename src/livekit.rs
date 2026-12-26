@@ -953,7 +953,7 @@ async fn on_candidate_input(
                     thinking_transcript_grace(silence_ms),
                 );
             }
-            if let Err(error) = flush_candidate_audio(context.gemini, context.media).await {
+            if let Err(error) = context.media.flush_audio(context.gemini).await {
                 eprintln!(
                     "Gemini recovered audio flush failed ({error}); waiting for the close to be reported"
                 );
@@ -1216,11 +1216,7 @@ pub(crate) async fn run_room_with_slot(
     // Names this run on every usage line. Milliseconds rather than the
     // dispatch's seconds, so a room retried within the same second is not
     // summed with the run before it.
-    let session_id = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| {
-            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
-        });
+    let session_id = crate::current_epoch_millis();
     let keys = Arc::new(GeminiKeys::from_config(config));
     let session = open_session(
         config,

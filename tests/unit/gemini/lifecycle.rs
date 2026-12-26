@@ -50,3 +50,25 @@ async fn a_failed_close_releases_the_connection_while_the_session_is_kept() {
         .unwrap();
     session.shutdown().await.unwrap();
 }
+
+/// A checkpoint is dated when its frame arrived, the clock the frame's events
+/// carry, so what the room heard after it is measured against one time.
+#[tokio::test]
+async fn a_checkpoint_is_dated_when_its_frame_arrived() {
+    let config = live_config(&[]);
+    let boot = crate::runtime::bootstrap(&config, "dated-checkpoint", Some("two-sum"), 45);
+    let (url, server) = live_server(|mut socket| async move {
+        let frame = r#"{"sessionResumptionUpdate":{"newHandle":"h","resumable":true},"serverContent":{"turnComplete":true}}"#;
+        socket.send(Message::Text(frame.into())).await.unwrap();
+        std::future::pending::<()>().await;
+    })
+    .await;
+    let mut session = open_live_session_at(&url, &boot, None).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), session.next_event())
+        .await
+        .expect("the frame arrives")
+        .expect("the turn completed");
+    assert_eq!(session.checkpoint_at(), session.event_received_at());
+    session.shutdown().await.unwrap();
+    server.abort();
+}

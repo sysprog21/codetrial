@@ -2,6 +2,15 @@ use super::{PeerResult, Round, Session};
 use rusqlite::{Connection, params};
 use serde_json::Value;
 
+impl Session {
+    /// Whether a round may start: both members are here and say they are ready.
+    pub(crate) fn both_ready(&self) -> bool {
+        self.members.len() == 2
+            && self.members.iter().all(|m| m.entered_at.is_some())
+            && self.ready == [true; 2]
+    }
+}
+
 fn version(s: &Session, body: &Value) -> PeerResult<()> {
     if body["expectedVersion"].as_u64() != Some(s.version) {
         Err("version_conflict")
@@ -41,7 +50,7 @@ pub(crate) fn action(
         }
         "leave" => {
             s.members[slot].entered_at = None;
-            s.members[slot].ready = false;
+            s.ready[slot] = false;
             if s.current_round.is_none() {
                 s.start_confirmed = [false; 2];
             }
@@ -73,7 +82,7 @@ pub(crate) fn action(
             {
                 Err("waiting_for_partner")
             } else {
-                s.members[slot].ready = ready;
+                s.ready[slot] = ready;
                 s.start_confirmed = [false; 2];
                 Ok(())
             }
@@ -84,9 +93,7 @@ pub(crate) fn action(
             }
             if s.current_round.is_some() {
                 Err("round_active")
-            } else if s.members.len() != 2
-                || s.members.iter().any(|m| !m.ready || m.entered_at.is_none())
-            {
+            } else if !s.both_ready() {
                 Err("waiting_for_partner")
             } else {
                 let (consented, confirmed) = (s.observer_consented[slot], s.start_confirmed[slot]);

@@ -19,7 +19,6 @@ test("an attempt starts preparing, in Python, with nothing in flight", () => {
   assert.equal(st.language, "python");
   assert.equal(st.revisionId, "initial");
   for (const flag of [
-    "runBusy",
     "actionPending",
     "startUnconfirmed",
     "reviewPolling",
@@ -33,6 +32,7 @@ test("an attempt starts preparing, in Python, with nothing in flight", () => {
     "builtIn",
     "serverClockOffset",
     "startViolation",
+    "runRevision",
     "acknowledgedAt",
     "media",
     "detector",

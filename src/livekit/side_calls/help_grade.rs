@@ -89,13 +89,15 @@ impl HelpGrades {
             self.considered_to = state.transcript.len();
             return None;
         }
-        // Nothing new since the last look: no transcript copy on this tick.
-        if self.considered_to >= state.transcript.len() {
+
+        // The next turn has no reply yet, or one of the two lines may still
+        // grow: no transcript copy on this tick.
+        let open = turns.open_lines();
+        if !has_closed_reply(self.considered_to, state.transcript.len(), &open) {
             return None;
         }
         let lines = help_transcript(state);
         let brief = problem.variant().brief_text();
-        let open = turns.open_lines();
         let (due, considered) = due_help_grade(&lines, self.considered_to, &brief, &open);
         self.considered_to = considered;
         let line = due?;
@@ -254,6 +256,13 @@ fn parse_help_grade(text: &str) -> Option<HelpGrade> {
         level: u8::try_from(level).ok()?,
         question,
     })
+}
+
+/// Whether the turn at `line` of `lines` has a reply after it, with neither
+/// still among the `open` lines.
+fn has_closed_reply(line: usize, lines: usize, open: &[usize]) -> bool {
+    let reply = line + 1;
+    reply < lines && !open.contains(&line) && !open.contains(&reply)
 }
 
 /// The first interviewer turn from `from` worth grading, with the index the

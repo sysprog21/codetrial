@@ -1,4 +1,5 @@
-//! A recorded Repeat and the comment that adds to it, kept apart from
+//! A recorded Repeat and the comment that adds to it, and what becomes of a
+//! step's evidence when the code it is about changes under it. Kept apart from
 //! `tests/agent/framework.rs`, which is at its size ceiling; like it, this
 //! compiles as a module of the `tests/agent.rs` binary.
 
@@ -1064,4 +1065,167 @@ fn a_part_of_a_recorded_quote_is_not_recorded_again_after_an_edit() {
     let part = "and one new interval, and I return the whole list";
     assert!(judge(&mut state, repeat(part, "Part.")).is_empty());
     assert_eq!(repeat_rows(&state), 1);
+}
+
+/// A judgment about code rewritten while it was out is dropped, and the answer
+/// it quoted was marked read when it went out. The window opens again, as it
+/// does for a call that failed, or an explanation given last is never recorded.
+#[test]
+fn a_judgment_dropped_for_rewritten_code_leaves_its_turn_to_be_read_again() {
+    let problem = get_problem(Some("insert-interval"));
+    let said = "sorting takes n log n time and constant extra space";
+    let mut state = with_written_code(RuntimeState::default());
+    record_observed(&mut state, "coding");
+    receive_test_run(&mut state);
+    state.transcript.push(format!("Candidate: {said}"));
+    let answer = json!({"steps": [
+        {"step": "optimizations", "quote": said, "summary": "s"}]})
+    .to_string();
+
+    take_phase_judge_window(&mut state, problem);
+    state.code = "def solve(nums):\n    nums.sort()\n    return list(nums)\n".to_string();
+    assert!(apply_phase_judgment(&mut state, &answer).is_empty());
+    assert!(phase_judge_due(&state), "nothing else was said since");
+
+    let window = take_phase_judge_window(&mut state, problem);
+    assert!(window.contains(said), "{window}");
+    assert_eq!(apply_phase_judgment(&mut state, &answer).len(), 1);
+}
+
+/// Looking at an untouched starter while the call is out closes the step, since
+/// there is no written work on screen, but only until the work is back.
+#[test]
+fn a_judgment_that_lands_on_a_starter_is_read_again_beside_the_work() {
+    let problem = get_problem(Some("insert-interval"));
+    let said = "sorting takes n log n time and constant extra space";
+    let mut state = with_written_code(RuntimeState::default());
+    record_observed(&mut state, "coding");
+    receive_test_run(&mut state);
+    state.transcript.push(format!("Candidate: {said}"));
+    let answer = json!({"steps": [
+        {"step": "optimizations", "quote": said, "summary": "s"}]})
+    .to_string();
+
+    take_phase_judge_window(&mut state, problem);
+    let work = std::mem::take(&mut state.code);
+    assert!(apply_phase_judgment(&mut state, &answer).is_empty());
+    assert!(!phase_judge_due(&state), "the starter has nothing to judge");
+
+    state.code = work;
+    assert!(phase_judge_due(&state), "nothing else was said since");
+    take_phase_judge_window(&mut state, problem);
+    assert_eq!(apply_phase_judgment(&mut state, &answer).len(), 1);
+}
+
+/// Deleting a character can leave too little typed to count as work, closing
+/// the step, while being too small an edit to count as a rewrite. The step is
+/// open again once the character is back, so the answer is read again. An
+/// answer about a step there was no work for opens nothing.
+#[test]
+fn a_judgment_that_lands_while_the_work_is_a_character_short_is_read_again() {
+    let problem = get_problem(Some("insert-interval"));
+    let said = "sorting takes n log n time and constant extra space";
+    let mut state = with_written_code(RuntimeState::default());
+    record_observed(&mut state, "coding");
+    receive_test_run(&mut state);
+    state.code = "x=123".to_string();
+    state.transcript.push(format!("Candidate: {said}"));
+    let answer = json!({"steps": [
+        {"step": "optimizations", "quote": said, "summary": "s"}]})
+    .to_string();
+
+    take_phase_judge_window(&mut state, problem);
+    state.code = "x=12".to_string();
+    assert!(apply_phase_judgment(&mut state, &answer).is_empty());
+    assert!(!phase_judge_due(&state), "four characters are no work");
+    state.code = "x=123".to_string();
+    assert!(phase_judge_due(&state), "nothing else was said since");
+
+    state.code = "x=12".to_string();
+    take_phase_judge_window(&mut state, problem);
+    assert!(apply_phase_judgment(&mut state, &answer).is_empty());
+    assert_ne!(state.judged_transcript_lines, 0, "it was not asked about");
+
+    state.code = "x=123".to_string();
+    state.judged_transcript_lines = 0;
+    take_phase_judge_window(&mut state, problem);
+    assert_eq!(apply_phase_judgment(&mut state, &answer).len(), 1);
+}
+
+/// The end carries the buffer the interview ended on. When it returns to code a
+/// run already tested, that run is Test, as it is when a code packet brings the
+/// same buffer back; any other buffer was never tested.
+#[test]
+fn ending_on_a_tested_buffer_records_test() {
+    let tested = "def solve(nums):\n    return sorted(nums)\n";
+    for (ends_on, expected) in [
+        (tested, 1),
+        ("def solve(nums):\n    nums.sort()\n    return nums\n", 0),
+    ] {
+        let mut state = with_written_code(RuntimeState::default());
+        state.language = "python".to_string();
+        state
+            .code_templates
+            .insert("c".to_string(), "int main(void) {}\n".to_string());
+        state.code = tested.to_string();
+        apply_data_event(
+            &mut state,
+            TOPIC_CODE_UPDATE,
+            &json!({"code": "int main(void) {}\n", "language": "c"}),
+            99.0,
+        );
+        apply_data_event(
+            &mut state,
+            TOPIC_TEST_RESULTS,
+            &json!({"passed": 1, "total": 1, "code": tested, "language": "python"}),
+            99.0,
+        );
+        assert_eq!(state.framework_evidence, [], "the C starter is shown");
+        let ended = apply_data_event(
+            &mut state,
+            TOPIC_CONTROL,
+            &json!({"type": "end_interview", "code": ends_on, "language": "python"}),
+            99.0,
+        );
+        assert!(ended.finish_interview.is_some() && ended.generate_reply.is_none());
+        let rows = state
+            .framework_evidence
+            .iter()
+            .filter(|row| row.phase == FrameworkPhase::Test)
+            .count();
+        assert_eq!(rows, expected, "{ends_on}");
+    }
+}
+
+/// An end that names a language and carries no code leaves the other tab's
+/// buffer in place. That buffer is not the tested code, even when it reads the
+/// same.
+#[test]
+fn an_end_that_only_moves_the_language_records_no_test() {
+    let tested = "def solve(nums):\n    return sorted(nums)\n";
+    for code in [json!(null), json!(tested)] {
+        let expected = usize::from(code.is_string());
+        let mut state = with_written_code(RuntimeState::default());
+        state.language = "javascript".to_string();
+        state.code = tested.to_string();
+        apply_data_event(
+            &mut state,
+            TOPIC_TEST_RESULTS,
+            &json!({"passed": 1, "total": 1, "code": tested, "language": "python"}),
+            99.0,
+        );
+        assert_eq!(state.framework_evidence, [], "another tab is shown");
+        apply_data_event(
+            &mut state,
+            TOPIC_CONTROL,
+            &json!({"type": "end_interview", "code": code, "language": "python"}),
+            99.0,
+        );
+        let rows = state
+            .framework_evidence
+            .iter()
+            .filter(|row| row.phase == FrameworkPhase::Test)
+            .count();
+        assert_eq!(rows, expected, "{code}");
+    }
 }

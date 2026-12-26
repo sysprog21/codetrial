@@ -553,7 +553,7 @@ function releaseAnalyserNodes() {
 /// page again keeps a suspended context, which is the state it was already in.
 let gestureResumePending = false;
 
-export function resumeAnalyserOnGesture() {
+function resumeAnalyserOnGesture() {
   if (!jimAnalyserContext || jimAnalyserContext.state !== "suspended") return;
   // LiveKit re-subscribes Jim on every reconnect, so this runs more than once.
   // Without the guard a context that stays suspended across two subscribes
@@ -580,7 +580,7 @@ export function resumeAnalyserOnGesture() {
   document.addEventListener("keydown", resume, true);
 }
 
-export function jimAmplitude() {
+function jimAmplitude() {
   if (!jimAnalyser || !jimAnalyserSamples) return 0;
   jimAnalyser.getByteTimeDomainData(jimAnalyserSamples);
   jimAnalyserPeaks.push(peakLevel(jimAnalyserSamples));

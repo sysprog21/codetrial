@@ -123,7 +123,7 @@ function leafClass(node) {
 }
 
 /// The colored ranges of `code`, in order and without overlaps.
-export function chiselRanges(code) {
+function chiselRanges(code) {
   // A defense's lines are parsed once per redraw, so they get far more than
   // the editor's keystroke budget: a cold first parse on a slow machine
   // would otherwise be cancelled and leave them plain.

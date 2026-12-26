@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::num::IntErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 mod peer_observer;
 pub(crate) use peer_observer::{
@@ -152,13 +152,30 @@ const REQUIRED_KEYS: &[&str] = &[
 /// One parser for every `KEY=value` file this binary reads, so a line accepted
 /// for the primary config is accepted for a provider file too.
 pub fn read_config_file(path: &Path) -> Result<Vec<(String, String)>, String> {
-    let text =
-        std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    ConfigFile::read(path.to_path_buf())?.pairs()
+}
 
-    // By number, never by its text: the message reaches the console, a log file
-    // and a launcher's window, and a malformed line can hold a secret.
-    parse_config(&text)
-        .map_err(|number| format!("{}: line {number} is not KEY=value", path.display()))
+/// A config file as one read found it, so a launch and the Change keys page it
+/// serves work from the same text. No `Debug`: it holds keys.
+pub struct ConfigFile {
+    pub path: PathBuf,
+    pub(crate) text: String,
+}
+
+impl ConfigFile {
+    pub fn read(path: PathBuf) -> Result<Self, String> {
+        let text = std::fs::read_to_string(&path)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        Ok(Self { path, text })
+    }
+
+    /// A malformed line is named by number, never by its text: the message
+    /// reaches the console, a log file and a launcher's window, and the line
+    /// can hold a secret.
+    pub(crate) fn pairs(&self) -> Result<Vec<(String, String)>, String> {
+        parse_config(&self.text)
+            .map_err(|number| format!("{}: line {number} is not KEY=value", self.path.display()))
+    }
 }
 
 /// The pairs in `text`, or the number, counted from 1, of the first line that
@@ -415,7 +432,7 @@ pub(crate) fn livekit_host_is_csp_safe(authority: &str) -> bool {
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-'))
     };
-    host_is_safe && port.is_none_or(|port| port.parse::<u16>().is_ok_and(|port| port != 0))
+    host_is_safe && port.is_none_or(|port| port_number(port).is_some())
 }
 
 /// Rejects what the URL's consumers would otherwise have to cope with: an
@@ -1282,7 +1299,7 @@ fn validate_template_base_url(url: &str) -> Result<(), String> {
         return Err("has a scheme but no host".to_string());
     }
     if let Some(port) = port
-        && port.parse::<u16>().ok().is_none_or(|port| port == 0)
+        && port_number(port).is_none()
     {
         return Err("has a port Egress cannot connect to".to_string());
     }
@@ -1317,6 +1334,16 @@ fn split_authority(authority: &str) -> Option<(&str, Option<&str>)> {
         Some((host, port)) => (host, Some(port)),
         None => (authority, None),
     })
+}
+
+/// A port something can connect to. Digits only, since `parse` also takes a
+/// leading `+`, which a URL parser refuses.
+fn port_number(port: &str) -> Option<u16> {
+    port.bytes()
+        .all(|byte| byte.is_ascii_digit())
+        .then(|| port.parse().ok())
+        .flatten()
+        .filter(|port| *port != 0)
 }
 
 fn host_of(authority: &str) -> &str {
@@ -1384,11 +1411,14 @@ pub fn same_livekit_project(left: &str, right: &str) -> bool {
             return None;
         }
         let default_port = match scheme.to_ascii_lowercase().as_str() {
-            "wss" | "https" => "443",
-            "ws" | "http" => "80",
-            _ => "",
+            "wss" | "https" => 443,
+            "ws" | "http" => 80,
+            _ => return None,
         };
-        let port = port.filter(|port| !port.is_empty()).unwrap_or(default_port);
+        let port = match port.filter(|port| !port.is_empty()) {
+            Some(port) => port_number(port)?,
+            None => default_port,
+        };
         Some(format!("{host}:{port}"))
     }
     match (authority(left), authority(right)) {
@@ -1396,3 +1426,7 @@ pub fn same_livekit_project(left: &str, right: &str) -> bool {
         _ => false,
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/root/config.rs"]
+mod tests;

@@ -60,6 +60,7 @@ export function mountUpdateNotice({
   // dismissal and show the same release again.
   let dismissed = null;
   let timer = null;
+  let latestCheck = 0;
 
   function hide() {
     shown = null;
@@ -92,13 +93,18 @@ export function mountUpdateNotice({
     });
   }
 
+  /// Whether to ask again on the hour. A restored page can ask while the
+  /// hourly check still waits on the server; only the newest check's answer
+  /// counts, so one schedule is kept and an older answer undoes nothing.
   async function check() {
+    const mine = ++latestCheck;
     let answer;
     try {
       answer = await fetchJson("/api/update");
     } catch {
       return false;
     }
+    if (mine !== latestCheck) return false;
     // A server restarted with the check off takes the notice down too, since
     // nothing will ask again until the next load.
     if (answer?.enabled !== true) {
@@ -119,8 +125,6 @@ export function mountUpdateNotice({
     return true;
   }
 
-  // A restored page can ask while the hourly check still waits on the server,
-  // and both then schedule one. The first of the two to fire cancels the other.
   async function refresh() {
     clearTimeout(timer);
     if (!(await check())) return;

@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::Write;
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use axum::Json;
@@ -17,13 +17,14 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 
+use crate::config::ConfigFile;
+
 use super::{AppState, RoomDispatcher, error_response, json_response, server_error};
 
 /// What Change keys needs of the launch serving it. No `Debug`: it holds keys.
 pub struct SetupContext {
     /// The config file this launch read, and what it held then.
-    path: PathBuf,
-    contents: String,
+    file: ConfigFile,
     /// What this launch runs on: the environment, that file and the flags.
     values: BTreeMap<String, String>,
     port: u16,
@@ -49,17 +50,18 @@ impl SetupContext {
     /// A config that is a symlink is not offered either: renaming the new file
     /// over it would replace the link and leave its target unchanged.
     pub fn new(
-        path: PathBuf,
+        file: ConfigFile,
         values: BTreeMap<String, String>,
         bound: SocketAddr,
         code: Option<String>,
         trusted_proxy_hops: u32,
     ) -> Option<Self> {
         let code = code.filter(|_| bound.ip().is_loopback() && trusted_proxy_hops == 0)?;
-        let contents = String::from_utf8(regular_file(&path).ok()??).ok()?;
+        if !std::fs::symlink_metadata(&file.path).ok()?.is_file() {
+            return None;
+        }
         Some(Self {
-            path,
-            contents,
+            file,
             values,
             port: bound.port(),
             code,
@@ -85,9 +87,9 @@ impl SetupContext {
 
     /// Whether the config file still holds what this launch read.
     async fn unchanged(&self) -> std::io::Result<bool> {
-        let path = self.path.clone();
+        let path = self.file.path.clone();
         let read = tokio::task::spawn_blocking(move || regular_file(&path)).await??;
-        Ok(read.is_some_and(|contents| contents == self.contents.as_bytes()))
+        Ok(read.is_some_and(|contents| contents == self.file.text.as_bytes()))
     }
 
     /// Refuses a save over a file that is not what this launch read, with
@@ -99,7 +101,7 @@ impl SetupContext {
             Ok(false) => Some(error_response(StatusCode::CONFLICT, changed)),
             Err(error) => Some(server_error(&format!(
                 "could not read {}: {error}",
-                self.path.display()
+                self.file.path.display()
             ))),
         }
     }
@@ -162,8 +164,8 @@ impl SetupContext {
             // left to win over the key that was just entered.
             replacements.push(("GOOGLE_API_KEYS", ""));
         }
-        let contents = merge(&self.contents, &replacements);
-        if contents == self.contents {
+        let contents = merge(&self.file.text, &replacements);
+        if contents == self.file.text {
             return error_response(
                 StatusCode::BAD_REQUEST,
                 "Nothing to change: every field is blank or matches the config file.",
@@ -206,14 +208,17 @@ impl SetupContext {
 
         // The turn goes with the write: a client that hangs up drops this
         // future, and the write finishes without it.
-        let path = self.path.clone();
+        let path = self.file.path.clone();
         let written = tokio::task::spawn_blocking(move || {
             let _saving = saving;
             replace_file(&path, &contents)
         })
         .await;
         if let Err(error) = written.unwrap_or_else(|error| Err(error.into())) {
-            return server_error(&format!("could not write {}: {error}", self.path.display()));
+            return server_error(&format!(
+                "could not write {}: {error}",
+                self.file.path.display()
+            ));
         }
         json_response(StatusCode::OK, json!({ "saved": true }))
     }

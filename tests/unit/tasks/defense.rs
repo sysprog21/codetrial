@@ -236,6 +236,11 @@ fn the_first_divergence_is_the_bug_models_cycle_of_the_first_differing_record() 
             (5, "pc=0000000c x".to_owned())
         ]
     );
+    assert_eq!(
+        retire_window(bug, 3, 2),
+        [(3, "pc=00000004 b".to_owned())],
+        "the cycle the window ends at is outside it"
+    );
 }
 
 /// The retire log is the student's own harness output, so an idle count can

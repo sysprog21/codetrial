@@ -3,7 +3,6 @@
 
 use futures_util::StreamExt;
 use serde_json::{Value, json};
-use std::collections::VecDeque;
 use tokio::time::{Duration, Instant};
 
 use super::RoomLease;
@@ -24,9 +23,13 @@ use crate::tasks::access::PinnedTask;
 use crate::tasks::session::{Cause, ErrorMessage, Interviewer, MAX_TURN_BYTES, TaskSession};
 use crate::tasks::{MAX_CODE_BYTES, Phase, default_number};
 
+mod owed;
 mod recovery;
+mod transcript;
 
+use owed::Owed;
 use recovery::RecoveryBudget;
+use transcript::{Words, transcript_line};
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
@@ -166,16 +169,17 @@ async fn retire_socket(
 }
 
 /// Tells a replacement socket where the task stands and what the dropped one
-/// missed, then replays queued context. A reply owed for speech the old socket
-/// never answered is asked for with the briefing, unless queued context is
-/// about to ask for one anyway; without that, Jim stayed silent until the
+/// missed, then sends each request in `owed`, which are owed until this socket
+/// answers them; on failure `owed` does not change. A reply owed for speech the
+/// old socket never answered is asked for with the briefing, unless a request
+/// is about to ask for one anyway; without that, Jim stayed silent until the
 /// learner spoke again.
 async fn brief_replacement(
     gemini: &mut GeminiLiveSession,
     session: &mut TaskSession,
     last_reply: &str,
     unanswered: &str,
-    pending: &mut VecDeque<String>,
+    owed: &mut Owed,
 ) -> Result<(), Error> {
     session.reply_retired(unanswered);
     let briefing = format!(
@@ -187,30 +191,15 @@ async fn brief_replacement(
         session.learner_state(),
         recovery_conversation(session, last_reply, unanswered)
     );
-    let owed = !unanswered.trim().is_empty() && pending.is_empty();
-    gemini.send_context(&briefing, owed).await?;
-    while let Some(context) = pending.pop_front() {
-        if let Err(error) = gemini.send_text(&context).await {
-            pending.push_front(context);
-            return Err(error);
-        }
+    let speech = !unanswered.trim().is_empty();
+    gemini
+        .send_context(&briefing, speech && !owed.owes_reply())
+        .await?;
+    for turn in owed.turns() {
+        gemini.send_text(&turn).await?;
     }
+    owed.sent_all(speech);
     Ok(())
-}
-
-/// The most of one spoken turn the page is sent for the transcript it keeps.
-const MAX_TRANSCRIPT_CHARS: usize = 4000;
-
-/// One line of the conversation for the page to keep, `role` being `learner`
-/// or `jim`. The learner's carries the id of the turn the review cites.
-fn transcript_line(role: &str, turn_id: Option<&str>, text: &str, at: u64) -> Value {
-    json!({
-        "version": 1,
-        "role": role,
-        "turnId": turn_id,
-        "at": at,
-        "text": text.trim().chars().take(MAX_TRANSCRIPT_CHARS).collect::<String>(),
-    })
 }
 
 /// A `task_error`, typed, so its shape is checked where it is written.
@@ -330,14 +319,12 @@ struct TaskRoom<'a> {
     reply: String,
     last_reply: String,
     suppress_output: bool,
+    words: Words,
 
-    pending_context: VecDeque<String>,
-    /// The last platform request sent that nothing has answered yet. A
-    /// socket that drops before replying leaves it for the replacement to
-    /// answer; otherwise a hint whose rung was spent is never heard.
-    unanswered_context: Option<String>,
-    /// Since when a reply has been owed with nothing back from the socket.
-    reply_owed_since: Option<Instant>,
+    /// The platform requests nothing has answered yet. A socket that drops
+    /// before replying leaves them for the replacement to answer; otherwise a
+    /// hint whose rung was spent is never heard.
+    owed: Owed,
     disconnected_at: Option<Instant>,
     /// When the pending wrap-up question was asked.
     wrap_up_asked_at: Option<u64>,
@@ -370,19 +357,39 @@ impl TaskRoom<'_> {
         publish_session_state(&self.room, &self.session, &mut self.published_seq, force).await;
     }
 
-    /// Sends `context` to the interviewer now, or keeps it for the next socket
-    /// when none is open or the learner's page has left the room.
-    async fn send_or_queue(&mut self, context: String) {
-        if self.alive {
-            if self.gemini.send_text(&context).await.is_err() {
-                self.alive = false;
-                self.pending_context.push_back(context);
-            } else {
-                self.reply_owed_since = Some(Instant::now());
-                self.unanswered_context = Some(context);
-            }
+    /// Whether the interviewer has been sent `context` now. A socket that
+    /// cannot take it is dead.
+    async fn send(&mut self, context: &str) -> bool {
+        self.alive = self.alive && self.gemini.send_text(context).await.is_ok();
+        self.alive
+    }
+
+    /// Sends a request to the interviewer now, or keeps it for the next socket
+    /// when none is open. Either way it is owed a reply.
+    async fn send_or_queue(&mut self, request: String) {
+        if self.send(&request).await {
+            self.owed.asked(request);
         } else {
-            self.pending_context.push_back(context);
+            self.owed.queue(request);
+        }
+    }
+
+    /// Passes on what the session has for the interviewer. What moves the task
+    /// `from` another phase into wrap-up only tells Jim to wait for the
+    /// questions, so no reply is owed to it.
+    async fn relay(&mut self, from: Phase, context: String) {
+        if from == self.session.phase || self.session.phase != Phase::WrapUp {
+            self.send_or_queue(context).await;
+        } else {
+            self.notify(context).await;
+        }
+    }
+
+    /// Tells the interviewer something that asks for no reply, now or once a
+    /// socket is open.
+    async fn notify(&mut self, context: String) {
+        if !self.send(&context).await {
+            self.owed.queue_notice(context);
         }
     }
 
@@ -495,6 +502,8 @@ impl TaskRoom<'_> {
 
         match result {
             Ok(mut context) => {
+                // A new target alone, once no hint is left, asks Jim nothing.
+                let asks = context.is_some();
                 if previous_phase != self.session.phase
                     || previous_target != self.session.active_target_id
                 {
@@ -508,7 +517,11 @@ impl TaskRoom<'_> {
                 // An attempt ended under a rule or by a failure gets no model
                 // turn, not even a closing line.
                 if let Some(context) = context.filter(|_| !self.session.ended_short()) {
-                    self.send_or_queue(context).await;
+                    if asks {
+                        self.relay(previous_phase, context).await;
+                    } else {
+                        self.notify(context).await;
+                    }
                 }
 
                 // The handshake is answered with the state even when nothing in
@@ -571,26 +584,42 @@ impl TaskRoom<'_> {
         if self.session.ended_short() {
             return;
         }
+        let mid_reply = self.words == Words::Current;
+        match &event {
+            Some(GeminiEvent::Audio { .. }) => self.words = Words::Current,
+            Some(GeminiEvent::OutputTranscript(_)) if self.words == Words::Muted => return,
+            Some(GeminiEvent::OutputTranscript(tail))
+                if self.words == Words::Heard && !self.suppress_output =>
+            {
+                return self.end_last_reply(tail).await;
+            }
+            Some(GeminiEvent::OutputTranscript(text)) if !text.trim().is_empty() => {
+                self.words = Words::Current;
+            }
+            _ => {}
+        }
         let listening = self.session.page_present();
-        if matches!(
-            event,
+        match event {
+            // A muted turn was asked to say nothing, so its silence says
+            // nothing of the requests.
+            Some(GeminiEvent::TurnComplete) => {
+                self.owed.completed(!mid_reply && !self.suppress_output);
+            }
             Some(
                 GeminiEvent::Audio { .. }
-                    | GeminiEvent::OutputTranscript(_)
-                    | GeminiEvent::TurnComplete
-                    | GeminiEvent::ToolCall(_)
-            )
-        ) {
-            self.reply_owed_since = None;
-
-            // Output the page was not there to hear leaves the request owed, so
-            // a replacement socket asks it again.
-            if listening
-                && !self.suppress_output
-                && !matches!(event, Some(GeminiEvent::ToolCall(_)))
-            {
-                self.unanswered_context = None;
+                | GeminiEvent::OutputTranscript(_)
+                | GeminiEvent::ToolCall(_),
+            ) => {
+                // Only what the learner hears answers a request; otherwise a
+                // replacement socket asks it again. The rest of a reply already
+                // under way answers none made since.
+                if listening && !self.suppress_output && !mid_reply && self.words == Words::Current
+                {
+                    self.owed.reply_began();
+                }
+                self.owed.produced();
             }
+            _ => {}
         }
         match event {
             Some(GeminiEvent::Audio { bytes, mime_type }) if listening && !self.suppress_output => {
@@ -609,7 +638,7 @@ impl TaskRoom<'_> {
                     self.session.mark_overflow();
                 }
             }
-            Some(GeminiEvent::OutputTranscript(text)) => {
+            Some(GeminiEvent::OutputTranscript(text)) if listening && !self.suppress_output => {
                 if self.reply.len() + text.len() <= LAST_REPLY_BYTES {
                     self.reply.push_str(&text);
                 }
@@ -664,7 +693,7 @@ impl TaskRoom<'_> {
                     self.alive = false;
                 } else {
                     // The model owes the turn the answers continue.
-                    self.reply_owed_since = Some(Instant::now());
+                    self.owed.expect_turn();
                 }
                 self.publish_state(false).await;
             }
@@ -706,17 +735,31 @@ impl TaskRoom<'_> {
         })
     }
 
+    /// Adds words that trailed the last reply to it. They answer nothing asked
+    /// since, so what is owed stays owed.
+    async fn end_last_reply(&mut self, tail: &str) {
+        if self.session.page_present() && self.last_reply.len() + tail.len() <= LAST_REPLY_BYTES {
+            self.last_reply.push_str(tail);
+            self.publish_reply(tail).await;
+        }
+    }
+
+    async fn publish_reply(&self, text: &str) {
+        let line = transcript_line("jim", None, text, crate::current_epoch_seconds());
+        publish(&self.room, TOPIC_TASK_TRANSCRIPT, &line).await;
+    }
+
     async fn on_turn_complete(&mut self) {
         // Whatever completes now is the reply to the recording request, if one
-        // was sent: the model has had its chance to call the tool. That reply
-        // was muted, so a replacement socket is not told it was heard.
-        let muted_recording = self.wrap_up_recording_since.take().is_some();
-        let reply = std::mem::take(&mut self.reply);
+        // was sent: the model has had its chance to call the tool.
+        self.wrap_up_recording_since = None;
 
-        // What the learner hears in the room, for the page's transcript; a
-        // reply that was muted, as to a recording request, was never heard.
-        let heard = (!muted_recording && !reply.trim().is_empty()).then(|| reply.clone());
-        if !muted_recording && !reply.trim().is_empty() {
+        // What the learner heard in the room, for the page's transcript and a
+        // replacement's briefing; muted words never entered it.
+        let reply = std::mem::take(&mut self.reply);
+        let heard = !reply.trim().is_empty();
+        self.words = self.words.after_completion(self.suppress_output, heard);
+        if heard || self.words == Words::Heard {
             self.last_reply = reply;
         }
         self.capture_turn().await;
@@ -724,9 +767,8 @@ impl TaskRoom<'_> {
             crate::current_epoch_seconds(),
             super::turn::LATE_TRANSCRIPT_GRACE,
         );
-        if let Some(text) = heard {
-            let line = transcript_line("jim", None, &text, crate::current_epoch_seconds());
-            publish(&self.room, TOPIC_TASK_TRANSCRIPT, &line).await;
+        if heard {
+            self.publish_reply(&self.last_reply).await;
         }
         self.suppress_output = self.wrap_up_recording_since.is_some();
     }
@@ -765,7 +807,7 @@ impl TaskRoom<'_> {
                     self.alive = false;
                 } else if record_now {
                     self.wrap_up_recording_since = Some(now);
-                    self.reply_owed_since = Some(Instant::now());
+                    self.owed.expect_turn();
                     self.suppress_output = true;
                 }
             }
@@ -818,9 +860,9 @@ impl TaskRoom<'_> {
                 context
             };
             if self.session.page_present() {
-                self.send_or_queue(context).await;
+                self.relay(previous_phase, context).await;
             } else if changed {
-                self.pending_context.push_back(context);
+                self.owed.queue_notice(context);
             }
         }
 
@@ -834,7 +876,8 @@ impl TaskRoom<'_> {
         // reply is cut short.
         let quiet = !(self.output.is_playing()
             || !self.reply.is_empty()
-            || self.reply_owed_since.is_some()
+            || self.suppress_output
+            || self.owed.waiting_since().is_some()
             || speaking(self.last_speech, now))
             && self.session.page_present();
         let notes = match (self.session.facts().defense(), quiet) {
@@ -861,11 +904,9 @@ impl TaskRoom<'_> {
         if self.alive
             && self.session.page_present()
             && !speaking(self.last_speech, now)
-            && reply_stalled(
-                self.reply_owed_since,
-                Instant::now(),
-                self.output.is_playing(),
-            )
+            && self
+                .owed
+                .stalled(self.output.is_playing(), self.words == Words::Current)
         {
             eprintln!(
                 "timing: no output {}s after a task request; replacing the socket room={}",
@@ -897,9 +938,10 @@ impl TaskRoom<'_> {
         }
 
         // Due means the silent recording reply completed or ran out of time;
-        // one that never completed must not leave the next question muted.
+        // one that never completed must not mute the next one or pass for it.
         if self.wrap_up_recording_since.take().is_some() {
             self.suppress_output = false;
+            self.words = Words::Muted;
         }
         match self.session.next_wrap_up_check() {
             Some(id) => {
@@ -915,11 +957,7 @@ impl TaskRoom<'_> {
                 {
                     self.alive = false;
                 } else {
-                    self.reply_owed_since = Some(Instant::now());
-
-                    // Kept so a socket that drops before answering is told the
-                    // question is still owed.
-                    self.unanswered_context = Some(wrap_up_request(&self.session, &id));
+                    self.owed.asked(wrap_up_request(&self.session, &id));
                 }
             }
             None if self.session.evidence().has_final_revision() => self.session.feedback(now),
@@ -951,25 +989,23 @@ impl TaskRoom<'_> {
             return;
         };
         retire_socket(&mut self.gemini, recovered, &mut self.usage, self.room_name).await;
+        self.resume_conversation().await;
+    }
 
+    /// Briefs the replacement socket now installed and replays what is owed.
+    async fn resume_conversation(&mut self) {
         // A reply cut off mid-sentence is what the learner heard last, so the
         // replacement is told that rather than the reply before it.
         let interrupted = std::mem::take(&mut self.reply);
-        if let Some(context) = unanswered_request(&interrupted, self.unanswered_context.take()) {
-            self.pending_context.push_front(context);
+        if !interrupted.trim().is_empty() {
+            self.last_reply = interrupted;
         }
-        let asks_reply = !self.pending_context.is_empty() || !self.transcript.trim().is_empty();
-        let heard = if interrupted.trim().is_empty() {
-            self.last_reply.clone()
-        } else {
-            interrupted
-        };
         if brief_replacement(
             &mut self.gemini,
             &mut self.session,
-            &heard,
+            &self.last_reply,
             &self.transcript,
-            &mut self.pending_context,
+            &mut self.owed,
         )
         .await
         .is_err()
@@ -979,12 +1015,12 @@ impl TaskRoom<'_> {
         }
         self.alive = true;
         self.recovery.recovered(Instant::now());
-        self.reply_owed_since = asks_reply.then(Instant::now);
 
         // The replacement owes no reply to a recording request the old socket
         // had, so the next question is not held for one.
         self.wrap_up_recording_since = None;
         self.suppress_output = false;
+        self.words = Words::Next;
         self.session.availability(Interviewer::Available);
     }
 
@@ -1132,9 +1168,8 @@ pub(crate) async fn run(
         reply: String::new(),
         last_reply: String::new(),
         suppress_output: false,
-        pending_context: VecDeque::new(),
-        unanswered_context: None,
-        reply_owed_since: None,
+        words: Words::Next,
+        owed: Owed::default(),
         disconnected_at: absent_since(connected, admitted_at),
         wrap_up_asked_at: None,
         wrap_up_recording_since: None,
@@ -1379,26 +1414,19 @@ fn speaking(last_speech: u64, now: u64) -> bool {
     now.saturating_sub(last_speech) < 3
 }
 
-/// What a replacement socket is asked again: the platform request the dropped
-/// one never began to answer. A reply cut off part way was heard, and the
-/// briefing tells the replacement so.
-fn unanswered_request(interrupted: &str, unanswered: Option<String>) -> Option<String> {
-    if !interrupted.trim().is_empty() {
-        return None;
-    }
-    unanswered.map(|context| {
-        format!(
-            "This platform request was sent before the connection dropped and was never answered; the learner has not heard a reply to it. Answer it now.\n{context}"
-        )
-    })
+/// How a replacement socket is asked a platform request the dropped one never
+/// began to answer.
+fn unanswered_request(request: &str) -> String {
+    format!(
+        "This platform request was sent before the connection dropped and was never answered; the learner has not heard a reply to it. Answer it now.\n{request}"
+    )
 }
 
 /// Whether a reply owed since `since` has gone `PROMPT_STALL` with nothing
-/// back while no output is playing: Gemini starts a reply within seconds, so
-/// one this late is not coming from that socket.
-fn reply_stalled(since: Option<Instant>, now: Instant, playing: bool) -> bool {
-    !playing
-        && since.is_some_and(|at| now.saturating_duration_since(at) >= super::turn::PROMPT_STALL)
+/// back: Gemini starts a reply within seconds, so one this late is not coming
+/// from that socket.
+fn reply_stalled(since: Option<Instant>, now: Instant) -> bool {
+    since.is_some_and(|at| now.saturating_duration_since(at) >= super::turn::PROMPT_STALL)
 }
 
 /// When a page counts as absent from: a page that never joins is absent from
@@ -1468,5 +1496,5 @@ fn page_loss(session: &TaskSession, gone_for: Option<Duration>, rejoin: Duration
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/livekit/tasks.rs"]
+#[path = "../../tests/unit/livekit/tasks/mod.rs"]
 mod tests;

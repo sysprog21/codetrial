@@ -17,6 +17,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::body::Bytes;
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
@@ -25,6 +26,8 @@ use tokio::sync::Mutex;
 pub use crate::config::readable_service_account;
 use crate::config::service_account::{parse_service_account, service_account_fields};
 use crate::percent_encode_component;
+use crate::recording::provider::id_in;
+use crate::recording::webhook::byte_count;
 use crate::recording::{BoxFuture, CreateFailure, DeliveryProvider};
 
 /// Chunks are a multiple of 256 KiB, which the resumable protocol requires, and
@@ -283,11 +286,11 @@ impl GoogleDelivery {
             let found = body
                 .get("files")
                 .and_then(Value::as_array)
-                .and_then(|files| files.first())
-                .and_then(|file| file.get("id"))
-                .and_then(Value::as_str);
-            if let Some(id) = found {
-                return Ok(Some(id.to_string()));
+                .and_then(|files| files.first());
+            if let Some(file) = found {
+                return id_in(file, "id")
+                    .map(Some)
+                    .ok_or_else(|| "the duplicate search found a file and gave no id".to_string());
             }
             incomplete |= body.get("incompleteSearch").and_then(Value::as_bool) == Some(true);
             match body.get("nextPageToken").and_then(Value::as_str) {
@@ -320,12 +323,7 @@ impl GoogleDelivery {
         self.note_status(&response).await;
         let body = read_json(response, "the staged object").await?;
         body.get("size")
-            .and_then(|size| {
-                size.as_str()
-                    .and_then(|size| size.parse::<u64>().ok())
-                    .or_else(|| size.as_u64())
-            })
-            .filter(|size| *size > 0)
+            .and_then(byte_count)
             .ok_or_else(|| "the staged object has no bytes".to_string())
     }
 
@@ -336,7 +334,7 @@ impl GoogleDelivery {
         token: &str,
         start: u64,
         end: u64,
-    ) -> Result<Vec<u8>, String> {
+    ) -> Result<Bytes, String> {
         let response = self
             .http
             .get(format!(
@@ -387,7 +385,7 @@ impl GoogleDelivery {
                 bytes.len()
             ));
         }
-        Ok(bytes.to_vec())
+        Ok(bytes)
     }
 
     /// A client error is Drive's answer that it made no file. Anything short of
@@ -423,15 +421,12 @@ impl GoogleDelivery {
                 "the Drive file creation was refused: {status}"
             )));
         }
-        read_json(response, "the Drive file creation")
+        let created = read_json(response, "the Drive file creation")
             .await
-            .map_err(CreateFailure::Unsettled)?
-            .get("id")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .ok_or_else(|| {
-                CreateFailure::Unsettled("the created Drive file carried no id".to_string())
-            })
+            .map_err(CreateFailure::Unsettled)?;
+        id_in(&created, "id").ok_or_else(|| {
+            CreateFailure::Unsettled("the created Drive file carried no id".to_string())
+        })
     }
 
     /// Open a resumable session and return the URI the chunks go to.
@@ -523,10 +518,7 @@ async fn upload_file_id(response: reqwest::Response) -> Result<String, String> {
         .json()
         .await
         .map_err(|error| format!("the upload answer was not JSON: {}", error.without_url()))?;
-    body.get("id")
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .ok_or_else(|| "the upload answer carried no file id".to_string())
+    id_in(&body, "id").ok_or_else(|| "the upload answer carried no file id".to_string())
 }
 
 /// The PEM body, decoded and checked.

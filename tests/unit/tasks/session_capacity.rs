@@ -108,3 +108,28 @@ async fn request_ids_are_refused_at_the_cap_and_not_before() {
         "a repeat is not a new request"
     );
 }
+
+/// A check that is refused gives nothing up: capturing the current code can
+/// evict a revision from a full table, so it waits until the rest is accepted.
+#[tokio::test]
+async fn a_refused_check_evicts_no_revision() {
+    let mut session = working().await;
+    for index in 0..default_count("revisionSnapshots") {
+        let id = format!("talk-{index}");
+        session
+            .revision(capture(&id, &id, "talk", "discuss"), 102)
+            .unwrap();
+    }
+    session
+        .acknowledge_edit("draft", "the current draft", 103)
+        .unwrap();
+    session.observe_turn("explained", "I explained the draft.", 103);
+    let kept: Vec<String> = session.revisions.keys().cloned().collect();
+
+    assert!(
+        session
+            .record_check("no-such-check", "covered", "draft", "explained")
+            .is_err()
+    );
+    assert!(session.revisions.keys().eq(&kept));
+}

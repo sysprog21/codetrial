@@ -454,7 +454,9 @@ The phase judge, which records the interview's steps from the candidate's own
 words and editor, uses the same report model and keys. At a typed editor it is
 their only recorder, since the interviewer has no evidence tool there. Every
 judgment needs a candidate turn or editor it has not read, or the window of a
-call that failed, and a step it records still open: Repeat, Example and
+call that failed or whose judgment was dropped because the code it read was
+rewritten meanwhile or had shrunk, when the answer landed, to too little to
+count as work, and a step it records still open: Repeat, Example and
 Algorithm until Coding is recorded, and at a typed editor after it while a step
 about the code is, Coding and Optimizations while there is code, and at a typed
 editor Test while nothing can run the written code and the STAR steps once the
