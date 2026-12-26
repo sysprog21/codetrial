@@ -238,7 +238,7 @@ class HashchainTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("without extra edits", result.stderr)
 
-    def merge_shared_file(self):
+    def merge_shared_file(self, *, rename=False):
         lines = [f"line {index}\n" for index in range(10)]
         path = self.repo / "shared.txt"
         path.write_text("".join(lines))
@@ -248,6 +248,8 @@ class HashchainTests(unittest.TestCase):
         self.git("checkout", "-qb", "attr-topic")
         path.write_text("topic\n" + "".join(lines[1:]))
         self.git("add", "shared.txt")
+        if rename:
+            self.git("mv", "shared.txt", "renamed.txt")
         self.commit("Change the first shared line")
         topic = self.git("rev-parse", "HEAD").stdout.strip()
         self.git("checkout", "-qb", "attr-main", start)
@@ -339,6 +341,13 @@ class HashchainTests(unittest.TestCase):
 
     def test_a_blobless_clone_needs_the_shared_file_and_a_full_clone_passes(self):
         self.merge_shared_file()
+        self.check_blobless_merge(r"unable to read blob object")
+
+    def test_a_blobless_clone_needs_blobs_to_detect_a_rename(self):
+        self.merge_shared_file(rename=True)
+        self.check_blobless_merge(r"unable to read [0-9a-f]{40,64}\b")
+
+    def check_blobless_merge(self, diagnostic):
         self.git("config", "uploadpack.allowFilter", "true")
         with tempfile.TemporaryDirectory() as scratch:
             for name, options in (("partial", ["--filter=blob:none"]), ("full", [])):
@@ -358,7 +367,7 @@ class HashchainTests(unittest.TestCase):
                     self.assertIn(
                         "Could not recompute an integration commit", done.stderr
                     )
-                    self.assertIn("unable to read blob", done.stderr)
+                    self.assertRegex(done.stderr, diagnostic)
                     self.assertTrue(
                         done.stderr.rstrip().endswith("clone again without --filter"),
                         done.stderr,

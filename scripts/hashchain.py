@@ -305,8 +305,9 @@ class MergeCheck:
             lines = result.stderr.decode(errors="replace").strip().splitlines()
             reason = "; ".join(lines) or f"git merge-tree exited {result.returncode}"
             # A partial clone can fail for unrelated reasons, even at status 128.
+            # Rename detection can report the object ID without its type.
             missing = re.search(
-                r"\b(?:Could not read|unable to read (?:blob|tree) object) [0-9a-f]{40,64}\b",
+                r"\b(?:Could not read|unable to read(?: (?:blob|tree) object)?) [0-9a-f]{40,64}\b",
                 reason,
             )
             if result.returncode > 0 and missing and is_partial_clone():
