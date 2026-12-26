@@ -912,6 +912,36 @@ it("a restored page leaves a listing made in another tab alone", async (t) => {
   await settled();
   assert.deepEqual(server.withdrawn, []);
 });
+it("a page put away while its listing is made opens a waiting room once restored", async (t) => {
+  const { page, server, becomeAvailable } = await lobbyPage(t);
+  const show = (type) =>
+    page.evaluate(
+      (name) =>
+        dispatchEvent(new PageTransitionEvent(name, { persisted: true })),
+      type,
+    );
+  const release = server.hold("listing");
+  await becomeAvailable();
+  await until(() => server.made === 1, "the listing");
+  await show("pagehide");
+  release();
+  await settled();
+  assert.equal(await page.evaluate(() => window.connects), 0);
+  await show("pageshow");
+  await page.waitForFunction(() => window.openRooms === 1);
+});
+it("a listing replaced by another tab's closes its waiting room", async (t) => {
+  const { page, server, listAndConnect } = await lobbyPage(t);
+  await listAndConnect();
+  server.listed = "another-tab";
+  // A poll is skipped while an earlier one is still being applied.
+  await until(async () => {
+    await page.evaluate(() => window.poll());
+    return page.evaluate(() => window.openRooms === 0);
+  }, "the waiting room to close");
+  assert.equal(server.made, 1);
+  assert.deepEqual(server.withdrawn, []);
+});
 it("a listing whose room never opened is withdrawn until it is gone", async (t) => {
   const { page, server, becomeAvailable } = await lobbyPage(t);
   await page.evaluate(() => {

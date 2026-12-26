@@ -195,7 +195,9 @@ export function mountPeerPresence({
       if (mine !== shown) mine = null;
       if (shown || wasShown) nodes.optIn.checked = Boolean(shown);
     }
-    if (wasShown && !shown && !answer.you?.sessionId) await disconnect();
+    // The waiting room goes with the listing it was opened for.
+    if (wasShown && shown !== wasShown && !answer.you?.sessionId)
+      await disconnect();
     onAvailabilityChanged(Boolean(shown));
     const nextRoster = JSON.stringify([
       answer.you?.availabilityId,
@@ -271,9 +273,11 @@ export function mountPeerPresence({
     if (!nodes.optIn.checked || stopped) return;
     lastSettings = settings;
     const answer = await peerApi("/api/peer/availability", settings);
-    if (stopped) return;
+    // Kept even by a page put away meanwhile: restored, it opens a waiting room
+    // for the listing it made.
     mine = answer.availabilityId;
     shown = mine;
+    if (stopped) return;
     if (!nodes.optIn.checked) {
       await withdraw();
       return;
