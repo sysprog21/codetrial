@@ -1,0 +1,4 @@
+.session/
+.venv/
+models/
+__pycache__/

@@ -1,0 +1,6 @@
+av>=11,<20
+numpy>=2,<3
+faster-whisper>=1.2,<2
+kokoro-onnx>=0.5,<1
+PyJWT[crypto]>=2.10,<3
+sounddevice>=0.5,<1
