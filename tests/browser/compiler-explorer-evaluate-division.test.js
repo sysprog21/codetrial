@@ -21,16 +21,20 @@ const perQuery = (convert) => (pairs, ratios, queries) => {
   });
 };
 
-const depthFirst = (backtrack) =>
+const depthFirst = (backtrack, { direct = false, reverse = false } = {}) =>
   perQuery((graph, from, to) => {
     const seen = new Set();
     const visit = (unit, product) => {
       if (unit === to) return product;
       seen.add(unit);
-      for (const [next, ratio] of graph.get(unit)) {
+      const edges = reverse ? [...graph.get(unit)].reverse() : graph.get(unit);
+      const last = direct && edges.find(([next]) => next === to);
+      if (last) return product * last[1];
+      for (const [next, ratio] of edges) {
         if (seen.has(next)) continue;
         const found = visit(next, product * ratio);
-        if (found !== -1 || !backtrack) return found;
+        const stop = backtrack === "start" ? unit !== from : !backtrack;
+        if (found !== -1 || stop) return found;
       }
       return -1;
     };
@@ -76,6 +80,18 @@ const onePass = (graph, from, to, pairs, ratios) => {
       known.set(x, known.get(y) / ratios[i]);
   });
   return known.get(to) ?? -1;
+};
+
+const eitherWay = (solve) => (pairs, ratios, queries) => {
+  const forward = solve(pairs, ratios, queries);
+  const back = solve(
+    pairs,
+    ratios,
+    queries.map(([from, to]) => [to, from]),
+  );
+  return forward.map((found, i) =>
+    found !== -1 || back[i] === -1 ? found : 1 / back[i],
+  );
 };
 
 const asWritten = (graph, from, to, pairs, ratios) => {
@@ -136,6 +152,7 @@ const unionFind = (link) => (pairs, ratios, queries) => {
   });
 };
 
+const deadEnd = "dead end before an indirect destination";
 const chain = "three links joined out of order";
 const fork = "one unit linked to two others";
 const join = "a later pair joins a linked unit";
@@ -143,8 +160,8 @@ const loop = "a loop apart from another pair";
 
 test("the unit converter judge rejects searches that miss a path", () => {
   for (const [name, solve, labels] of [
-    ["at most one unit in between", perQuery(oneUnitBetween), [chain]],
-    ["one pass over the pairs", perQuery(onePass), [chain]],
+    ["at most one unit in between", perQuery(oneUnitBetween), [chain, deadEnd]],
+    ["one pass over the pairs", perQuery(onePass), [chain, deadEnd]],
     ["Floyd-Warshall, middle unit innermost", floydWarshall(false), [chain]],
     [
       "Floyd-Warshall, middle unit innermost, units sorted",
@@ -152,9 +169,34 @@ test("the unit converter judge rejects searches that miss a path", () => {
       [chain],
     ],
     ["union-find, y linked under x", unionFind("y under x"), [chain]],
-    ["DFS without backtracking", depthFirst(false), [fork]],
-    ["union-find, x linked under y", unionFind("x under y"), [fork]],
-    ["pairs followed only as written", perQuery(asWritten), [chain, fork]],
+    ["DFS without backtracking", depthFirst(false), [fork, deadEnd]],
+    [
+      "DFS that checks direct neighbors first and stops after one branch",
+      depthFirst(false, { direct: true }),
+      [deadEnd],
+    ],
+    [
+      "Direct-neighbor-first DFS without backtracking, reversed",
+      depthFirst(false, { direct: true, reverse: true }),
+      [deadEnd],
+    ],
+    [
+      "DFS without backtracking, reversed",
+      depthFirst(false, { reverse: true }),
+      ["connected and unknown queries", fork, deadEnd],
+    ],
+    ["union-find, x linked under y", unionFind("x under y"), [fork, deadEnd]],
+    [
+      "Direct-first DFS retried from the other end",
+      eitherWay(depthFirst(false, { direct: true })),
+      [deadEnd],
+    ],
+    ["DFS that backtracks only at the start", depthFirst("start"), [deadEnd]],
+    [
+      "pairs followed only as written",
+      perQuery(asWritten),
+      [chain, fork, deadEnd],
+    ],
     [
       "union-find, y taken as its own root",
       unionFind("roots, y as its own root"),
@@ -172,6 +214,12 @@ test("the unit converter judge rejects searches that miss a path", () => {
 test("the unit converter judge accepts complete searches", () => {
   for (const [name, solve] of [
     ["DFS", depthFirst(true)],
+    ["DFS, reversed", depthFirst(true, { reverse: true })],
+    ["DFS, direct neighbors first", depthFirst(true, { direct: true })],
+    [
+      "DFS, direct neighbors first, reversed",
+      depthFirst(true, { direct: true, reverse: true }),
+    ],
     ["BFS", perQuery(search)],
     ["weighted union-find", unionFind("roots")],
     ["Floyd-Warshall", floydWarshall(true)],
