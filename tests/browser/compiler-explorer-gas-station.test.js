@@ -45,6 +45,11 @@ const firstLossOnShort = (gas, cost) =>
     ? greedyStart(gas, cost)
     : greedy(gas, cost);
 
+// Whether station i begins a run of stations whose gas covers their cost.
+// A run that wraps may reach station 0 from the last station.
+const startsRun = (gas, cost, i, wraps = false) =>
+  gas[i] >= cost[i] && !((i > 0 || wraps) && gas.at(i - 1) >= cost.at(i - 1));
+
 // The largest single-station gain, taking the first or last on a tie.
 const largestGain = (last) => (gas, cost) => {
   if (short(gas, cost)) return -1;
@@ -60,8 +65,16 @@ const largestGain = (last) => (gas, cost) => {
 const mostGas = (gas, cost) =>
   short(gas, cost) ? -1 : gas.indexOf(Math.max(...gas));
 
-const firstCovered = (gas, cost) =>
-  short(gas, cost) ? -1 : gas.findIndex((g, i) => g >= cost[i]);
+// The largest single gain among stations that start a covered run.
+const runStartGain = (wraps) => (gas, cost) => {
+  if (short(gas, cost)) return -1;
+  let best = -1;
+  for (let i = 0; i < gas.length; i += 1) {
+    if (!startsRun(gas, cost, i, wraps)) continue;
+    if (best < 0 || gas[i] - cost[i] > gas[best] - cost[best]) best = i;
+  }
+  return Math.max(best, 0);
+};
 
 // The station right after the last one whose gas does not cover its cost.
 const afterLastLoss = (gas, cost) =>
@@ -74,7 +87,7 @@ const bestCoveredRun = (last) => (gas, cost) => {
   if (short(gas, cost)) return -1;
   let [best, bestGain] = [0, -1];
   for (let i = 0; i < gas.length; i += 1) {
-    if (gas[i] < cost[i] || (i > 0 && gas[i - 1] >= cost[i - 1])) continue;
+    if (!startsRun(gas, cost, i)) continue;
     let gain = 0;
     for (let j = i; j < gas.length && gas[j] >= cost[j]; j += 1) {
       gain += gas[j] - cost[j];
@@ -89,10 +102,10 @@ const bestCoveredRun = (last) => (gas, cost) => {
 const exactFuel = (gas, cost) =>
   sum(gas) === sum(cost) ? greedy(gas, cost) : -1;
 
-// The first start whose first few legs keep the tank non-negative.
-const lookahead = (legs) => (gas, cost) => {
+// The first or last start whose first few legs keep the tank non-negative.
+const lookahead = (legs, last) => (gas, cost) => {
   if (short(gas, cost)) return -1;
-  return gas.findIndex((_, start) => {
+  const passes = (_, start) => {
     let tank = 0;
     for (let k = 0; k < Math.min(legs, gas.length); k += 1) {
       const i = (start + k) % gas.length;
@@ -100,7 +113,8 @@ const lookahead = (legs) => (gas, cost) => {
       if (tank < 0) return false;
     }
     return true;
-  });
+  };
+  return last ? gas.findLastIndex(passes) : gas.findIndex(passes);
 };
 
 test("gas-station cases reject starts that are not always viable", () => {
@@ -112,6 +126,7 @@ test("gas-station cases reject starts that are not always viable", () => {
   const firstLoss = "loss at the first depot";
   const allShort = "every stop falls short";
   const earlyGain = "early gain on a short route";
+  const eleventhLeg = "dry on the eleventh leg";
   assertSolves(
     problem,
     greedy,
@@ -125,20 +140,53 @@ test("gas-station cases reject starts that are not always viable", () => {
       [allShort, earlyGain],
     ],
     ["a total checked only on a first loss", firstLossOnShort, [earlyGain]],
-    ["the first largest gain", largestGain(false), [equalDrains, surplus]],
+    [
+      "the first largest gain",
+      largestGain(false),
+      [equalDrains, surplus, eleventhLeg],
+    ],
     [
       "the last largest gain",
       largestGain(true),
-      [deficit, equalDrains, firstLoss],
+      [deficit, equalDrains, firstLoss, eleventhLeg],
     ],
-    ["the most gas", mostGas, [deficit, wraparound, equalDrains, surplus]],
-    ["the first covered station", firstCovered, [wraparound, surplus]],
-    ["the start after the last loss", afterLastLoss, [surplus, firstLoss]],
-    ["the first best covered run", bestCoveredRun(false), [surplus]],
-    ["the last best covered run", bestCoveredRun(true), [surplus, firstLoss]],
+    [
+      "the most gas",
+      mostGas,
+      [deficit, wraparound, equalDrains, surplus, eleventhLeg],
+    ],
+    [
+      "the start after the last loss",
+      afterLastLoss,
+      [surplus, firstLoss, eleventhLeg],
+    ],
+    [
+      "the first best covered run",
+      bestCoveredRun(false),
+      [surplus, eleventhLeg],
+    ],
+    [
+      "the last best covered run",
+      bestCoveredRun(true),
+      [surplus, firstLoss, eleventhLeg],
+    ],
+    ["the largest gain at a run start", runStartGain(false), [eleventhLeg]],
+    [
+      "the largest gain at a wrapping run start",
+      runStartGain(true),
+      [eleventhLeg],
+    ],
     ["an exact-fuel route", exactFuel, [surplus]],
-    ["a two-leg lookahead", lookahead(2), [surplus]],
-    ["a three-leg lookahead", lookahead(3), [surplus]],
+    ["a one-leg lookahead", lookahead(1), [wraparound, surplus, eleventhLeg]],
+    ["a two-leg lookahead", lookahead(2), [surplus, eleventhLeg]],
+    ["a three-leg lookahead", lookahead(3), [surplus, eleventhLeg]],
+    ["a four-leg lookahead", lookahead(4), [eleventhLeg]],
+    ["a ten-leg lookahead", lookahead(10), [eleventhLeg]],
+    [
+      "the last start of a three-leg lookahead",
+      lookahead(3, true),
+      [eleventhLeg],
+    ],
   ]) {
     assert.deepEqual(
       rejectingLabels(problem, start),
