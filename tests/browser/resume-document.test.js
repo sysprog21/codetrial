@@ -610,6 +610,256 @@ test("a two-line entry header is one entry with its organization", () => {
   }
 });
 
+test("labeled details stay with their school with or without a final period", () => {
+  const date = "Sep 2021 – Jun 2025";
+  for (const college of [
+    "Example College",
+    "42 Paris",
+    "  42 Paris",
+    "  42",
+    "  Example College",
+    "  IUT de la RÉUNION",
+    "  Paris-Saclay University",
+    "  iSchool",
+    "iSchool, University of Washington",
+  ]) {
+    for (const [detail, contact] of [
+      ["- MSc", false],
+      ["Thesis: Evaluation of", false],
+      ["Thesis: Model evaluation", false],
+      ["Thesis: Model evaluation.", false],
+      ["Thesis: Market trends 2010 - 2020", false],
+      ["Advisor: Prof. Lin", false],
+      ["GPA: 3.9/4.0", false],
+      ["Honors: Dean's list", false],
+      ["Relevant Coursework: Algorithms", false],
+      ["Coursework: Data Structures", false],
+      ["Relevant Courses: Operating Systems", false],
+      ["Home Address: 10 Example Street", true],
+      ["Home Address: 10 Example Street (2019 - 2021)", true],
+      ["Mailing Address: 10 Example Street", true],
+      ["Postal Address: 10 Example Street", true],
+      ["Phone: 555-1234", true],
+      ["phone: 555-1234", true],
+      ["phone: (415) 555-0123", true],
+      ["adresse: Hauptstrasse 22", true],
+    ]) {
+      for (const middle of [" ", "\n", "\nB.S. in Computing\n"]) {
+        const school = college + middle + date;
+        const entries = educationEntries("MSc", detail, school, "BSc");
+        const [first, next] = entries;
+        assert.equal(entries.length, 2);
+        assert.equal(first.items.at(-1).text, detail.replace(/^- /u, ""));
+        assert.equal(first.items.at(-1).contact, contact);
+        assert.equal(next.title, college.trimStart());
+        assert.equal(next.organization, middle.trim());
+        assert.equal(next.date, date);
+      }
+    }
+  }
+});
+
+test("a GPA between a school and its date is the first item", () => {
+  const gpa = "GPA: 3.9/4.0";
+  const date = "2020 - 2024";
+  const degree = "- BSc in Computing";
+  for (const title of ["Example College", "42 Paris", "iSchool"]) {
+    const [first, school] = educationEntries("- MSc", title, gpa, date, degree);
+    assert.equal(first.items.length, 1);
+    assert.equal(first.items[0].text, "MSc");
+    assert.equal(school.title, title);
+    assert.equal(school.organization, "");
+    assert.equal(school.date, date);
+    assert.equal(school.items.length, 2);
+    assert.equal(school.items[0].text, gpa);
+    assert.equal(school.items[1].text, "BSc in Computing");
+  }
+});
+
+test("a degree above a GPA stays with the dated school", () => {
+  const gpa = "GPA: 3.9/4.0";
+  const date = "2020 - 2024";
+  for (const detail of ["", "MSc", "Thesis: Evaluation of"]) {
+    const prior = detail ? ["Example University 2025 - Present", detail] : [];
+    const title = detail.startsWith("Thesis")
+      ? "iOS Developer Academy"
+      : "Example College";
+    const header =
+      (detail === "MSc" ? "  " : "") + title + "\nBSc in Computing";
+    const lines = ["Education", ...prior, header, gpa, date, "- Dean's List"];
+    const { entries } = decomposeResume(lines.join("\n")).sections[0];
+    assert.equal(entries.length, prior.length ? 2 : 1);
+    if (prior.length) {
+      assert.equal(entries[0].items.length, 1);
+      assert.equal(entries[0].items[0].text, detail);
+    }
+    const school = entries.at(-1);
+    assert.equal(school.title, title);
+    assert.equal(school.organization, "BSc in Computing");
+    assert.equal(school.date, date);
+    assert.deepEqual(
+      school.items.map((i) => i.text),
+      [gpa, "Dean's List"],
+    );
+  }
+});
+
+test("a thesis keeps inline and standalone dates with the degree", () => {
+  const header = "Education\nExample University 2025 - Present\nMSc\n";
+  const names = ["BERT", "C++", "C#", "U-Net", "3D", "ViT", "GPT-4"];
+  const thesis = "Thesis: Evaluation of";
+  const wrap = (phrase) => thesis + "\n  " + phrase;
+  const date = "2010 - 2020";
+  for (const line of [
+    thesis,
+    "  " + thesis,
+    wrap("using reinforcement learning"),
+    "  " + wrap("using reinforcement learning"),
+    wrap("using data from\n  self-supervised learning"),
+    ...["iOS", "iPhone"].map((name) => wrap(name + " applications")),
+    ...["BERT models", "3D printing", "iOS", "BERT-base-uncased"].map(wrap),
+    ...names.map((name) => wrap(name + "-based models")),
+  ]) {
+    const text = line.trim().replace(/\n +/gu, " ") + " " + date;
+    const items = line.startsWith(" ") ? ["MSc " + text] : ["MSc", text];
+    for (const separator of ["\n", " "]) {
+      const document = decomposeResume(header + line + separator + date);
+      assert.deepEqual(outline(document), [
+        ["education", ["# Example University @ 2025 - Present", ...items]],
+      ]);
+    }
+  }
+});
+
+const degree = ["Education", "Example University 2025 - Present", "MSc"];
+const degreePdf = degree.map((s, i) => at(s, 42, 720 - 18 * i, i ? 10 : 14));
+
+test("separate Honors headings keep their first award after education", () => {
+  const honors = "Honors: Best paper award";
+  const award = "- National programming contest winner";
+  for (const input of [
+    [...degree, "", honors, award].join("\n"),
+    [...degreePdf, at(honors, 42, 666, 14), at(award, 42, 648)],
+    [...degreePdf, at(honors, 42, 648), at(award, 42, 630)],
+  ]) {
+    assert.deepEqual(outline(decomposeResume(input)), [
+      ["education", ["# Example University @ 2025 - Present", "MSc"]],
+      ["awards", ["Best paper award", "National programming contest winner"]],
+    ]);
+  }
+});
+
+test("an indented school with its own date starts a new entry", () => {
+  const title = "iOS Developer Academy";
+  const date = "2020 - 2024";
+  const base = [...degreePdf, at("Thesis: Model evaluation.", 42, 666)];
+  for (const [rows, expected] of [
+    [[title + " " + date], ""],
+    [[title, date], ""],
+    [[title, "BSc", date], "BSc"],
+    [[title, "MBA", date], "MBA"],
+    [[title, "CERTIFICATIONS", date]],
+    [["CERTIFICATIONS", "Cloud Architect", date]],
+    [["CERTIFICATIONS", "Master Electrician", date]],
+  ]) {
+    const lines = rows.map((s, i) => at(s, 65, 628 - 18 * i, i ? 10 : 14));
+    const doc = decomposeResume([...base, ...lines]);
+    if (expected === undefined) {
+      assert.deepEqual(doc.sections[0], decomposeResume(base).sections[0]);
+      const items = rows[0] === title ? [] : [rows[1]];
+      assert.deepEqual(outline(doc).at(-1), [
+        "CERTIFICATIONS",
+        [...items, "# " + date],
+      ]);
+      continue;
+    }
+    const school = doc.sections[0].entries[1];
+    assert.equal(school.title, title);
+    assert.equal(school.organization, expected);
+    assert.equal(school.date, date);
+  }
+});
+
+function educationEntries(...lines) {
+  const school = "Example University 2025 - Present";
+  const text = ["Education", school, ...lines].join("\n");
+  return decomposeResume(text).sections[0].entries;
+}
+
+test("a date below a wrapped contact does not start a school", () => {
+  for (const lines of [
+    ["Address: 10 Example Street", "Unit 4B"],
+    ["Address: 10 Example Street", "Apt: 4B"],
+    ["Phone: (02) 2345", "6789"],
+    ["Phone: +44", "20.7946.0958"],
+    ["Phone: 212 555", "12\u200b34"],
+    ["Phone: 21\u20602 555", "1234"],
+    ["Phone: 06 12 34 56", "78"],
+    ["Mobile Number: 2345", "6789"],
+    ["Phone: 2345", "6789"],
+    ["Alex Example | 2345", "6789"],
+    ["Phone: (415)", "555/0123"],
+    ["Phone: (415)", "555\u22120123"],
+    ["Alex Example | (02) 2345", "6789"],
+  ]) {
+    const date = lines[0].includes("|") ? "Sep 2010 - Jun 2020" : "2010 - 2020";
+    const entries = educationEntries(lines.join("\n  "), date);
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0].items[0].text, lines.join(" ") + " " + date);
+    assert.ok(entries[0].items[0].contact);
+  }
+});
+
+test("a complete local phone leaves a numeric school separate", () => {
+  for (const phone of [
+    "Phone: 2345 6789",
+    "Phone: 2345-6789",
+    "Mobile Number: 2345-6789",
+  ]) {
+    const [first, next] = educationEntries("- " + phone, "  42", "2020 - 2024");
+    assert.equal(first.items[0].text, phone);
+    assert.equal(next.title, "42");
+    assert.equal(next.date, "2020 - 2024");
+  }
+});
+
+test("indented contact lines stay together before a dated school", () => {
+  const address = "Address: 10 Example Street";
+  for (const lines of [
+    [address, "Unit 4B"],
+    [address, "#4B"],
+    [address, "Apt: 4B"],
+    [address, "Home Address: Unit 4B"],
+    ["MSc", "Home Address: 10 Example Street", "Unit 4B"],
+    ["Alex Example | (02) 2345", "6789"],
+  ]) {
+    const [school, next] = educationEntries(
+      lines.join("\n  "),
+      "Example College",
+      "2020 - 2024",
+    );
+    assert.equal(school.items.length, 1);
+    assert.equal(school.items[0].text, lines.join(" "));
+    assert.ok(school.items[0].contact);
+    assert.equal(next.title, "Example College");
+  }
+});
+
+test("an organization above a dated title starts the next entry", () => {
+  const first = "Example University 2025 - Present";
+  for (const [section, organization, title] of [
+    ["Work Experience", "Example Systems", "Engineer"],
+    ["Education", "Example College", "B.S. in Computing"],
+    ["Education", "Example College", "Degree: BS"],
+  ]) {
+    const [, next] = decomposeResume(
+      [section, first, organization, `${title} | 2021 - 2024`].join("\n"),
+    ).sections[0].entries;
+    assert.equal(next.organization, organization);
+    assert.equal(next.title, title);
+  }
+});
+
 test("a PDF column keeps its lines across gaps, unknown headings and dates", () => {
   const name = at("Alex Example", 42, 760, 20);
   const cases = [

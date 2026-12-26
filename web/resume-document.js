@@ -1,4 +1,5 @@
 import {
+  contactTail,
   contactText,
   normalizeSnippet,
   stripListMarker,
@@ -361,6 +362,10 @@ function positionedLines(items) {
 const isBulletLine = (line) =>
   line !== undefined && stripListMarker(line.text) !== line.text;
 
+const paragraphGap = (before, line) =>
+  before?.y !== undefined &&
+  before.y - line.y > 2 * Math.max(before.size, line.size);
+
 function matchedHeading(line, section, first) {
   const [, label, inline] = line.text.match(/^([^:]+):\s*(.*)$/u) ?? [];
   const kind = headingKind(line.text) ?? (label && headingKind(label));
@@ -437,11 +442,8 @@ export function projectHeader(
         : line.size * 4);
   // A larger gap after a bullet is a paragraph break, independent of
   // whether a short adjacent date occupies the section's date column.
-  const preceding = lines[index - 1];
   const separated =
-    isBulletLine(previous) &&
-    preceding &&
-    preceding.y - line.y > 2 * Math.max(preceding.size, line.size);
+    isBulletLine(previous) && paragraphGap(lines[index - 1], line);
   const headerTitle = rowRange
     ? title.slice(0, -rowRange.length)
     : parts.slice(0, labelAt).join(" ");
@@ -463,6 +465,23 @@ export function projectHeader(
   };
 }
 
+const detailStart =
+  /^(?:[\p{Lu}\p{Nd}][\p{Lu}\p{Nd}.+#/\p{Pd}]*\p{Pd}|\p{Nd}+\p{Lu}+\s+)?\p{Ll}+(?:\p{Lu}{2,}|\p{Lu}\p{L}*(?:\s+\p{Ll}+)+(?=$|\s+\p{Nd}))?(?!\p{L})/u;
+const mixedCompound =
+  /^\.?[\p{L}\p{Nd}](?:[\p{L}\p{Nd}.+#/]|\p{Pd}(?=[\p{Lu}\p{Nd}]))*\p{Pd}\p{Ll}+(?![\p{L}\p{Pd}])/u;
+const acronymPhrase = /^\p{Lu}[\p{Lu}\p{Nd}.+#&/\p{Pd}]+\s+\p{Ll}\P{Lu}*$/u;
+// A degree can look like a section heading when spelled in capitals (MBA).
+const degreeStart =
+  /^(?:degree(?=\s*:)|associate(?:['\u2019]s)? (?:of|degree)|bachelor|master|doctor(?:ate)?|diploma?|[bm](?:a|s|sc|eng|tech|ed|fa|ba|phil|arch|se|scs|comm?)|phd|ll[mb]|[mj]d|edd)\b/iu;
+const credentialHeading =
+  /^(?:professional|technical|industry|selected|other)?(?:training(?:and|[&/]))?(?:certificat(?:e|ion)s?|licen[cs]es?|credentials?)(?:oftraining|(?:and|[&/])(?:certificat(?:e|ion)s?|licen[cs]es?|training|awards))?:?$/iu;
+const educationLabel =
+  /^(?:thesis|advis[eo]r|gpa|honors|(?:relevant )?(?:coursework|courses))\s*:/iu;
+
+// Neither half of a split phone number has to match on its own.
+const continuesContact = ({ contact, text }, suffix) =>
+  contact || contactText(text) || contactText(text + " " + suffix);
+
 export function decomposeResume(source) {
   const lines =
     typeof source === "string" ? textLines(source) : positionedLines(source);
@@ -472,6 +491,7 @@ export function decomposeResume(source) {
   let entryX;
   let previous;
   let itemLine;
+  let wrappedDetail;
   let number = 0;
   let headerThrough = -1;
   let dateColumns = [];
@@ -503,8 +523,43 @@ export function decomposeResume(source) {
       entry = undefined;
       previous = undefined;
     }
+    const inEducationEntry = section?.kind === "education" && entry;
+    const labeled = (value) =>
+      inEducationEntry && (educationLabel.test(value) || contactText(value));
     const heading = matchedHeading(line, section, index === 0);
-    if (heading) {
+    const above = lines[index - 1];
+    const separated = paragraphGap(above, line);
+    const below = lines[index + 1];
+    const third = lines[index + 2];
+    // A degree and a labeled detail may both precede the date.
+    const degreeAboveDetail =
+      section?.kind === "education" &&
+      third &&
+      degreeStart.test(below.text.replaceAll(".", "")) &&
+      educationLabel.test(third.text);
+    const fourth = degreeAboveDetail && lines[index + 3];
+    const datedTitle =
+      inEducationEntry &&
+      separated &&
+      line.size > above.size &&
+      !credentialHeading.test(line.text.replaceAll(" ", "")) &&
+      (resumeDate(line.text) ||
+        (below && isDateRun(below)) ||
+        (fourth && isDateRun(fourth)) ||
+        (third &&
+          line.x > entryX &&
+          isDateRun(third) &&
+          degreeStart.test(below.text.replaceAll(".", "")) &&
+          !labeled(below.text)));
+    const schoolHeading = datedTitle && heading?.kind === "unknown";
+    const degreeDetail =
+      heading?.inline &&
+      inEducationEntry &&
+      educationLabel.test(line.text) &&
+      !line.blankBefore &&
+      !line.large &&
+      !separated;
+    if (heading && !degreeDetail && !schoolHeading) {
       newSection(heading);
       if (heading.inline) addItem(heading.inline, line);
       continue;
@@ -515,8 +570,10 @@ export function decomposeResume(source) {
       if (!bullet) continue;
       newSection({ kind: "unknown", heading: "" });
     }
-    const range = bullet ? "" : resumeDate(text);
+    const labeledDetail = labeled(text);
     const item = entry?.items.at(-1);
+    const hasLabeledDetail = () =>
+      item && (item === wrappedDetail || labeled(item.text));
     // An indented line, or a flush one going on in lower case from an
     // unfinished bullet, continues the last item.
     const continues =
@@ -525,20 +582,45 @@ export function decomposeResume(source) {
       previous &&
       !line.blankBefore &&
       (line.x > previous.x ||
-        (previous === itemLine &&
+        (!labeledDetail &&
+          previous === itemLine &&
           Math.abs(line.x - previous.x) <= 1 &&
           !/[.!?]$/u.test(item.text) &&
           /^[\p{Ll}\p{Nd}(]/u.test(text)));
+    // A dated degree can disambiguate a mixed-case school after a thesis.
+    const sentence = /[.!?]$/u.test(text);
+    const school =
+      section.kind === "education" &&
+      !sentence &&
+      !degreeStart.test(text.replaceAll(".", "")) &&
+      (!continues ||
+        datedTitle ||
+        ((line.x === previous.x || degreeAboveDetail) &&
+          (!detailStart.test(text) ||
+            /^\p{Ll}\p{Lu}\p{L}* \p{Lu}/u.test(text))));
+    const degreeDate = school && fourth && isDateRun(fourth);
+    // After an acronym, a later capital can signal a school or a month.
+    const wrapsDetail =
+      continues &&
+      hasLabeledDetail() &&
+      !datedTitle &&
+      !degreeDate &&
+      (detailStart.test(text) ||
+        mixedCompound.test(text) ||
+        acronymPhrase.test(text.replace(date, "")));
+    const detail = labeledDetail || wrapsDetail;
+    const range = bullet || detail ? "" : resumeDate(text);
     if (
       !bullet &&
       !range &&
+      !detail &&
       ["work", "projects", "education"].includes(section.kind)
     ) {
       const [next, following] = lines.slice(index + 1, index + 3);
       const nextText = next?.text ?? "";
-      const nextRange = resumeDate(nextText);
+      const nextLabeled = labeled(nextText);
+      const nextRange = nextLabeled ? "" : resumeDate(nextText);
       const later = following?.text ?? "";
-      const sentence = /[.!?]$/u.test(text);
       // The last item wrapping flush left in lower case, as below.
       // A subtitle under a dated header names the organization, in runs a PDF
       // may split along one baseline ("Acme Systems", "San Francisco, CA").
@@ -606,35 +688,59 @@ export function decomposeResume(source) {
         previous = next;
         continue;
       }
-      if (nextRange && nextText === nextRange) {
+      const isContactContinuation = (first, firstLine, secondLine) =>
+        inEducationEntry &&
+        secondLine.x > firstLine.x &&
+        contactTail(first.text, secondLine.text) &&
+        continuesContact(first, secondLine.text);
+      const wrappedContact =
+        continues && isContactContinuation(item, previous, line);
+      // A date appended later can obscure a complete phone field.
+      if (wrappedContact) item.contact = true;
+      if (nextRange && nextText === nextRange && !wrappedContact) {
         newEntry(entryFields(text, ""), line);
         entry.date = nextRange;
         headerThrough = index + 1;
         previous = next;
         continue;
       }
+      // A label between a school and its date belongs to the new school.
+      // A degree above a thesis stays with the current school.
+      const schoolDetail = school && educationLabel.test(nextText);
+      const dateLine = degreeDate ? fourth : following;
       if (
-        later &&
-        later === resumeDate(later) &&
+        dateLine &&
+        isDateRun(dateLine) &&
         nextText &&
+        (!nextLabeled || schoolDetail) &&
         !isBulletLine(next) &&
-        !headingKind(nextText)
+        !headingKind(nextText) &&
+        !wrappedContact &&
+        !isContactContinuation(line, line, next)
       ) {
+        const organization = schoolDetail ? "" : nextText;
         newEntry(
-          { title: text, organization: nextText, date: later },
+          { title: text, organization, date: dateLine.text },
           { x: line.x },
         );
-        headerThrough = index + 2;
-        previous = following;
+        if (schoolDetail) addItem(nextText, next);
+        if (degreeDate) addItem(later, following);
+        headerThrough = index + (degreeDate ? 3 : 2);
+        previous = dateLine;
         continue;
       }
     }
     if (!["skills", "summary"].includes(section.kind) && range) {
-      if (text === range && entry && !entry.date && !item) entry.date = range;
+      if (text === range && hasLabeledDetail()) item.text += " " + range;
+      else if (text === range && entry && !entry.date && !item)
+        entry.date = range;
       else newEntry(entryFields(text, range), line);
     } else if (bullet) {
       if (text) addItem(text, line);
     } else if (continues) {
+      // Joining a wrap can hide its leading label from a later date check.
+      if (labeledDetail) wrappedDetail = item;
+      item.contact ||= contactText(text, inEducationEntry ? "" : item.text);
       item.text += ` ${text}`;
       continue;
     } else if (
@@ -653,7 +759,7 @@ export function decomposeResume(source) {
   // and wording rule reads one.
   for (const { entries } of sections) {
     for (const { items } of entries) {
-      for (const item of items) item.contact = contactText(item.text);
+      for (const item of items) item.contact ||= contactText(item.text);
     }
   }
   // An unrecognized section is part of the page header, kept from the model
