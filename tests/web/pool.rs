@@ -5,6 +5,7 @@
 //! discovers only `tests/*.rs`, so this compiles as a module of that one
 //! binary rather than relinking the crate for a file of its own.
 
+use super::recording::{ask_recording, interview_ready_to_record};
 use super::*;
 
 /// The property that matters is not that the web process picks a provider, it
@@ -103,23 +104,11 @@ async fn a_fixed_room_name_pins_the_provider_it_names() {
 /// existed.
 #[tokio::test]
 async fn a_late_provider_failure_does_not_fail_a_queued_recording() {
-    let provider = std::sync::Arc::new(FakeRecordingProvider::default());
-    let (base, server, path, client, cookie) =
-        recorded_server_with_provider("late-failure", std::sync::Arc::clone(&provider)).await;
-    let interview = start_interview(&client, &base, &cookie).await;
+    let (_provider, base, server, path, client, cookie, interview) =
+        interview_ready_to_record("late-failure").await;
     assert_eq!(
-        post_interview_token(&client, &base, &cookie, &interview)
+        ask_recording(&client, &base, &cookie, &interview)
             .await
-            .status(),
-        200
-    );
-    assert_eq!(
-        client
-            .post(format!("{base}/api/interviews/{interview}/recording"))
-            .header("cookie", cookie.clone())
-            .send()
-            .await
-            .unwrap()
             .status(),
         202
     );
@@ -684,5 +673,67 @@ async fn a_dead_project_does_not_skew_the_rotation() {
     spent_stub.shutdown().await;
     first_stub.shutdown().await;
     second_stub.shutdown().await;
+    remove_database(db_path).await;
+}
+
+/// Two starts share one rotation, so while the first waits on a spent project
+/// the second can take the turn of the healthy one. The first still has that
+/// project left to try, and must not be refused after asking the spent one
+/// twice.
+#[tokio::test]
+async fn a_start_overtaken_in_the_rotation_still_reaches_every_project() {
+    let arrived = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
+    let release = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
+    let (seen, held) = (
+        std::sync::Arc::clone(&arrived),
+        std::sync::Arc::clone(&release),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let spent = format!("ws://{}", listener.local_addr().unwrap());
+    let router = axum::Router::new().route(
+        "/rtc/validate",
+        axum::routing::get(move || async move {
+            seen.add_permits(1);
+            let _answering = held.acquire().await.unwrap();
+            axum::http::StatusCode::TOO_MANY_REQUESTS
+        }),
+    );
+    let first = spawn_test_server(
+        listener,
+        router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    );
+    let (mut pool, healthy, [unused, second]) = spent_and_spare_pool().await;
+    unused.shutdown().await;
+    pool.providers[0].url = spent;
+
+    let (mut config, cookie, db_path) = signed_in_web_config("quota-overtaken");
+    config.probe_provider_quota = true;
+    config.pool = pool;
+    let (base, server) = spawn_web_server(config).await;
+
+    let client = http_client();
+    let overtaken = {
+        let (client, base, cookie) = (client.clone(), base.clone(), cookie.clone());
+        tokio::spawn(async move { post_token(&client, &base, &cookie, &json!({})).await })
+    };
+
+    // The startup check of the pool and the first start's own probe. Both are
+    // held until the second start has taken the healthy project's turn.
+    let _both = tokio::time::timeout(Duration::from_secs(10), arrived.acquire_many(2))
+        .await
+        .expect("the first start asks the spent project")
+        .unwrap();
+    let overtaking = post_token(&client, &base, &cookie, &json!({})).await;
+    release.add_permits(1);
+    assert_eq!(overtaking.status(), 200);
+
+    let response = overtaken.await.unwrap();
+    assert_eq!(response.status(), 200);
+    let body = response.json::<Value>().await.unwrap();
+    assert_eq!(body["serverUrl"], healthy, "{body}");
+
+    server.shutdown().await;
+    first.shutdown().await;
+    second.shutdown().await;
     remove_database(db_path).await;
 }

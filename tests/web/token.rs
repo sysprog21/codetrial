@@ -1006,21 +1006,17 @@ async fn a_staffed_room_names_the_project_that_signed_the_token() {
     remove_database(db_path).await;
 }
 
-/// At capacity the honest answer is no. Handing out the token anyway puts the
-/// candidate alone in a room reading "Waiting", with nothing on screen or in
-/// any log they can see saying why.
-#[tokio::test]
-async fn a_room_that_cannot_be_staffed_is_refused_rather_than_sold() {
-    let (mut config, cookie, db_path) = signed_in_web_config("dispatch-capacity");
+/// One signed-in start in production through `dispatcher`: the status and the
+/// body it was answered with.
+pub(super) async fn start_through(
+    name: &str,
+    dispatcher: &std::sync::Arc<RecordingDispatcher>,
+) -> (reqwest::StatusCode, Value) {
+    let (mut config, cookie, db_path) = signed_in_web_config(name);
     config.production = true;
     config.fixed_room_name = None;
-    let dispatcher = std::sync::Arc::<RecordingDispatcher>::default();
-    dispatcher
-        .at_capacity
-        .store(true, std::sync::atomic::Ordering::Relaxed);
     let (base, server) =
-        spawn_web_server_with_dispatcher(config, std::sync::Arc::clone(&dispatcher)).await;
-
+        spawn_web_server_with_dispatcher(config, std::sync::Arc::clone(dispatcher)).await;
     let response = post_token(
         &http_client(),
         &base,
@@ -1028,50 +1024,47 @@ async fn a_room_that_cannot_be_staffed_is_refused_rather_than_sold() {
         &json!({"problemId":"two-sum","durationMin":45}),
     )
     .await;
+    let status = response.status();
+    let body = response.json().await.unwrap();
+    server.shutdown().await;
+    remove_database(db_path).await;
+    (status, body)
+}
 
-    assert_eq!(response.status(), 503);
-    let body: Value = response.json().await.unwrap();
+/// At capacity the honest answer is no. Handing out the token anyway puts the
+/// candidate alone in a room reading "Waiting", with nothing on screen or in
+/// any log they can see saying why.
+#[tokio::test]
+async fn a_room_that_cannot_be_staffed_is_refused_rather_than_sold() {
+    let dispatcher = std::sync::Arc::<RecordingDispatcher>::default();
+    dispatcher
+        .at_capacity
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let (status, body) = start_through("dispatch-capacity", &dispatcher).await;
+
+    assert_eq!(status, 503);
     assert!(
         body["error"].as_str().unwrap().contains("Try again"),
         "the refusal must tell the candidate what to do: {body}"
     );
     assert!(body.get("token").is_none(), "a refused room has no token");
-
-    server.shutdown().await;
-    remove_database(db_path).await;
 }
 
 /// A room still finishing its last report is not a full server, and saying it
 /// was sent operators hunting for capacity that was there all along.
 #[tokio::test]
 async fn a_room_still_finishing_a_report_says_so() {
-    let (mut config, cookie, db_path) = signed_in_web_config("dispatch-finalizing");
-    config.production = true;
-    config.fixed_room_name = None;
     let dispatcher = std::sync::Arc::<RecordingDispatcher>::default();
     dispatcher
         .finalizing
         .store(true, std::sync::atomic::Ordering::Relaxed);
-    let (base, server) =
-        spawn_web_server_with_dispatcher(config, std::sync::Arc::clone(&dispatcher)).await;
+    let (status, body) = start_through("dispatch-finalizing", &dispatcher).await;
 
-    let response = post_token(
-        &http_client(),
-        &base,
-        &cookie,
-        &json!({"problemId":"two-sum","durationMin":45}),
-    )
-    .await;
-
-    assert_eq!(response.status(), 503);
-    let body: Value = response.json().await.unwrap();
+    assert_eq!(status, 503);
     let error = body["error"].as_str().unwrap();
     assert!(error.contains("finishing"), "{body}");
     assert!(!error.contains("as many interviews"), "{body}");
     assert!(body.get("token").is_none(), "a refused room has no token");
-
-    server.shutdown().await;
-    remove_database(db_path).await;
 }
 
 #[tokio::test]

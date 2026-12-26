@@ -12,6 +12,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::accept_async;
 
+use http::{http_request, try_http};
+
 fn run_cli_args(args: &[&str]) -> (i32, String, String) {
     run_cli_until_exit(args, &[])
 }
@@ -305,14 +307,10 @@ fn temp_path_in(base: PathBuf, name: &str) -> PathBuf {
 /// succeeds into the accept backlog while nothing is answering yet; probing
 /// that way returns early and the next request can be reset.
 fn wait_for_http(addr: &str, child: &mut Child) -> Result<(), String> {
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while std::time::Instant::now() < deadline {
-        if try_http(
-            addr,
-            &format!("GET /healthz HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"),
-        )
-        .is_some_and(|response| response.starts_with("HTTP/"))
-        {
+    let request = format!("GET /healthz HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        if try_http(addr, &request, deadline).is_ok_and(|answer| answer.starts_with("HTTP/")) {
             return Ok(());
         }
         if let Some(status) = child.try_wait().expect("child status should read") {
@@ -386,26 +384,6 @@ fn spawn_cold_start(exe: &Path, dir: &Path, envs: &[(&str, String)]) -> (String,
         }
         command
     })
-}
-
-fn try_http(addr: &str, request: &str) -> Option<String> {
-    let mut stream = TcpStream::connect(addr).ok()?;
-    stream.write_all(request.as_bytes()).ok()?;
-    let mut response = String::new();
-    stream.read_to_string(&mut response).ok()?;
-    Some(response)
-}
-
-fn http_request(addr: &str, request: &str) -> String {
-    let mut stream = TcpStream::connect(addr).expect("server should accept request");
-    stream
-        .write_all(request.as_bytes())
-        .expect("request should write");
-    let mut response = String::new();
-    stream
-        .read_to_string(&mut response)
-        .expect("response should read");
-    response
 }
 
 /// Submits the setup form's JSON to the server at `addr`.
@@ -1300,13 +1278,11 @@ async fn setup_page_continues_serving_the_full_app_after_a_successful_submission
         "{submit_response}"
     );
 
+    let request = format!("GET /api/session HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut response = String::new();
     while Instant::now() < deadline {
-        if let Some(candidate) = try_http(
-            &addr,
-            &format!("GET /api/session HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"),
-        ) {
+        if let Ok(candidate) = try_http(&addr, &request, deadline) {
             response = candidate;
             if response.starts_with("HTTP/1.1 200 OK") {
                 break;
@@ -1935,7 +1911,7 @@ fn binary_web_refuses_an_invalid_agent_config_rather_than_serving_web_only() {
         "LIVEKIT_URL=wss://example\nLIVEKIT_API_KEY=key\nLIVEKIT_API_SECRET=secret\nGOOGLE_API_KEY=google\nGEMINI_CONTEXT_TRIGGER_TOKENS=8000\nGEMINI_CONTEXT_TARGET_TOKENS=20000\n",
     )
     .unwrap();
-    let (code, _, stderr) = run_cli_until_exit(
+    let (code, stdout, stderr) = run_cli_until_exit(
         &[
             "web",
             "--web-addr",
@@ -1948,6 +1924,11 @@ fn binary_web_refuses_an_invalid_agent_config_rather_than_serving_web_only() {
     let _ = std::fs::remove_dir_all(&dir);
 
     assert_eq!(code, 1, "{stderr}");
+    assert_eq!(
+        stdout,
+        build_version_line(),
+        "a refused launch is not ready"
+    );
     assert!(
         stderr.contains("GEMINI_CONTEXT_TARGET_TOKENS must be less than"),
         "{stderr}"
@@ -3043,6 +3024,8 @@ fn a_server_told_to_follow_its_stdin_exits_when_it_closes() {
     assert!(status.success(), "{status}");
 }
 
+#[path = "cli/http.rs"]
+mod http;
 #[path = "cli/setup_save.rs"]
 mod setup_save;
 

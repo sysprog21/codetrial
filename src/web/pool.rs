@@ -125,6 +125,8 @@ impl ProviderVerdict {
 
 #[derive(Clone)]
 pub(crate) struct ProviderQuota {
+    /// Each verdict with when it was asked for, which is what orders two
+    /// probes of one project: the slower may answer last and know less.
     cache: Arc<Mutex<HashMap<String, (ProviderVerdict, Instant)>>>,
     /// Whether a verdict is worth an HTTP probe at all.
     ///
@@ -155,18 +157,26 @@ impl ProviderQuota {
         }
         {
             let cache = self.cache.lock().unwrap_or_else(|error| error.into_inner());
-            if let Some((verdict, at)) = cache.get(&provider.id)
-                && is_fresh(now.duration_since(*at))
+            if let Some((verdict, asked)) = cache.get(&provider.id)
+                && is_fresh(now.duration_since(*asked))
             {
                 return *verdict;
             }
         }
+        self.probe_at(provider, now).await
+    }
+
+    /// Asks the project at `asked` and returns the verdict the cache holds
+    /// afterwards: this one, unless a probe that set out later has already
+    /// answered.
+    async fn probe_at(&self, provider: &Provider, asked: Instant) -> ProviderVerdict {
         let verdict = probe_verdict(provider).await;
-        self.cache
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .insert(provider.id.clone(), (verdict, Instant::now()));
-        verdict
+        let mut cache = self.cache.lock().unwrap_or_else(|error| error.into_inner());
+        let entry = cache.entry(provider.id.clone()).or_insert((verdict, asked));
+        if entry.1 <= asked {
+            *entry = (verdict, asked);
+        }
+        entry.0
     }
 
     /// Probes every project at once and replaces the cached verdicts.
@@ -176,18 +186,11 @@ impl ProviderQuota {
     /// one is enough. Returns every verdict in pool order for the caller to
     /// report.
     pub(crate) async fn refresh_all(&self, pool: &ProviderPool) -> Vec<(String, ProviderVerdict)> {
-        let verdicts =
-            join_all(pool.providers.iter().map(|provider| async move {
-                (provider.id.clone(), probe_verdict(provider).await)
-            }))
-            .await;
-
-        let now = Instant::now();
-        let mut cache = self.cache.lock().unwrap_or_else(|error| error.into_inner());
-        for (id, verdict) in &verdicts {
-            cache.insert(id.clone(), (*verdict, now));
-        }
-        verdicts
+        let asked = Instant::now();
+        join_all(pool.providers.iter().map(|provider| async move {
+            (provider.id.clone(), self.probe_at(provider, asked).await)
+        }))
+        .await
     }
 }
 
@@ -303,12 +306,20 @@ pub(crate) async fn rotate_to_available(
     state: &AppState,
 ) -> Result<(String, &crate::config::Provider), Vec<(String, ProviderVerdict)>> {
     let mut unavailable = Vec::new();
-    for _ in 0..state.config.pool.providers.len() {
+    let mut untried: Vec<usize> = (0..state.config.pool.providers.len()).collect();
+    while !untried.is_empty() {
         // Bumped per attempt rather than once per request: adding the attempt
         // number to one shared value locally would leave the next request
         // starting at the exhausted project again, so the project immediately
         // after a dead one absorbs its share as well as its own.
         let counter = state.provider_counter.fetch_add(1, Ordering::Relaxed);
+
+        // The counter is shared, so another request can take the turn this one
+        // expected next. The project tried is the first in rotation this
+        // request has not asked, or it would ask one twice and miss another.
+        let turn = counter % state.config.pool.providers.len();
+        let next = untried.partition_point(|index| *index < turn) % untried.len();
+        let index = untried.remove(next);
 
         // A fresh rotation name, never the pinned one: falling back off an
         // exhausted pin has to drop the pinned name along with the project. The
@@ -316,7 +327,7 @@ pub(crate) async fn rotate_to_available(
         // run-livekit ROOM` resolves the project from, so keeping
         // `interview-local` while minting credentials for another project is
         // exactly how the candidate and the agent end up in different ones.
-        let (room_name, Some(provider)) = room_and_provider(&state.config, counter) else {
+        let (room_name, Some(provider)) = room_and_provider(&state.config, index) else {
             continue;
         };
         let verdict = state.provider_quota.verdict_for(provider).await;
