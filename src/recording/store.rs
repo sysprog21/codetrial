@@ -52,6 +52,49 @@ pub(super) const CONSENT_PRESENT: &str = "
     )
 ";
 
+/// A delivery that failed for good and that a retry can still pick up, as an
+/// SQL condition on `recordings`, consent aside. A deletion takes a row by
+/// writing its `expires_at` and ends it by writing `deleted_at`, and after
+/// either the file is going or gone. `reopen_delivery` moves only such a row,
+/// and a worker that lost one keeps its grant only for that retry.
+///
+/// `IS` rather than `=`, so a row with no `error` answers false and not `NULL`
+/// where this is read as a column.
+pub(super) const REOPENABLE: &str = "
+    (state = 'failed' AND error IS 'drive_failed'
+        AND deleted_at IS NULL AND expires_at IS NULL)
+";
+
+/// The row is still being delivered, as an SQL condition on `recordings`: it is
+/// `transferring` and consent is present. Named once, so a statement that
+/// carries it, alone or through [`delivery_owns`], cannot keep the state check
+/// and drop the consent one.
+///
+/// Alone, it guards the staged object's path, the read of the handles and the
+/// upload's writes. The path is written before any provider call, and the rest
+/// runs inside `UPLOAD_DEADLINE`, which a `const` assert keeps shorter than
+/// `DELIVERY_CLAIM_SECONDS`, so the claim cannot lapse under them.
+pub(super) fn delivery_live() -> String {
+    format!("state = 'transferring' AND {CONSENT_PRESENT}")
+}
+
+/// [`delivery_live`], and the attempt that bound its claim to `?{param}` still
+/// owns the row. Only the placeholder varies per statement.
+///
+/// The grant, failure and finish writes carry it, since they run after the
+/// upload deadline and a worker whose claim lapsed and was taken over must not
+/// write over its successor. A refused extension asks it too, to tell a failed
+/// attempt from a lost one.
+pub(super) fn delivery_owns(param: u8) -> String {
+    format!(
+        "{live} AND EXISTS (
+        SELECT 1 FROM delivery_queue
+        WHERE recording_id = recordings.id AND claim = ?{param}
+    )",
+        live = delivery_live(),
+    )
+}
+
 /// A Drive create the row sent and never recorded the answer to, recent
 /// enough that Drive may still finish the file, on a row that names no file,
 /// as an SQL condition on `recordings`. A retry's search before creating and
@@ -630,11 +673,22 @@ pub fn prune_webhook_events(accounts: &Accounts, before: i64) -> rusqlite::Resul
     })
 }
 
+/// A Drive grant an earlier attempt wrote down. The schema refuses a deadline
+/// without a grant on the row, so one cannot be written here either.
+pub(super) struct Grant {
+    pub(super) id: String,
+    /// `None` on a row from before schema 17, and on one whose delivery
+    /// stopped before it recorded a deadline it asked Drive for. A retry
+    /// extends either rather than reusing it, since nothing says how long the
+    /// grant has left.
+    pub(super) expires_at: Option<i64>,
+}
+
 /// What a delivery resumes from: the Drive handles an earlier attempt wrote
 /// down.
 pub(super) struct DeliveryHandles {
     pub(super) drive_file_id: Option<String>,
-    pub(super) drive_permission_id: Option<String>,
+    pub(super) grant: Option<Grant>,
     /// The file is reserved and still waits for its bytes.
     pub(super) upload_pending: bool,
 }
@@ -649,15 +703,19 @@ pub(super) fn delivery_handles(
         connection
             .query_row(
                 &format!(
-                    "SELECT drive_file_id, drive_permission_id, drive_upload_pending
-                 FROM recordings WHERE id = ?1 AND state = 'transferring' AND {CONSENT_PRESENT}"
+                    "SELECT drive_file_id, drive_permission_id, drive_permission_expires_at,
+                        drive_upload_pending
+                 FROM recordings WHERE id = ?1 AND {live}",
+                    live = delivery_live(),
                 ),
                 [recording_id],
                 |row| {
+                    let permission: Option<String> = row.get(1)?;
+                    let expires_at: Option<i64> = row.get(2)?;
                     Ok(DeliveryHandles {
                         drive_file_id: row.get(0)?,
-                        drive_permission_id: row.get(1)?,
-                        upload_pending: row.get(2)?,
+                        grant: permission.map(|id| Grant { id, expires_at }),
+                        upload_pending: row.get(3)?,
                     })
                 },
             )
@@ -672,6 +730,12 @@ pub(super) fn delivery_handles(
 /// here too: the file it may have made is the one being given up.
 pub(super) const FORGET_DRIVE_FILE: &str =
     "drive_file_id = NULL, drive_upload_pending = 0, drive_create_sent_at = NULL";
+
+/// A row giving up the Drive grant it names, as an SQL `SET` list. The id and
+/// its deadline clear together, since the schema's `CHECK` refuses a write that
+/// clears the id alone.
+pub(super) const FORGET_DRIVE_PERMISSION: &str =
+    "drive_permission_id = NULL, drive_permission_expires_at = NULL";
 
 /// Which of the three handles a row can hold.
 ///
@@ -691,7 +755,7 @@ pub(super) fn clear_handle(
     handle: Handle,
 ) -> rusqlite::Result<()> {
     let cleared = match handle {
-        Handle::DrivePermission => "drive_permission_id = NULL",
+        Handle::DrivePermission => FORGET_DRIVE_PERMISSION,
         Handle::DriveFile => FORGET_DRIVE_FILE,
         Handle::GcsObject => "gcs_object = NULL",
     };

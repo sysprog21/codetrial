@@ -14,8 +14,8 @@ use codetrial::recording::{
     BoxFuture, CreateFailure, DeliveryProvider, Recorder, RecordingProvider, StartEgress,
 };
 
-use crate::cleanup_script::CleanupScript;
-
+#[path = "grant_expiry.rs"]
+mod grant_expiry;
 #[path = "late_create.rs"]
 mod late_create;
 #[path = "reopen_retry.rs"]
@@ -28,7 +28,7 @@ mod stale_read;
 mod start_retry;
 #[path = "withdrawn_sweep.rs"]
 mod withdrawn_sweep;
-use crate::failure::{FakeDelivery, deliver, exhaust, transferring};
+use crate::failure::{EXTENDED, FakeDelivery, deliver, exhaust, transferring};
 use crate::lifecycle::{FakeProvider, harness, recorded, start, state_of};
 
 /// The fake provider, with something done while it is asked whether a room
@@ -252,59 +252,6 @@ async fn a_delivery_killed_after_its_upload_is_due_a_retention_window_later() {
         1,
         "the Drive file the upload left is deleted once the window has passed"
     );
-}
-
-/// The operator's cleanup listing names the rows the sweeper would take.
-///
-/// The script restates the sweeper's rule in SQL, and a copy that missed the
-/// failed delivery holding a Drive file told an operator nothing was due while
-/// the sweeper was about to delete that file.
-#[tokio::test]
-async fn the_cleanup_script_lists_what_the_sweeper_takes() {
-    let Some(script) = CleanupScript::find() else {
-        return;
-    };
-    let (scratch, accounts, _provider, clock, mut recorder) = harness("cleanup-script-rule");
-    let recording = transferring(&accounts, &recorder).await;
-    enqueue_delivery(&accounts, &recording.id, clock.now()).unwrap();
-    let delivery = FakeDelivery::default();
-    *delivery.refuse_share.lock().unwrap() = true;
-    run_delivery_queue(&accounts, &recorder, &delivery).await;
-    recorder.config.kill_switch = true;
-    assert_eq!(sweep_recordings(&accounts, &recorder).await.failed, 1);
-
-    let listed = |now: i64| {
-        let out = script.run(scratch.path(), &["--now", &now.to_string()]);
-        assert!(out.status.success(), "{out:?}");
-        let due: Vec<String> = due_for_deletion(&accounts, now)
-            .unwrap()
-            .into_iter()
-            .map(|row| row.id)
-            .collect();
-        (String::from_utf8_lossy(&out.stdout).trim().to_string(), due)
-    };
-    let killed_at = clock.now();
-    let (early, due) = listed(killed_at + RETENTION_SECONDS - 1);
-    assert_eq!(
-        (early.as_str(), due.len()),
-        ("nothing is due for deletion", 0)
-    );
-    let (late, due) = listed(killed_at + RETENTION_SECONDS);
-    assert_eq!(due, [recording.id.as_str()]);
-    assert_eq!(
-        late, recording.id,
-        "the killed delivery's Drive file is due"
-    );
-
-    // A deletion that failed halfway is due on its own, with no deadline.
-    scratch.run(
-        "UPDATE recordings SET state = 'cleanup_failed', error = 'cleanup_failed'
-             WHERE id = ?1",
-        [&recording.id],
-    );
-    let (resumed, due) = listed(killed_at);
-    assert_eq!(due, [recording.id.as_str()]);
-    assert_eq!(resumed, recording.id, "a partial deletion resumes");
 }
 
 /// A retention pass that read a row as due leaves it alone once a retry has
@@ -757,7 +704,7 @@ async fn a_failed_media_update_retries_the_reserved_file() {
     );
     assert_eq!(
         delivery.calls(),
-        ["find_file rec-1", "transfer", "transfer", "share"]
+        ["find_file rec-1", "transfer", "transfer", "share", EXTENDED]
     );
     assert!(!prepared_again.load(std::sync::atomic::Ordering::Relaxed));
     assert_eq!(handle(), ("drive-file-1".to_string(), false));
@@ -892,6 +839,16 @@ impl DeliveryProvider for Scripted {
         expires_at: i64,
     ) -> BoxFuture<'a, Result<String, String>> {
         self.inner.share(drive_file_id, recipient_email, expires_at)
+    }
+
+    fn extend_permission<'a>(
+        &'a self,
+        drive_file_id: &'a str,
+        permission_id: &'a str,
+        expires_at: i64,
+    ) -> BoxFuture<'a, Result<codetrial::recording::PermissionExtension, String>> {
+        self.inner
+            .extend_permission(drive_file_id, permission_id, expires_at)
     }
 
     fn revoke<'a>(

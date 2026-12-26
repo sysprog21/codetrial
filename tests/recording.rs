@@ -202,6 +202,7 @@ fn recording_schema_columns() {
         "gcs_object",
         "drive_file_id",
         "drive_permission_id",
+        "drive_permission_expires_at",
         "error",
         "duration_seconds",
         "started_at",
@@ -1339,6 +1340,9 @@ mod failure {
         preempt_share: Mutex<Option<std::path::PathBuf>>,
         pub(crate) refuse_transfer: Mutex<bool>,
         pub(crate) refuse_share: Mutex<bool>,
+        pub(crate) refuse_extend: Mutex<bool>,
+        pub(crate) grant_lapsed: Mutex<bool>,
+        pub(crate) on_extend: Mutex<Option<Hook>>,
         refuse_delete: Mutex<bool>,
         refuse_revoke: Mutex<bool>,
         refuse_object_delete: Mutex<bool>,
@@ -1348,6 +1352,8 @@ mod failure {
         pub(crate) on_delete_file: Mutex<Option<Hook>>,
         pub(crate) on_delete_object: Mutex<Option<Hook>>,
         calls: Mutex<Vec<String>>,
+        pub(crate) shared_expires_at: Mutex<Vec<i64>>,
+        pub(crate) extended_expires_at: Mutex<Vec<i64>>,
     }
 
     type Hook = Box<dyn Fn() + Send + Sync>;
@@ -1385,24 +1391,6 @@ mod failure {
             None,
         );
         recorded(accounts, "rec-1")
-    }
-
-    /// One delivery attempt, to the recording's own recipient.
-    pub(crate) async fn deliver(
-        accounts: &Arc<Accounts>,
-        recorder: &Recorder,
-        delivery: &impl DeliveryProvider,
-        recording: &Recording,
-    ) -> Result<RecordingState, Failure> {
-        deliver_recording(
-            accounts,
-            recorder,
-            delivery,
-            recording,
-            "one@example.test",
-            RETENTION_SECONDS,
-        )
-        .await
     }
 
     /// Runs the queue until a delivery that keeps failing is out of attempts.
@@ -1611,7 +1599,7 @@ mod failure {
             assert_eq!(state_of(&accounts, &recording.id), RecordingState::Ready);
             assert_eq!(
                 delivery.calls(),
-                ["find_file rec-1", "transfer", "share"],
+                ["find_file rec-1", "transfer", "share", super::EXTENDED],
                 "one upload and one share, not two of either"
             );
             assert_eq!(
@@ -2044,7 +2032,7 @@ mod failure {
         // Read off the clock the delivery itself reads, because the deadline is
         // twenty-four hours from the share rather than from whenever the caller
         // decided to start one.
-        let expires_at = clock.now() + 86_400;
+        let expires_at = clock.now() + RETENTION_SECONDS;
 
         assert_eq!(
             deliver(&accounts, &recorder, &delivery, &recording).await,
@@ -2073,7 +2061,7 @@ mod failure {
         };
 
         use super::super::lifecycle::{harness, recorded, state_of};
-        use super::{FakeDelivery, deliver, transferring};
+        use super::{FakeDelivery, deliver, grant, transferring};
         use crate::cleanup_script::CleanupScript;
 
         /// A delivered recording, ready and dated.
@@ -2271,13 +2259,19 @@ mod failure {
                 state_of(&accounts, &ready.id),
                 RecordingState::CleanupFailed
             );
-            let (file, permission, object): (Option<String>, Option<String>, Option<String>) =
-                scratch.row("SELECT drive_file_id, drive_permission_id, gcs_object FROM recordings WHERE id = ?1", [&ready.id]);
-            assert_eq!((file, permission), (None, None), "the steps that worked");
             assert_eq!(
-                object.as_deref(),
-                Some("codetrial/rec-1.mp4"),
-                "and the one that did not"
+                grant(&scratch.open(), &ready.id),
+                (None, None),
+                "the revoke worked"
+            );
+            let kept: (Option<String>, Option<String>) = scratch.row(
+                "SELECT drive_file_id, gcs_object FROM recordings WHERE id = ?1",
+                [&ready.id],
+            );
+            assert_eq!(
+                kept,
+                (None, Some("codetrial/rec-1.mp4".to_string())),
+                "the file went too, and the staged object did not"
             );
 
             // The retry resumes rather than repeating: no second revoke on a
@@ -2386,11 +2380,12 @@ mod failure {
                 .query_row(
                     "
         SELECT CAST(deleted_at AS TEXT), deleted_by, delete_error,
-               recipient_email, room_name, gcs_object
+               recipient_email, room_name, gcs_object,
+               drive_permission_id, CAST(drive_permission_expires_at AS TEXT)
         FROM recordings WHERE id = ?1
         ",
                     [&ready.id],
-                    |row| (0..6).map(|column| row.get(column)).collect(),
+                    |row| (0..8).map(|column| row.get(column)).collect(),
                 )
                 .unwrap();
             assert_eq!(
@@ -2402,7 +2397,7 @@ mod failure {
             assert_eq!(kept[2], None, "nothing partial about this one");
             assert_eq!(
                 &kept[3..],
-                &[None, None, None],
+                &[None, None, None, None, None],
                 "an address kept forever against a file that is gone is the opposite of retention"
             );
         }
@@ -2460,12 +2455,9 @@ mod failure {
             ],
             "deletion is revoke, file, object, in that order: {calls:?}"
         );
-        let permission: Option<String> = scratch.cell(
-            "SELECT drive_permission_id FROM recordings WHERE id = 'rec-1'",
-            [],
-        );
         assert_eq!(
-            permission, None,
+            grant(&scratch.open(), "rec-1"),
+            (None, None),
             "the revoke that worked is not repeated by the retry"
         );
 

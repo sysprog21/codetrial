@@ -46,10 +46,11 @@ impl DeliveryProvider for FakeDelivery {
         &'a self,
         _drive_file_id: &'a str,
         _recipient_email: &'a str,
-        _expires_at: i64,
+        expires_at: i64,
     ) -> BoxFuture<'a, Result<String, String>> {
         Box::pin(async move {
             self.calls.lock().unwrap().push("share".to_string());
+            self.shared_expires_at.lock().unwrap().push(expires_at);
             if let Some(path) = self.preempt_share.lock().unwrap().as_ref() {
                 rusqlite::Connection::open(path)
                     .unwrap()
@@ -63,6 +64,34 @@ impl DeliveryProvider for FakeDelivery {
                 return Err("the permission was refused".to_string());
             }
             Ok("permission-1".to_string())
+        })
+    }
+
+    fn extend_permission<'a>(
+        &'a self,
+        drive_file_id: &'a str,
+        permission_id: &'a str,
+        expires_at: i64,
+    ) -> BoxFuture<'a, Result<codetrial::recording::PermissionExtension, String>> {
+        Box::pin(async move {
+            self.calls.lock().unwrap().push(format!(
+                "extend_permission on={drive_file_id} permission={permission_id}"
+            ));
+            let hook = self.on_extend.lock().unwrap().take();
+            if let Some(hook) = hook {
+                hook();
+            }
+            if *self.refuse_extend.lock().unwrap() {
+                return Err("the permission extension was refused".to_string());
+            }
+
+            // Drive's 404 for a grant whose `expirationTime` has passed. It
+            // answers once: the share that follows makes a grant Drive holds.
+            if std::mem::take(&mut *self.grant_lapsed.lock().unwrap()) {
+                return Ok(codetrial::recording::PermissionExtension::Gone);
+            }
+            self.extended_expires_at.lock().unwrap().push(expires_at);
+            Ok(codetrial::recording::PermissionExtension::Moved)
         })
     }
 
@@ -143,4 +172,55 @@ impl DeliveryProvider for FakeDelivery {
         self.calls.lock().unwrap().push(format!("find_file {id}"));
         Box::pin(async move { self.drive_holds.lock().unwrap().clone().transpose() })
     }
+}
+
+/// The call that sets a grant's deadline, which also follows every share.
+pub(crate) const EXTENDED: &str = "extend_permission on=drive-file-1 permission=permission-1";
+
+/// The Drive grant a row names, and its deadline.
+pub(crate) fn grant(db: &rusqlite::Connection, id: &str) -> (Option<String>, Option<i64>) {
+    db.query_row(
+        "SELECT drive_permission_id, drive_permission_expires_at FROM recordings WHERE id = ?1",
+        [id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .unwrap()
+}
+
+/// One delivery attempt, to the recording's own recipient.
+pub(crate) async fn deliver(
+    accounts: &Arc<Accounts>,
+    recorder: &Recorder,
+    delivery: &dyn DeliveryProvider,
+    recording: &Recording,
+) -> Result<RecordingState, Failure> {
+    deliver_for(accounts, recorder, delivery, recording, RETENTION_SECONDS).await
+}
+
+/// Queues, claims and delivers once with `retention_seconds`, then lets the
+/// queue row go.
+pub(crate) async fn deliver_for(
+    accounts: &Arc<Accounts>,
+    recorder: &Recorder,
+    delivery: &dyn DeliveryProvider,
+    recording: &Recording,
+    retention_seconds: i64,
+) -> Result<RecordingState, Failure> {
+    let now = recorder.clock.now();
+    codetrial::recording::enqueue_delivery(accounts, &recording.id, now).unwrap();
+    let (_, claim) = codetrial::recording::claim_delivery(accounts, now)
+        .unwrap()
+        .unwrap();
+    let outcome = deliver_recording(
+        accounts,
+        recorder,
+        delivery,
+        recording,
+        "one@example.test",
+        retention_seconds,
+        &claim,
+    )
+    .await;
+    codetrial::recording::finish_delivery_work(accounts, &recording.id, &claim).unwrap();
+    outcome
 }
