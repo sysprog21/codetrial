@@ -179,12 +179,12 @@ async fn a_failed_flush_marks_the_bytes_it_may_have_sent_as_unconfirmed() {
     };
     let mut media = CandidateMedia::new();
     media.uplink.bytes.extend_from_slice(&[1, 2]);
-    assert!(flush_candidate_audio(&mut sink, &mut media).await.is_err());
+    assert!(media.flush_audio(&mut sink).await.is_err());
     assert!(media.uplink.unconfirmed);
     assert_eq!(media.uplink.bytes, [1, 2]);
 
     let mut empty = CandidateMedia::new();
-    assert!(flush_candidate_audio(&mut sink, &mut empty).await.is_ok());
+    assert!(empty.flush_audio(&mut sink).await.is_ok());
     assert!(!empty.uplink.unconfirmed);
 }
 
@@ -204,9 +204,7 @@ async fn a_refused_flush_keeps_its_bytes_for_the_replacement_socket() {
     assert_eq!(media.uplink.bytes, [1, 2, 3, 4]);
 
     let mut replacement = RecordingSink::default();
-    flush_audio(&mut replacement, &mut media.uplink.bytes)
-        .await
-        .unwrap();
+    media.flush_audio(&mut replacement).await.unwrap();
     assert_eq!(replacement.sent, [vec![1, 2, 3, 4]]);
     assert!(media.uplink.bytes.is_empty());
 }

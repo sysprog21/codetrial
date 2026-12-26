@@ -208,12 +208,14 @@ pub(in crate::livekit) fn close_turn(
     turn: &mut SpeakerTurn,
     speaker: &str,
 ) -> Option<(String, String)> {
-    if !turn.is_open() {
-        return None;
-    }
-    let closed = (turn.text(), turn.segment_id(speaker));
+    let closed = turn
+        .is_open()
+        .then(|| (turn.text(), turn.segment_id(speaker)));
+
+    // Also a turn that never opened: it can hold an artifact, which would run
+    // into the next turn's first word.
     turn.finish();
-    Some(closed)
+    closed
 }
 
 /// The two speakers in the order their turns opened.

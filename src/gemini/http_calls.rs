@@ -201,7 +201,12 @@ pub(super) async fn post_generate_content(
         .inspect_err(|error| observe_http_failure(error, "send", started, timeout))?;
     let status = response.status();
     if !status.is_success() {
-        let body = read_json_capped(response).await.unwrap_or(Value::Null);
+        let mut body = read_json_capped(response).await.unwrap_or(Value::Null);
+
+        // The reason is logged with the failure, and the provider wrote it.
+        if let Some(Value::String(reason)) = body.pointer_mut("/error/message") {
+            *reason = redact_api_key(reason, api_key);
+        }
         let failure = ApiFailure::from_response(status.as_u16(), &body);
         observe_http_failure(&failure, "http_status", started, timeout);
         return Err(failure.into());

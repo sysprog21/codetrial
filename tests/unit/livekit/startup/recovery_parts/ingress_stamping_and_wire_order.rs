@@ -296,263 +296,134 @@ fn outage_row(
     )
 }
 
+/// The rows of one provider that recovers after 1, 30, 60 or 90 seconds, or
+/// never, in that order.
+fn recovery_rows(
+    provider: Provider,
+    bounds: (Option<u64>, Option<u64>),
+    expected: [(&'static str, Episode); 5],
+) -> impl Iterator<Item = OutageRow> {
+    [Some(1), Some(30), Some(60), Some(90), None]
+        .into_iter()
+        .zip(expected)
+        .map(move |(recover_s, (name, expected))| {
+            outage_row(name, provider, recover_s, None, bounds, expected)
+        })
+}
+
 fn outage_rows() -> Vec<OutageRow> {
     use EpisodeEnd::*;
     use Provider::*;
     let row = outage_row;
     let none = (None, None);
     let d = (Some(DEADLINE_S), None);
-    vec![
-        // Control: today's policy, no episode limit.
-        row(
-            "control_fast_recovers_1s",
-            FastRefusal,
-            Some(1),
-            None,
-            none,
-            episode(2, 2, 2_200, Opened),
-        ),
-        row(
-            "control_fast_recovers_30s",
-            FastRefusal,
-            Some(30),
-            None,
-            none,
-            episode(8, 8, 14_800, BudgetRefused),
-        ),
-        row(
-            "control_fast_recovers_60s",
-            FastRefusal,
-            Some(60),
-            None,
-            none,
-            episode(8, 8, 14_800, BudgetRefused),
-        ),
-        row(
-            "control_fast_recovers_90s",
-            FastRefusal,
-            Some(90),
-            None,
-            none,
-            episode(8, 8, 14_800, BudgetRefused),
-        ),
-        row(
-            "control_fast_never",
-            FastRefusal,
-            None,
-            None,
-            none,
-            episode(8, 8, 14_800, BudgetRefused),
-        ),
-        row(
-            "control_slow_recovers_1s",
-            SlowFailure,
-            Some(1),
-            None,
-            none,
-            episode(2, 2, 32_100, Opened),
-        ),
-        row(
-            "control_slow_recovers_30s",
-            SlowFailure,
-            Some(30),
-            None,
-            none,
-            episode(2, 2, 32_100, Opened),
-        ),
-        row(
-            "control_slow_recovers_60s",
-            SlowFailure,
-            Some(60),
-            None,
-            none,
-            episode(3, 3, 64_100, Opened),
-        ),
-        row(
-            "control_slow_recovers_90s",
-            SlowFailure,
-            Some(90),
-            None,
-            none,
-            episode(4, 4, 96_100, Opened),
-        ),
-        row(
-            "control_slow_never",
-            SlowFailure,
-            None,
-            None,
-            none,
-            episode(8, 8, 254_000, BudgetRefused),
-        ),
-        row(
-            "control_quota_recovers_1s",
-            QuotaGrid,
-            Some(1),
-            None,
-            none,
-            episode(2, 2, 60_200, Opened),
-        ),
-        row(
-            "control_quota_recovers_30s",
-            QuotaGrid,
-            Some(30),
-            None,
-            none,
-            episode(2, 2, 60_200, Opened),
-        ),
-        row(
-            "control_quota_recovers_60s",
-            QuotaGrid,
-            Some(60),
-            None,
-            none,
-            episode(2, 2, 60_200, Opened),
-        ),
-        row(
-            "control_quota_recovers_90s",
-            QuotaGrid,
-            Some(90),
-            None,
-            none,
-            episode(3, 3, 120_300, Opened),
-        ),
-        row(
-            "control_quota_never",
-            QuotaGrid,
-            None,
-            None,
-            none,
-            episode(8, 8, 420_800, BudgetRefused),
-        ),
-        row(
-            "control_quota_recooled_to_150s",
-            QuotaGrid,
-            Some(1),
-            Some((50, 150)),
-            none,
-            episode(3, 3, 150_100, Opened),
-        ),
-        // Candidate: the same schedules under a 120-second episode limit.
-        row(
-            "candidate_fast_recovers_1s",
-            FastRefusal,
-            Some(1),
-            None,
-            d,
-            episode(2, 2, 2_200, Opened),
-        ),
-        row(
-            "candidate_fast_recovers_30s",
-            FastRefusal,
-            Some(30),
-            None,
-            d,
-            episode(8, 8, 14_800, BudgetRefused),
-        ),
-        row(
-            "candidate_fast_recovers_60s",
-            FastRefusal,
-            Some(60),
-            None,
-            d,
-            episode(8, 8, 14_800, BudgetRefused),
-        ),
-        row(
-            "candidate_fast_recovers_90s",
-            FastRefusal,
-            Some(90),
-            None,
-            d,
-            episode(8, 8, 14_800, BudgetRefused),
-        ),
-        row(
-            "candidate_fast_never",
-            FastRefusal,
-            None,
-            None,
-            d,
-            episode(8, 8, 14_800, BudgetRefused),
-        ),
-        row(
-            "candidate_slow_recovers_1s",
-            SlowFailure,
-            Some(1),
-            None,
-            d,
-            episode(2, 2, 32_100, Opened),
-        ),
-        row(
-            "candidate_slow_recovers_30s",
-            SlowFailure,
-            Some(30),
-            None,
-            d,
-            episode(2, 2, 32_100, Opened),
-        ),
-        row(
-            "candidate_slow_recovers_60s",
-            SlowFailure,
-            Some(60),
-            None,
-            d,
-            episode(3, 3, 64_100, Opened),
-        ),
-        row(
-            "candidate_slow_recovers_90s",
-            SlowFailure,
-            Some(90),
-            None,
-            d,
-            episode(4, 4, 96_100, Opened),
-        ),
-        row(
-            "candidate_slow_never",
-            SlowFailure,
-            None,
-            None,
-            d,
-            episode(4, 4, 120_000, Deadline),
-        ),
-        row(
-            "candidate_quota_recovers_1s",
-            QuotaGrid,
-            Some(1),
-            None,
-            d,
-            episode(2, 2, 60_200, Opened),
-        ),
-        row(
-            "candidate_quota_recovers_30s",
-            QuotaGrid,
-            Some(30),
-            None,
-            d,
-            episode(2, 2, 60_200, Opened),
-        ),
-        row(
-            "candidate_quota_recovers_60s",
-            QuotaGrid,
-            Some(60),
-            None,
-            d,
-            episode(2, 2, 60_200, Opened),
-        ),
-        row(
-            "candidate_quota_recovers_90s",
-            QuotaGrid,
-            Some(90),
-            None,
-            d,
-            episode(2, 3, 120_000, Deadline),
-        ),
-        row(
-            "candidate_quota_never",
-            QuotaGrid,
-            None,
-            None,
-            d,
-            episode(2, 3, 120_000, Deadline),
-        ),
+    let mut rows = Vec::new();
+
+    // Control: today's policy, no episode limit.
+    rows.extend(recovery_rows(
+        FastRefusal,
+        none,
+        [
+            ("control_fast_recovers_1s", episode(2, 2, 2_200, Opened)),
+            (
+                "control_fast_recovers_30s",
+                episode(8, 8, 14_800, BudgetRefused),
+            ),
+            (
+                "control_fast_recovers_60s",
+                episode(8, 8, 14_800, BudgetRefused),
+            ),
+            (
+                "control_fast_recovers_90s",
+                episode(8, 8, 14_800, BudgetRefused),
+            ),
+            ("control_fast_never", episode(8, 8, 14_800, BudgetRefused)),
+        ],
+    ));
+    rows.extend(recovery_rows(
+        SlowFailure,
+        none,
+        [
+            ("control_slow_recovers_1s", episode(2, 2, 32_100, Opened)),
+            ("control_slow_recovers_30s", episode(2, 2, 32_100, Opened)),
+            ("control_slow_recovers_60s", episode(3, 3, 64_100, Opened)),
+            ("control_slow_recovers_90s", episode(4, 4, 96_100, Opened)),
+            ("control_slow_never", episode(8, 8, 254_000, BudgetRefused)),
+        ],
+    ));
+    rows.extend(recovery_rows(
+        QuotaGrid,
+        none,
+        [
+            ("control_quota_recovers_1s", episode(2, 2, 60_200, Opened)),
+            ("control_quota_recovers_30s", episode(2, 2, 60_200, Opened)),
+            ("control_quota_recovers_60s", episode(2, 2, 60_200, Opened)),
+            ("control_quota_recovers_90s", episode(3, 3, 120_300, Opened)),
+            ("control_quota_never", episode(8, 8, 420_800, BudgetRefused)),
+        ],
+    ));
+    rows.push(row(
+        "control_quota_recooled_to_150s",
+        QuotaGrid,
+        Some(1),
+        Some((50, 150)),
+        none,
+        episode(3, 3, 150_100, Opened),
+    ));
+
+    // Candidate: the same schedules under a 120-second episode limit.
+    rows.extend(recovery_rows(
+        FastRefusal,
+        d,
+        [
+            ("candidate_fast_recovers_1s", episode(2, 2, 2_200, Opened)),
+            (
+                "candidate_fast_recovers_30s",
+                episode(8, 8, 14_800, BudgetRefused),
+            ),
+            (
+                "candidate_fast_recovers_60s",
+                episode(8, 8, 14_800, BudgetRefused),
+            ),
+            (
+                "candidate_fast_recovers_90s",
+                episode(8, 8, 14_800, BudgetRefused),
+            ),
+            ("candidate_fast_never", episode(8, 8, 14_800, BudgetRefused)),
+        ],
+    ));
+    rows.extend(recovery_rows(
+        SlowFailure,
+        d,
+        [
+            ("candidate_slow_recovers_1s", episode(2, 2, 32_100, Opened)),
+            ("candidate_slow_recovers_30s", episode(2, 2, 32_100, Opened)),
+            ("candidate_slow_recovers_60s", episode(3, 3, 64_100, Opened)),
+            ("candidate_slow_recovers_90s", episode(4, 4, 96_100, Opened)),
+            ("candidate_slow_never", episode(4, 4, 120_000, Deadline)),
+        ],
+    ));
+    rows.extend(recovery_rows(
+        QuotaGrid,
+        d,
+        [
+            ("candidate_quota_recovers_1s", episode(2, 2, 60_200, Opened)),
+            (
+                "candidate_quota_recovers_30s",
+                episode(2, 2, 60_200, Opened),
+            ),
+            (
+                "candidate_quota_recovers_60s",
+                episode(2, 2, 60_200, Opened),
+            ),
+            (
+                "candidate_quota_recovers_90s",
+                episode(2, 3, 120_000, Deadline),
+            ),
+            ("candidate_quota_never", episode(2, 3, 120_000, Deadline)),
+        ],
+    ));
+    rows.extend([
         row(
             "candidate_quota_recooled_to_150s",
             QuotaGrid,
@@ -635,7 +506,8 @@ fn outage_rows() -> Vec<OutageRow> {
             (Some(DEADLINE_S), Some(130)),
             episode(2, 3, 120_000, Deadline),
         ),
-    ]
+    ]);
+    rows
 }
 
 #[tokio::test(flavor = "current_thread")]

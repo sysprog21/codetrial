@@ -427,7 +427,20 @@ impl<'r, 'c, 'i> Driver<'r, 'c, 'i> {
                 self.terminal = Some(Terminal::Deadline);
                 return Err(Cancelled);
             }
-            if self.loops.presence.gave_up(Instant::now()) {
+
+            // Judged with the events still queued, as the room loop does: a
+            // timely return may be waiting among them.
+            let now = Instant::now();
+            if self.loops.presence.gave_up(now)
+                && self
+                    .loops
+                    .presence
+                    .with_queued(
+                        &*self.interview.events.lock().await,
+                        self.interview.candidate_identity,
+                    )
+                    .gave_up(now)
+            {
                 self.terminal = Some(Terminal::Absent);
                 return Err(Cancelled);
             }
@@ -587,12 +600,7 @@ impl<'r, 'c, 'i> Driver<'r, 'c, 'i> {
             if let Err(error) = self
                 .step(
                     "duplicate_eviction",
-                    evict_duplicate_agent(
-                        config,
-                        room,
-                        &identity,
-                        crate::current_epoch_millis() / 1000,
-                    ),
+                    evict_duplicate_agent(config, room, &identity, crate::current_epoch_seconds()),
                 )
                 .await?
             {
@@ -816,7 +824,6 @@ impl Driver<'_, '_, '_> {
                         self.ingress.yielded(Instant::now());
                     }
                     if checkpoint_after.is_none() {
-                        checkpoint_after = Some(Instant::now());
                         let input = session::prepare_plain_context(
                             self.context.state,
                             "[SYSTEM EVENT] The candidate continues speaking. Keep listening; no reply is requested.",
@@ -827,6 +834,10 @@ impl Driver<'_, '_, '_> {
                         {
                             return Ok(Err(error));
                         }
+
+                        // Only a checkpoint taken after the note reached the
+                        // socket holds it.
+                        checkpoint_after = Some(Instant::now());
                     }
                 }
                 Ok(Some(GeminiEvent::UsageRecorded | GeminiEvent::InputTranscript(_))) => {}
@@ -977,8 +988,7 @@ async fn replace_once(
         room.leave().await;
         return Ok(ControlFlow::Break(()));
     }
-    let handle = context.gemini.recovery_handle(interview.keys);
-    let had_handle = handle.is_some();
+    context.gemini.record_failure(interview.keys);
     let old = context.gemini.retire();
     let (owed, debt) = hand_over(
         context.state,
@@ -999,8 +1009,6 @@ async fn replace_once(
             obligation,
             debt,
             old_socket,
-            handle,
-            had_handle,
             old,
             owed,
             audio,
@@ -1020,8 +1028,6 @@ struct Handover<'a> {
     obligation: Option<u64>,
     debt: String,
     old_socket: u64,
-    handle: Option<(String, String)>,
-    had_handle: bool,
     old: GeminiLiveSession,
     owed: bool,
     audio: Vec<u8>,
@@ -1042,8 +1048,6 @@ impl Driver<'_, '_, '_> {
             obligation,
             debt,
             old_socket,
-            mut handle,
-            mut had_handle,
             mut old,
             owed,
             mut audio,
@@ -1076,8 +1080,6 @@ impl Driver<'_, '_, '_> {
             };
             if audio.is_empty() { audio_unconfirmed = false; }
             self.loops.deferred_restart.cancel();
-            handle = old.recovery_handle(interview.keys);
-            had_handle = handle.is_some();
             if let Some(prefix) = &handoff {
                 eprintln!("speech handoff: prefix_fragments={} discarded_events={} at={} room={}",
                     prefix.transcript_fragments.len(), prefix.discarded, log_clock(self.context.state), room.name());
@@ -1093,13 +1095,18 @@ impl Driver<'_, '_, '_> {
                 if self.loops.resume_recovery.resumed { "Gemini resumed socket was replaced young, so resumption is suppressed" }
                 else { "Gemini cold socket was replaced young" }, room.name());
         }
-        let handle = handle.filter(|_| allow_resume && handoff.as_ref().is_none_or(|h|
-            old.checkpoint_age().is_some_and(|age| age <= h.checkpoint_after.elapsed())));
-        let handle_offered = handle.is_some();
-        checkpoint_age = match (&handle, old.checkpoint_age()) {
-            (None, _) => "none".into(),
-            (Some(_), Some(age)) => format!("{}s", age.as_secs()),
-            _ => "inherited".into(),
+
+        // Read once: the old reader may install a newer checkpoint meanwhile.
+        let resume = old.resume_point(interview.keys);
+        let had_handle = resume.is_some();
+        let resume = resume.filter(|point| allow_resume && handoff.as_ref().is_none_or(|h| {
+            point.received_at.is_some_and(|at| at >= h.checkpoint_after)
+        }));
+        let handle_offered = resume.is_some();
+        checkpoint_age = match resume.as_ref().map(|point| point.received_at) {
+            None => "none".into(),
+            Some(Some(at)) => format!("{}s", at.elapsed().as_secs()),
+            Some(None) => "inherited".into(),
         };
         close_turns(room, self.context);
 
@@ -1121,9 +1128,9 @@ impl Driver<'_, '_, '_> {
         drop(old.retire());
         let setup_started = Instant::now();
         setup_tried = true;
-        let resumed_session = if let Some((key, handle)) = handle {
+        let resumed_session = if let Some(point) = resume {
             resume_tried = true;
-            match self.step("resume", interview.open_live(Some((&key, &handle)))).await? {
+            match self.step("resume", interview.open_live(Some((&point.key, &point.handle)))).await? {
                 Ok(session) => Some(session),
                 Err(error) => { eprintln!("Gemini refused to resume ({error}); starting a fresh session instead"); None }
             }

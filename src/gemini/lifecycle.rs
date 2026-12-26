@@ -65,6 +65,27 @@ impl LiveReaderInspection {
     }
 }
 
+/// The latest point the server says a new socket can resume from. The handle
+/// is valid for two hours after the session ends, so a caller that reconnects
+/// promptly can hand it straight back.
+#[derive(Default)]
+pub(super) struct Checkpoint {
+    pub(super) handle: Option<String>,
+    /// When this socket received `handle`, or `None` for one it was opened
+    /// with. A resumed replacement starts from that moment, so its age is how
+    /// much of the interview the replacement cannot remember on its own.
+    pub(super) at: Option<std::time::Instant>,
+}
+
+impl Checkpoint {
+    pub(super) fn inherited(handle: Option<&str>) -> Self {
+        Self {
+            handle: handle.map(str::to_string),
+            at: None,
+        }
+    }
+}
+
 impl GeminiLiveSession {
     /// Limits one authored loopback connection without replacing its transport.
     #[cfg(test)]
@@ -88,9 +109,8 @@ impl GeminiLiveSession {
                 pending_events: std::collections::VecDeque::new(),
                 first_output: Arc::default(),
                 opened_at: std::time::Instant::now(),
-                resumption: Arc::default(),
+                checkpoint: Arc::default(),
                 usage: Arc::default(),
-                checkpoint_at: Arc::default(),
                 busy: Arc::default(),
                 credential: None,
                 failure: Arc::default(),
@@ -117,6 +137,16 @@ impl GeminiLiveSession {
     #[cfg(test)]
     pub(crate) fn age_for_test(&mut self, age: std::time::Duration) {
         self.opened_at = std::time::Instant::now() - age;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn checkpoint_at(&self) -> Option<std::time::Instant> {
+        locked(&self.checkpoint).at
+    }
+
+    #[cfg(test)]
+    pub(crate) fn resumption_handle(&self) -> Option<String> {
+        locked(&self.checkpoint).handle.clone()
     }
 
     #[cfg(test)]

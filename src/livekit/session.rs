@@ -614,15 +614,15 @@ fn observe_latency_event(
     held: bool,
     now: Instant,
 ) -> Option<serde_json::Value> {
-    // Audio is stamped where it is accepted; tools from a locally cut
-    // generation still need answers but cannot start a new measured reply.
+    // Audio is stamped where it is accepted. Neither tools from a locally cut
+    // generation nor a transcript trailing its turn starts a measured reply.
     if activity.socket.discarding_output || held {
         return None;
     }
     match event {
         GeminiEvent::ToolCall(calls) if !calls.is_empty() => probes.latency.output(now, true),
         GeminiEvent::Text(text) | GeminiEvent::OutputTranscript(text)
-            if transcript_text(text).is_some() =>
+            if activity.generating && transcript_text(text).is_some() =>
         {
             probes.latency.output(now, false);
         }

@@ -613,13 +613,22 @@ async fn acquisition_report_is_the_wire_fixture_the_consumer_reads() {
     arming.on_bind("recovery-test", 7);
     let capture = arming.capture().unwrap();
     let installed = install(&capture).unwrap();
+
+    // Audio starts a reply; words straight after a completion with none of
+    // their own would be the finished reply's tail.
+    let starts_reply = || GeminiEvent::Audio {
+        bytes: vec![0; 480],
+        mime_type: "audio/pcm;rate=24000".into(),
+    };
     acquisition_receive_editor(&mut rig, "call-1").await;
     for text in ["REPLY-A one. ", "two."] {
         acquisition_event(&mut rig, GeminiEvent::OutputTranscript(text.into())).await;
     }
     acquisition_event(&mut rig, GeminiEvent::TurnComplete).await;
+    acquisition_event(&mut rig, starts_reply()).await;
     acquisition_event(&mut rig, GeminiEvent::OutputTranscript("REPLY-B.".into())).await;
     acquisition_event(&mut rig, GeminiEvent::TurnComplete).await;
+    acquisition_event(&mut rig, starts_reply()).await;
     acquisition_event(
         &mut rig,
         GeminiEvent::OutputTranscript("REPLY-C cut".into()),

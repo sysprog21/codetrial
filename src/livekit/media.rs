@@ -82,7 +82,7 @@ pub(super) async fn pump_audio<S: AudioSink>(
         // at once, ends again and fails again. Both `select!` arms are guarded
         // on the stream still being present, so that is a busy loop for as long
         // as the room lasts, not a lost frame.
-        flush_candidate_audio(gemini, media).await?;
+        media.flush_audio(gemini).await?;
         return Ok(());
     };
 
@@ -91,10 +91,7 @@ pub(super) async fn pump_audio<S: AudioSink>(
     // permanently "just spoke": `idle_seconds` never reached
     // SILENCE_THRESHOLD_S and the nudge never fired. Real speech is stamped on
     // `InputTranscript`, where Gemini has already decided that words were said.
-    if media.push_mic_frame(&frame) {
-        flush_candidate_audio(gemini, media).await?;
-    }
-    Ok(())
+    media.send_mic_frame(gemini, &frame).await
 }
 
 /// Generic so it can be tested: a real stream needs a real track, so a rule
@@ -187,8 +184,11 @@ impl Uplink {
         &mut self,
         gemini: &mut S,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        self.unconfirmed |= !self.bytes.is_empty();
-        flush_audio(gemini, &mut self.bytes).await?;
+        if !self.bytes.is_empty() {
+            self.unconfirmed = true;
+            gemini.send_pcm_16khz(&self.bytes).await?;
+            self.bytes.clear();
+        }
         self.unconfirmed = false;
         Ok(())
     }
@@ -238,13 +238,20 @@ impl CandidateMedia {
         self.presence_frame_sent = false;
     }
 
-    /// Adds a microphone frame to the uplink; whether a write is due.
-    fn push_mic_frame(&mut self, frame: &AudioFrame<'_>) -> bool {
-        self.uplink.push(frame)
+    /// Buffers a microphone frame and writes the buffer once it is due.
+    async fn send_mic_frame<S: AudioSink>(
+        &mut self,
+        gemini: &mut S,
+        frame: &AudioFrame<'_>,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        if self.uplink.push(frame) {
+            self.uplink.flush(gemini).await?;
+        }
+        Ok(())
     }
 
-    /// Writes the uplink to `gemini`; see [`Uplink::flush`].
-    async fn flush_audio_to<S: AudioSink>(
+    /// Writes the unsent microphone samples to `gemini`; see [`Uplink::flush`].
+    pub(super) async fn flush_audio<S: AudioSink>(
         &mut self,
         gemini: &mut S,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -425,7 +432,7 @@ async fn end_mic_stream<T, S: AudioSink>(
     media: &mut CandidateMedia,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     *stream = None;
-    flush_candidate_audio(gemini, media).await
+    media.flush_audio(gemini).await
 }
 
 fn candidate_video_frames_go_to_gemini(
@@ -458,26 +465,6 @@ impl AudioSink for GeminiLiveSession {
     ) -> impl Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>> {
         self.send_audio_pcm_16khz(bytes)
     }
-}
-
-/// Keep provenance before the first suspension: a failed or cancelled write
-/// cannot be replayed as if no bytes could have reached the provider.
-pub(super) async fn flush_candidate_audio<S: AudioSink>(
-    gemini: &mut S,
-    media: &mut CandidateMedia,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    media.flush_audio_to(gemini).await
-}
-
-async fn flush_audio<S: AudioSink>(
-    gemini: &mut S,
-    bytes: &mut Vec<u8>,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    if !bytes.is_empty() {
-        gemini.send_pcm_16khz(bytes).await?;
-        bytes.clear();
-    }
-    Ok(())
 }
 
 pub(super) async fn next_candidate_input(
@@ -935,9 +922,6 @@ async fn output_audio_worker(
     }
 }
 
-/// The reply's first frame left the worker: captured, failed (`Some(false)`),
-/// or cancelled before capture (`None`), so an accepted reply never vanishes
-/// from the record without a terminal outcome.
 fn enqueue_failure_record(marker: (serde_json::Value, Instant), now: Instant) -> serde_json::Value {
     let mut record = first_frame_record(marker, now, None, now);
     record["stage"] = "audio_enqueue_failed".into();
@@ -945,6 +929,9 @@ fn enqueue_failure_record(marker: (serde_json::Value, Instant), now: Instant) ->
     record
 }
 
+/// The reply's first frame left the worker: captured, failed (`Some(false)`),
+/// or cancelled before capture (`None`), so an accepted reply never vanishes
+/// from the record without a terminal outcome.
 fn log_first_frame(
     (record, accepted_at): (serde_json::Value, Instant),
     dequeued_at: Instant,

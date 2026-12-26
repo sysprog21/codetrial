@@ -1031,6 +1031,13 @@ fn control_end_interview(
         );
     }
     let thinking_ended = state.end_thinking(receipt_timestamp_ms);
+
+    // The buffer the end carries can put a credited run's code back on screen,
+    // and nothing is recorded once the session has ended. Without one, the
+    // language may have moved away from the buffer still held.
+    if carried_code.is_some() {
+        super::reconcile_received_test(state, receipt_timestamp_ms);
+    }
     state.ended = true;
     state
         .evidence_ledger

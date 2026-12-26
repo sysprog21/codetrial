@@ -85,13 +85,17 @@ pub(crate) async fn generate_peer_content(
     scope: &str,
 ) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
     let _permit = tokio::time::timeout(Duration::from_secs(12), HTTP_CALLS.acquire()).await??;
-    let request = json!({
+    let mut request = json!({
         "systemInstruction":{"parts":[{"text":system}]},
-        "contents":[{"role":"user","parts":parts}],
+        "contents":[{"role":"user"}],
         "generationConfig":{"responseModalities":["TEXT"],"responseMimeType":"application/json",
             "maxOutputTokens":4096,"temperature":0.0,"seed":GENERATION_SEED,
             "thinkingConfig":{"thinkingBudget":0}},
     });
+
+    // Moved in, since `json!` copies what it is given and a part holds a whole
+    // encoded recording.
+    request["contents"][0]["parts"] = Value::Array(parts);
     let url = config
         .endpoint
         .clone()

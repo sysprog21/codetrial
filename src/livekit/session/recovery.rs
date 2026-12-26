@@ -2,8 +2,6 @@
 //! socket's usage and pressure, applying the speech heard during a handoff,
 //! and preparing the inputs a recovery sends before they are written.
 
-/// Constructed input is charged before transport polling, so cancellation
-/// cannot lose it and a pending write need not borrow authoritative state.
 use super::{
     ContinuityScope, GeminiEventContext, GeminiLiveSession, Instant, Interruptible, ModelInputKind,
     PreparedInput, RoomLink, RuntimeActivity, RuntimeState, SpeechHandoff, Transport, TurnCause,
@@ -11,6 +9,8 @@ use super::{
     record_live_usage,
 };
 
+/// Constructed input is charged before transport polling, so cancellation
+/// cannot lose it and a pending write need not borrow authoritative state.
 pub(in crate::livekit) fn prepare_input(
     state: &mut RuntimeState,
     kind: ModelInputKind,
