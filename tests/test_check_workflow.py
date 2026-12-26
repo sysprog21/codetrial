@@ -541,11 +541,12 @@ class MacosScriptsTests(unittest.TestCase):
                         needed = "false" if path == "README.md" else "true"
                         self.assertEqual(output.read_text().strip(), "needed=" + needed)
 
-    def test_mac_installs_playwright_before_the_run_budget_fixtures(self):
+    def test_mac_installs_playwright_then_runs_the_budget_fixtures_serially(self):
         job = support.job("macos-scripts")
         before, suite, _ = job.partition("tests/test_interview_run_budget.py")
         self.assertTrue(suite)
         self.assertRegex(before, r"(?m)^ +run: npm ci\b")
+        self.assertRegex(before, r"--processes\s+--jobs 1\s+$")
 
     def test_mac_runs_only_if_planned_and_check_waits_for_both_jobs(self):
         for event in ("schedule", "workflow_dispatch"):

@@ -228,7 +228,9 @@ jobs:
           command -v timeout || command -v gtimeout || brew install coreutils
           command -v timeout || command -v gtimeout
           python3 scripts/run-python-tests.py tests/test_fetch_gate_note.py
-          python3 scripts/run-python-tests.py --processes --jobs 4 tests/test_interview_run_budget.py
+          # The join permit sleeps for 0.6 s against a 0.7 s ceiling. Other
+          # launchers can consume the remaining margin on the macOS runner.
+          python3 scripts/run-python-tests.py --processes --jobs 1 tests/test_interview_run_budget.py
           python3 scripts/run-python-tests.py tests/test_interactive_review_hook.py
 
   audit:
