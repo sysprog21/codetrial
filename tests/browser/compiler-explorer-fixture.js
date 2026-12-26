@@ -29,11 +29,6 @@ export const judges = Object.fromEntries(
   ]),
 );
 
-/// Runs `source` in the JavaScript worker on one input of `problem`'s judge
-/// and returns that run's `{ actual, error }`.
-export const runJsWorkerCase = (problem, source, input) =>
-  runJsWorker(source, { ...judges[problem], cases: [{ input }] })[0];
-
 /// The built-in case `label` of `problem`, which a test pinning a wrong
 /// solution to it must still find, so dropping the case fails by its name.
 export const pinnedCase = (problem, label) => {
@@ -78,6 +73,30 @@ export const rejectingLabels = (problem, solve) => {
   return judge.cases
     .filter((row) => rejects(judge, row, solve))
     .map((row) => row.label);
+};
+
+/// `rejectingLabels` for a solution that must run in the JavaScript worker,
+/// where each case's input is built into the structure a candidate receives
+/// (a tree, a list) and the worker checks what it returns. `source` defines
+/// the solution and sets `self.__codetrialEntry`; one worker call runs every
+/// case. A case whose run raises an error in `errors` counts as rejecting
+/// it, and any other error fails the test, since it means the solution is
+/// broken rather than that the case catches it.
+export const rejectingLabelsInWorker = (
+  problem,
+  source,
+  { errors = [] } = {},
+) => {
+  const judge = judges[problem];
+  const results = runJsWorker(source, judge);
+  assert.equal(results?.length, judge.cases.length);
+  return judge.cases.flatMap((row, index) => {
+    const { actual, error } = results[index];
+    if (error === undefined)
+      return checkAnswer(judge, row, actual) ? [] : [row.label];
+    assert.ok(errors.includes(error), `"${row.label}" raised ${error}`);
+    return [row.label];
+  });
 };
 
 /// Asserts that the judge accepts `solve` on every built-in case of `problem`.

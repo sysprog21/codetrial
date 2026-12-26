@@ -1,23 +1,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import {
-  rejectingLabels,
-  runJsWorkerCase,
-} from "./compiler-explorer-fixture.js";
+import { rejectingLabelsInWorker } from "./compiler-explorer-fixture.js";
 
 const problem = "linked-list-cycle";
 
-// Only the worker sees pos. The candidate receives the head of the list it built.
-const inWorker = (body) => (values, pos) => {
-  const { actual, error } = runJsWorkerCase(
+// The labels of the cases that reject `body` as a candidate's hasHandoffLoop.
+// Only the worker sees pos; the candidate receives the head of the list it
+// built.
+const rejecting = (body) =>
+  rejectingLabelsInWorker(
     problem,
     `self.__codetrialEntry = function hasHandoffLoop(head) { ${body} };`,
-    [values, pos],
   );
-  assert.equal(error, undefined);
-  assert.equal(typeof actual, "boolean");
-  return actual;
-};
 
 const visited = (key) => `
   const seen = new Set();
@@ -127,6 +121,6 @@ test("linked-list-cycle distinguishes revisiting a task from seeing its value ag
       [selfLoop],
     ],
   ]) {
-    assert.deepEqual(rejectingLabels(problem, inWorker(body)), labels, name);
+    assert.deepEqual(rejecting(body), labels, name);
   }
 });
