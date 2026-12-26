@@ -929,8 +929,8 @@ jobs:
           path: mutants.out
           if-no-files-found: ignore
 
-  # The release is a binary, not a directory beside a binary: `rust-embed`
-  # compiles `web/` (including its WASM) into it. Native runners avoid a
+  # The release is a binary, not a directory beside a binary: `build.rs`
+  # embeds `web/` (including its WASM) into it. Native runners avoid a
   # cross-platform linker or packaging toolchain.
   #
   # Beside `gates` and `audit`, not behind them. A build publishes nothing: its
@@ -1143,7 +1143,7 @@ jobs:
             --workdir /workspace \
             debian:bullseye-slim \
             ./target/${{ matrix.target }}/release/codetrial --help
-      # The only place the embed is exercised as an embed. `rust-embed` matches
+      # The only place the embed is exercised as an embed. The server matches
       # keys exactly in release and reads the same names off the filesystem in
       # debug, so every test binary the suite builds resolves these paths
       # through the kernel instead, and normalization bugs are invisible to all
@@ -1374,7 +1374,7 @@ jobs:
           # fails, and it fails having already deleted the release, which ends
           # the job with `latest` taken down and nothing put back.
           releases=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[].tag_name')
-          if printf '%s\n' "$releases" | grep -qxF "$tag"; then
+          if grep -qxF "$tag" <<< "$releases"; then
             gh release delete "$tag" --yes
           fi
 

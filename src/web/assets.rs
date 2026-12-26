@@ -2,27 +2,51 @@
 //! generated runtime config the page reads its settings from, and the startup
 //! warning for vendored assets nobody fetched.
 
-use std::path::{Path, PathBuf};
+use std::borrow::Cow;
+use std::path::Path;
 
 use axum::body::Body;
 use axum::extract::{OriginalUri, State};
 use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use rust_embed::RustEmbed;
 
 use super::AppState;
 use super::policy::COMPILER_EXPLORER_ORIGIN;
 
-/// Embeds browser assets, with disk overrides resolved per file.
-/// Dotfiles are unservable and may contain partial downloads. VRM models are
-/// fetched from a pinned upstream URL, so stale local copies must not bloat
-/// releases.
-#[derive(RustEmbed)]
-#[folder = "web/"]
-#[exclude = ".*"]
-#[exclude = "**/.*"]
-#[exclude = "**/*.vrm"]
-struct EmbeddedWeb;
+/// A browser asset from the binary, which a file on disk overrides.
+struct EmbeddedFile {
+    data: Cow<'static, [u8]>,
+    sha256: [u8; 32],
+}
+
+/// The table `build.rs` writes, sorted by key.
+#[cfg(not(debug_assertions))]
+fn embedded_file(key: &str) -> Option<EmbeddedFile> {
+    static TABLE: &[(&str, [u8; 32], &[u8])] = include!(concat!(env!("OUT_DIR"), "/web_assets.rs"));
+    let index = TABLE.binary_search_by_key(&key, |(name, ..)| name).ok()?;
+    let (_, sha256, data) = TABLE[index];
+    Some(EmbeddedFile {
+        data: Cow::Borrowed(data),
+        sha256,
+    })
+}
+
+/// A debug build reads the checkout instead: embedding would put 38 MB in
+/// each of the test binaries and relink it on every mutation run. The caller
+/// has already refused a key that could leave `web/`.
+#[cfg(debug_assertions)]
+fn embedded_file(key: &str) -> Option<EmbeddedFile> {
+    let data =
+        std::fs::read(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/web")).join(key)).ok()?;
+    let sha256 = ring::digest::digest(&ring::digest::SHA256, &data)
+        .as_ref()
+        .try_into()
+        .expect("a SHA-256 digest is 32 bytes");
+    Some(EmbeddedFile {
+        data: Cow::Owned(data),
+        sha256,
+    })
+}
 
 /// Warns about manifest-listed vendor files missing from the local tree.
 /// A missing runtime degrades its feature rather than preventing server
@@ -67,22 +91,6 @@ pub(crate) fn warn_about_unfetched_vendor(web_dir: &Path) {
             eprintln!("  {path}");
         }
     }
-}
-
-/// Resolves the first disk candidate with its metadata for resolver fixtures.
-/// Shares URL normalization and refusal rules with the serving path.
-pub async fn static_file_meta(
-    root: &Path,
-    path: &str,
-) -> Option<(String, PathBuf, std::fs::Metadata)> {
-    // Probe in order: most requests match the first candidate.
-    for candidate in static_candidates(path)? {
-        let path = root.join(&candidate);
-        if let Some(metadata) = file_metadata(&path).await {
-            return Some((candidate, path, metadata));
-        }
-    }
-    None
 }
 
 /// Refuses dotfiles and syntax that can escape or change names on Windows.
@@ -138,14 +146,6 @@ fn static_candidates(path: &str) -> Option<Vec<String>> {
         format!("{clean}.html"),
         "index.html".to_string(),
     ])
-}
-
-/// Keeps filesystem metadata probes off the async runtime's worker threads.
-async fn file_metadata(path: &Path) -> Option<std::fs::Metadata> {
-    tokio::fs::metadata(path)
-        .await
-        .ok()
-        .filter(std::fs::Metadata::is_file)
 }
 
 pub(crate) async fn web_static_handler(
@@ -339,18 +339,20 @@ impl AssetHeaders {
         })
     }
 
-    /// HEAD uses the recorded length without reading a body.
-    fn respond(self, body: Option<Body>) -> Response {
-        let mut response = match body {
-            Some(body) => body.into_response(),
-            None => StatusCode::OK.into_response(),
-        };
+    /// HEAD uses the recorded length without reading a body; a body states its
+    /// own, since a disk file can change size after it was measured.
+    fn respond(self, body: Option<Cow<'static, [u8]>>) -> Response {
+        let length = body.as_ref().map_or(self.length, |body| body.len() as u64);
+        let mut response = body.map_or_else(
+            || StatusCode::OK.into_response(),
+            |body| Body::from(body).into_response(),
+        );
         let headers = response.headers_mut();
         if let Some(content_type) = self.content_type {
             headers.insert(header::CONTENT_TYPE, content_type);
         }
         headers.insert(header::CACHE_CONTROL, self.cache_control);
-        if let Ok(length) = HeaderValue::from_str(&self.length.to_string()) {
+        if let Ok(length) = HeaderValue::from_str(&length.to_string()) {
             headers.insert(header::CONTENT_LENGTH, length);
         }
         if let Some(etag) = self.etag {
@@ -367,8 +369,14 @@ async fn disk_candidate(
     request_headers: &header::HeaderMap,
     head_only: bool,
 ) -> Option<Response> {
-    let path = root.join(candidate);
-    let metadata = file_metadata(&path).await?;
+    // One handle for the validator and the bytes, so a file replaced between
+    // them cannot send the new body under the old validator.
+    let file = tokio::fs::File::open(root.join(candidate)).await.ok()?;
+    let metadata = file
+        .metadata()
+        .await
+        .ok()
+        .filter(std::fs::Metadata::is_file)?;
     let headers = AssetHeaders::new(candidate, file_etag(&metadata), metadata.len());
     if let Some(not_modified) = headers.not_modified(request_headers) {
         return Some(not_modified);
@@ -376,9 +384,15 @@ async fn disk_candidate(
     if head_only {
         return Some(headers.respond(None));
     }
-    // The file can still go away between the stat above and this read.
-    let bytes = tokio::fs::read(&path).await.ok()?;
-    Some(headers.respond(Some(Body::from(bytes))))
+    let mut file = file.into_std().await;
+    let bytes = tokio::task::spawn_blocking(move || {
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut file, &mut bytes).map(|_| bytes)
+    })
+    .await
+    .ok()?
+    .ok()?;
+    Some(headers.respond(Some(bytes.into())))
 }
 
 /// One already-resolved candidate against the embedded tree.
@@ -387,11 +401,11 @@ fn embedded_candidate(
     request_headers: &header::HeaderMap,
     head_only: bool,
 ) -> Option<Response> {
-    let file = EmbeddedWeb::get(candidate)?;
+    let file = embedded_file(candidate)?;
 
     // Strong, unlike the disk path's modification-time heuristic: these bytes
-    // cannot change without a rebuild, and `rust-embed` already carries their
-    // SHA-256, so nothing is hashed per request.
+    // cannot change without a rebuild, and the table already carries their
+    // SHA-256, so a release hashes nothing per request.
     let headers = AssetHeaders::new(
         candidate,
         Some(embedded_etag(&file)),
@@ -403,16 +417,12 @@ fn embedded_candidate(
     if head_only {
         return Some(headers.respond(None));
     }
-    Some(headers.respond(Some(Body::from(file.data))))
+    Some(headers.respond(Some(file.data)))
 }
 
 /// Uses half the embedded SHA-256 as a cache validator, not an integrity proof.
-fn embedded_etag(file: &rust_embed::EmbeddedFile) -> HeaderValue {
-    let digest = u128::from_be_bytes(
-        file.metadata.sha256_hash()[..16]
-            .try_into()
-            .expect("16 bytes"),
-    );
+fn embedded_etag(file: &EmbeddedFile) -> HeaderValue {
+    let digest = u128::from_be_bytes(file.sha256[..16].try_into().expect("16 bytes"));
     HeaderValue::from_str(&format!("\"{digest:032x}\"")).expect("hex is a valid header value")
 }
 

@@ -3,7 +3,19 @@
 //! unit
 //! test and not an integration test: private items are in scope.
 
-use super::{EmbeddedWeb, embedded_etag, is_refused_segment, static_candidates};
+use super::{embedded_etag, embedded_file, is_refused_segment, static_candidates};
+
+/// The table a release embeds. A test build serves the same names off the
+/// disk, so the table is read as text and never compiled into the test.
+const TABLE: &str = include_str!(concat!(env!("OUT_DIR"), "/web_assets.rs"));
+
+/// Each row's key, and the rest of the row.
+fn table_rows() -> Vec<(&'static str, &'static str)> {
+    TABLE
+        .lines()
+        .filter_map(|row| row.strip_prefix("(\"")?.split_once("\", "))
+        .collect()
+}
 
 #[test]
 fn test_voice_is_served_as_wave_audio() {
@@ -14,13 +26,13 @@ fn test_voice_is_served_as_wave_audio() {
             .unwrap(),
         "audio/wav"
     );
-    let sample = EmbeddedWeb::get("audio/test-voice.wav").expect("shipped test voice");
+    let sample = embedded_file("audio/test-voice.wav").expect("shipped test voice");
     assert!(sample.data.starts_with(b"RIFF"));
     assert_eq!(&sample.data[8..12], b"WAVE");
 }
 
 /// Normalization is tested here rather than through a served request
-/// because a served request cannot see it. `EmbeddedWeb::get` matches keys
+/// because a served request cannot see it. `embedded_file` matches keys
 /// exactly only in release; a debug or test build reads the same names off
 /// the filesystem, where the kernel collapses repeated separators before
 /// the lookup ever happens. So the one store whose behavior depends on this
@@ -45,19 +57,33 @@ fn repeated_separators_collapse_to_one_key() {
     }
 }
 
-/// Avatar models come from their pinned upstream URL rather than the embedded
-/// web tree. Assert the filter directly, because the browser fetch path cannot
-/// prove which files a release binary carries.
+/// What a release carries: every page asset under the digest of its own bytes,
+/// in the order the lookup searches, and neither an avatar model, which comes
+/// from its pinned upstream URL, nor a dotfile.
 #[test]
-fn no_model_is_embedded_in_the_binary() {
-    let embedded: Vec<String> = EmbeddedWeb::iter()
-        .filter(|path| path.ends_with(".vrm"))
-        .map(|path| path.to_string())
-        .collect();
-    assert!(
-        embedded.is_empty(),
-        "the browser fetches the model from its pinned source, so none belongs here: {embedded:?}"
-    );
+fn the_release_table_lists_servable_files_with_their_digests() {
+    let rows = table_rows();
+    assert!(rows.is_sorted_by(|(left, _), (right, _)| left < right));
+    for (key, _) in &rows {
+        assert!(!key.ends_with(".vrm"), "{key} should not be embedded");
+        assert!(static_candidates(key).is_some(), "{key} cannot be served");
+    }
+    for key in [
+        "index.html",
+        "interview.js",
+        "problems/alert-digest-trimming.json",
+    ] {
+        let (_, row) = rows
+            .iter()
+            .find(|(name, _)| *name == key)
+            .unwrap_or_else(|| panic!("{key} should be embedded"));
+        let digest = embedded_file(key).expect("a page asset").sha256;
+        assert!(
+            row.starts_with(&format!("{digest:?}, include_bytes!("))
+                && row.ends_with(&format!("{key}\")),")),
+            "{key} should carry its own digest and bytes: {row}"
+        );
+    }
 }
 
 /// Asserts the refusal itself rather than a served request, because a
@@ -160,7 +186,7 @@ fn an_extension_suppresses_the_index_fallback() {
 fn the_etag_is_the_leading_half_of_the_file_digest() {
     use sha2::{Digest, Sha256};
 
-    let file = EmbeddedWeb::get("index.html").expect("the index is embedded");
+    let file = embedded_file("index.html").expect("the index is embedded");
     let mut expected = String::from('"');
     for byte in &Sha256::digest(&file.data)[..16] {
         expected.push_str(&format!("{byte:02x}"));

@@ -1,5 +1,5 @@
 use super::*;
-use crate::recording::{Snapshot, SnapshotView};
+use crate::recording::{ReplayKind, Snapshot, SnapshotView};
 
 /// A server with every optional feature off and no LiveKit project, for a test
 /// to name only the fields it is about.
@@ -74,6 +74,27 @@ async fn the_replay_body_says_whether_the_replay_stopped_at_its_quota() {
             json!({ "seq": 4, "quotaExceeded": quota_exceeded, "events": [] })
         );
     }
+}
+
+#[tokio::test]
+async fn the_replay_body_carries_each_event_whole_and_in_order() {
+    let event = |kind, at, payload| crate::recording::ReplayEvent { kind, at, payload };
+    let (_, body) = answer(SnapshotView::Ready(Snapshot {
+        seq: 7,
+        events: vec![
+            (3, event(ReplayKind::Editor, 10, json!({ "code": ["a"] }))),
+            (7, event(ReplayKind::Stage, 20, json!("coding"))),
+        ],
+        quota_exceeded: false,
+    }))
+    .await;
+    assert_eq!(
+        body["events"],
+        json!([
+            { "seq": 3, "kind": "editor", "at": 10, "payload": { "code": ["a"] } },
+            { "seq": 7, "kind": "stage", "at": 20, "payload": "coding" },
+        ])
+    );
 }
 
 /// A parsed report holds its permit for as long as the caller keeps it, so the

@@ -61,70 +61,49 @@ async fn assert_asset_validator_forms(
     assert_ne!(response.status(), 304);
 }
 
-/// Every refused name is a file that is really there.
-///
-/// This asked `src/web` for `/.env.local` and `/../agent/.env`, neither of
-/// which exists, so `None` was the answer whether the resolver refused the path
-/// or merely failed to find it: deleting the whole refusal from
-/// `static_candidates` left this passing. The rule itself is covered by the
-/// unit tests beside it in `src/web/assets.rs`; what only a resolver test can
-/// say is that `static_file_meta` honours the refusal against a file it would
-/// otherwise hand back, which is the only case where the difference is visible.
-///
-/// So every name below is created first. A trailing dot and an embedded
-/// backslash are ordinary filename bytes here and directory syntax on Windows,
-/// which is why they are refused and why they can be created to ask.
+/// Every refused name is a file that is really there, so a 404 is the refusal
+/// and not a miss. The spellings a client rewrites before sending, `..` and a
+/// backslash, belong to the unit tests of the rule in `src/web/assets.rs`.
 #[tokio::test]
-async fn static_file_rejects_traversal_and_dotfiles() {
-    let base = unique_temp_path("refused-segments", "");
-    let root = base.join("root");
+async fn a_disk_file_is_served_unless_its_name_is_refused() {
+    let root = absent_web_dir("refused-names");
     fs::create_dir_all(root.join("sub")).unwrap();
-    fs::create_dir_all(base.join("outside")).unwrap();
-    fs::write(base.join("outside/secret.txt"), "not yours").unwrap();
-    fs::write(root.join("app.js"), "ok").unwrap();
-    fs::write(root.join(".env.local"), "not yours").unwrap();
-    fs::write(root.join("sub/.env"), "not yours").unwrap();
-    fs::write(root.join("trailing."), "not yours").unwrap();
-    #[cfg(windows)]
-    fs::create_dir_all(root.join("back")).unwrap();
-    fs::write(root.join("back\\slash.js"), "not yours").unwrap();
-
-    // The control, and the thing that makes the refusals below mean something:
-    // this resolver does find files in this tree.
-    assert_eq!(
-        resolved(&root, "/app.js").await,
-        Some(root.join("app.js")),
-        "the resolver has to be able to answer at all"
-    );
-
-    for refused in [
-        "/.env.local",
-        "/sub/.env",
-        "/trailing.",
-        "/back\\slash.js",
-        "/../outside/secret.txt",
-        "/sub/../.env.local",
+    for (name, body) in [
+        ("app.js", "served"),
+        ("index.html", "disk index"),
+        (".env.local", "not yours"),
+        ("sub/.env", "not yours"),
+        ("trailing.", "not yours"),
     ] {
-        assert!(
-            resolved(&root, refused).await.is_none(),
-            "{refused} names a file that exists, and must still be refused"
+        fs::write(root.join(name), body).unwrap();
+    }
+    let mut config = web_config();
+    config.web_dir = root.clone();
+    let (base, server) = spawn_web_server(config).await;
+
+    for (path, body) in [("app.js", "served"), ("no-such-page", "disk index")] {
+        let response = http_client()
+            .get(format!("{base}/{path}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200, "{path}");
+        assert_eq!(
+            response.headers()["content-length"],
+            body.len().to_string().as_str()
         );
+        assert_eq!(response.text().await.unwrap(), body, "{path}");
+    }
+    for refused in [".env.local", "sub/.env", "trailing."] {
+        let response = http_client()
+            .get(format!("{base}/{refused}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 404, "{refused}");
     }
 
-    fs::remove_dir_all(base).unwrap();
-}
-
-#[tokio::test]
-async fn static_file_falls_back_to_index_for_web_routes() {
-    let root = std::env::temp_dir().join(format!("codetrial-web-test-{}", std::process::id()));
-    fs::create_dir_all(&root).unwrap();
-    fs::write(root.join("index.html"), "").unwrap();
-
-    assert_eq!(
-        resolved(&root, "/interview").await,
-        Some(root.join("index.html"))
-    );
-
+    server.shutdown().await;
     fs::remove_dir_all(root).unwrap();
 }
 
