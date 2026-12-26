@@ -5,7 +5,7 @@ import {
   SUPPORTED_MODELS,
   getAvatarModel,
 } from "../../web/avatar/model.js";
-import { serveLiveKit } from "./suite.js";
+import { serveLiveKit, waitForText, waitForWords } from "./suite.js";
 
 // Append only to the interview module served by drawing tests. Signal the
 // same readiness as a room join and leave the phase and round checks intact.
@@ -184,6 +184,29 @@ export async function strictFailure(page, message) {
     await page.locator("#transcript-panel").textContent(),
     /Offline (?:mode|practice)/,
   );
+}
+
+export async function timeoutFailure(page, selection) {
+  if (selection === "strict") {
+    const message =
+      "Strict Interview connection timed out. Return to the lobby or retry media preflight.";
+    await strictFailure(page, message);
+    assert.equal(await page.locator("#presence-banner").textContent(), message);
+    const retry = page.locator("#audio-check-join");
+    assert.equal(await retry.textContent(), "Retry media preflight");
+    assert.equal(await retry.isVisible(), true);
+    assert.equal(await retry.isEnabled(), true);
+    return;
+  }
+  await waitForWords(page, "#transcript-panel", "Offline mode is ready");
+  await waitForText(page, "#agent-state", "Offline");
+  assert.equal(
+    await page.locator("#presence-banner").textContent(),
+    "The interview connection timed out. Offline practice is ready. You can still work the problem, but it will not create a personalized evaluation.",
+  );
+  assert.equal(await page.locator("#editor").isEnabled(), true);
+  assert.equal(await page.locator("#audio-check").isHidden(), true);
+  assert.equal(await page.evaluate(() => window.roomJoins.length), 0);
 }
 
 export function grant(page, receipt, room = receipt) {

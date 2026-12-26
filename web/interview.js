@@ -2422,40 +2422,38 @@ async function connect(preflight, presenting, liveKitSdkReady) {
     // `hideExamples` goes only when ticked, so Jim is not told the examples are
     // on a screen that does not show them. The preflight holding the box is
     // closed for good by now, so this is the choice the page renders.
-    const { response, body: connection } = await postStartJson("/api/token", {
-      ...(strict
-        ? {
-            selectionMode: "strict",
-            ...(params.has("difficulty")
-              ? { difficulties: params.getAll("difficulty") }
-              : {}),
-            ...(previous ? { previousAssignment: previous } : {}),
-          }
-        : { problemId: problem.page }),
-      ...(namedDuration ? { durationMin } : {}),
-      interviewId,
-      interviewLoop,
-      interviewMode: mode,
-      ...(!whiteboard ? { language: state.language } : {}),
-      interviewProfile,
-      ...(interviewGrounding ? { interviewGrounding } : {}),
-      ...(nodes.interviewerAccent.value
-        ? { interviewerAccent: nodes.interviewerAccent.value }
-        : {}),
-      ...(nodes.interviewerVoice.value
-        ? { interviewerVoice: nodes.interviewerVoice.value }
-        : {}),
-      ...(nodes.hideExamples.checked ? { hideExamples: true } : {}),
-      ...(exampleDrawingEnabled ? { exampleDrawing: true } : {}),
-      ...(candidateLedEnabled ? { candidateLed: true } : {}),
-      ...(!editorOptions.execution ? { codeExecution: false } : {}),
-    });
-    if (!response.ok) {
-      throw Object.assign(
-        new Error(connection?.error || "Failed to create a session."),
-        { code: connection?.code, status: response.status },
-      );
-    }
+    const connection = await postStartJson(
+      "/api/token",
+      {
+        ...(strict
+          ? {
+              selectionMode: "strict",
+              ...(params.has("difficulty")
+                ? { difficulties: params.getAll("difficulty") }
+                : {}),
+              ...(previous ? { previousAssignment: previous } : {}),
+            }
+          : { problemId: problem.page }),
+        ...(namedDuration ? { durationMin } : {}),
+        interviewId,
+        interviewLoop,
+        interviewMode: mode,
+        ...(!whiteboard ? { language: state.language } : {}),
+        interviewProfile,
+        ...(interviewGrounding ? { interviewGrounding } : {}),
+        ...(nodes.interviewerAccent.value
+          ? { interviewerAccent: nodes.interviewerAccent.value }
+          : {}),
+        ...(nodes.interviewerVoice.value
+          ? { interviewerVoice: nodes.interviewerVoice.value }
+          : {}),
+        ...(nodes.hideExamples.checked ? { hideExamples: true } : {}),
+        ...(exampleDrawingEnabled ? { exampleDrawing: true } : {}),
+        ...(candidateLedEnabled ? { candidateLed: true } : {}),
+        ...(!editorOptions.execution ? { codeExecution: false } : {}),
+      },
+      "Failed to create a session.",
+    );
     // First, before anything below can throw: from here the server holds an
     // interviewer for this start, and only this token can let it go early.
     grantedStart = { roomName: connection.roomName, token: connection.token };

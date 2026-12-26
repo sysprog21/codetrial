@@ -222,6 +222,36 @@ test("a ready notice with a malformed age starts the timer at receipt", async ()
   }
 });
 
+test("a refused start keeps the original body error as its cause", async () => {
+  const source = functionBody(read("web/replay-feed.js"), "postStartJson");
+  for (const cause of [
+    new SyntaxError("HTML"),
+    new TypeError("stream closed"),
+  ]) {
+    const start = runInNewContext(
+      `${source.replace("export ", "")}\n}\npostStartJson`,
+      {
+        AbortSignal,
+        START_REQUEST_TIMEOUT_MS: 20_000,
+        fetch: async () => ({
+          ok: false,
+          status: 502,
+          json: async () => {
+            throw cause;
+          },
+        }),
+      },
+    );
+    const message = "Failed to create a session.";
+    await assert.rejects(start("/api/token", {}, message), (error) => {
+      assert.equal(error.message, message);
+      assert.equal(error.status, 502);
+      assert.equal(error.cause, cause);
+      return true;
+    });
+  }
+});
+
 test("the actual connection preserves refusal reasons and gates the init deadline on readiness", async () => {
   const page = read("web/interview.js");
   const init = functionBody(page, "init");

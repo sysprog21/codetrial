@@ -184,7 +184,7 @@ test("recording-consent is recorded before a token is asked for", () => {
     "the gate is restated where consent is actually written down, not only on the button",
   );
   const consent = body.indexOf("await recordConsent()");
-  const token = body.indexOf('postStartJson("/api/token"');
+  const token = body.search(/postStartJson\(\s*"\/api\/token"/);
   assert.ok(consent !== -1, "connect records consent");
   assert.ok(token !== -1, "connect asks for a token");
   assert.ok(
@@ -222,8 +222,9 @@ test("recording-consent bounds a stalled token request before offline practice",
 
 test("recording-consent sends the version it displayed", () => {
   const body = withoutComments(functionBody(script, "recordConsent"));
-  assert.ok(
-    body.includes('postStartJson("/api/interviews"'),
+  assertIncludesCompact(
+    body,
+    'postStartJson("/api/interviews"',
     "consent is posted, not assumed",
   );
   assert.ok(
@@ -234,8 +235,9 @@ test("recording-consent sends the version it displayed", () => {
     body.includes("if (!recordingEnabled) return null;"),
     "a server that records nothing is not asked to record consent",
   );
-  assert.ok(
-    /throw new Error/.test(body),
+  assertIncludesCompact(
+    withoutComments(functionBody(script, "postStartJson")),
+    "if (!response.ok) throw Object.assign(new Error",
     "a refused consent must not fall through into a recorded interview",
   );
 });

@@ -330,19 +330,21 @@ export function recordStage() {
 /// server may already have saved consent, so leave retries to the candidate.
 export async function recordConsent() {
   if (!recordingEnabled) return null;
-  const { response, body } = await postStartJson("/api/interviews", {
-    consentVersion,
-  });
-  if (!response.ok) {
-    throw new Error(body?.error || "Could not record your recording consent.");
-  }
+  const body = await postStartJson(
+    "/api/interviews",
+    { consentVersion },
+    "Could not record your recording consent.",
+  );
   return body.interviewId;
 }
 
-/// Consent and token each get a fresh deadline through the JSON body read.
-export async function postStartJson(url, payload) {
+/// Consent and token each get a fresh deadline through the JSON body read. A
+/// refusal throws with its status, and `refused` is the message for a reply
+/// that names no error.
+export async function postStartJson(url, payload, refused) {
   const signal = AbortSignal.timeout(START_REQUEST_TIMEOUT_MS);
   let response;
+  let body;
   try {
     response = await fetch(url, {
       method: "POST",
@@ -350,7 +352,7 @@ export async function postStartJson(url, payload) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
-    return { response, body: await response.json() };
+    body = await response.json();
   } catch (error) {
     // Firefox can report AbortError at either stage of a timed-out fetch.
     if (signal.aborted)
@@ -358,10 +360,19 @@ export async function postStartJson(url, payload) {
       throw Object.assign(new Error("Interview start timed out"), {
         name: "TimeoutError",
       });
-    // Strict also recognizes gateway timeouts with a non-JSON body.
-    if (response && !response.ok) error.status = response.status;
+    // A refusal can arrive with a non-JSON body, such as a gateway's page.
+    if (response && !response.ok)
+      throw Object.assign(new Error(refused, { cause: error }), {
+        status: response.status,
+      });
     throw error;
   }
+  if (!response.ok)
+    throw Object.assign(new Error(body?.error || refused), {
+      code: body?.code,
+      status: response.status,
+    });
+  return body;
 }
 
 /// The clock and the problem heading, restated on a throttle.
