@@ -44,8 +44,13 @@ export const booleanInWorker =
       `self.__codetrialEntry = function (${params}) { ${body} };`,
       input,
     );
-    assert.equal(error, undefined);
-    assert.equal(typeof actual, "boolean");
+    const context = `${problem} on ${JSON.stringify(input)}`;
+    assert.equal(error, undefined, `${context}: worker error: ${error}`);
+    assert.equal(
+      typeof actual,
+      "boolean",
+      `${context}: expected a boolean, got ${String(actual)}`,
+    );
     return actual;
   };
 

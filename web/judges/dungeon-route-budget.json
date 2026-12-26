@@ -101,7 +101,8 @@
       "input": [
         [
           0,
-          0
+          0,
+          2
         ],
         0
       ],
@@ -126,6 +127,35 @@
         0
       ],
       "expected": false
+    },
+    {
+      "label": "two shallow routes after a longer dead end",
+      "input": [
+        [
+          -5,
+          2,
+          2,
+          4,
+          null,
+          1,
+          1,
+          9
+        ],
+        -2
+      ],
+      "expected": true
+    },
+    {
+      "label": "cheaper exit is a dead end",
+      "input": [
+        [
+          1,
+          2,
+          3
+        ],
+        4
+      ],
+      "expected": true
     }
   ],
   "paramNames": [

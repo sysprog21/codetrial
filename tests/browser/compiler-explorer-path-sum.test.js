@@ -42,7 +42,20 @@ test("path-sum accepts both depth-first searches", () => {
   assertSolves(problem, iterative(), (label) => `iterative: ${label}`);
 });
 
-for (const [name, solve, label] of [
+const shallow = "two shallow routes after a longer dead end";
+const cheaper = "cheaper exit is a dead end";
+
+const descend = (comparison) =>
+  inWorker(`
+    while (node) {
+      target -= node.val;
+      if (!node.left && !node.right) return target === 0;
+      if (!node.left || !node.right) node = node.left || node.right;
+      else node = node.left.val ${comparison} node.right.val ? node.left : node.right;
+    }
+    return false;`);
+
+for (const [name, solve, ...labels] of [
   [
     "check only the left exit",
     recursive({ leaf: "!node.left" }),
@@ -93,8 +106,81 @@ for (const [name, solve, label] of [
     }),
     "single room off target",
   ],
+  [
+    "treat zero-valued children as absent",
+    inWorker(`
+      function visit(n, t) {
+        if (!n) return false;
+        const exits = [n.left, n.right].filter(child => child?.val);
+        if (!exits.length) return n.val === t;
+        return exits.some(child => visit(child, t - n.val));
+      }
+      return visit(node, target);`),
+    "zero-valued rooms",
+  ],
+  [
+    "prune below a negative target",
+    recursive({ skip: "target < 0 && node.val < target" }),
+    shallow,
+  ],
+  [
+    "restore the running sum only at leaves",
+    inWorker(`
+      let sum = 0;
+      function visit(n) {
+        if (!n) return false;
+        sum += n.val;
+        if (n.left || n.right) return visit(n.left) || visit(n.right);
+        const found = sum === target;
+        sum -= n.val;
+        return found;
+      }
+      return visit(node);`),
+    shallow,
+  ],
+  [
+    "check only the deepest level",
+    inWorker(`
+      if (!node) return false;
+      let level = [[node, node.val]];
+      while (true) {
+        const next = level.flatMap(([n, sum]) => [n.left, n.right]
+          .filter(Boolean).map(child => [child, sum + child.val]));
+        if (!next.length) return level.some(([, sum]) => sum === target);
+        level = next;
+      }`),
+    shallow,
+  ],
+  [
+    "require exactly one matching route",
+    inWorker(`
+      function count(n, t) {
+        if (!n) return 0;
+        if (!n.left && !n.right) return Number(n.val === t);
+        return count(n.left, t - n.val) + count(n.right, t - n.val);
+      }
+      return count(node, target) === 1;`),
+    shallow,
+  ],
+  [
+    "take the cheaper exit, breaking ties left",
+    descend("<="),
+    shallow,
+    cheaper,
+  ],
+  ["take the cheaper exit, breaking ties right", descend("<"), cheaper],
+  [
+    "reject a zero target at entry",
+    recursive({ start: "return !!target && visit(node, target);" }),
+    "zero-valued rooms",
+  ],
+  [
+    "reject a zero-valued entrance",
+    recursive({ start: "return !!node?.val && visit(node, target);" }),
+    "zero-valued rooms",
+  ],
 ]) {
   test(`path-sum rejects the shortcut: ${name}`, () => {
-    assert.deepEqual(rejectingLabels(problem, solve), [label]);
+    assert.deepEqual(rejectingLabels(problem, solve), labels);
   });
 }
