@@ -39,6 +39,25 @@ def git(*args, data=None, check=True):
     ).stdout
 
 
+def is_partial_clone():
+    if git("config", "--get", "extensions.partialclone", check=False).strip():
+        return True
+    # One malformed boolean must not hide a different promisor remote.
+    keys = git(
+        "config",
+        "--null",
+        "--name-only",
+        "--get-regexp",
+        r"^remote\..*\.promisor$",
+        check=False,
+    )
+    return any(
+        git("config", "--type=bool", "--get", key, check=False).strip() == b"true"
+        for key in keys.split(b"\0")
+        if key
+    )
+
+
 def resolve(ref):
     return (
         git("rev-parse", "--verify", "--end-of-options", ref + "^{commit}")
@@ -243,6 +262,8 @@ class MergeCheck:
             GIT_CONFIG_NOSYSTEM="1",
             GIT_CONFIG_GLOBAL=os.devnull,
             GIT_ATTR_NOSYSTEM="1",
+            # The missing-object diagnostics below are Git's C-locale text.
+            LC_ALL="C",
             GIT_NO_REPLACE_OBJECTS="1",
             GIT_TERMINAL_PROMPT="0",
         )
@@ -279,6 +300,18 @@ class MergeCheck:
             stderr=subprocess.PIPE,
             env=env,
         )
+        # Only a clean merge (0) and a conflict (1) are verdicts.
+        if result.returncode not in (0, 1):
+            lines = result.stderr.decode(errors="replace").strip().splitlines()
+            reason = "; ".join(lines) or f"git merge-tree exited {result.returncode}"
+            # A partial clone can fail for unrelated reasons, even at status 128.
+            missing = re.search(
+                r"\b(?:Could not read|unable to read (?:blob|tree) object) [0-9a-f]{40,64}\b",
+                reason,
+            )
+            if result.returncode > 0 and missing and is_partial_clone():
+                reason += "; this is a partial clone (see #932), so clone again without --filter"
+            raise ValueError(f"Could not recompute an integration commit: {reason}")
         if result.returncode or result.stdout.splitlines()[:1] != [tree.encode()]:
             raise ValueError(
                 "Integration commits must be clean two-parent Git merges without extra edits "
