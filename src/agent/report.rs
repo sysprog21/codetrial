@@ -192,6 +192,22 @@ pub fn report_response_schema(communication_assessed: bool) -> serde_json::Value
         },
         "required": ["phase", "evidence", "score"]
     });
+
+    // Written before any feedback: without a line for what the code comments
+    // say, the grader reports a false definition the candidate corrected in
+    // one.
+    let concept_check = serde_json::json!({
+        "type": "OBJECT", "propertyOrdering": ["concept", "said", "wrote", "verdict"],
+        "properties": {
+            "concept": text(), "said": { "type": "STRING", "nullable": true },
+            "wrote": {
+                "type": "STRING", "nullable": true,
+                "description": "The code comment that mentions this concept, copied word for word; null only when no comment in the code mentions it."
+            },
+            "verdict": { "type": "STRING", "enum": ["true", "corrected", "false"] }
+        },
+        "required": ["concept", "said", "wrote", "verdict"]
+    });
     let follow_up = serde_json::json!({
         "type": "OBJECT", "propertyOrdering": ["index", "raised", "assessment"],
         "properties": {
@@ -203,8 +219,9 @@ pub fn report_response_schema(communication_assessed: bool) -> serde_json::Value
     });
     serde_json::json!({
         "type": "OBJECT",
-        "propertyOrdering": ["codingScore", "communicationScore", "decision", "summary", "codingFeedback", "communicationFeedback", "improvementPlan", "frameworkAssessment", "followUps"],
+        "propertyOrdering": ["conceptChecks", "codingScore", "communicationScore", "decision", "summary", "codingFeedback", "communicationFeedback", "improvementPlan", "frameworkAssessment", "followUps"],
         "properties": {
+            "conceptChecks": { "type": "ARRAY", "minItems": 0, "maxItems": 8, "items": concept_check },
             "codingScore": { "type": "INTEGER", "minimum": 0, "maximum": 100 },
             "communicationScore": { "type": "INTEGER", "minimum": 0, "maximum": 100, "nullable": true },
             "decision": { "type": "STRING", "enum": ["HIRE", "NO_HIRE"] },
@@ -229,7 +246,7 @@ pub fn report_response_schema(communication_assessed: bool) -> serde_json::Value
             },
             "followUps": { "type": "ARRAY", "minItems": 0, "maxItems": MAX_FOLLOW_UPS, "items": follow_up }
         },
-        "required": ["codingScore", "communicationScore", "decision", "summary", "codingFeedback", "communicationFeedback", "improvementPlan", "frameworkAssessment", "followUps"]
+        "required": ["conceptChecks", "codingScore", "communicationScore", "decision", "summary", "codingFeedback", "communicationFeedback", "improvementPlan", "frameworkAssessment", "followUps"]
     })
 }
 
@@ -251,7 +268,11 @@ fn validate_report_candidate(
     judged: usize,
     communication_assessed: bool,
 ) -> Result<serde_json::Value, Vec<String>> {
-    let snapped = snap_plan_weaknesses(raw);
+    let mut snapped = snap_plan_weaknesses(raw);
+    if let Some(report) = snapped.as_object_mut() {
+        // The grader's working notes, never part of a report.
+        report.remove("conceptChecks");
+    }
     let raw = &snapped;
     let mut errors = Vec::new();
     let Some(object) = raw.as_object() else {

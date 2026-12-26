@@ -1337,3 +1337,17 @@ fn follow_up_assessment_keeps_round_rules_and_excludes_drawing_credit() {
             .unwrap();
     assert_eq!(accepted["followUps"].as_array().unwrap().len(), 1);
 }
+
+/// The grader's notes on each definition are accepted and never reach the
+/// candidate.
+#[test]
+fn concept_checks_are_dropped_from_the_report() {
+    let mut raw = valid_strict_report();
+    raw["conceptChecks"] = json!([{
+        "concept": "stack", "said": "first in, first out",
+        "wrote": "last in, first out", "verdict": "corrected",
+    }]);
+    let report = validate_report_candidate(&raw, get_problem(Some("two-sum")))
+        .expect("notes beside a valid report are not an error");
+    assert!(report.get("conceptChecks").is_none());
+}
