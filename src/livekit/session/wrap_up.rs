@@ -15,8 +15,56 @@ use super::*;
 /// was released, and that turn's late ending settles the floor before the
 /// goodbye has begun. The goodbye's own prompt stays owed across it, since it
 /// went out behind a turn, so it is waited on too.
-pub(in crate::livekit) fn goodbye_heard(activity: &RuntimeActivity, audio_playing: bool) -> bool {
-    output_settled(activity.floor, audio_playing) && !activity.owes_prompt()
+///
+/// Before the farewell's own turn has ended (`!farewell_completed`), active
+/// generation (`activity.generating`) also holds the wait open: a pre-audio
+/// `OutputTranscript` clears `owes_prompt()` via `note_output` without taking
+/// `Floor::Speaking`, so without `!activity.generating` the loop would return
+/// before the farewell audio and `TurnComplete` arrive. Once the farewell's own
+/// `TurnComplete` or `Interrupted` has arrived (`farewell_completed`), a late
+/// transcript past `LATE_TRANSCRIPT_GRACE` (or after `Interrupted`) can re-set
+/// `generating` with no further completion to clear it, so `farewell_completed`
+/// stops requiring `!activity.generating` and lets the loop exit once playout
+/// drains.
+pub(in crate::livekit) fn goodbye_heard(
+    activity: &RuntimeActivity,
+    audio_playing: bool,
+    farewell_completed: bool,
+) -> bool {
+    output_settled(activity.floor, audio_playing)
+        && !activity.owes_prompt()
+        && (farewell_completed || !activity.generating)
+}
+
+/// Replays a trailing pre-farewell transcript without tagging it closing and
+/// without letting it mark the farewell prompt answered or disturb the prior
+/// turn's timestamps.
+async fn replay_trailing(
+    room: &RoomLink,
+    context: &mut GeminiEventContext<'_>,
+    event: GeminiEvent,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let prev_prompted_at = context.activity.prompted_at;
+    let prev_last_output_at = context.activity.last_output_at;
+    let prev_completed_at = context.activity.turn_completed_at;
+    let prev_interrupted_pending = context.activity.socket.interrupted_turn_pending;
+    let prev_stale_pending = context.activity.socket.stale_turn_pending;
+    handle_gemini_event(room, context, event, Interruptible::No).await?;
+    context.activity.generating = false;
+    context.activity.prompted_at = prev_prompted_at;
+    context.activity.last_output_at = prev_last_output_at;
+    context.activity.turn_completed_at = prev_completed_at;
+    context.activity.socket.interrupted_turn_pending = prev_interrupted_pending;
+    context.activity.socket.stale_turn_pending = prev_stale_pending;
+    Ok(())
+}
+
+/// Closes any open pre-farewell interviewer segment, then queues the closing
+/// barrier so subsequent interviewer segments carry
+/// `CLOSING_CAPTION_ATTRIBUTE`.
+fn begin_closing(room: &RoomLink, context: &mut GeminiEventContext<'_>) {
+    close_interviewer_turn(room, context);
+    context.transcripts.mark_closing(room);
 }
 
 pub(in crate::livekit) async fn send_wrap_up_and_wait(
@@ -24,6 +72,75 @@ pub(in crate::livekit) async fn send_wrap_up_and_wait(
     context: &mut GeminiEventContext<'_>,
     reason: &str,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let started_at = Instant::now();
+    let drain_deadline = started_at + WRAP_UP_WAIT;
+
+    // Drain any in-flight turn, already-buffered events, and its late-transcript
+    // grace untagged before marking closing and sending the farewell prompt.
+    // Deferring `send_model_text` until the prior turn and its grace finish
+    // prevents a transcript-first farewell from colliding with the prior turn's
+    // grace window, while `drain_deadline` bounds the wait against a stalled turn.
+    let mut grace_end = if context.activity.generating {
+        started_at
+    } else {
+        context
+            .activity
+            .late_transcript_ends_at()
+            .unwrap_or_else(|| {
+                if context.activity.socket.interrupted_turn_pending {
+                    started_at + crate::livekit::turn::LATE_TRANSCRIPT_GRACE
+                } else {
+                    started_at
+                }
+            })
+    };
+    let grace_limit = drain_deadline + crate::livekit::turn::LATE_TRANSCRIPT_GRACE;
+    loop {
+        if !context.activity.generating
+            && let Some(latest) = context.activity.late_transcript_ends_at()
+        {
+            grace_end = grace_end.max(latest);
+        }
+        let now = Instant::now();
+        if context.activity.generating {
+            if now >= drain_deadline {
+                return Ok(());
+            }
+        } else if now >= grace_limit {
+            break;
+        }
+        let sleep_target = if context.activity.generating {
+            drain_deadline
+        } else {
+            grace_end.min(grace_limit)
+        };
+        tokio::select! {
+            biased;
+            event = context.gemini.next_event() => {
+                let Some(event) = event else {
+                    return Ok(());
+                };
+                let interrupted = matches!(&event, GeminiEvent::Interrupted);
+                if matches!(&event, GeminiEvent::OutputTranscript(_))
+                    && !context.activity.generating
+                {
+                    replay_trailing(room, context, event).await?;
+                } else {
+                    handle_gemini_event(room, context, event, Interruptible::No).await?;
+                }
+                if interrupted {
+                    grace_end = Instant::now() + crate::livekit::turn::LATE_TRANSCRIPT_GRACE;
+                }
+            }
+            _ = tokio::time::sleep_until(sleep_target.into()) => {
+                if context.activity.generating {
+                    return Ok(());
+                }
+                break;
+            }
+        }
+    }
+
     let farewell = with_timer(
         context.state,
         wrap_up(
@@ -32,6 +149,11 @@ pub(in crate::livekit) async fn send_wrap_up_and_wait(
                 && crate::agent::evidence_tool_declared(context.state.interview_mode),
         ),
     );
+
+    // Every prior turn and its late-transcript grace have elapsed above, so
+    // seal prior captions and queue the closing barrier once before sending
+    // the farewell prompt.
+    begin_closing(room, context);
     send_model_text(
         context.gemini,
         context.state,
@@ -40,8 +162,11 @@ pub(in crate::livekit) async fn send_wrap_up_and_wait(
         &farewell,
     )
     .await?;
-    super::mark_asked(context.activity, context.probes, Instant::now(), &farewell);
-    let deadline = Instant::now() + WRAP_UP_WAIT;
+    let prompted_at = Instant::now();
+    super::mark_asked(context.activity, context.probes, prompted_at, &farewell);
+    let deadline = prompted_at + WRAP_UP_WAIT;
+
+    let mut farewell_completed = false;
 
     // The playout deadline this loop has already woken for. The wake exists to
     // re-read `goodbye_heard` once, when the audio ends; an elapsed deadline
@@ -53,16 +178,31 @@ pub(in crate::livekit) async fn send_wrap_up_and_wait(
             return Ok(());
         }
         // The closing message is the one turn that plays to the end.
-        if goodbye_heard(context.activity, context.output_audio.is_playing()) {
+        if goodbye_heard(
+            context.activity,
+            context.output_audio.is_playing(),
+            farewell_completed,
+        ) {
             context.activity.mark_listening();
             set_agent_state(room, context.agent_state, AGENT_STATE_LISTENING);
             return Ok(());
         }
         tokio::select! {
+            biased;
             event = context.gemini.next_event() => {
-                let Some(event) = event else { return Ok(()) };
+                let Some(event) = event else {
+                    return Ok(());
+                };
+                let closes_turn = matches!(
+                    &event,
+                    GeminiEvent::Interrupted | GeminiEvent::TurnComplete
+                );
+                let owed_before = context.activity.owes_prompt();
                 // The closing message is the one turn that plays to the end.
                 handle_gemini_event(room, context, event, Interruptible::No).await?;
+                if closes_turn && !owed_before {
+                    farewell_completed = true;
+                }
             }
             _ = tokio::time::sleep_until(context.output_audio.playout_ends_at().into()),
                 if context.activity.floor == Floor::AwaitingPlayout

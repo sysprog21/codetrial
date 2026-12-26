@@ -1064,7 +1064,7 @@ test("ending waits for a report only after startup and while the interviewer rem
   const end = functionBody(read("web/interview.js"), "endInterview");
   assertIncludesCompact(
     end,
-    "const reportComing = !startupPending && Boolean(roomInterviewer(roomParticipants(), state.agentIdentity))",
+    "const reportComing = !pendingStartup && Boolean(roomInterviewer(roomParticipants(), state.agentIdentity))",
   );
   assert.match(end, /nodes\.forceReport\.hidden = reportComing;/);
   assert.match(

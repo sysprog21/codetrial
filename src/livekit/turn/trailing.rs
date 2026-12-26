@@ -11,6 +11,11 @@ impl RuntimeActivity {
             .is_some_and(|at| now.saturating_duration_since(at) < LATE_TRANSCRIPT_GRACE)
     }
 
+    /// When the late-transcript grace after the last completed turn expires.
+    pub(in crate::livekit) fn late_transcript_ends_at(&self) -> Option<Instant> {
+        self.turn_completed_at.map(|at| at + LATE_TRANSCRIPT_GRACE)
+    }
+
     /// An output transcript with nothing generating and nothing owed, just
     /// after a completion: the provider can send a generation's transcription
     /// after its `TurnComplete`, and no completion follows it. Counting it as

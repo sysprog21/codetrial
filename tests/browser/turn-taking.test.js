@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { loadInterview, read } from "./source.js";
+import { endInterviewScope, loadInterview, read } from "./source.js";
 import { createDrawingTurn } from "../../web/example-board.js";
 import {
   TURN_RING_LINGER_MS,
@@ -11,6 +11,7 @@ import {
   turnCountdown,
   turnWindowMs,
   yieldTurnPayload,
+  endReason,
 } from "../../web/lib.js";
 
 /// Each modifier a chord can name: the event field it sets, and the sign an
@@ -118,6 +119,148 @@ test("a behavioral round that starts after End shows no hint over the overlay", 
     );
     assert.equal(hinted, phase === "live", phase);
   }
+});
+
+const encode = (text) => new TextEncoder().encode(text);
+const endingPayload = read("tests/fixtures/interview-ending.json");
+
+test("the agent's interview_ending notice ends only for the live current room and agent", () => {
+  const room = { id: "room-1" };
+  const otherRoom = { id: "room-2" };
+  const agent = { identity: "agent-1" };
+  const intruder = { identity: "candidate-1" };
+  const state = { room, phase: "live" };
+  const ended = [];
+  const scope = {
+    state,
+    endReason,
+    isCurrentAgent: (p) => p === agent,
+    endInterview: (reason, opts) => ended.push({ reason, opts }),
+  };
+  const { receiveControl } = loadInterview(
+    ["startupPending", "receiveControl"],
+    scope,
+  );
+
+  // Refusals (wrong participant, stale room, ending phase) and acceptances
+  // (shared fixture payload, a non-default valid reason, and missing, empty,
+  // or unknown reason fallbacks).
+  const cases = [
+    [endingPayload, intruder, room, "live", null],
+    [endingPayload, agent, otherRoom, "live", null],
+    [endingPayload, intruder, room, "ending", null],
+    [endingPayload, agent, otherRoom, "ending", null],
+    [endingPayload, agent, room, "ending", null],
+    [endingPayload, agent, room, "live", "interview_complete"],
+    [
+      '{"reason":"time_up","type":"interview_ending"}',
+      agent,
+      room,
+      "live",
+      "time_up",
+    ],
+    ['{"type":"interview_ending"}', agent, room, "live", "interview_complete"],
+    [
+      '{"reason":"","type":"interview_ending"}',
+      agent,
+      room,
+      "live",
+      "interview_complete",
+    ],
+    [
+      '{"reason":"untrusted_reason","type":"interview_ending"}',
+      agent,
+      room,
+      "live",
+      "interview_complete",
+    ],
+  ];
+
+  for (const [payload, participant, targetRoom, phase, expected] of cases) {
+    ended.length = 0;
+    state.phase = phase;
+    receiveControl(encode(payload), participant, targetRoom);
+    assert.deepEqual(
+      ended,
+      expected ? [{ reason: expected, opts: { sendEnd: false } }] : [],
+    );
+  }
+
+  // While connect() is still publishing tracks, endsAt is 0 and
+  // interviewerReadiness is armed; an early notice must not cancel startup and
+  // leave the room before the agent's report arrives.
+  ended.length = 0;
+  state.phase = "live";
+  state.interviewerReadiness = {};
+  state.endsAt = 0;
+  receiveControl(encode(endingPayload), agent, room);
+  assert.deepEqual(ended, []);
+
+  state.endsAt = Date.now() + 60_000;
+  receiveControl(encode(endingPayload), agent, room);
+  assert.deepEqual(ended, [
+    { reason: "interview_complete", opts: { sendEnd: false } },
+  ]);
+});
+
+test("agent-initiated endInterview sets endPublished after its guard and records pending code in replay", async () => {
+  const room = { id: "room-1" };
+  const agent = { identity: "agent-1" };
+  let flushed = 0;
+  let publishedEnd = 0;
+  const replay = [];
+  const state = {
+    room,
+    phase: "live",
+    reportReceiving: true,
+    agentIdentity: agent.identity,
+    runningTests: true,
+    language: "python",
+  };
+  const scope = endInterviewScope({
+    state,
+    codePublishTimer: 1,
+    currentCode: () => "def solve():\n    return 1\n",
+    flushPendingCodePublish: () => {
+      flushed += 1;
+    },
+    recordReplay: (kind, data) => replay.push({ kind, data }),
+    roomInterviewer: () => agent,
+    roomParticipants: () => [agent],
+    publish: () => {
+      publishedEnd += 1;
+      return true;
+    },
+  });
+  const { endInterview } = loadInterview(
+    ["startupPending", "endInterview"],
+    scope,
+  );
+
+  // Guarded early return (reportReceiving): endPublished stays false and nothing records.
+  endInterview("interview_complete", { sendEnd: false });
+  assert.equal(scope.endPublished, false);
+  assert.equal(flushed, 0);
+  assert.deepEqual(replay, []);
+
+  // Live interview with reportReceiving cleared: sets endPublished, records the
+  // pending edit in the replay without publishing code_update, and does not
+  // publish a redundant end_interview packet.
+  state.reportReceiving = false;
+  endInterview("interview_complete", { sendEnd: false });
+  assert.equal(state.phase, "ending");
+  assert.equal(scope.endPublished, true);
+  assert.equal(flushed, 0);
+  assert.deepEqual(
+    replay.map((entry) => entry.kind),
+    ["editor", "lifecycle"],
+  );
+  assert.deepEqual(replay[0].data, {
+    code: "def solve():\n    return 1\n",
+    language: "python",
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(publishedEnd, 0);
 });
 
 test("the turn controls publish only in a live, connected interview", () => {
