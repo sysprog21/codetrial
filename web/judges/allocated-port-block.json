@@ -79,6 +79,51 @@
         ]
       ],
       "expected": 4
+    },
+    {
+      "label": "two runs one apart",
+      "input": [
+        [
+          5,
+          1,
+          6,
+          2,
+          4
+        ]
+      ],
+      "expected": 3
+    },
+    {
+      "label": "single value",
+      "input": [
+        [
+          7
+        ]
+      ],
+      "expected": 1
+    },
+    {
+      "label": "joining and last values repeated",
+      "input": [
+        [
+          9,
+          11,
+          10,
+          10,
+          11
+        ]
+      ],
+      "expected": 3
+    },
+    {
+      "label": "one value repeated",
+      "input": [
+        [
+          7,
+          7
+        ]
+      ],
+      "expected": 1
     }
   ],
   "paramNames": [

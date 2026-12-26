@@ -719,6 +719,13 @@ fn static_problem_bank_and_judges_cover_each_problem() {
         ("group-anagrams", "duplicate words preserved"),
         ("contains-duplicate-ii", "k zero"),
         ("longest-consecutive-sequence", "duplicates in long run"),
+        ("longest-consecutive-sequence", "two runs one apart"),
+        ("longest-consecutive-sequence", "single value"),
+        (
+            "longest-consecutive-sequence",
+            "joining and last values repeated",
+        ),
+        ("longest-consecutive-sequence", "one value repeated"),
         ("summary-ranges", "negative to positive range"),
         ("insert-interval", "touching endpoints merge"),
         ("insert-interval", "no existing blocks"),
