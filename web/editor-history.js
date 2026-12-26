@@ -31,6 +31,7 @@ export function createEditorHistory({ limit = 200, groupDelay = 750 } = {}) {
         entries: [],
         cursor: 0,
         current: copy(snapshot),
+        formatted: false,
       });
     active = languages.get(language);
     return copy(active.current);
@@ -40,6 +41,7 @@ export function createEditorHistory({ limit = 200, groupDelay = 750 } = {}) {
     if (!active) throw new Error("Select a language before recording edits");
     active.current = copy(after);
     if (before.value === after.value) return;
+    const inherited = formatted();
     const previous = active.entries[active.cursor - 1];
     const merge =
       kind !== null &&
@@ -52,8 +54,13 @@ export function createEditorHistory({ limit = 200, groupDelay = 750 } = {}) {
     active.entries.splice(active.cursor);
     if (merge) previous.after = copy(after);
     else {
-      active.entries.push({ before: copy(before), after: copy(after) });
-      if (active.entries.length > limit) active.entries.shift();
+      active.entries.push({
+        before: copy(before),
+        after: copy(after),
+        formatted: inherited,
+      });
+      if (active.entries.length > limit)
+        active.formatted = active.entries.shift().formatted;
     }
     active.cursor = active.entries.length;
     group = kind === null ? null : { kind, time: now };
@@ -73,11 +80,24 @@ export function createEditorHistory({ limit = 200, groupDelay = 750 } = {}) {
     return copy(active.current);
   }
 
+  /// Whether a formatter wrote the buffer undo and redo now leave. Each entry
+  /// holds the answer for the buffer it made, inherited when it is recorded,
+  /// and the language holds the one for cursor 0, so undo past a format
+  /// returns to the answer before it and an entry waiting on redo keeps its own.
+  const at = () => (active.cursor ? active.entries[active.cursor - 1] : active);
+  const mark = (value) => {
+    if (active) at().formatted = value;
+  };
+  const formatted = () => !!active && at().formatted;
+
   return {
     select,
     record,
     undo,
     redo,
+    markFormatted: () => mark(true),
+    markStarter: () => mark(false),
+    formatted,
     breakGroup: () => (group = null),
   };
 }

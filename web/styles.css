@@ -592,9 +592,9 @@ p {
   color: var(--ink);
 }
 
-/* Format JS acts rather than toggles, so it shows the press itself, and keeps
-   that look while the formatter works (.busy); the first time, Prettier is
-   still loading. A disabled button shows neither. */
+/* Format acts rather than toggles, so it shows the press itself, and keeps
+   that look while the formatter works (.busy); the first time, Prettier or
+   Ruff is still loading. A disabled button shows neither. */
 #editor-format:not(:disabled):active,
 #editor-format.busy:not(:disabled) {
   border-color: var(--accent);
@@ -1612,7 +1612,7 @@ p {
   font-size: var(--text-xs);
 }
 
-/* What Format JS did, between the toolbar and the code. Collapsed rather
+/* What Format did, between the toolbar and the code. Collapsed rather
    than hidden while empty: a live region has to be in the accessibility tree
    before its message arrives to announce it. */
 .editor-format-status {

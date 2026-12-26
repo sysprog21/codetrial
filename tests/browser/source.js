@@ -47,6 +47,14 @@ export { runnerSpec };
 
 export const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
+/// A Python function Ruff rewrites in spacing, indentation and quotes, and what
+/// it writes at four spaces, shared so the formatter's tests and the editor's
+/// agree on one pair.
+export const PYTHON_MESSY =
+  "def f( a,b ):\n  if a:\n      return b\n  return 'x'\n";
+export const PYTHON_TIDY =
+  'def f(a, b):\n    if a:\n        return b\n    return "x"\n';
+
 /// Asserts that `snippet` occurs in `source` once both have their whitespace
 /// removed and a comma before a closing bracket dropped, so an assertion on
 /// formatted source reads the same whether or not the formatter wrapped a call
