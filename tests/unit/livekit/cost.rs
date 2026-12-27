@@ -613,14 +613,14 @@ async fn resume_benchmark_if_due(
     if session.age() < Duration::from_mins(8) {
         return Ok(());
     }
-    let (key, handle) = session
-        .recovery_handle(keys)
+    let point = session
+        .resume_point(keys)
         .ok_or_else(|| io::Error::other("benchmark cannot resume without a usable checkpoint"))?;
     session.shutdown().await?;
     for usage in session.drain_usage() {
         total.add(usage);
     }
-    *session = live_session_with_keys(keys, boot, Some((&key, &handle))).await?;
+    *session = live_session_with_keys(keys, boot, Some((&point.key, &point.handle))).await?;
     *sockets += 1;
     activity.reset_context_observations(true);
     crate::livekit::tests::brief_socket(session, state, activity, true, None).await;

@@ -55,7 +55,8 @@ export const st = Object.seal({
   //                result;
   //   "done"       the result is shown.
   attempt: "preparing",
-  runBusy: false,
+  // The revision of the Run in progress, from its press to its summary.
+  runRevision: null,
   // A Discuss or Finish between its capture and its action: an edit sent in
   // between would move the server past the revision the action names.
   actionPending: false,

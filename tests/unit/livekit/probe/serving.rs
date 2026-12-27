@@ -124,12 +124,13 @@ fn serve(
         config_path: Some(settings.config.display().to_string()),
         ..Default::default()
     };
-    let (mut values, config_path) = load_values(&options)?;
+    let (mut values, config_file) = load_values(&options)?;
     values.insert(
         "CODETRIAL_DB_PATH".into(),
         settings.db().display().to_string(),
     );
 
+    let config_path = config_file.path.clone();
     let prepared = prepare(&values, &options)?;
     let listener = std::net::TcpListener::bind(addr)
         .map_err(|error| format!("cannot bind {addr}: {error}"))?;
@@ -141,6 +142,7 @@ fn serve(
         prepared.config,
         &values,
         &options,
+        config_file,
         bound,
         LaunchedBy::Parent(None),
     )?;

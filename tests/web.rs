@@ -27,7 +27,7 @@ use codetrial::token::{
 use codetrial::web::{
     AgentJob, DispatchRefusal, MAX_BODY_BYTES, NoShowConsent, READ_RATE_LIMIT, REPLAY_RATE_LIMIT,
     RoomDispatcher, TOKEN_RATE_LIMIT, TokenConfig, TokenResponse, WebServerConfig,
-    initialize_account_database, login_config, static_file_meta,
+    initialize_account_database, login_config,
 };
 
 #[path = "common/http.rs"]
@@ -55,12 +55,6 @@ fn token_response(
 ) -> Result<TokenResponse, Box<dyn std::error::Error + Send + Sync>> {
     let request = serde_json::from_slice(body)?;
     codetrial::web::token_response(config, &request, room, identity, now)
-}
-
-/// The resolved path alone. The resolver hands back the matched key and the
-/// metadata beside it, and these tests care about neither.
-async fn resolved(root: &Path, path: &str) -> Option<std::path::PathBuf> {
-    static_file_meta(root, path).await.map(|(_, path, _)| path)
 }
 
 /// A path no directory occupies, so the handler has nothing on disk to find.
@@ -1232,9 +1226,14 @@ impl codetrial::recording::RecordingProvider for FakeRecordingProvider {
         &'a self,
         _room_name: &'a str,
     ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<Option<String>, String>> + Send + 'a>,
+        Box<
+            dyn std::future::Future<
+                    Output = Result<Vec<codetrial::recording::RunningEgress>, String>,
+                > + Send
+                + 'a,
+        >,
     > {
-        Box::pin(async move { Ok(None) })
+        Box::pin(async move { Ok(Vec::new()) })
     }
 }
 

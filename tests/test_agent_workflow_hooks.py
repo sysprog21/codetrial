@@ -273,6 +273,21 @@ class ReceiptTests(unittest.TestCase):
         )
         self.assertTrue(covered)
 
+    def test_a_later_all_failure_beats_earlier_lane_passes(self):
+        lanes = [
+            ran(lane, time="2026-11-04T10:00:00Z")
+            for lane in ("rust", "portable", "browser")
+        ]
+        for failed_at in ("2026-11-04T10:00:00Z", "2026-11-04T10:30:00Z"):
+            failure = ran("all", passed=False, failed="fmt", time=failed_at)
+            covered, text = self.status([failure, *lanes])
+            self.assertFalse(covered, failed_at)
+            self.assertIn("failed (all: fmt)", text)
+        # Each lane run again since then covers what the failure left open.
+        again = [{**lane, "time": "2026-11-04T11:00:00Z"} for lane in lanes]
+        self.assertTrue(self.status([failure, *again])[0])
+        self.assertFalse(self.status([failure, *lanes[:2], again[2]])[0])
+
     def test_the_lanes_a_receipt_needs_are_the_lanes_test_sh_accepts(self):
         accepted = re.search(
             r"^    all \| ([a-z |]+)\) ;;", (ROOT / "scripts/test.sh").read_text(), re.M

@@ -129,6 +129,7 @@ export async function connect() {
     // be lost, while the snapshot it publishes on joining ends the loop. It
     // is in the room now, so this one arrives, and before any Start.
     await send(TASK_TOPICS.connected, taskConnectedPayload());
+    if (setupFailure) throw setupFailure;
   } catch (value) {
     dropConnection();
     throw value;

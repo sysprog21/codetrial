@@ -25,10 +25,16 @@ type Cost = (usize, usize);
 /// it, then the fewest items among them. Ties between such orders go to the
 /// one the search reaches first, so the same circle always answers the same.
 pub fn layers(members: usize, edges: &[Edge]) -> (Vec<usize>, Vec<usize>) {
+    // The ties of each member to the others, so that placing one reads only its
+    // own.
+    let mut ties = vec![Vec::new(); members];
+    for edge in edges.iter().filter(|edge| edge.user != edge.used) {
+        ties[edge.user].push((edge.used, edge.weight));
+    }
     let order = if members <= MOST_EXACT {
-        exact(members, edges)
+        exact(&ties)
     } else {
-        greedy(members, edges)
+        greedy(&ties)
     };
     let mut layer = vec![0; members];
     for (at, &member) in order.iter().enumerate() {
@@ -43,18 +49,18 @@ pub fn layers(members: usize, edges: &[Edge]) -> (Vec<usize>, Vec<usize>) {
     (order, against)
 }
 
-/// What putting `member` on top of the members in `below` adds: the ties it
-/// has to members not yet placed, which end up above it.
-fn added(member: usize, below: u32, edges: &[Edge]) -> Cost {
-    edges
-        .iter()
-        .filter(|edge| edge.user == member && edge.used != member && below & (1 << edge.used) == 0)
-        .fold((0, 0), |(count, items), edge| {
-            (count + 1, items + edge.weight)
+/// What putting the member that has `ties` on top of the members already
+/// `placed` adds: the ties to members not yet placed, which end up above it.
+fn added(ties: &[(usize, usize)], placed: impl Fn(usize) -> bool) -> Cost {
+    ties.iter()
+        .filter(|&&(used, _)| !placed(used))
+        .fold((0, 0), |(count, items), &(_, weight)| {
+            (count + 1, items + weight)
         })
 }
 
-fn exact(members: usize, edges: &[Edge]) -> Vec<usize> {
+fn exact(ties: &[Vec<(usize, usize)>]) -> Vec<usize> {
+    let members = ties.len();
     let all = (1u32 << members) - 1;
 
     // The best cost of ordering exactly the members in a subset as the lowest
@@ -66,7 +72,7 @@ fn exact(members: usize, edges: &[Edge]) -> Vec<usize> {
             continue;
         };
         for member in (0..members).filter(|member| below & (1 << member) == 0) {
-            let step = added(member, below | (1 << member), edges);
+            let step = added(&ties[member], |used| below & (1 << used) != 0);
             let total = (cost.0 + step.0, cost.1 + step.1);
             let next = (below | (1 << member)) as usize;
 
@@ -87,21 +93,14 @@ fn exact(members: usize, edges: &[Edge]) -> Vec<usize> {
     order
 }
 
-fn greedy(members: usize, edges: &[Edge]) -> Vec<usize> {
+fn greedy(ties: &[Vec<(usize, usize)>]) -> Vec<usize> {
+    let members = ties.len();
     let mut placed = vec![false; members];
     let mut order = Vec::with_capacity(members);
     while order.len() < members {
-        let cost = |member: usize| {
-            edges
-                .iter()
-                .filter(|edge| edge.user == member && edge.used != member && !placed[edge.used])
-                .fold((0, 0), |(count, items), edge| {
-                    (count + 1, items + edge.weight)
-                })
-        };
         let next = (0..members)
             .filter(|&member| !placed[member])
-            .min_by_key(|&member| (cost(member), member))
+            .min_by_key(|&member| (added(&ties[member], |used| placed[used]), member))
             .expect("a member is left");
         placed[next] = true;
         order.push(next);

@@ -181,7 +181,7 @@ fn opt_out_expires_requests_and_room_cleanup_is_claimed_once() {
     let host = available(&a, 1, 100);
     set_profile(&a, 2, "Bob", 100).unwrap().unwrap();
     let r = request(&a, 2, &host.id, 101).unwrap().unwrap();
-    leave(&a, 1, 102).unwrap();
+    leave(&a, 1, None, 102).unwrap();
     assert_eq!(
         confirm(
             &a,
@@ -627,7 +627,7 @@ fn only_the_owner_can_publish_and_only_while_the_entry_is_live() {
         publish(&a, &row.id, 2, true, 101).unwrap().err(),
         Some("availability_unavailable")
     );
-    leave(&a, 1, 102).unwrap();
+    leave(&a, 1, None, 102).unwrap();
     assert_eq!(
         publish(&a, &row.id, 1, true, 103).unwrap().err(),
         Some("availability_unavailable")
@@ -669,4 +669,54 @@ fn a_ninth_pending_request_to_one_host_is_refused() {
         request(&a, 10, &host.id, 201).unwrap().unwrap_err(),
         "request_limit"
     );
+}
+
+/// Each side reads its own confirmation, the newest request comes first, and
+/// nobody reads a request they are not part of.
+#[test]
+fn the_lobby_lists_only_your_requests_newest_first() {
+    let a = memory_accounts();
+    let host = available(&a, 1, 100);
+    set_profile(&a, 2, "Bob", 100).unwrap().unwrap();
+    let first = request(&a, 2, &host.id, 101).unwrap().unwrap();
+    decline(&a, 1, first["requestId"].as_str().unwrap(), 102)
+        .unwrap()
+        .unwrap();
+    let second = request(&a, 2, &host.id, 103).unwrap().unwrap();
+
+    for user in [1, 2] {
+        let requests = lobby(&a, user, 104).unwrap()["requests"].clone();
+        let seen: Vec<_> = requests
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| (r["requestId"].clone(), r["status"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (second["requestId"].clone(), "pending"),
+                (first["requestId"].clone(), "declined"),
+            ]
+        );
+    }
+    assert_eq!(lobby(&a, 3, 104).unwrap()["requests"], json!([]));
+}
+
+/// An opt-out can reach the server after a poll has expired the listing it
+/// names. The requests of a member with nothing listed are still withdrawn, or
+/// a partner could confirm one and pair them.
+#[test]
+fn an_opt_out_after_its_listing_lapsed_withdraws_the_sent_request() {
+    let a = memory_accounts();
+    let lapsed = available(&a, 1, 100);
+    let partner = available(&a, 2, 130);
+    request(&a, 1, &partner.id, 131).unwrap().unwrap();
+    lobby(&a, 1, 146).unwrap();
+
+    leave(&a, 1, Some(&lapsed.id), 146).unwrap();
+    let seen = lobby(&a, 2, 147).unwrap();
+    assert_eq!(seen["you"]["availabilityId"], partner.id.as_str());
+    let pending = |request: &Value| request["status"] == "pending";
+    assert!(!seen["requests"].as_array().unwrap().iter().any(pending));
 }

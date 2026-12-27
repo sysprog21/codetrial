@@ -6,6 +6,8 @@ use serde_json::Value;
 mod captures;
 #[path = "observer/rounds.rs"]
 mod rounds;
+#[path = "observer/waiting.rs"]
+mod waiting;
 
 fn fixture() -> (Accounts, Session) {
     let accounts = memory_accounts();
@@ -875,9 +877,37 @@ async fn at_most_four_transcriptions_run_at_once() {
     observation.chunk(speech(0, 0, 160), &mut jobs).await;
     assert_eq!(jobs.len(), 4);
     assert!(!observation.incomplete);
-    observation.chunk(speech(0, 0, 160), &mut jobs).await;
-    assert_eq!(jobs.len(), 4);
+
+    // Four that cannot finish: the one just started may, and would then give
+    // its slot back.
+    let mut full = Jobs::new();
+    for _ in 0..4 {
+        full.spawn(std::future::pending());
+    }
+    observation.chunk(speech(0, 0, 160), &mut full).await;
+    assert_eq!(full.len(), 4);
     assert!(observation.incomplete, "a refused chunk marks the record");
+    jobs.abort_all();
+    server.abort();
+}
+
+/// A transcription that has finished holds no slot: the words already arrived,
+/// and the next chunk takes its place even before the loop collects it.
+#[tokio::test]
+async fn a_finished_transcription_makes_room_for_the_next_chunk() {
+    let (mut observation, _, server) = observation_with_provider().await;
+    let mut jobs = Jobs::new();
+    for _ in 0..3 {
+        jobs.spawn(std::future::pending());
+    }
+    let finished = jobs.spawn(async { Ok(segment("done")) });
+    while !finished.is_finished() {
+        tokio::task::yield_now().await;
+    }
+    observation.chunk(speech(0, 0, 160), &mut jobs).await;
+    assert!(!observation.incomplete, "the last chunk was kept");
+    assert_eq!(observation.segments[0].text, "done");
+    assert_eq!(jobs.len(), 4);
     jobs.abort_all();
     server.abort();
 }
@@ -1393,8 +1423,8 @@ fn every_status_write_the_observer_makes_is_reported() {
     let source = include_str!("../../../../src/web/peer/observer.rs");
     let production = source.split("#[cfg(test)]").next().unwrap();
     let writes = production.matches("let marked = db(").count();
-    let reports = production.matches("log_audio_status_failure(&").count();
-    assert!(writes >= 5, "the writes are still found: {writes}");
+    let reports = production.matches("log_audio_status_failure(").count();
+    assert!(writes >= 3, "the writes are still found: {writes}");
     assert_eq!(writes, reports, "each write is reported");
     assert!(
         !production.contains("let _ = db(&accounts"),

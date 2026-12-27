@@ -120,6 +120,7 @@ fn provider_voice_activity_parses_only_known_activity_types() {
                 })
                 .collect::<Vec<_>>()
         );
+        assert_eq!(parsed.busy, expected.map(|_| true), "{kind}");
     }
 }
 
@@ -568,6 +569,10 @@ fn a_tool_acknowledgement_is_taken_only_at_the_output_rate() {
     assert!(tool_ack_pcm(&response("audio/L16;codec=pcm;rate=16000"), 24_000).is_err());
     assert!(tool_ack_pcm(&response("audio/L16;codec=pcm;rate=240000"), 24_000).is_err());
     assert!(tool_ack_pcm(&response("audio/wav;rate=24000"), 24_000).is_err());
+    // Two channels would play at half speed.
+    assert!(tool_ack_pcm(&response("audio/l16; rate=24000; channels=2"), 24_000).is_err());
+    assert!(tool_ack_pcm(&response("audio/l16; rate=24000; channels = 2"), 24_000).is_err());
+    assert!(tool_ack_pcm(&response("audio/l16; rate = 24000; channels = 1"), 24_000).is_ok());
     // A codec whose name merely starts with a raw type is not that type.
     assert!(tool_ack_pcm(&response("audio/pcmu;rate=24000"), 24_000).is_err());
     assert!(tool_ack_pcm(&response("audio/pcma;rate=24000"), 24_000).is_err());
@@ -586,6 +591,10 @@ fn a_tool_acknowledgement_has_a_bounded_length() {
         }}]}}]})
     };
     assert!(tool_ack_pcm(&clip(Vec::new()), 24_000).is_err());
+    assert!(
+        tool_ack_pcm(&clip(vec![1; 3]), 24_000).is_err(),
+        "half a sample"
+    );
     assert!(
         tool_ack_pcm(
             &json!({"candidates": [{"content": {"parts": [{"inlineData": {
@@ -958,7 +967,7 @@ async fn received_state_runs_ahead_of_a_held_consumer_without_reordering_events(
     assert_eq!((held.received, held.consumed, held.high_water), (8, 0, 8));
     assert_eq!(held.blocked_sends, 0);
     assert_eq!(session.resumption_handle().as_deref(), Some("h2"));
-    assert!(session.checkpoint_age().is_some());
+    assert!(session.checkpoint_at().is_some());
     assert_eq!(pending_usage(&session), 3);
     assert!(
         !session.busy(),
@@ -1018,7 +1027,7 @@ async fn every_cut_point_accounts_each_usage_observation_exactly_once() {
             Some("h2"),
             "the handle does not depend on what was consumed"
         );
-        assert!(session.checkpoint_age().is_some(), "cut after {consumed}");
+        assert!(session.checkpoint_at().is_some(), "cut after {consumed}");
     }
 }
 

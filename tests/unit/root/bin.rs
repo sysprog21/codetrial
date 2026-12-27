@@ -934,7 +934,14 @@ fn task_mode_needs_the_flag_and_a_server_it_may_run_on() {
         let mut config = super::prepare(&values, options).unwrap().config;
         config.recording = records.then(recording_config);
         let by = super::LaunchedBy::Parent(None);
-        let finished = super::finish(config, &values, options, addr(address), by);
+        let finished = super::finish(
+            config,
+            &values,
+            options,
+            config_file(options),
+            addr(address),
+            by,
+        );
         finished.unwrap().0.tasks.is_some()
     };
     assert!(!on(&options, "127.0.0.1:3000", None, false));
@@ -1139,6 +1146,11 @@ fn launch_fixture(label: &str) -> (std::path::PathBuf, super::CliOptions) {
     (dir, options)
 }
 
+/// The file `options` names, as `load_values` hands it to `finish`.
+fn config_file(options: &super::CliOptions) -> codetrial::config::ConfigFile {
+    codetrial::config::ConfigFile::read(super::primary_config_path(options).unwrap()).unwrap()
+}
+
 fn livekit_values(dir: &std::path::Path) -> super::BTreeMap<String, String> {
     let db = dir.join("accounts.db").display().to_string();
     values(&[
@@ -1183,6 +1195,7 @@ fn finish_refuses_the_published_secret_on_a_public_address() {
         prepared.config,
         &values,
         &options,
+        config_file(&options),
         addr("203.0.113.9:3000"),
         super::LaunchedBy::Operator,
     )
@@ -1206,6 +1219,7 @@ fn finish_offers_a_launchers_child_change_keys_only_on_the_code_it_was_handed() 
             prepared.config,
             &values,
             &options,
+            config_file(&options),
             addr("127.0.0.1:3000"),
             launched_by,
         )
@@ -1279,6 +1293,7 @@ fn run_stopped(
         prepared.config,
         &values,
         &options,
+        config_file(&options),
         bound,
         super::LaunchedBy::Parent(None),
     )
@@ -1385,6 +1400,7 @@ fn the_workspace_reaches_the_task_service() {
         prepared.config,
         &values,
         &options,
+        config_file(&options),
         bound,
         super::LaunchedBy::Parent(None),
     )

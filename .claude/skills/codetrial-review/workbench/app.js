@@ -1057,7 +1057,7 @@ $("close-window").addEventListener("click", async () => {
   $("close-window").textContent = "Finishing…";
   finishing = true;
   clearTimeout(coachTimer);
-  const boxes = [...inputs.values(), $("confidence")];
+  const boxes = [...inputs.values(), $("confidence"), ...intentInputs()];
   for (const box of boxes) {
     box.readOnly = true;
     box.disabled = true;

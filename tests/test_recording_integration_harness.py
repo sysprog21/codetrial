@@ -199,6 +199,14 @@ fi
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("exactly one Drive file", result.stderr)
 
+    def test_delivery_refuses_a_file_listing_it_cannot_see_the_end_of(self):
+        truncated = DELIVERED | {
+            "files.json": {**DELIVERED["files.json"], "nextPageToken": "page-2"}
+        }
+        result, _ = self.run_harness(truncated, phase="delivery")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("more files than one page", result.stderr)
+
     def test_delivery_does_not_require_the_cleanup_database(self):
         result, document = self.run_harness(phase="delivery", include_db=False)
         self.assertEqual(result.returncode, 0, result.stderr)

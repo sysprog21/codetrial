@@ -78,8 +78,11 @@ impl Pending {
         }
     }
 
+    /// The next segment with words in it. A turn holding only a transcription
+    /// artifact has none, so its view is dropped; it is queued all the same,
+    /// because it replaces a waiting view that showed half of the artifact.
     pub(in crate::livekit) fn pop(&mut self) -> Option<Segment> {
-        self.queue.pop_front()
+        std::iter::from_fn(|| self.queue.pop_front()).find(|segment| !segment.text.is_empty())
     }
 
     #[cfg(test)]

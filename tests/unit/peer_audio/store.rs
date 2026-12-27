@@ -249,3 +249,50 @@ fn a_swept_failure_keeps_a_withdrawal_and_can_be_swept_again() {
     assert!(withdrawn.purged_at.is_some());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// Two sweeps can read the same expired row. The second must not claim it
+/// while the first is still removing its files: the first settles the row, the
+/// capture starts again, and the second's unlink then takes the live file.
+#[test]
+fn a_second_sweep_waits_for_the_first_to_settle_the_row() {
+    let (accounts, id, dir) = fixture();
+    mark_started(&accounts, &id, 100, 60).unwrap();
+    mark_failed(&accounts, &id, 101).unwrap();
+    let part = audio_path(&dir, &id).unwrap().with_extension("wav.part");
+    let set = |sql: &str| accounts.with(|c| c.execute(sql, [&id])).unwrap();
+
+    std::thread::scope(|scope| {
+        // The first sweep, stopped between its claim and its settlement.
+        let first = PURGING.lock().unwrap_or_else(|e| e.into_inner());
+        set("UPDATE peer_audio_records SET status='deleted',expires_at=0 WHERE session_id=?1");
+        let (done, finished) = std::sync::mpsc::channel();
+        let (starting, started) = std::sync::mpsc::channel();
+        let (accounts, dir, ids) = (&accounts, &dir, vec![id.clone()]);
+        scope.spawn(move || {
+            starting.send(()).unwrap();
+            purge(accounts, dir, 102, ids).unwrap();
+            done.send(()).unwrap();
+        });
+        started.recv().unwrap();
+        assert!(
+            finished
+                .recv_timeout(std::time::Duration::from_millis(100))
+                .is_err(),
+            "the second sweep claimed a row the first had not settled"
+        );
+        set("UPDATE peer_audio_records SET status='failed',purged_at=102 WHERE session_id=?1");
+        mark_started(accounts, &id, 110, 60).unwrap();
+        std::fs::write(&part, b"live capture").unwrap();
+        drop(first);
+        finished
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+    });
+
+    assert!(part.exists(), "the restarted capture kept its file");
+    let live = record(&accounts, &id).unwrap().unwrap();
+    assert_eq!(live.status, "recording");
+    assert_eq!(live.expires_at, 110 + 60 + 300);
+    assert!(live.purged_at.is_none());
+    std::fs::remove_dir_all(dir).unwrap();
+}

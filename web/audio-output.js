@@ -15,7 +15,7 @@ let outputAccessGranted = false;
 let routingRequest = 0;
 let routingChain = Promise.resolve();
 
-export const AUDIO_OUTPUT_KEY = "codetrial:audioOutputId";
+const AUDIO_OUTPUT_KEY = "codetrial:audioOutputId";
 export const MEET_PRESENTATION_KEY = "codetrial:meetPresentation";
 
 export function initAudioOutput(deps) {

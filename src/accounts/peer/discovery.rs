@@ -243,16 +243,27 @@ pub(crate) fn heartbeat(
     })
 }
 
-pub(crate) fn leave(accounts: &Accounts, user: i64, now: i64) -> rusqlite::Result<Value> {
+/// Withdraws the user's listing, with every request they have waiting.
+///
+/// `listing` names the one meant: whatever they have listed since stays, with
+/// its requests. A page from before listings were
+/// named gives none, and withdraws whichever is listed.
+pub(crate) fn leave(
+    accounts: &Accounts,
+    user: i64,
+    listing: Option<&str>,
+    now: i64,
+) -> rusqlite::Result<Value> {
     accounts.transaction(|connection| {
         connection.execute(
             "UPDATE peer_availability SET status='expired' WHERE user_id=?1 AND status IN
-             ('provisioning', 'available')",
-            [user],
+             ('provisioning', 'available') AND (?2 IS NULL OR availability_id=?2)",
+            params![user, listing],
         )?;
         connection.execute(
             "UPDATE peer_pair_requests SET status='expired' WHERE status='pending' AND
-             (from_user_id=?1 OR to_user_id=?1)",
+             (from_user_id=?1 OR to_user_id=?1) AND NOT EXISTS(SELECT 1 FROM
+             peer_availability WHERE user_id=?1 AND status IN ('provisioning', 'available'))",
             [user],
         )?;
         settle(connection, now)?;
@@ -320,30 +331,41 @@ pub(crate) fn request(
     })
 }
 
-fn request_view(c: &Connection, id: &str, user: i64) -> rusqlite::Result<Option<Value>> {
-    c.query_row("SELECT r.request_id, r.from_user_id, r.to_user_id, r.status,
+/// The columns `request_row` reads. A query adds its own condition, under which
+/// every row must be one `?1` sent or received.
+const REQUEST_ROWS: &str = "SELECT r.request_id, r.from_user_id, r.to_user_id, r.status,
              r.settings_json, r.from_confirmed_at, r.to_confirmed_at, r.session_id,
              f.login, t.login, fp.nickname, tp.nickname FROM peer_pair_requests r JOIN
              users f ON f.id=r.from_user_id JOIN users t ON t.id=r.to_user_id LEFT JOIN
              peer_profiles fp ON fp.user_id=f.id LEFT JOIN peer_profiles tp ON
-             tp.user_id=t.id WHERE r.request_id=?1 AND (r.from_user_id=?2 OR
-             r.to_user_id=?2)",params![id,user],|row|{
-        let from:i64=row.get(1)?;let to:i64=row.get(2)?;
-        let from_confirmed:Option<i64>=row.get(5)?;let to_confirmed:Option<i64>=row.get(6)?;
-        let settings:String=row.get(4)?;
-        Ok(json!({
-            "requestId":row.get::<_,String>(0)?,
-            "status":row.get::<_,String>(3)?,
-            "settings":serde_json::from_str::<Value>(&settings).map_err(crate::accounts::undecodable)?,
-            "confirmedByYou":if from==user{from_confirmed.is_some()}else{to_confirmed.is_some()},
-            "confirmedByPartner":if to==user{from_confirmed.is_some()}else{to_confirmed.is_some()},
-            "sessionId":row.get::<_,Option<String>>(7)?,
-            "fromLogin":row.get::<_,String>(8)?,
-            "toLogin":row.get::<_,String>(9)?,
-            "fromNickname":row.get::<_,Option<String>>(10)?,
-            "toNickname":row.get::<_,Option<String>>(11)?
-        }))
-    }).optional()
+             tp.user_id=t.id WHERE (r.from_user_id=?1 OR r.to_user_id=?1)";
+
+fn request_row(row: &rusqlite::Row<'_>, user: i64) -> rusqlite::Result<Value> {
+    let (from, to): (i64, i64) = (row.get(1)?, row.get(2)?);
+    let from_confirmed: Option<i64> = row.get(5)?;
+    let to_confirmed: Option<i64> = row.get(6)?;
+    let settings: String = row.get(4)?;
+    Ok(json!({
+        "requestId":row.get::<_,String>(0)?,
+        "status":row.get::<_,String>(3)?,
+        "settings":serde_json::from_str::<Value>(&settings).map_err(crate::accounts::undecodable)?,
+        "confirmedByYou":if from==user{from_confirmed.is_some()}else{to_confirmed.is_some()},
+        "confirmedByPartner":if to==user{from_confirmed.is_some()}else{to_confirmed.is_some()},
+        "sessionId":row.get::<_,Option<String>>(7)?,
+        "fromLogin":row.get::<_,String>(8)?,
+        "toLogin":row.get::<_,String>(9)?,
+        "fromNickname":row.get::<_,Option<String>>(10)?,
+        "toNickname":row.get::<_,Option<String>>(11)?
+    }))
+}
+
+fn request_view(c: &Connection, id: &str, user: i64) -> rusqlite::Result<Option<Value>> {
+    c.query_row(
+        &format!("{REQUEST_ROWS} AND r.request_id=?2"),
+        params![user, id],
+        |row| request_row(row, user),
+    )
+    .optional()
 }
 
 pub(crate) fn confirm(
@@ -484,9 +506,10 @@ pub(crate) fn lobby(accounts: &Accounts, user: i64, now: i64) -> rusqlite::Resul
              s.id=r.session_id WHERE (r.from_user_id=?1 OR r.to_user_id=?1) AND
              r.status='paired' AND s.status NOT IN ('cancelled', 'complete', 'finalizing')
              ORDER BY r.created_at DESC LIMIT 1",[user],|row|row.get(0)).optional()?;
-        let ids=c.prepare("SELECT request_id FROM peer_pair_requests WHERE from_user_id=?1 OR
-             to_user_id=?1 ORDER BY created_at DESC LIMIT 50")?.query_map([user],|row|row.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut requests=vec![];for id in ids{if let Some(view)=request_view(c,&id,user)?{requests.push(view);}}
+        let requests = c
+            .prepare(&format!("{REQUEST_ROWS} ORDER BY r.created_at DESC LIMIT 50"))?
+            .query_map([user], |row| request_row(row, user))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(json!({"available":available,"requests":requests,"you":{"availabilityId":own.as_ref().map(|(id,_)|id),"settings":own.as_ref().and_then(|(_,settings)|serde_json::from_str::<Value>(settings).ok()),"sessionId":session_id,"nickname":nickname(c,user)?},"serverNow":now}))
     })
 }

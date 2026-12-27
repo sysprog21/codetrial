@@ -327,6 +327,7 @@ impl Attempt {
         }
     }
 
+    #[cfg(test)]
     pub fn plan(&self) -> &Plan {
         &self.plan
     }

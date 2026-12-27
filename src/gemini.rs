@@ -38,6 +38,7 @@ mod startup;
 mod task_feedback;
 mod tool_ack;
 pub use credentials::GeminiKeys;
+use lifecycle::Checkpoint;
 #[cfg(test)]
 pub(crate) use lifecycle::{
     LiveReaderInspection, provider_failure_for_test, quota_exhausted_for_test,
@@ -54,7 +55,6 @@ pub(crate) use startup::{first_open_within, startup_failure_reason};
 /// that guessed a different one would be refused at the wire rather than here.
 pub const GEMINI_IMAGE_MIME_TYPE: &str = "image/jpeg";
 
-// Read by the test modules; nothing else needs them here.
 use credentials::{
     ApiFailure, ApiSurface, CredentialFailure, credential_failure, failure_from_reason,
     status_and_credential,
@@ -206,17 +206,13 @@ pub struct GeminiLiveSession {
     /// exactly the moment the channel is finished: after the socket closed and
     /// the last events were drained, when the caller has to decide whether it
     /// can resume.
-    resumption: Arc<Mutex<Option<String>>>,
+    checkpoint: Arc<Mutex<Checkpoint>>,
     /// Usage observations, filled by the reader as each frame is decoded
     /// rather than queued behind that frame's audio: a room loop that stops
     /// the reader while it waits on a full event queue would otherwise lose
     /// the accounting of content it had already received. The frame's
     /// `UsageRecorded` event says when the room has reached it, in order.
     usage: Arc<Mutex<std::collections::VecDeque<TokenUsage>>>,
-    /// When this socket last received a resumable checkpoint. A resumed
-    /// replacement starts from that moment, so its age is how much of the
-    /// interview the replacement cannot remember on its own.
-    checkpoint_at: Arc<Mutex<Option<std::time::Instant>>>,
     /// Until when the provider owes or is producing a reply: model output,
     /// candidate speech it is answering, or input sent here that asks for one,
     /// each extending it. `None` once a turn completes. A completed
@@ -368,19 +364,6 @@ impl GeminiLiveSession {
 
     fn mark_busy(&self) {
         extend_busy(&self.busy, BUSY_REQUEST_LIMIT);
-    }
-
-    /// How long ago this socket last received a resumable checkpoint, or
-    /// `None` if it has received none of its own.
-    pub fn checkpoint_age(&self) -> Option<Duration> {
-        locked(&self.checkpoint_at).map(|at| at.elapsed())
-    }
-
-    /// The most recent resumable checkpoint the server offered, or `None` if
-    /// it never offered one. Valid for two hours after the session ends, so a
-    /// caller that reconnects promptly can hand this straight back.
-    pub fn resumption_handle(&self) -> Option<String> {
-        locked(&self.resumption).clone()
     }
 
     /// The observation a `UsageRecorded` event announces. Entries leave in the
@@ -675,10 +658,8 @@ async fn open_live_session_redacted_at(
     // Seeded with the handle we resumed from: the server does not always
     // re-issue one immediately, and losing it here would turn the next
     // reconnect into the cold start this exists to avoid.
-    let resumption = Arc::new(Mutex::new(resume.map(str::to_string)));
-    let handles = Arc::clone(&resumption);
-    let checkpoint_at = Arc::new(Mutex::new(None));
-    let checkpoints = Arc::clone(&checkpoint_at);
+    let checkpoint = Arc::new(Mutex::new(Checkpoint::inherited(resume)));
+    let checkpoints = Arc::clone(&checkpoint);
     let busy = Arc::new(Mutex::new(None));
     let reply_owed = Arc::clone(&busy);
     let failure = Arc::new(Mutex::new(None));
@@ -752,9 +733,11 @@ async fn open_live_session_redacted_at(
                 break;
             }
             let message = parse_server_message(text);
-            if let Some(handle) = message.resumption_handle {
-                *locked(&handles) = Some(handle);
-                *locked(&checkpoints) = Some(std::time::Instant::now());
+            if message.resumption_handle.is_some() {
+                *locked(&checkpoints) = Checkpoint {
+                    handle: message.resumption_handle,
+                    at: Some(received_at),
+                };
             }
             match message.busy {
                 Some(true) => extend_busy(&reply_owed, BUSY_EVIDENCE_LIMIT),
@@ -815,9 +798,8 @@ async fn open_live_session_redacted_at(
         pressure,
         pending_events: std::collections::VecDeque::new(),
         first_output,
-        resumption,
+        checkpoint,
         usage,
-        checkpoint_at,
         busy,
         credential: None,
         failure,
@@ -1458,7 +1440,6 @@ fn parse_server_message(text: &str) -> ServerMessage {
     let Ok(message) = serde_json::from_str::<Value>(text) else {
         return ServerMessage::default();
     };
-    let mut events = Vec::new();
     let interrupted = message["serverContent"]["interrupted"] == true;
     let turn_complete = message["serverContent"]["turnComplete"] == true;
     let input_transcript = message["serverContent"]["inputTranscription"]["text"].as_str();
@@ -1472,7 +1453,8 @@ fn parse_server_message(text: &str) -> ServerMessage {
 
     // The room's speech-debt guard must see activity before an interruption
     // tears down the unfinished reply. Timing rollover preserves this order.
-    events.extend(voice_activity(&message));
+    let mut events = Vec::from_iter(voice_activity(&message));
+    let detected = !events.is_empty();
     if !interrupted && let Some(text) = input_transcript {
         events.push(GeminiEvent::InputTranscript(text.to_string()));
     }
@@ -1558,7 +1540,7 @@ fn parse_server_message(text: &str) -> ServerMessage {
     // reply finishing, not one still owed.
     let owed = interrupted
         || input_transcript.is_some()
-        || message.get("voiceActivity").is_some()
+        || detected
         || (!turn_complete && message.pointer("/serverContent/modelTurn").is_some());
     let busy = (owed || turn_complete).then_some(owed);
 

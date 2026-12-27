@@ -112,16 +112,7 @@ class WorkbenchTest(unittest.TestCase):
         self.save()
         self.request_review()
         self.app.feedback(self.feedback())
-        s = self.app.snapshot()
-        self.app.reflect(
-            {
-                "identity": s["identity"],
-                "revision": s["revision"],
-                "feedback_digest": s["feedback_digest"],
-                "grade": "got",
-                "correction": "",
-            }
-        )
+        self.confirm()
         before = self.app.state_path.read_bytes()
         self.app.feedback(self.app.snapshot()["feedback"])
         self.assertEqual(self.app.state_path.read_bytes(), before)
@@ -161,16 +152,7 @@ class WorkbenchTest(unittest.TestCase):
         self.save()
         self.request_review()
         self.app.feedback(self.feedback())
-        state = self.app.snapshot()
-        self.app.reflect(
-            {
-                "identity": state["identity"],
-                "revision": state["revision"],
-                "feedback_digest": state["feedback_digest"],
-                "grade": "got",
-                "correction": "",
-            }
-        )
+        self.confirm()
         self.assertEqual(len(self.app.snapshot()["history"]), 64)
         before = self.app.state_path.read_bytes()
         self.app.feedback(self.app.snapshot()["feedback"])
@@ -299,6 +281,19 @@ class WorkbenchTest(unittest.TestCase):
                 }
             ],
         }
+
+    def confirm(self):
+        """The reader says they got the feedback the page shows now."""
+        state = self.app.snapshot()
+        self.app.reflect(
+            {
+                "identity": state["identity"],
+                "revision": state["revision"],
+                "feedback_digest": state["feedback_digest"],
+                "grade": "got",
+                "correction": "",
+            }
+        )
 
     def test_answers_survive_restart_and_old_tab_cannot_overwrite(self):
         stale = self.app.snapshot()
@@ -609,16 +604,7 @@ class WorkbenchTest(unittest.TestCase):
         # A reference alone is not a confirmation, and a watch is not a task.
         self.assertIsNone(self.app.wait(-1, 0, "confirmation"))
         self.assertEqual(self.app.snapshot()["reviewer"], "offline")
-        s = self.app.snapshot()
-        self.app.reflect(
-            {
-                "identity": s["identity"],
-                "revision": s["revision"],
-                "feedback_digest": s["feedback_digest"],
-                "grade": "got",
-                "correction": "",
-            }
-        )
+        self.confirm()
         woken = self.app.wait(-1, 0, "confirmation")
         self.assertEqual(woken["status"], "explanation_complete")
         self.assertEqual(woken["reflection"]["grade"], "got")
@@ -660,16 +646,7 @@ class WorkbenchTest(unittest.TestCase):
         self.assertEqual(wait().returncode, 2)
         self.request_review()
         self.app.feedback(self.feedback())
-        s = self.app.snapshot()
-        self.app.reflect(
-            {
-                "identity": s["identity"],
-                "revision": s["revision"],
-                "feedback_digest": s["feedback_digest"],
-                "grade": "got",
-                "correction": "",
-            }
-        )
+        self.confirm()
         done = wait()
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(json.loads(done.stdout)["status"], "explanation_complete")
@@ -927,16 +904,7 @@ class WorkbenchTest(unittest.TestCase):
         self.app.feedback(self.feedback())
         with self.assertRaisesRegex(ValueError, "Confirm your reflection"):
             self.app.finish()
-        s = self.app.snapshot()
-        self.app.reflect(
-            {
-                "identity": s["identity"],
-                "revision": s["revision"],
-                "feedback_digest": s["feedback_digest"],
-                "grade": "got",
-                "correction": "",
-            }
-        )
+        self.confirm()
         self.assertEqual(self.app.finish(), {"finished": True})
 
     def test_words_count_each_cjk_character(self):

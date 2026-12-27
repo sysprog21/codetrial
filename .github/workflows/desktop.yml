@@ -269,8 +269,8 @@ jobs:
 
           # One release per tag, and the release and the tag go missing
           # separately, so each is removed on its own and only if it exists.
-          releases=$(gh release list --limit 100 --json tagName --jq '.[].tagName')
-          if printf '%s\n' "$releases" | grep -qxF "$tag"; then
+          releases=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[].tag_name')
+          if grep -qxF "$tag" <<< "$releases"; then
             gh release delete "$tag" --yes
           fi
           refs=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$tag" --jq '.[].ref')

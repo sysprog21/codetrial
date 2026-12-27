@@ -144,3 +144,34 @@ async fn a_report_finished_before_the_departure_is_read_waits_for_the_rejoin() {
         }
     }
 }
+
+/// A retry read during a republish is handed back after the departure that
+/// followed it was consumed there. It is no proof the candidate is still in the
+/// room, so an early one leaves only the rejoin grace.
+#[tokio::test(start_paused = true)]
+async fn a_retry_from_a_candidate_since_gone_keeps_the_rejoin_grace() {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    tx.send(RecoveryEvent::Back).unwrap();
+    tx.send(RecoveryEvent::Retry).unwrap();
+    let mut fixture = RecoveryFixture::new(rx);
+    fixture.4 = false;
+    fixture.5 = Some(false);
+    let started = tokio::time::Instant::now();
+    let result = recover_report(
+        &mut fixture,
+        Some(super::super::browser_packet(
+            TOPIC_REPORT,
+            &serde_json::json!({}),
+        )),
+        async { Ok(Ok(serde_json::json!({}))) },
+        REPORT_RECOVERY_WINDOW,
+        REPORT_RETRY_COOLDOWN,
+        started,
+        || Readiness::Ready,
+    )
+    .await;
+    assert!(result.is_none());
+    assert_eq!(fixture.1, [RecoveryNotice::Early(REPORT_RETRY_COOLDOWN)]);
+    assert_eq!(started.elapsed(), REJOIN_GRACE);
+    drop(tx);
+}

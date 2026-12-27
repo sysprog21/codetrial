@@ -11,7 +11,7 @@ mod peer;
 
 pub use peer::{PeerServices, peer_services};
 
-use crate::config::{DEFAULT_ROOM_PREFIX, DEFAULT_WEB_DIR};
+use crate::config::{ConfigFile, DEFAULT_ROOM_PREFIX, DEFAULT_WEB_DIR};
 use crate::web::WebServerConfig;
 
 /// One installation keeps its config file and its account database together in
@@ -268,10 +268,11 @@ pub fn environment(options: &CliOptions) -> BTreeMap<String, String> {
     std::env::vars().collect()
 }
 
-pub fn load_values(options: &CliOptions) -> Result<(BTreeMap<String, String>, PathBuf), String> {
+/// What this launch runs on, and the config file it was read from.
+pub fn load_values(options: &CliOptions) -> Result<(BTreeMap<String, String>, ConfigFile), String> {
     let mut values = environment(options);
-    let path = primary_config_path(options)?;
-    crate::config::apply_config_file(&mut values, crate::config::read_config_file(&path)?);
+    let config_file = ConfigFile::read(primary_config_path(options)?)?;
+    crate::config::apply_config_file(&mut values, config_file.pairs()?);
     if let Some(overlap) = crate::config::google_api_keys_overlap(&values) {
         eprintln!("{overlap}");
     }
@@ -282,7 +283,7 @@ pub fn load_values(options: &CliOptions) -> Result<(BTreeMap<String, String>, Pa
         let secret = data_dir_session_secret(&dir.join(SESSION_SECRET_FILE))?;
         values.insert("SESSION_SECRET".to_string(), secret);
     }
-    Ok((values, path))
+    Ok((values, config_file))
 }
 
 /// The key a `--data-dir` install signs session cookies with, made on its first
@@ -857,15 +858,16 @@ pub fn finish(
     mut config: WebServerConfig,
     values: &BTreeMap<String, String>,
     options: &CliOptions,
+    config_file: ConfigFile,
     bound: std::net::SocketAddr,
     launched_by: LaunchedBy,
 ) -> Result<(WebServerConfig, Option<crate::web::SetupContext>), String> {
     if let Some(refusal) = published_secret_refusal(values, bound) {
         return Err(refusal);
     }
-    let config_path = primary_config_path(options)?;
+    let config_path = config_file.path.clone();
     let setup = crate::web::SetupContext::new(
-        config_path.clone(),
+        config_file,
         values.clone(),
         bound,
         change_keys_code(&launched_by)?,

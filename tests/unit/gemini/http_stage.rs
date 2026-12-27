@@ -25,6 +25,38 @@ async fn a_body_failure_is_named_for_what_failed() {
         .unwrap_err();
     server.abort();
     assert_eq!(body_stage(cut.as_ref()), "body_read");
+
+    // The report journal has no stage of its own for a lost read.
+    let failure = super::super::report_calls::report_attempt_failure(&Err(cut)).unwrap();
+    assert_eq!(failure.stage, "send_or_timeout");
+}
+
+/// A refusal is logged with the reason its body gave, which is the provider's
+/// text: one that echoes the key back must not put it in the log, a key that
+/// falls across the cut included.
+#[tokio::test]
+async fn a_refusal_that_echoes_the_key_is_logged_without_it() {
+    let key = "echoed-report-key";
+    for before in [String::new(), "x".repeat(190)] {
+        let message = format!("{before}{key} is overloaded");
+        let app = axum::Router::new().fallback(move || {
+            let body = json!({"error": {"code": 503, "message": message}});
+            async move {
+                (
+                    axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                    axum::Json(body),
+                )
+            }
+        });
+        let (url, server) = crate::gemini::tests::serve(app).await;
+        let failure = post_generate_content(key, &url, &json!({}), Duration::from_secs(20), "echo")
+            .await
+            .unwrap_err()
+            .to_string();
+        server.abort();
+        assert!(failure.contains("status=503"), "{failure}");
+        assert!(!failure.contains("echoed-rep"), "{failure}");
+    }
 }
 
 /// The cap is on the body's bytes: one at the cap is read, one past it is not.

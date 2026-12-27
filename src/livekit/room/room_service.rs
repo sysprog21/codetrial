@@ -56,7 +56,18 @@ pub(in crate::livekit) async fn livekit_room_service_request(
     now_seconds: u64,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error + Send + Sync>> {
     let token = livekit_room_admin_token(api_key, api_secret, room_name, now_seconds)?;
-    let (status, text) = post_room_service(&livekit_http_base(url), &token, method, &body).await?;
+    call_room_service(url, &token, method, &body).await
+}
+
+/// A call under `token` that has to succeed, answered with LiveKit's parsed
+/// reply. Any other status is a [`room_service_failure`].
+pub(in crate::livekit) async fn call_room_service(
+    url: &str,
+    token: &str,
+    method: &str,
+    body: &serde_json::Value,
+) -> Result<serde_json::Value, Box<dyn std::error::Error + Send + Sync>> {
+    let (status, text) = post_room_service(&livekit_http_base(url), token, method, body).await?;
     if !status.is_success() {
         return Err(room_service_failure(method, status, &text).into());
     }
@@ -64,9 +75,8 @@ pub(in crate::livekit) async fn livekit_room_service_request(
 }
 
 /// A call that removes something LiveKit may already have dropped on its
-/// own: whether it was still there. A 2xx body still has to parse as JSON,
-/// because a reverse proxy can answer 200 with an HTML page while the target
-/// is still there, and any other refusal is a [`room_service_failure`].
+/// own: whether it was still there. A 2xx body still has to be LiveKit's, and
+/// any other refusal is a [`room_service_failure`].
 pub(in crate::livekit) async fn remove_unless_gone(
     url: &str,
     token: &str,
@@ -83,13 +93,17 @@ pub(in crate::livekit) async fn remove_unless_gone(
     parse_room_service_response(method, &text).map(|_| true)
 }
 
+/// Every RoomService reply is a JSON object. Anything else came from another
+/// server on that host, such as a proxy that answers 200 with a page.
 pub(in crate::livekit) fn parse_room_service_response(
     method: &str,
     text: &str,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error + Send + Sync>> {
-    serde_json::from_str(text).map_err(|error| {
-        format!("LiveKit RoomService {method} returned invalid JSON: {error}").into()
-    })
+    serde_json::from_str(text)
+        .map(serde_json::Value::Object)
+        .map_err(|error| {
+            format!("LiveKit RoomService {method} returned invalid JSON: {error}").into()
+        })
 }
 
 /// Deletes a room, which disconnects everyone still in it.

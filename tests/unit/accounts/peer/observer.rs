@@ -95,3 +95,26 @@ fn an_observer_that_begins_after_an_early_withdrawal_is_observing() {
         "the transcript stays withdrawn"
     );
 }
+
+/// Segments are appended as their transcriptions finish, so the row order says
+/// which request was faster, not who spoke first.
+#[test]
+fn words_begun_in_the_same_second_read_in_slot_order() {
+    let (a, id) = fixture();
+    begin(&a, &id, 1_000).unwrap();
+    for (seq, slot) in [(0, 1), (1, 0)] {
+        let spoken = Segment {
+            slot,
+            ..segment(format!("member {slot}"))
+        };
+        append(&a, &id, seq, &spoken).unwrap();
+    }
+    let viewed = view_at(&a, &id, 1, true, 1_001).unwrap().unwrap();
+    let slots = viewed["segments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|segment| segment["slot"].as_u64().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(slots, [0, 1]);
+}

@@ -305,7 +305,7 @@ fn run_web(options: CliOptions) -> Result<(), String> {
     } else {
         None
     };
-    let (values, config_path) = load_values(&options)?;
+    let (values, config_file) = load_values(&options)?;
 
     let prepared = prepare(&values, &options)?;
     let max_concurrent = prepared.max_concurrent;
@@ -337,7 +337,15 @@ fn run_web(options: CliOptions) -> Result<(), String> {
     let bound = listener
         .local_addr()
         .map_err(|error| format!("bound listener has no address to check: {error}"))?;
-    let (config, setup) = finish(config, &values, &options, bound, launched_by)?;
+
+    // Before `finish`, which prints the address to open: a launcher reads that
+    // line as the server being ready, so nothing may refuse the launch after
+    // it.
+    let mut agent_config = local_agent_config(values.clone())?;
+    if let Some(agent) = &mut agent_config {
+        agent.config_path = Some(config_file.path.clone());
+    }
+    let (config, setup) = finish(config, &values, &options, config_file, bound, launched_by)?;
 
     // Past every startup check, so whatever a previous run left in the log is
     // no longer true. Written on failure and removed on none, the file outlives
@@ -346,11 +354,6 @@ fn run_web(options: CliOptions) -> Result<(), String> {
     // is the only moment that can tell those apart, and the error text points
     // at nothing else.
     clear_web_error_log(&options);
-
-    let mut agent_config = local_agent_config(values)?;
-    if let Some(agent) = &mut agent_config {
-        agent.config_path = Some(config_path);
-    }
 
     serve(
         listener,
@@ -598,7 +601,7 @@ fn select_provider(config: AgentConfig, room_name: &str) -> Result<AgentConfig, 
 }
 
 fn load_agent_config(options: &CliOptions) -> Result<AgentConfig, String> {
-    let (values, config_path) = load_values(options)?;
+    let (values, config_file) = load_values(options)?;
     let production = is_production(&values);
     let provider_order = value_or(&values, codetrial::config::PROVIDER_ORDER_KEY, "");
 
@@ -610,7 +613,7 @@ fn load_agent_config(options: &CliOptions) -> Result<AgentConfig, String> {
     }
     let mut config =
         codetrial::config::load_from_pairs(values).map_err(|error| error.to_string())?;
-    config.config_path = Some(config_path);
+    config.config_path = Some(config_file.path);
     extend_pool(
         &mut config.pool,
         production,

@@ -107,30 +107,10 @@ function closeNumber(left, right) {
   );
 }
 
+// The checkers below sort by code unit: collation can tie distinct values, by
+// ignoring a minus sign in some locales, and a tie keeps the answer's order.
 function sortedValues(value) {
-  return Array.isArray(value)
-    ? [...value].sort((left, right) =>
-        String(left).localeCompare(String(right), undefined, { numeric: true }),
-      )
-    : value;
-}
-
-function sortedTriplets(value) {
-  if (!Array.isArray(value)) return null;
-  const triplets = [];
-  for (const item of value) {
-    if (
-      !Array.isArray(item) ||
-      item.length !== 3 ||
-      !item.every(Number.isInteger)
-    )
-      return null;
-    triplets.push([...item].sort((left, right) => left - right));
-  }
-  return triplets.sort(
-    (left, right) =>
-      left[0] - right[0] || left[1] - right[1] || left[2] - right[2],
-  );
+  return Array.isArray(value) ? [...value].sort() : value;
 }
 
 function sortedIntegerRows(value, sortInner) {
@@ -142,11 +122,7 @@ function sortedIntegerRows(value, sortInner) {
       sortInner ? [...item].sort((left, right) => left - right) : [...item],
     );
   }
-  return rows.sort((left, right) =>
-    JSON.stringify(left).localeCompare(JSON.stringify(right), undefined, {
-      numeric: true,
-    }),
-  );
+  return rows.sort();
 }
 
 function sortedAnagramGroups(value) {
@@ -157,14 +133,8 @@ function sortedAnagramGroups(value) {
       return null;
     groups.push([...item].sort());
   }
-  // Collation ignores some characters, so two distinct groups could compare
-  // equal and keep their input order; code-unit order of the JSON cannot tie.
-  return groups
-    .map((group) => ({ group, key: JSON.stringify(group) }))
-    .sort((left, right) =>
-      left.key < right.key ? -1 : left.key > right.key ? 1 : 0,
-    )
-    .map(({ group }) => group);
+  // As JSON, or groups whose words join to the same text would tie.
+  return groups.map((group) => JSON.stringify(group)).sort();
 }
 
 function treeFromLevelOrder(values) {
@@ -262,16 +232,13 @@ export function checkAnswer(spec, testCase, actual) {
   if (spec.checker === "arrayBag") {
     return deepEqual(sortedValues(actual), sortedValues(testCase.expected));
   }
-  if (spec.checker === "tripletSet") {
-    return deepEqual(sortedTriplets(actual), sortedTriplets(testCase.expected));
-  }
   if (spec.checker === "integerRows") {
     return deepEqual(
       sortedIntegerRows(actual, false),
       sortedIntegerRows(testCase.expected, false),
     );
   }
-  if (spec.checker === "integerCombinations") {
+  if (["integerCombinations", "tripletSet"].includes(spec.checker)) {
     return deepEqual(
       sortedIntegerRows(actual, true),
       sortedIntegerRows(testCase.expected, true),

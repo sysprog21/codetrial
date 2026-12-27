@@ -7,7 +7,7 @@ async fn candidate_participant() -> RemoteParticipant {
     participant("candidate").await
 }
 
-async fn participant(identity: &str) -> RemoteParticipant {
+pub(crate) async fn participant(identity: &str) -> RemoteParticipant {
     let (room, _events, _arrive, server) = candidate_room(identity, "{}", true).await;
     let candidate = room.remote_participants().into_values().next().unwrap();
     assert_eq!(candidate.identity().0, identity);

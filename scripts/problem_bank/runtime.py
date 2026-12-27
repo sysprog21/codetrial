@@ -76,18 +76,22 @@ def _rerun(python):
 def _set_up(base, environment):
     # Creates, never clears. CODETRIAL_TASK_TOOLS can name any directory, and
     # `venv --clear` once emptied a system Python's prefix a test pointed it at.
-    # A dangling symlink is refused too: venv would write through it.
-    if environment.exists() or environment.is_symlink():
+    # A dangling symlink is refused too: venv would write through it. Making the
+    # directory is the check, so of two set-ups at once only one goes on, and
+    # the other cannot remove what the first installed.
+    try:
+        environment.mkdir(parents=True)
+    except FileExistsError:
         raise SystemExit(
             "task-package: %s exists but cannot run `build`; remove it to have"
             " it set up again, or install the packages in %s into it"
             % (environment, REQUIREMENTS)
-        )
-    sys.stderr.write(
-        "task-package: setting up %s with the packages in %s; this happens"
-        " once and downloads them\n" % (environment, REQUIREMENTS)
-    )
+        ) from None
     try:
+        sys.stderr.write(
+            "task-package: setting up %s with the packages in %s; this happens"
+            " once and downloads them\n" % (environment, REQUIREMENTS)
+        )
         subprocess.check_call([str(base), "-m", "venv", str(environment)])
         subprocess.check_call(
             [str(_python(environment)), "-m", "pip", "install", "--quiet"]

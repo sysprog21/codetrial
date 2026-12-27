@@ -69,11 +69,7 @@ async fn settle_once(accounts: Arc<Accounts>, now: i64) -> rusqlite::Result<()> 
                 let Some(mut session) = load_or_skip(connection, &id, "settlement") else {
                     continue;
                 };
-                let version = session.version;
-                peer::settle(connection, &mut session, now)?;
-                if session.version != version {
-                    peer::save(connection, &session)?;
-                }
+                peer::settle_and_save(connection, &mut session, now)?;
             }
             Ok(())
         })

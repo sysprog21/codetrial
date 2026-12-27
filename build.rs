@@ -1,24 +1,78 @@
-//! Makes `rust-embed` see a changed asset tree and records the commit being
+//! Writes the table of embedded browser assets and records the commit being
 //! built.
 //!
-//! The derive expands to one `include_bytes!` per file, and rustc records
-//! those in dep-info, so *editing* an embedded asset already rebuilds. Files
-//! that appear or disappear do not: they were never in the previous expansion,
-//! so nothing names them and Cargo considers the crate fresh.
+//! The table names every servable file under `web/` with its SHA-256 and one
+//! `include_bytes!`, so a release build is one file. A debug build reads the
+//! same names off the disk instead (`src/web/assets.rs`).
 //!
-//! The failure that costs a release: build once, run `scripts/fetch-vendor.sh`
-//! for the first time, build again. Nothing recompiles, and the binary ships
-//! without the 37 MB of vendored runtime. It boots, serves the page, and then
-//! fails in the browser with a Python runtime that will not start.
-//!
-//! Cargo walks a directory given to `rerun-if-changed` in full, so the one
-//! line covers the tree.
+//! Cargo walks a directory given to `rerun-if-changed` in full, so a file that
+//! appears or disappears rewrites the table too. Without that, a first run of
+//! `scripts/fetch-vendor.sh` between two builds would leave a binary without
+//! the 37 MB of vendored runtime: it boots, serves the page, and then fails in
+//! the browser with a Python runtime that will not start.
 
+use std::fmt::Write as _;
+use std::path::Path;
 use std::process::Command;
 
-fn main() {
+fn main() -> Result<(), String> {
     println!("cargo:rerun-if-changed=web");
+    write_asset_table()?;
     set_build_commit();
+    Ok(())
+}
+
+/// `(key, SHA-256, bytes)` for each embedded file, sorted by key for the
+/// server's binary search.
+fn write_asset_table() -> Result<(), String> {
+    let root = std::env::var_os("CARGO_MANIFEST_DIR").expect("Cargo names the package directory");
+    let mut keys = Vec::new();
+    let web = Path::new(&root).join("web");
+    collect_assets(&web, "", &mut keys)?;
+    keys.sort_unstable();
+    let mut table = String::from("&[\n");
+    for key in keys {
+        let path = web.join(&key);
+        let bytes = std::fs::read(&path)
+            .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+        let digest = ring::digest::digest(&ring::digest::SHA256, &bytes);
+        writeln!(
+            table,
+            "({key:?}, {:?}, include_bytes!({path:?})),",
+            digest.as_ref()
+        )
+        .expect("writing to a string cannot fail");
+    }
+    table.push(']');
+    let out = std::env::var_os("OUT_DIR").expect("Cargo names the output directory");
+    std::fs::write(Path::new(&out).join("web_assets.rs"), table)
+        .map_err(|error| format!("cannot write the asset table: {error}"))
+}
+
+/// Dotfiles are unservable and may hold partial downloads. A VRM model is
+/// fetched from its pinned upstream URL, so a stale local copy must not bloat a
+/// release.
+fn collect_assets(directory: &Path, prefix: &str, keys: &mut Vec<String>) -> Result<(), String> {
+    let unlisted = |error| format!("cannot list {}: {error}", directory.display());
+    let entries = std::fs::read_dir(directory).map_err(unlisted)?;
+    for entry in entries {
+        let entry = entry.map_err(unlisted)?;
+        let name = entry
+            .file_name()
+            .into_string()
+            .map_err(|name| format!("asset name is not UTF-8: {}", name.display()))?;
+        if name.starts_with('.') {
+            continue;
+        }
+        let path = entry.path();
+        let key = format!("{prefix}{name}");
+        if path.is_dir() {
+            collect_assets(&path, &format!("{key}/"), keys)?;
+        } else if path.is_file() && !name.ends_with(".vrm") {
+            keys.push(key);
+        }
+    }
+    Ok(())
 }
 
 /// The released binary must identify the source it was built from even when
@@ -63,7 +117,7 @@ fn hex_sha(sha: &str) -> Option<&str> {
     (sha.len() >= 7 && sha.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(sha)
 }
 
-fn git_output(root: &std::path::Path, args: &[&str]) -> Option<String> {
+fn git_output(root: &Path, args: &[&str]) -> Option<String> {
     let output = Command::new("git")
         .args(args)
         .current_dir(root)
@@ -78,7 +132,7 @@ fn git_output(root: &std::path::Path, args: &[&str]) -> Option<String> {
 /// HEAD holds the commit in a detached checkout and names a ref on a branch.
 /// Watch that ref too, so the next local commit rebuilds the identifier even
 /// when none of the source files changed.
-fn watch_git_head(root: &std::path::Path) {
+fn watch_git_head(root: &Path) {
     let Some(head) = git_path(root, "HEAD") else {
         return;
     };
@@ -109,6 +163,6 @@ fn watch_git_head(root: &std::path::Path) {
 /// release builds in, echoes the unknown flag back as output and still exits 0.
 /// The answer is relative to the working directory, which is `root`, or
 /// already absolute, which `join` keeps as it is.
-fn git_path(root: &std::path::Path, name: &str) -> Option<std::path::PathBuf> {
+fn git_path(root: &Path, name: &str) -> Option<std::path::PathBuf> {
     git_output(root, &["rev-parse", "--git-path", name]).map(|path| root.join(path.trim()))
 }

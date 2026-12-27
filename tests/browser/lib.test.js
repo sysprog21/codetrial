@@ -257,6 +257,32 @@ test("arrayBag checker ignores order but preserves multiplicity", () => {
   );
 });
 
+test("order-free checkers do not depend on the browser's collation", () => {
+  // Thai ignores the minus sign, so -1 and 1 tie and keep their input order.
+  const compare = String.prototype.localeCompare;
+  String.prototype.localeCompare = function (other, _locale, options) {
+    return compare.call(this, other, "th", options);
+  };
+  try {
+    for (const [checker, expected] of [
+      ["arrayBag", [1, -1]],
+      ["integerRows", [[1], [-1]]],
+      ["integerCombinations", [[1], [-1]]],
+    ])
+      assert.equal(
+        checkAnswer(
+          { checker },
+          { input: [], expected },
+          [...expected].reverse(),
+        ),
+        true,
+        checker,
+      );
+  } finally {
+    String.prototype.localeCompare = compare;
+  }
+});
+
 test("tripletSet checker ignores triplet and result order", () => {
   const testCase = {
     input: [],

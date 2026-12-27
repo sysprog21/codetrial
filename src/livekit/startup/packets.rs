@@ -12,11 +12,10 @@ use crate::livekit::{
     GeminiLiveSession, Instant, InterviewContext, ModelInputKind, PHASE_JUDGE_SETTLE, RoomLink,
     RoomLoop, RuntimeActivity, RuntimeState, SideCall, TOPIC_CONTROL, TRANSCRIPT_FLUSH_LIMIT,
     TestRunLine, TurnCause, TurnProbes, apply_data_event_at, close_turns, defers_round_transition,
-    floor, flush_candidate_audio, freeze_assessment, generate_report_bounded, latency, log_clock,
-    prompt_line, publish_control, record_event_prompt, record_interim_notes, report,
-    send_model_context, send_model_text, send_wrap_up_and_wait, session, set_agent_state,
-    settle_phase_judge, settles_phase_judge, should_send_wrap_up, spawn_phase_judge,
-    thinking_transcript_grace,
+    floor, freeze_assessment, generate_report_bounded, latency, log_clock, prompt_line,
+    publish_control, record_event_prompt, record_interim_notes, report, send_model_context,
+    send_model_text, send_wrap_up_and_wait, session, set_agent_state, settle_phase_judge,
+    settles_phase_judge, should_send_wrap_up, spawn_phase_judge, thinking_transcript_grace,
 };
 
 /// The candidate chose Thinking at `at`. Ending the audio stream makes Gemini
@@ -35,7 +34,7 @@ pub(in crate::livekit) async fn begin_button_hold(
     activity.clear_candidate_voice_activity();
     activity.ignore_input_before_hold(at, grace);
     probes.latency.close(latency::Boundary::Held, at);
-    flush_candidate_audio(gemini, media).await?;
+    media.flush_audio(gemini).await?;
     gemini.end_audio_turn().await
 }
 
@@ -127,7 +126,7 @@ pub(in crate::livekit) async fn settle_hold(
     }
     let finalize_prompt = reply.clone();
     let finalize = async {
-        flush_candidate_audio(context.gemini, context.media).await?;
+        context.media.flush_audio(context.gemini).await?;
         if context.turns.candidate_is_open()
             && let Some(prompt) = reply.as_deref()
         {

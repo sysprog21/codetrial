@@ -72,6 +72,7 @@ function fakeClock() {
   };
   globalThis.clearTimeout = (id) => pending.delete(id);
   return {
+    waiting: () => pending.size,
     tick(ms) {
       now += ms;
       for (const [id, timer] of [...pending]) {
@@ -390,4 +391,66 @@ test("a batch the server never answers does not stop the feed", async (t) => {
   stall.expire();
   await second;
   assert.deepEqual(posts, [["stalled"], ["next"]], "dropped, not sent twice");
+});
+
+test("a refusal that lands after the feed closed keeps nothing to send again", async (t) => {
+  const clock = fakeClock();
+  const feed = await import("../../web/replay-feed.js?closed-in-flight");
+  let refuse;
+  const restore = failFetchWith(
+    () =>
+      new Promise((resolve) => {
+        refuse = () => resolve({ status: 429, headers: { get: () => "30" } });
+      }),
+  );
+  t.after(() => {
+    restore();
+    clock.restore();
+  });
+  startFeed(feed);
+  feed.recordReplay("transcript", { text: "withdrawn" });
+  const flushed = feed.flushReplay();
+  await new Promise(setImmediate);
+  feed.closeReplay();
+  refuse();
+  await flushed;
+  assert.equal(clock.waiting(), 0, "no retry is armed for withdrawn events");
+});
+
+test("an event is serialized once, however often its batch is sent", async (t) => {
+  const clock = fakeClock();
+  const feed = await import("../../web/replay-feed.js?serialized-once");
+  const bodies = [];
+  const restore = failFetchWith(async (_url, init) => {
+    bodies.push(init.body);
+    return {
+      status: bodies.length < 3 ? 429 : 204,
+      headers: { get: () => "30" },
+    };
+  });
+  t.after(() => {
+    feed.closeReplay();
+    restore();
+    clock.restore();
+  });
+  startFeed(feed);
+  let serialized = 0;
+  const payload = {
+    toJSON() {
+      serialized += 1;
+      return { text: "é" };
+    },
+  };
+  feed.recordReplay("transcript", payload);
+  await feed.flushReplay();
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    clock.tick(30_000);
+    await new Promise(setImmediate);
+  }
+  assert.equal(bodies.length, 3);
+  assert.deepEqual(new Set(bodies).size, 1, "the same bytes each time");
+  assert.deepEqual(JSON.parse(bodies[0]), {
+    events: [{ v: 1, kind: "transcript", at: 0, payload: { text: "é" } }],
+  });
+  assert.equal(serialized, 1);
 });

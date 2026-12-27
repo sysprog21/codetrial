@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createMuteToggle, createPeerAudio } from "../../web/peer-audio.js";
+import { until } from "./wait.js";
 
 class Button extends EventTarget {
   hidden = true;
@@ -443,6 +444,178 @@ test("reconnecting peer audio preserves the requested muted microphone state", a
   await audio.mute(true);
   await audio.connect("wss://example", "fresh-token");
   assert.deepEqual(enabled, [true, false, false]);
+  await audio.disconnect();
+});
+test("a refused unmute does not open the microphone on reconnect", async () => {
+  const enabled = [];
+  let refuse = false;
+  class RefusingRoom extends Room {
+    constructor() {
+      super();
+      this.localParticipant.setMicrophoneEnabled = async (value) => {
+        if (refuse) throw new Error("denied");
+        enabled.push(value);
+      };
+    }
+  }
+  const audio = createPeerAudio({
+    sdk: { Room: RefusingRoom, RoomEvent },
+    container: { append() {} },
+    enableSound: new Button(),
+  });
+  const shown = [];
+  const toggle = createMuteToggle({
+    mute: (value) => audio.mute(value),
+    onChange: (value) => shown.push(value),
+    onError: () => {},
+  });
+  await audio.connect("wss://example", "token");
+  await toggle();
+  refuse = true;
+  await toggle();
+  refuse = false;
+  await audio.connect("wss://example", "fresh-token");
+  assert.deepEqual(shown, [true], "the button still says muted");
+  assert.deepEqual(enabled, [true, false, false]);
+  await audio.disconnect();
+});
+for (const refused of [false, true])
+  test(`an unmute ${refused ? "refused" : "applied"} after a reconnect leaves the new room matching the button`, async () => {
+    const live = new Map();
+    let settle = null;
+    let hold = false;
+    class SlowRoom extends Room {
+      constructor() {
+        super();
+        this.localParticipant.setMicrophoneEnabled = async (value) => {
+          if (hold) {
+            hold = false;
+            await new Promise((resolve, reject) => {
+              settle = refused ? () => reject(new Error("closed")) : resolve;
+            });
+          }
+          live.set(this, value);
+        };
+      }
+    }
+    const audio = createPeerAudio({
+      sdk: { Room: SlowRoom, RoomEvent },
+      container: { append() {} },
+      enableSound: new Button(),
+    });
+    let shownMuted = false;
+    const toggle = createMuteToggle({
+      mute: (value) => audio.mute(value),
+      onChange: (value) => (shownMuted = value),
+      onError: () => {},
+    });
+    await audio.connect("wss://example", "token");
+    await toggle();
+    hold = true;
+    const unmuting = toggle();
+    await until(() => settle, "the unmute in flight");
+    const next = await audio.connect("wss://example", "fresh-token");
+    settle();
+    await unmuting;
+    assert.equal(shownMuted, refused);
+    assert.equal(live.get(next), !shownMuted);
+    await audio.disconnect();
+  });
+/// A toggle over rooms whose microphone calls the test settles by hand:
+/// `calls` holds each one, and `live` the rooms whose microphone is open.
+function steppedMicrophone() {
+  const calls = [];
+  const live = new Set();
+  class SteppedRoom extends Room {
+    constructor() {
+      super();
+      this.localParticipant.setMicrophoneEnabled = (value) =>
+        new Promise((resolve, reject) => {
+          calls.push({
+            room: this,
+            value,
+            apply() {
+              if (value) live.add(this.room);
+              else live.delete(this.room);
+              resolve();
+            },
+            refuse: () => reject(new Error("closed")),
+          });
+        });
+    }
+  }
+  const audio = createPeerAudio({
+    sdk: { Room: SteppedRoom, RoomEvent },
+    container: { append() {} },
+    enableSound: new Button(),
+  });
+  const shown = { muted: false };
+  const toggle = createMuteToggle({
+    mute: (value) => audio.mute(value),
+    onChange: (value) => (shown.muted = value),
+    onError: () => {},
+  });
+  const call = async (index) => {
+    await until(() => calls[index], `microphone call ${index}`);
+    return calls[index];
+  };
+  return { audio, toggle, shown, live, calls, call };
+}
+test("a room joined during an unmute stays muted until the unmute works", async () => {
+  const { audio, toggle, shown, live, calls, call } = steppedMicrophone();
+  const first = audio.connect("wss://example", "token");
+  (await call(0)).apply();
+  await first;
+  const muting = toggle();
+  (await call(1)).apply();
+  await muting;
+  const unmuting = toggle();
+  await call(2);
+  const second = audio.connect("wss://example", "fresh-token");
+  (await call(3)).apply();
+  const next = await second;
+  assert.equal(live.has(next), false, "open behind a button that says muted");
+  calls[2].refuse();
+  await unmuting;
+  assert.equal(shown.muted, true);
+  assert.equal(live.has(next), false);
+  await audio.disconnect();
+});
+test("a mute pressed while a room opens its microphone waits to close it", async () => {
+  const { audio, toggle, shown, live, calls, call } = steppedMicrophone();
+  const joining = audio.connect("wss://example", "token");
+  await call(0);
+  const muting = toggle();
+  // The SDK has no track to mute yet and would answer without closing one.
+  await new Promise((resolve) => setImmediate(resolve));
+  calls[1]?.apply();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(shown.muted, false, "muted before there was a track to mute");
+  calls[0].apply();
+  const room = await joining;
+  (await call(1)).apply();
+  await muting;
+  assert.equal(shown.muted, true);
+  assert.equal(live.has(room), false);
+  await audio.disconnect();
+});
+test("a mute refused by the room being left holds in the next one", async () => {
+  const { audio, toggle, shown, live, call } = steppedMicrophone();
+  const first = audio.connect("wss://example", "token");
+  (await call(0)).apply();
+  await first;
+  const muting = toggle();
+  const refused = await call(1);
+  const second = audio.connect("wss://example", "fresh-token");
+  (await call(2)).apply();
+  const next = await second;
+  refused.refuse();
+  void call(3).then(
+    (again) => again.apply(),
+    () => {},
+  );
+  await muting;
+  assert.equal(live.has(next), !shown.muted);
   await audio.disconnect();
 });
 test("rapid mute clicks alternate and leave UI state matching the microphone", async () => {

@@ -794,7 +794,7 @@ async fn queued_mixed_frames_survive_a_rotation_with_exact_received_and_consumed
         let delivered_before = rig.consume_queued(cut).await;
         let at_replace = rig.gemini.pressure_for_test();
         assert_eq!((at_replace.received, at_replace.consumed), (8, cut as u64));
-        assert!(rig.gemini.checkpoint_age().is_some(), "{label}");
+        assert!(rig.gemini.checkpoint_at().is_some(), "{label}");
         assert_eq!(rig.gemini.resumption_handle().as_deref(), Some("h2"));
         let usage_events_consumed = [3usize, 5, 7].iter().filter(|at| **at < cut).count();
         assert_eq!(

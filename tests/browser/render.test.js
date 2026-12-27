@@ -3628,20 +3628,14 @@ test("report renders same-category progress, deltas, and side-by-side phase feed
   );
 });
 
-test("report renders rubric-version boundary note when rubricComparable is false", () => {
-  const session = {
-    report: {
-      codingScore: 80,
-      communicationScore: 80,
-      decision: "HIRE",
-      summary: "Good.",
-      codingFeedback: { strengths: [], improvements: [] },
-      communicationFeedback: { strengths: [], improvements: [] },
-      hintsUsed: 1,
-    },
+// A session set beside an earlier one of its category. `previous` and the rest
+// name what a test changes in the comparison.
+function comparedSession({ report, code = "pass", previous, ...comparison }) {
+  return {
+    report,
     problemTitle: "Vault Sweep",
     language: "python",
-    code: "pass",
+    code,
     transcript: [],
     at: "2026-01-09",
     categoryComparison: {
@@ -3654,17 +3648,36 @@ test("report renders rubric-version boundary note when rubricComparable is false
         codingScore: 70,
         communicationScore: 75,
         hintsUsed: 1,
+        ...previous,
       },
       codingScoreDelta: 10,
       communicationScoreDelta: 5,
-      hintsUsedDelta: 0,
-      rubricComparable: false,
+      hintsUsedDelta: -1,
+      rubricComparable: true,
       prevRubricVersion: 1,
-      currRubricVersion: 2,
+      currRubricVersion: 1,
       phaseDeltas: [],
       phaseComparisons: [],
+      ...comparison,
     },
   };
+}
+
+test("report renders rubric-version boundary note when rubricComparable is false", () => {
+  const session = comparedSession({
+    report: {
+      codingScore: 80,
+      communicationScore: 80,
+      decision: "HIRE",
+      summary: "Good.",
+      codingFeedback: { strengths: [], improvements: [] },
+      communicationFeedback: { strengths: [], improvements: [] },
+      hintsUsed: 1,
+    },
+    hintsUsedDelta: 0,
+    rubricComparable: false,
+    currRubricVersion: 2,
+  });
 
   const html = reportMarkup(session);
   const markdown = reportMarkdown(session);
@@ -3695,47 +3708,24 @@ test("report renders rubric-version boundary note when rubricComparable is false
 });
 
 test("incomplete reports never render category progress even when categoryComparison is passed", () => {
-  const session = {
+  const session = comparedSession({
     report: {
       incomplete: true,
       summary: "Ended early.",
       hintsUsed: 0,
     },
-    problemTitle: "Vault Sweep",
-    language: "python",
     code: "",
-    transcript: [],
-    at: "2026-01-09",
-    categoryComparison: {
-      category: "1D DP",
-      sameProblem: false,
-      previous: {
-        at: "2026-01-02",
-        problemTitle: "Step Ways",
-        decision: "HIRE",
-        codingScore: 70,
-        communicationScore: 75,
-        hintsUsed: 1,
-      },
-      codingScoreDelta: 10,
-      communicationScoreDelta: 5,
-      hintsUsedDelta: -1,
-      rubricComparable: true,
-      prevRubricVersion: 1,
-      currRubricVersion: 1,
-      phaseDeltas: [
-        { phase: "Algorithm", previousScore: 55, currentScore: 80, delta: 25 },
-      ],
-      phaseComparisons: [],
-    },
-  };
+    phaseDeltas: [
+      { phase: "Algorithm", previousScore: 55, currentScore: 80, delta: 25 },
+    ],
+  });
 
   assert.doesNotMatch(reportMarkup(session), /Category progress|Step Ways/);
   assert.doesNotMatch(reportMarkdown(session), /Category progress|Step Ways/);
 });
 
 test("category comparison escapes untrusted strings in HTML and Markdown", () => {
-  const session = {
+  const session = comparedSession({
     report: {
       codingScore: 80,
       communicationScore: 80,
@@ -3745,51 +3735,37 @@ test("category comparison escapes untrusted strings in HTML and Markdown", () =>
       communicationFeedback: { strengths: [], improvements: [] },
       hintsUsed: 0,
     },
-    problemTitle: "Vault Sweep",
-    language: "python",
-    code: "pass",
-    transcript: [],
-    at: "2026-01-09",
-    categoryComparison: {
-      category: "<script>cat</script>",
-      sameProblem: false,
-      previous: {
-        at: "<script>date</script>",
-        problemTitle: "<script>title</script>",
-        decision: "NO_HIRE",
-        codingScore: 60,
-        communicationScore: 70,
-        hintsUsed: 1,
-      },
-      codingScoreDelta: 20,
-      communicationScoreDelta: 10,
-      hintsUsedDelta: -1,
-      rubricComparable: true,
-      prevRubricVersion: 1,
-      currRubricVersion: 1,
-      phaseDeltas: [],
-      phaseComparisons: [
-        {
-          phase: "Algorithm",
-          previousItems: [
-            {
-              phase: "Algorithm",
-              weakness: "<script>prev-weakness</script>",
-              drill: "<script>prev-drill</script>",
-            },
-          ],
-          currentItems: [
-            {
-              phase: "Algorithm",
-              weakness: "<script>curr-weakness</script>",
-              drill: "<script>curr-drill</script>",
-            },
-          ],
-          status: "still_flagged",
-        },
-      ],
+    category: "<script>cat</script>",
+    previous: {
+      at: "<script>date</script>",
+      problemTitle: "<script>title</script>",
+      decision: "NO_HIRE",
+      codingScore: 60,
+      communicationScore: 70,
     },
-  };
+    codingScoreDelta: 20,
+    communicationScoreDelta: 10,
+    phaseComparisons: [
+      {
+        phase: "Algorithm",
+        previousItems: [
+          {
+            phase: "Algorithm",
+            weakness: "<script>prev-weakness</script>",
+            drill: "<script>prev-drill</script>",
+          },
+        ],
+        currentItems: [
+          {
+            phase: "Algorithm",
+            weakness: "<script>curr-weakness</script>",
+            drill: "<script>curr-drill</script>",
+          },
+        ],
+        status: "still_flagged",
+      },
+    ],
+  });
 
   const html = reportMarkup(session);
   assert.doesNotMatch(html, /<script>/);

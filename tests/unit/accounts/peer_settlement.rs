@@ -46,6 +46,44 @@ fn settlement_waits_thirty_seconds_for_final_capture_and_preserves_snapshot() {
     }).unwrap();
 }
 
+/// The sweeper and the session list store a settled session only when its
+/// version moved, so a transition that forgot to move it would be lost.
+#[test]
+fn every_timed_transition_raises_the_version_once() {
+    type Arrange = fn(&mut Session);
+    let cases: [(&str, &str, i64, Arrange); 5] = [
+        ("idle lobby", "pending", 900, |s| {
+            s.status = "lobby".into();
+            s.members[0].last_seen_at = Some(300);
+        }),
+        ("expired invitation", "cancelled", 900, |s| {
+            s.expires_at = 900;
+        }),
+        ("hard deadline", "finalizing", 5500, activate),
+        ("round deadline", "active", 1600, activate),
+        ("missed final capture", "active", 1630, |s| {
+            activate(s);
+            s.rounds[0].status = "finishing".into();
+            s.rounds[0].finishing_at = Some(1600);
+        }),
+    ];
+    for (name, status, now, arrange) in cases {
+        let (accounts, mut session) = fixture();
+        arrange(&mut session);
+        let version = session.version;
+        accounts
+            .with(|c| {
+                settle(c, &mut session, now)?;
+                assert_eq!((name, session.status.as_str()), (name, status));
+                assert_eq!((name, session.version), (name, version + 1));
+                settle(c, &mut session, now)?;
+                assert_eq!((name, session.version), (name, version + 1));
+                Ok(())
+            })
+            .unwrap();
+    }
+}
+
 #[test]
 fn lease_and_snapshot_refuse_in_the_same_order() {
     for (index, slot, status, expected) in [
@@ -182,8 +220,8 @@ fn idle_lobby_requires_both_members_to_be_idle() {
     for member in &mut session.members {
         member.entered_at = Some(100);
         member.last_seen_at = Some(100);
-        member.ready = true;
     }
+    session.ready = [true; 2];
     session.members[1].last_seen_at = Some(200);
     session.start_confirmed = [true, false];
     accounts
@@ -196,12 +234,8 @@ fn idle_lobby_requires_both_members_to_be_idle() {
             assert_eq!(session.status, "lobby");
             settle(c, &mut session, 800)?;
             assert_eq!(session.status, "pending");
-            assert!(
-                session
-                    .members
-                    .iter()
-                    .all(|m| m.entered_at.is_none() && !m.ready)
-            );
+            assert!(session.members.iter().all(|m| m.entered_at.is_none()));
+            assert_eq!(session.ready, [false; 2]);
             assert_eq!(session.start_confirmed, [false; 2]);
             let count: i64 =
                 c.query_row("SELECT count(*) FROM peer_active_users", [], |r| r.get(0))?;
@@ -327,14 +361,14 @@ fn a_ready_that_is_not_a_boolean_is_refused_and_a_missing_one_means_ready() {
                     action(c, &mut session, 0, "ready", &body, 131)?.unwrap_err(),
                     "invalid_request"
                 );
-                assert!(!session.members[0].ready);
+                assert!(!session.ready[0]);
             }
             let body = json!({"expectedVersion": session.version});
             assert!(action(c, &mut session, 0, "ready", &body, 132)?.is_ok());
-            assert!(session.members[0].ready);
+            assert!(session.ready[0]);
             let body = json!({"expectedVersion": session.version, "ready": false});
             assert!(action(c, &mut session, 0, "ready", &body, 133)?.is_ok());
-            assert!(!session.members[0].ready);
+            assert!(!session.ready[0]);
             Ok(())
         })
         .unwrap();
@@ -454,9 +488,9 @@ fn start(c: &Connection, session: &mut Session, slot: usize) -> rusqlite::Result
 fn ready_lobby(session: &mut Session) {
     session.status = "lobby".into();
     for member in &mut session.members {
-        member.ready = true;
         member.entered_at = Some(110);
     }
+    session.ready = [true; 2];
 }
 
 #[test]
@@ -479,13 +513,13 @@ fn starting_needs_both_members_present_and_ready() {
             let mut session = session.clone();
             session.members.push(session.members[0].clone());
             session.members[1].slot = 1;
-            session.members[1].ready = false;
+            session.ready[1] = false;
             assert_eq!(
                 start(c, &mut session, 0)?.unwrap_err(),
                 "waiting_for_partner"
             );
 
-            session.members[1].ready = true;
+            session.ready[1] = true;
             session.members[1].entered_at = None;
             assert_eq!(
                 start(c, &mut session, 0)?.unwrap_err(),
@@ -761,10 +795,10 @@ fn readiness_needs_both_members_present_and_no_round_running() {
 
             let mut present = session.clone();
             ready_lobby(&mut present);
-            present.members[0].ready = false;
+            present.ready[0] = false;
             present.start_confirmed = [true, true];
             assert_eq!(ready(&mut present)?, None);
-            assert!(present.members[0].ready);
+            assert!(present.ready[0]);
             assert_eq!(present.start_confirmed, [false, false]);
             Ok(())
         })
@@ -905,6 +939,29 @@ fn a_problem_either_member_met_in_either_role_is_chosen_last() {
             for round in &session.rounds {
                 assert!(!met.contains(&round.problem_id.as_str()), "{}", round.problem_id);
             }
+            Ok(())
+        })
+        .unwrap();
+}
+
+/// An idle lobby whose expiry has also passed is cancelled by the settlement
+/// that finds it idle, so its room and its members are released at once.
+#[test]
+fn an_idle_lobby_past_its_expiry_is_cancelled_in_one_settlement() {
+    let (accounts, mut session) = fixture();
+    session.status = "lobby".into();
+    session.expires_at = 700;
+    for member in &mut session.members {
+        member.entered_at = Some(100);
+        member.last_seen_at = Some(100);
+    }
+    accounts
+        .with(|c| {
+            settle(c, &mut session, 699)?;
+            assert_eq!(session.status, "lobby", "nine minutes idle is not idle yet");
+            settle(c, &mut session, 700)?;
+            assert_eq!(session.status, "cancelled");
+            assert_eq!(session.outcome.as_deref(), Some("no_show"));
             Ok(())
         })
         .unwrap();

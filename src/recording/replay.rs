@@ -505,15 +505,21 @@ pub fn append_replay_events(
         }
 
         // The tombstone and its replay deletion share this write lock. A batch
-        // must precede that deletion or be refused after it.
-        let deleted: bool = transaction.query_row(
-            "SELECT EXISTS (SELECT 1 FROM recordings
-                            WHERE interview_id = ?1 AND deleted_at IS NOT NULL)",
-            [interview_id],
-            |row| row.get(0),
-        )?;
-        if deleted {
-            return Ok(Ingest::NoInterview);
+        // must precede that deletion or be refused after it. Nor may a smaller
+        // batch follow the one that hit the ceiling: a replay flagged as cut
+        // off there would instead have a hole in it.
+        let ended: Option<(bool, bool)> = transaction
+            .query_row(
+                "SELECT deleted_at IS NOT NULL, quota_exceeded FROM recordings
+                 WHERE interview_id = ?1",
+                [interview_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        match ended {
+            Some((true, _)) => return Ok(Ingest::NoInterview),
+            Some((false, true)) => return Ok(Ingest::QuotaExceeded),
+            Some((false, false)) | None => {}
         }
 
         let (count, bytes): (i64, i64) = transaction.query_row(

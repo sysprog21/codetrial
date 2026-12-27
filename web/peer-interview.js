@@ -85,6 +85,11 @@ function error(error) {
   // Another action moved the session on; show where it stands now.
   if (error.code === "version_conflict") void refresh().catch(() => {});
 }
+function clearResults() {
+  tests = null;
+  nodes.resultsLabel.textContent = "Tests";
+  byId("peer-results").textContent = "Run your code to see results.";
+}
 function roundPath() {
   return `${base}/rounds/${round}`;
 }
@@ -94,9 +99,8 @@ const workspace = mountWorkspace({
   onEdit() {
     dirty = true;
     editVersion++;
-    tests = null;
     testStatus = null;
-    byId("peer-results").textContent = "Run your code to see results.";
+    clearResults();
     byId("peer-save-status").textContent = "Unsaved changes";
     if (!previewTimer)
       previewTimer = setTimeout(() => {
@@ -339,7 +343,7 @@ async function loadSnapshot(signal) {
     renderWorkspaceResults(nodes, tests, {
       status: finalRunnerStatus(tests, null),
     });
-  else byId("peer-results").textContent = "Run your code to see results.";
+  else clearResults();
 }
 async function recoverWriter() {
   const recoveringRound = round;
@@ -380,10 +384,9 @@ async function loadRound(nextRound) {
   revision = 0;
   lastPreviewSeq = -1;
   previewRevision = -1;
-  tests = null;
   problem = null;
   byId("peer-notes").value = "";
-  byId("peer-results").textContent = "Run your code to see results.";
+  clearResults();
   const info = await peerApi(`${roundPath()}/problem`);
   problem = await loadProblem(info.page);
   language = state.settings?.language || language;
@@ -399,15 +402,18 @@ async function loadRound(nextRound) {
       )
       .join("\n\n");
   }
+  let granted = null;
   if (
     peerRole(state) === "candidate" &&
     ["active", "finishing"].includes(state.currentRound.status)
   ) {
-    const answer = await peerApi(`${roundPath()}/writer`, {});
-    lease = answer.lease;
-    previousLease = lease;
+    granted = (await peerApi(`${roundPath()}/writer`, {})).lease;
   }
   await loadSnapshot();
+  // Held back until now: the lease lets the autosave write, and before the
+  // snapshot the editor still holds the round before.
+  lease = granted;
+  previousLease = granted;
   roundLoaded = true;
 }
 function paintClock() {
@@ -648,6 +654,7 @@ async function connect() {
             typeof packet.code === "string" &&
             packet.revision >= revision
           ) {
+            if (packet.code !== nodes.editor.value) clearResults();
             workspace.setLanguage(packet.language);
             workspace.setValue(packet.code);
             previewRevision = packet.revision;
@@ -913,6 +920,17 @@ byId("peer-finish").addEventListener("click", () => {
     .catch(error);
 });
 byId("peer-advance").addEventListener("click", () => {
+  // The next round's code replaces this round's in the editor.
+  if (
+    dirty &&
+    round === 0 &&
+    !window.confirm(
+      "Your latest code is not saved, and the swap removes it from this tab. Swap without it? Cancel to download it first.",
+    )
+  ) {
+    byId("peer-download").hidden = false;
+    return;
+  }
   const requested = round;
   advanceRequestedRound = requested;
   byId("peer-advance").disabled = true;
