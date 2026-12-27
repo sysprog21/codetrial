@@ -1024,6 +1024,8 @@ fn static_problem_bank_and_judges_cover_each_problem() {
         ("lru-cache", "overwrite a stored zero at capacity 3"),
         ("valid-parentheses", "interleaved"),
         ("ipo", "unsorted contract requirements"),
+        ("ipo", "two free contracts, larger listed last"),
+        ("ipo", "skipped contract becomes affordable"),
         ("add-binary", "wide value plus one"),
         ("add-binary", "wide odd value plus zero"),
         ("add-binary", "wide all ones plus one"),
