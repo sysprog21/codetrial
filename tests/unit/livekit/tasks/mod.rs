@@ -123,8 +123,8 @@ fn successful_returns_do_not_exhaust_provider_recovery() {
     assert_eq!(budget.attempts, 1);
 }
 
-/// A page back while its socket has already failed restarts nothing on
-/// purpose: the replacement is a recovery, counted and shown as one.
+/// A page back while its socket has already failed restarts nothing on purpose:
+/// the replacement is a recovery, counted and shown as one.
 #[test]
 fn a_return_during_an_outage_does_not_refund_its_recovery() {
     let now = Instant::now();
@@ -737,8 +737,8 @@ fn defense_checkout() -> crate::tasks::test_support::Repo {
 }
 
 /// A defense room that allows hints: its connection is set up with the hint
-/// tool, and the panel opens with the work, takes new items only while the
-/// work is under way, and closes once the room is lost.
+/// tool, and the panel opens with the work, takes new items only while the work
+/// is under way, and closes once the room is lost.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_defense_room_offers_its_hint_tool_and_drives_the_panel() {
@@ -874,9 +874,9 @@ async fn a_task_room_names_its_models_and_refreshes_its_instructions() {
 }
 
 /// A reconnecting connection holds a publish for up to a minute, and the task
-/// loop awaits its publishes between draining audio and firing the deadline.
-/// A state cut short that way is still owed: the page learns of the change
-/// from nothing else.
+/// loop awaits its publishes between draining audio and firing the deadline. A
+/// state cut short that way is still owed: the page learns of the change from
+/// nothing else.
 #[tokio::test(start_paused = true)]
 async fn a_stalled_publish_frees_the_task_loop_and_the_state_is_sent_again() {
     let (room, sent) = RoomLink::recording("task-room");
@@ -905,8 +905,8 @@ async fn a_stalled_publish_frees_the_task_loop_and_the_state_is_sent_again() {
 }
 
 /// The log line is all an operator has to tell a page that was never told from
-/// one that ignored what it was told, so it names each packet that was lost
-/// and none that arrived.
+/// one that ignored what it was told, so it names each packet that was lost and
+/// none that arrived.
 #[test]
 fn only_a_lost_publish_is_logged() {
     let logged = |output: &std::process::Output| {
@@ -1124,8 +1124,8 @@ async fn output_the_learner_could_not_hear_is_not_recorded_as_said() {
     assert_eq!(room.last_reply, "What must stay true");
 }
 
-/// Gemini can end a turn having said nothing. The learner heard no answer, so
-/// a replacement socket still asks for one.
+/// Gemini can end a turn having said nothing. The learner heard no answer, so a
+/// replacement socket still asks for one.
 #[tokio::test]
 async fn a_silent_completion_answers_no_request() {
     let config = task_config();
@@ -1275,11 +1275,15 @@ fn jim_lines(published: &crate::livekit::room_link::Recorder) -> Vec<String> {
 /// Every word of a short reply can trail its completion, in several pieces.
 /// They are that reply, not more of the one before it, and the page is sent
 /// them as one line with the spaces between them.
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_reply_transcribed_after_its_completion_is_one_line() {
     let config = task_config();
     let task = admitted().await;
+
+    // Paused only once the real socket is open: a clock paused earlier skips
+    // ahead while the loopback peer answers and expires the setup deadline.
     let (gemini, _frames) = live_fixture(&task).await;
+    tokio::time::pause();
     let mut room = task_room(&config, task, gemini);
     let (link, published) = RoomLink::recording("task-room");
     room.room = link;
