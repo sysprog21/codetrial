@@ -70,6 +70,38 @@
         ]
       ],
       "expected": 1
+    },
+    {
+      "label": "one small and two larger counts",
+      "input": [
+        [
+          2,
+          10,
+          10,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      ],
+      "expected": 2
+    },
+    {
+      "label": "equal groups of small and large counts",
+      "input": [
+        [
+          1000,
+          1000,
+          1000,
+          2,
+          2,
+          2
+        ]
+      ],
+      "expected": 3
     }
   ],
   "paramNames": [
