@@ -7,7 +7,7 @@ runs:
     - name: Fetch browser assets
       run: ./scripts/fetch-vendor.sh
       shell: bash
-    # rust-embed silently omits missing files, so verify before either the CLI
+    # build.rs silently omits missing files, so verify before either the CLI
     # or desktop release compiles the browser tree into its server.
     - name: Verify the assets about to be embedded
       run: ./scripts/verify-vendor.sh

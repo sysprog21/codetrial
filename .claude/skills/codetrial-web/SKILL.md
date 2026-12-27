@@ -12,7 +12,7 @@ fix into a build artifact somebody has to remember to regenerate.
 
 ## How a file reaches the browser
 
-`rust-embed` compiles `web/` into the binary, so a release build serves a
+`build.rs` embeds `web/` into the binary, so a release build serves a
 complete application with no `web/` directory beside it. The fallback is per
 file rather than wholesale: a file present on disk wins, and one that is
 missing is filled in from the embedded copy. That is why a partially populated
