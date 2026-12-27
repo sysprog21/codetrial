@@ -259,7 +259,8 @@ async fn a_replaced_socket_is_closed_rather_than_left_reading() {
     let (replacement, _new) = live_fixture(&task).await;
     let mut usage = LiveUsage::new();
     retire_socket(&mut gemini, replacement, &mut usage, "task-room").await;
-    assert_eq!(usage.socket, 2);
+    let summary = usage.summary("task-room", "live-model", crate::livekit::LiveOutcome::Ok);
+    assert!(summary.contains(" sockets=2 "), "{summary}");
     let closed = tokio::time::timeout(Duration::from_secs(5), old.recv())
         .await
         .expect("the old socket stayed open");
@@ -404,28 +405,6 @@ fn a_task_message_holds_the_largest_revision_and_little_else() {
 }
 
 #[test]
-fn each_recorded_usage_is_counted_into_the_room_total() {
-    let mut usage = LiveUsage::new();
-    let turn = crate::gemini::TokenUsage {
-        prompt: 7,
-        response: 3,
-        total: 10,
-        ..Default::default()
-    };
-    usage.record("task-room", turn);
-    usage.record("task-room", turn);
-    assert_eq!(usage.events, 2);
-    assert_eq!((usage.total.prompt, usage.total.total), (14, 20));
-    let summary = usage.summary("task-room", "live-model", super::super::LiveOutcome::Ok);
-    assert!(
-        summary.starts_with("codetrial live_usage room=task-room "),
-        "{summary}"
-    );
-    assert!(summary.contains(" model=live-model "), "{summary}");
-    assert!(summary.contains(" sockets=1 "), "{summary}");
-}
-
-#[test]
 fn the_learner_is_speaking_for_three_seconds_after_their_last_word() {
     assert!(speaking(10, 10));
     assert!(speaking(10, 12));
@@ -493,46 +472,37 @@ async fn finish_ends_wrap_up_without_an_interviewer_only_once_recovery_is_spent(
 
 #[tokio::test]
 async fn failed_wrap_up_send_preserves_the_question_and_its_budget() {
-    let mut session = TaskSession::new(admitted().await, 100);
-    session.start(100);
-    session.tick(880, false);
-    let (mut failed, mut closed) = live_fixture(&session.task).await;
+    let config = task_config();
+    let task = admitted().await;
+    let (mut failed, _closed) = live_fixture(&task).await;
     failed.shutdown().await.unwrap();
-    assert!(next_frame(&mut closed).await.is_none());
-    let first = session.next_wrap_up_check().unwrap();
-    let mut asked_at = None;
+    let mut room = task_room(&config, task.clone(), failed);
+    let now = crate::current_epoch_seconds();
+    room.session.tick(now + 780, false);
     for _ in 0..4 {
-        assert!(
-            send_wrap_up_question(&mut failed, &mut session, &first, &mut asked_at, 880)
-                .await
-                .is_err()
-        );
-        assert_eq!(asked_at, None);
-        assert_eq!(
-            session.next_wrap_up_check().as_deref(),
-            Some(first.as_str())
-        );
+        room.alive = true;
+        room.ask_wrap_up(now).await;
+        assert!(!room.alive);
+        assert_eq!(room.wrap_up_asked_at, None);
+        assert!(!room.owed.owes_reply());
     }
 
-    let (mut replacement, mut frames) = live_fixture(&session.task).await;
-    send_wrap_up_question(&mut replacement, &mut session, &first, &mut asked_at, 900)
-        .await
-        .unwrap();
-    assert_eq!(asked_at, Some(900));
-    assert!(!wrap_up_due(asked_at, None, 0, 0, 901));
-    let frame = next_frame(&mut frames).await.unwrap();
-    assert!(frame.contains(session.task.exercise.check_question(&first).unwrap()));
-    let mut asked = vec![first];
-    while let Some(id) = session.next_wrap_up_check() {
-        assert!(!asked.contains(&id));
-        send_wrap_up_question(&mut replacement, &mut session, &id, &mut asked_at, 920)
-            .await
-            .unwrap();
-        assert!(next_frame(&mut frames).await.is_some());
-        asked.push(id);
+    let (replacement, mut frames) = live_fixture(&task).await;
+    room.gemini = replacement;
+    room.alive = true;
+    let mut asked = Vec::new();
+    for _ in 0..default_number("wrapUpChecks") {
+        room.wrap_up_asked_at = None;
+        room.ask_wrap_up(now).await;
+        assert_eq!(room.wrap_up_asked_at, Some(now));
+        let frame = next_frame(&mut frames).await.unwrap();
+        assert!(frame.contains("Ask only this wrap-up question"), "{frame}");
+        assert!(!asked.contains(&frame));
+        asked.push(frame);
     }
-    assert_eq!(asked.len(), default_number("wrapUpChecks") as usize);
-    replacement.shutdown().await.unwrap();
+    room.wrap_up_asked_at = None;
+    room.ask_wrap_up(now).await;
+    assert_eq!(room.wrap_up_asked_at, None, "the budget is spent");
 }
 
 #[tokio::test]
@@ -664,7 +634,10 @@ async fn the_wrap_up_request_names_the_check_s_question() {
     let id = session.next_wrap_up_check().unwrap();
     let request = wrap_up_request(&session, &id);
     assert!(request.contains(session.task.exercise.check_question(&id).unwrap()));
-    assert!(request.starts_with("Ask only this wrap-up question"));
+    assert!(request.contains("Ask only this wrap-up question"));
+
+    // It can reach Jim before the notice that says so.
+    assert!(request.starts_with("Wrap-up has begun."));
 }
 
 /// Jim can look at a whiteboard drawing, and only through the room loop: the
@@ -1238,7 +1211,7 @@ async fn trailing_words_past_the_bound_or_an_absent_page_are_dropped() {
 }
 
 /// Only what moves the task into wrap-up is a notice. Anything said before
-/// wrap-up or once in it is owed a reply.
+/// wrap-up or once in it is owed a reply, and carries a notice held before it.
 #[tokio::test]
 async fn only_the_move_into_wrap_up_owes_no_reply() {
     let config = task_config();
@@ -1253,7 +1226,7 @@ async fn only_the_move_into_wrap_up_owes_no_reply() {
     room.relay(before, "wait".to_owned()).await;
     assert_eq!(owed(&room), ["first"]);
     room.relay(Phase::WrapUp, "second".to_owned()).await;
-    assert_eq!(owed(&room), ["first", "second"]);
+    assert_eq!(owed(&room), ["first", "wait\nsecond"]);
 }
 
 /// Jim's lines among what the page was sent.

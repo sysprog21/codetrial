@@ -918,7 +918,9 @@ conversation and any reply still owed, including every platform request the
 learner has not heard an answer to begin, in the order they were made, and the
 old connection is closed. A reply answers the oldest request still owed; the
 instruction to wait for the wrap-up questions is owed none, and neither is a new
-target chosen with Hint once no rung is left. A connection that produces nothing
+target chosen with Hint once no rung is left. Either is held until nobody is
+speaking and no reply is due, a replacement's included, or goes ahead of the
+next request when one is sent first. A connection that produces nothing
 for 20 seconds while a reply is owed, counted from Jim's last audio, transcript
 or tool call, is replaced the same way, within the same recovery budget; ending
 a turn in silence is producing nothing. When it had finished a reply begun after

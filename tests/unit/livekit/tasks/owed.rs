@@ -98,28 +98,199 @@ async fn a_reply_already_under_way_does_not_answer_a_new_request() {
     assert_asked(&asked, &[HINT_REQUEST]);
 }
 
-/// Finish and the wrap-up time tell Jim to wait, so nothing is owed for them:
-/// a socket that keeps quiet has done as told. One the interviewer never got
-/// still goes to the next socket, once.
+/// The learner's confirmed Finish, which only tells Jim to wait.
+async fn finish(room: &mut TaskRoom<'_>) {
+    let finish = json!({"version": 1, "requestId": "finish-1", "action": "finish",
+        "revisionId": "initial", "targetId": null})
+    .to_string();
+    room.on_data(Some(crate::runtime::TOPIC_TASK_ACTION), finish.as_bytes())
+        .await;
+    assert_eq!(room.session.phase, Phase::WrapUp);
+}
+
+/// `frame` told Jim of the Finish and asked for no reply.
+fn assert_told_to_wait(frame: &str) {
+    let frame: Value = serde_json::from_str(frame).unwrap();
+    assert_eq!(frame["clientContent"]["turnComplete"], false, "{frame}");
+    let text = frame["clientContent"]["turns"][0]["parts"][0]["text"].as_str();
+    assert!(text.unwrap().contains("confirmed Finish"), "{frame}");
+}
+
+/// Finish and the wrap-up time tell Jim to wait, so nothing is owed for them
+/// and they go as context, which starts no reply. One the interviewer never got
+/// is in the next socket's briefing, once, when no reply is due before it.
 #[tokio::test]
 async fn a_notice_that_asks_jim_to_wait_owes_no_reply() {
     let config = task_config();
     let task = admitted().await;
-    let finish = json!({"version": 1, "requestId": "finish-1", "action": "finish",
-        "revisionId": "initial", "targetId": null})
-    .to_string();
     for alive in [true, false] {
-        let (gemini, _frames) = live_fixture(&task).await;
+        let (gemini, mut frames) = live_fixture(&task).await;
         let mut room = task_room(&config, task.clone(), gemini);
         room.alive = alive;
-        room.on_data(Some(crate::runtime::TOPIC_TASK_ACTION), finish.as_bytes())
-            .await;
-        assert_eq!(room.session.phase, Phase::WrapUp);
-        let asked = asked_of_the_next_socket(&mut room, &task).await;
-        let expected: &[&str] = if alive { &[] } else { &["confirmed Finish"] };
-        assert_asked(&asked, expected);
+        finish(&mut room).await;
+        assert!(owed(&room).is_empty());
+        assert_eq!(room.owed.notices().is_some(), !alive);
+        if !alive {
+            let (replacement, replaced) = live_fixture(&task).await;
+            room.gemini = replacement;
+            frames = replaced;
+            room.resume_conversation().await;
+        }
+        assert_told_to_wait(&next_frame(&mut frames).await.unwrap());
+        assert!(room.owed.notices().is_none());
         assert_asked(&asked_of_the_next_socket(&mut room, &task).await, &[]);
     }
+}
+
+/// A notice still held came after every request owed and any speech left
+/// unanswered, so a replacement that owes a reply gives it before being told to
+/// wait, and the notice goes out with what is sent next.
+#[tokio::test]
+async fn a_replacement_that_owes_a_reply_gives_it_before_the_notice() {
+    let config = task_config();
+    let task = admitted().await;
+    for speech in [false, true] {
+        let (gemini, _frames) = live_fixture(&task).await;
+        let mut room = task_room(&config, task.clone(), gemini);
+        room.alive = false;
+        if speech {
+            room.transcript = "I think the stack".to_owned();
+        } else {
+            room.send_or_queue(DISCUSS_REQUEST.to_owned()).await;
+        }
+        finish(&mut room).await;
+
+        let (replacement, mut frames) = live_fixture(&task).await;
+        room.gemini = replacement;
+        room.resume_conversation().await;
+        assert!(room.alive);
+        let briefing = next_frame(&mut frames).await.unwrap();
+        assert!(!briefing.contains("confirmed Finish"), "{briefing}");
+        if !speech {
+            let asked = next_frame(&mut frames).await.unwrap();
+            assert!(asked.contains(DISCUSS_REQUEST), "{asked}");
+            assert!(!asked.contains("confirmed Finish"), "{asked}");
+        }
+
+        room.ask_wrap_up(crate::current_epoch_seconds()).await;
+        let question = next_frame(&mut frames).await.unwrap();
+        let told = question.find("confirmed Finish").expect("the notice");
+        assert!(told < question.find("Ask only this wrap-up question").unwrap());
+        assert!(room.owed.notices().is_none());
+    }
+}
+
+/// Opening a replacement can take the last seconds of the attempt. Nothing is
+/// sent to it then, and the attempt ends as it would have without the outage.
+#[tokio::test]
+async fn a_replacement_opened_past_the_deadline_is_told_nothing() {
+    let config = task_config();
+    let task = admitted().await;
+    let (gemini, mut frames) = live_fixture(&task).await;
+    let mut room = task_room(&config, task, gemini);
+    room.alive = false;
+    room.send_or_queue(DISCUSS_REQUEST.to_owned()).await;
+    room.session.deadline_at = Some(crate::current_epoch_seconds());
+    room.resume_conversation().await;
+    assert_eq!(room.session.phase, Phase::Feedback);
+    room.gemini.shutdown().await.unwrap();
+    assert_eq!(next_frame(&mut frames).await, None);
+}
+
+/// Context cuts off a reply being generated, so a notice that comes while Jim
+/// is answering waits for him to finish.
+#[tokio::test]
+async fn a_notice_waits_for_the_reply_under_way() {
+    let config = task_config();
+    let task = admitted().await;
+    let (gemini, mut frames) = live_fixture(&task).await;
+    let mut room = task_room(&config, task, gemini);
+    let (output, _frames) = crate::livekit::tests::test_output_audio();
+    room.output = output;
+    room.on_gemini_event(Some(spoken())).await;
+    finish(&mut room).await;
+    room.output.playout_deadline = std::time::Instant::now();
+
+    // Asked already, so the tick has no question to put.
+    room.wrap_up_asked_at = Some(crate::current_epoch_seconds());
+    room.on_tick().await;
+    assert!(room.owed.notices().is_some());
+    assert!(frames.try_recv().is_err(), "sent over the reply");
+
+    room.on_gemini_event(Some(GeminiEvent::TurnComplete)).await;
+    room.on_tick().await;
+    assert_told_to_wait(&next_frame(&mut frames).await.unwrap());
+    assert!(room.owed.notices().is_none());
+    assert!(room.alive);
+}
+
+/// Any one sign of a reply or of speech under way is enough to hold a notice.
+#[tokio::test]
+async fn the_room_is_quiet_only_with_no_reply_or_speech_under_way() {
+    let config = task_config();
+    let task = admitted().await;
+    let (gemini, _frames) = live_fixture(&task).await;
+    let mut room = task_room(&config, task, gemini);
+    let (output, _frames) = crate::livekit::tests::test_output_audio();
+    room.output = output;
+    let now = crate::current_epoch_seconds();
+    assert!(room.quiet(now));
+
+    room.output.playout_deadline = std::time::Instant::now() + Duration::from_secs(60);
+    assert!(!room.quiet(now), "Jim's audio is playing");
+    room.output.playout_deadline = std::time::Instant::now();
+
+    let idle = std::mem::replace(&mut room.words, Words::Current);
+    assert!(!room.quiet(now), "his reply has begun");
+    room.words = idle;
+
+    room.reply.push_str("Look at");
+    assert!(!room.quiet(now), "his reply is unfinished");
+    room.reply.clear();
+
+    room.suppress_output = true;
+    assert!(!room.quiet(now), "a silent reply is under way");
+    room.suppress_output = false;
+
+    room.last_speech = now;
+    assert!(!room.quiet(now), "the learner is speaking");
+    room.last_speech = 0;
+    assert!(room.quiet(now));
+}
+
+/// The provider can be preparing an answer before the room sees any output.
+#[tokio::test]
+async fn a_notice_waits_for_provider_output_to_begin() {
+    let config = task_config();
+    let task = admitted().await;
+    let (gemini, mut frames) = live_fixture(&task).await;
+    let mut room = task_room(&config, task, gemini);
+    room.gemini.send_text("Ask a question.").await.unwrap();
+    next_frame(&mut frames).await.unwrap();
+    assert!(room.gemini.busy());
+    assert!(room.owed.waiting_since().is_none());
+
+    finish(&mut room).await;
+    assert!(room.owed.notices().is_some());
+    assert!(frames.try_recv().is_err(), "sent before the reply began");
+}
+
+/// A wrap-up question that comes due while the notice is held carries it, so
+/// Jim never reads the question before being told the work is over.
+#[tokio::test]
+async fn a_request_carries_the_notices_held_before_it() {
+    let config = task_config();
+    let task = admitted().await;
+    let (gemini, mut frames) = live_fixture(&task).await;
+    let mut room = task_room(&config, task, gemini);
+    room.words = Words::Current;
+    finish(&mut room).await;
+    room.ask_wrap_up(crate::current_epoch_seconds()).await;
+    let frame = next_frame(&mut frames).await.unwrap();
+    let told = frame.find("confirmed Finish").expect("the notice");
+    assert!(told < frame.find("Ask only this wrap-up question").unwrap());
+    assert!(room.owed.notices().is_none());
+    assert_eq!(owed(&room).len(), 1);
 }
 
 /// Ticks `room` once its clock has moved `after` on, and says whether it still
@@ -156,16 +327,17 @@ async fn a_socket_that_completes_in_silence_is_replaced_at_the_stall() {
 /// completed and then had nothing to add answered both, and is neither
 /// replaced nor asked the second again. One that cut the reply short, or took
 /// another turn and said nothing in it, did not. A muted turn was asked to say
-/// nothing, so it tells neither way.
+/// nothing, so it tells neither way, spoken over or not.
 #[tokio::test]
 async fn a_socket_quiet_after_a_whole_answer_has_answered_what_came_before_it() {
     let config = task_config();
     let task = admitted().await;
-    for (completions, muted, covered) in [
-        (0, false, false),
-        (1, false, true),
-        (1, true, true),
-        (2, false, false),
+    for (completions, muted, spoken_over, covered) in [
+        (0, false, false, false),
+        (1, false, false, true),
+        (1, true, false, true),
+        (1, true, true, true),
+        (2, false, false, false),
     ] {
         let (gemini, _frames) = live_fixture(&task).await;
         let mut room = task_room(&config, task.clone(), gemini);
@@ -179,6 +351,10 @@ async fn a_socket_quiet_after_a_whole_answer_has_answered_what_came_before_it() 
         }
         if muted {
             room.suppress_output = true;
+            if spoken_over {
+                room.on_gemini_event(Some(spoken())).await;
+                room.on_gemini_event(Some(GeminiEvent::Interrupted)).await;
+            }
             room.on_gemini_event(Some(GeminiEvent::TurnComplete)).await;
         }
 
@@ -188,7 +364,7 @@ async fn a_socket_quiet_after_a_whole_answer_has_answered_what_came_before_it() 
         assert_eq!(
             trusts_socket_after(&mut room, stall).await,
             covered,
-            "{completions} completions, then muted: {muted}"
+            "{completions} completions, then muted: {muted}, spoken over: {spoken_over}"
         );
         let asked = asked_of_the_next_socket(&mut room, &task).await;
         let expected: &[&str] = if covered { &[] } else { &[DISCUSS_REQUEST] };
@@ -213,6 +389,31 @@ async fn the_wait_for_an_answer_starts_once_jim_has_finished_speaking() {
     assert!(!room.owed.stalled(false, true));
     tokio::time::advance(stall / 2).await;
     assert!(room.owed.stalled(false, true));
+}
+
+/// A learner who speaks over the answer cuts it short, so it answered only the
+/// request it began on, though Gemini then completes the turn.
+#[tokio::test]
+async fn an_answer_spoken_over_leaves_the_second_request_owed() {
+    let config = task_config();
+    let task = admitted().await;
+    let (gemini, _frames) = live_fixture(&task).await;
+    let mut room = task_room(&config, task.clone(), gemini);
+    let (output, _frames) = crate::livekit::tests::test_output_audio();
+    room.output = output;
+    room.send_or_queue(HINT_REQUEST.to_owned()).await;
+    room.send_or_queue(DISCUSS_REQUEST.to_owned()).await;
+    for event in [
+        spoken(),
+        GeminiEvent::Interrupted,
+        GeminiEvent::TurnComplete,
+    ] {
+        room.on_gemini_event(Some(event)).await;
+    }
+    let stall = crate::livekit::turn::PROMPT_STALL;
+    assert!(!trusts_socket_after(&mut room, stall + Duration::from_secs(1)).await);
+    let asked = asked_of_the_next_socket(&mut room, &task).await;
+    assert_asked(&asked, &[DISCUSS_REQUEST]);
 }
 
 /// A request sent after an answer began is not one that answer can cover.
@@ -256,6 +457,31 @@ async fn a_tool_call_answers_no_request_and_restarts_the_wait() {
     assert!(!trusts_socket_after(&mut room, stall / 2).await);
     let asked = asked_of_the_next_socket(&mut room, &task).await;
     assert_asked(&asked, &[DISCUSS_REQUEST]);
+}
+
+/// A follow-up granted in answers the socket never took was never asked, so it
+/// is not spent and no later answer reads as given after it.
+#[tokio::test]
+async fn a_followup_in_answers_that_failed_to_send_is_taken_back() {
+    let config = task_config();
+    let task = admitted().await;
+    for sent in [true, false] {
+        let (mut gemini, _frames) = live_fixture(&task).await;
+        if !sent {
+            gemini.shutdown().await.unwrap();
+        }
+        let mut room = task_room(&config, task.clone(), gemini);
+        let call = crate::gemini::GeminiFunctionCall {
+            id: "call-1".into(),
+            name: "request_targeted_followup".into(),
+            args: json!({"checkId": "trace"}),
+        };
+        room.on_gemini_event(Some(GeminiEvent::ToolCall(vec![call])))
+            .await;
+        assert_eq!(room.alive, sent);
+        let granted = room.session.support_context();
+        assert_eq!(granted.as_array().unwrap().len(), usize::from(sent));
+    }
 }
 
 /// Sockets that open and never answer live one stall each, too short to earn
@@ -320,18 +546,19 @@ async fn a_new_target_with_no_request_owes_no_reply() {
     assert!(room.owed.waiting_since().is_none());
 }
 
-/// A notice kept while the page is away was sent to no socket, so a turn the
-/// open one ends in silence does not make it a request.
+/// A held notice is no request: nothing is owed for it or waited for, and a
+/// reply that begins does not use it up.
 #[test]
-fn a_silent_turn_does_not_make_a_waiting_notice_a_request() {
+fn a_held_notice_is_not_a_request() {
     let mut owed = Owed::default();
     owed.queue_notice("Wait for the platform.".to_owned());
+    owed.reply_began();
+    owed.produced();
     owed.completed(true);
     assert!(!owed.owes_reply());
-    assert_eq!(
-        owed.turns().collect::<Vec<_>>(),
-        ["Wait for the platform.".to_owned()]
-    );
+    assert!(owed.waiting_since().is_none());
+    assert_eq!(owed.turns().count(), 0);
+    assert_eq!(owed.notices().as_deref(), Some("Wait for the platform."));
 }
 
 /// Asking again does not give a silent socket more time, or a learner who keeps
