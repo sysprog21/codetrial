@@ -118,6 +118,11 @@ def sweep(
 class Areas(unittest.TestCase):
     def test_a_narrower_rule_wins_over_the_broader_one(self):
         self.assertEqual(scope.area("src/web/token.rs"), "area: livekit")
+        self.assertEqual(scope.area("vendor/livekit-net/README.md"), "area: livekit")
+        self.assertEqual(
+            scope.area("vendor/tauri-plugin-single-instance/README.md"),
+            "area: desktop",
+        )
         self.assertEqual(scope.area("src/web/auth.rs"), "area: backend")
         self.assertEqual(scope.area("web/judges/x.json"), "area: problem bank")
         for path in (

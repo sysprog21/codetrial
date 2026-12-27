@@ -44,7 +44,7 @@ License texts and source details are shipped with the relevant assets:
 - `web/vendor/ruff-wasm/LICENSE` (Ruff and what its WebAssembly build
   includes) and `web/vendor/ruff-wasm/README.md`
 
-The build also patches two Rust crates, kept in source form with their licenses:
+The builds also patch three Rust crates, kept in source form with their licenses:
 
 - `vendor/livekit-net/` ([livekit-net](https://crates.io/crates/livekit-net)
   0.2.1, Apache-2.0), LiveKit's network transport, moved to tokio-tungstenite
@@ -53,6 +53,10 @@ The build also patches two Rust crates, kept in source form with their licenses:
 - `vendor/tokio-tungstenite/` ([tokio-tungstenite](https://crates.io/crates/tokio-tungstenite)
   0.30.0, MIT), moved to webpki-roots 1.0.10; its `README.md` and `LICENSE`
   say what changed
+- `vendor/tauri-plugin-single-instance/`
+  ([tauri-plugin-single-instance](https://crates.io/crates/tauri-plugin-single-instance)
+  2.5.5, Apache-2.0 or MIT), used by the desktop app only and moved to zbus 6.9
+  on Linux; its `README.md` says what changed
 
 The executable compiles in Mozilla's root certificates from
 [webpki-roots](https://crates.io/crates/webpki-roots) 1.0.10, under

@@ -488,19 +488,23 @@ desktop_gate()
 # registry.
 vendor_patches_gate()
 {
-    # One pass, the manifests before the lockfile: awk -v cannot carry a
+    # One pass, the manifests before the lockfiles: awk -v cannot carry a
     # multi-line list portably. The [package] name only: [lib], [[test]] and
     # [[example]] have names too. Deduplicated in awk rather than by a pipe, so
     # an unreadable input fails the gate instead of passing it empty.
-    unpatched=$(awk -v lock="$ROOT/Cargo.lock" '
-        FILENAME != lock && /^\[/ { package = ($0 == "[package]") }
-        FILENAME != lock && package && /^name = / { gsub(/"/, "", $3); vendored[$3] = 1 }
-        FILENAME == lock && /^name = / { name = $3; gsub(/"/, "", name) }
-        FILENAME == lock && /^source = "registry\+/ && (name in vendored) && !seen[name]++ { print name }
-    ' "$ROOT"/vendor/*/Cargo.toml "$ROOT/Cargo.lock") || return 1
+    unpatched=$(awk '
+        { lock = FILENAME ~ /Cargo\.lock$/ }
+        !lock && /^\[/ { package = ($0 == "[package]") }
+        !lock && package && /^name = / { gsub(/"/, "", $3); vendored[$3] = 1 }
+        lock && /^name = / { name = $3; gsub(/"/, "", name) }
+        lock && /^source = "registry\+/ && (name in vendored) && !seen[FILENAME, name]++ {
+            print name " in " FILENAME
+        }
+    ' "$ROOT"/vendor/*/Cargo.toml "$ROOT/Cargo.lock" "$ROOT/desktop/Cargo.lock") || return 1
     if [ -n "$unpatched" ]; then
-        echo "vendored crates also resolve from a registry; re-vendor them from" >&2
-        echo "the version Cargo.lock now wants (see vendor/*/README.md):" >&2
+        echo "vendored crates also resolve from a registry; re-vendor them from the" >&2
+        echo "version the lockfile now wants, or patch them in the manifest beside it" >&2
+        echo "(see vendor/*/README.md):" >&2
         echo "$unpatched" >&2
         return 1
     fi

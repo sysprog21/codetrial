@@ -19,7 +19,7 @@ allow = [
     "Zlib",
 ]
 
-# crates.io only. The two crates under vendor/ are path patches, which this
+# crates.io only. The crates under vendor/ are path patches, which this
 # does not count as a source.
 [sources]
 unknown-registry = "deny"
