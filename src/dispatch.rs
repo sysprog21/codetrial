@@ -5,7 +5,7 @@
 //! an interview, long after the binary finished deciding what it is. Here it
 //! also gets tests that do not need a process.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use crate::config::{AgentConfig, Provider};
@@ -25,14 +25,19 @@ const MAX_WAITING_STARTS_PER_ACCOUNT: usize = 4;
 /// Interview admission state protected by a single mutex.
 #[derive(Default)]
 pub struct DispatchState {
-    live: HashMap<String, bool>,
-    guest_live: HashSet<String>,
-    /// Whose each reserved room is and whether they have arrived, so a page
-    /// that gives up its start can end the wait it began and nobody else's.
+    /// The rooms holding a slot: whose each is and whether they have arrived,
+    /// so a page that gives up its start can end the wait it began and nobody
+    /// else's.
     starts: HashMap<String, Start>,
     /// Set once by `close_admission`: no new room is admitted after it, under
     /// the same lock that decides every admission and `is_idle`.
     closed: bool,
+}
+
+impl DispatchState {
+    fn guests(&self) -> usize {
+        self.starts.values().filter(|start| start.guest).count()
+    }
 }
 
 struct Start {
@@ -41,6 +46,9 @@ struct Start {
     candidate: Option<String>,
     /// The account that made it, where it was made by one.
     owner: Option<i64>,
+    guest: bool,
+    /// Until the assessment ends; the room then only finishes its report.
+    assessing: bool,
     phase: StartPhase,
     released: Arc<tokio::sync::Notify>,
 }
@@ -68,10 +76,10 @@ pub struct LocalDispatcher {
     pub config: AgentConfig,
     pub runtime: tokio::runtime::Handle,
 
-    // A poisoned lock is recovered: the maps are written only after the last
-    // call that can panic (the `expect` in `claim_join` fires before it
-    // writes), and `Slot::drop` takes this lock, possibly while a task unwinds,
-    // where a panic would abort the process and leak the room's capacity.
+    // A poisoned lock is recovered: the map is written only after the last call
+    // that can panic (the `expect` in `claim_join` fires before it writes), and
+    // `Slot::drop` takes this lock, possibly while a task unwinds, where a
+    // panic would abort the process and leak the room's capacity.
     /// Interview and guest-capacity state protected by one mutex.
     pub state: Arc<Mutex<DispatchState>>,
     /// From `config::max_concurrent_interviews`, so the ceiling an operator set
@@ -129,11 +137,11 @@ pub(crate) fn notify_assigned(room: &str) {
 }
 
 impl RoomDispatcher for LocalDispatcher {
-    /// A room stays in `live` from admission until its task ends, so one whose
-    /// report is still being written counts too.
+    /// A room stays in `starts` from admission until its task ends, so one
+    /// whose report is still being written counts too.
     fn is_idle(&self) -> bool {
         let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        state.live.is_empty()
+        state.starts.is_empty()
     }
 
     fn supports_guest_admission(&self) -> bool {
@@ -393,16 +401,12 @@ impl LocalDispatcher {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
 
         // A room already in use cannot be reused for another interview.
-        if let Some(assessing) = state.live.get(room_name) {
+        if let Some(start) = state.starts.get(room_name) {
             // Released, the start still holds the room until its agent has left
             // and its consent is back. Handing a new token for it the room as
             // `Existing` would put that candidate in a room nobody staffs, so
             // it waits like a room finishing its report.
-            if state
-                .starts
-                .get(room_name)
-                .is_some_and(|start| start.phase == StartPhase::Released)
-            {
+            if start.phase == StartPhase::Released {
                 return Reservation::Finalizing;
             }
 
@@ -410,17 +414,11 @@ impl LocalDispatcher {
             // would be handed a seat in someone else's interview, and its grant
             // would let it observe the rest; a pinned room gives every account
             // the same name.
-            if guest
-                || state.guest_live.contains(room_name)
-                || state
-                    .starts
-                    .get(room_name)
-                    .is_some_and(|start| start.owner != owner)
-            {
+            if guest || start.guest || start.owner != owner {
                 return Reservation::RoomInUse;
             }
 
-            return if *assessing {
+            return if start.assessing {
                 Reservation::Existing
             } else {
                 Reservation::Finalizing
@@ -431,14 +429,14 @@ impl LocalDispatcher {
             return Reservation::Closed;
         }
 
-        if state.live.len() >= self.max_concurrent {
+        if state.starts.len() >= self.max_concurrent {
             return Reservation::Full {
                 limit: self.max_concurrent,
                 guest_cap: false,
             };
         }
 
-        if guest && state.guest_live.len() >= MAX_CONCURRENT_GUEST_INTERVIEWS {
+        if guest && state.guests() >= MAX_CONCURRENT_GUEST_INTERVIEWS {
             return Reservation::Full {
                 limit: MAX_CONCURRENT_GUEST_INTERVIEWS,
                 guest_cap: true,
@@ -456,16 +454,14 @@ impl LocalDispatcher {
             return Reservation::TooManyWaiting;
         }
 
-        state.live.insert(room_name.to_string(), true);
-        if guest {
-            state.guest_live.insert(room_name.to_string());
-        }
         let released = Arc::new(tokio::sync::Notify::new());
         state.starts.insert(
             room_name.to_string(),
             Start {
                 candidate,
                 owner,
+                guest,
+                assessing: true,
                 phase: StartPhase::Waiting,
                 released: Arc::clone(&released),
             },
@@ -473,7 +469,6 @@ impl LocalDispatcher {
 
         Reservation::New(Slot {
             state: Arc::clone(&self.state),
-            guest,
             room_name: room_name.to_string(),
             released,
         })
@@ -484,7 +479,6 @@ impl LocalDispatcher {
 /// task that owns it.
 pub struct Slot {
     state: Arc<Mutex<DispatchState>>,
-    pub guest: bool,
     pub room_name: String,
     released: Arc<tokio::sync::Notify>,
 }
@@ -532,8 +526,8 @@ impl RoomLease for Slot {
     fn assessment_finished(&self) {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
 
-        if let Some(assessing) = state.live.get_mut(&self.room_name) {
-            *assessing = false;
+        if let Some(start) = state.starts.get_mut(&self.room_name) {
+            start.assessing = false;
         }
     }
 }
@@ -542,11 +536,7 @@ impl Drop for Slot {
     fn drop(&mut self) {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
 
-        state.live.remove(&self.room_name);
         state.starts.remove(&self.room_name);
-        if self.guest {
-            state.guest_live.remove(&self.room_name);
-        }
     }
 }
 /// The credential half of provider selection, without the pool lookup, for the

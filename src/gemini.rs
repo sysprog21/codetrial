@@ -69,7 +69,7 @@ pub(crate) use report_calls::{
     ReportMaterial, ReportRun, generate_report_with_keys, is_report_schema_failure,
     report_regeneration_retry_after,
 };
-pub(crate) use side_calls::{generate_interim_review_with_keys, generate_phase_judgment_with_keys};
+pub(crate) use side_calls::{generate_interim_review_at, judgment_at};
 use tool_ack::tool_ack_pcm;
 #[cfg(test)]
 use {
@@ -81,7 +81,7 @@ use {
         repair_prompt, report_attempts, report_key_after_backoff, report_retry_backoff,
         salvage_report,
     },
-    side_calls::{generate_interim_review_at, interim_generation_config, judgment_at},
+    side_calls::interim_generation_config,
 };
 
 /// How many times in a row the interview may be put back on a fresh Gemini
@@ -724,7 +724,10 @@ async fn open_live_session_redacted_at(
             // Before parsing, which decodes audio: the queue time a reply
             // reports then includes this side's work, not just the channel.
             let received_at = std::time::Instant::now();
-            if let Some(error) = server_api_failure(text)
+            let Ok(message) = serde_json::from_str::<Value>(text) else {
+                continue;
+            };
+            if let Some(error) = server_api_failure(&message)
                 && error.credential.is_some()
             {
                 *locked(&closed_with) = error.credential;
@@ -732,7 +735,7 @@ async fn open_live_session_redacted_at(
                 counts.end(ReaderEnd::Credential);
                 break;
             }
-            let message = parse_server_message(text);
+            let message = parse_server_message(&message);
             if message.resumption_handle.is_some() {
                 *locked(&checkpoints) = Checkpoint {
                     handle: message.resumption_handle,
@@ -897,7 +900,7 @@ async fn tool_ack_clip_at(
 /// No `?key=` here on purpose. A `reqwest` error Displays the URL it was built
 /// from, and this call's errors reach the candidate's browser in the report
 /// failure note, so the credential travels in a header instead.
-fn gemini_generate_content_url(model: &str) -> String {
+pub(crate) fn gemini_generate_content_url(model: &str) -> String {
     format!(
         "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent",
         gemini_model_id(model)
@@ -1374,23 +1377,13 @@ fn tool_response_message(answers: &[(GeminiFunctionCall, Value)]) -> Value {
     })
 }
 
-fn server_api_failure(text: &str) -> Option<ApiFailure> {
-    // Every frame passes through here, audio included, and
-    // `parse_server_message` parses it again right after.
-    if !text.contains("\"error\"") {
-        return None;
-    }
-    let body: Value = serde_json::from_str(text).ok()?;
+fn server_api_failure(body: &Value) -> Option<ApiFailure> {
     let error = body.get("error")?;
     let status = error["code"]
         .as_u64()
         .and_then(|code| u16::try_from(code).ok())
         .unwrap_or(0);
-    Some(ApiFailure::from_response(status, &body))
-}
-
-fn is_setup_complete_text(text: &str) -> bool {
-    serde_json::from_str::<Value>(text).is_ok_and(|message| message.get("setupComplete").is_some())
+    Some(ApiFailure::from_response(status, body))
 }
 
 fn voice_activity(message: &Value) -> Option<GeminiEvent> {
@@ -1436,10 +1429,7 @@ struct ServerMessage {
     busy: Option<bool>,
 }
 
-fn parse_server_message(text: &str) -> ServerMessage {
-    let Ok(message) = serde_json::from_str::<Value>(text) else {
-        return ServerMessage::default();
-    };
+fn parse_server_message(message: &Value) -> ServerMessage {
     let interrupted = message["serverContent"]["interrupted"] == true;
     let turn_complete = message["serverContent"]["turnComplete"] == true;
     let input_transcript = message["serverContent"]["inputTranscription"]["text"].as_str();
@@ -1453,7 +1443,7 @@ fn parse_server_message(text: &str) -> ServerMessage {
 
     // The room's speech-debt guard must see activity before an interruption
     // tears down the unfinished reply. Timing rollover preserves this order.
-    let mut events = Vec::from_iter(voice_activity(&message));
+    let mut events = Vec::from_iter(voice_activity(message));
     let detected = !events.is_empty();
     if !interrupted && let Some(text) = input_transcript {
         events.push(GeminiEvent::InputTranscript(text.to_string()));

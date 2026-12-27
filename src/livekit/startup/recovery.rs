@@ -334,6 +334,8 @@ impl<'r, 'c, 'i> Driver<'r, 'c, 'i> {
                 self.loops.presence.returned();
                 self.context.state.announce_thinking();
                 self.context.state.framework_published.clear();
+                // A reloaded page cannot ask for the ready notice it missed.
+                self.loops.startup_sync_pending = true;
             }
             RoomEvent::ParticipantConnected(p) if is_duplicate_agent(&p, &self.agent) => {
                 let identity = p.identity().0;
@@ -926,8 +928,10 @@ pub(in crate::livekit) async fn replace(
 
     // A page that resumed while the socket was being replaced asked for the
     // ready notice it may have missed, whichever path asked for the
-    // replacement.
-    if std::mem::take(&mut loops.startup_sync_pending) {
+    // replacement. A room that has ended or been left has no one to tell.
+    if std::mem::take(&mut loops.startup_sync_pending)
+        && matches!(flow, Ok(ControlFlow::Continue(())))
+    {
         crate::livekit::readiness::resend_startup_readiness(
             room,
             context,
@@ -1280,7 +1284,7 @@ impl Driver<'_, '_, '_> {
                         .await
                     }
                     Terminal::Deadline => {
-                        packets::on_hard_deadline(room, self.context, self.loops, interview).await
+                        packets::on_hard_deadline(room, self.context, interview).await
                     }
                     Terminal::Absent | Terminal::RoomClosed => {
                         room.leave().await;
@@ -1306,7 +1310,7 @@ impl Driver<'_, '_, '_> {
                     room.leave().await;
                     Ok(ControlFlow::Break(()))
                 } else {
-                    end_without_interviewer(room, self.context, interview, self.loops).await
+                    end_without_interviewer(room, self.context, interview).await
                 }
             }
             Ok(Opened::Ready {

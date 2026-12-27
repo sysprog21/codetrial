@@ -38,3 +38,27 @@ fn a_held_transition_stays_held_while_a_judgment_is_unsettled_and_in_time() {
             .is_some()
     );
 }
+
+/// Only a pause worth a review starts one, and never a second beside it.
+#[tokio::test]
+async fn an_interim_review_starts_only_when_due_and_alone() {
+    let start = Instant::now();
+    let mut state = RuntimeState {
+        transcript: vec!["Candidate: next".into(); crate::livekit::turn::INTERIM_MIN_NEW_TURNS],
+        ..RuntimeState::default()
+    };
+    let mut activity = RuntimeActivity::new(start);
+    let due = start + crate::livekit::turn::INTERIM_COOLDOWN + crate::livekit::turn::INTERIM_IDLE;
+    let mut started = 0;
+    for (at, expected) in [
+        (start, 0),
+        (due, 1),
+        (due + crate::livekit::turn::INTERIM_COOLDOWN, 1),
+    ] {
+        activity.start_due_interim_review(&mut state, at, |_| {
+            started += 1;
+            tokio::spawn(std::future::pending())
+        });
+        assert_eq!(started, expected);
+    }
+}

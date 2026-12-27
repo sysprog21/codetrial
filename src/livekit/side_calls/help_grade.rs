@@ -677,7 +677,7 @@ fn spawn_grade(
     let settings = settings.clone();
     let config_path = interview.config.config_path.clone();
     let keys = Arc::clone(interview.keys);
-    let model = interview.boot.report_model.to_string();
+    let url = gemini_generate_content_url(interview.boot.report_model);
     let room = interview.boot.room_name.to_string();
     tokio::spawn(async move {
         let asked = format!("{HELP_GRADE_SYSTEM}\n\n{cli_prompt}");
@@ -691,16 +691,7 @@ fn spawn_grade(
         if let Some(text) = cli_grade_text(answer, &room) {
             return text;
         }
-        let judge = (HELP_GRADE_SYSTEM, "help");
-        generate_phase_judgment_with_keys(&keys, &model, judge, &prompt, &room)
-            .await
-            .unwrap_or_else(|error| {
-                eprintln!(
-                    "help grade skipped room={room}: {}",
-                    keys.redact(&error.to_string())
-                );
-                String::new()
-            })
+        side_call(SideCallKind::HelpGrade, &prompt, &keys, &url, &room).await
     })
 }
 

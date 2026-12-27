@@ -7,6 +7,10 @@ use crate::runtime::bootstrap;
 #[path = "gemini/live_startup.rs"]
 pub(crate) mod live_startup;
 
+fn parse_server_message(text: &str) -> ServerMessage {
+    super::parse_server_message(&serde_json::from_str(text).unwrap())
+}
+
 async fn setup_duplex() -> (
     WebSocketStream<tokio::io::DuplexStream>,
     WebSocketStream<tokio::io::DuplexStream>,
@@ -2768,45 +2772,21 @@ fn live_setup_accepts_model_names_with_resource_prefix() {
     );
 }
 
-/// Spins a server that answers `status` once, and hands back the real
-/// `reqwest` error, since these cannot be constructed by hand.
-async fn status_error(status: &str) -> reqwest::Error {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let response = format!("HTTP/1.1 {status}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
-    tokio::spawn(async move {
-        let Ok((mut socket, _)) = listener.accept().await else {
-            return;
-        };
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let _ = socket.read(&mut [0u8; 2048]).await;
-        let _ = socket.write_all(response.as_bytes()).await;
-    });
-    crate::http_client()
-        .get(format!("http://{address}/"))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap_err()
-}
-
 /// Gemini answers 503 often enough to lose reports over it, but a bad key
 /// answers the same way every time and retrying only makes the candidate
 /// wait longer for the same failure.
 #[tokio::test]
 async fn only_transient_upstream_failures_are_retried() {
-    for status in [
-        "503 Service Unavailable",
-        "500 Internal Server Error",
-        "429 Too Many Requests",
+    for (status, retried) in [
+        (503, true),
+        (500, true),
+        (429, true),
+        (400, false),
+        (401, false),
+        (404, false),
     ] {
-        let error = status_error(status).await;
-        assert!(is_retryable(&error), "{status} should retry");
-    }
-    for status in ["400 Bad Request", "401 Unauthorized", "404 Not Found"] {
-        let error = status_error(status).await;
-        assert!(!is_retryable(&error), "{status} should not retry");
+        let error = ApiFailure::from_response(status, &Value::Null);
+        assert_eq!(is_retryable(&error), retried, "{status}");
     }
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -2985,15 +2965,6 @@ fn gemini_model_id_accepts_listed_model_names() {
         gemini_model_id("gemini-flash-latest"),
         "gemini-flash-latest"
     );
-}
-
-#[test]
-fn setup_complete_parser_accepts_only_setup_complete_messages() {
-    assert!(is_setup_complete_text(r#"{"setupComplete":{}}"#));
-    assert!(!is_setup_complete_text(
-        r#"{"serverContent":{"turnComplete":true}}"#
-    ));
-    assert!(!is_setup_complete_text("not json"));
 }
 
 #[test]

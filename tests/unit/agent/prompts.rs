@@ -979,10 +979,11 @@ async fn the_phase_judge_reads_the_probes_of_a_stretch() {
     let prompt = crate::agent::take_phase_judge_window(&mut state, problem);
     assert!(prompt.contains("ALGORITHM PROBES"), "Algorithm is open");
     let system = crate::agent::phase_judge_system_instruction();
-    let reply = crate::gemini::generate_phase_judgment_with_keys(
+    let reply = crate::gemini::judgment_at(
         &keys,
-        &config.gemini_report_model,
-        (system.as_str(), "phase"),
+        &crate::gemini::gemini_generate_content_url(&config.gemini_report_model),
+        &system,
+        "phase",
         &prompt,
         "probe-eval",
     )

@@ -26,7 +26,7 @@ pub(in crate::livekit) fn observe_floor(
         probes,
         || log_clock(state),
         event,
-        &mut std::io::stderr().lock(),
+        &mut std::io::stderr(),
     );
 }
 

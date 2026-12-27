@@ -39,7 +39,6 @@ pub(in crate::livekit) async fn end_without_interviewer(
     room: &RoomLink,
     context: &mut GeminiEventContext<'_>,
     interview: InterviewContext<'_>,
-    loops: &mut RoomLoop,
 ) -> Result<ControlFlow<()>, Box<dyn std::error::Error + Send + Sync>> {
     // A replacement that gave up after announcing itself would leave the
     // reconnecting notice up over the report. Not `?`: the report matters more
@@ -53,14 +52,7 @@ pub(in crate::livekit) async fn end_without_interviewer(
     if context.state.ended {
         room.leave().await;
     } else {
-        end_through_control(
-            room,
-            context,
-            interview,
-            INTERVIEWER_UNAVAILABLE,
-            &mut loops.interim_review,
-        )
-        .await?;
+        end_through_control(room, context, interview, INTERVIEWER_UNAVAILABLE).await?;
     }
     Ok(ControlFlow::Break(()))
 }

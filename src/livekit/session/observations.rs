@@ -46,7 +46,6 @@ pub(super) fn execute_timed_tool_batch(
         reviewed_revision,
         |started, finished, closing| {
             if timed {
-                probes.turn_timing.note_tool_request(started);
                 probes.turn_timing.note_tool_execution(started, finished);
             }
             if closing {

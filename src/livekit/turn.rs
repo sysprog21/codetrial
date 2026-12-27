@@ -472,6 +472,8 @@ pub(super) struct RuntimeActivity {
     pub(super) max_interim_reviews: usize,
     review_speech: crate::config::ReviewSpeech,
     pub(super) interim_reviews: usize,
+    /// At most one at a time.
+    interim_review: SideCall,
     /// When the phase judge was last started, and how many times; see
     /// `claim_phase_judge`.
     pub(super) last_phase_judge: Option<Instant>,
@@ -509,8 +511,8 @@ pub(super) struct RuntimeActivity {
     /// When a speech-handoff socket was told to keep listening, until it speaks
     /// or is asked for the reply; see [`HANDOFF_REPLY_MARGIN`].
     handoff_listening_since: Option<Instant>,
-    /// The epoch second this room loop started. On every usage line, so two
-    /// runs that shared a room name are not summed as one.
+    /// The epoch millisecond this room loop started. On every usage line, so
+    /// two runs that shared a room name are not summed as one.
     pub(super) live_session_id: u64,
     /// The prompt-token readings a context cut is judged from; see
     /// [`PromptTokenWatch`].
@@ -723,6 +725,7 @@ impl RuntimeActivity {
             max_interim_reviews,
             review_speech: crate::config::ReviewSpeech::default(),
             interim_reviews: 0,
+            interim_review: SideCall::default(),
             last_phase_judge: None,
             phase_judges: 0,
             editor_phase_judges: 0,
@@ -1951,15 +1954,9 @@ pub(super) struct UnsentWatch {
 /// mutable borrow for as long as the select is polled, so bundling them here
 /// would make every other arm's condition fight the borrow checker.
 ///
-/// The five that are left exist to make [`TurnState::context`] possible. Three
-/// arms of the select need a `GeminiEventContext`, and it borrows eight things
-/// mutably, so it lives exactly as long as the call it is handed to. That used
-/// to be a macro, purely to stop the field list being written out three times.
-///
-/// Worth knowing before anyone tries to go further: bundling these and
-/// stopping there makes the function *longer*, because every use site grows a
-/// prefix and the macro stays. It only pays once the method exists to replace
-/// the macro outright.
+/// What is left exists to make [`TurnState::context`] possible: the arms of the
+/// select need a `GeminiEventContext`, which borrows all of it mutably, so it
+/// lives exactly as long as the call it is handed to.
 pub(super) struct TurnState {
     pub(super) state: RuntimeState,
     pub(super) agent_state: super::AgentState,

@@ -2,10 +2,10 @@
 //! the setup message and waiting for the provider to complete it.
 
 use super::{
-    ApiFailure, failure_from_reason, is_setup_complete_text, redact_api_keys, server_api_failure,
-    websocket_message_text,
+    ApiFailure, failure_from_reason, redact_api_keys, server_api_failure, websocket_message_text,
 };
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
+use serde_json::Value;
 use std::io;
 use std::time::Duration;
 use tokio_tungstenite::tungstenite::protocol::Message;
@@ -47,12 +47,15 @@ where
         if let Message::Binary(bytes) = &message {
             std::str::from_utf8(bytes)?;
         }
-        let text = websocket_message_text(&message);
-        if let Some(error) = text.and_then(server_api_failure) {
-            return Err(error.into());
-        }
-        if text.is_some_and(is_setup_complete_text) {
-            return Ok(());
+        if let Some(body) = websocket_message_text(&message)
+            .and_then(|text| serde_json::from_str::<Value>(text).ok())
+        {
+            if let Some(error) = server_api_failure(&body) {
+                return Err(error.into());
+            }
+            if body.get("setupComplete").is_some() {
+                return Ok(());
+            }
         }
         if let Message::Close(frame) = message {
             let detail = match &frame {

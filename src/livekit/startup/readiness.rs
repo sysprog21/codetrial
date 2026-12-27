@@ -422,13 +422,14 @@ pub(in crate::livekit) async fn publish_startup_failure(
     receipt: impl Future<Output = ()>,
 ) {
     let delivered = tokio::time::timeout(RECONNECT_NOTICE_LIMIT, async {
-        if publication.await.is_ok() {
-            receipt.await;
-        }
+        publication.await?;
+        receipt.await;
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
     })
-    .await;
-    if delivered.is_err() {
-        eprintln!("startup failure notice unacknowledged within its limit; leaving anyway");
+    .await
+    .unwrap_or_else(|_| Err("unacknowledged within its limit".into()));
+    if let Err(error) = delivered {
+        eprintln!("startup failure notice not delivered ({error}); leaving anyway");
     }
 }
 

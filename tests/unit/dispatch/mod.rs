@@ -1,16 +1,14 @@
 //! The `tests` module of `src/dispatch.rs`, which declares this file by path.
 //! Everything here reaches into `src/dispatch.rs` through `super`, so it is a
-//! unit
-//! test and not an integration test: private items are in scope.
+//! unit test and not an integration test: private items are in scope.
 
 use super::*;
 
 #[path = "http.rs"]
 mod http_probe;
 
-/// A dispatcher on one LiveKit project, sharing `state` so a test can fill it
-/// or look into it.
-fn dispatcher_with(state: Arc<Mutex<DispatchState>>, max_concurrent: usize) -> LocalDispatcher {
+/// A dispatcher on one LiveKit project.
+fn dispatcher_with(max_concurrent: usize) -> LocalDispatcher {
     LocalDispatcher {
         config: crate::config::load_from_pairs([
             ("LIVEKIT_URL", "wss://primary.example"),
@@ -20,8 +18,15 @@ fn dispatcher_with(state: Arc<Mutex<DispatchState>>, max_concurrent: usize) -> L
         ])
         .unwrap(),
         runtime: tokio::runtime::Handle::current(),
-        state,
+        state: Arc::default(),
         max_concurrent,
+    }
+}
+
+fn held(dispatcher: &LocalDispatcher, room: &str) -> Slot {
+    match dispatcher.reserve_for(room, false, None, None) {
+        Reservation::New(slot) => slot,
+        _ => panic!("{room} should be admitted"),
     }
 }
 
@@ -30,18 +35,8 @@ fn dispatcher_with(state: Arc<Mutex<DispatchState>>, max_concurrent: usize) -> L
 /// would refuse every interview after them for the life of the process.
 #[tokio::test]
 async fn a_panicking_interview_gives_its_capacity_back() {
-    let state = Arc::new(Mutex::new(DispatchState::default()));
-    state
-        .lock()
-        .unwrap()
-        .live
-        .insert("interview-boom".to_string(), true);
-    let slot = Slot {
-        state: Arc::clone(&state),
-        guest: false,
-        room_name: "interview-boom".to_string(),
-        released: Arc::default(),
-    };
+    let dispatcher = dispatcher_with(1);
+    let slot = held(&dispatcher, "interview-boom");
 
     let task = tokio::spawn(async move {
         let _held = slot;
@@ -50,7 +45,7 @@ async fn a_panicking_interview_gives_its_capacity_back() {
     assert!(task.await.is_err(), "the task must have panicked");
 
     assert!(
-        state.lock().unwrap().live.is_empty(),
+        dispatcher.state.lock().unwrap().starts.is_empty(),
         "a panicking interview must not keep its slot"
     );
 }
@@ -59,11 +54,9 @@ async fn a_panicking_interview_gives_its_capacity_back() {
 /// writing its report is running: restarting would lose the report.
 #[tokio::test]
 async fn an_interview_writing_its_report_keeps_the_dispatcher_busy() {
-    let dispatcher = dispatcher_with(Arc::default(), 1);
+    let dispatcher = dispatcher_with(1);
     assert!(dispatcher.is_idle());
-    let Reservation::New(slot) = dispatcher.reserve_for("interview-busy", false, None, None) else {
-        panic!("an idle dispatcher admits a new room");
-    };
+    let slot = held(&dispatcher, "interview-busy");
     assert!(!dispatcher.is_idle());
     slot.assessment_finished();
     assert!(!dispatcher.is_idle());
@@ -75,13 +68,8 @@ async fn an_interview_writing_its_report_keeps_the_dispatcher_busy() {
 /// one gets one, and the refusal names the number they chose.
 #[tokio::test]
 async fn the_configured_cap_is_the_one_enforced() {
-    let state = Arc::new(Mutex::new(DispatchState::default()));
-    state
-        .lock()
-        .unwrap()
-        .live
-        .insert("interview-first".to_string(), true);
-    let dispatcher = dispatcher_with(Arc::clone(&state), 1);
+    let dispatcher = dispatcher_with(1);
+    let _first = held(&dispatcher, "interview-first");
     let provider = Provider {
         id: crate::config::PRIMARY_PROVIDER_ID.to_string(),
         url: "wss://primary.example".to_string(),
@@ -109,13 +97,8 @@ async fn the_configured_cap_is_the_one_enforced() {
 /// checks instead of accepting a room without reserving or staffing it.
 #[tokio::test]
 async fn no_show_dispatch_enforces_the_configured_cap() {
-    let state = Arc::new(Mutex::new(DispatchState::default()));
-    state
-        .lock()
-        .unwrap()
-        .live
-        .insert("interview-first".to_string(), true);
-    let dispatcher = dispatcher_with(state, 1);
+    let dispatcher = dispatcher_with(1);
+    let _first = held(&dispatcher, "interview-first");
     let provider = Provider {
         id: crate::config::PRIMARY_PROVIDER_ID.to_string(),
         url: "wss://primary.example".to_string(),
@@ -307,8 +290,7 @@ fn pre_candidate_outcomes_release_consent() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_concurrent_burst_never_overbooks_and_released_capacity_returns() {
-    let state = Arc::new(Mutex::new(DispatchState::default()));
-    let dispatcher = dispatcher_with(Arc::clone(&state), 8);
+    let dispatcher = dispatcher_with(8);
 
     // Reserved from concurrent tasks released together, not in a loop: the cap
     // is a check and an insert under one lock, and a serial caller cannot tell
@@ -342,7 +324,7 @@ async fn a_concurrent_burst_never_overbooks_and_released_capacity_returns() {
         held.extend(task.await.unwrap());
     }
     assert_eq!(held.len(), 8);
-    assert_eq!(state.lock().unwrap().live.len(), 8);
+    assert_eq!(dispatcher.state.lock().unwrap().starts.len(), 8);
 
     // Named from a slot that actually won: which eight of the hundred get in is
     // up to the scheduler, so the serial loop's assumption that it is the first
@@ -353,7 +335,7 @@ async fn a_concurrent_burst_never_overbooks_and_released_capacity_returns() {
         Reservation::Existing
     ));
     held.truncate(3);
-    assert_eq!(state.lock().unwrap().live.len(), 3);
+    assert_eq!(dispatcher.state.lock().unwrap().starts.len(), 3);
     for index in 100..105 {
         assert!(matches!(
             dispatcher.reserve_for(&format!("interview-burst-{index}"), false, None, None),
@@ -361,13 +343,12 @@ async fn a_concurrent_burst_never_overbooks_and_released_capacity_returns() {
         ));
     }
     // The temporary slots above drop at the end of each assertion.
-    assert_eq!(state.lock().unwrap().live.len(), 3);
+    assert_eq!(dispatcher.state.lock().unwrap().starts.len(), 3);
 }
 
 #[tokio::test]
 async fn guest_capacity_is_limited_separately_and_released() {
-    let state = Arc::new(Mutex::new(DispatchState::default()));
-    let dispatcher = dispatcher_with(Arc::clone(&state), 8);
+    let dispatcher = dispatcher_with(8);
 
     let first = dispatcher.reserve_for("guest-one", true, None, None);
     let second = dispatcher.reserve_for("guest-two", true, None, None);
@@ -443,14 +424,10 @@ fn provider_credentials_replace_the_base_without_blanking_the_key() {
 
 #[tokio::test]
 async fn guest_and_signed_in_interviews_cannot_share_a_live_room() {
-    let state = Arc::new(Mutex::new(DispatchState::default()));
-    let dispatcher = dispatcher_with(Arc::clone(&state), 4);
+    let dispatcher = dispatcher_with(4);
 
     // A guest must not join a room already reserved by a signed-in interview.
-    let signed_in_slot = match dispatcher.reserve_for("shared-room", false, None, None) {
-        Reservation::New(slot) => slot,
-        _ => panic!("signed-in reservation should succeed"),
-    };
+    let signed_in_slot = held(&dispatcher, "shared-room");
     assert!(matches!(
         dispatcher.reserve_for("shared-room", true, None, None),
         Reservation::RoomInUse
@@ -468,8 +445,7 @@ async fn guest_and_signed_in_interviews_cannot_share_a_live_room() {
     ));
     drop(guest_slot);
 
-    assert!(state.lock().unwrap().live.is_empty());
-    assert!(state.lock().unwrap().guest_live.is_empty());
+    assert!(dispatcher.state.lock().unwrap().starts.is_empty());
 }
 
 /// A live room belongs to the account that started it. Asking again is that
@@ -477,8 +453,7 @@ async fn guest_and_signed_in_interviews_cannot_share_a_live_room() {
 /// than seated in it, and so is a caller with no account.
 #[tokio::test]
 async fn a_live_room_is_refused_to_every_account_but_its_own() {
-    let state = Arc::new(Mutex::new(DispatchState::default()));
-    let dispatcher = dispatcher_with(Arc::clone(&state), 4);
+    let dispatcher = dispatcher_with(4);
     let Reservation::New(slot) = dispatcher.reserve_for("pinned-room", false, None, Some(7)) else {
         panic!("the first start should be reserved");
     };
@@ -504,11 +479,8 @@ async fn a_live_room_is_refused_to_every_account_but_its_own() {
 
 #[tokio::test]
 async fn a_room_finalizing_its_report_cannot_be_reused_for_a_new_interview() {
-    let state = Arc::new(Mutex::new(DispatchState::default()));
-    let dispatcher = dispatcher_with(Arc::clone(&state), 2);
-    let Reservation::New(slot) = dispatcher.reserve_for("local-room", false, None, None) else {
-        panic!("fresh slot");
-    };
+    let dispatcher = dispatcher_with(2);
+    let slot = held(&dispatcher, "local-room");
     assert!(matches!(
         dispatcher.reserve_for("local-room", false, None, None),
         Reservation::Existing
@@ -518,24 +490,21 @@ async fn a_room_finalizing_its_report_cannot_be_reused_for_a_new_interview() {
         dispatcher.reserve_for("local-room", false, None, None),
         Reservation::Finalizing
     ));
-    assert_eq!(state.lock().unwrap().live.len(), 1);
+    assert_eq!(dispatcher.state.lock().unwrap().starts.len(), 1);
     // Other rooms can still use the unoccupied capacity.
-    let Reservation::New(other) = dispatcher.reserve_for("another-room", false, None, None) else {
-        panic!("spare slot");
-    };
+    let other = held(&dispatcher, "another-room");
     drop(slot);
     assert!(matches!(
         dispatcher.reserve_for("local-room", false, None, None),
         Reservation::New(_)
     ));
     drop(other);
-    assert!(state.lock().unwrap().live.is_empty());
+    assert!(dispatcher.state.lock().unwrap().starts.is_empty());
 }
 
 #[tokio::test]
 async fn released_guest_room_can_be_reserved_again_without_losing_its_marker() {
-    let state = Arc::new(Mutex::new(DispatchState::default()));
-    let dispatcher = dispatcher_with(Arc::clone(&state), 4);
+    let dispatcher = dispatcher_with(4);
 
     let Reservation::New(first_slot) =
         dispatcher.reserve_for("guest-reused-room", true, None, None)
@@ -551,9 +520,9 @@ async fn released_guest_room_can_be_reserved_again_without_losing_its_marker() {
     };
 
     {
-        let state = state.lock().unwrap();
-        assert!(state.live.contains_key("guest-reused-room"));
-        assert!(state.guest_live.contains("guest-reused-room"));
+        let state = dispatcher.state.lock().unwrap();
+        assert!(state.starts["guest-reused-room"].guest);
+        assert_eq!(state.guests(), 1);
     }
 
     assert!(matches!(
@@ -563,29 +532,12 @@ async fn released_guest_room_can_be_reserved_again_without_losing_its_marker() {
 
     drop(second_slot);
 
-    let state = state.lock().unwrap();
-    assert!(!state.live.contains_key("guest-reused-room"));
-    assert!(!state.guest_live.contains("guest-reused-room"));
+    assert_eq!(dispatcher.state.lock().unwrap().guests(), 0);
 }
 
 #[tokio::test]
 async fn local_dispatcher_enforces_guest_admission_capacity() {
-    let state = Arc::new(Mutex::new(DispatchState::default()));
-    let config = crate::config::load_from_pairs([
-        ("LIVEKIT_URL", "wss://primary.example"),
-        ("LIVEKIT_API_KEY", "primary-key"),
-        ("LIVEKIT_API_SECRET", "primary-secret"),
-        ("GOOGLE_API_KEY", "primary-google"),
-    ])
-    .unwrap();
-
-    let dispatcher = LocalDispatcher {
-        config,
-        runtime: tokio::runtime::Handle::current(),
-        state: Arc::clone(&state),
-        max_concurrent: 8,
-    };
-
+    let dispatcher = dispatcher_with(8);
     assert!(dispatcher.supports_guest_admission());
 
     let first = dispatcher.reserve_for("guest-capacity-one", true, None, None);
@@ -635,10 +587,6 @@ async fn candidate_video_reports_the_local_agent_setting() {
     }
 }
 
-fn release_dispatcher(max_concurrent: usize) -> LocalDispatcher {
-    dispatcher_with(Arc::default(), max_concurrent)
-}
-
 fn started(dispatcher: &LocalDispatcher, room: &str, guest: bool, candidate: &str) -> Slot {
     match dispatcher.reserve_for(room, guest, Some(candidate.to_string()), None) {
         Reservation::New(slot) => slot,
@@ -678,7 +626,7 @@ async fn waited_out(slot: &Slot) -> Option<(String, String)> {
 /// nothing to undo.
 #[tokio::test]
 async fn a_start_is_released_once_and_only_by_its_own_identity() {
-    let dispatcher = release_dispatcher(2);
+    let dispatcher = dispatcher_with(2);
     let _slot = started(&dispatcher, "interview-once", false, "candidate-a");
 
     assert!(!dispatcher.release_start("interview-once", "candidate-b"));
@@ -696,7 +644,7 @@ async fn a_start_is_released_once_and_only_by_its_own_identity() {
 /// its report does, until the slot is gone.
 #[tokio::test]
 async fn a_released_room_is_refused_until_its_slot_drops() {
-    let dispatcher = release_dispatcher(2);
+    let dispatcher = dispatcher_with(2);
     let slot = started(&dispatcher, "interview-leaving", false, "candidate-a");
     assert!(dispatcher.release_start("interview-leaving", "candidate-a"));
 
@@ -715,7 +663,7 @@ async fn a_released_room_is_refused_until_its_slot_drops() {
 /// reached its wait. The release must still be there when it does.
 #[tokio::test]
 async fn a_release_before_the_room_task_waits_is_not_lost() {
-    let dispatcher = release_dispatcher(1);
+    let dispatcher = dispatcher_with(1);
     let slot = started(&dispatcher, "interview-early", false, "candidate-a");
     assert!(!slot.is_released());
 
@@ -735,7 +683,7 @@ async fn a_release_before_the_room_task_waits_is_not_lost() {
 /// wait that ends by itself.
 #[tokio::test]
 async fn an_unreleased_start_keeps_waiting() {
-    let dispatcher = release_dispatcher(1);
+    let dispatcher = dispatcher_with(1);
     let slot = started(&dispatcher, "interview-waiting", false, "candidate-a");
     assert!(
         wait_within(&slot, std::time::Duration::from_millis(100))
@@ -749,7 +697,7 @@ async fn an_unreleased_start_keeps_waiting() {
 /// a check and a set under one lock from the two under two.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_join_racing_a_release_has_exactly_one_winner() {
-    let dispatcher = Arc::new(release_dispatcher(1));
+    let dispatcher = Arc::new(dispatcher_with(1));
     for round in 0..200 {
         let slot = Arc::new(started(&dispatcher, "interview-race", false, "candidate-a"));
         let gate = Arc::new(std::sync::Barrier::new(2));
@@ -780,7 +728,7 @@ async fn a_join_racing_a_release_has_exactly_one_winner() {
 /// joined, so the start never goes back to a state a release could end.
 #[tokio::test]
 async fn a_reconnect_does_not_reopen_a_joined_start() {
-    let dispatcher = release_dispatcher(1);
+    let dispatcher = dispatcher_with(1);
     let slot = started(&dispatcher, "interview-joined", false, "candidate-a");
 
     assert!(slot.claim_join());
@@ -793,7 +741,7 @@ async fn a_reconnect_does_not_reopen_a_joined_start() {
 /// the start before is valid for hours. It must not end the start after it.
 #[tokio::test]
 async fn a_token_from_an_earlier_start_in_a_reused_room_releases_nothing() {
-    let dispatcher = release_dispatcher(1);
+    let dispatcher = dispatcher_with(1);
     drop(started(
         &dispatcher,
         "interview-pinned",
@@ -810,7 +758,7 @@ async fn a_token_from_an_earlier_start_in_a_reused_room_releases_nothing() {
 /// token is not the start's, so it cannot end it.
 #[tokio::test]
 async fn a_second_token_for_a_running_room_cannot_release_it() {
-    let dispatcher = release_dispatcher(2);
+    let dispatcher = dispatcher_with(2);
     let _slot = started(&dispatcher, "interview-shared", false, "candidate-a");
     assert!(matches!(
         dispatcher.reserve_for("interview-shared", false, Some("candidate-c".into()), None),
@@ -825,7 +773,7 @@ async fn a_second_token_for_a_running_room_cannot_release_it() {
 /// when the five-minute wait would have run out.
 #[tokio::test]
 async fn a_released_guest_start_gives_its_guest_slot_back() {
-    let dispatcher = release_dispatcher(8);
+    let dispatcher = dispatcher_with(8);
     let first = started(&dispatcher, "guest-released", true, "candidate-a");
     let _second = started(&dispatcher, "guest-kept", true, "candidate-b");
     assert!(matches!(
@@ -845,8 +793,8 @@ async fn a_released_guest_start_gives_its_guest_slot_back() {
             .state
             .lock()
             .unwrap()
-            .guest_live
-            .contains("guest-released")
+            .starts
+            .contains_key("guest-released")
     );
     assert!(matches!(
         dispatcher.reserve_for("guest-third", true, None, None),
@@ -862,7 +810,7 @@ async fn a_released_start_gives_its_consent_and_slot_back() {
     let (_path, accounts, account_id) =
         claimed_interview("dispatch-released-start", -2, interview_id, room_name);
 
-    let dispatcher = release_dispatcher(1);
+    let dispatcher = dispatcher_with(1);
     let slot = started(&dispatcher, room_name, false, "candidate-a");
     assert!(dispatcher.release_start(room_name, "candidate-a"));
     assert_eq!(waited_out(&slot).await, None);
@@ -889,7 +837,6 @@ async fn a_released_start_gives_its_consent_and_slot_back() {
         })
         .unwrap();
     assert_eq!(room, None, "the consent claim must be released");
-    assert!(dispatcher.state.lock().unwrap().live.is_empty());
     assert!(dispatcher.state.lock().unwrap().starts.is_empty());
     drop(accounts);
 }
@@ -899,7 +846,7 @@ async fn a_released_start_gives_its_consent_and_slot_back() {
 /// still counts as live until it ends.
 #[tokio::test]
 async fn a_closed_dispatcher_admits_no_new_room_but_keeps_the_ones_it_has() {
-    let dispatcher = release_dispatcher(8);
+    let dispatcher = dispatcher_with(8);
     let provider = Provider {
         id: crate::config::PRIMARY_PROVIDER_ID.to_string(),
         url: "wss://primary.example".to_string(),
@@ -941,7 +888,7 @@ async fn a_closed_dispatcher_admits_no_new_room_but_keeps_the_ones_it_has() {
     drop(admitted);
     assert!(dispatcher.is_idle());
     assert_eq!(
-        dispatcher.state.lock().unwrap().live.len(),
+        dispatcher.state.lock().unwrap().starts.len(),
         0,
         "refusals left no room behind"
     );
@@ -1015,17 +962,13 @@ async fn a_room_task_that_panics_is_settled_by_whether_a_candidate_joined() {
     ));
 }
 
-fn roomy_dispatcher() -> LocalDispatcher {
-    dispatcher_with(Arc::default(), 64)
-}
-
 /// An account holds a few starts nobody has joined, and no more. Each start
 /// reserves a slot and spawns an agent that joins LiveKit and bills a
 /// connection minute, and a signed-in session is free to mint, so without a
 /// bound one account could fill every slot with rooms it never enters.
 #[tokio::test]
 async fn an_account_holds_a_few_unjoined_starts_and_no_more() {
-    let dispatcher = roomy_dispatcher();
+    let dispatcher = dispatcher_with(64);
     let mut held = Vec::new();
     for index in 0..MAX_WAITING_STARTS_PER_ACCOUNT {
         let Reservation::New(slot) =

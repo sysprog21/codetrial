@@ -153,23 +153,6 @@ fn a_capture_restarted_after_a_failure_is_not_swept_mid_recording() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// A process killed mid-capture leaves its part file behind, which only the
-/// sweep can remove. The writer is never dropped here, so its own cleanup does
-/// not run.
-#[test]
-fn the_sweep_removes_the_part_file_a_killed_process_left() {
-    let (accounts, id, dir) = fixture();
-    mark_started(&accounts, &id, 100, 60).unwrap();
-    let part = audio_path(&dir, &id).unwrap().with_extension("wav.part");
-    let _leaked = std::mem::ManuallyDrop::new(PeerAudioWriter::begin(&dir, &id, 60).unwrap());
-    assert!(part.exists(), "the killed capture left its part file");
-    mark_failed(&accounts, &id, 101).unwrap();
-    sweep(&accounts, &dir, 101).unwrap();
-    assert!(!part.exists(), "the sweep removed it");
-    assert!(record(&accounts, &id).unwrap().unwrap().purged_at.is_some());
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
 /// No capture survives a restart, so a row still recording when the server
 /// starts belongs to a dead writer. It fails at once and the next sweep removes
 /// its part file, instead of both waiting out the capture's whole deadline.
@@ -178,11 +161,12 @@ fn a_capture_recording_at_startup_failed_with_the_process_that_wrote_it() {
     let (accounts, id, dir) = fixture();
     mark_started(&accounts, &id, 100, 7200).unwrap();
     let part = audio_path(&dir, &id).unwrap().with_extension("wav.part");
-    let _leaked = std::mem::ManuallyDrop::new(PeerAudioWriter::begin(&dir, &id, 7200).unwrap());
+    std::fs::write(&part, b"partial").unwrap();
     assert_eq!(fail_interrupted(&accounts, 150).unwrap(), 1);
     assert_eq!(record(&accounts, &id).unwrap().unwrap().status, "failed");
     sweep(&accounts, &dir, 150).unwrap();
     assert!(!part.exists(), "the part file went with the dead capture");
+    assert!(record(&accounts, &id).unwrap().unwrap().purged_at.is_some());
     assert_eq!(fail_interrupted(&accounts, 151).unwrap(), 0);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -198,7 +182,7 @@ fn a_row_revived_after_the_sweep_read_it_is_not_purged() {
     mark_started(&accounts, &id, 100, 60).unwrap();
     mark_failed(&accounts, &id, 101).unwrap();
     let part = audio_path(&dir, &id).unwrap().with_extension("wav.part");
-    let _writer = std::mem::ManuallyDrop::new(PeerAudioWriter::begin(&dir, &id, 60).unwrap());
+    std::fs::write(&part, b"partial").unwrap();
 
     // The sweep had read this row as expired; then the capture started again.
     mark_started(&accounts, &id, 110, 60).unwrap();

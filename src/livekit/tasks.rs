@@ -10,9 +10,7 @@ use super::board::{Board, BoardSnapshot};
 use super::media::{
     CandidateMedia, CandidateStreams, handle_media_event, publish_output_audio, pump_audio,
 };
-use super::{
-    GEMINI_OUTPUT_AUDIO_SAMPLE_RATE, REPORT_TIMEOUT, RoomEvent, RoomLink, browser_packet, join_room,
-};
+use super::{REPORT_TIMEOUT, RoomEvent, RoomLink, browser_packet, join_room};
 use crate::config::AgentConfig;
 use crate::gemini::{GeminiEvent, GeminiKeys, GeminiLiveSession, TokenUsage};
 use crate::runtime::{
@@ -1109,13 +1107,7 @@ pub(crate) async fn run(
             .await;
         }
     };
-    let output = match publish_output_audio(
-        room.connected(),
-        GEMINI_OUTPUT_AUDIO_SAMPLE_RATE,
-        Default::default(),
-    )
-    .await
-    {
+    let output = match publish_output_audio(room.connected(), Default::default()).await {
         Ok(output) => output,
         Err(error) => {
             let _ = gemini.shutdown().await;

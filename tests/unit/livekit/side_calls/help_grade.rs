@@ -479,10 +479,11 @@ async fn the_grader_reads_the_incident_corpus() {
             cli_grade_text(answer, "help-grade-eval").ok_or_else(|| "no grade".to_string())
         } else {
             let prompt = help_grade_prompt(problem, &turn.lines, turn.at);
-            crate::gemini::generate_phase_judgment_with_keys(
+            judgment_at(
                 &keys,
-                &config.gemini_report_model,
-                (HELP_GRADE_SYSTEM, "help"),
+                &gemini_generate_content_url(&config.gemini_report_model),
+                HELP_GRADE_SYSTEM,
+                "help",
                 &prompt,
                 "help-grade-eval",
             )

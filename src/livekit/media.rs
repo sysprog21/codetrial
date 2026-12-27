@@ -5,6 +5,7 @@
 //! camera to Gemini and Gemini's voice back to the room. The room decides when
 //! a turn starts; this decides what a frame becomes on the way.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use ::livekit::options::TrackPublishOptions;
@@ -24,11 +25,11 @@ use jpeg_encoder::{ColorType, Encoder};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use super::is_interview_participant;
 pub(super) use super::streams::{
     CANDIDATE_AUDIO_QUEUE_FRAMES, CandidateInput, CandidateStreams, GEMINI_AUDIO_SAMPLE_RATE,
     Ingress,
 };
+use super::{GEMINI_OUTPUT_AUDIO_SAMPLE_RATE, is_interview_participant};
 use crate::gemini::{GeminiKeys, GeminiLiveSession};
 
 const GEMINI_AUDIO_CHANNELS: i32 = 1;
@@ -878,16 +879,8 @@ async fn output_audio_worker(
     mut frames: mpsc::Receiver<QueuedOutputFrame>,
 ) {
     while let Some(frame) = frames.recv().await {
-        if frame.output_cancellation.is_cancelled() {
-            if let Some(marker) = frame.latency_marker {
-                log_first_frame(marker, Instant::now(), None);
-            }
-            continue;
-        }
         let marker = frame.latency_marker;
         let dequeued_at = marker.as_ref().map(|_| Instant::now());
-        let cancelled = frame.output_cancellation.cancelled();
-        tokio::pin!(cancelled);
         // Ten milliseconds, as cut by `take_pcm16_frames`. See `capture`.
         let samples_per_channel = sample_rate / 100;
         let audio_frame = AudioFrame {
@@ -896,27 +889,35 @@ async fn output_audio_worker(
             num_channels: LIVEKIT_OUTPUT_CHANNELS,
             samples_per_channel,
         };
-        tokio::select! {
-            biased;
-            _ = &mut cancelled => {
-                if let (Some(marker), Some(dequeued_at)) = (marker, dequeued_at) {
-                    log_first_frame(marker, dequeued_at, None);
-                }
-                source.clear_buffer();
-            }
-            result = source.capture_frame(&audio_frame) => {
-                if let (Some(marker), Some(dequeued_at)) = (marker, dequeued_at) {
-                    log_first_frame(marker, dequeued_at, Some(result.is_ok()));
-                }
-                if let Err(error) = result {
-                    eprintln!("failed to publish output audio frame: {error}");
-                }
+        let started = AtomicBool::new(false);
+        let capture = async {
+            started.store(true, Ordering::Relaxed);
+            source.capture_frame(&audio_frame).await
+        };
+        tokio::pin!(capture);
 
-                // Capture can enqueue after the producer's clear and complete
-                // as cancellation arrives. Clear before capturing a new token.
-                if frame.output_cancellation.is_cancelled() {
-                    source.clear_buffer();
-                }
+        // Cancellation first, so a frame already cut never reaches the source.
+        let result = tokio::select! {
+            biased;
+            () = frame.output_cancellation.cancelled() => None,
+            result = &mut capture => Some(result),
+        };
+        if let (Some(marker), Some(dequeued_at)) = (marker, dequeued_at) {
+            log_first_frame(marker, dequeued_at, result.as_ref().map(Result::is_ok));
+        }
+        if let Some(Err(error)) = &result {
+            eprintln!("failed to publish output audio frame: {error}");
+        }
+
+        // Capture can enqueue after the producer's clear and complete as
+        // cancellation arrives. Clear before capturing a new token.
+        if started.load(Ordering::Relaxed) && frame.output_cancellation.is_cancelled() {
+            source.clear_buffer();
+            if result.is_none() {
+                // The native source holds the cut capture until its next ten
+                // millisecond tick and refuses every frame before that, which
+                // would cost the next reply its first one.
+                let _ = capture.await;
             }
         }
     }
@@ -984,9 +985,9 @@ fn agent_voice_track_options() -> TrackPublishOptions {
 
 pub(super) async fn publish_output_audio(
     room: &Room,
-    sample_rate: u32,
     tool_ack: ToolAck,
 ) -> Result<OutputAudio, Box<dyn std::error::Error + Send + Sync>> {
+    let sample_rate = GEMINI_OUTPUT_AUDIO_SAMPLE_RATE;
     let source = NativeAudioSource::new(
         AudioSourceOptions::default(),
         sample_rate,
@@ -1181,9 +1182,9 @@ fn encode_rgba_jpeg(
 /// optimized whatever profile this crate is built at, and the frame it borrows
 /// does not cross a thread. The JPEG pass is the one that costs, and it is pure
 /// Rust: measured at 6.8ms per 720p frame in release and 138ms in a dev build.
-/// It shares an executor with Gemini's audio events, so at a frame a second
-/// that stall lands in the middle of a conversation and the candidate hears it
-/// as the reply arriving late.
+/// It shares an executor with Gemini's audio events, so that stall would land
+/// in the middle of a conversation and the candidate would hear it as the reply
+/// arriving late.
 async fn encode_video_frame_jpeg_off_thread(
     frame: &BoxVideoFrame,
     quality: u8,

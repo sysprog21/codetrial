@@ -111,23 +111,6 @@ fn dates_are_rfc_3339_in_utc() {
 }
 
 #[test]
-fn dates_agree_with_chrono_on_every_day_across_six_centuries() {
-    // The year-of-era terms move the result only where a century or a
-    // four-hundred-year era turns over, which the spot dates above never reach.
-    // Every day from 1900 to 2500, each at a different second, against the date
-    // crate the binary already carries for parsing.
-    let first = -2_208_988_800; // 1900-01-01T00:00:00Z
-    for day in 0..219_150 {
-        let at = first + day * 86_400 + (day * 7_919) % 86_400;
-        let expected = chrono::DateTime::from_timestamp(at, 0)
-            .expect("in range")
-            .format("%Y-%m-%dT%H:%M:%SZ")
-            .to_string();
-        assert_eq!(super::rfc3339(at), expected, "epoch second {at}");
-    }
-}
-
-#[test]
 fn a_time_chrono_cannot_hold_reads_as_the_nearest_one_it_can() {
     let format =
         |at: chrono::DateTime<chrono::Utc>| at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);

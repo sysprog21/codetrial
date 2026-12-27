@@ -19,32 +19,17 @@ const CANDIDATE: &str = "candidate-4f2c";
 #[test]
 fn example_stream_requires_the_signed_coding_opt_in() {
     assert_eq!(
-        board_stream_refusal(
-            InterviewMode::Coding,
-            false,
-            TOPIC_BOARD_IMAGE,
-            CANDIDATE,
-            CANDIDATE,
-            Some(10)
-        ),
+        board_stream_refusal(InterviewMode::Coding, false, CANDIDATE, CANDIDATE, Some(10)),
         Some("example drawing is disabled")
     );
     assert_eq!(
-        board_stream_refusal(
-            InterviewMode::Coding,
-            true,
-            TOPIC_BOARD_IMAGE,
-            CANDIDATE,
-            CANDIDATE,
-            Some(10)
-        ),
+        board_stream_refusal(InterviewMode::Coding, true, CANDIDATE, CANDIDATE, Some(10)),
         None
     );
     assert_eq!(
         board_stream_refusal(
             InterviewMode::Whiteboard,
             false,
-            TOPIC_BOARD_IMAGE,
             CANDIDATE,
             CANDIDATE,
             Some(10)
@@ -53,11 +38,10 @@ fn example_stream_requires_the_signed_coding_opt_in() {
     );
 }
 
-fn refusal(topic: &str, sender: &str, declared_length: Option<u64>) -> Option<&'static str> {
+fn refusal(sender: &str, declared_length: Option<u64>) -> Option<&'static str> {
     board_stream_refusal(
         InterviewMode::Whiteboard,
         false,
-        topic,
         sender,
         CANDIDATE,
         declared_length,
@@ -66,11 +50,11 @@ fn refusal(topic: &str, sender: &str, declared_length: Option<u64>) -> Option<&'
 
 #[test]
 fn accepts_a_board_from_the_candidate() {
-    assert_eq!(refusal(TOPIC_BOARD_IMAGE, CANDIDATE, Some(96_318)), None);
+    assert_eq!(refusal(CANDIDATE, Some(96_318)), None);
 
     // A browser that did not declare a length still gets a board through: the
     // ceiling is then enforced while reading, which is what `drain` does.
-    assert_eq!(refusal(TOPIC_BOARD_IMAGE, CANDIDATE, None), None);
+    assert_eq!(refusal(CANDIDATE, None), None);
 }
 
 #[test]
@@ -79,17 +63,30 @@ fn accepts_an_example_drawing_in_a_coding_interview() {
         board_stream_refusal(
             InterviewMode::Coding,
             true,
-            TOPIC_BOARD_IMAGE,
             CANDIDATE,
             CANDIDATE,
             Some(4_096)
         ),
         None
     );
+}
+
+/// The room carries other byte streams from the candidate. One of those is left
+/// for whoever reads it: taking its reader would close it.
+#[test]
+fn a_stream_on_another_topic_keeps_its_reader() {
+    let taken = std::cell::Cell::new(false);
+    let take = || {
+        taken.set(true);
+        Some(())
+    };
     assert_eq!(
-        refusal("lk.agent.pre-connect-audio-buffer", CANDIDATE, Some(4_096)),
-        Some("not the board topic")
+        claim_reader("lk.agent.pre-connect-audio-buffer", take),
+        None
     );
+    assert!(!taken.get());
+    assert_eq!(claim_reader(TOPIC_BOARD_IMAGE, take), Some(Some(())));
+    assert!(taken.get());
 }
 
 #[test]
@@ -111,7 +108,7 @@ fn refuses_a_board_from_anyone_but_the_candidate() {
     // Every participant holds `canPublishData`, so the identity is the only
     // thing between the interviewer's eyes and a board an observer drew.
     assert_eq!(
-        refusal(TOPIC_BOARD_IMAGE, "observer-9a11", Some(4_096)),
+        refusal("observer-9a11", Some(4_096)),
         Some("not the candidate")
     );
 }
@@ -119,20 +116,13 @@ fn refuses_a_board_from_anyone_but_the_candidate() {
 #[test]
 fn refuses_a_header_larger_than_a_board() {
     assert_eq!(
-        refusal(
-            TOPIC_BOARD_IMAGE,
-            CANDIDATE,
-            Some(MAX_BOARD_BYTES as u64 + 1)
-        ),
+        refusal(CANDIDATE, Some(MAX_BOARD_BYTES as u64 + 1)),
         Some("declared larger than a board may be")
     );
 
     // The ceiling itself is allowed: a bound refused at its own value is a
     // different bound from the one the browser is written against.
-    assert_eq!(
-        refusal(TOPIC_BOARD_IMAGE, CANDIDATE, Some(MAX_BOARD_BYTES as u64)),
-        None
-    );
+    assert_eq!(refusal(CANDIDATE, Some(MAX_BOARD_BYTES as u64)), None);
 }
 
 /// The browser's own output, not a restatement of it: the cases come from
