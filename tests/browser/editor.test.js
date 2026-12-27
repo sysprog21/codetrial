@@ -1646,6 +1646,7 @@ test("Enter under a block measures the body past comment-only lines", () => {
     ],
     ["if (x) {\n    *p = 0;\n}", cHeader.length, "c", "    "],
     ["def f():\n  # todo\n", pythonHeader.length, "python", null],
+    ["def f():\n  #\n    pass\n", pythonHeader.length, "python", "    "],
     [
       earlier,
       earlier.indexOf(pythonHeader) + pythonHeader.length,
@@ -1658,12 +1659,7 @@ test("Enter under a block measures the body past comment-only lines", () => {
       "javascript",
       "  ",
     ],
-    [
-      "if (x) {\n  /* note */work();\n    later();\n}",
-      cHeader.length,
-      "c",
-      "  ",
-    ],
+    ["if (x) {\n  /* note */;\n    later();\n}", cHeader.length, "c", "  "],
     ["if (x) {\n  ;/* note */\n    later();\n}", cHeader.length, "c", "  "],
   ]) {
     assert.equal(followingIndent(source, at, language), expected, source);
@@ -1713,5 +1709,9 @@ test("following indentation scans comment tokens with linear work", () => {
   assert.equal(
     followingIndent("\n" + value, 0, "python", () => ({ tokens: comments })),
     "    ",
+  );
+  assert.ok(
+    boundaryReads >= count,
+    "the injected comment tokens were not read",
   );
 });
