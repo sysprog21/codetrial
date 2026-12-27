@@ -61,6 +61,16 @@ fn the_server_is_started_on_the_data_dir_and_told_the_rest() {
     assert_eq!(env("CODETRIAL_CHANGE_KEYS_CODE").as_deref(), Some(CODE));
 }
 
+/// The server is started inside the data folder, so a program named from the
+/// launch folder has to be found again from there.
+#[test]
+fn a_relative_server_program_is_resolved_where_the_app_started() {
+    assert_eq!(
+        program_at(PathBuf::from("Cargo.toml")),
+        Ok(std::env::current_dir().unwrap().join("Cargo.toml"))
+    );
+}
+
 #[test]
 fn a_cli_config_found_is_offered_to_the_server_to_import() {
     let launch = Launch {

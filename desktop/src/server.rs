@@ -94,6 +94,13 @@ pub fn program_path() -> Result<PathBuf, String> {
                 "codetrial"
             }),
     };
+    program_at(path)
+}
+
+/// `path` as it reads from here. The server is started inside the data folder,
+/// where a relative path would name another file or none.
+fn program_at(path: PathBuf) -> Result<PathBuf, String> {
+    let path = std::path::absolute(&path).unwrap_or(path);
     if path.is_file() {
         Ok(path)
     } else {
