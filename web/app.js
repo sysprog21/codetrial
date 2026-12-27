@@ -41,6 +41,7 @@ import {
   phaseChartData,
   pickerEntry,
   progressModelFrom,
+  progressOptions,
   savedAttemptReport,
 } from "./progress.js";
 import {
@@ -54,11 +55,12 @@ import {
 import { loadOriginalProblem } from "./report-original-problem.js";
 import { downloadMarkdown, reportFilename } from "./download.js";
 import {
-  loadCategoryMap,
+  loadCategoryMapWithin,
   loadPageMap,
   loadPageMapWithin,
   loadTopicMap,
 } from "./problem-data.js";
+import { REQUEST_TIMEOUT_MS } from "./request.js";
 import {
   availableTopics,
   compareCategoryAttempt,
@@ -94,7 +96,6 @@ const SESSION_PRESETS_KEY = "codetrial.sessionPresets";
 const SESSION_PRESETS_LOCK = "codetrial-session-presets";
 const UNREADABLE_SESSION_PRESETS =
   "Saved setups in this browser could not be read, so nothing was changed.";
-const requestTimeoutMs = 10_000;
 
 const selection = document.querySelector("#selection-mode");
 let problem;
@@ -885,8 +886,7 @@ nodes.randomProblem.addEventListener("click", () => {
 });
 
 nodes.practiceListPick.addEventListener("click", () => {
-  if (!historyReady || starting || accountUpdatePending() || deletingReports)
-    return;
+  if (lobbyActionsBlocked()) return;
   if (refreshPracticeList()) {
     renderPracticeList();
     syncLobbyControls();
@@ -897,15 +897,7 @@ nodes.practiceListPick.addEventListener("click", () => {
     Math.random,
     problem?.id,
   );
-  if (!card) return;
-  manualProblem = true;
-  keptDraw = null;
-  applyProblemFilters();
-  if (!nodes.problemSearch.value.trim()) revealChosenCard(card);
-  setProblem(card);
-  searchVisibilityException = card;
-  setDuration(suggestedDuration(new Set([card.difficulty])));
-  nodes.recommendation.textContent = `From my list: ${title(card)} (${card.difficulty}).`;
+  if (card) pickAcrossFilters(card, "From my list");
 });
 
 // Selects the sequel the way a list draw selects its pick, across the level
@@ -920,21 +912,24 @@ nodes.siblingSuggestionPick.addEventListener("click", () =>
 );
 
 function takeSuggestion(card) {
-  if (!historyReady || starting || accountUpdatePending() || deletingReports)
-    return;
+  if (lobbyActionsBlocked()) return;
   if (!card) return;
-  manualProblem = true;
-  keptDraw = null;
-  applyProblemFilters();
-  if (!nodes.problemSearch.value.trim()) revealChosenCard(card);
   // Selecting the suggestion hides the offer and its button with it, which
   // would drop keyboard focus to the body. The random draw stays visible, and the
   // guard above is the one that leaves it enabled.
   nodes.randomProblem.focus();
+  pickAcrossFilters(card, "Selected problem");
+}
+
+function pickAcrossFilters(card, source) {
+  manualProblem = true;
+  keptDraw = null;
+  applyProblemFilters();
+  if (!nodes.problemSearch.value.trim()) revealChosenCard(card);
   setProblem(card);
   searchVisibilityException = card;
   setDuration(suggestedDuration(new Set([card.difficulty])));
-  nodes.recommendation.textContent = `Selected problem: ${title(card)} (${card.difficulty}).`;
+  nodes.recommendation.textContent = `${source}: ${title(card)} (${card.difficulty}).`;
 }
 
 function refreshPracticeList() {
@@ -1169,7 +1164,7 @@ nodes.attemptDownloadSelected.addEventListener("click", async () => {
       !categories &&
       selected.some((attempt) => canCompareAttempt(attempt, history))
     ) {
-      categories = loadHistoryCategoryMap();
+      categories = loadCategoryMapWithin(REQUEST_TIMEOUT_MS);
     }
     await Promise.all(
       selected.map((attempt) =>
@@ -1466,17 +1461,12 @@ function syncLobbyControls() {
     !historyReady || accountBusy || deletingReports;
   if (!practiceList.size && document.activeElement === nodes.practiceListPick)
     nodes.practiceListStatus.focus();
-  nodes.practiceListPick.disabled =
-    !practiceList.size ||
-    !historyReady ||
-    starting ||
-    accountBusy ||
-    deletingReports;
-  // The click handler's own guard, so the button never looks pressable while
-  // a press would do nothing.
-  nodes.sequelSuggestionPick.disabled =
-    !historyReady || starting || accountBusy || deletingReports;
-  nodes.siblingSuggestionPick.disabled = nodes.sequelSuggestionPick.disabled;
+  // The click handlers' own guard, so no button looks pressable while a press
+  // would do nothing.
+  const blocked = lobbyActionsBlocked();
+  nodes.practiceListPick.disabled = !practiceList.size || blocked;
+  nodes.sequelSuggestionPick.disabled = blocked;
+  nodes.siblingSuggestionPick.disabled = blocked;
   syncPresetControls();
   nodes.logout.disabled = starting || logoutPending || deletingReports;
   setAccountLinkOff(
@@ -1489,12 +1479,11 @@ function syncLobbyControls() {
     "inert",
     deletingReports || logoutPending,
   );
-  const deleteBlocked = reportDeletesBlocked();
-  nodes.deleteReports.disabled = deleteBlocked;
+  nodes.deleteReports.disabled = blocked;
   for (const remove of nodes.attemptHistory.querySelectorAll(
     "[data-delete-report]",
   ))
-    remove.disabled = deleteBlocked;
+    remove.disabled = blocked;
   attemptPagination.setDisabled(deletingReports || paginationSourcePending);
 }
 
@@ -1514,9 +1503,10 @@ function sessionUnknownWithoutStorage() {
   return !historyReady && accountHistory === null && tabStorageBlocked;
 }
 
-/// One rule for the bulk delete and every row's: until the lobby knows whose
-/// list is on screen, a delete cannot say which copy it is removing.
-function reportDeletesBlocked() {
+/// One rule for the picks that read the history and for every delete: until the
+/// lobby knows whose list is on screen, a delete cannot say which copy it is
+/// removing.
+function lobbyActionsBlocked() {
   return !historyReady || starting || accountUpdatePending() || deletingReports;
 }
 
@@ -1549,7 +1539,7 @@ nodes.logout.addEventListener("click", async () => {
   try {
     const response = await fetch("/api/logout", {
       method: "POST",
-      signal: AbortSignal.timeout(requestTimeoutMs),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
     if (response.ok) {
       setLogoutUnconfirmed(false);
@@ -1718,11 +1708,7 @@ async function loadAccount(
     setAccountLinkOff(
       nodes.peerPractice,
       "hidden",
-      !(
-        session.peerEnabled &&
-        session.signedIn &&
-        (session.identityVerified ?? session.user?.identityVerified)
-      ),
+      !(session.peerEnabled && session.signedIn && session.identityVerified),
     );
     applyDurationCeiling(session.maxDurationMin);
     // Not under a start already on its way: it took the length on screen, and
@@ -1853,7 +1839,7 @@ async function recordGitHubLogin(attempt) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ login }),
-      signal: AbortSignal.timeout(requestTimeoutMs),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
     if (!response.ok) {
       // The server already said what is wrong (bad handle, rate limited, not
@@ -1915,7 +1901,7 @@ async function renderLocalHistory(generation = historyLoad) {
     let entries = readDeviceHistory();
     let pageMapLookupFailed = false;
     if (needsPageMap(entries, (id) => cardById.has(id))) {
-      const pages = await loadPageMapWithin(requestTimeoutMs);
+      const pages = await loadPageMapWithin(REQUEST_TIMEOUT_MS);
       if (generation !== historyLoad) return;
       if (pages) {
         renameLocalHistory(pages, undefined, true);
@@ -1952,7 +1938,7 @@ async function attemptCategoryComparison(attempt, categoryMap) {
   const history = progressNormalized;
   if (!canCompareAttempt(attempt, history)) return null;
   const categories = await (categoryMap === undefined
-    ? (historyCategories ?? loadHistoryCategoryMap())
+    ? (historyCategories ?? loadCategoryMapWithin(REQUEST_TIMEOUT_MS))
     : categoryMap);
   historyCategories ??= categories;
   const withSavedMetrics = (entry) => ({
@@ -1982,25 +1968,11 @@ async function openAttemptCategoryComparison(report, attempt) {
   else card?.insertAdjacentHTML("beforeend", markup);
 }
 
-async function loadHistoryCategoryMap() {
-  let timer;
-  try {
-    return await Promise.race([
-      loadCategoryMap().catch(() => null),
-      new Promise((resolve) => {
-        timer = setTimeout(() => resolve(null), requestTimeoutMs);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 const deleteFailedMessage =
   "Could not delete saved reports. Your reports may not have been removed.";
 
 async function deleteSavedReports() {
-  if (starting || accountUpdatePending() || deletingReports) return;
+  if (lobbyActionsBlocked()) return;
   const confirmed = window.confirm(
     "Delete saved reports and progress? Recording files follow their separate retention policy. This cannot be undone.",
   );
@@ -2043,7 +2015,7 @@ async function deleteSavedReports() {
 /// Keyed on `attempt.id`, never on the row's position: the list is filtered, so
 /// the third row shown is rarely the third report stored.
 async function deleteSavedReport(attempt, when, button) {
-  if (reportDeletesBlocked()) return;
+  if (lobbyActionsBlocked()) return;
   const confirmed = window.confirm(
     `Delete the ${when} report for ${attempt.problemTitle}? Recording files follow their separate retention policy. This cannot be undone.`,
   );
@@ -2378,38 +2350,39 @@ function setProblem(card, language = null) {
 }
 
 /// Beside the selection rather than in it: the offer selects nothing until it
-/// is pressed, and it goes once the sequel is what is selected.
-function renderSequelSuggestion() {
-  const suggestion = sequelSuggestion(cards, reports);
+/// is pressed, and it goes once its problem is what is selected.
+function renderSuggestion(root, text, pick, suggestion, sentence) {
   const shown = suggestion !== null && problem !== suggestion.to;
-  nodes.sequelSuggestion.hidden = !shown;
-  nodes.sequelSuggestionText.textContent = shown
-    ? `You passed ${title(suggestion.from)}. Next in this series: ${title(suggestion.to)} (${suggestion.to.difficulty}).`
+  root.hidden = !shown;
+  text.textContent = shown
+    ? `${sentence(suggestion)}: ${title(suggestion.to)} (${suggestion.to.difficulty}).`
     : "";
   // Both offers can show at once, and both buttons read "Practice it".
   if (shown)
-    nodes.sequelSuggestionPick.setAttribute(
-      "aria-label",
-      `Practice it: ${title(suggestion.to)}`,
-    );
-  else nodes.sequelSuggestionPick.removeAttribute("aria-label");
+    pick.setAttribute("aria-label", `Practice it: ${title(suggestion.to)}`);
+  else pick.removeAttribute("aria-label");
+}
+
+function renderSequelSuggestion() {
+  renderSuggestion(
+    nodes.sequelSuggestion,
+    nodes.sequelSuggestionText,
+    nodes.sequelSuggestionPick,
+    sequelSuggestion(cards, reports),
+    ({ from }) => `You passed ${title(from)}. Next in this series`,
+  );
 }
 
 /// The same, for the practice focus chosen from a report: it follows that
 /// choice, so it goes when the focus is replaced or the history is cleared.
 function renderSiblingSuggestion() {
-  const suggestion = siblingSuggestion(cards, reports, selectedPracticeFocus);
-  const shown = suggestion !== null && problem !== suggestion.to;
-  nodes.siblingSuggestion.hidden = !shown;
-  nodes.siblingSuggestionText.textContent = shown
-    ? `Try your practice focus on a new problem: ${title(suggestion.to)} (${suggestion.to.difficulty}).`
-    : "";
-  if (shown)
-    nodes.siblingSuggestionPick.setAttribute(
-      "aria-label",
-      `Practice it: ${title(suggestion.to)}`,
-    );
-  else nodes.siblingSuggestionPick.removeAttribute("aria-label");
+  renderSuggestion(
+    nodes.siblingSuggestion,
+    nodes.siblingSuggestionText,
+    nodes.siblingSuggestionPick,
+    siblingSuggestion(cards, reports, selectedPracticeFocus),
+    () => "Try your practice focus on a new problem",
+  );
 }
 
 /// Says whether a button is the chosen one, in both the ways that answer has to
@@ -2663,29 +2636,29 @@ function showProgress(entries, suffix, pageMapLookupFailed = false) {
     !erasable && nodes.recordingHistory?.hidden !== false;
   nodes.deleteReports.hidden = !erasable;
   nodes.history.hidden = false;
-  const model = progressModelFrom(progressNormalized);
-  syncFilter(nodes.progressProblem, model.options.problemId, "All problems");
+  const options = progressOptions(progressNormalized);
+  syncFilter(nodes.progressProblem, options.problemId, "All problems");
   syncFilter(
     nodes.progressDifficulty,
-    model.options.difficulty.map((value) => ({ value, label: value })),
+    options.difficulty.map((value) => ({ value, label: value })),
   );
   syncFilter(
     nodes.progressLanguage,
-    model.options.language.map((value) => ({
+    options.language.map((value) => ({
       value,
       label: languageLabel(value),
     })),
   );
   syncFilter(
     nodes.progressDuration,
-    model.options.durationMin.map((value) => ({
+    options.durationMin.map((value) => ({
       value,
       label: `${value} min`,
     })),
   );
   syncFilter(
     nodes.progressMode,
-    model.options.interviewMode.map((value) => ({
+    options.interviewMode.map((value) => ({
       value,
       label: surfaceLabel(value),
     })),
@@ -2990,7 +2963,7 @@ function renderAttemptHistory(attempts, preserveDownloadNote = false) {
         "aria-label",
         `Delete the ${when} report for ${attempt.problemTitle}`,
       );
-      remove.disabled = reportDeletesBlocked();
+      remove.disabled = lobbyActionsBlocked();
       remove.addEventListener("click", () =>
         deleteSavedReport(attempt, when, remove),
       );
@@ -3078,7 +3051,7 @@ async function exportSavedReport(attempt, button, categories) {
 
 async function downloadSavedReport(attempt, comparison) {
   const [problemPages, categoryComparison] = await Promise.all([
-    loadPageMapWithin(requestTimeoutMs),
+    loadPageMapWithin(REQUEST_TIMEOUT_MS),
     comparison,
   ]);
   const markdown = reportMarkdown({
@@ -3528,7 +3501,7 @@ function syncFilter(select, options, allLabel = "All") {
 async function fetchJson(url) {
   // Keep the deadline attached while the response body is being read too.
   const response = await fetch(url, {
-    signal: AbortSignal.timeout(requestTimeoutMs),
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
   if (!response.ok)
     throw Object.assign(new Error(`${url} returned ${response.status}`), {

@@ -696,6 +696,36 @@ test("the Leave button releases the warning before tearing down the session", as
   assert.equal(target.removed, 1);
 });
 
+test("a send nobody waits on raises no unhandled rejection", async (t) => {
+  const source = read("web/interview.js");
+  const refused = [];
+  const note = (reason) => refused.push(reason);
+  process.on("unhandledRejection", note);
+  t.after(() => process.off("unhandledRejection", note));
+  t.mock.method(console, "warn", () => {});
+  const room = {
+    localParticipant: {
+      publishData: () => Promise.reject(new Error("room gone")),
+    },
+  };
+  const publish = new Function(
+    "state",
+    "pendingPublishes",
+    "PUBLISH_QUEUE_MAX",
+    `${functionBody(source, "sendData")}\n}\n${functionBody(source, "publish")}\n}\nreturn publish;`,
+  );
+  for (const [state, limit] of [
+    [{ room, connected: true }, 1],
+    [{ room, connected: false }, 0],
+  ]) {
+    void publish(state, [], limit)("topic", {});
+    // A caller that does wait still learns of it.
+    await assert.rejects(publish(state, [], limit)("topic", {}));
+  }
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(refused, []);
+});
+
 test("Practice this enables after saving and handles report clicks", () => {
   const button = { disabled: false };
   const report = new EventTarget();

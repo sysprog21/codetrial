@@ -7,6 +7,7 @@ import {
 } from "../../web/progress.js";
 import { reportMarkdown } from "../../web/render.js";
 import { functionBody, read } from "./source.js";
+import { within } from "../../web/request.js";
 
 for (const [path, name] of [
   ["web/app.js", "exportSavedReport"],
@@ -30,7 +31,8 @@ for (const [path, name] of [
           querySelector: (selector) => (selector === "#done" ? done : button),
         },
       },
-      requestTimeoutMs: 10_000,
+      REQUEST_TIMEOUT_MS: 10_000,
+      within,
       pendingReportDownloads: new Set(),
       pendingRowReportDownloads: new Set(),
       visibleReportDownloadButtons: new Map(),

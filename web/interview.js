@@ -37,7 +37,12 @@ import {
   loadPageMapWithin,
   loadProblem,
 } from "./problem-data.js";
-import { requestDeadline } from "./request.js";
+import {
+  REQUEST_TIMEOUT_MS,
+  reportsDeadline,
+  requestDeadline,
+  within,
+} from "./request.js";
 import { downloadMarkdown, reportFilename } from "./download.js";
 import { createMutedSpeechWatch } from "./muted-speech.js";
 import {
@@ -478,12 +483,7 @@ const board = {
   context: null,
   /// Keeps the finished strokes on a layer of their own, so a pointer move
   /// repaints the stroke being drawn rather than the whole board.
-  painter: createBoardPainter((width, height) => {
-    const layer = document.createElement("canvas");
-    layer.width = width;
-    layer.height = height;
-    return layer;
-  }),
+  painter: createBoardPainter(),
   color: PEN_COLORS[0].color,
   tool: "pen",
   previousNonTextTool: "pen",
@@ -1775,6 +1775,12 @@ async function signInRequired() {
   return true;
 }
 
+/// Writes a node's words only when they change. A caller that runs every frame
+/// would otherwise have a screen reader read a status out again and again.
+function setText(node, text) {
+  if (node.textContent !== text) node.textContent = text;
+}
+
 /// The preflight's readiness, on the page.
 ///
 /// Out of `refresh` because none of it is a decision: every line here is one
@@ -1782,15 +1788,19 @@ async function signInRequired() {
 /// decisions that surround it -- which hint outranks the status, when focus
 /// moves on -- were hard to find among nine assignments that never branch.
 function paintPreflight(state, hint) {
-  nodes.audioStatus.textContent = hint || state.message;
-  nodes.audioOutputState.textContent = state.steps.output
-    ? "Confirmed"
-    : "Confirm your audio";
-  nodes.cameraState.textContent = state.cameraSkipped
-    ? `Not used (${state.cameraSkipReason}).`
-    : state.steps.camera
-      ? "Ready"
-      : "grant access and keep video on.";
+  setText(nodes.audioStatus, hint || state.message);
+  setText(
+    nodes.audioOutputState,
+    state.steps.output ? "Confirmed" : "Confirm your audio",
+  );
+  setText(
+    nodes.cameraState,
+    state.cameraSkipped
+      ? `Not used (${state.cameraSkipReason}).`
+      : state.steps.camera
+        ? "Ready"
+        : "grant access and keep video on.",
+  );
   nodes.audioStatus.classList.toggle(
     "critical",
     ["mic-error", "camera-error", "face-error", "browser"].includes(
@@ -1801,9 +1811,7 @@ function paintPreflight(state, hint) {
   nodes.audioStepMic.classList.toggle("done", state.steps.mic);
   nodes.audioStepCamera.classList.toggle("done", state.steps.camera);
   nodes.audioHeard.disabled = state.steps.output;
-  nodes.audioHeard.textContent = state.steps.output
-    ? "Confirmed"
-    : "I heard it";
+  setText(nodes.audioHeard, state.steps.output ? "Confirmed" : "I heard it");
 }
 
 /// Resolves once the candidate has proven output, microphone, and camera.
@@ -1982,9 +1990,10 @@ function runAudioCheck() {
       state.cameraSkipReason = cameraSkipReason;
       paintPreflight(state, hint);
       nodes.cameraSkip.hidden = recordingEnabled;
-      nodes.cameraSkip.textContent = cameraSkipped
-        ? "Use camera"
-        : "Continue without camera";
+      setText(
+        nodes.cameraSkip,
+        cameraSkipped ? "Use camera" : "Continue without camera",
+      );
       nodes.cameraNameDisclosure.hidden = cameraSkipped;
       // Consent is a separate gate from media readiness on purpose. It is not
       // a device that can be proven, it is an answer, and folding it into
@@ -2335,14 +2344,7 @@ async function connect(preflight, presenting, liveKitSdkReady) {
     // switches, so a judge arriving later cannot move the interview off the
     // language the token named.
     if (!whiteboard && preferredLanguage === "c" && !languageChoiceCommitted) {
-      let timer;
-      await Promise.race([
-        retryJudge(),
-        new Promise((resolve) => {
-          timer = setTimeout(resolve, JUDGE_LANGUAGE_WAIT_MS);
-        }),
-      ]);
-      clearTimeout(timer);
+      await within(retryJudge(), JUDGE_LANGUAGE_WAIT_MS);
     }
     if (ended()) return false;
     languageChoiceCommitted = true;
@@ -3636,7 +3638,7 @@ function applyJudgeLanguages(spec) {
 }
 
 // With execution disabled there is no Run or case form to retry the judge.
-function retryJudge() {
+async function retryJudge() {
   if (!problem || appliedJudge || codingClosed()) return;
   return loadCurrentJudge().catch(() => null);
 }
@@ -3808,8 +3810,7 @@ const bannerBoard = createBannerBoard({
     // replacing its text node for the same words is read out again. Callers
     // clear their own slot on every state change, so most calls arrive with
     // nothing new to say.
-    if (nodes.presenceBanner.textContent !== text)
-      nodes.presenceBanner.textContent = text;
+    setText(nodes.presenceBanner, text);
     nodes.presenceBanner.hidden = !top;
     // Information, not a fault to act on: the avatar going quiet is yellow.
     nodes.presenceBanner.dataset.tone = top === "avatar" ? "notice" : "";
@@ -3874,9 +3875,7 @@ function tickTimer() {
   }
   if (tick.urgent && !state.timeWarningSent) {
     state.timeWarningSent = true;
-    void publish(topics.control, timeWarningPayload(tick.remaining))?.catch(
-      () => {},
-    );
+    void publish(topics.control, timeWarningPayload(tick.remaining));
   }
   if (tick.expired) endInterview("time_up");
 }
@@ -4036,9 +4035,7 @@ function canTakeTurnAction() {
 /// a double click asks twice for one change rather than toggling it back.
 function toggleThinking() {
   if (!canTakeTurnAction()) return;
-  void publish(topics.control, thinkingPayload(!state.candidateThinking)).catch(
-    () => {},
-  );
+  void publish(topics.control, thinkingPayload(!state.candidateThinking));
 }
 
 function yieldTurn() {
@@ -4047,7 +4044,7 @@ function yieldTurn() {
     void drawingTurn.yield();
     return;
   }
-  void publish(topics.control, yieldTurnPayload()).catch(() => {});
+  void publish(topics.control, yieldTurnPayload());
 }
 
 /// Only claims the key when it does something, so Alt+Enter is left alone
@@ -5531,14 +5528,12 @@ function renderReport() {
   state.categoryComparisonReady = updateCategoryComparison(state.report);
 }
 
-const requestTimeoutMs = 10_000;
-
 async function loadReportHistory(categories) {
   const session = await sessionPromise;
   if (session?.signedIn) {
     try {
       const response = await fetch("/api/reports", {
-        signal: AbortSignal.timeout(requestTimeoutMs),
+        signal: reportsDeadline(),
       });
       if (response.ok) {
         const body = await response.json();
@@ -5688,16 +5683,10 @@ async function downloadReport() {
   syncPracticeFocusButtons();
   if (button) button.disabled = true;
   if (done) done.disabled = true;
-  let timer;
   try {
     const [problemPages] = await Promise.all([
-      loadPageMapWithin(requestTimeoutMs),
-      Promise.race([
-        state.categoryComparisonReady.catch(() => {}),
-        new Promise((resolve) => {
-          timer = setTimeout(resolve, requestTimeoutMs);
-        }),
-      ]),
+      loadPageMapWithin(REQUEST_TIMEOUT_MS),
+      within(state.categoryComparisonReady, REQUEST_TIMEOUT_MS),
     ]);
     const at = new Date();
     downloadMarkdown(
@@ -5705,7 +5694,6 @@ async function downloadReport() {
       reportFilename(problem.page, at),
     );
   } finally {
-    clearTimeout(timer);
     state.downloadingReport = false;
     syncPracticeFocusButtons();
     if (button) button.disabled = false;
@@ -5837,20 +5825,19 @@ const OFFLINE_RUN_WAIT_MS = 10_000;
 /// failure is logged where it happens.
 function publish(topic, payload) {
   if (!state.room) return;
-  if (!state.connected) {
-    if (pendingPublishes.length >= PUBLISH_QUEUE_MAX) {
-      console.warn("codetrial publish_queue_full", topic);
-      const full = Promise.reject(new Error("publish queue full"));
-      full.catch(() => {});
-      return full;
-    }
-    const queued = new Promise((resolve, reject) =>
+  let sent;
+  if (state.connected) {
+    sent = sendData(topic, payload);
+  } else if (pendingPublishes.length >= PUBLISH_QUEUE_MAX) {
+    console.warn("codetrial publish_queue_full", topic);
+    sent = Promise.reject(new Error("publish queue full"));
+  } else {
+    sent = new Promise((resolve, reject) =>
       pendingPublishes.push({ topic, payload, resolve, reject }),
     );
-    queued.catch(() => {});
-    return queued;
   }
-  return sendData(topic, payload);
+  sent.catch(() => {});
+  return sent;
 }
 
 function sendData(topic, payload) {
@@ -7033,9 +7020,6 @@ function publishCode(at, code = currentCode(), language = state.language) {
   if (whiteboard) return;
   if (state.phase === "report_recovery" || state.phase === "report") return;
   const sent = publish(topics.code, codeUpdatePayload(code, language, at));
-  if (sent) {
-    sent.catch(() => {});
-    lastCodeSend = sent;
-  }
+  if (sent) lastCodeSend = sent;
   return sent;
 }

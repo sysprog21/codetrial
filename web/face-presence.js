@@ -42,7 +42,7 @@ export const FACE_ASSET_FILES = [
 /// Fetches every detector file, so the model is downloaded and cached before
 /// the first detection needs it, and reports what is wrong with the ones that
 /// cannot be had. `missing` holds the files the server answered 404 for, and
-/// `unreachable` those a request did not complete for: an offline learner is
+/// `unreachable` those a request failed for: an offline learner is
 /// not told the server lacks a model. `onProgress` gets the bytes read so far
 /// and the total the responses announced, which grows as headers arrive.
 export async function loadFaceAssets({
@@ -59,6 +59,10 @@ export async function loadFaceAssets({
         const response = await fetchFn(faceAssetUrl(file));
         if (response.status === 404) {
           missing.push({ file, status: 404 });
+          return;
+        }
+        if (!response.ok) {
+          unreachable.push(file);
           return;
         }
         total += Number(response.headers?.get?.("content-length")) || 0;

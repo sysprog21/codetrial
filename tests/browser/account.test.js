@@ -29,6 +29,7 @@ import {
   response,
   root,
 } from "./source.js";
+import { reportsDeadline, within } from "../../web/request.js";
 
 const web = join(root, "web");
 const read = (name) => readFileSync(join(web, name), "utf8");
@@ -743,6 +744,127 @@ test("a report the review store refuses is still saved on this device", async ()
       ["only-local", 'return "only-local";'],
       ["earlier", 'return "earlier";'],
     ],
+  );
+});
+
+test("the first review write that lands keeps the attempt the history drops", async () => {
+  const memory = memoryStorage();
+  let refusing = true;
+  const storage = {
+    getItem: (key) => memory.getItem(key),
+    setItem: (key, value) => {
+      if (refusing && key === reviewHistoryKey) throw new Error("quota");
+      memory.setItem(key, value);
+    },
+  };
+  for (let index = 0; index <= 20; index += 1) {
+    refusing = index < 20;
+    await saveReportHistory(
+      { id: `attempt-${index}`, report: { decision: "HIRE" } },
+      { storage, fetcher: async () => response({ signedIn: false }) },
+    );
+  }
+  assert.equal(readLocalHistory(memory).length, 20);
+  assert.deepEqual(
+    readDeviceHistory(memory).map((entry) => entry.id),
+    Array.from({ length: 21 }, (_, back) => `attempt-${20 - back}`),
+  );
+});
+
+test("an attempt from before ids is archived as it rolls off the history", async () => {
+  const storage = memoryStorage();
+  const saved = Array.from({ length: 20 }, (_, index) => ({
+    problemId: `p-${index}`,
+    date: "2026-01-01",
+    report: { decision: "HIRE", index },
+  }));
+  storage.setItem(historyKey, JSON.stringify(saved));
+  for (const id of ["new", "newer"])
+    await saveReportHistory(
+      { id, report: { decision: "HIRE" } },
+      { storage, fetcher: async () => response({ signedIn: false }) },
+    );
+  assert.deepEqual(
+    readDeviceHistory(storage).map((entry) => entry.problemId ?? entry.id),
+    ["newer", "new", ...saved.map((row) => row.problemId)],
+  );
+});
+
+test("a rolled attempt from before ids pairs with its archived copy without code", async () => {
+  const storage = memoryStorage();
+  const old = { problemId: "old", report: { decision: "HIRE" } };
+  const newer = Array.from({ length: 19 }, (_, index) => ({
+    id: `kept-${index}`,
+    report: { decision: "HIRE" },
+  }));
+  storage.setItem(
+    historyKey,
+    JSON.stringify([...newer, { ...old, code: "return 1;" }]),
+  );
+  storage.setItem(reviewHistoryKey, JSON.stringify([...newer, old]));
+  await saveReportHistory(
+    { id: "new", report: { decision: "HIRE" } },
+    { storage, fetcher: async () => response({ signedIn: false }) },
+  );
+  assert.deepEqual(
+    readDeviceHistory(storage).map((entry) => entry.problemId ?? entry.id),
+    ["new", ...newer.map((entry) => entry.id), "old"],
+  );
+});
+
+test("a refused archive write is not repeated with the same bytes", async () => {
+  const memory = memoryStorage();
+  const rows = Array.from({ length: 20 }, (_, index) => ({
+    id: `kept-${index}`,
+    report: { decision: "HIRE" },
+  }));
+  memory.setItem(historyKey, JSON.stringify(rows));
+  memory.setItem(reviewHistoryKey, JSON.stringify(rows));
+  const refused = [];
+  const storage = {
+    getItem: (key) => memory.getItem(key),
+    setItem: (key, value) => {
+      if (key === reviewHistoryKey) {
+        refused.push(value);
+        throw new Error("quota");
+      }
+      memory.setItem(key, value);
+    },
+  };
+  const saved = await saveReportHistory(
+    { id: "new", report: { decision: "HIRE" } },
+    { storage, fetcher: async () => response({ signedIn: false }) },
+  );
+  assert.equal(saved.local, "saved");
+  assert.equal(refused.length, 1);
+});
+
+test("a rolled attempt too large for the quota does not cost the archive", async () => {
+  const memory = memoryStorage();
+  const storage = {
+    getItem: (key) => memory.getItem(key),
+    setItem: (key, value) => {
+      if (key === reviewHistoryKey && value.length > 60_000)
+        throw new Error("quota");
+      memory.setItem(key, value);
+    },
+  };
+  const row = (id, bytes) => ({ id, report: { note: "x".repeat(bytes) } });
+  memory.setItem(reviewHistoryKey, "[]");
+  memory.setItem(
+    historyKey,
+    JSON.stringify([
+      ...Array.from({ length: 19 }, (_, index) => row(`kept-${index}`, 1000)),
+      row("huge", 100_000),
+    ]),
+  );
+  await saveReportHistory(row("new", 1000), {
+    storage,
+    fetcher: async () => response({ signedIn: false }),
+  });
+  assert.deepEqual(
+    JSON.parse(memory.getItem(reviewHistoryKey)).map((entry) => entry.id),
+    ["new", ...Array.from({ length: 19 }, (_, index) => `kept-${index}`)],
   );
 });
 
@@ -1588,7 +1710,7 @@ test("post-interview and lobby reports wire same-category comparison into HTML a
   );
   assert.match(
     functionBody(interview, "loadReportHistory"),
-    /signal:\s*AbortSignal\.timeout\(requestTimeoutMs\)/,
+    /signal:\s*reportsDeadline\(\)/,
   );
   assert.doesNotMatch(
     functionBody(interview, "loadReportHistory"),
@@ -1617,11 +1739,11 @@ test("post-interview and lobby reports wire same-category comparison into HTML a
 
   assert.doesNotMatch(
     functionBody(app, "renderServerHistory"),
-    /loadHistoryCategoryMap/,
+    /loadCategoryMapWithin/,
   );
   assert.doesNotMatch(
     functionBody(app, "renderLocalHistory"),
-    /loadHistoryCategoryMap/,
+    /loadCategoryMapWithin/,
   );
   assert.match(
     functionBody(app, "attemptCategoryComparison"),
@@ -1736,7 +1858,9 @@ test("updateCategoryComparison renders category progress and degrades cleanly wh
     },
     mode: "coding",
     whiteboard: false,
-    requestTimeoutMs: 10_000,
+    REQUEST_TIMEOUT_MS: 10_000,
+    reportsDeadline,
+    within,
     problem: { page: "vault-sweep", title: "Vault Sweep" },
     nodes: {
       report: {

@@ -62,15 +62,18 @@ const guide = (text) => `<span class="indent-guide">${text}</span>`;
 /// step of 1 is ignored for the same reason wherever else it comes from, since
 /// it is alignment rather than a block. A tie takes the smaller width, because
 /// a level drawn twice is easier to read past than a level not drawn at all.
-export function detectWidth(lines, tokens) {
-  return votedWidth(lines, tokens) ?? FALLBACK_WIDTH;
+export function detectWidth(
+  lines,
+  tokens,
+  continues = continuations(lines, tokens),
+) {
+  return votedWidth(lines, continues) ?? FALLBACK_WIDTH;
 }
 
 /// The voted step, or null when no line votes: a buffer with no indented block
 /// has no width of its own.
-function votedWidth(lines, tokens, spacesOnly = false) {
+function votedWidth(lines, continues, spacesOnly = false) {
   const votes = new Map();
-  const continues = continuations(lines, tokens);
   let previous = null;
   for (const [index, { whitespace, blank }] of lines.entries()) {
     if (blank || continues[index]) continue;
@@ -109,7 +112,8 @@ const linesOf = (code) => {
 /// lines alone so a tab-indented block in the same code does not vote. Null
 /// when no space-indented block is there to measure.
 export function bufferIndent(code, tokens) {
-  const width = votedWidth(linesOf(code), tokens, true);
+  const lines = linesOf(code);
+  const width = votedWidth(lines, continuations(lines, tokens), true);
   return width === null ? null : " ".repeat(width);
 }
 
@@ -130,8 +134,8 @@ export function bufferIndent(code, tokens) {
 /// end a line with nothing after them, so no character that follows moves.
 export function indentGuides(code, tokens) {
   const lines = linesOf(code);
-  const width = detectWidth(lines, tokens);
   const continues = continuations(lines, tokens);
+  const width = detectWidth(lines, tokens, continues);
   lines.forEach((entry, index) => {
     Object.assign(
       entry,

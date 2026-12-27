@@ -953,10 +953,7 @@ test("the avatar notice is the lowest banner owner and drawn as a notice", () =>
     /createBannerBoard\(\{\s*ranks: BANNER_RANK,\s*notice: "avatar",/,
   );
   assert.match(script, /dataset\.tone = top === "avatar" \? "notice" : ""/);
-  assert.match(
-    script,
-    /if \(nodes\.presenceBanner\.textContent !== text\)\s*nodes\.presenceBanner\.textContent = text;/,
-  );
+  assert.match(script, /setText\(nodes\.presenceBanner, text\);/);
   assert.match(
     script,
     /initAvatarStage\(\{[^}]*onRetired: \(message\) => setBanner\("avatar", message\)/,

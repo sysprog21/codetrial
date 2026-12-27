@@ -178,6 +178,12 @@ for (const platform of ["Win32", "Linux x86_64", "MacIntel"]) {
       assert.equal(await ctx.value(), after);
       assert.deepEqual(await ctx.selection(), selection);
     }
+    // Tab picks a candidate in many input methods, so it must not indent then.
+    for (const extra of [{ isComposing: true }, { keyCode: 229 }]) {
+      const tab = { code: "Tab", ctrlKey: false, metaKey: false, ...extra };
+      assert.equal(await key("Tab", tab), false, JSON.stringify(extra));
+      assert.equal(await ctx.value(), after);
+    }
     assert.equal(await key("z"), true);
     assert.equal(await ctx.value(), before);
     const undoneSelection = await ctx.selection();

@@ -94,6 +94,8 @@ export const st = Object.seal({
   // This tab was reloaded into an attempt it can only collect the result of.
   restored: false,
   loadGeneration: 0,
+  // The PIN being checked; leaving the PIN, or another, makes its answer moot.
+  unlockGeneration: 0,
   // The Start in progress; a newer one makes an older one's continuation moot.
   currentStart: null,
   // F2 lets the next Tab leave the editor, so the keyboard is not trapped in

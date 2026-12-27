@@ -1,4 +1,5 @@
 import { storageArea } from "./audio-output.js";
+import { REQUEST_TIMEOUT_MS } from "./request.js";
 
 export const historyKey = "codetrial_history";
 export const reviewHistoryKey = "codetrial_review_history";
@@ -9,12 +10,11 @@ export const reviewHistoryKey = "codetrial_review_history";
 const REVIEW_HISTORY_CAP = 500;
 const REVIEW_HISTORY_BYTES = 164 * 1024;
 
-/// Every request here is a small same-origin call, and every one of them is
-/// awaited by something the candidate is looking at: a stalled save leaves the
-/// report page saying "Saving report..." with no end, and a stalled clear leaves
-/// the Delete button disabled, because the finally that re-enables it never runs.
-/// A deadline turns both into the failure they already know how to report.
-const requestTimeoutMs = 10_000;
+// Every request here is a small same-origin call, and every one of them is
+// awaited by something the candidate is looking at: a stalled save leaves the
+// report page saying "Saving report..." with no end, and a stalled clear leaves
+// the Delete button disabled, because the finally that re-enables it never runs.
+// REQUEST_TIMEOUT_MS turns both into the failure they already know how to report.
 
 /// The store a caller passed, or this device's, and a throw where neither can be
 /// reached. `storageArea` answers null there, and `storedList` reads a null store
@@ -83,18 +83,22 @@ export function readReviewHistory(storage) {
 /// The history is taken whole and only the review store is filtered against it.
 /// Two attempts that serialize alike are still two attempts, and a rule that
 /// deduplicated within a store quietly merged them.
-export function readDeviceHistory(storage) {
+///
+/// `rolled` is attempts a save has just dropped from the end of the history,
+/// newest first, which the review store may not hold yet.
+export function readDeviceHistory(storage, rolled = []) {
   try {
     storage = deviceStorage(storage);
     const history = readLocalHistory(storage);
     const reviews = readReviewHistory(storage);
     // Mutates both arrays, and writes both stores when it has anything to say.
-    migrateLegacyIds(history, reviews, storage);
+    migrateLegacyIds(history, reviews, storage, rolled);
+    const newest = [...history, ...rolled.filter(pairable)];
     const shown = new Set(
-      history.map((entry) => entry?.id).filter((id) => id != null),
+      newest.map((entry) => entry?.id).filter((id) => id != null),
     );
     // `shown` never holds a nullish id, so a row without one is kept by the miss.
-    return [...history, ...reviews.filter((entry) => !shown.has(entry?.id))];
+    return [...newest, ...reviews.filter((entry) => !shown.has(entry?.id))];
   } catch {
     return [];
   }
@@ -103,7 +107,7 @@ export function readDeviceHistory(storage) {
 /// Give pre-id attempts one durable identity in both stores before merging.
 /// `problemId` and `pageMapChecked` are excluded only while pairing the copies:
 /// a refused second rename write may have changed those fields in one store.
-function migrateLegacyIds(history, reviews, storage) {
+function migrateLegacyIds(history, reviews, storage, rolled) {
   // Every report this app has saved carries an id, so the usual answer is that
   // there is nothing to pair. Decide that from the rows themselves, before
   // building a content key for each one and walking one store against the
@@ -112,11 +116,11 @@ function migrateLegacyIds(history, reviews, storage) {
   const unidentified = (entry) => pairable(entry) && entry.id == null;
   const historyChanged = history.some(unidentified);
   const reviewsChanged = reviews.some(unidentified);
-  if (!historyChanged && !reviewsChanged) return;
+  if (!historyChanged && !reviewsChanged && !rolled.some(unidentified)) return;
 
   // One history row pairs with one review row, so a matched candidate is
   // withdrawn rather than left to match a second time.
-  const candidates = history
+  const candidates = [...history, ...rolled]
     .filter(pairable)
     .map((entry) => ({ entry, key: legacyKey(entry), used: false }));
   for (const review of reviews) {
@@ -178,7 +182,8 @@ function pairable(entry) {
 /// What two copies of one attempt have in common. `problemId` and
 /// `pageMapChecked` are excluded because `renameLocalHistory` writes its two
 /// stores through separate calls, so a refused second write leaves exactly
-/// those two fields disagreeing between the copies.
+/// those two fields disagreeing between the copies. `code` is excluded because
+/// the review store never holds it.
 function legacyKey(entry) {
   // Copied field by field rather than spread-then-deleted: a `delete` drops the
   // copy into dictionary mode and the stringify that follows it pays for that,
@@ -187,8 +192,7 @@ function legacyKey(entry) {
   // instead of silently becoming the object's prototype and vanishing from it.
   const stable = Object.create(null);
   for (const field of Object.keys(entry)) {
-    if (field === "id" || field === "problemId" || field === "pageMapChecked")
-      continue;
+    if (["id", "problemId", "pageMapChecked", "code"].includes(field)) continue;
     stable[field] = entry[field];
   }
   return JSON.stringify(stable);
@@ -311,7 +315,7 @@ export async function clearReportHistory({
     if (session === "in") {
       const deleted = await fetcher("/api/reports", {
         method: "DELETE",
-        signal: AbortSignal.timeout(requestTimeoutMs),
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
       if (!deleted.ok) return "failed";
     } else if (account !== false) {
@@ -353,7 +357,7 @@ export async function deleteReport(
     if (session === "in") {
       const deleted = await fetcher(`/api/reports/${encodeURIComponent(id)}`, {
         method: "DELETE",
-        signal: AbortSignal.timeout(requestTimeoutMs),
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
       if (!deleted.ok) return "failed";
       // Only a count of 0 is a miss. A 200 whose body did not parse still ran
@@ -410,20 +414,28 @@ function saveLocalReport(entry, storage) {
     // Refusing the save would lose the whole attempt, and the next save would
     // meet the same rows and fail too.
     const steps = [
-      rows,
-      rows.map((row, index) => (index ? withoutCode(row) : row)),
-      rows.map(withoutCode),
+      ...new Set(
+        [
+          rows,
+          rows.map((row, index) => (index ? withoutCode(row) : row)),
+          rows.map(withoutCode),
+        ].map((step) => JSON.stringify(step)),
+      ),
     ];
-    let step = 0;
-    for (;;) {
+    // Dropped from the short history by this save. The review store holds it
+    // unless every write there was refused so far, and then nothing would.
+    const rolled = others.slice(rows.length - 1);
+    const write = (key, json) => {
       try {
-        storage.setItem(historyKey, JSON.stringify(steps[step]));
-        break;
-      } catch (error) {
-        step += 1;
-        if (step === steps.length) throw error;
+        storage.setItem(key, json);
+        return true;
+      } catch {
+        return false;
       }
-    }
+    };
+    const keep = (step) => write(historyKey, step);
+    const landed = steps.findIndex(keep);
+    if (landed < 0) return "failed";
     // The short history is what the lobby draws this report from, so a review
     // store that refuses the write costs the reopen twenty attempts from now,
     // not this save. Reporting "Report was not saved" for it told the candidate
@@ -442,33 +454,19 @@ function saveLocalReport(entry, storage) {
     // as on an origin already near its quota, and the history goes back to
     // the step it first landed at: leaving it at the last would save every
     // attempt there without its code, this one included.
-    const landed = step;
-    for (;;) {
-      try {
-        storage.setItem(
-          reviewHistoryKey,
-          boundedReviews(readDeviceHistory(storage)).json,
-        );
-        break;
-      } catch {
-        if (step + 1 < steps.length) {
-          try {
-            storage.setItem(historyKey, JSON.stringify(steps[step + 1]));
-            step += 1;
-            continue;
-          } catch {
-            /* no lighter history to try the write beside */
-          }
-        }
-        if (step !== landed) {
-          try {
-            storage.setItem(historyKey, JSON.stringify(steps[landed]));
-          } catch {
-            /* the lighter history still holds the report */
-          }
-        }
-        break;
+    //
+    // Then once more without the rolled attempts, whose weight may be all that
+    // was in the way, unless the archive held them already.
+    let json;
+    for (const extra of rolled.length ? [rolled, []] : [[]]) {
+      const refused = json;
+      for (const step of steps.slice(landed)) {
+        if (step !== steps[landed] && !keep(step)) break;
+        ({ json } = boundedReviews(readDeviceHistory(storage, extra)));
+        if (json === refused) return "saved";
+        if (write(reviewHistoryKey, json)) return "saved";
       }
+      keep(steps[landed]);
     }
     return "saved";
   } catch {
@@ -561,7 +559,7 @@ async function saveAccountReport(entry, fetcher) {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(withoutCode(entry)),
-      signal: AbortSignal.timeout(requestTimeoutMs),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
     return saved.ok ? "saved" : "failed";
   } catch {
@@ -572,7 +570,7 @@ async function saveAccountReport(entry, fetcher) {
 async function sessionState(fetcher) {
   try {
     const response = await fetcher("/api/session", {
-      signal: AbortSignal.timeout(requestTimeoutMs),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
     if (!response.ok) return "failed";
     const session = await response.json();

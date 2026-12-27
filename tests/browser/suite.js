@@ -184,3 +184,19 @@ const transition = (page, type) =>
   page.evaluate((type) => {
     window.dispatchEvent(new PageTransitionEvent(type, { persisted: true }));
   }, type);
+
+/// Lets a test ask for the lobby poll with `window.poll()`, not wait for it.
+export const pollOnDemand = (page) =>
+  page.addInitScript(() => {
+    const { setInterval, clearInterval } = window;
+    const polls = new Map();
+    // Far above any id the browser hands out.
+    let id = 1e9;
+    window.poll = () => polls.forEach((fn) => fn());
+    window.setInterval = (fn, ms, ...args) =>
+      ms === 5000
+        ? (polls.set(++id, fn), id)
+        : setInterval.call(window, fn, ms, ...args);
+    window.clearInterval = (id) =>
+      polls.delete(id) || clearInterval.call(window, id);
+  });

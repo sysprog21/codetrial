@@ -179,6 +179,13 @@ export function initLocalRecording({
     if (message) status.textContent = message;
   }
 
+  function cancelled() {
+    release();
+    phase = "idle";
+    paint("Local recording was cancelled because the interview ended.");
+    return false;
+  }
+
   function release() {
     clearInterval(timer);
     cancelStartup = null;
@@ -355,12 +362,7 @@ export function initLocalRecording({
       });
       // Ending cannot dismiss Chrome's picker. Release a late grant without
       // starting a recording after the interview has already ended.
-      if (ended) {
-        release();
-        phase = "idle";
-        paint("Local recording was cancelled because the interview ended.");
-        return false;
-      }
+      if (ended) return cancelled();
       if (!capture.getAudioTracks().length)
         throw new Error(
           "No tab audio. Start again, choose the CodeTrial tab, and enable Share tab audio to include Jim's voice.",
@@ -418,12 +420,7 @@ export function initLocalRecording({
         interrupted,
       ]);
       cancelStartup = null;
-      if (ended) {
-        release();
-        phase = "idle";
-        paint("Local recording was cancelled because the interview ended.");
-        return false;
-      }
+      if (ended) return cancelled();
       if (video.readyState !== "live") throw new Error(captureStoppedMessage);
       requireInterviewTab(video);
       // Setup may have replaced the microphone while audio startup waited.

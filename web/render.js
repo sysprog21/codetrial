@@ -26,6 +26,7 @@ import {
 import { atScrollEnd, scrolledByCandidate } from "./scroll-follow.js";
 
 export const FINAL_CODE_NOT_SAVED = "(final code was not saved)";
+export const FINAL_CODE_NOT_LOADED = "(final code could not be loaded)";
 
 /// The six coding steps as a whiteboard candidate was shown them, in REACTO
 /// order, so index `i` here is index `i` of `FRAMEWORKS.coding.steps`.
@@ -784,7 +785,8 @@ function finalCodeMarkup(language, code) {
   const available =
     typeof code === "string" &&
     code.trim() !== "" &&
-    code !== FINAL_CODE_NOT_SAVED;
+    code !== FINAL_CODE_NOT_SAVED &&
+    code !== FINAL_CODE_NOT_LOADED;
   return `<section class="final-code"><details><summary>Your final code (${escapeHtml(languageLabel(language) || "not recorded")})</summary><pre>${escapeHtml(code?.trimEnd() || "(editor was empty)")}</pre></details>${available ? '<button type="button" class="secondary" data-copy-code>Copy code</button><span class="muted small" role="status" data-copy-code-status></span>' : ""}</section>`;
 }
 

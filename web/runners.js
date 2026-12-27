@@ -416,11 +416,7 @@ function parseClassCandidateCase(spec, input) {
     }
     // `inferredCandidateType` types each string as a `string`, never as a
     // `character`, so every string an operation takes is checked as one.
-    const refused = args
-      .flat(Infinity)
-      .filter((value) => typeof value === "string")
-      .map(refusedStringCharacter)
-      .find(Boolean);
+    const refused = refusedSavedCharacter(args);
     if (refused)
       throw new Error(`Arguments for operation ${operation} hold ${refused}.`);
   }
@@ -2131,8 +2127,6 @@ async function startPythonWorker() {
   return worker;
 }
 
-/// `importScripts` cannot carry subresource integrity, so the pin is checked
-/// here and the verified text is baked into the worker instead.
 /// Read as text rather than `importScripts`d, because the Worker is built from
 /// a blob and the loader has to sit in the same source as the driver below.
 ///

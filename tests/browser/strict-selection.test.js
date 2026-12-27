@@ -1644,8 +1644,8 @@ it("Strict can undo Camera Skip without allocating an attempt", async (t) => {
   assert.equal(calls[0].problemId, undefined);
 });
 
-it("the lobby defaults to Practice and starts Strict without a selected problem URL", async (t) => {
-  const page = await openPage(t);
+/// A signed-in lobby with no history, whose Start opens a bare page.
+async function stubSignedInLobby(page) {
   await page.route("**/api/session", (route) =>
     route.fulfill({
       json: { signedIn: true, user: { login: "candidate" } },
@@ -1660,6 +1660,11 @@ it("the lobby defaults to Practice and starts Strict without a selected problem 
       body: "<p>New interview</p>",
     }),
   );
+}
+
+it("the lobby defaults to Practice and starts Strict without a selected problem URL", async (t) => {
+  const page = await openPage(t);
+  await stubSignedInLobby(page);
   const savedProblem = "chargeback-pair-match";
   await page.addInitScript(
     ({ key, problem }) => localStorage.setItem(key, JSON.stringify([problem])),
@@ -2076,20 +2081,7 @@ it("an invalid Strict URL difficulty returns to the lobby without broadening or 
 
 it("Practice still filters by difficulty and opens a specifically chosen problem after switching modes", async (t) => {
   const page = await openPage(t);
-  await page.route("**/api/session", (route) =>
-    route.fulfill({
-      json: { signedIn: true, user: { login: "candidate" } },
-    }),
-  );
-  await page.route("**/api/reports", (route) =>
-    route.fulfill({ json: { reports: [] } }),
-  );
-  await page.route("**/interview?**", (route) =>
-    route.fulfill({
-      contentType: "text/html",
-      body: "<p>New interview</p>",
-    }),
-  );
+  await stubSignedInLobby(page);
   await page.goto(base);
   await page.locator("#start:not([disabled])").waitFor();
   await page.locator("#selection-mode").selectOption("strict");
