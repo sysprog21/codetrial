@@ -138,10 +138,6 @@ async fn quota_stub(status: axum::http::StatusCode) -> (String, tokio::task::Joi
     (url, server)
 }
 
-/// `refresh_all` decides which projects the rotation may still use, so
-/// returning the wrong verdict is the difference between routing around an
-/// unavailable project and routing into it. Dropping the negation reported
-/// exactly the projects that still had minutes, and nothing noticed.
 /// The credential check on the quota stub is a tripwire, and this is what
 /// proves the wire is live.
 ///
@@ -225,6 +221,10 @@ async fn the_quota_stub_refuses_a_probe_that_carries_the_wrong_credential() {
     server.abort();
 }
 
+/// `refresh_all` decides which projects the rotation may still use, so
+/// returning the wrong verdict is the difference between routing around an
+/// unavailable project and routing into it. Dropping the negation reported
+/// exactly the projects that still had minutes, and nothing noticed.
 #[tokio::test]
 async fn refresh_all_preserves_each_project_verdict() {
     let (spent_url, spent_probes, spent_server) =
@@ -564,4 +564,65 @@ fn the_worst_verdict_speaks_for_the_pool_in_any_order() {
         ProviderVerdict::OutOfMinutes,
         "an empty pool reports the quota code it always did"
     );
+}
+
+/// A probe that set out first and answered last says less than the one asked
+/// after it, so it must not put back the verdict that one replaced.
+#[tokio::test]
+async fn a_slow_probe_does_not_overwrite_a_later_verdict() {
+    let arrived = std::sync::Arc::new(tokio::sync::Notify::new());
+    let release = std::sync::Arc::new(tokio::sync::Notify::new());
+    let answered = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (seen, held, done) = (
+        std::sync::Arc::clone(&arrived),
+        std::sync::Arc::clone(&release),
+        std::sync::Arc::clone(&answered),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let app = axum::Router::new().route(
+        "/rtc/validate",
+        axum::routing::get(move || async move {
+            seen.notify_one();
+            held.notified().await;
+
+            // Not reached for a probe that timed out: its handler is dropped.
+            done.store(true, Ordering::Relaxed);
+            axum::http::StatusCode::TOO_MANY_REQUESTS
+        }),
+    );
+    let slow_server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (url, server) = quota_stub(axum::http::StatusCode::OK).await;
+
+    let mut slow = config_with(&["project"]).pool;
+    slow.providers[0].url = format!("ws://127.0.0.1:{port}");
+    let mut topped_up = config_with(&["project"]).pool;
+    topped_up.providers[0].url = url;
+
+    let quota = ProviderQuota::new(true);
+    let older = {
+        let quota = quota.clone();
+        tokio::spawn(async move { quota.verdict_for(&slow.providers[0]).await })
+    };
+    tokio::time::timeout(Duration::from_secs(10), arrived.notified())
+        .await
+        .expect("the first probe reaches its project");
+    quota.refresh_all(&topped_up).await;
+    release.notify_one();
+    assert_eq!(
+        older.await.unwrap(),
+        ProviderVerdict::Available,
+        "the slower caller is told the later answer"
+    );
+    assert!(
+        answered.load(Ordering::Relaxed),
+        "the older probe was refused, not timed out as available"
+    );
+    assert_eq!(
+        quota.verdict_for(&topped_up.providers[0]).await,
+        ProviderVerdict::Available,
+        "the later answer stays"
+    );
+    slow_server.abort();
+    server.abort();
 }

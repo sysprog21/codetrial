@@ -2,6 +2,7 @@
 //! path.
 
 use super::*;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::config::{PRIMARY_PROVIDER_ID, Provider, ProviderPool};
@@ -16,6 +17,11 @@ fn config_file(dir: &Path, contents: &str) -> PathBuf {
     let path = dir.join("codetrial.env.local");
     std::fs::write(&path, contents).unwrap();
     path
+}
+
+/// The file at `path` as a launch reads it.
+fn read(path: &Path) -> ConfigFile {
+    ConfigFile::read(path.to_path_buf()).unwrap()
 }
 
 #[test]
@@ -100,7 +106,7 @@ fn only_a_loopback_launch_with_a_code_and_without_a_proxy_may_change_keys() {
     let path = config_file(&scratch, "LIVEKIT_API_KEY=old\n");
     let context = |path: &Path, bound: &str, standalone: bool, hops| {
         SetupContext::new(
-            path.to_path_buf(),
+            read(path),
             BTreeMap::new(),
             bound.parse().unwrap(),
             standalone.then(|| "code".to_string()),
@@ -124,6 +130,44 @@ fn only_a_loopback_launch_with_a_code_and_without_a_proxy_may_change_keys() {
         let link = scratch.join("link.env");
         std::os::unix::fs::symlink(&path, &link).unwrap();
         assert!(context(&link, "127.0.0.1:3000", true, 0).is_none());
+    }
+}
+
+/// The file can be replaced between the read that configures the server and the
+/// end of startup. The server runs on what it read, so the replacement is a
+/// change that waits for a restart.
+#[tokio::test]
+async fn a_config_replaced_during_startup_waits_for_a_restart() {
+    for replaced in [false, true] {
+        let scratch = Scratch::dir("setup-edit");
+        let written = |key: &str| {
+            format!(
+                "LIVEKIT_URL=wss://primary.example\nLIVEKIT_API_KEY={key}\n\
+                 LIVEKIT_API_SECRET=secret\n"
+            )
+        };
+        let path = scratch.join("codetrial.env.local");
+        std::fs::write(&path, written("running")).unwrap();
+        let options = crate::launch::CliOptions {
+            data_dir: Some(scratch.to_path_buf()),
+            ..Default::default()
+        };
+        let (values, config_file) = crate::launch::load_values(&options).unwrap();
+        let prepared = crate::launch::prepare(&values, &options).unwrap();
+        if replaced {
+            std::fs::write(&path, written("replacement")).unwrap();
+        }
+        let (_, setup) = crate::launch::finish(
+            prepared.config,
+            &values,
+            &options,
+            config_file,
+            "127.0.0.1:3000".parse().unwrap(),
+            crate::launch::LaunchedBy::Parent(Some("code".to_string())),
+        )
+        .unwrap();
+        let summary = setup.expect("Change keys is offered").summary().await;
+        assert_eq!(summary["restartPending"], replaced);
     }
 }
 
@@ -221,7 +265,7 @@ impl Server {
             .into_iter()
             .collect();
         let context =
-            SetupContext::new(path.clone(), values, bound, Some("code".to_string()), 0).unwrap();
+            SetupContext::new(read(&path), values, bound, Some("code".to_string()), 0).unwrap();
         let code = context.code().to_string();
         let config = super::super::WebServerConfig {
             guest_mode_enabled: true,
@@ -625,7 +669,7 @@ fn an_abandoned_save_keeps_its_turn_until_the_file_is_written() {
             .into_iter()
             .collect();
         let context = SetupContext::new(
-            path.clone(),
+            read(&path),
             values,
             "127.0.0.1:3000".parse().unwrap(),
             Some("code".to_string()),
