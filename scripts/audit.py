@@ -80,21 +80,27 @@ def scan(trees):
     """Return head findings, those the merge adds, warnings and the DB revision.
 
     `trees` holds one (head, previous, informational) per lockfile. All of them
-    are read against the one database snapshot the first audit fetches, so no
+    are read against the one database snapshot the last fetch leaves, so no
     lockfile is judged by a newer advisory list than another. What a lockfile
     adds is judged against its own base, so a finding another lockfile already
     had does not excuse the same one arriving in this.
     """
-    findings, added, warnings, revision = set(), set(), {}, None
+    findings, added, warnings = set(), set(), {}
     with tempfile.TemporaryDirectory(prefix="codetrial-audit-") as directory:
         scratch = Path(directory)
         database = scratch / "advisory-db"
         lockfile = scratch / "Cargo.lock"
+        # cargo-audit fetches the crates.io index only along with the database,
+        # and only for the crates of the lockfile it reads. A lockfile that
+        # never fetched has crates the yanked check cannot look up, which it
+        # reports as errors on stderr and otherwise passes over.
+        for head, _, _ in trees:
+            lockfile.write_bytes(head)
+            audit(lockfile, database, True)
+        revision = git(database, "rev-parse", "HEAD").decode().strip()
         for head, previous, informational in trees:
             lockfile.write_bytes(head)
-            found, found_warnings = audit(lockfile, database, revision is None)
-            if revision is None:
-                revision = git(database, "rev-parse", "HEAD").decode().strip()
+            found, found_warnings = audit(lockfile, database, False)
             for kind, items in found_warnings.items():
                 warnings.setdefault(kind, []).extend(items)
             findings |= found

@@ -465,6 +465,15 @@ class AuditTests(unittest.TestCase):
             )
             return result, report, outputs, calls
 
+    def assert_fetches_then_one_snapshot(self, calls, *, fetches, scans):
+        """Every fetch comes before any scan whose findings count."""
+        self.assertEqual(
+            ["--no-fetch" in call for call in calls],
+            [False] * fetches + [True] * scans,
+        )
+        databases = {call[call.index("--db") + 1] for call in calls}
+        self.assertEqual(len(databases), 1)
+
     def test_unchanged_lockfile_reports_inherited_findings_with_one_scan(self):
         result, report, outputs, calls = self.run_audit(
             {"findings": [A]}, {"findings": [A]}
@@ -474,7 +483,7 @@ class AuditTests(unittest.TestCase):
         self.assertIn("blocking: 0", report)
         self.assertNotIn("::error::", result.stderr)
         self.assertEqual(outputs, "findings=true\n")
-        self.assertEqual(len(calls), 1)
+        self.assert_fetches_then_one_snapshot(calls, fetches=1, scans=1)
 
     def test_changed_lockfile_uses_one_snapshot_and_allows_inherited_findings(self):
         result, report, _, calls = self.run_audit(
@@ -482,12 +491,7 @@ class AuditTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("(inherited)", report)
-        self.assertEqual(len(calls), 2)
-        self.assertNotIn("--no-fetch", calls[0])
-        self.assertIn("--no-fetch", calls[1])
-        self.assertEqual(
-            calls[0][calls[0].index("--db") + 1], calls[1][calls[1].index("--db") + 1]
-        )
+        self.assert_fetches_then_one_snapshot(calls, fetches=1, scans=2)
 
     def test_equal_counts_do_not_hide_replacement_or_version_changes(self):
         for finding in (B, [*A[:2], "0.4.2"]):
@@ -545,7 +549,7 @@ class AuditTests(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, status, result.stderr)
                 self.assertEqual(outputs, f"findings={str(bool(findings)).lower()}\n")
-                self.assertEqual(len(calls), 1)
+                self.assert_fetches_then_one_snapshot(calls, fetches=1, scans=1)
 
     def test_incomplete_scans_never_claim_a_clean_result(self):
         # Every malformed report fails the same schema check, so one per mode
@@ -596,13 +600,10 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("ctutils 0.4.3` (inherited)", report)
         self.assertIn("other 1.0.0` (blocking)", report)
-        # The root once, unchanged, then the desktop head and its base, all
-        # against the database the first audit fetched.
-        self.assertEqual(len(calls), 3)
-        self.assertNotIn("--no-fetch", calls[0])
-        self.assertTrue(all("--no-fetch" in call for call in calls[1:]))
-        databases = {call[call.index("--db") + 1] for call in calls}
-        self.assertEqual(len(databases), 1)
+        # Both heads fetch, or the desktop's crates are missing from the index
+        # and never checked for a yank. Then the root once, unchanged, and the
+        # desktop head and its base.
+        self.assert_fetches_then_one_snapshot(calls, fetches=2, scans=3)
 
     def test_a_desktop_lockfile_the_merge_adds_inherits_nothing(self):
         result, report, _, _ = self.run_audit(
@@ -629,7 +630,7 @@ class AuditTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("(inherited)", report)
-        self.assertEqual(len(calls), 2)
+        self.assert_fetches_then_one_snapshot(calls, fetches=2, scans=2)
 
     def test_warnings_remain_visible_without_blocking(self):
         result, report, _, _ = self.run_audit(
