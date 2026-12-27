@@ -62,6 +62,16 @@ pub(crate) async fn check_live_session_at(
     .await
 }
 
+/// One checkpoint, read whole: the reader can install a newer one at any time,
+/// so a handle and a time read apart may not belong together. It holds a key,
+/// so it has no `Debug`.
+pub(crate) struct ResumePoint {
+    pub(crate) key: String,
+    pub(crate) handle: String,
+    /// `None` for a handle the socket was opened with.
+    pub(crate) received_at: Option<std::time::Instant>,
+}
+
 impl GeminiLiveSession {
     /// What Gemini said about this socket's credential, if it said anything.
     fn reported_failure(&self) -> Option<CredentialFailure> {
@@ -81,15 +91,20 @@ impl GeminiLiveSession {
         }
     }
 
-    /// The key and resumption handle a replacement may resume on: none once
-    /// what Gemini said about this socket's key moved selection off it.
-    pub(crate) fn recovery_handle(&self, keys: &GeminiKeys) -> Option<(String, String)> {
+    /// Where a replacement may resume: nowhere once what Gemini said about this
+    /// socket's key moved selection off it.
+    pub(crate) fn resume_point(&self, keys: &GeminiKeys) -> Option<ResumePoint> {
         let key = self.credential.as_ref()?;
         self.record_failure(keys);
         if keys.select().ok().as_ref() != Some(key) {
             return None;
         }
-        Some((key.clone(), self.resumption_handle()?))
+        let checkpoint = locked(&self.checkpoint);
+        Some(ResumePoint {
+            key: key.clone(),
+            handle: checkpoint.handle.clone()?,
+            received_at: checkpoint.at,
+        })
     }
 
     pub(crate) fn startup_error(

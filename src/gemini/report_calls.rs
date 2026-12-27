@@ -2,6 +2,7 @@
 //! budget, repairing a response that does not fit the schema, salvaging what
 //! can be kept, and telling a retryable failure from one that is not.
 
+use super::http_calls::body_stage;
 use super::*;
 
 /// Gemini answers 503 often enough that a single attempt loses reports for a
@@ -710,14 +711,10 @@ pub(super) fn report_attempt_failure(
     let (stage, status) = match response {
         Err(error) => match error.downcast_ref::<ApiFailure>() {
             Some(failure) => ("http_status", Some(failure.status)),
-            None if error
-                .downcast_ref::<reqwest::Error>()
-                .is_some_and(reqwest::Error::is_decode) =>
-            {
-                ("decode", None)
-            }
-            None if error.is::<std::io::Error>() => ("body_limit", None),
-            None => ("send_or_timeout", None),
+            None => match body_stage(error.as_ref()) {
+                "body_read" => ("send_or_timeout", None),
+                stage => (stage, None),
+            },
         },
         Ok(value) if gemini_text(value).is_none() => ("no_text", None),
         Ok(_) => return None,

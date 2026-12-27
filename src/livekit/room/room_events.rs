@@ -37,6 +37,11 @@ impl<Event> RoomEventReader<Event> {
         self.deferred = events.into();
     }
 
+    /// Holds one event already read, to be read again next.
+    pub(in crate::livekit) fn put_back(&mut self, event: Event) {
+        self.deferred.push_front((Instant::now(), event));
+    }
+
     async fn recv_timed(&mut self) -> Option<(Instant, Event)> {
         match self.deferred.pop_front() {
             Some(event) => Some(event),

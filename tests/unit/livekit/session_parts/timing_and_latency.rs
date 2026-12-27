@@ -350,3 +350,64 @@ async fn a_finished_turn_logs_its_timing_line_and_no_turn_logs_none() {
     );
     assert!(log.trim_end().ends_with("outcome=audio"), "{log}");
 }
+
+/// The provider can send a reply's transcription after its `TurnComplete`, and
+/// the runtime takes it as that reply's tail. The latency trace must agree: a
+/// trace opened for it has no completion to close it, and the next reply is
+/// then measured from the tail instead of from its own question.
+#[tokio::test]
+async fn a_trailing_transcript_opens_no_latency_trace() {
+    let mut harness = Harness::new().await;
+    harness.event(reply_audio()).await;
+    harness.event(GeminiEvent::TurnComplete).await;
+    assert!(!harness.turn.probes.latency.is_open());
+    harness.says("The tail of the finished reply.").await;
+    assert!(!harness.turn.activity.generating);
+    assert!(!harness.turn.probes.latency.is_open());
+
+    // Output of a generation under way still opens one.
+    harness
+        .event(GeminiEvent::Text("A new reply.".into()))
+        .await;
+    assert!(harness.turn.probes.latency.is_open());
+}
+
+/// A close ends what either speaker's turn holds, words or not: an artifact
+/// left in the accumulator would open the next turn in front of its words.
+#[tokio::test]
+async fn an_artifact_held_at_a_close_does_not_open_the_next_turn() {
+    let mut harness = Harness::new().await;
+    harness.hears("#hashtag").await;
+    harness.close();
+    harness.hears("Two loops.").await;
+    harness.close();
+
+    assert_eq!(
+        harness.turn.state.transcript,
+        [format!("{CANDIDATE_SPEAKER}: Two loops.")]
+    );
+    let published = harness.segments().await;
+    let finals: Vec<_> = published
+        .iter()
+        .filter_map(|(text, last)| last.then_some(text.as_str()))
+        .collect();
+    assert_eq!(finals, ["Two loops."]);
+    let ledger = &harness.turn.state.evidence_ledger;
+    assert_eq!(ledger.conversation.candidate_turns, 1);
+}
+
+/// Room noise is transcribed as an artifact and no words, so there is nothing
+/// for the page to show until the first word.
+#[tokio::test]
+async fn a_turn_holding_only_an_artifact_publishes_no_interim() {
+    let mut harness = Harness::new().await;
+    harness.hears("#hashtag").await;
+    harness.says("#hashtag").await;
+    assert_eq!(harness.segments().await, []);
+
+    harness.hears(" Two loops.").await;
+    assert_eq!(
+        harness.segments().await,
+        [("Two loops.".to_string(), false)]
+    );
+}

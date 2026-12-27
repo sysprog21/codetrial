@@ -56,6 +56,20 @@ fn a_final_replaces_its_waiting_update_and_is_never_replaced_itself() {
     );
 }
 
+/// The artifact can arrive in halves, so a view showing the first half is
+/// withdrawn by the wordless one that replaces it.
+#[test]
+fn a_view_with_no_words_is_not_sent_and_withdraws_the_one_waiting() {
+    let mut pending = Pending::default();
+    pending.push(segment("candidate-1", "#hash", false));
+    pending.push(segment("interviewer-1", "Go ahead.", true));
+    pending.push(segment("candidate-1", "", false));
+    assert_eq!(
+        drain(&mut pending),
+        [segment("interviewer-1", "Go ahead.", true)]
+    );
+}
+
 #[tokio::test]
 async fn flushing_a_writer_that_never_sent_returns_at_once() {
     let writer = TranscriptWriter::default();

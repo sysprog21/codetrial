@@ -461,10 +461,10 @@ async fn report_failover_preserves_the_live_key_and_resumption_handle() {
     );
     assert_eq!(keys.select_report().unwrap(), "surface-sticky-b");
     assert_eq!(keys.select().unwrap(), "surface-sticky-a");
-    assert_eq!(
-        session.recovery_handle(&keys),
-        Some(("surface-sticky-a".into(), "working-handle".into()))
-    );
+    let point = session.resume_point(&keys).unwrap();
+    assert_eq!(point.key, "surface-sticky-a");
+    assert_eq!(point.handle, "working-handle");
+    assert_eq!(point.received_at, None);
     let _ = session.shutdown().await;
     server.abort();
 }
@@ -778,7 +778,7 @@ async fn live_quota_close_discards_the_handle_before_selecting_a_backup() {
             .unwrap();
     session.credential = Some(keys.select().unwrap());
     assert!(session.next_event().await.is_none());
-    assert!(session.recovery_handle(&keys).is_none());
+    assert!(session.resume_point(&keys).is_none());
     assert_eq!(keys.select().unwrap(), "live-close-second");
     server.await.unwrap();
     let _ = session.shutdown().await;
@@ -1314,6 +1314,16 @@ fn drawing_credit_requests_repair_and_keeps_a_salvage() {
     );
 }
 
+/// `raw` as the salvage of a coding interview that received a drawing.
+fn without_drawings(raw: Value) -> (Value, usize) {
+    crate::agent::sanitize_example_drawing_candidate(
+        raw,
+        report_problem(),
+        InterviewMode::Coding,
+        true,
+    )
+}
+
 #[test]
 fn repeated_drawing_advice_keeps_the_report_without_visual_feedback() {
     for text in [
@@ -1324,12 +1334,7 @@ fn repeated_drawing_advice_keeps_the_report_without_visual_feedback() {
         raw["codingFeedback"]["improvements"][0] = json!(text);
         raw["improvementPlan"][0]["weakness"] = json!(text.to_lowercase().trim_end_matches('.'));
         raw["summary"] = json!(format!("You explained a map-based approach. {text}"));
-        let (clean, _) = crate::agent::sanitize_example_drawing_candidate(
-            raw.clone(),
-            report_problem(),
-            InterviewMode::Coding,
-            true,
-        );
+        let (clean, _) = without_drawings(raw.clone());
         crate::agent::validate_report_for_round(
             &clean,
             report_problem(),
@@ -1384,12 +1389,7 @@ fn example_mutation_sanitizing_requires_received_coding_ink() {
 #[test]
 fn example_mutation_summary_counts_one_edit_and_keeps_spoken_evidence() {
     let raw = json!({"summary": "You explained a map. Your drawing was clear.", "codingScore": 75});
-    let (clean, count) = crate::agent::sanitize_example_drawing_candidate(
-        raw,
-        report_problem(),
-        InterviewMode::Coding,
-        true,
-    );
+    let (clean, count) = without_drawings(raw);
     assert_eq!(count, 1);
     assert_eq!(clean["summary"], "You explained a map.");
     assert_eq!(clean["codingScore"], 75);
@@ -1403,12 +1403,7 @@ fn example_mutation_feedback_labels_and_linked_weakness_counts() {
         "communicationFeedback": {"strengths": [text]},
         "improvementPlan": [{"weakness": text}],
     });
-    let (clean, count) = crate::agent::sanitize_example_drawing_candidate(
-        raw,
-        report_problem(),
-        InterviewMode::Coding,
-        true,
-    );
+    let (clean, count) = without_drawings(raw);
     assert_eq!(count, 4, "three feedback entries and one linked weakness");
     assert_eq!(
         clean["codingFeedback"]["strengths"][0],
@@ -1429,12 +1424,7 @@ fn example_mutation_practice_fields_count_each_removed_reference() {
     let text = "Your drawing showed understanding.";
     let raw = json!({"improvementPlan": [{"weakness": text, "drill": text,
         "successCriterion": text, "phase": "algorithm", "durationMin": 5}]});
-    let (clean, count) = crate::agent::sanitize_example_drawing_candidate(
-        raw,
-        report_problem(),
-        InterviewMode::Coding,
-        true,
-    );
+    let (clean, count) = without_drawings(raw);
     assert_eq!(count, 3);
     assert_eq!(
         clean["improvementPlan"][0]["weakness"],
@@ -1459,12 +1449,7 @@ fn example_mutation_self_review_counts_removals_and_preserves_empty_lists() {
         {"selfReview": ["Your sketch was clear."]},
         {"selfReview": []},
     ]});
-    let (clean, count) = crate::agent::sanitize_example_drawing_candidate(
-        raw,
-        report_problem(),
-        InterviewMode::Coding,
-        true,
-    );
+    let (clean, count) = without_drawings(raw);
     assert_eq!(count, 2);
     assert_eq!(
         clean["improvementPlan"][0]["selfReview"],
@@ -1484,12 +1469,7 @@ fn example_mutation_follow_up_counts_edits_and_keeps_conversation() {
         {"assessment": "Your sketch was clear."},
         {"assessment": null},
     ]});
-    let (clean, count) = crate::agent::sanitize_example_drawing_candidate(
-        raw,
-        report_problem(),
-        InterviewMode::Coding,
-        true,
-    );
+    let (clean, count) = without_drawings(raw);
     assert_eq!(count, 2);
     assert_eq!(
         clean["followUps"][0]["assessment"],
@@ -3290,10 +3270,10 @@ async fn retiring_a_session_keeps_its_usage_and_leaves_a_closed_placeholder() {
     session.credential = Some("retirement-fixture-key".into());
     let mut retired = session.retire();
     let keys = GeminiKeys::single("retirement-fixture-key");
-    assert_eq!(
-        retired.recovery_handle(&keys),
-        Some(("retirement-fixture-key".into(), "retired-checkpoint".into())),
-    );
+    let point = retired.resume_point(&keys).unwrap();
+    assert_eq!(point.key, "retirement-fixture-key");
+    assert_eq!(point.handle, "retired-checkpoint");
+    assert!(point.received_at.is_some());
     assert_eq!(retired.input_cause, Some("turn"));
     assert!(!retired.gone());
     assert!(session.gone());
@@ -3589,7 +3569,7 @@ async fn the_reader_keeps_the_latest_handle_after_the_socket_closes() {
         Some("handle-latest")
     );
     assert!(
-        session.checkpoint_age().is_some(),
+        session.checkpoint_at().is_some(),
         "a checkpoint this socket received is dated"
     );
     server.await.unwrap();
@@ -3614,7 +3594,7 @@ async fn a_resumed_session_keeps_its_handle_until_a_new_one_arrives() {
     assert_eq!(session.next_event().await, None);
     assert_eq!(session.resumption_handle().as_deref(), Some("handle-in"));
     assert_eq!(
-        session.checkpoint_age(),
+        session.checkpoint_at(),
         None,
         "an inherited checkpoint is not one this socket can date"
     );

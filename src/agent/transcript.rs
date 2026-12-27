@@ -265,7 +265,8 @@ pub struct SpeakerTurn {
 impl SpeakerTurn {
     /// Adds a fragment to this turn and to the session transcript, replacing
     /// the line the turn already owns rather than appending another one.
-    /// Returns the whole turn so far, which is what gets published.
+    /// Returns the whole turn so far, which is what gets published once it has
+    /// words.
     pub fn record(
         &mut self,
         transcript: &mut Vec<String>,
@@ -293,9 +294,9 @@ impl SpeakerTurn {
         let spoken = spoken_text(&self.text);
 
         // A turn that is nothing but artifact has not said anything yet.
-        // Opening a line for it puts a speaker with no words into the report
-        // and publishes an empty live segment; the line opens when the first
-        // real word arrives, which for a split token is the next fragment.
+        // Opening a line for it puts a speaker with no words into the report;
+        // the line opens when the first real word arrives, which for a split
+        // token is the next fragment.
         if spoken.is_empty() {
             return spoken;
         }
