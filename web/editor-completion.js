@@ -1,3 +1,4 @@
+import { isModifierKey } from "./editor.js";
 import { IDENTIFIER_PART, IDENTIFIER_START } from "./identifiers.js";
 
 const word = new RegExp(
@@ -232,7 +233,7 @@ export function mountEditorCompletion(
               current.names.length,
           );
         }
-      } else if (!["Alt", "Control", "Meta", "Shift"].includes(event.key)) {
+      } else if (!isModifierKey(event)) {
         dismiss();
       }
     },

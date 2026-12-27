@@ -3045,6 +3045,54 @@ it("the editor leaves input-method keys and chords alone, and its indents can be
   assert.equal(await prevented({ key: "Tab" }), false);
 });
 
+for (const action of [
+  "click in the editor",
+  "blur and refocus",
+  "click away and back",
+  "text input without a keydown",
+]) {
+  it(`the task editor clears F2 after ${action}`, async (t) => {
+    const { page } = await pageFor(t);
+    await start(page);
+    const editor = page.locator("#code");
+    await editor.fill("value");
+    await editor.press("F2");
+    if (action === "text input without a keydown") {
+      await editor.evaluate((node) =>
+        node.setSelectionRange(node.value.length, node.value.length),
+      );
+      await page.keyboard.insertText("X");
+    } else if (action === "blur and refocus") {
+      await page.locator("#target").focus();
+      assert.equal(
+        await editor.evaluate((node) => node === document.activeElement),
+        false,
+      );
+      await editor.focus();
+    } else {
+      if (action === "click away and back")
+        await page.locator("#title").click();
+      await editor.click();
+    }
+    assert.equal(
+      await editor.evaluate((node) => node === document.activeElement),
+      true,
+    );
+    await editor.evaluate((node) =>
+      node.setSelectionRange(node.value.length, node.value.length),
+    );
+    await page.keyboard.press("Tab");
+    assert.equal(
+      await editor.inputValue(),
+      action === "text input without a keydown" ? "valueX    " : "value    ",
+    );
+    assert.equal(
+      await editor.evaluate((node) => node === document.activeElement),
+      true,
+    );
+  });
+}
+
 it("each recovery button does what its label says", async (t) => {
   await t.test("Reload reloads", async (t) => {
     const ctx = await pageFor(t);

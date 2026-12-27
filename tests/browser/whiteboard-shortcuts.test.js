@@ -373,7 +373,7 @@ for (const mac of [false, true]) {
       );
       assert.deepEqual((await inspect(page)).strokes, drawn);
     }
-    assert.equal(await dispatch({}), true);
+    assert.equal(await dispatch({ key: "\u{10400}" }), true);
     assert.equal((await inspect(page)).strokes.length, 1);
     assert.equal(
       await dispatch({

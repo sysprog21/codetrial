@@ -491,6 +491,46 @@ test("history input types are canceled and use the page history", async (t) => {
 });
 
 for (const inputType of ["historyUndo", "historyRedo"]) {
+  for (const atBoundary of [false, true]) {
+    test(`${inputType} from the menu clears Tab exit${atBoundary ? " at the boundary" : ""}`, async (t) => {
+      const ctx = await editorPage(t);
+      await ctx.editor.fill("value");
+      await ctx.append("X");
+      if (inputType === "historyRedo") await ctx.undo();
+      if (atBoundary) await ctx.select("javascript");
+      const before = await ctx.value();
+      await ctx.editor.focus();
+      await ctx.page.keyboard.press("Escape");
+      const canceled = await ctx.editor.evaluate((node, inputType) => {
+        const event = new InputEvent("beforeinput", {
+          inputType,
+          bubbles: true,
+          cancelable: true,
+        });
+        node.dispatchEvent(event);
+        return event.defaultPrevented;
+      }, inputType);
+      assert.equal(canceled, true);
+      const expected = atBoundary
+        ? before
+        : inputType === "historyUndo"
+          ? "value"
+          : "valueX";
+      assert.equal(await ctx.value(), expected);
+      await ctx.editor.evaluate((node) =>
+        node.setSelectionRange(node.value.length, node.value.length),
+      );
+      await ctx.page.keyboard.press("Tab");
+      assert.equal(await ctx.value(), `${expected}    `);
+      assert.equal(
+        await ctx.editor.evaluate((node) => node === document.activeElement),
+        true,
+      );
+    });
+  }
+}
+
+for (const inputType of ["historyUndo", "historyRedo"]) {
   for (const beforeInput of [false, true]) {
     test(`${inputType} boundary repair preserves a moved selection with ${beforeInput ? "non-cancelable beforeinput" : "input only"}`, async (t) => {
       const ctx = await editorPage(t);

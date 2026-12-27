@@ -5,6 +5,7 @@ import { highlight } from "./highlight.js";
 import { indentGuides } from "./indent-guides.js";
 import { tokenize } from "./tokenizer.js";
 import {
+  createTabIndent,
   matchingBrackets,
   indentNewline,
   indentSelection,
@@ -101,13 +102,13 @@ export function mountWorkspace({
     return mountControlledWorkspace(nodes, controller);
   }
   const cleanups = [];
-  let tabLeaves = false;
   let running = false;
   const listen = (node, event, handler) => {
     if (!node) return;
     node.addEventListener(event, handler);
     cleanups.push(() => node.removeEventListener(event, handler));
   };
+  const tabIndent = createTabIndent(nodes.editor, { listen });
   const cache = { lines: 0, editor: null, frame: null };
   function paint() {
     if (nodes.editorHighlight && nodes.editorLines) {
@@ -154,15 +155,10 @@ export function mountWorkspace({
     }
   });
   listen(nodes.editor, "keydown", (event) => {
-    if (readOnly || event.isComposing || event.keyCode === 229) return;
-    if (event.key === "Escape") {
-      tabLeaves = true;
-      return;
-    }
-    if (["Shift", "Control", "Alt", "Meta"].includes(event.key)) return;
-    const leaves = tabLeaves;
-    tabLeaves = false;
-    if (event.key === "Tab" && !leaves) {
+    if (readOnly) return;
+    const indents = tabIndent.indents(event);
+    if (indents === null) return;
+    if (indents) {
       event.preventDefault();
       edit(
         indentSelection(
@@ -199,9 +195,6 @@ export function mountWorkspace({
     }
   });
   listen(nodes.editor, "scroll", () => syncWorkspaceScroll(nodes));
-  listen(nodes.editor, "blur", () => {
-    tabLeaves = false;
-  });
   listen(nodes.run, "click", async () => {
     if (readOnly || running) return;
     running = true;
@@ -278,23 +271,21 @@ function mountControlledWorkspace(nodes, c) {
   // Tab indents, so it cannot also move focus. Escape arms the next Tab to do
   // that instead, or a candidate driving the page from the keyboard is stuck
   // in the textarea with no way out.
-  let tabLeavesEditor = false;
-  // Escape arms only the keyboard's next move. A click in the editor is the
-  // candidate editing again, and a blur means they left some other way, so
-  // neither may leave the next Tab armed.
-  for (const type of ["pointerdown", "blur"]) {
-    nodes.editor.addEventListener(type, () => {
-      tabLeavesEditor = false;
-    });
+  const tabIndent = createTabIndent(nodes.editor);
+  function restoreEditorHistory(redo, repair = false) {
+    // History is an editing action even when the controller has no entry to
+    // restore, and its synthetic input cannot clear the pending Tab exit.
+    tabIndent.reset();
+    c.restoreEditorHistory(redo, repair);
   }
   nodes.editor.addEventListener("keydown", (event) => {
-    // The input method's own keys, its Tab included, until it commits.
-    if (event.isComposing || event.keyCode === 229) return;
+    const indents = tabIndent.indents(event);
+    if (indents === null) return;
     const history = historyKeystroke(event, c.mac);
     if (history) {
       event.preventDefault();
       if (!nodes.editor.disabled && !nodes.editor.readOnly)
-        c.restoreEditorHistory(history === "redo");
+        restoreEditorHistory(history === "redo");
       return;
     }
     if (isFindKeystroke(event, c.mac)) {
@@ -315,18 +306,6 @@ function mountControlledWorkspace(nodes, c) {
       ].includes(event.key)
     )
       c.editorHistory.breakGroup();
-    if (event.key === "Escape") {
-      // A repeat is of a press already counted here, or of the one that closed
-      // the find panel, which is not a press in the editor.
-      if (!event.repeat) tabLeavesEditor = true;
-      return;
-    }
-    // A modifier's own keydown must not disarm it. Shift fires one of its own
-    // before Tab does, so without this Escape then Shift+Tab outdents instead
-    // of moving focus backwards, and reverse tab order has no way out at all.
-    if (["Shift", "Control", "Alt", "Meta"].includes(event.key)) return;
-    const indents = event.key === "Tab" && !tabLeavesEditor;
-    tabLeavesEditor = false;
     if (isToggleCommentKeystroke(event)) {
       const toggled = toggleLineComment(
         nodes.editor.value,
@@ -366,7 +345,7 @@ function mountControlledWorkspace(nodes, c) {
       if (event.cancelable) {
         event.preventDefault();
         if (!nodes.editor.disabled && !nodes.editor.readOnly)
-          c.restoreEditorHistory(event.inputType === "historyRedo");
+          restoreEditorHistory(event.inputType === "historyRedo");
       } else if (!nodes.editor.disabled && !nodes.editor.readOnly) {
         // selectionchange may still be queued when this action starts.
         c.observedEditor = editorSnapshot(nodes.editor);
@@ -471,7 +450,7 @@ function mountControlledWorkspace(nodes, c) {
       ) {
         // Non-cancelable native edits can notify only after writing. Discard
         // that result and replay the current language's edit.
-        c.restoreEditorHistory(event.inputType === "historyRedo", true);
+        restoreEditorHistory(event.inputType === "historyRedo", true);
         return;
       }
       if (!c.editorComposition && !c.editorDrag) {
@@ -495,9 +474,7 @@ function mountControlledWorkspace(nodes, c) {
   });
   return {
     paint: c.paintEditor,
-    resetTabExit() {
-      tabLeavesEditor = false;
-    },
+    resetTabExit: tabIndent.reset,
     destroy() {},
   };
 }

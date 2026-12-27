@@ -768,6 +768,129 @@ for (const [name, code, start, end, expected] of [
   });
 }
 
+for (const { name, value, start, text, expected, caret } of [
+  {
+    name: "opening",
+    value: "value",
+    start: 5,
+    text: "(",
+    expected: "value(    )",
+    caret: 10,
+  },
+  {
+    name: "closing",
+    value: "value()",
+    start: 6,
+    text: ")",
+    expected: "value()    ",
+    caret: 11,
+  },
+]) {
+  it(`intercepted ${name} bracket input clears Tab exit without a keydown`, async (t) => {
+    const { page, errors } = await editorPage(t);
+    await setCode(page, value, start);
+    await page.keyboard.press("Escape");
+    await page.keyboard.insertText(text);
+    assert.deepEqual(await caretState(page), {
+      value: "value()",
+      start: caret - 4,
+      end: caret - 4,
+    });
+    await page.keyboard.press("Tab");
+    assert.deepEqual(await caretState(page), {
+      value: expected,
+      start: caret,
+      end: caret,
+    });
+    assert.equal(
+      await page
+        .locator("#editor")
+        .evaluate((e) => document.activeElement === e),
+      true,
+    );
+    assert.deepEqual(errors, []);
+  });
+}
+
+for (const ime of [{ isComposing: true }, { keyCode: 229 }]) {
+  it(`input-method keys preserve Tab exit until text input (${Object.keys(ime)[0]})`, async (t) => {
+    const { page, errors } = await editorPage(t);
+    await setCode(page, "value");
+    const dispatch = (key, modifiers = {}) =>
+      page.locator("#editor").evaluate(
+        (editor, options) => {
+          const event = new KeyboardEvent("keydown", {
+            bubbles: true,
+            cancelable: true,
+            ...options,
+          });
+          editor.dispatchEvent(event);
+          return event.defaultPrevented;
+        },
+        { key, ...modifiers, ...ime },
+      );
+    for (const [key, modifiers] of [
+      ["Tab"],
+      ["Escape"],
+      ["z", { ctrlKey: true }],
+      ["z", { metaKey: true }],
+      ["/", { ctrlKey: true }],
+      ["/", { metaKey: true }],
+    ])
+      assert.equal(await dispatch(key, modifiers), false, key);
+    assert.deepEqual(await caretState(page), {
+      value: "value",
+      start: 5,
+      end: 5,
+    });
+    await page.keyboard.press("Tab");
+    assert.equal((await caretState(page)).value, "value    ");
+    assert.equal(
+      await page
+        .locator("#editor")
+        .evaluate((e) => document.activeElement === e),
+      true,
+    );
+    await page.keyboard.press("Escape");
+    assert.equal(await dispatch("Tab"), false);
+    await page.keyboard.press("Tab");
+    assert.equal((await caretState(page)).value, "value    ");
+    assert.equal(
+      await page
+        .locator("#editor")
+        .evaluate((e) => document.activeElement === e),
+      false,
+    );
+    await setCode(page, "value");
+    // Some edits notify only through input. Hide beforeinput from the page
+    // without canceling the native edit, so this pins the input-only reset.
+    await page.locator("#editor").evaluate((editor) => {
+      editor.addEventListener(
+        "beforeinput",
+        (event) => event.stopImmediatePropagation(),
+        { capture: true, once: true },
+      );
+    });
+    await page.keyboard.press("Escape");
+    assert.equal(await dispatch("Enter"), false);
+    // insertText emits input without a non-composing keydown to clear the exit.
+    await page.keyboard.insertText("X");
+    await page.keyboard.press("Tab");
+    assert.deepEqual(await caretState(page), {
+      value: "valueX    ",
+      start: 10,
+      end: 10,
+    });
+    assert.equal(
+      await page
+        .locator("#editor")
+        .evaluate((e) => document.activeElement === e),
+      true,
+    );
+    assert.deepEqual(errors, []);
+  });
+}
+
 it("a click back into the editor after Escape lets Tab indent again", async (t) => {
   const { page, errors } = await editorPage(t);
   await setCode(page, "x");
