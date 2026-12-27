@@ -76,13 +76,13 @@ impl<'a> Evidence<'a> {
         self.runs.get(id).map(|run| run.total)
     }
 
-    /// Whether a check left unresolved kept one of `turn_ids`.
+    /// Whether one of `turn_ids` left a check unresolved that still is.
     pub fn unresolved_check_kept_any(&self, turn_ids: &[&str]) -> bool {
         self.checks.values().any(|check| {
             check.state == CheckState::Unresolved
                 && turn_ids
                     .iter()
-                    .any(|id| check.turn_ids.iter().any(|turn| turn == id))
+                    .any(|id| check.unresolved_turn_ids.contains(*id))
         })
     }
 

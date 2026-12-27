@@ -165,6 +165,9 @@ pub struct Check {
     /// the evidence that used it, not the whole check: an independent turn
     /// stays independent when a later turn on the same check follows a hint.
     pub turn_support: BTreeMap<String, Support>,
+    /// The turns that left the check unresolved since it was last covered, the
+    /// only ones a zero may cite.
+    pub unresolved_turn_ids: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -432,6 +435,7 @@ impl TaskSession {
                         revision_ids: Vec::new(),
                         turn_ids: Vec::new(),
                         turn_support: BTreeMap::new(),
+                        unresolved_turn_ids: BTreeSet::new(),
                     },
                 )
             })
@@ -1160,6 +1164,11 @@ impl TaskSession {
         }
         let check = self.checks.get_mut(id).expect("checked above");
         check.state = state.expect("checked above");
+        if check.state == CheckState::Unresolved {
+            check.unresolved_turn_ids.insert(turn_id.to_owned());
+        } else {
+            check.unresolved_turn_ids.clear();
+        }
         if check.support == Support::None || support == Support::TargetedFollowup {
             check.support = support;
             check.support_request_id = support_request_id;
