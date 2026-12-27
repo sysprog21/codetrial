@@ -34,10 +34,11 @@ export const judges = Object.fromEntries(
 export const runJsWorkerCase = (problem, source, input) =>
   runJsWorker(source, { ...judges[problem], cases: [{ input }] })[0];
 
-/// Run a boolean solver on the worker's decoded arguments. A worker error
-/// or a non-boolean result must fail the test, not count as a rejected case.
-export const booleanInWorker =
-  (problem, params, body) =>
+/// Run a solver that returns a `type` on the worker's decoded arguments. A
+/// worker error or a result of another type must fail the test, not count as a
+/// rejected case.
+export const typedInWorker =
+  (problem, params, body, type) =>
   (...input) => {
     const { actual, error } = runJsWorkerCase(
       problem,
@@ -45,9 +46,13 @@ export const booleanInWorker =
       input,
     );
     assert.equal(error, undefined);
-    assert.equal(typeof actual, "boolean");
+    assert.equal(typeof actual, type);
     return actual;
   };
+
+/// `typedInWorker` for a solver that answers true or false.
+export const booleanInWorker = (problem, params, body) =>
+  typedInWorker(problem, params, body, "boolean");
 
 /// The built-in case `label` of `problem`, which a test pinning a wrong
 /// solution to it must still find, so dropping the case fails by its name.
