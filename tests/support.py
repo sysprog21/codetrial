@@ -186,3 +186,31 @@ def run_block(text):
             break
         body.append(line[width:])
     return "\n".join(body)
+
+
+# The shell Actions runs a Linux step's `run:` with: `bash -e` when the step
+# names none, and `bash -eo pipefail` for `shell: bash`. Any other value, a
+# custom `bash -e {0}` included, is a KeyError, so a test cannot silently run
+# a step under the wrong options.
+ACTIONS_SHELLS = {
+    None: ["bash", "-e"],
+    "bash": ["bash", "--noprofile", "--norc", "-eo", "pipefail"],
+}
+
+
+def actions_shell(step):
+    """The command line Actions runs step's `run: |` with, before `-c script`.
+
+    Only a `shell:` of the step itself counts, at the column of its `run: |`
+    or as the `- ` item's first key, so a line of the script, indented
+    deeper, or an `env:` entry named `run` does not move it. Any value but
+    `bash`, written as the workflows write it, is a KeyError. A job or
+    workflow `defaults:` is not read; test_audit.py refuses one.
+    """
+    key = re.search(r"^( *)run: \|\n", step, re.M)
+    if key is None:
+        raise AssertionError("run block is no longer in the workflow")
+    n = len(key[1])
+    own = rf"^(?: {{{n}}}| {{{n - 2}}}- )shell:[ \t]*(.*?)(?:[ \t]+#.*)?$"
+    named = re.search(own, step, re.M)
+    return ACTIONS_SHELLS[named[1].strip("'\"") if named else None]

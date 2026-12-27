@@ -17,6 +17,11 @@ CARGO = support.stub("audit/cargo-audit.py")
 
 GH = support.stub("audit/gh.py")
 
+# On PATH beside the gh stub, so the structure step hashes its findings on a
+# host without sha256sum, such as macOS, and every host hashes them alike.
+SHA256SUM = support.stub("audit/sha256sum.py")
+
+
 A = ["RUSTSEC-2026-0385", "ctutils", "0.4.3"]
 B = ["RUSTSEC-2026-9999", "other", "1.0.0"]
 ISSUE = {
@@ -48,16 +53,27 @@ class AuditTests(unittest.TestCase):
         fail="",
         comments=(),
         title="Dependency security audit",
+        tracking=None,
+        env=(),
     ):
-        workflow = (support.ROOT / ".github/workflows/audit.yml").read_text()
-        tracking = support.step(support.job("audit", workflow), "Track remediation")
+        """Run a tracking step against the `gh` stub.
+
+        The audit's step by default; `tracking` names another step that makes
+        the same `gh` calls, with `env` for the inputs it reads. Every body the
+        step sends must be `current`, unless it is None; the bodies are
+        returned so a caller can learn what a step writes.
+        """
+        if tracking is None:
+            workflow = (support.ROOT / ".github/workflows/audit.yml").read_text()
+            tracking = support.step(support.job("audit", workflow), "Track remediation")
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / "audit.md").write_text(current)
+            if current is not None:
+                (root / "audit.md").write_text(current)
             support.write_executable(root / "gh", GH)
+            support.write_executable(root / "sha256sum", SHA256SUM)
             result = subprocess.run(
-                # Actions runs bash steps with errexit and pipefail.
-                ["bash", "-euo", "pipefail", "-c", support.run_block(tracking)],
+                [*support.actions_shell(tracking), "-c", support.run_block(tracking)],
                 env={
                     **os.environ,
                     "PATH": str(root) + os.pathsep + os.environ["PATH"],
@@ -70,6 +86,7 @@ class AuditTests(unittest.TestCase):
                     "FINDINGS": findings,
                     "GH_REPO": "sysprog21/codetrial",
                     "AUDIT_TITLE": title,
+                    **dict(env),
                 },
                 capture_output=True,
                 text=True,
@@ -82,16 +99,27 @@ class AuditTests(unittest.TestCase):
             self.assertIn("--paginate", calls[0])
             self.assertIn("--slurp", calls[0])
             self.assertIn("state=all", calls[0])
+            bodies = []
             for call in calls[1:]:
-                if "--body-file" in call:
+                # Every write and lookup acts on the tracking issue, 42; a new
+                # issue has no number yet, and the next run finds it by title.
+                if call[0] == "api":
                     self.assertEqual(
-                        Path(call[call.index("--body-file") + 1]).read_text(), current
+                        call[-1], "repos/sysprog21/codetrial/issues/42/comments"
                     )
-            return result, calls
+                elif call[1] == "create":
+                    self.assertEqual(call[call.index("--title") + 1], title)
+                else:
+                    self.assertEqual(call[2], "42")
+                if "--body-file" in call:
+                    bodies.append(Path(call[call.index("--body-file") + 1]).read_text())
+                    if current is not None:
+                        self.assertEqual(bodies[-1], current)
+            return result, calls, bodies
 
     @unittest.skipUnless(shutil.which("jq"), "jq is not installed")
     def test_clean_avatar_scan_cannot_close_a_dependency_issue(self):
-        result, calls = self.run_tracking(
+        result, calls, _ = self.run_tracking(
             [[ISSUE]], findings="false", title="Avatar asset availability audit"
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -99,7 +127,7 @@ class AuditTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("jq"), "jq is not installed")
     def test_avatar_failure_creates_its_own_tracking_issue(self):
-        result, calls = self.run_tracking(
+        result, calls, _ = self.run_tracking(
             [[ISSUE]], title="Avatar asset availability audit"
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -120,7 +148,8 @@ class AuditTests(unittest.TestCase):
         self.assertIn("AUDIT_TITLE: ${{ matrix.title }}", tracking)
         installation = support.step(job, "Install cargo-audit")
         self.assertIn("if: matrix.kind == 'dependency'", installation)
-        command = support.run_block(support.step(job, "Audit main"))
+        audit = support.step(job, "Audit main")
+        command = support.run_block(audit)
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             stub = '#!/bin/sh\nprintf "%s\\n" "$0 $*" >> "$AUDIT_CALLS"\nexit "$AUDIT_EXIT"\n'
@@ -134,7 +163,7 @@ class AuditTests(unittest.TestCase):
                     with self.subTest(kind=kind, status=status):
                         calls = root / f"calls-{kind}-{status}"
                         result = subprocess.run(
-                            ["bash", "-euo", "pipefail", "-c", command],
+                            [*support.actions_shell(audit), "-c", command],
                             env={
                                 **os.environ,
                                 "PATH": str(root) + os.pathsep + os.environ["PATH"],
@@ -182,7 +211,7 @@ class AuditTests(unittest.TestCase):
             ([decoys, [{**bot, "number": 42}, {**bot, "number": 43}]], "42"),
         ):
             with self.subTest(pages=pages):
-                result, calls = self.run_tracking(pages, findings="false")
+                result, calls, _ = self.run_tracking(pages, findings="false")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(
                     [call[:3] for call in calls[1:]],
@@ -191,109 +220,182 @@ class AuditTests(unittest.TestCase):
                     else [],
                 )
 
-    @unittest.skipUnless(shutil.which("jq"), "jq is not installed")
-    def test_tracking_notifies_only_when_findings_change_and_preserves_retry(self):
-        issue = ISSUE
+    def tracking_cases(self, title, now):
+        """The situations both tracking steps handle, with the calls expected.
+
+        Each case is (pages, failing, old body, failed call, comments, calls).
+        `now` is the fingerprint line of the body the step writes on a failing
+        run; the old body and comments carry it or another one.
+        """
+        issue = {**ISSUE, "title": title}
         closed = {**issue, "state": "closed", "closed_at": "2026-01-03T00:00:00Z"}
-        unchanged = "Findings fingerprint: `same`\n"
-        changed = "Findings fingerprint: `new`\n"
+        # Another workflow's issue, which no step may touch.
+        foreign = {**ISSUE, "number": 7, "title": "Someone else's issue"}
+        other = "Findings fingerprint: `other`\n"
         bot = {"login": "github-actions[bot]"}
         before = "2026-01-02T00:00:00Z"
         after = "2026-01-04T00:00:00Z"
-        posted = [{"user": bot, "created_at": before, "body": "Report\n" + changed}]
+        posted = [{"user": bot, "created_at": before, "body": "Report\n" + now}]
         reposted = [{**posted[0], "created_at": after}]
         stale = [
-            {"user": bot, "created_at": before, "body": "Report\n" + changed},
-            {"user": bot, "created_at": before, "body": "Report\n" + unchanged},
-            {"user": {"login": "outsider"}, "created_at": after, "body": changed},
+            {"user": bot, "created_at": before, "body": "Report\n" + now},
+            {"user": bot, "created_at": before, "body": "Report\n" + other},
+            {"user": {"login": "outsider"}, "created_at": after, "body": now},
         ]
         notify = ["view", "comments", "comment", "edit"]
-        for pages, findings, old, current, fail, comments, actions in (
-            ([[]], "true", "", unchanged, "", (), ["create"]),
-            (
-                [[issue]],
-                "true",
-                unchanged,
-                unchanged + "New database revision\n",
-                "",
-                (),
-                ["view", "edit"],
-            ),
-            ([[issue]], "true", unchanged, changed, "", (), notify),
-            ([[issue]], "true", "Legacy report", changed, "", (), notify),
-            ([[issue]], "true", unchanged, changed, "", stale, notify),
+        return (
+            ([[]], True, "", "", (), ["create"]),
+            ([[foreign]], True, "", "", (), ["create"]),
+            # The same findings in a reworded report only refresh it.
+            ([[issue]], True, "Earlier report\n" + now, "", (), ["view", "edit"]),
+            ([[issue]], True, other, "", (), notify),
+            ([[issue]], True, "Legacy report", "", (), notify),
+            ([[issue]], True, other, "", stale, notify),
             # A comment whose follow-up edit failed is not posted twice.
-            (
-                [[issue]],
-                "true",
-                unchanged,
-                changed,
-                "",
-                posted,
-                ["view", "comments", "edit"],
-            ),
+            ([[issue]], True, other, "", posted, ["view", "comments", "edit"]),
             # Recurring findings reopen the issue its subscribers follow.
-            (
-                [[closed]],
-                "true",
-                unchanged,
-                unchanged,
-                "",
-                (),
-                ["view", "edit", "reopen"],
-            ),
+            ([[closed]], True, now, "", (), ["view", "edit", "reopen"]),
             # Findings that return after a clean close notify again, even when
             # they match the comment from before the close.
-            (
-                [[closed]],
-                "true",
-                "Clean report",
-                changed,
-                "",
-                posted,
-                notify + ["reopen"],
-            ),
+            ([[closed]], True, "Clean report", "", posted, notify + ["reopen"]),
             # A comment posted after the close, whose edit then failed, is not
             # posted again.
             (
                 [[closed]],
-                "true",
+                True,
                 "Clean report",
-                changed,
                 "",
                 reposted,
                 ["view", "comments", "edit", "reopen"],
             ),
-            ([[issue]], "false", unchanged, "Clean report", "", (), ["edit", "close"]),
-            ([[closed]], "false", unchanged, "Clean report", "", (), []),
-            ([[]], "false", "", "Clean report", "", (), []),
-            ([[issue]], "true", unchanged, changed, "api", (), []),
-            ([[issue]], "true", unchanged, changed, "comment", (), notify[:3]),
-            ([[issue]], "true", unchanged, changed, "edit", (), notify),
+            ([[issue]], False, other, "", (), ["edit", "close"]),
+            ([[closed]], False, other, "", (), []),
+            ([[]], False, "", "", (), []),
+            ([[foreign]], False, "", "", (), []),
+            # A failed query stops the step before it acts: it neither creates
+            # a duplicate nor leaves an open issue it could not find, and a
+            # failed fingerprint or comment lookup does not notify again.
+            ([[issue]], True, other, "api", (), []),
+            ([[issue]], False, other, "api", (), []),
+            ([[issue]], True, other, "view", (), notify[:1]),
+            ([[issue]], True, other, "comments", (), notify[:2]),
+            ([[issue]], True, other, "comment", (), notify[:3]),
+            ([[issue]], True, other, "edit", (), notify),
+        )
+
+    def check_tracking(self, title, now, run):
+        for pages, failing, old, fail, comments, actions in self.tracking_cases(
+            title, now
         ):
-            with self.subTest(
-                pages=pages, findings=findings, old=old, fail=fail, actions=actions
-            ):
-                result, calls = self.run_tracking(
-                    pages,
-                    findings=findings,
-                    old=old,
-                    current=current,
-                    fail=fail,
-                    comments=comments,
+            with self.subTest(pages=pages, failing=failing, old=old, fail=fail):
+                result, calls, _ = run(
+                    pages, failing, old=old, fail=fail, comments=comments
                 )
                 self.assertEqual(result.returncode, int(bool(fail)), result.stderr)
                 names = [
                     "comments" if call[0] == "api" else call[1] for call in calls[1:]
                 ]
                 self.assertEqual(names, actions)
-                for call in calls[1:]:
-                    if call[0] == "api":
-                        self.assertIn(
-                            "repos/sysprog21/codetrial/issues/42/comments", call
-                        )
-                    elif call[1] != "create":
-                        self.assertEqual(call[2], "42")
+
+    @unittest.skipUnless(shutil.which("jq"), "jq is not installed")
+    def test_tracking_notifies_only_when_findings_change_and_preserves_retry(self):
+        now = "Findings fingerprint: `new`\n"
+
+        def run(pages, failing, **case):
+            return self.run_tracking(
+                pages,
+                findings="true" if failing else "false",
+                current="Report\n" + now if failing else "Clean report\n",
+                **case,
+            )
+
+        self.check_tracking("Dependency security audit", now, run)
+
+    @unittest.skipUnless(shutil.which("jq"), "jq is not installed")
+    def test_structure_tracking_follows_the_audit_cases(self):
+        # The structure check's step was copied from the audit's and makes the
+        # same `gh` calls, so it must pass every case the audit's step does.
+        workflow = (support.ROOT / ".github/workflows/structure.yml").read_text()
+        tracking = support.step(
+            support.job("structure", workflow), "Track the failure in an issue"
+        )
+        title = "Structure check fails on main"
+        inputs = {
+            True: {"TESTS": "success", "STATUS": "2"},
+            False: {"TESTS": "success", "STATUS": "0"},
+        }
+
+        def run(pages, failing, current=None, **case):
+            return self.run_tracking(
+                pages,
+                current=current,
+                title=title,
+                tracking=tracking,
+                env={**inputs[failing], "RUN_URL": "https://example.org/run"},
+                **case,
+            )
+
+        # The step writes its own bodies; learn them from a run that sends each.
+        failed = run([[]], True)[2][0]
+        passed = run([[{**ISSUE, "title": title}]], False)[2][0]
+        now = re.search(r"^Findings fingerprint: [0-9a-f]{16}\n", failed, re.M)[0]
+        self.assertNotRegex(passed, "Findings fingerprint")
+
+        def checked(pages, failing, **case):
+            return run(pages, failing, current=failed if failing else passed, **case)
+
+        self.check_tracking(title, now, checked)
+
+    def test_gh_stub_refuses_a_call_it_does_not_model(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            support.write_executable(root / "gh", GH)
+            result = subprocess.run(
+                [str(root / "gh"), "issue", "list"],
+                env={**os.environ, "GH_CALLS": str(root / "calls"), "FAIL_ACTION": ""},
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+        self.assertEqual(result.returncode, 3)
+        self.assertIn("unexpected call", result.stderr)
+
+    def test_no_workflow_sets_a_default_shell(self):
+        # actions_shell reads only the step, so a job or workflow `defaults:`
+        # could run a step under a shell the tests never use. Whoever adds
+        # the first one decides whether actions_shell must read it.
+        for workflow in sorted((support.ROOT / ".github/workflows").glob("*.yml")):
+            with self.subTest(workflow=workflow.name):
+                self.assertNotRegex(
+                    workflow.read_text(), r"""(?m)^\s*["']?defaults["']?\s*:"""
+                )
+
+    def test_actions_shell_reads_only_the_steps_own_shell_key(self):
+        script = "        run: |\n          echo one\n          shell: sh\n"
+        pipefail = ["bash", "--noprofile", "--norc", "-eo", "pipefail"]
+        for step, expected in (
+            (script, ["bash", "-e"]),
+            ("        shell: bash\n" + script, pipefail),
+            ("        shell:  bash  # pipefail\n" + script, pipefail),
+            (script + "        shell: bash\n", pipefail),
+            ("        shell: bash -e {0}\n" + script, KeyError),
+            ("        shell: sh\n" + script, KeyError),
+            ("        shell: bash#custom\n" + script, KeyError),
+            ("      - shell: bash\n" + script, pipefail),
+            ("        # shell: bash\n" + script, ["bash", "-e"]),
+            ("        shell:\n" + script, KeyError),
+            ("        shell: 'bash' # c\n" + script, pipefail),
+            (
+                "        env:\n          run: x\n        shell: bash\n" + script,
+                pipefail,
+            ),
+        ):
+            with self.subTest(step=step):
+                if expected is KeyError:
+                    with self.assertRaises(KeyError):
+                        support.actions_shell(step)
+                else:
+                    self.assertEqual(support.actions_shell(step), expected)
 
     def run_audit(
         self,
