@@ -5,8 +5,8 @@
   "//browser-checks": "CI installs Playwright to run the browser gate. Locally: `npm install && npx playwright install chromium`, then `./scripts/visual-parity-check.sh` and `cargo test --test web -- --ignored`. Direct dependencies are pinned exactly and package-lock.json is committed, because eslint's transitive graph is caret-ranged and CI runs `npm ci`.",
   "devDependencies": {
     "eslint": "10.17.0",
-    "globals": "17.15.0",
-    "playwright": "1.66.0",
+    "globals": "17.15.1",
+    "playwright": "1.66.1",
     "prettier": "3.10.3"
   },
   "scripts": {
