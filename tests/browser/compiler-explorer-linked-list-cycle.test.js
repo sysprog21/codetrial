@@ -1,23 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  booleanInWorker,
   rejectingLabels,
-  runJsWorkerCase,
 } from "./compiler-explorer-fixture.js";
 
 const problem = "linked-list-cycle";
 
 // Only the worker sees pos. The candidate receives the head of the list it built.
-const inWorker = (body) => (values, pos) => {
-  const { actual, error } = runJsWorkerCase(
-    problem,
-    `self.__codetrialEntry = function hasHandoffLoop(head) { ${body} };`,
-    [values, pos],
-  );
-  assert.equal(error, undefined);
-  assert.equal(typeof actual, "boolean");
-  return actual;
-};
+const inWorker = (body) => booleanInWorker(problem, "head", body);
 
 const visited = (key) => `
   const seen = new Set();

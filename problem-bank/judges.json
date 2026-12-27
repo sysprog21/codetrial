@@ -8369,6 +8369,85 @@
           [1, 2, 2]
         ],
         "expected": true
+      },
+      {
+        "label": "inner values differ",
+        "input": [
+          [
+            1,
+            2,
+            2,
+            3,
+            4,
+            5,
+            3
+          ]
+        ],
+        "expected": false
+      },
+      {
+        "label": "outer values differ",
+        "input": [
+          [
+            1,
+            2,
+            2,
+            5,
+            4,
+            4,
+            3
+          ]
+        ],
+        "expected": false
+      },
+      {
+        "label": "upper values differ",
+        "input": [
+          [
+            1,
+            2,
+            3,
+            4,
+            5,
+            5,
+            4
+          ]
+        ],
+        "expected": false
+      },
+      {
+        "label": "same values unmirrored",
+        "input": [
+          [
+            1,
+            2,
+            2,
+            3,
+            4,
+            3,
+            4
+          ]
+        ],
+        "expected": false
+      },
+      {
+        "label": "empty pair before a deeper mismatch",
+        "input": [
+          [
+            1,
+            2,
+            2,
+            null,
+            3,
+            3,
+            null,
+            4,
+            null,
+            null,
+            5
+          ]
+        ],
+        "expected": false
       }
     ],
     "paramNames": [
