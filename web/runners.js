@@ -156,6 +156,24 @@ export function parseCandidateCase(spec, input) {
   return args;
 }
 
+/// The most JSON text the input of one candidate case may hold. Java writes
+/// every input into one `main`, and javac limits a method to 64 KB of
+/// bytecode, so a large enough input fails that build for a reason that is
+/// not the candidate's code, and the run would be named a compile error. The
+/// expectation is compared in the browser and never reaches the build, so it
+/// does not count. Measured with javac: five cases whose inputs are twice this
+/// size still compile in every judge's Java harness, and at three times it 16
+/// judges do not. A case added in another language may be run in Java later,
+/// so every case is held to it.
+export const CANDIDATE_CASE_CHARACTERS = 1000;
+
+/// Why a case is too large to run in every language, or null when it is not.
+export function oversizedCase(testCase) {
+  return JSON.stringify(testCase.input).length > CANDIDATE_CASE_CHARACTERS
+    ? `an input of more than ${CANDIDATE_CASE_CHARACTERS} characters, more than the Java harness can be sure to compile`
+    : null;
+}
+
 /// A saved case comes back from tab storage without passing the form, and the
 /// build that saved it may have taken a string this one refuses, which C and
 /// C++ would run cut short or fail to compile. The form refuses such a string

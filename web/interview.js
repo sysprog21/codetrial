@@ -240,6 +240,7 @@ import {
   languagesFor,
 } from "./compiler-explorer.js";
 import {
+  oversizedCase,
   parseCandidateCase,
   refusedSavedCharacter,
   runBrowserTests,
@@ -4556,12 +4557,12 @@ function saveCandidateCases() {
 }
 
 /// Leaves out each restored entry that is not a case, or holds a character
-/// the form now refuses, before the list can be used, and says why.
+/// or a size the form now refuses, before the list can be used, and says why.
 function dropRefusedSavedCases() {
   const reasons = [];
   state.candidateCases = state.candidateCases.filter((testCase) => {
     const refused = Array.isArray(testCase?.input)
-      ? refusedSavedCharacter(testCase.input)
+      ? refusedSavedCharacter(testCase.input) || oversizedCase(testCase)
       : "no argument array";
     if (refused) reasons.push(`A saved case was removed: it holds ${refused}.`);
     return !refused;
@@ -4637,7 +4638,13 @@ function candidateCaseFromForm(spec) {
       );
     }
 
-    return { input, ...(expectedText ? { expected } : {}) };
+    const testCase = { input, ...(expectedText ? { expected } : {}) };
+    const oversized = oversizedCase(testCase);
+    if (oversized) {
+      field = nodes.candidateCaseInput;
+      throw new Error(`This case holds ${oversized}.`);
+    }
+    return testCase;
   } catch (error) {
     field.focus();
     throw error;
