@@ -1537,7 +1537,8 @@ failure that has no symptom until it has a bad one.
 So an upgrade is one-way. Schema 16 adds `drive_upload_pending` and
 `drive_create_sent_at`; once a build
 at 16 has opened a database, a build from before it refuses that database,
-and going back means restoring a copy taken before the upgrade.
+and going back means restoring a copy taken before the upgrade. Schema 17 adds
+only an index over the size of replay events, and is one-way for the same reason.
 
 ### `recordings`
 

@@ -25,6 +25,11 @@ pub(super) fn rewind_to(path: &Path, version: i64) {
     // Newest first: `recordings` has foreign keys into `interviews`, so
     // dropping them the other way round would leave a table pointing at one
     // that is gone.
+    if version < 17 {
+        connection
+            .execute_batch("DROP INDEX replay_events_by_interview_and_bytes;")
+            .unwrap();
+    }
     if version < 16 {
         connection
             .execute_batch(
