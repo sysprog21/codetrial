@@ -27,13 +27,18 @@ use super::{
 const UPLOAD_DEADLINE: Duration = Duration::from_mins(30);
 const _: () = assert!(UPLOAD_DEADLINE.as_secs() < DELIVERY_CLAIM_SECONDS.unsigned_abs());
 
+/// How long a delivered recording is readable before its permission expires and
+/// the retention sweep deletes it. The contract's twenty-four hours, in one
+/// place, because the Drive permission and the deletion deadline have to be the
+/// same number or one of them is a lie.
+pub const RETENTION_SECONDS: i64 = 24 * 60 * 60;
+
 pub async fn deliver_recording(
     accounts: &Arc<Accounts>,
     recorder: &Recorder,
     delivery: &dyn DeliveryProvider,
     recording: &Recording,
     recipient_email: &str,
-    retention_seconds: i64,
 ) -> Result<RecordingState, Failure> {
     let transfer = Transfer {
         accounts,
@@ -54,7 +59,7 @@ pub async fn deliver_recording(
         // deadline is twenty-four hours of readable file, and an upload that
         // took forty minutes would otherwise hand the candidate twenty-three
         // hours and twenty minutes of it.
-        let expires_at = recorder.clock.now() + retention_seconds;
+        let expires_at = recorder.clock.now() + RETENTION_SECONDS;
         let shared = transfer
             .share_file(&uploaded, recipient_email, expires_at)
             .await?;

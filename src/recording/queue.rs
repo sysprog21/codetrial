@@ -14,12 +14,10 @@ use rusqlite::{OptionalExtension, named_params};
 use crate::accounts::{Accounts, blocking};
 
 use super::store::{
-    CONSENT_PRESENT, CREATE_UNSETTLED, DELIVERY_CLAIM_SECONDS, SELECT_RECORDING, on_row,
-    row_to_recording,
+    CONSENT_PRESENT, CREATE_UNSETTLED, DELIVERY_CLAIM_SECONDS, on_row, recording_row, transition_on,
 };
 use super::{
-    Clock, DeliveryProvider, Failure, Recorder, Recording, RecordingState, audit,
-    deliver_recording, transition,
+    Clock, DeliveryProvider, Failure, Recorder, Recording, RecordingState, audit, deliver_recording,
 };
 
 /// Three attempts, at zero, one minute and five. The first is the delivery
@@ -73,8 +71,7 @@ pub fn claim_delivery(
         // is the system's random source, which is not a condition to deliver
         // through: without a token this claim could be written over by the
         // worker it replaced.
-        let claim = crate::accounts::random_token(16)
-            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+        let claim = crate::accounts::random_token(16).map_err(crate::accounts::unwritable)?;
         let claimed: Option<String> = transaction
             .query_row(
                 &format!(
@@ -106,13 +103,7 @@ pub fn claim_delivery(
         let Some(recording_id) = claimed else {
             return Ok(None);
         };
-        let recording = transaction
-            .query_row(
-                &format!("{SELECT_RECORDING} WHERE id = ?1"),
-                [&recording_id],
-                row_to_recording,
-            )
-            .optional()?;
+        let recording = recording_row(transaction, &recording_id).optional()?;
         Ok(recording.map(|recording| (recording, claim)))
     })
 }
@@ -180,7 +171,7 @@ pub fn reschedule_delivery(
             // fails it, which is exactly what the sweeper's repair looks for:
             // it would queue the row again and the next claim would reopen it,
             // turning an operator-only retry into an automatic one. The caller
-            // deletes it after the failure is written down.
+            // deletes it in the transaction that fails the recording.
             return Ok(Reschedule::Exhausted);
         };
 
@@ -212,12 +203,6 @@ pub enum Reschedule {
     /// The row is somebody else's now. The caller does nothing at all.
     NotOurs,
 }
-
-/// How long a delivered recording is readable before its permission expires and
-/// the retention sweep deletes it. The contract's twenty-four hours, in one
-/// place, because the Drive permission and the deletion deadline have to be the
-/// same number or one of them is a lie.
-pub const RETENTION_SECONDS: i64 = 24 * 60 * 60;
 
 /// What one pass of the delivery queue did, for the caller to log.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -316,30 +301,13 @@ async fn deliver_claimed(
         // There is nobody to share with and no retry that invents one, so it is
         // failed with the code an operator can act on.
         Ok(None) => {
-            outcome.failed += 1;
-            fail_and_release(accounts, recorder, &recording.id, claim).await;
-            audit(
-                "recording_failed",
-                &recording.id,
-                &[
-                    ("reason", Failure::Drive.as_str()),
-                    ("recovery", Failure::Drive.recovery()),
-                    ("step", "recipient"),
-                ],
-            );
+            let step = ("step", "recipient");
+            fail_and_release(accounts, recorder, &recording.id, claim, outcome, step).await;
             return ControlFlow::Continue(());
         }
     };
 
-    let delivered = deliver_recording(
-        accounts,
-        recorder,
-        delivery,
-        &recording,
-        &recipient,
-        RETENTION_SECONDS,
-    )
-    .await;
+    let delivered = deliver_recording(accounts, recorder, delivery, &recording, &recipient).await;
     let Err(failure) = delivered else {
         outcome.delivered += 1;
         release_claim(accounts, &recording.id, claim).await;
@@ -379,18 +347,8 @@ async fn deliver_claimed(
     // Out of attempts, or a queue row that has gone. The recording is failed
     // here rather than left for the sweeper, because `drive_failed` says what
     // an operator can do about it and `abandoned` does not.
-    outcome.failed += 1;
-    if fail_and_release(accounts, recorder, &recording.id, claim).await {
-        audit(
-            "recording_failed",
-            &recording.id,
-            &[
-                ("reason", Failure::Drive.as_str()),
-                ("recovery", Failure::Drive.recovery()),
-                ("attempts", &DELIVERY_ATTEMPTS.to_string()),
-            ],
-        );
-    }
+    let attempts = ("attempts", &*DELIVERY_ATTEMPTS.to_string());
+    fail_and_release(accounts, recorder, &recording.id, claim, outcome, attempts).await;
     ControlFlow::Continue(())
 }
 
@@ -437,40 +395,76 @@ async fn release_claim(accounts: &Arc<Accounts>, recording_id: &str, claim: &str
     .await;
 }
 
-/// Fails the recording, then drops its queue row, and says whether this call is
-/// the one that moved it.
+/// Fails the recording and drops its queue row, and counts and audits the
+/// failure when this call is the one that moved it. `detail` is what the audit
+/// line says beyond the reason.
 ///
-/// The order is the point. Releasing first leaves a `transferring` recording
-/// with an empty queue, which is exactly what the sweeper's repair looks for,
-/// and the attempt nobody authorized happens by itself.
-///
-/// A database that cannot write the transition leaves the row queued and the
-/// next pass tries again. That is the right answer for a moment of trouble and
-/// no answer at all for a database that stays broken, which is a condition
-/// nothing else here survives either.
+/// A database that cannot write it leaves the row queued and the next pass
+/// tries again. That is the right answer for a moment of trouble and no answer
+/// at all for a database that stays broken, which is a condition nothing else
+/// here survives either.
 async fn fail_and_release(
     accounts: &Arc<Accounts>,
     recorder: &Recorder,
     recording_id: &str,
     claim: &str,
-) -> bool {
+    outcome: &mut DeliveryOutcome,
+    detail: (&str, &str),
+) {
     let clock = Arc::clone(&recorder.clock);
     let claim = claim.to_string();
     let moved = on_row(accounts, recording_id, move |accounts, id| {
-        let moved = transition(
-            accounts,
-            clock.as_ref(),
-            id,
-            RecordingState::Failed,
-            Some(Failure::Drive.as_str()),
-        );
-        if moved.is_ok() {
-            let _ = finish_delivery_work(accounts, id, &claim);
-        }
-        moved
+        fail_claimed(accounts, clock.as_ref(), id, &claim)
     })
     .await;
-    matches!(moved, Ok(Some((_, true))))
+    match moved {
+        Ok(true) => {
+            outcome.failed += 1;
+            audit(
+                "recording_failed",
+                recording_id,
+                &[
+                    ("reason", Failure::Drive.as_str()),
+                    ("recovery", Failure::Drive.recovery()),
+                    detail,
+                ],
+            );
+        }
+        Ok(false) => {}
+        Err(error) => {
+            eprintln!("WARNING: a failed delivery could not be written down: {error}");
+        }
+    }
+}
+
+/// One transaction, for two readers of the pair. A `transferring` recording
+/// with an empty queue is what the sweeper's repair looks for, and it would
+/// queue an attempt nobody authorized. And a claim that lapsed is somebody
+/// else's delivery, which this must not fail.
+fn fail_claimed(
+    accounts: &Accounts,
+    clock: &dyn Clock,
+    recording_id: &str,
+    claim: &str,
+) -> rusqlite::Result<bool> {
+    accounts.transaction(|transaction| {
+        let ours = transaction.execute(
+            "DELETE FROM delivery_queue WHERE recording_id = ?1 AND claim = ?2",
+            (recording_id, claim),
+        )?;
+        if ours == 0 {
+            return Ok(false);
+        }
+        let moved = transition_on(
+            transaction,
+            clock.now(),
+            recording_id,
+            |_, _| true,
+            RecordingState::Failed,
+            Some(Failure::Drive.as_str()),
+        )?;
+        Ok(matches!(moved, Some((_, true))))
+    })
 }
 
 /// Queue any `transferring` recording the queue does not know about.
@@ -527,13 +521,7 @@ pub fn reopen_delivery(
             recording_id,
             &[("reason", Failure::Drive.as_str())],
         );
-        connection
-            .query_row(
-                &format!("{SELECT_RECORDING} WHERE id = ?1"),
-                [recording_id],
-                row_to_recording,
-            )
-            .map(Some)
+        recording_row(connection, recording_id).map(Some)
     })
 }
 
@@ -546,3 +534,7 @@ fn recipient_of(accounts: &Accounts, recording_id: &str) -> rusqlite::Result<Opt
         )
     })
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/recording/queue.rs"]
+mod tests;

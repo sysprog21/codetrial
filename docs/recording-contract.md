@@ -592,10 +592,9 @@ failed as `abandoned`. Under the kill switch every row it fails takes
 terminal at once, and that is the point: the bytes are still in the staging
 bucket, so while attempts remain the recording stays `transferring` with
 `drive_failed` recorded and `retries` counted, and the worker tries again by
-itself. After the third attempt it is `failed` with `drive_failed`, and it is
-tried again only when an operator queues it, or when a crash left its queue row
-behind. "The delivery queue" below gives the claim, the attempt budget and the
-reopen guard.
+itself. After the third attempt it is `failed` with `drive_failed`, and once
+that is written it is tried again only when an operator queues it. "The delivery
+queue" below gives the claim, the attempt budget and the reopen guard.
 
 The staged object path is written to the row before anything remote happens.
 It is derivable from the recording id, but the deletion path reads it from the
@@ -1102,19 +1101,15 @@ a deletion does not search for it either (below). One rule on every path: the
 wait is the recording's, not the queue row's, so it holds after the last
 attempt has dropped the row, and a failed attempt releases its claim like any
 other.
-After the third the recording is `failed` with `drive_failed`, in that order and
-then the queue row is deleted: the other order leaves a window where the
-recording is still `transferring` with an empty queue, which is exactly what the
-sweeper's repair looks for, and the retry an operator is supposed to authorize
+After the third the recording is `failed` with `drive_failed` and the queue row
+is deleted, in one transaction and only under the worker's own claim. If the
+database refuses that write, the worker logs it and the row stays, so the
+delivery is tried again each time the claim expires, until the write succeeds.
+One transaction, because a recording still `transferring` with an empty queue is
+exactly what the sweeper's repair looks for, and the retry an operator is supposed to authorize
 would happen by itself. The row is gone because a queue row nobody will attempt
 again is work that never happens and the sweeper would eventually abandon the
 recording with a less useful reason.
-
-The remaining window is the other way round and is bounded: a process that dies
-after the failure and before the delete leaves a queue row against a
-`drive_failed` recording, and the next claim reopens it. That is one more
-attempt than the policy says and no other difference, because the attempt reuses
-the file the earlier one uploaded.
 
 A `308` is read for the bytes the session says it holds, and the header has to
 be exactly `bytes=0-n` within the object's size. Anything else is a header this
@@ -1528,7 +1523,8 @@ the directory the config file was read from, so it stays with the installation
 rather than with whatever directory the server was started in.
 `interviewlab.db` at the repo root is a pre-rename leftover and is not migrated.
 
-Schema changes are appended to `ACCOUNT_MIGRATIONS` in `src/accounts.rs` and
+Schema changes are appended to `ACCOUNT_MIGRATIONS` in
+`src/accounts/schema.rs` and
 `ACCOUNT_SCHEMA_VERSION` is bumped. `migrate` reads `PRAGMA user_version`, runs
 only the entries after it inside one `IMMEDIATE` transaction, and stamps the new
 version, so a migration runs once or not at all. There is no down migration and

@@ -168,12 +168,7 @@ pub fn begin_recording(
                 ),
             );
             if inserted.as_ref().is_ok_and(|rows| *rows > 0) {
-                let recording = connection.query_row(
-                    &format!("{SELECT_RECORDING} WHERE id = ?1"),
-                    [recording_id],
-                    row_to_recording,
-                )?;
-                return Ok(Ok((recording, true)));
+                return Ok(Ok((recording_row(connection, recording_id)?, true)));
             }
 
             // From here on, everything is about explaining a refusal. An
@@ -362,57 +357,62 @@ fn transition_if(
     error: Option<&str>,
 ) -> rusqlite::Result<Option<(RecordingState, bool)>> {
     let now = clock.now();
-    accounts.with(|connection| {
-        let current: Option<(String, i64)> = connection
-            .query_row(
-                "SELECT state, updated_at FROM recordings WHERE id = ?1",
-                [recording_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?;
-        let Some((current, updated_at)) = current
-            .and_then(|(state, updated_at)| Some((RecordingState::parse(&state)?, updated_at)))
-        else {
-            return Ok(None);
-        };
-        if !allowed(current, updated_at) {
-            return Ok(Some((current, false)));
-        }
+    accounts.with(|connection| transition_on(connection, now, recording_id, allowed, next, error))
+}
 
-        // Already there. The transition is allowed, and nothing moved, which is
-        // the difference a duplicate stop rides on: the second caller has
-        // nothing to tell the provider.
-        if current == next {
-            return Ok(Some((current, false)));
-        }
-        if !current.may_become(next) {
-            return Ok(Some((current, false)));
-        }
+/// [`transition_if`] on a connection the caller holds, for a move that is one
+/// half of a transaction.
+pub(super) fn transition_on(
+    connection: &rusqlite::Connection,
+    now: i64,
+    recording_id: &str,
+    allowed: impl FnOnce(RecordingState, i64) -> bool,
+    next: RecordingState,
+    error: Option<&str>,
+) -> rusqlite::Result<Option<(RecordingState, bool)>> {
+    let current: Option<(String, i64)> = connection
+        .query_row(
+            "SELECT state, updated_at FROM recordings WHERE id = ?1",
+            [recording_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((current, updated_at)) =
+        current.and_then(|(state, updated_at)| Some((RecordingState::parse(&state)?, updated_at)))
+    else {
+        return Ok(None);
+    };
 
-        // Guarded on the state it was read in, so two callers racing on one
-        // recording cannot both come away believing they moved it.
-        let changed = connection.execute(
-            "
+    // A row already there is allowed the move and nothing moved, which is the
+    // difference a duplicate stop rides on: the second caller has nothing to
+    // tell the provider.
+    if !allowed(current, updated_at) || current == next || !current.may_become(next) {
+        return Ok(Some((current, false)));
+    }
+
+    // Guarded on the state it was read in, so two callers racing on one
+    // recording cannot both come away believing they moved it.
+    let changed = connection.execute(
+        "
         UPDATE recordings
         SET state = ?2, error = COALESCE(?3, error), updated_at = ?4
         WHERE id = ?1 AND state = ?5
         ",
-            (recording_id, next.as_str(), error, now, current.as_str()),
-        )?;
-        if changed > 0 {
-            return Ok(Some((next, true)));
-        }
+        (recording_id, next.as_str(), error, now, current.as_str()),
+    )?;
+    if changed > 0 {
+        return Ok(Some((next, true)));
+    }
 
-        // Somebody else moved it first, so the state to report is theirs and
-        // not the one that was asked for. Reporting `next` here told the stop
-        // path that a recording was `finalizing` when it had already failed.
-        let actual: String = connection.query_row(
-            "SELECT state FROM recordings WHERE id = ?1",
-            [recording_id],
-            |row| row.get(0),
-        )?;
-        Ok(RecordingState::parse(&actual).map(|state| (state, false)))
-    })
+    // Somebody else moved it first, so the state to report is theirs and not
+    // the one that was asked for. Reporting `next` here told the stop path that
+    // a recording was `finalizing` when it had already failed.
+    let actual: String = connection.query_row(
+        "SELECT state FROM recordings WHERE id = ?1",
+        [recording_id],
+        |row| row.get(0),
+    )?;
+    Ok(RecordingState::parse(&actual).map(|state| (state, false)))
 }
 
 /// Runs `task` for one recording in the blocking pool, which takes only what it
@@ -445,6 +445,18 @@ pub(super) fn recordings_where(
     })
 }
 
+/// One recording by id, on a connection the caller holds.
+pub(super) fn recording_row(
+    connection: &rusqlite::Connection,
+    recording_id: &str,
+) -> rusqlite::Result<Recording> {
+    connection.query_row(
+        &format!("{SELECT_RECORDING} WHERE id = ?1"),
+        [recording_id],
+        row_to_recording,
+    )
+}
+
 /// The one recording the `WHERE` clause `filter` names over `params`.
 fn one_recording(
     accounts: &Accounts,
@@ -466,7 +478,7 @@ pub fn recording_by_id(
     accounts: &Accounts,
     recording_id: &str,
 ) -> rusqlite::Result<Option<Recording>> {
-    one_recording(accounts, "id = ?1", [recording_id])
+    accounts.with(|connection| recording_row(connection, recording_id).optional())
 }
 
 pub fn recording_for_interview(

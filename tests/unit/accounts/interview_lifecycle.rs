@@ -17,16 +17,7 @@ fn a_claimed_room_is_released_only_when_nothing_depends_on_it() {
         "a release for a room it no longer holds unbinds nothing"
     );
 
-    accounts
-        .with(|c| {
-            c.execute(
-                "INSERT INTO recordings (id, account_id, interview_id, room_name, idempotency_key,
-                    recipient_email, state, created_at, updated_at)
-                 VALUES ('rec-1', 1, 'int-1', 'interview-aaa', 'k', 'one@example.test', 'starting', 20, 20)",
-                [],
-            )
-        })
-        .unwrap();
+    crate::accounts::fixture::insert_recording(&accounts, "int-1", "starting");
     assert!(
         !release_interview_room(&accounts, "int-1", 1, "interview-aaa").unwrap(),
         "a recording started in the room keeps it bound"
@@ -82,12 +73,6 @@ fn withdrawing_consent_removes_a_replay_no_recording_will_delete() {
                     [interview],
                 )?;
             }
-            c.execute(
-                "INSERT INTO recordings (id, account_id, interview_id, room_name, idempotency_key,
-                    recipient_email, state, created_at, updated_at)
-                 VALUES ('rec-1', 1, 'int-recorded', 'interview-aaa', 'k', 'one@example.test', 'starting', 20, 20)",
-                [],
-            )?;
             // Deleted, so no deletion is left to wait for.
             c.execute(
                 "INSERT INTO recordings (id, account_id, interview_id, idempotency_key, state,
@@ -97,6 +82,8 @@ fn withdrawing_consent_removes_a_replay_no_recording_will_delete() {
             )
         })
         .unwrap();
+
+    crate::accounts::fixture::insert_recording(&accounts, "int-recorded", "starting");
 
     assert!(withdraw_consent(&accounts, "int-bare", 1, 10).unwrap());
     assert!(withdraw_consent(&accounts, "int-recorded", 1, 10).unwrap());

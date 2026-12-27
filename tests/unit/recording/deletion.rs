@@ -87,15 +87,6 @@ fn a_deletion_reason_the_database_cannot_read_is_an_error() {
 fn one_ready_recording() -> Accounts {
     let accounts = crate::accounts::fixture::memory_accounts();
     crate::accounts::interviews::create_interview(&accounts, "int-1", 1, "2026-08-21", 5).unwrap();
-    accounts
-        .with(|c| {
-            c.execute(
-                "INSERT INTO recordings (id, account_id, interview_id, room_name, idempotency_key,
-                    recipient_email, state, created_at, updated_at)
-                 VALUES ('rec-1', 1, 'int-1', 'interview-aaa', 'k', 'one@example.test', 'ready', 20, 20)",
-                [],
-            )
-        })
-        .unwrap();
+    crate::accounts::fixture::insert_recording(&accounts, "int-1", "ready");
     accounts
 }

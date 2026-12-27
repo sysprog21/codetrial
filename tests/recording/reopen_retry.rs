@@ -2,7 +2,8 @@
 //! when the database does not answer.
 
 use codetrial::recording::{
-    Clock, DELIVERY_CLAIM_SECONDS, RecordingState, enqueue_delivery, run_delivery_queue,
+    Clock, DELIVERY_BACKOFF_SECONDS, DELIVERY_CLAIM_SECONDS, DeliveryOutcome, RecordingState,
+    enqueue_delivery, run_delivery_queue,
 };
 
 use crate::failure::{FakeDelivery, exhaust, transferring};
@@ -45,4 +46,43 @@ async fn a_retry_the_database_fails_to_reopen_is_kept() {
     clock.advance(DELIVERY_CLAIM_SECONDS + 1);
     run_delivery_queue(&accounts, &recorder, &delivery).await;
     assert_eq!(state_of(&accounts, &recording.id), RecordingState::Ready);
+}
+
+/// A failure the database refused to write is counted nowhere, so its own line
+/// is all that says the last attempt was spent.
+#[test]
+fn a_failure_that_was_not_written_is_logged() {
+    let (_, stderr) =
+        super::audit_lines("reopen_retry::a_failure_that_was_not_written_is_not_counted");
+    assert!(
+        stderr.contains("WARNING: a failed delivery could not be written down: no"),
+        "{stderr}"
+    );
+}
+
+/// A pass counts the recordings it failed, not the ones it gave up on
+/// and could not write down.
+#[tokio::test]
+async fn a_failure_that_was_not_written_is_not_counted() {
+    let (scratch, accounts, _provider, clock, recorder) = harness("transfer-unwritten");
+    let recording = transferring(&accounts, &recorder).await;
+    enqueue_delivery(&accounts, &recording.id, clock.now()).unwrap();
+    let delivery = FakeDelivery::default();
+    *delivery.refuse_transfer.lock().unwrap() = true;
+    for backoff in DELIVERY_BACKOFF_SECONDS {
+        run_delivery_queue(&accounts, &recorder, &delivery).await;
+        clock.advance(backoff);
+    }
+    scratch.batch(
+        "CREATE TRIGGER unwritable BEFORE UPDATE ON recordings
+         WHEN NEW.state = 'failed' BEGIN SELECT RAISE(ABORT, 'no'); END",
+    );
+    assert_eq!(
+        run_delivery_queue(&accounts, &recorder, &delivery).await,
+        DeliveryOutcome::default()
+    );
+    assert_eq!(
+        state_of(&accounts, &recording.id),
+        RecordingState::Transferring
+    );
 }

@@ -306,16 +306,20 @@ impl GoogleDelivery {
         ))
     }
 
+    fn object_url(&self, gcs_object: &str) -> String {
+        format!(
+            "{}/b/{}/o/{}",
+            self.storage_api,
+            self.bucket,
+            percent_encode_component(gcs_object)
+        )
+    }
+
     /// The staged object's size, which the resumable protocol needs up front.
     async fn object_size(&self, gcs_object: &str, token: &str) -> Result<u64, String> {
         let response = self
             .http
-            .get(format!(
-                "{}/b/{}/o/{}",
-                self.storage_api,
-                self.bucket,
-                percent_encode_component(gcs_object)
-            ))
+            .get(self.object_url(gcs_object))
             .bearer_auth(token)
             .send()
             .await
@@ -337,12 +341,7 @@ impl GoogleDelivery {
     ) -> Result<Bytes, String> {
         let response = self
             .http
-            .get(format!(
-                "{}/b/{}/o/{}?alt=media",
-                self.storage_api,
-                self.bucket,
-                percent_encode_component(gcs_object)
-            ))
+            .get(format!("{}?alt=media", self.object_url(gcs_object)))
             .bearer_auth(token)
             .header(reqwest::header::RANGE, format!("bytes={start}-{end}"))
             .send()
@@ -732,9 +731,7 @@ impl DeliveryProvider for GoogleDelivery {
                 .map_err(|error| format!("the share failed: {error}"))?;
             self.note_status(&response).await;
             let body = read_json(response, "the share").await?;
-            body.get("id")
-                .and_then(Value::as_str)
-                .map(str::to_string)
+            id_in(&body, "id")
                 .ok_or_else(|| "the share answer carried no permission id".to_string())
         })
     }
@@ -774,16 +771,8 @@ impl DeliveryProvider for GoogleDelivery {
 
     fn delete_object<'a>(&'a self, gcs_object: &'a str) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
-            self.delete(
-                format!(
-                    "{}/b/{}/o/{}",
-                    self.storage_api,
-                    self.bucket,
-                    percent_encode_component(gcs_object)
-                ),
-                "the staged object deletion",
-            )
-            .await
+            self.delete(self.object_url(gcs_object), "the staged object deletion")
+                .await
         })
     }
 }
