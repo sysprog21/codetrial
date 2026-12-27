@@ -1518,7 +1518,11 @@ function bindEvents() {
   // The checkbox is the only copy of this answer. A mirrored state field had to
   // be written in two places and read in four, and the one reader that forgot
   // it published a wrong camera status for the whole interview.
-  nodes.meetPresentation.checked = readStored(MEET_PRESENTATION_KEY) === "1";
+  // Never while the server records: the recording waits for the camera this
+  // hands away, so it would not start.
+  document.querySelector("#audio-step-meet").hidden = recordingEnabled;
+  nodes.meetPresentation.checked =
+    !recordingEnabled && readStored(MEET_PRESENTATION_KEY) === "1";
   nodes.meetPresentation.addEventListener("change", () => {
     writeStored(
       MEET_PRESENTATION_KEY,
@@ -1980,6 +1984,7 @@ function runAudioCheck() {
         micPeak: meter.peak,
         faceCheck,
         cameraSkipped,
+        recordingEnabled,
       });
 
     const refresh = () => {

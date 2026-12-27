@@ -177,9 +177,11 @@ remembered across reloads. A saved output that is no longer listed falls back
 to System default.
 
 Candidates can present the interview in Google Meet by sharing the CodeTrial tab
-with tab audio enabled. Meet owns the shared tab after that, and face-presence
-analysis is disabled for the session. See the
-[manual check](docs/meet-tab-audio-manual-check.md) for the supported flow.
+with tab audio enabled. Meet owns the shared tab after that. Sharing the tab
+leaves face-presence analysis running; handing the camera to Meet in the
+preflight stops it, and a server that records the interview does not offer that.
+See the [manual check](docs/meet-tab-audio-manual-check.md) for the supported
+flow.
 
 To use the built-in local recorder in Chrome or Chromium, select Start & record
 in the media preflight to include Jim's opening, or Start recording during the
